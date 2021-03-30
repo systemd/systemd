@@ -89,6 +89,16 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>CODE_BUILD_ID=</varname></term>
+        <listitem>
+          <para>The ELF GNU build ID of the ELF module that generated the log message, if known and
+          applicable.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>ERRNO=</varname></term>
         <listitem>
           <para>The low-level Unix error number causing this entry, if
