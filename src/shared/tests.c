@@ -489,12 +489,12 @@ int assert_signal_internal(int *ret_signal) {
 }
 
 
-void log_test_failed_internal(const char *file, int line, const char *func, const char *format, ...) {
+void log_test_failed_internal(const char *file, int line, const char *func, const build_id_ref *build_id, const char *format, ...) {
         va_list ap;
 
         va_start(ap, format);
         DISABLE_WARNING_FORMAT_NONLITERAL;
-        log_internalv(LOG_ERR, /* error= */ 0, file, line, func, format, ap);
+        log_internalv(LOG_ERR, /* error= */ 0, file, line, func, build_id, format, ap);
         REENABLE_WARNING;
         va_end(ap);
 

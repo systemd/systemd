@@ -7,12 +7,12 @@
 
 bool log_get_assert_return_is_critical(void) _weak_ _pure_;
 
-void log_assert_failed_return(const char *text, const char *file, int line, const char *func);
+void log_assert_failed_return(const char *text, const char *file, int line, const char *func, const build_id_ref *build_id);
 
 #define assert_log(expr)                                                \
         (_likely_(expr) ?                                               \
          true :                                                         \
-         (log_assert_failed_return(#expr, PROJECT_FILE, __LINE__, __func__), false))
+         (log_assert_failed_return(#expr, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF), false))
 
 #define assert_return(expr, r)                                          \
         do {                                                            \

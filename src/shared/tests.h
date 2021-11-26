@@ -164,10 +164,10 @@ void test_prepare(int argc, char *argv[], int log_level);
 #define DEFINE_TEST_MAIN(log_level)                     \
         DEFINE_TEST_MAIN_FULL(log_level, NULL, NULL)
 
-_noreturn_ void log_test_failed_internal(const char *file, int line, const char *func, const char *format, ...) _printf_(4,5);
+_noreturn_ void log_test_failed_internal(const char *file, int line, const char *func, const build_id_ref *build_id, const char *format, ...) _printf_(5,6);
 
 #define log_test_failed(format, ...) \
-        log_test_failed_internal(PROJECT_FILE, __LINE__, __func__, "%s:%i: Assertion failed: " format, PROJECT_FILE, __LINE__, ##__VA_ARGS__)
+        log_test_failed_internal(PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF, "%s:%i: Assertion failed: " format, PROJECT_FILE, __LINE__, ##__VA_ARGS__)
 
 #define DECIMAL_STR_FMT(x) _Generic((x),        \
         char: "%c",                             \

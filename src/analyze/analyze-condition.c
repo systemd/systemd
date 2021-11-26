@@ -61,8 +61,17 @@ static int parse_condition(Unit *u, const char *line) {
                         /* userdata= */ u);
 }
 
-_printf_(7, 8)
-static int log_helper(void *userdata, int level, int error, const char *file, int line, const char *func, const char *format, ...) {
+_printf_(8, 9)
+static int log_helper(
+                void *userdata,
+                int level,
+                int error,
+                const char *file,
+                int line,
+                const char *func,
+                const build_id_ref *build_id,
+                const char *format, ...) {
+
         Unit *u = ASSERT_PTR(userdata);
         va_list ap;
         int r;
@@ -71,7 +80,7 @@ static int log_helper(void *userdata, int level, int error, const char *file, in
         level = MIN(LOG_INFO, level);
 
         va_start(ap, format);
-        r = log_object_internalv(level, error, file, line, func,
+        r = log_object_internalv(level, error, file, line, func, build_id,
                                  /* object_field= */ unit_log_field(u),
                                  /* object= */ u->id,
                                  /* extra_field= */ NULL,
