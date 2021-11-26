@@ -60,6 +60,7 @@ shared_sources = files(
         'curl-util.c',
         'daemon-util.c',
         'data-fd-util.c',
+        'debuginfod-util.c',
         'dev-setup.c',
         'discover-image.c',
         'dissect-image.c',

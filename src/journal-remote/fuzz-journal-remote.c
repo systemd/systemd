@@ -34,6 +34,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
         fuzz_setup_logging();
 
+        /* Also cover the generation of clickable links, which is off by default */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_URLIFY", "1", /* overwrite= */ true));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_SOURCE_LINKS", "1", /* overwrite= */ true));
+        ASSERT_OK_ERRNO(setenv("DEBUGINFOD_URLS", "https://debuginfod.example.com/", /* overwrite= */ true));
+
         ASSERT_OK(mkdtemp_malloc("/tmp/fuzz-journal-remote-XXXXXX", &tmp));
         name = ASSERT_NOT_NULL(path_join(tmp, "fuzz-journal-remote.XXXXXX.journal"));
 

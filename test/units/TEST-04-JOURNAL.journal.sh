@@ -87,6 +87,56 @@ grep -q '^PRIORITY=6$' /tmp/output
 (! grep '^FOO=' /tmp/output)
 (! grep '^SYSLOG_FACILITY=' /tmp/output)
 
+# $SYSTEMD_JOURNAL_SOURCE_LINKS adds links to the source code on a debuginfod server
+if [[ -x /usr/lib/systemd/systemd-journal-remote ]]; then
+    LINKS_DIR="$(mktemp -d)"
+    LINKS_ID="0123456789abcdef0123456789abcdef01234567"
+
+    add_entry() {
+        printf '__REALTIME_TIMESTAMP=1766400000000000\n__MONOTONIC_TIMESTAMP=1000000\n'
+        printf '_BOOT_ID=0123456789abcdef0123456789abcdef\nSYSLOG_IDENTIFIER=links\n'
+        printf '%s\n' "$@" ""
+    }
+
+    {
+        add_entry MESSAGE=good CODE_BUILD_ID="$LINKS_ID" CODE_FILE=src/foo.c CODE_LINE=47
+        add_entry MESSAGE=escape CODE_BUILD_ID="$LINKS_ID" "CODE_FILE=/src/a b#ü.c" CODE_LINE=1
+        add_entry MESSAGE=bad-id CODE_BUILD_ID="../../foo?" CODE_FILE=src/foo.c CODE_LINE=1
+        add_entry MESSAGE=bad-file CODE_BUILD_ID="$LINKS_ID" CODE_FILE=../../foo.c CODE_LINE=1
+        add_entry MESSAGE=bad-line CODE_BUILD_ID="$LINKS_ID" CODE_FILE=src/foo.c CODE_LINE=1x
+        add_entry MESSAGE=no-id CODE_FILE=src/foo.c CODE_LINE=1
+        add_entry MESSAGE=root-file CODE_BUILD_ID="$LINKS_ID" CODE_FILE=/ CODE_LINE=1
+    } >"$LINKS_DIR/export"
+    /usr/lib/systemd/systemd-journal-remote --output="$LINKS_DIR/links.journal" "$LINKS_DIR/export"
+
+    show_links() {
+        SYSTEMD_URLIFY=1 SYSTEMD_JOURNAL_SOURCE_LINKS=1 env "$@" \
+            journalctl --no-pager --file="$LINKS_DIR/links.journal" >"$LINKS_DIR/output"
+        [[ "$(grep -c "links: " "$LINKS_DIR/output")" -eq 7 ]]
+    }
+
+    # The first word that is a URL is used, everything else is skipped
+    show_links DEBUGINFOD_URLS="ima:enforcing https://one.example.com https://two.example.com/ ima:ignore"
+    [[ "$(grep -c "/buildid/" "$LINKS_DIR/output")" -eq 2 ]]
+    grep -F "https://one.example.com/buildid/$LINKS_ID/source/src/foo.c#line=47" "$LINKS_DIR/output" | grep good >/dev/null
+    grep -F "https://one.example.com/buildid/$LINKS_ID/source/src/a%20b%23%c3%bc.c#line=1" "$LINKS_DIR/output" | grep escape >/dev/null
+    # A trailing slash is not duplicated
+    show_links DEBUGINFOD_URLS="https://one.example.com/"
+    [[ "$(grep -c "https://one.example.com/buildid/" "$LINKS_DIR/output")" -eq 2 ]]
+    # No usable server, or not enabled: show the messages without links
+    show_links DEBUGINFOD_URLS=
+    (! grep "/buildid/" "$LINKS_DIR/output")
+    show_links DEBUGINFOD_URLS="ima:enforcing"
+    (! grep "/buildid/" "$LINKS_DIR/output")
+    show_links DEBUGINFOD_URLS="https://one.example.com/" SYSTEMD_JOURNAL_SOURCE_LINKS=0
+    (! grep "/buildid/" "$LINKS_DIR/output")
+    # Disabled by default
+    show_links -u SYSTEMD_JOURNAL_SOURCE_LINKS DEBUGINFOD_URLS="https://one.example.com/"
+    (! grep "/buildid/" "$LINKS_DIR/output")
+
+    rm -rf "$LINKS_DIR"
+fi
+
 # --truncate shows only first line, skip under asan due to logger
 ID="$(systemd-id128 new)"
 echo -e 'HEAD\nTAIL\nTAIL' | systemd-cat -t "$ID"
