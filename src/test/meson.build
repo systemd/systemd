@@ -101,6 +101,7 @@ simple_tests += files(
         'test-dm-util.c',
         'test-dns-domain.c',
         'test-dropin.c',
+        'test-elf-build-id.c',
         'test-ellipsize.c',
         'test-env-file.c',
         'test-env-util.c',

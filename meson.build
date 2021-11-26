@@ -684,6 +684,18 @@ add_project_link_arguments(
 userspace_c_args += cc.get_supported_arguments(possible_cc_flags)
 userspace_c_ld_args += cc.get_supported_link_arguments(possible_link_flags)
 
+# Make the GNU build ID available in all our userspace binaries via a friendly C symbol via this linker
+# script. This is used by src/basic/elf-build-id.[ch] to reference the build ID of the ELF objects we run in.
+# The linker script refuses linking if there is no build ID, and not all linkers can parse it, hence check first.
+build_id_link_arg = '-Wl,' + (meson.current_source_dir() / 'gnu-build-id.ld')
+have = cc.links('int main(void) { return 0; }',
+                args : build_id_link_arg,
+                name : 'GNU build ID linker script')
+conf.set10('HAVE_BUILD_ID_SYMBOL', have)
+if have
+        userspace_c_ld_args += build_id_link_arg
+endif
+
 if cc.compiles('''
    #include <time.h>
    #include <inttypes.h>
