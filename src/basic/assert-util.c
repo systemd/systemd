@@ -18,6 +18,7 @@ static void log_assert(
         const char *file,
         int line,
         const char *func,
+        const BuildIdRef *build_id,
         const char *format) {
 
         static char buffer[LINE_MAX];
@@ -31,27 +32,27 @@ static void log_assert(
 
         log_abort_msg = buffer;
 
-        log_dispatch_internal(level, /* error= */ 0, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
+        log_dispatch_internal(level, /* error= */ 0, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
 }
 
-_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func) {
-        log_assert(LOG_CRIT, text, file, line, func,
+_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func, const BuildIdRef *build_id) {
+        log_assert(LOG_CRIT, text, file, line, func, build_id,
                    "Assertion '%s' failed at %s:%u, function %s(). Aborting.");
         abort();
 }
 
-_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func) {
-        log_assert(LOG_CRIT, "Code should not be reached", file, line, func,
+_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func, const BuildIdRef *build_id) {
+        log_assert(LOG_CRIT, "Code should not be reached", file, line, func, build_id,
                    "%s at %s:%u, function %s(). Aborting. 💥");
         abort();
 }
 
-void log_assert_failed_return(const char *text, const char *file, int line, const char *func) {
+void log_assert_failed_return(const char *text, const char *file, int line, const char *func, const BuildIdRef *build_id) {
         /* log_get_assert_return_is_critical is a weak symbol. It may be NULL. */
         if (log_get_assert_return_is_critical && log_get_assert_return_is_critical())
-                log_assert_failed(text, file, line, func);
+                log_assert_failed(text, file, line, func, build_id);
 
         PROTECT_ERRNO;
-        log_assert(LOG_DEBUG, text, file, line, func,
+        log_assert(LOG_DEBUG, text, file, line, func, build_id,
                    "Assertion '%s' failed at %s:%u, function %s(), ignoring.");
 }
