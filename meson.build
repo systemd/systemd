@@ -958,6 +958,8 @@ conf.set('TIME_EPOCH', time_epoch)
 
 conf.set('CLOCK_VALID_RANGE_USEC_MAX', get_option('clock-valid-range-usec-max'))
 
+conf.set_quoted('DEFAULT_DEBUGINFOD_URL', get_option('default-debuginfod-url'))
+
 default_user_shell = get_option('default-user-shell')
 conf.set_quoted('DEFAULT_USER_SHELL',      default_user_shell)
 conf.set_quoted('DEFAULT_USER_SHELL_NAME', fs.name(default_user_shell))
@@ -3480,6 +3482,7 @@ summary({
         'default DNS servers'                       : dns_servers.split(' '),
         'default NTP servers'                       : ntp_servers.split(' '),
         'default GeoIP endpoint'                    : geoip_endpoint,
+        'default debuginfod URL'                    : get_option('default-debuginfod-url'),
         'default net.naming_scheme= value'          : default_net_naming_scheme,
         'default KillUserProcesses= value'          : kill_user_processes,
         'default locale'                            : default_locale,
