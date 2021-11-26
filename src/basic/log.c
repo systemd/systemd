@@ -12,6 +12,7 @@
 #include "alloc-util.h"
 #include "ansi-color.h"
 #include "argv-util.h"
+#include "elf-build-id.h"
 #include "env-util.h"
 #include "errno-util.h"
 #include "extract-word.h"
@@ -703,9 +704,11 @@ static int log_do_header(
                 size_t size,
                 int level,
                 int error,
-                const char *file, int line, const char *func,
+                const char *file, int line, const char *func, const BuildIdRef *build_id,
                 const char *object_field, const char *object,
                 const char *extra_field, const char *extra) {
+
+        const char *id = BUILD_ID_TO_STRING(build_id);
         int r;
 
         error = IS_SYNTHETIC_ERRNO(error) ? 0 : ERRNO_VALUE(error);
@@ -717,6 +720,7 @@ static int log_do_header(
                      "%s%.256s%s"        /* CODE_FILE */
                      "%s%.*i%s"          /* CODE_LINE */
                      "%s%.256s%s"        /* CODE_FUNC */
+                     "%s%s%s"            /* CODE_BUILD_ID */
                      "%s%.*i%s"          /* ERRNO */
                      "%s%.256s%s"        /* object */
                      "%s%.256s%s"        /* extra */
@@ -733,6 +737,9 @@ static int log_do_header(
                      isempty(func) ? "" : "CODE_FUNC=",
                      isempty(func) ? "" : func,
                      isempty(func) ? "" : "\n",
+                     id ? "CODE_BUILD_ID=" : "",
+                     strempty(id),
+                     id ? "\n" : "",
                      error ? "ERRNO=" : "",
                      error ? 1 : 0, error,
                      error ? "\n" : "",
@@ -786,6 +793,7 @@ static int write_to_journal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
@@ -809,7 +817,7 @@ static int write_to_journal(
                 iovec_len = MIN(iovec_len, IOVEC_MAX);
         iovec = newa(struct iovec, iovec_len);
 
-        log_do_header(header, sizeof(header), level, error, file, line, func, object_field, object, extra_field, extra);
+        log_do_header(header, sizeof(header), level, error, file, line, func, build_id, object_field, object, extra_field, extra);
 
         iovec[n++] = IOVEC_MAKE_STRING(header);
         iovec[n++] = IOVEC_MAKE_STRING("MESSAGE=");
@@ -839,6 +847,7 @@ int log_dispatch_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
@@ -873,7 +882,7 @@ int log_dispatch_internal(
                                        LOG_TARGET_JOURNAL_OR_KMSG,
                                        LOG_TARGET_JOURNAL)) {
 
-                        k = write_to_journal(level, error, file, line, func, object_field, object, extra_field, extra, buffer);
+                        k = write_to_journal(level, error, file, line, func, build_id, object_field, object, extra_field, extra, buffer);
                         if (k < 0 && k != -EAGAIN)
                                 log_close_journal();
                 }
@@ -920,6 +929,7 @@ int log_dump_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 char *buffer) {
 
         PROTECT_ERRNO;
@@ -929,7 +939,7 @@ int log_dump_internal(
         if (_likely_(!log_level_is_enabled(level)))
                 return -ERRNO_VALUE(error);
 
-        return log_dispatch_internal(level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
+        return log_dispatch_internal(level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
 }
 
 int log_internalv(
@@ -938,6 +948,7 @@ int log_internalv(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format,
                 va_list ap) {
 
@@ -950,7 +961,7 @@ int log_internalv(
 
         (void) vsnprintf(buffer, sizeof buffer, format, ap);
 
-        return log_dispatch_internal(level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
+        return log_dispatch_internal(level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
 }
 
 int log_internal(
@@ -959,13 +970,14 @@ int log_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format, ...) {
 
         va_list ap;
         int r;
 
         va_start(ap, format);
-        r = log_internalv(level, error, file, line, func, format, ap);
+        r = log_internalv(level, error, file, line, func, build_id, format, ap);
         va_end(ap);
 
         return r;
@@ -977,6 +989,7 @@ int log_object_internalv(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
@@ -997,7 +1010,7 @@ int log_object_internalv(
         b = buffer = newa(char, LINE_MAX);
         (void) vsnprintf(b, LINE_MAX, format, ap);
 
-        return log_dispatch_internal(level, error, file, line, func,
+        return log_dispatch_internal(level, error, file, line, func, build_id,
                                      object_field, object, extra_field, extra, buffer);
 }
 
@@ -1007,6 +1020,7 @@ int log_object_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *object_field,
                 const char *object,
                 const char *extra_field,
@@ -1017,14 +1031,14 @@ int log_object_internal(
         int r;
 
         va_start(ap, format);
-        r = log_object_internalv(level, error, file, line, func, object_field, object, extra_field, extra, format, ap);
+        r = log_object_internalv(level, error, file, line, func, build_id, object_field, object, extra_field, extra, format, ap);
         va_end(ap);
 
         return r;
 }
 
-int log_oom_internal(int level, const char *file, int line, const char *func) {
-        return log_internal(level, ENOMEM, file, line, func, "Out of memory.");
+int log_oom_internal(int level, const char *file, int line, const char *func, const BuildIdRef *build_id) {
+        return log_internal(level, ENOMEM, file, line, func, build_id, "Out of memory.");
 }
 
 int log_format_iovec(
@@ -1075,6 +1089,7 @@ int log_struct_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format, ...) {
 
         char buf[LINE_MAX];
@@ -1115,7 +1130,7 @@ int log_struct_internal(
 
                         /* If the journal is available do structured logging.
                          * Do not report the errno if it is synthetic. */
-                        log_do_header(header, sizeof(header), level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL);
+                        log_do_header(header, sizeof(header), level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL);
                         iovec[n++] = IOVEC_MAKE_STRING(header);
 
                         va_start(ap, format);
@@ -1181,7 +1196,7 @@ int log_struct_internal(
                 return -ERRNO_VALUE(error);
         }
 
-        return log_dispatch_internal(level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buf + 8);
+        return log_dispatch_internal(level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buf + 8);
 }
 
 int log_struct_iovec_internal(
@@ -1190,6 +1205,7 @@ int log_struct_iovec_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const struct iovec input_iovec[],
                 size_t n_input_iovec) {
 
@@ -1222,7 +1238,7 @@ int log_struct_iovec_internal(
                         iovec_len = MIN(iovec_len, IOVEC_MAX);
                 iovec = newa(struct iovec, iovec_len);
 
-                log_do_header(header, sizeof(header), level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL);
+                log_do_header(header, sizeof(header), level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL);
 
                 iovec[n++] = IOVEC_MAKE_STRING(header);
                 for (size_t i = 0; i < n_input_iovec && n + 2 <= iovec_len; i++) {
@@ -1248,7 +1264,7 @@ int log_struct_iovec_internal(
                         m = strndupa_safe((char*) input_iovec[i].iov_base + STRLEN("MESSAGE="),
                                           input_iovec[i].iov_len - STRLEN("MESSAGE="));
 
-                        return log_dispatch_internal(level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, m);
+                        return log_dispatch_internal(level, error, file, line, func, build_id, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, m);
                 }
 
         /* Couldn't find MESSAGE=. */
@@ -1655,6 +1671,7 @@ int log_syntax_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *format, ...) {
 
         PROTECT_ERRNO;
@@ -1688,7 +1705,7 @@ int log_syntax_internal(
                         return log_struct_internal(
                                         level,
                                         error,
-                                        file, line, func,
+                                        file, line, func, build_id,
                                         LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                         LOG_ITEM("CONFIG_FILE=%s", config_file),
                                         LOG_ITEM("CONFIG_LINE=%u", config_line),
@@ -1699,7 +1716,7 @@ int log_syntax_internal(
                         return log_struct_internal(
                                         level,
                                         error,
-                                        file, line, func,
+                                        file, line, func, build_id,
                                         LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                         LOG_ITEM("CONFIG_FILE=%s", config_file),
                                         LOG_MESSAGE("%s: %s", config_file, buffer),
@@ -1709,7 +1726,7 @@ int log_syntax_internal(
                 return log_struct_internal(
                                 level,
                                 error,
-                                file, line, func,
+                                file, line, func, build_id,
                                 LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                 LOG_MESSAGE("%s: %s", unit, buffer),
                                 unit_fmt, unit,
@@ -1718,7 +1735,7 @@ int log_syntax_internal(
                 return log_struct_internal(
                                 level,
                                 error,
-                                file, line, func,
+                                file, line, func, build_id,
                                 LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                 LOG_MESSAGE("%s", buffer),
                                 NULL);
@@ -1732,6 +1749,7 @@ int log_syntax_invalid_utf8_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *rvalue) {
 
         PROTECT_ERRNO;
@@ -1741,7 +1759,7 @@ int log_syntax_invalid_utf8_internal(
                 p = utf8_escape_invalid(rvalue);
 
         return log_syntax_internal(unit, level, config_file, config_line,
-                                   SYNTHETIC_ERRNO(EINVAL), file, line, func,
+                                   SYNTHETIC_ERRNO(EINVAL), file, line, func, build_id,
                                    "String is not UTF-8 clean, ignoring assignment: %s", strna(p));
 }
 
@@ -1754,6 +1772,7 @@ int log_syntax_parse_error_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const BuildIdRef *build_id,
                 const char *lvalue,
                 const char *rvalue) {
 
@@ -1762,7 +1781,7 @@ int log_syntax_parse_error_internal(
 
         /* OOM is always handled as critical. */
         if (ERRNO_VALUE(error) == ENOMEM)
-                return log_oom_internal(LOG_ERR, file, line, func);
+                return log_oom_internal(LOG_ERR, file, line, func, build_id);
 
         if (rvalue && !utf8_is_valid(rvalue)) {
                 escaped = utf8_escape_invalid(rvalue);
@@ -1773,7 +1792,7 @@ int log_syntax_parse_error_internal(
         }
 
         log_syntax_internal(unit, critical ? LOG_ERR : LOG_WARNING, config_file, config_line, error,
-                            file, line, func,
+                            file, line, func, build_id,
                             "Failed to parse %s=%s%s%s%s%s",
                             strna(lvalue), strempty(escaped), strempty(rvalue),
                             critical ? "" : ", ignoring",
