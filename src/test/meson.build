@@ -94,6 +94,7 @@ simple_tests += files(
         'test-daemon.c',
         'test-data-fd-util.c',
         'test-date.c',
+        'test-debuginfod-util.c',
         'test-dev-setup.c',
         'test-device-nodes.c',
         'test-devnum-util.c',
