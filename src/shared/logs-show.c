@@ -10,6 +10,7 @@
 #include "sd-messages.h"
 
 #include "alloc-util.h"
+#include "env-util.h"
 #include "format-util.h"
 #include "glyph-util.h"
 #include "hashmap.h"
@@ -21,6 +22,7 @@
 #include "logs-show.h"
 #include "output-mode.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "pretty-print.h"
 #include "rlimit-util.h"
 #include "set.h"
@@ -203,6 +205,16 @@ static bool shall_print(const char *p, size_t l, OutputFlags flags) {
                 return false;
 
         return true;
+}
+
+static bool shall_print_refuse_nul(const char *p, size_t l, OutputFlags flags) {
+
+        /* Like shall_print() but makes sure the buffer has no embedded NUL byte */
+
+        if (memchr(p, 0, l))
+                return false;
+
+        return shall_print(p, l, flags);
 }
 
 static bool print_multiline(
@@ -568,6 +580,56 @@ static void parse_display_timestamps(
                 *ret_boot_id = boot_id;
 }
 
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(source_links_enabled, "SYSTEMD_JOURNAL_SOURCE_LINKS", /* default_value= */ false);
+
+static int source_get_base_url(char **ret) {
+        _cleanup_free_ char *u = NULL;
+        const char *e;
+
+        assert(ret);
+
+        /* Returns > 0 if there's a base URL to use, and 0 (and NULL) if there's none, i.e. if $DEBUGINFOD_URLS
+         * is set to an empty or invalid value. The latter should never get in the way of showing the logs. */
+
+        e = secure_getenv("DEBUGINFOD_URLS");
+        if (!e) {
+                u = strdup("https://debuginfod.elfutils.org/");
+                if (!u)
+                        return log_oom();
+
+                *ret = TAKE_PTR(u);
+                return 1;
+        }
+
+        e += strspn(e, WHITESPACE); /* skip leading whitespace */
+
+        u = strndup(e, strcspn(e, WHITESPACE)); /* cut out first URL, according to debuginfod(8) separator is spaces */
+        if (!u)
+                return log_oom();
+
+        if (!http_url_is_valid(u)) {
+                if (!isempty(u))
+                        log_debug("URL provided via $DEBUGINFOD_URLS not valid, not generating source links: %s", u);
+
+                *ret = NULL;
+                return 0;
+        }
+
+        if (!endswith(u, "/")) {
+                char *j;
+
+                /* Ensure URL ends in a slash */
+                j = strjoin(u, "/");
+                if (!j)
+                        return log_oom();
+
+                *ret = j;
+        } else
+                *ret = TAKE_PTR(u);
+
+        return 1;
+}
+
 static int output_short(
                 FILE *f,
                 sd_journal *j,
@@ -585,10 +647,12 @@ static int output_short(
         _cleanup_free_ char *hostname = NULL, *identifier = NULL, *comm = NULL, *pid = NULL, *fake_pid = NULL,
                 *message = NULL, *priority = NULL, *transport = NULL,
                 *config_file = NULL, *unit = NULL, *user_unit = NULL, *documentation_url = NULL,
-                *realtime = NULL, *monotonic = NULL, *boottime = NULL;
+                *realtime = NULL, *monotonic = NULL, *boottime = NULL,
+                *build_id = NULL, *code_file = NULL, *code_line = NULL;
         size_t hostname_len = 0, identifier_len = 0, comm_len = 0, pid_len = 0, fake_pid_len = 0, message_len = 0,
                 priority_len = 0, transport_len = 0, config_file_len = 0,
-                unit_len = 0, user_unit_len = 0, documentation_url_len = 0;
+                unit_len = 0, user_unit_len = 0, documentation_url_len = 0,
+                build_id_len = 0, code_file_len = 0, code_line_len = 0;
         triple_timestamp ts;
         dual_timestamp display_ts;
         sd_id128_t boot_id;
@@ -610,6 +674,9 @@ static int output_short(
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_REALTIME_TIMESTAMP=",  &realtime,          NULL                  ),
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_MONOTONIC_TIMESTAMP=", &monotonic,         NULL                  ),
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_BOOTTIME_TIMESTAMP=",  &boottime,          NULL                  ),
+                PARSE_FIELD_VEC_ENTRY("BUILD_ID=",                    &build_id,          &build_id_len         ),
+                PARSE_FIELD_VEC_ENTRY("CODE_FILE=",                   &code_file,         &code_file_len        ),
+                PARSE_FIELD_VEC_ENTRY("CODE_LINE=",                   &code_line,         &code_line_len        ),
         };
         size_t highlight_shifted[] = {highlight ? highlight[0] : 0, highlight ? highlight[1] : 0};
 
@@ -736,6 +803,41 @@ static int output_short(
                         if (terminal_urlify(c, glyph(GLYPH_EXTERNAL_LINK), &urlified) >= 0) {
                                 fputs(urlified, f);
                                 fputc(' ', f);
+                        }
+                }
+
+                if (source_links_enabled() &&
+                    build_id && shall_print_refuse_nul(build_id, build_id_len, flags) &&
+                    code_file && shall_print_refuse_nul(code_file, code_file_len, flags) &&
+                    code_line && shall_print_refuse_nul(code_line, code_line_len, flags)) {
+                        _cleanup_free_ char *base_url = NULL;
+
+                        r = source_get_base_url(&base_url);
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                _cleanup_free_ char *source_url = NULL, *urlified = NULL, *normalized = NULL, *text = NULL;
+                                const char *z;
+
+                                normalized = strdup(code_file);
+                                if (!normalized)
+                                        return log_oom();
+
+                                path_simplify(normalized);
+                                z = normalized + strspn(normalized, "/"); /* skip over initial slash */
+
+                                source_url = strjoin(base_url, "buildid/", build_id, "/source/", z, "#line=", code_line);
+                                if (!source_url)
+                                        return log_oom();
+
+                                text = strjoin("[", glyph(GLYPH_LIGHT_BULB), "]");
+                                if (!text)
+                                        return log_oom();
+
+                                if (terminal_urlify(source_url, text, &urlified) >= 0) {
+                                        fputs(urlified, f);
+                                        fputc(' ', f);
+                                }
                         }
                 }
         }
