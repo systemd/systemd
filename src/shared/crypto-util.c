@@ -909,7 +909,7 @@ int openssl_to_errno(unsigned long e) {
         }
 }
 
-int log_openssl_errors_internal(int level, const char *file, int line, const char *func, const char *format, ...) {
+int log_openssl_errors_internal(int level, const char *file, int line, const char *func, const BuildIdRef *build_id, const char *format, ...) {
         _cleanup_free_ char *prefix = NULL;
         va_list ap;
         int r;
@@ -937,11 +937,11 @@ int log_openssl_errors_internal(int level, const char *file, int line, const cha
                 if (ret == 0 || (ret == -ENOTRECOVERABLE && translated != -ENOTRECOVERABLE))
                         ret = translated;
 
-                log_internal(level, SYNTHETIC_ERRNO(translated), file, line, func, "%s: %s", prefix, buf);
+                log_internal(level, SYNTHETIC_ERRNO(translated), file, line, func, build_id, "%s: %s", prefix, buf);
         }
 
         if (ret == 0) /* The queue was empty. */
-                return log_internal(level, SYNTHETIC_ERRNO(ENOTRECOVERABLE), file, line, func, "%s: No OpenSSL errors.", prefix);
+                return log_internal(level, SYNTHETIC_ERRNO(ENOTRECOVERABLE), file, line, func, build_id, "%s: No OpenSSL errors.", prefix);
 
         return ret;
 }

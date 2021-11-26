@@ -39,8 +39,8 @@ _weak_ _hidden_ extern const BuildIdRef _elf_note_build_id[];
 #  define BUILD_ID_REF_SELF ((const BuildIdRef*) NULL)
 #endif
 
-_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func);
-_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func);
+_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func, const BuildIdRef *build_id);
+_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func, const BuildIdRef *build_id);
 
 #ifdef __COVERITY__
 
@@ -76,7 +76,7 @@ static inline int __coverity_check_and_return__(int condition) {
 #define assert_message_se(expr, message)                                \
         do {                                                            \
                 if (_unlikely_(!(expr)))                                \
-                        log_assert_failed(message, PROJECT_FILE, __LINE__, __func__); \
+                        log_assert_failed(message, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF); \
         } while (false)
 
 #endif  /* __COVERITY__ */
@@ -92,7 +92,7 @@ static inline int __coverity_check_and_return__(int condition) {
 #endif
 
 #define assert_not_reached()                                            \
-        log_assert_failed_unreachable(PROJECT_FILE, __LINE__, __func__)
+        log_assert_failed_unreachable(PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF)
 
 #endif
 

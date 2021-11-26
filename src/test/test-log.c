@@ -196,6 +196,7 @@ static void test_long_lines(void) {
                             X1000("abcd_") ".txt",
                             1000000,
                             X1000("fff") "unc",
+                            BUILD_ID_REF_SELF,
                             "OBJECT=",
                             X1000("obj_") "ect",
                             "EXTRA=",
