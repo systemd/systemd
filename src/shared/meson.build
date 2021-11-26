@@ -485,7 +485,7 @@ libshared = shared_library(
         c_args : ['-fvisibility=default'],
         link_args : ['-shared',
                      '-Wl,--version-script=' + libshared_sym_path],
-        link_depends : libshared_sym,
+        link_depends : [libshared_sym, build_id_ld],
         link_whole : [libc_wrapper_static,
                       libshared_static,
                       libbasic_static,
