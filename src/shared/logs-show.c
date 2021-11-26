@@ -10,6 +10,8 @@
 #include "sd-messages.h"
 
 #include "alloc-util.h"
+#include "env-util.h"
+#include "extract-word.h"
 #include "format-util.h"
 #include "glyph-util.h"
 #include "hashmap.h"
@@ -21,6 +23,7 @@
 #include "logs-show.h"
 #include "output-mode.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "pretty-print.h"
 #include "rlimit-util.h"
 #include "set.h"
@@ -568,6 +571,104 @@ static void parse_display_timestamps(
                 *ret_boot_id = boot_id;
 }
 
+DEFINE_PRIVATE_GETENV_BOOL_CACHED(source_links_enabled, "SYSTEMD_JOURNAL_SOURCE_LINKS", /* default_value= */ false);
+
+static int source_get_base_url(char **ret) {
+        int r;
+
+        assert(ret);
+
+        /* Returns > 0 if there's a base URL to use, and 0 (and NULL) if there's none, i.e. if $DEBUGINFOD_URLS
+         * (or the default picked at build time, if that's not set) contains no valid URL. The latter should
+         * never get in the way of showing the logs. */
+
+        const char *e = secure_getenv("DEBUGINFOD_URLS") ?: DEFAULT_DEBUGINFOD_URL;
+
+        /* This is a whitespace separated list, which besides URLs may also contain policy tags such as
+         * "ima:enforcing", see debuginfod-client-config(7). Use the first URL. */
+        for (const char *p = e;;) {
+                _cleanup_free_ char *word = NULL;
+
+                r = extract_first_word(&p, &word, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to parse list of debuginfod servers: %m");
+                if (r == 0)
+                        break;
+
+                if (!http_url_is_valid(word))
+                        continue;
+
+                if (!endswith(word, "/") && !strextend(&word, "/"))
+                        return log_oom();
+
+                *ret = TAKE_PTR(word);
+                return 1;
+        }
+
+        /* We are called for each log message shown, hence log this only once */
+        log_once(LOG_DEBUG, "No valid debuginfod server URL in '%s', not generating source links.", e);
+
+        *ret = NULL;
+        return 0;
+}
+
+static int source_get_url(const char *build_id, char *code_file, const char *code_line, char **ret) {
+        _cleanup_free_ char *base_url = NULL, *url = NULL;
+        int r;
+
+        assert(ret);
+
+        /* Generates a URL for the specified source code location. Returns 0 (and NULL) if that's not possible.
+         * Note that the fields are controlled by whoever generated the log message, hence validate them. This
+         * modifies code_file. */
+
+        if (isempty(build_id) || !in_charset(build_id, HEXDIGITS) ||
+            isempty(code_line) || !in_charset(code_line, DIGITS) ||
+            isempty(code_file) || !path_is_normalized(path_simplify(code_file))) {
+                *ret = NULL;
+                return 0;
+        }
+
+        r = source_get_base_url(&base_url);
+        if (r < 0)
+                return r;
+        if (r == 0) {
+                *ret = NULL;
+                return 0;
+        }
+
+        /* Note that debuginfod currently insists on the full source path as recorded in the debug information,
+         * i.e. including the compilation directory. We don't know that one, since CODE_FILE= is relative to the
+         * root of the source tree for our own messages. Once debuginfod supports queries by partial path we
+         * should switch to that, see https://sourceware.org/bugzilla/show_bug.cgi?id=27669. */
+        url = strjoin(base_url, "buildid/", build_id, "/source");
+        if (!url)
+                return log_oom();
+
+        for (const char *p = code_file;;) {
+                _cleanup_free_ char *component = NULL, *escaped = NULL;
+
+                r = extract_first_word(&p, &component, "/", EXTRACT_RETAIN_ESCAPE);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to split source file path: %m");
+                if (r == 0)
+                        break;
+
+                escaped = urlescape(component);
+                if (!escaped)
+                        return log_oom();
+
+                if (!strextend(&url, "/", escaped))
+                        return log_oom();
+        }
+
+        if (!strextend(&url, "#line=", code_line))
+                return log_oom();
+
+        *ret = TAKE_PTR(url);
+        return 1;
+}
+
 static int output_short(
                 FILE *f,
                 sd_journal *j,
@@ -585,10 +686,12 @@ static int output_short(
         _cleanup_free_ char *hostname = NULL, *identifier = NULL, *comm = NULL, *pid = NULL, *fake_pid = NULL,
                 *message = NULL, *priority = NULL, *transport = NULL,
                 *config_file = NULL, *unit = NULL, *user_unit = NULL, *documentation_url = NULL,
-                *realtime = NULL, *monotonic = NULL, *boottime = NULL;
+                *realtime = NULL, *monotonic = NULL, *boottime = NULL,
+                *build_id = NULL, *code_file = NULL, *code_line = NULL;
         size_t hostname_len = 0, identifier_len = 0, comm_len = 0, pid_len = 0, fake_pid_len = 0, message_len = 0,
                 priority_len = 0, transport_len = 0, config_file_len = 0,
-                unit_len = 0, user_unit_len = 0, documentation_url_len = 0;
+                unit_len = 0, user_unit_len = 0, documentation_url_len = 0,
+                build_id_len = 0, code_file_len = 0, code_line_len = 0;
         triple_timestamp ts;
         dual_timestamp display_ts;
         sd_id128_t boot_id;
@@ -611,6 +714,11 @@ static int output_short(
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_MONOTONIC_TIMESTAMP=", &monotonic,         NULL                  ),
                 PARSE_FIELD_VEC_ENTRY("_SOURCE_BOOTTIME_TIMESTAMP=",  &boottime,          NULL                  ),
         };
+        const ParseFieldVec source_fields[] = {
+                PARSE_FIELD_VEC_ENTRY("CODE_BUILD_ID=", &build_id,  &build_id_len ),
+                PARSE_FIELD_VEC_ENTRY("CODE_FILE=",     &code_file, &code_file_len),
+                PARSE_FIELD_VEC_ENTRY("CODE_LINE=",     &code_line, &code_line_len),
+        };
         size_t highlight_shifted[] = {highlight ? highlight[0] : 0, highlight ? highlight[1] : 0};
 
         assert(f);
@@ -618,10 +726,19 @@ static int output_short(
         assert(previous_display_ts);
         assert(previous_boot_id);
 
+        /* Only collect the fields we need for source links if we are going to show them */
+        bool show_source_links = urlify_enabled() && source_links_enabled();
+
         JOURNAL_FOREACH_DATA_RETVAL(j, data, length, r) {
                 r = parse_fieldv(data, length, fields, ELEMENTSOF(fields));
                 if (r < 0)
                         return r;
+
+                if (show_source_links) {
+                        r = parse_fieldv(data, length, source_fields, ELEMENTSOF(source_fields));
+                        if (r < 0)
+                                return r;
+                }
         }
         if (ERRNO_IS_NEG_JOURNAL_CORRUPTION(r)) {
                 log_debug_errno(r, "Skipping message we can't read: %m");
@@ -736,6 +853,28 @@ static int output_short(
                         if (terminal_urlify(c, glyph(GLYPH_EXTERNAL_LINK), &urlified) >= 0) {
                                 fputs(urlified, f);
                                 fputc(' ', f);
+                        }
+                }
+
+                if (show_source_links &&
+                    strlen_ptr(build_id) == build_id_len && /* Refuse embedded NUL bytes */
+                    strlen_ptr(code_file) == code_file_len &&
+                    strlen_ptr(code_line) == code_line_len) {
+                        _cleanup_free_ char *source_url = NULL, *urlified = NULL;
+
+                        r = source_get_url(build_id, code_file, code_line, &source_url);
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                const char *text = strjoina("[", glyph(GLYPH_LIGHT_BULB), "]");
+
+                                /* If the URL is not suitable for a link we'd get the plain text back, show
+                                 * nothing in that case. */
+                                if (terminal_urlify(source_url, text, &urlified) >= 0 && !streq(urlified, text)) {
+                                        fputs(urlified, f);
+                                        fputc(' ', f);
+                                        n += utf8_console_width(text) + 1;
+                                }
                         }
                 }
         }
