@@ -91,6 +91,18 @@
     <citerefentry><refentrytitle>systemd-sleep.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
     </para>
 
+    <para>Before any hooks are run, the kernel's wakeup event counter is read from and written back to
+    <filename>/sys/power/wakeup_count</filename>. This arms the kernel so that any wakeup event (such as a
+    key press on a keyboard or an RTC alarm that is configured to wake the system) registered from this point
+    on, up until the system is actually asleep, aborts the sleep transition, exactly as if the event had
+    arrived while the system was already asleep. If a wakeup event is registered before the counter could be
+    written back, the sleep operation is skipped altogether and no hooks are run. If it is registered later,
+    the kernel aborts the transition. In both cases the service exits successfully, i.e. this is
+    treated like a wakeup from sleep that happened right away, and in <literal>suspend-then-hibernate</literal>
+    mode like any other manual wakeup. Reading the counter blocks while the kernel is still processing a
+    wakeup event. If this takes longer than a few seconds, or if the counter is not available, the sleep
+    operation proceeds without this protection.</para>
+
     <para>Note that by default these services freeze <filename>user.slice</filename> while they run. This prevents
     the execution of any process in any of the user sessions while the system is entering into and resuming from
     sleep. Thus, this prevents the hooks in <filename>/usr/lib/systemd/system-sleep/</filename>, or any other process
