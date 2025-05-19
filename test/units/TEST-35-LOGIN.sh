@@ -720,7 +720,7 @@ testcase_session_properties() {
 }
 
 testcase_list_users_sessions_seats() {
-    local path seat
+    local path seat session
 
     if [[ ! -c /dev/tty2 ]]; then
         echo "/dev/tty2 does not exist, skipping test ${FUNCNAME[0]}."
@@ -746,6 +746,11 @@ testcase_list_users_sessions_seats() {
     assert_eq "$(loginctl list-sessions --no-legend | grep -v manager | awk '$3 == "logind-test-user" { print $9 }')" '-'
 
     loginctl list-seats --no-legend | grep -Fw "${seat?}" >/dev/null
+
+    # The lists in the seat state files are only read by sd-login, hence check them explicitly
+    session=$(loginctl list-sessions --no-legend | grep -v manager | awk '$3 == "logind-test-user" { print $1 }')
+    grep -E "^SESSIONS=\"(.* )?$session( .*)?\"$" "/run/systemd/seats/$seat" >/dev/null
+    grep -E "^UIDS=\"(.* )?$(id -ru logind-test-user)( .*)?\"$" "/run/systemd/seats/$seat" >/dev/null
 
     assert_eq "$(loginctl list-users --no-legend | awk '$2 == "logind-test-user" { print $1 }')" "$(id -ru logind-test-user)"
     assert_eq "$(loginctl list-users --no-legend | awk '$2 == "logind-test-user" { print $3 }')" no
@@ -1455,7 +1460,7 @@ EOF
 }
 
 testcase_restart() {
-    local classes unit c session
+    local classes unit c session uid
 
     classes='user user-early user-incomplete greeter lock-screen background background-light manager manager-early'
 
@@ -1472,6 +1477,12 @@ testcase_restart() {
     # (Pick a class of which there's only one session.)
     session=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "background-light" { print $1 }')
     assert_eq "$(loginctl show-session "$session" -P ExtraDeviceAccess)" 'foo baz'
+
+    # Lists in the state files must be quoted, i.e. a shell must be able to read them, too.
+    grep -Fx 'EXTRA_DEVICE_ACCESS="foo baz"' "/run/systemd/sessions/$session" >/dev/null
+    uid=$(id -u logind-test-user)
+    # shellcheck disable=SC1090
+    (. "/run/systemd/users/$uid"; [[ " $SESSIONS " == *" $session "* ]])
 
     for c in $classes; do
         unit="user-sleeper-$c.service"
