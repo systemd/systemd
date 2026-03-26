@@ -149,9 +149,19 @@ typedef struct BootEntry {
         bool default_profile; /* If true, this is the first profile of a UKI that is not hidden (and doesn't require confirmation), which may be auto-selected */
 } BootEntry;
 
+/* Contiguous run of at least 5 entries sharing the same sort-key and machine ID; when collapsed only
+ * the first entry in sort order plus the EFI and config defaults (if they belong to the group) are
+ * visible. */
+typedef struct EntryGroup {
+        size_t start; /* Inclusive start index in config->entries[]. */
+        size_t end;   /* Exclusive end index in config->entries[]. */
+} EntryGroup;
+
 typedef struct {
         BootEntry **entries;
         size_t n_entries;
+        EntryGroup *groups; /* List of groups found for the entry list */
+        size_t n_groups;
         size_t idx_default;
         size_t idx_default_efivar;
         uint64_t timeout_sec; /* Actual timeout used (efi_main() override > smbios > efivar > config). */
@@ -518,6 +528,314 @@ static bool config_has_os_entries(const Config *config) {
         return false;
 }
 
+typedef enum MenuItemKind {
+        MENU_ITEM_ENTRY, /* actual boot entry */
+        MENU_ITEM_GROUP_TOGGLE, /* entry to expand/collapse a group */
+} MenuItemKind;
+
+/* A transient visible menu row built for the current menu mode.
+ *
+ * The union's meaning is determined by the kind, so consumers must check the kind before
+ * dereferencing. */
+typedef struct MenuItem {
+        union {
+                size_t entry_index; /* Index into config->entries[] for MENU_ITEM_ENTRY. */
+                size_t group_index; /* Index into config->groups[] for MENU_ITEM_GROUP_TOGGLE. */
+        };
+        MenuItemKind kind;
+        const char16_t *pipe; /* Optional connector symbol. */
+} MenuItem;
+
+/* Make room for one more menu row. */
+static void menu_item_reserve(MenuItem **items, size_t *n_items) {
+        assert(items);
+        assert(n_items);
+
+        if ((*n_items & 15) == 0)
+                *items = xrealloc(*items, sizeof(MenuItem) * *n_items, sizeof(MenuItem) * (*n_items + 16));
+}
+
+static void menu_item_append_entry(
+                MenuItem **items,
+                size_t *n_items,
+                size_t entry_index,
+                const char16_t *pipe) {
+        assert(items);
+        assert(n_items);
+        assert(pipe);
+
+        menu_item_reserve(items, n_items);
+
+        (*items)[(*n_items)++] = (MenuItem) {
+                .entry_index = entry_index,
+                .kind = MENU_ITEM_ENTRY,
+                .pipe = pipe,
+        };
+}
+
+static void menu_item_append_plain(MenuItem **items, size_t *n_items, size_t entry_index) {
+        menu_item_append_entry(items, n_items, entry_index, /* pipe= */ u"");
+}
+
+static void menu_item_append_group_toggle(
+                MenuItem **items,
+                size_t *n_items,
+                size_t group_index,
+                const char16_t *pipe) {
+        assert(items);
+        assert(n_items);
+        assert(pipe);
+
+        menu_item_reserve(items, n_items);
+
+        (*items)[(*n_items)++] = (MenuItem) {
+                .group_index = group_index,
+                .kind = MENU_ITEM_GROUP_TOGGLE,
+                .pipe = pipe,
+        };
+}
+
+static size_t menu_default_index(const Config *config) {
+        assert(config);
+
+        /* Only the entry that was explicitly saved as default in an EFI variable gets the ► marker;
+         * the config-file default is surfaced in collapsed groups too, but is never decorated. */
+        if (config->idx_default_efivar >= config->n_entries)
+                return IDX_INVALID;
+
+        return config->idx_default_efivar;
+}
+
+/* IDX_INVALID and any other out-of-range index never matches. */
+static bool entry_index_in_group(size_t idx, const EntryGroup *group) {
+        assert(group);
+
+        return idx >= group->start && idx < group->end;
+}
+
+static void menu_items_append_group(
+                const Config *config,
+                size_t group_index,
+                const EntryGroup *group,
+                size_t expanded_group_idx,
+                MenuItem **items,
+                size_t *n_items) {
+        const char16_t *pipe_start, *pipe_middle, *pipe_end;
+        size_t default_idx;
+        size_t visible_default_idx = IDX_INVALID, visible_config_default_idx = IDX_INVALID;
+        bool expanded;
+
+        assert(config);
+        assert(group);
+        assert(items);
+        assert(n_items);
+
+        expanded = group_index == expanded_group_idx;
+        pipe_start = unicode_supported() ? u"┌" : u"+";
+        pipe_middle = unicode_supported() ? u"│" : u"|";
+        pipe_end = unicode_supported() ? u"└" : u"`";
+
+        /* Collapsed groups show the first entry in sort order first, plus the EFI default and the
+         * config default if they are other members of the group and differ from each other. This
+         * keeps the entry that will be booted when the timeout expires visible even when the group
+         * is collapsed. */
+        default_idx = menu_default_index(config);
+        if (default_idx != group->start && entry_index_in_group(default_idx, group))
+                visible_default_idx = default_idx;
+
+        if (config->idx_default != group->start && config->idx_default != visible_default_idx &&
+            entry_index_in_group(config->idx_default, group))
+                visible_config_default_idx = config->idx_default;
+
+        /* The last row shown when the group is expanded: walk back from the end until we find one that
+         * is not one of the surfaced defaults. At most two rows are surfaced and the group has at least
+         * 5 entries, so this always lands on a visible member. */
+        size_t last_visible_member = group->end - 1;
+        while (last_visible_member == visible_default_idx ||
+               last_visible_member == visible_config_default_idx)
+                last_visible_member--;
+
+        menu_item_append_plain(items, n_items, group->start);
+        if (visible_default_idx != IDX_INVALID)
+                menu_item_append_plain(items, n_items, visible_default_idx);
+        if (visible_config_default_idx != IDX_INVALID)
+                menu_item_append_plain(items, n_items, visible_config_default_idx);
+
+        menu_item_append_group_toggle(items, n_items, group_index, expanded ? pipe_start : u"");
+
+        if (expanded)
+                for (size_t j = group->start + 1; j < group->end; j++) {
+                        if (j == visible_default_idx || j == visible_config_default_idx)
+                                continue;
+
+                        menu_item_append_entry(
+                                        items,
+                                        n_items,
+                                        j,
+                                        j == last_visible_member ? pipe_end : pipe_middle);
+                }
+}
+
+static void menu_items_build(
+                const Config *config,
+                size_t expanded_group_idx,
+                MenuItem **ret_items,
+                size_t *ret_n_items) {
+        MenuItem *items = NULL;
+        size_t n_items = 0;
+        size_t group_idx = 0;
+
+        assert(config);
+        assert(ret_items);
+        assert(ret_n_items);
+
+        for (size_t i = 0; i < config->n_entries; i++) {
+                const EntryGroup *group = NULL;
+
+                /* config->groups[] is sorted by .start and contains non-overlapping runs, so we
+                 * can walk it in lockstep with config->entries[] while building visible menu rows. */
+                if (group_idx < config->n_groups && config->groups[group_idx].start == i)
+                        group = &config->groups[group_idx];
+
+                if (!group) {
+                        menu_item_append_plain(&items, &n_items, i);
+                        continue;
+                }
+
+                menu_items_append_group(config, group_idx, group, expanded_group_idx, &items, &n_items);
+                i = group->end - 1;
+                group_idx++;
+        }
+
+        *ret_items = items;
+        *ret_n_items = n_items;
+}
+
+static size_t menu_item_index(const MenuItem *item) {
+        assert(item);
+
+        return item->kind == MENU_ITEM_ENTRY ? item->entry_index : item->group_index;
+}
+
+static size_t menu_index_for_item(const MenuItem *items, size_t n_items, MenuItemKind kind, size_t index) {
+        assert(items || n_items == 0);
+
+        for (size_t i = 0; i < n_items; i++) {
+                if (items[i].kind != kind)
+                        continue;
+
+                if (menu_item_index(&items[i]) == index)
+                        return i;
+        }
+
+        return IDX_INVALID;
+}
+
+static char16_t menu_item_key(const Config *config, const MenuItem *item) {
+        assert(config);
+        assert(item);
+
+        if (item->kind != MENU_ITEM_ENTRY)
+                return 0;
+
+        return config->entries[item->entry_index]->key;
+}
+
+static const char16_t *menu_item_title(
+                const Config *config,
+                const MenuItem *item,
+                size_t expanded_group_idx) {
+        assert(config);
+        assert(item);
+
+        if (item->kind == MENU_ITEM_ENTRY)
+                return config->entries[item->entry_index]->title_show;
+
+        return item->group_index == expanded_group_idx ? u"Show Less..." : u"Show More...";
+}
+
+static size_t menu_default_highlight(const Config *config, const MenuItem *items, size_t n_items) {
+        size_t default_idx;
+
+        assert(config);
+        assert(items || n_items == 0);
+
+        default_idx = menu_default_index(config);
+        if (default_idx == IDX_INVALID)
+                return IDX_INVALID;
+
+        /* The default entry is always visible: ungrouped entries are plain rows, and grouped ones are
+         * surfaced in front of the toggle even when their group is collapsed. */
+        return menu_index_for_item(items, n_items, MENU_ITEM_ENTRY, default_idx);
+}
+
+static bool menu_highlighted_entry_index(const MenuItem *items, size_t idx_highlight, size_t *ret_idx) {
+        assert(items);
+        assert(ret_idx);
+
+        if (items[idx_highlight].kind != MENU_ITEM_ENTRY)
+                return false;
+
+        *ret_idx = items[idx_highlight].entry_index;
+        return true;
+}
+
+typedef struct MenuLayout {
+        size_t x;
+        size_t line_width;
+        size_t pipe_width;
+        size_t marker_width;
+        size_t marker_gap;
+} MenuLayout;
+
+/* print a single row in the boot menu */
+static void menu_print_item(
+                const Config *config,
+                const MenuLayout *layout,
+                const MenuItem *item,
+                size_t expanded_group_idx,
+                size_t item_index,
+                size_t default_highlight,
+                size_t y,
+                size_t attr,
+                const char16_t *blankline) {
+        const char16_t *title;
+        size_t content_width, width, padding, print_width;
+
+        assert(config);
+        assert(layout);
+        assert(item);
+        assert(blankline);
+
+        print_at(layout->x, y, attr, blankline);
+
+        title = menu_item_title(config, item, expanded_group_idx);
+        content_width = layout->line_width - layout->marker_width - layout->marker_gap - layout->pipe_width;
+        width = content_width - MIN(strlen16(title), content_width);
+        padding = width / 2;
+        print_width = MIN(strlen16(title), content_width - padding * 2);
+
+        assert(padding <= INT_MAX);
+        assert(print_width <= INT_MAX);
+
+        if (!isempty(item->pipe))
+                print_at(layout->x + layout->marker_width + layout->marker_gap, y, attr, item->pipe);
+
+        if (print_width > 0) {
+                char16_t title_buf[print_width + 1];
+
+                for (size_t i = 0; i < print_width; i++)
+                        title_buf[i] = title[i];
+                title_buf[print_width] = 0;
+
+                print_at(layout->x + layout->marker_width + layout->marker_gap + layout->pipe_width +
+                                 padding, y, attr, title_buf);
+        }
+
+        if (item_index == default_highlight)
+                print_at(layout->x, y, attr, unicode_supported() ? u" ►" : u"=>");
+}
+
 static bool menu_run(
                 Config *config,
                 BootEntry **chosen_entry,
@@ -528,13 +846,19 @@ static bool menu_run(
 
         EFI_STATUS err;
         size_t visible_max = 0;
-        size_t idx_highlight = config->idx_default, idx_highlight_prev = 0;
+        size_t expanded_group_idx = IDX_INVALID;
+        MenuItemKind highlighted_kind = MENU_ITEM_ENTRY;
+        size_t highlighted_index = config->idx_default;
+        size_t idx_highlight = 0, idx_highlight_prev = 0;
         size_t idx, idx_first = 0, idx_last = 0;
         bool new_mode = true, clear = true;
         bool refresh = true, highlight = false;
         size_t x_start = 0, y_start = 0, y_status = 0, x_max, y_max;
-        _cleanup_strv_free_ char16_t **lines = NULL;
+        MenuLayout layout = {};
+        _cleanup_free_ MenuItem *items = NULL;
+        size_t n_items = 0;
         _cleanup_free_ char16_t *clearline = NULL, *separator = NULL, *status = NULL;
+        const char16_t *blankrow = NULL;
         uint64_t timeout_efivar_saved = config->timeout_sec_efivar,
                 timeout_remain = config->timeout_sec == TIMEOUT_MENU_FORCE ? 0 : config->timeout_sec;
         int64_t console_mode_initial = ST->ConOut->Mode->Mode, console_mode_efivar_saved = config->console_mode_efivar;
@@ -570,12 +894,59 @@ static bool menu_run(
         if (!have_os)
                 status = xstrdup16(u"No operating system boot entries found.");
 
-        size_t line_width = 0, entry_padding = 3;
+        size_t entry_padding = 3;
+        layout.marker_width = 2;
+        layout.marker_gap = 1;
         while (IN_SET(action, ACTION_CONTINUE, ACTION_FIRMWARE_SETUP)) {
                 uint64_t key;
+                bool digit_jump = false;
 
                 if (new_mode) {
                         console_query_mode(&x_max, &y_max);
+
+                        items = mfree(items);
+                        n_items = 0;
+                        menu_items_build(config, expanded_group_idx, &items, &n_items);
+
+                                                idx_highlight = menu_index_for_item(
+                                                                items,
+                                                                n_items,
+                                                                highlighted_kind,
+                                                                highlighted_index);
+
+                        /* The highlighted entry is not visible, e.g. because acting on it moved it into
+                         * a collapsed group. Expand the group it belongs to and rebuild the item list,
+                         * so that the previously highlighted entry stays visible and highlighted. We
+                         * only ever retry once: expanded groups always show all their members, so a
+                         * second rebuild could not resolve anything that the first one didn't. */
+                        if (idx_highlight == IDX_INVALID && highlighted_kind == MENU_ITEM_ENTRY) {
+                                size_t group = IDX_INVALID;
+
+                                for (size_t g = 0; g < config->n_groups; g++)
+                                        if (entry_index_in_group(highlighted_index, &config->groups[g])) {
+                                                group = g;
+                                                break;
+                                        }
+
+                                if (group != IDX_INVALID && group != expanded_group_idx) {
+                                        expanded_group_idx = group;
+
+                                        items = mfree(items);
+                                        n_items = 0;
+                                        menu_items_build(config, expanded_group_idx, &items, &n_items);
+
+                                        idx_highlight = menu_index_for_item(
+                                                        items,
+                                                        n_items,
+                                                        highlighted_kind,
+                                                        highlighted_index);
+                                }
+                        }
+
+                        /* The highlighted row could not be restored at all (e.g. stale indices), so
+                         * fall back to the first visible row rather than giving up on the menu. */
+                        if (idx_highlight == IDX_INVALID && n_items > 0)
+                                idx_highlight = 0;
 
                         /* account for padding+status */
                         visible_max = y_max - 2;
@@ -584,59 +955,43 @@ static bool menu_run(
                         * sure that idx_highlight is centered, but not if we are close to the
                         * beginning/end of the entry list. Otherwise we would have a half-empty
                         * screen. */
-                        if (config->n_entries <= visible_max || idx_highlight <= visible_max / 2)
+                        if (n_items <= visible_max || idx_highlight <= visible_max / 2)
                                 idx_first = 0;
-                        else if (idx_highlight >= config->n_entries - (visible_max / 2))
-                                idx_first = config->n_entries - visible_max;
+                        else if (idx_highlight >= n_items - (visible_max / 2))
+                                idx_first = n_items - visible_max;
                         else
                                 idx_first = idx_highlight - (visible_max / 2);
                         idx_last = idx_first + visible_max - 1;
 
+                        layout.pipe_width = 0;
                         /* length of the longest entry */
-                        line_width = 0;
-                        for (size_t i = 0; i < config->n_entries; i++)
-                                line_width = MAX(line_width, strlen16(config->entries[i]->title_show));
-                        line_width = MIN(line_width + 2 * entry_padding, x_max);
+                        layout.line_width = 0;
+                        for (size_t i = 0; i < n_items; i++) {
+                                layout.pipe_width = MAX(layout.pipe_width, strlen16(items[i].pipe));
+                                layout.line_width = MAX(
+                                                layout.line_width,
+                                                strlen16(menu_item_title(config,
+                                                                 &items[i],
+                                                                 expanded_group_idx)));
+                        }
+                        layout.line_width = MIN(
+                                        layout.line_width + layout.marker_width + layout.marker_gap +
+                                        layout.pipe_width + 2 * entry_padding,
+                                        x_max);
 
                         /* offsets to center the entries on the screen */
-                        x_start = (x_max - (line_width)) / 2;
-                        if (config->n_entries < visible_max)
-                                y_start = ((visible_max - config->n_entries) / 2) + 1;
+                        x_start = (x_max - (layout.line_width)) / 2;
+                        layout.x = x_start;
+                        if (n_items < visible_max)
+                                y_start = ((visible_max - n_items) / 2) + 1;
                         else
                                 y_start = 0;
 
                         /* Put status line after the entry list, but give it some breathing room. */
-                        y_status = MIN(y_start + MIN(visible_max, config->n_entries) + 1, y_max - 1);
+                        y_status = MIN(y_start + MIN(visible_max, n_items) + 1, y_max - 1);
 
-                        lines = strv_free(lines);
                         clearline = mfree(clearline);
                         separator = mfree(separator);
-
-                        /* menu entries title lines */
-                        lines = xnew(char16_t *, config->n_entries + 1);
-
-                        for (size_t i = 0; i < config->n_entries; i++) {
-                                size_t width = line_width - MIN(strlen16(config->entries[i]->title_show), line_width);
-                                size_t padding = width / 2;
-                                bool odd = width % 2;
-
-                                /* Make sure there is space for => */
-                                padding = MAX((size_t) 2, padding);
-
-                                size_t print_width = MIN(
-                                                strlen16(config->entries[i]->title_show),
-                                                line_width - padding * 2);
-
-                                assert((padding + 1) <= INT_MAX);
-                                assert(print_width <= INT_MAX);
-
-                                lines[i] = xasprintf(
-                                                "%*ls%.*ls%*ls",
-                                                (int) padding, u"",
-                                                (int) print_width, config->entries[i]->title_show,
-                                                odd ? (int) (padding + 1) : (int) padding, u"");
-                        }
-                        lines[config->n_entries] = NULL;
 
                         clearline = xnew(char16_t, x_max + 1);
                         separator = xnew(char16_t, x_max + 1);
@@ -646,6 +1001,7 @@ static bool menu_run(
                         }
                         clearline[x_max] = 0;
                         separator[x_max] = 0;
+                        blankrow = clearline + x_max - layout.line_width;
 
                         new_mode = false;
                         clear = true;
@@ -658,30 +1014,48 @@ static bool menu_run(
                 }
 
                 if (refresh) {
-                        for (size_t i = idx_first; i <= idx_last && i < config->n_entries; i++) {
-                                print_at(x_start, y_start + i - idx_first,
-                                         i == idx_highlight ? COLOR_HIGHLIGHT : COLOR_ENTRY,
-                                         lines[i]);
-                                if (i == config->idx_default_efivar)
-                                        print_at(x_start,
-                                                 y_start + i - idx_first,
-                                                 i == idx_highlight ? COLOR_HIGHLIGHT : COLOR_ENTRY,
-                                                 unicode_supported() ? u" ►" : u"=>");
+                        size_t default_highlight = menu_default_highlight(config, items, n_items);
+
+                        for (size_t i = idx_first; i <= idx_last && i < n_items; i++) {
+                                size_t y_item = y_start + i - idx_first;
+
+                                menu_print_item(
+                                                config,
+                                                &layout,
+                                                &items[i],
+                                                expanded_group_idx,
+                                                i,
+                                                default_highlight,
+                                                y_item,
+                                                i == idx_highlight ? COLOR_HIGHLIGHT : COLOR_ENTRY,
+                                                blankrow);
                         }
                         refresh = false;
                 } else if (highlight) {
-                        print_at(x_start, y_start + idx_highlight_prev - idx_first, COLOR_ENTRY, lines[idx_highlight_prev]);
-                        print_at(x_start, y_start + idx_highlight - idx_first, COLOR_HIGHLIGHT, lines[idx_highlight]);
-                        if (idx_highlight_prev == config->idx_default_efivar)
-                                print_at(x_start,
-                                         y_start + idx_highlight_prev - idx_first,
-                                         COLOR_ENTRY,
-                                         unicode_supported() ? u" ►" : u"=>");
-                        if (idx_highlight == config->idx_default_efivar)
-                                print_at(x_start,
-                                         y_start + idx_highlight - idx_first,
-                                         COLOR_HIGHLIGHT,
-                                         unicode_supported() ? u" ►" : u"=>");
+                        size_t default_highlight = menu_default_highlight(config, items, n_items);
+                        size_t y_prev = y_start + idx_highlight_prev - idx_first;
+                        size_t y_current = y_start + idx_highlight - idx_first;
+
+                        menu_print_item(
+                                        config,
+                                        &layout,
+                                        &items[idx_highlight_prev],
+                                        expanded_group_idx,
+                                        idx_highlight_prev,
+                                        default_highlight,
+                                        y_prev,
+                                        COLOR_ENTRY,
+                                        blankrow);
+                        menu_print_item(
+                                        config,
+                                        &layout,
+                                        &items[idx_highlight],
+                                        expanded_group_idx,
+                                        idx_highlight,
+                                        default_highlight,
+                                        y_current,
+                                        COLOR_HIGHLIGHT,
+                                        blankrow);
                         highlight = false;
                 }
 
@@ -702,7 +1076,7 @@ static bool menu_run(
                         ST->ConOut->OutputString(ST->ConOut, status);
                         ST->ConOut->OutputString(ST->ConOut, clearline + 1 + x + len);
 
-                        len = MIN(MAX(len, line_width) + 2 * entry_padding, x_max);
+                        len = MIN(MAX(len, layout.line_width) + 2 * entry_padding, x_max);
                         x = (x_max - len) / 2;
                         print_at(x, y_status - 1, COLOR_NORMAL, separator + x_max - len);
                 } else {
@@ -765,7 +1139,7 @@ static bool menu_run(
                 case KEYPRESS(0, SCAN_VOLUME_DOWN, 0):
                 case KEYPRESS(0, 0, 'j'):
                 case KEYPRESS(0, 0, 'J'):
-                        if (idx_highlight < config->n_entries-1)
+                        if (idx_highlight < n_items - 1)
                                 idx_highlight++;
                         break;
 
@@ -779,9 +1153,9 @@ static bool menu_run(
 
                 case KEYPRESS(0, SCAN_END, 0):
                 case KEYPRESS(EFI_ALT_PRESSED, 0, '>'):
-                        if (idx_highlight < config->n_entries-1) {
+                        if (idx_highlight < n_items - 1) {
                                 refresh = true;
-                                idx_highlight = config->n_entries-1;
+                                idx_highlight = n_items - 1;
                         }
                         break;
 
@@ -794,8 +1168,8 @@ static bool menu_run(
 
                 case KEYPRESS(0, SCAN_PAGE_DOWN, 0):
                         idx_highlight += visible_max;
-                        if (idx_highlight > config->n_entries-1)
-                                idx_highlight = config->n_entries-1;
+                        if (idx_highlight > n_items - 1)
+                                idx_highlight = n_items - 1;
                         break;
 
                 case KEYPRESS(0, 0, '\n'):
@@ -804,6 +1178,13 @@ static bool menu_run(
                 case KEYPRESS(0, SCAN_F3, '\r'):   /* Teclast X98+ II firmware sends malformed events */
                 case KEYPRESS(0, SCAN_RIGHT, 0):
                 case KEYPRESS(0, SCAN_SUSPEND, 0): /* Handle phones/tablets with only a power key + volume up/down rocker (and otherwise just touchscreen input) */
+                        if (items[idx_highlight].kind == MENU_ITEM_GROUP_TOGGLE) {
+                                expanded_group_idx =
+                                        expanded_group_idx == items[idx_highlight].group_index ?
+                                        IDX_INVALID : items[idx_highlight].group_index;
+                                new_mode = true;
+                                break;
+                        }
                         action = ACTION_RUN;
                         break;
 
@@ -823,10 +1204,15 @@ static bool menu_run(
 
                 /* Set/unset the preferred entry */
                 case KEYPRESS(0, 0, 'd'):
-                        if (config->idx_default_efivar != idx_highlight) {
+                        if (!menu_highlighted_entry_index(items, idx_highlight, &idx)) {
+                                status = xstrdup16(u"Entry cannot be selected as default.");
+                                break;
+                        }
+
+                        if (config->idx_default_efivar != idx) {
                                 free(config->entry_preferred_efivar);
-                                config->entry_preferred_efivar = xstrdup16(config->entries[idx_highlight]->id);
-                                config->idx_default_efivar = idx_highlight;
+                                config->entry_preferred_efivar = xstrdup16(config->entries[idx]->id);
+                                config->idx_default_efivar = idx;
                                 status = xstrdup16(u"Preferred boot entry selected.");
                         } else {
                                 config->entry_preferred_efivar = mfree(config->entry_preferred_efivar);
@@ -836,15 +1222,20 @@ static bool menu_run(
                         config->entry_default_efivar = mfree(config->entry_default_efivar);
                         config->use_saved_entry_efivar = false;
                         config->use_saved_entry_preferred_efivar = false;
-                        refresh = true;
+                        new_mode = true;
                         break;
 
                 /* Set/unset the default entry */
                 case KEYPRESS(0, 0, 'D'):
-                        if (config->idx_default_efivar != idx_highlight) {
+                        if (!menu_highlighted_entry_index(items, idx_highlight, &idx)) {
+                                status = xstrdup16(u"Entry cannot be selected as default.");
+                                break;
+                        }
+
+                        if (config->idx_default_efivar != idx) {
                                 free(config->entry_default_efivar);
-                                config->entry_default_efivar = xstrdup16(config->entries[idx_highlight]->id);
-                                config->idx_default_efivar = idx_highlight;
+                                config->entry_default_efivar = xstrdup16(config->entries[idx]->id);
+                                config->idx_default_efivar = idx;
                                 status = xstrdup16(u"Default boot entry selected.");
                         } else {
                                 config->entry_default_efivar = mfree(config->entry_default_efivar);
@@ -854,7 +1245,7 @@ static bool menu_run(
                         config->entry_preferred_efivar = mfree(config->entry_preferred_efivar);
                         config->use_saved_entry_efivar = false;
                         config->use_saved_entry_preferred_efivar = false;
-                        refresh = true;
+                        new_mode = true;
                         break;
 
                 case KEYPRESS(0, 0, '-'):
@@ -869,9 +1260,14 @@ static bool menu_run(
 
                 case KEYPRESS(0, 0, 'e'):
                 case KEYPRESS(0, 0, 'E'):
+                        if (!menu_highlighted_entry_index(items, idx_highlight, &idx)) {
+                                status = xstrdup16(u"Entry does not support editing the command line.");
+                                break;
+                        }
+
                         /* only the options of configured entries can be edited */
                         if (!config->editor ||
-                            !LOADER_TYPE_ALLOW_EDITOR(config->entries[idx_highlight]->type)) {
+                            !LOADER_TYPE_ALLOW_EDITOR(config->entries[idx]->type)) {
                                 status = xstrdup16(u"Entry does not support editing the command line.");
                                 break;
                         }
@@ -879,9 +1275,9 @@ static bool menu_run(
                         /* Unified kernels that are signed as a whole will not accept command line options
                          * when secure boot is enabled unless there is none embedded in the image. Do not try
                          * to pretend we can edit it to only have it be ignored. */
-                        if (!LOADER_TYPE_ALLOW_EDITOR_IN_SB(config->entries[idx_highlight]->type) &&
+                        if (!LOADER_TYPE_ALLOW_EDITOR_IN_SB(config->entries[idx]->type) &&
                             secure_boot_enabled() &&
-                            config->entries[idx_highlight]->options) {
+                            config->entries[idx]->options) {
                                 status = xstrdup16(u"Entry not editable in SecureBoot mode.");
                                 break;
                         }
@@ -892,13 +1288,13 @@ static bool menu_run(
                          * Since we cannot paint the last character of the edit line, we simply start
                          * at x-offset 1 for symmetry. */
                         print_at(1, y_status, COLOR_EDIT, clearline + 2);
-                        if (line_edit(&config->entries[idx_highlight]->options, x_max - 2, y_status))
+                        if (line_edit(&config->entries[idx]->options, x_max - 2, y_status))
                                 action = ACTION_RUN;
                         print_at(1, y_status, COLOR_NORMAL, clearline + 2);
 
                         /* The options string was now edited, hence we have to pass it to the invoked
                          * binary. */
-                        config->entries[idx_highlight]->options_implied = false;
+                        config->entries[idx]->options_implied = false;
                         break;
 
                 case KEYPRESS(0, 0, 'v'):
@@ -976,8 +1372,40 @@ static bool menu_run(
                         break;
 
                 default:
-                        /* jump with a hotkey directly to a matching entry */
-                        idx = entry_lookup_key(config, idx_highlight+1, KEYCHAR(key));
+                        idx = IDX_INVALID;
+
+                        if (KEYCHAR(key) == 0)
+                                break;
+
+                        /* Number keys */
+                        if (KEYCHAR(key) >= '1' && KEYCHAR(key) <= '9') {
+                                size_t entry_idx = KEYCHAR(key) - '0';
+
+                                if (entry_idx > config->n_entries)
+                                        entry_idx = config->n_entries;
+
+                                highlighted_kind = MENU_ITEM_ENTRY;
+                                highlighted_index = entry_idx - 1;
+                                new_mode = true;
+                                digit_jump = true;
+                        } else {
+                                /* jump with a hotkey directly to a matching entry */
+                                for (size_t i = idx_highlight + 1; i < n_items; i++) {
+                                        if (menu_item_key(config, &items[i]) == KEYCHAR(key)) {
+                                                idx = i;
+                                                break;
+                                        }
+                                }
+
+                                if (idx == IDX_INVALID)
+                                        for (size_t i = 0; i <= idx_highlight && i < n_items; i++) {
+                                                if (menu_item_key(config, &items[i]) == KEYCHAR(key)) {
+                                                        idx = i;
+                                                        break;
+                                                }
+                                        }
+                        }
+
                         if (idx == IDX_INVALID)
                                 break;
                         idx_highlight = idx;
@@ -996,6 +1424,16 @@ static bool menu_run(
 
                 if (!refresh && idx_highlight != idx_highlight_prev)
                         highlight = true;
+
+                /* Remember which row is highlighted, so that a rebuild in the next iteration can put
+                 * the cursor back on it. It has to be taken after the scroll adjustments above, as those
+                 * change idx_highlight, and against the item list the cursor belongs to, since a rebuild
+                 * only happens at the top of the next iteration. A digit selection overrides this: it
+                 * pins the cursor to the Nth boot entry for the rebuild. */
+                if (!digit_jump) {
+                        highlighted_kind = items[idx_highlight].kind;
+                        highlighted_index = menu_item_index(&items[idx_highlight]);
+                }
         }
 
         /* Update EFI vars after we left the menu to reduce NVRAM writes. */
@@ -1053,7 +1491,32 @@ static bool menu_run(
                 break;
         }
 
-        *chosen_entry = config->entries[idx_highlight];
+        if (action == ACTION_RUN) {
+                /* When we end up here, the highlighted row normally is a boot entry, but it may also be a
+                 * group toggle whose key read failed or whose timeout expired. A toggle row does not boot
+                 * anything itself, so use the group's effective default, mirroring the selection precedence
+                 * of config_select_default_entry(): the EFI default if it belongs to the group, the config
+                 * default otherwise, the first entry in sort order as a last resort. This matches the rows
+                 * shown above the toggle when collapsed. */
+                const EntryGroup *group;
+                size_t default_idx, entry_idx;
+
+                if (items[idx_highlight].kind == MENU_ITEM_ENTRY)
+                        entry_idx = items[idx_highlight].entry_index;
+                else {
+                        group = &config->groups[items[idx_highlight].group_index];
+                        default_idx = menu_default_index(config);
+
+                        if (entry_index_in_group(default_idx, group))
+                                entry_idx = default_idx;
+                        else if (entry_index_in_group(config->idx_default, group))
+                                entry_idx = config->idx_default;
+                        else
+                                entry_idx = group->start;
+                }
+
+                *chosen_entry = config->entries[entry_idx];
+        }
         clear_screen(COLOR_NORMAL);
         return action == ACTION_RUN;
 }
@@ -1834,15 +2297,13 @@ static int boot_entry_compare(const BootEntry *a, const BootEntry *b) {
         assert(a);
         assert(b);
 
-        /* Order entries that have no tries left to the end of the list */
-        r = CMP(a->tries_left == 0, b->tries_left == 0);
-        if (r != 0)
-                return r;
-
         /* If there's a sort key defined for *both* entries, then we do new-style ordering, i.e. by
          * sort-key/machine-id/version, with a final fallback to id. If there's no sort key for either, we do
          * old-style ordering, i.e. by id only. If one has sort key and the other does not, we put new-style
-         * before old-style. */
+         * before old-style.
+         *
+         * config_build_entry_groups() relies on entries that compare equal by sort-key and machine ID
+         * remaining contiguous after sorting. Keep its grouping predicate in sync with this ordering. */
         r = CMP(!a->sort_key, !b->sort_key);
         if (r != 0) /* one is old-style, one new-style */
                 return r;
@@ -1856,7 +2317,20 @@ static int boot_entry_compare(const BootEntry *a, const BootEntry *b) {
                 r = strcmp16(a->machine_id, b->machine_id);
                 if (r != 0)
                         return r;
+        }
 
+        /* Order entries that have no tries left to the end of their group. Comparing this before the
+         * sort-key above would move them out of the run of entries they belong to, which
+         * config_build_entry_groups() depends on. Groups that are exhausted as a whole are moved behind all
+         * others by config_order_exhausted_groups_last(). Note that this differs from
+         * boot_entry_compare() in src/shared/bootspec.c, which orders exhausted entries after all
+         * counted entries regardless of their sort key; keeping exhausted entries in their run here is
+         * what allows grouping to hide them along with their OS. */
+        r = CMP(a->tries_left == 0, b->tries_left == 0);
+        if (r != 0)
+                return r;
+
+        if (a->sort_key && b->sort_key) {
                 /* If the sort key was defined, then order by version now (downwards, putting the newest first) */
                 r = -strverscmp_improved(a->version, b->version);
                 if (r != 0)
@@ -2107,6 +2581,116 @@ static void generate_boot_entry_titles(Config *config) {
 
                 _cleanup_free_ char16_t *t = config->entries[i]->title_show;
                 config->entries[i]->title_show = xasprintf("%ls (%ls)", t, config->entries[i]->id);
+        }
+}
+
+static bool boot_entry_in_same_group(const BootEntry *a, const BootEntry *b) {
+        assert(a);
+        assert(b);
+
+        if (!a->sort_key || !b->sort_key)
+                return false;
+
+        if (!streq16(a->sort_key, b->sort_key))
+                return false;
+
+        /* Machine IDs must match so that parallel installations of the same OS are not grouped together.
+         * streq16() is NULL-safe: two missing machine IDs compare equal, a missing one never matches a
+         * set one. This must stay in sync with the machine ID ordering in boot_entry_compare(). */
+        return streq16(a->machine_id, b->machine_id);
+}
+
+static size_t entry_group_end(BootEntry **entries, size_t n_entries, size_t start) {
+        size_t end = start + 1;
+
+        assert(entries);
+        assert(start < n_entries);
+
+        while (end < n_entries && boot_entry_in_same_group(entries[start], entries[end]))
+                end++;
+
+        return end;
+}
+
+/* A group is exhausted when none of its entries has boot attempts left. Entries without boot counting
+ * (tries_left < 0) are never exhausted. Profiles of a UKI share the file's tries_left, so they are not
+ * filtered out here. */
+static bool entry_group_exhausted(BootEntry **entries, size_t n_entries) {
+        assert(entries);
+
+        for (size_t i = 0; i < n_entries; i++)
+                if (entries[i]->tries_left != 0)
+                        return false;
+
+        return true;
+}
+
+/* Move groups that cannot be booted anymore to the end of the entry list, keeping the relative order of
+ * the groups otherwise intact. A group is a run of entries sharing sort key and machine ID, which
+ * boot_entry_compare() keeps contiguous. Ordering such groups last, rather than individual entries, makes
+ * sure an unbootable OS never ends up in a boot loop while a usable one is still around. */
+static void config_order_exhausted_groups_last(Config *config) {
+        _cleanup_free_ BootEntry **ordered = NULL;
+        size_t n = 0;
+
+        assert(config);
+
+        if (config->n_entries == 0)
+                return;
+
+        ordered = xnew(BootEntry *, config->n_entries);
+
+        /* First pass copies the non-exhausted groups, second pass the exhausted ones. */
+        for (size_t pass = 0; pass < 2; pass++) {
+                bool exhausted = pass == 1;
+
+                for (size_t i = 0; i < config->n_entries; ) {
+                        size_t end = entry_group_end(config->entries, config->n_entries, i);
+
+                        if (entry_group_exhausted(config->entries + i, end - i) == exhausted) {
+                                memcpy(ordered + n, config->entries + i, sizeof(BootEntry *) * (end - i));
+                                n += end - i;
+                        }
+
+                        i = end;
+                }
+        }
+
+        assert(n == config->n_entries);
+
+        memcpy(config->entries, ordered, sizeof(BootEntry *) * config->n_entries);
+}
+
+static void config_build_entry_groups(Config *config) {
+        assert(config);
+
+        config->groups = mfree(config->groups);
+        config->n_groups = 0;
+
+        /* This relies on boot_entry_compare() keeping entries with matching sort-key and machine ID
+         * contiguous, including the ones that have no tries left. */
+        for (size_t i = 0; i < config->n_entries; i++) {
+                size_t end = entry_group_end(config->entries, config->n_entries, i);
+
+                /* We skip groups smaller than 5: when collapsed at most three rows of a group are shown
+                 * (the first entry in sort order, the effective EFI default and the config default), so a
+                 * collapsed four-entry group still occupies up to four rows, i.e. it is not shorter than the
+                 * expanded one. The threshold also guarantees that a collapsed group always hides entries,
+                 * i.e. the toggle row always has something to reveal. */
+                if (end - i >= 5) {
+                        if ((config->n_groups & 15) == 0)
+                                config->groups = xrealloc(
+                                                config->groups,
+                                                sizeof(EntryGroup) * config->n_groups,
+                                                sizeof(EntryGroup) * (config->n_groups + 16));
+
+                        config->groups[config->n_groups++] = (EntryGroup) {
+                                .start = i,
+                                .end = end,
+                        };
+                }
+
+                i = end - 1;
         }
 }
 
@@ -3265,6 +3849,7 @@ static void config_free(Config *config) {
         for (size_t i = 0; i < config->n_entries; i++)
                 boot_entry_free(config->entries[i]);
         free(config->entries);
+        free(config->groups);
         free(config->entry_default_config);
         free(config->entry_default_efivar);
         free(config->entry_preferred_config);
@@ -3506,6 +4091,10 @@ static void config_load_all_entries(
         /* Sort entries after version number */
         sort_pointer_array((void **) config->entries, config->n_entries, (compare_pointer_func_t) boot_entry_compare);
 
+        /* Entries of an OS that has used up its boot attempts are tried only after everything else. The
+         * groups are reordered as a whole so that the grouping stays intact. */
+        config_order_exhausted_groups_last(config);
+
         /* If we find some well-known loaders, add them to the end of the list */
         config_add_entry_osx(config);
         config_add_entry_windows(config, loaded_image->DeviceHandle, root_dir);
@@ -3545,6 +4134,9 @@ static void config_load_all_entries(
 
         /* Select entry by configured pattern or EFI LoaderDefaultEntry= variable */
         config_select_default_entry(config);
+
+        /* Group metadata is derived once from the final sorted entry list and reused by menu rendering. */
+        config_build_entry_groups(config);
 
         /* If there's no operating system to boot into, never boot anything automatically (such as the EFI
          * shell, or the firmware setup), but always show the menu, without a timeout. Unless the menu has
