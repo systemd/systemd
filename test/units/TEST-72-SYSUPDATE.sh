@@ -7,6 +7,7 @@ set -o pipefail
 
 SYSUPDATE=/lib/systemd/systemd-sysupdate
 SYSUPDATED=/lib/systemd/systemd-sysupdated
+UPDATECTL=""
 SECTOR_SIZES=(512 4096)
 WORKDIR="$(mktemp -d /var/tmp/test-72-XXXXXX)"
 CONFIGDIR="/run/sysupdate.d"
@@ -19,6 +20,10 @@ export SYSTEMD_LOG_LEVEL=debug
 if [[ ! -x "$SYSUPDATE" ]]; then
     echo "no systemd-sysupdate" >/skipped
     exit 77
+fi
+
+if [[ -x "$SYSUPDATED" ]]; then
+    UPDATECTL="$(command -v updatectl || true)"
 fi
 
 # Loopback devices may not be supported. They are used because sfdisk cannot
@@ -337,10 +342,10 @@ EOF
     # Create sixth version, update using updatectl and verify it replaced the
     # correct version
     new_version "$sector_size" v6
-    if [[ -x "$SYSUPDATED" ]] && command -v updatectl; then
+    if [[ -x "$UPDATECTL" ]]; then
         systemctl start systemd-sysupdated
         "$SYSUPDATE" --verify=no check-new
-        updatectl update
+        "$UPDATECTL" update
     else
         # If no updatectl, gracefully fall back to systemd-sysupdate
         update_now
@@ -355,13 +360,13 @@ EOF
     # testing for specific output, but this will at least catch obvious crashes
     # and allow updatectl to run under the various sanitizers. We create a
     # component so that updatectl has multiple targets to list.
-    if [[ -x "$SYSUPDATED" ]] && command -v updatectl; then
+    if [[ -x "$UPDATECTL" ]]; then
         mkdir -p /run/sysupdate.test.d/
         cp "$CONFIGDIR/01-first.transfer" /run/sysupdate.test.d/01-first.transfer
-        updatectl list
-        updatectl list host
-        updatectl list host@v6
-        updatectl check
+        "$UPDATECTL" list
+        "$UPDATECTL" list host
+        "$UPDATECTL" list host@v6
+        "$UPDATECTL" check
         rm -r /run/sysupdate.test.d
     fi
 
