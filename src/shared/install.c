@@ -42,6 +42,7 @@ typedef struct {
         RuntimeScope scope;
         OrderedHashmap *will_process;
         OrderedHashmap *have_processed;
+        const SymlinkCache *cache;
 } InstallContext;
 
 struct UnitFilePresetRule {
@@ -1412,40 +1413,204 @@ static int install_info_mask_dependencies(
         return ret;
 }
 
+typedef struct CachedSymlink {
+        char *name;
+        char *path; /* The dependency directory, or the target of a direct symlink. */
+} CachedSymlink;
+
+typedef struct CachedSearchPath {
+        CachedSymlink *dependencies, *direct;
+        size_t n_dependencies, n_direct;
+        int direct_error;
+} CachedSearchPath;
+
+struct SymlinkCache {
+        CachedSearchPath *paths; /* In lookup path order. */
+        size_t n_paths;
+        Set *dropin_dirs;
+        bool dropin_dirs_incomplete;
+};
+
+static void cached_symlinks_free(CachedSymlink *entries, size_t n) {
+        FOREACH_ARRAY(entry, entries, n) {
+                free(entry->name);
+                free(entry->path);
+        }
+        free(entries);
+}
+
+static void symlink_cache_done(SymlinkCache *cache) {
+        FOREACH_ARRAY(p, cache->paths, cache->n_paths) {
+                cached_symlinks_free(p->dependencies, p->n_dependencies);
+                cached_symlinks_free(p->direct, p->n_direct);
+        }
+        free(cache->paths);
+        set_free(cache->dropin_dirs);
+}
+
+static int cached_symlink_add(CachedSymlink **entries, size_t *n, const char *name, const char *path) {
+        _cleanup_free_ char *name_copy = strdup(name);
+        _cleanup_free_ char *path_copy = strdup(path);
+
+        if (!name_copy || !path_copy || !GREEDY_REALLOC(*entries, *n + 1))
+                return -ENOMEM;
+
+        (*entries)[(*n)++] = (CachedSymlink) { .name = TAKE_PTR(name_copy), .path = TAKE_PTR(path_copy) };
+        return 0;
+}
+
+static int symlink_cache_build(const LookupPaths *lp, SymlinkCache *ret) {
+        _cleanup_(symlink_cache_done) SymlinkCache cache = {};
+        int r;
+
+        assert(lp);
+        assert(ret);
+
+        size_t n = strv_length(lp->search_path);
+        cache.paths = new0(CachedSearchPath, n);
+        if (!cache.paths)
+                return -ENOMEM;
+        cache.n_paths = n;
+
+        STRV_FOREACH(p, lp->search_path) {
+                CachedSearchPath *csp = &cache.paths[p - lp->search_path];
+                _cleanup_closedir_ DIR *dir = opendir(*p);
+                if (!dir) {
+                        if (errno == EACCES) {
+                                /* An unreadable search directory can still be traversable by name. */
+                                cache.dropin_dirs_incomplete = true;
+                                continue;
+                        }
+                        if (IN_SET(errno, ENOENT, ENOTDIR))
+                                continue;
+                        return -errno;
+                }
+
+                FOREACH_DIRENT(de, dir, return -errno) {
+                        if (IN_SET(de->d_type, DT_DIR, DT_LNK) && endswith(de->d_name, ".d")) {
+                                r = set_put_strdup(&cache.dropin_dirs, de->d_name);
+                                if (r < 0)
+                                        return r;
+                        }
+
+                        if (de->d_type == DT_LNK) {
+                                _cleanup_free_ char *dest = NULL;
+
+                                r = readlinkat_malloc(dirfd(dir), de->d_name, &dest);
+                                if (r < 0) {
+                                        if (r != -ENOENT)
+                                                RET_GATHER(csp->direct_error, r);
+                                        continue;
+                                }
+
+                                r = cached_symlink_add(&csp->direct, &csp->n_direct, de->d_name, dest);
+                                if (r < 0)
+                                        return r;
+                        } else if (de->d_type == DT_DIR && dependency_dir_suffix(de->d_name)) {
+                                _cleanup_free_ char *path = path_join(*p, de->d_name);
+                                if (!path)
+                                        return -ENOMEM;
+
+                                _cleanup_closedir_ DIR *subdir = opendir(path);
+                                if (!subdir) {
+                                        log_error_errno(errno, "Failed to open directory \"%s\" while scanning for symlinks, ignoring: %m", path);
+                                        continue;
+                                }
+
+                                FOREACH_DIRENT(subde, subdir, log_debug_errno(errno, "Failed to read \"%s\", ignoring: %m", path)) {
+                                        if (subde->d_type != DT_LNK)
+                                                continue;
+
+                                        r = cached_symlink_add(&csp->dependencies, &csp->n_dependencies, subde->d_name, path);
+                                        if (r < 0)
+                                                return r;
+                                }
+                        }
+                }
+        }
+
+        *ret = TAKE_STRUCT(cache);
+        return 0;
+}
+
+static int dependency_symlink_matches(
+                RuntimeScope scope,
+                const LookupPaths *lp,
+                const InstallInfo *info,
+                const char *name,
+                const char *dir_path,
+                bool vendor,
+                bool match_name,
+                bool *found_static) {
+
+        int r;
+
+        r = dependency_name_matches(info, name);
+        if (r <= 0)
+                return r;
+
+        r = dependency_entry_is_used(lp, lp->search_path, dir_path, name);
+        if (r <= 0)
+                return r;
+
+        if (vendor) {
+                r = dependency_is_enablement(scope, info, last_path_component(dir_path), name);
+                if (r < 0)
+                        return r;
+                if (r == 0) {
+                        *found_static = true;
+                        return 0;
+                }
+        }
+
+        return match_name ? is_symlink_with_known_name(info, name) : 1;
+}
+
+static int direct_symlink_matches(
+                const InstallInfo *info,
+                const char *name,
+                const char *target,
+                bool match_name,
+                bool ignore_same_name,
+                bool *same_name_link) {
+
+        bool found_dest = path_equal_filename(target, info->name);
+        bool found_path = !ignore_same_name && streq(name, info->name);
+
+        if (found_path && found_dest) {
+                /* A direct link with the same basename as its target is linked, not enabled. */
+                *same_name_link = true;
+                return 0;
+        }
+        if (!found_path && !found_dest)
+                return 0;
+
+        return match_name ? is_symlink_with_known_name(info, name) : 1;
+}
+
 static int find_symlinks_in_directory(
                 RuntimeScope scope,
                 DIR *dir,
-                const char *dir_path,
                 const LookupPaths *lp,
                 const InstallInfo *info,
-                bool ignore_destination,
+                const char *dependency_path,
+                bool vendor,
                 bool match_name,
                 bool ignore_same_name,
-                const char *config_path,
                 bool *same_name_link,
-                const char *vendor_dependency_dir,
                 bool *found_static) {
 
         int r, ret = 0;
 
-        assert(dir);
-        assert(dir_path);
-        assert(info);
-        assert(unit_name_is_valid(info->name, UNIT_NAME_ANY));
-        assert(config_path);
-        assert(same_name_link);
-        assert(!vendor_dependency_dir || found_static);
-
         FOREACH_DIRENT(de, dir, return -errno) {
-                bool found_path = false, found_dest = false, b = false;
-
                 if (de->d_type != DT_LNK)
                         continue;
 
-                if (!ignore_destination) {
+                if (dependency_path)
+                        r = dependency_symlink_matches(scope, lp, info, de->d_name, dependency_path, vendor, match_name, found_static);
+                else {
                         _cleanup_free_ char *dest = NULL;
 
-                        /* Acquire symlink destination */
                         r = readlinkat_malloc(dirfd(dir), de->d_name, &dest);
                         if (r < 0) {
                                 if (r != -ENOENT)
@@ -1453,72 +1618,10 @@ static int find_symlinks_in_directory(
                                 continue;
                         }
 
-                        /* Check if what the symlink points to matches what we are looking for */
-                        found_dest = path_equal_filename(dest, info->name);
+                        r = direct_symlink_matches(info, de->d_name, dest, match_name, ignore_same_name, same_name_link);
                 }
-
-                /* Check if the symlink itself matches what we are looking for.
-                 *
-                 * If ignore_destination is specified, we only look at the source name.
-                 *
-                 * If ignore_same_name is specified, we are in one of the directories which
-                 * have lower priority than the unit file, and even if a file or symlink with
-                 * this name was found, we should ignore it. */
-
-                if (ignore_destination || !ignore_same_name)
-                        found_path = streq(de->d_name, info->name);
-
-                if (!found_path && ignore_destination) {
-                        _cleanup_free_ char *template = NULL;
-
-                        r = unit_name_template(de->d_name, &template);
-                        if (r < 0 && r != -EINVAL)
-                                return r;
-                        if (r >= 0)
-                                found_dest = streq(template, info->name);
-                }
-
-                if (found_path && found_dest) {
-                        _cleanup_free_ char *p = NULL, *t = NULL;
-
-                        /* Filter out same name links in the main config path */
-                        p = path_make_absolute(de->d_name, dir_path);
-                        t = path_make_absolute(info->name, config_path);
-                        if (!p || !t)
-                                return -ENOMEM;
-
-                        b = path_equal(p, t);
-                }
-
-                if (b)
-                        *same_name_link = true;
-                else if (found_path || found_dest) {
-                        if (ignore_destination) {
-                                r = dependency_entry_is_used(lp, lp->search_path, dir_path, de->d_name);
-                                if (r < 0)
-                                        return r;
-                                if (r == 0)
-                                        continue;
-                        }
-
-                        if (vendor_dependency_dir) {
-                                r = dependency_is_enablement(scope, info, vendor_dependency_dir, de->d_name);
-                                if (r < 0)
-                                        return r;
-                                if (r == 0) {
-                                        *found_static = true;
-                                        continue;
-                                }
-                        }
-
-                        if (!match_name)
-                                return 1;
-
-                        /* Check if symlink name is in the set of names used by [Install] */
-                        r = is_symlink_with_known_name(info, de->d_name);
-                        if (r != 0)
-                                return r;
-                }
+                if (r != 0)
+                        return r;
         }
 
         return ret;
@@ -1531,6 +1634,7 @@ static int find_symlinks(
                 bool match_name,
                 bool ignore_same_name,
                 const char *config_path,
+                const CachedSearchPath *cache,
                 bool *same_name_link,
                 bool *ret_enablement) {
 
@@ -1544,6 +1648,29 @@ static int find_symlinks(
         assert(same_name_link);
         assert(ret_enablement);
 
+        vendor = path_is_vendor(lp, config_path);
+
+        if (cache) {
+                FOREACH_ARRAY(entry, cache->dependencies, cache->n_dependencies) {
+                        r = dependency_symlink_matches(scope, lp, i, entry->name, entry->path, vendor, match_name, &found_static);
+                        if (r > 0) {
+                                *ret_enablement = true;
+                                return 1;
+                        }
+                        if (r < 0)
+                                log_debug_errno(r, "Failed to look up symlink '%s/%s', ignoring: %m", entry->path, entry->name);
+                }
+
+                *ret_enablement = false;
+                FOREACH_ARRAY(entry, cache->direct, cache->n_direct) {
+                        r = direct_symlink_matches(i, entry->name, entry->path, match_name, ignore_same_name, same_name_link);
+                        if (r != 0)
+                                return r;
+                }
+
+                return cache->direct_error < 0 ? cache->direct_error : (int) found_static;
+        }
+
         config_dir = opendir(config_path);
         if (!config_dir) {
                 if (IN_SET(errno, ENOENT, ENOTDIR, EACCES)) {
@@ -1552,8 +1679,6 @@ static int find_symlinks(
                 }
                 return -errno;
         }
-
-        vendor = path_is_vendor(lp, config_path);
 
         FOREACH_DIRENT(de, config_dir, return -errno) {
                 _cleanup_free_ const char *path = NULL;
@@ -1573,14 +1698,7 @@ static int find_symlinks(
                 }
 
                 r = find_symlinks_in_directory(
-                                scope, d, path, lp, i,
-                                /* ignore_destination= */ true,
-                                /* match_name= */ match_name,
-                                /* ignore_same_name= */ ignore_same_name,
-                                config_path,
-                                same_name_link,
-                                vendor ? de->d_name : NULL,
-                                &found_static);
+                                scope, d, lp, i, path, vendor, match_name, ignore_same_name, same_name_link, &found_static);
                 if (r > 0) {
                         *ret_enablement = true;
                         return 1;
@@ -1592,14 +1710,8 @@ static int find_symlinks(
         /* We didn't find any suitable symlinks in .wants, .requires or .upholds directories,
          * let's look for linked unit files in this directory. */
         rewinddir(config_dir);
-        r = find_symlinks_in_directory(scope, config_dir, config_path, lp, i,
-                                       /* ignore_destination= */ false,
-                                       /* match_name= */ match_name,
-                                       /* ignore_same_name= */ ignore_same_name,
-                                       config_path,
-                                       same_name_link,
-                                       /* vendor_dependency_dir= */ NULL,
-                                       /* found_static= */ NULL);
+        r = find_symlinks_in_directory(scope, config_dir, lp, i, /* dependency_path= */ NULL, vendor,
+                                       match_name, ignore_same_name, same_name_link, /* found_static= */ NULL);
         if (r < 0)
                 return r;
 
@@ -1612,6 +1724,7 @@ static int find_symlinks_in_scope(
                 const LookupPaths *lp,
                 const InstallInfo *info,
                 bool match_name,
+                const SymlinkCache *cache,
                 UnitFileState *state) {
 
         bool same_name_link_runtime = false, same_name_link_config = false;
@@ -1630,7 +1743,8 @@ static int find_symlinks_in_scope(
         STRV_FOREACH(p, lp->search_path)  {
                 bool same_name_link = false, enablement = false;
 
-                r = find_symlinks(scope, lp, info, match_name, ignore_same_name, *p, &same_name_link, &enablement);
+                r = find_symlinks(scope, lp, info, match_name, ignore_same_name, *p,
+                                  cache ? &cache->paths[p - lp->search_path] : NULL, &same_name_link, &enablement);
                 if (r < 0)
                         return r;
                 if (r > 0) {
@@ -2142,7 +2256,6 @@ static int unit_file_search(
                 const LookupPaths *lp,
                 SearchFlags flags) {
 
-        const char *dropin_dir_name = NULL, *dropin_template_dir_name = NULL;
         _cleanup_strv_free_ char **dirs = NULL, **files = NULL;
         _cleanup_free_ char *template = NULL;
         bool found_unit = false;
@@ -2217,25 +2330,15 @@ static int unit_file_search(
 
         /* Search for drop-in directories */
 
-        dropin_dir_name = strjoina(info->name, ".d");
-        STRV_FOREACH(p, lp->search_path) {
-                char *path;
+        const char *dropin_dir_name = strjoina(info->name, ".d");
+        const char *dropin_template_dir_name = template ? strjoina(template, ".d") : NULL;
 
-                path = path_join(*p, dropin_dir_name);
-                if (!path)
-                        return -ENOMEM;
+        FOREACH_STRING(d, dropin_dir_name, dropin_template_dir_name) {
+                if (ctx && ctx->cache && !ctx->cache->dropin_dirs_incomplete && !set_contains(ctx->cache->dropin_dirs, d))
+                        continue;
 
-                r = strv_consume(&dirs, path);
-                if (r < 0)
-                        return r;
-        }
-
-        if (template) {
-                dropin_template_dir_name = strjoina(template, ".d");
                 STRV_FOREACH(p, lp->search_path) {
-                        char *path;
-
-                        path = path_join(*p, dropin_template_dir_name);
+                        char *path = path_join(*p, d);
                         if (!path)
                                 return -ENOMEM;
 
@@ -2244,6 +2347,9 @@ static int unit_file_search(
                                 return r;
                 }
         }
+
+        if (strv_isempty(dirs))
+                return result;
 
         /* Load drop-in conf files */
 
@@ -4195,9 +4301,10 @@ int unit_file_lookup_state(
                 RuntimeScope scope,
                 const LookupPaths *lp,
                 const char *name,
+                const SymlinkCache *cache,
                 UnitFileState *ret) {
 
-        _cleanup_(install_context_done) InstallContext ctx = { .scope = scope };
+        _cleanup_(install_context_done) InstallContext ctx = { .scope = scope, .cache = cache };
         InstallInfo *info;
         UnitFileState state;
         int r;
@@ -4257,7 +4364,7 @@ int unit_file_lookup_state(
                 /* Check if any of the Alias= symlinks have been created.
                  * We ignore other aliases, and only check those that would
                  * be created by systemctl enable for this unit. */
-                r = find_symlinks_in_scope(scope, lp, info, /* match_name= */ true, &state);
+                r = find_symlinks_in_scope(scope, lp, info, /* match_name= */ true, cache, &state);
                 if (r < 0)
                         return r;
                 if (r > 0)
@@ -4265,7 +4372,7 @@ int unit_file_lookup_state(
 
                 /* Check if the file is known under other names. If it is,
                  * it might be in use. Report that as UNIT_FILE_INDIRECT. */
-                r = find_symlinks_in_scope(scope, lp, info, /* match_name= */ false, &state);
+                r = find_symlinks_in_scope(scope, lp, info, /* match_name= */ false, cache, &state);
                 if (r < 0)
                         return r;
                 if (r > 0)
@@ -4306,7 +4413,7 @@ int unit_file_get_state(
         if (r < 0)
                 return r;
 
-        return unit_file_lookup_state(scope, &lp, name, ret);
+        return unit_file_lookup_state(scope, &lp, name, /* cache= */ NULL, ret);
 }
 
 int unit_file_exists_full(
@@ -4878,6 +4985,7 @@ int unit_file_get_list(
                 Hashmap **ret) {
 
         _cleanup_(lookup_paths_done) LookupPaths lp = {};
+        _cleanup_(symlink_cache_done) SymlinkCache cache = {};
         _cleanup_hashmap_free_ Hashmap *h = NULL;
         int r;
 
@@ -4886,6 +4994,12 @@ int unit_file_get_list(
         assert(ret);
 
         r = lookup_paths_init(&lp, scope, /* flags= */ 0, root_dir);
+        if (r < 0)
+                return r;
+
+        /* Share the directory scan across all state lookups in this listing, but not across requests:
+         * enablement and drop-ins can change on disk without a daemon reload. */
+        r = symlink_cache_build(&lp, &cache);
         if (r < 0)
                 return r;
 
@@ -4919,7 +5033,7 @@ int unit_file_get_list(
 
                         UnitFileState state;
 
-                        r = unit_file_lookup_state(scope, &lp, de->d_name, &state);
+                        r = unit_file_lookup_state(scope, &lp, de->d_name, &cache, &state);
                         if (r < 0)
                                 state = UNIT_FILE_BAD;
 
