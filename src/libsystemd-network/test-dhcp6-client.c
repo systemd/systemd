@@ -91,6 +91,11 @@ static int test_ifindex = 42;
 static unsigned test_client_sent_message_count = 0;
 static sd_dhcp6_client *client_ref = NULL;
 
+/* When set, the send stub only checks the ORO against test_oro_expected. */
+static const be16_t *test_oro_expected = NULL;
+static size_t test_oro_expected_len = 0;
+static bool test_oro_sent = false;
+
 TEST(client_basic) {
         _cleanup_(sd_dhcp6_client_unrefp) sd_dhcp6_client *client = NULL;
         int v;
@@ -1170,6 +1175,22 @@ static void test_client_callback(sd_dhcp6_client *client, int event, void *userd
         }
 }
 
+static void test_client_verify_oro(const DHCP6Message *msg, size_t len) {
+        const uint8_t *optval;
+        uint16_t optcode;
+        size_t optlen, offset = 0;
+
+        log_debug("/* %s */", __func__);
+
+        len -= offsetof(DHCP6Message, options);
+        do
+                ASSERT_OK(dhcp6_option_parse(msg->options, len, &offset, &optcode, &optlen, &optval));
+        while (optcode != SD_DHCP6_OPTION_ORO);
+
+        ASSERT_EQ(optlen, test_oro_expected_len);
+        ASSERT_EQ(memcmp(optval, test_oro_expected, optlen), 0);
+}
+
 int dhcp6_network_send_udp_socket(int s, const struct in6_addr *a, const void *packet, size_t len) {
         log_debug("/* %s(count=%u) */", __func__, test_client_sent_message_count);
 
@@ -1177,6 +1198,12 @@ int dhcp6_network_send_udp_socket(int s, const struct in6_addr *a, const void *p
         ASSERT_TRUE(in6_addr_equal(a, &mcast_address));
         ASSERT_NOT_NULL(packet);
         ASSERT_GE(len, sizeof(DHCP6Message));
+
+        if (test_oro_expected) {
+                test_client_verify_oro(packet, len);
+                test_oro_sent = true;
+                return len;
+        }
 
         switch (test_client_sent_message_count) {
         case 0:
@@ -1276,6 +1303,129 @@ TEST(dhcp6_client) {
 
         ASSERT_NULL(sd_dhcp6_client_unref(client_ref));
         test_fd[1] = safe_close(test_fd[1]);
+}
+
+static void test_oro_run(
+                sd_dhcp6_client *client,
+                bool information_request,
+                const be16_t *expected,
+                size_t len) {
+
+        test_oro_expected = expected;
+        test_oro_expected_len = len;
+        test_oro_sent = false;
+
+        ASSERT_OK(sd_dhcp6_client_set_information_request(client, information_request));
+        ASSERT_OK(sd_dhcp6_client_start(client));
+        /* Fails with -ESTALE if the timeout source below exits the loop first. */
+        while (!test_oro_sent)
+                ASSERT_OK(sd_event_run(sd_dhcp6_client_get_event(client), UINT64_MAX));
+        ASSERT_OK(sd_dhcp6_client_stop(client));
+        test_fd[1] = safe_close(test_fd[1]);
+
+        test_oro_expected = NULL;
+}
+
+TEST(client_oro_register_addresses) {
+        _cleanup_(sd_dhcp6_client_unrefp) sd_dhcp6_client *client = NULL;
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_event_add_time_relative(e, /* ret= */ NULL, CLOCK_BOOTTIME,
+                                             30 * USEC_PER_SEC, /* accuracy= */ 0,
+                                             /* callback= */ NULL, INT_TO_PTR(-ETIMEDOUT)));
+
+        ASSERT_OK(sd_dhcp6_client_new(&client));
+        ASSERT_OK(sd_dhcp6_client_attach_event(client, e, /* priority= */ 0));
+        ASSERT_OK_ZERO(sd_dhcp6_client_set_ifindex(client, test_ifindex));
+        ASSERT_OK(sd_dhcp6_client_set_local_address(client, &local_address));
+        ASSERT_OK(sd_dhcp6_client_set_register_addresses(client, /* enable= */ true));
+
+        /* OPTION_ADDR_REG_ENABLE is not requestable, it is added by RegisterAddresses=. */
+        ASSERT_ERROR(sd_dhcp6_client_set_request_option(client, SD_DHCP6_OPTION_ADDR_REG_ENABLE), EINVAL);
+
+        /* Information-request mode adds two options, plus the address registration: fills extra[]. */
+        test_oro_run(client, /* information_request= */ true,
+                     (const be16_t[]) {
+                             htobe16(SD_DHCP6_OPTION_INFORMATION_REFRESH_TIME),
+                             htobe16(SD_DHCP6_OPTION_INF_MAX_RT),
+                             htobe16(SD_DHCP6_OPTION_ADDR_REG_ENABLE),
+                     }, 3 * sizeof(be16_t));
+
+        test_oro_run(client, /* information_request= */ false,
+                     (const be16_t[]) {
+                             htobe16(SD_DHCP6_OPTION_SOL_MAX_RT),
+                             htobe16(SD_DHCP6_OPTION_ADDR_REG_ENABLE),
+                     }, 2 * sizeof(be16_t));
+}
+
+static void test_lease_register_addresses_one(
+                bool register_addresses,
+                const uint8_t *opt,
+                size_t opt_len,
+                bool expected) {
+
+        /* A REPLY in information-request mode, followed by the given options. */
+        static const uint8_t base[] = {
+                /* Message type */
+                DHCP6_MESSAGE_REPLY,
+                /* Transaction ID */
+                0x0e, 0xa5, 0x7c,
+                /* Client ID */
+                0x00, SD_DHCP6_OPTION_CLIENTID, 0x00, 0x0e,
+                0x00, 0x02, /* DUID-EN */
+                0x00, 0x00, 0xab, 0x11, /* pen */
+                0x5c, 0x6b, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, /* id */
+                /* Server ID */
+                0x00, SD_DHCP6_OPTION_SERVERID, 0x00, 0x0a,
+                0x00, 0x03, /* DUID-LL */
+                0x00, 0x01, /* htype */
+                0xdc, 0x15, 0xc8, 0xef, 0x1e, 0x4e, /* haddr */
+        };
+        static const uint8_t duid[] = {
+                0x00, 0x00, 0xab, 0x11, 0x5c, 0x6b, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        };
+        _cleanup_(sd_dhcp6_client_unrefp) sd_dhcp6_client *client = NULL;
+        _cleanup_(sd_dhcp6_lease_unrefp) sd_dhcp6_lease *lease = NULL;
+        _cleanup_free_ uint8_t *msg = NULL;
+        bool enabled;
+
+        msg = ASSERT_NOT_NULL(malloc(sizeof(base) + opt_len));
+        memcpy_safe(mempcpy(msg, base, sizeof(base)), opt, opt_len);
+
+        ASSERT_OK(sd_dhcp6_client_new(&client));
+        ASSERT_OK(sd_dhcp6_client_set_duid_raw(client, 2, duid, sizeof(duid)));
+        ASSERT_OK(sd_dhcp6_client_set_information_request(client, /* enabled= */ true));
+        ASSERT_OK(sd_dhcp6_client_set_register_addresses(client, register_addresses));
+        client->state = DHCP6_STATE_INFORMATION_REQUEST;
+
+        ASSERT_OK(dhcp6_lease_new_from_message(client, (const DHCP6Message*) msg, sizeof(base) + opt_len,
+                                               /* timestamp= */ NULL, /* server_address= */ NULL, &lease));
+        ASSERT_OK(dhcp6_lease_get_register_addresses(lease, &enabled));
+        ASSERT_EQ(enabled, expected);
+}
+
+TEST(lease_register_addresses) {
+        static const uint8_t opt_empty[] = {
+                0x00, SD_DHCP6_OPTION_ADDR_REG_ENABLE, 0x00, 0x00,
+        };
+        static const uint8_t opt_payload[] = {
+                0x00, SD_DHCP6_OPTION_ADDR_REG_ENABLE, 0x00, 0x02,
+                0xaa, 0xbb,
+        };
+
+        /* No option */
+        test_lease_register_addresses_one(/* register_addresses= */ true, /* opt= */ NULL, /* opt_len= */ 0,
+                                          /* expected= */ false);
+        /* Option without payload */
+        test_lease_register_addresses_one(/* register_addresses= */ true, opt_empty, sizeof(opt_empty),
+                                          /* expected= */ true);
+        /* Extra data in the option is ignored */
+        test_lease_register_addresses_one(/* register_addresses= */ true, opt_payload, sizeof(opt_payload),
+                                          /* expected= */ true);
+        /* Unsolicited option is ignored */
+        test_lease_register_addresses_one(/* register_addresses= */ false, opt_empty, sizeof(opt_empty),
+                                          /* expected= */ false);
 }
 
 static int intro(void) {
