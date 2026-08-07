@@ -13,6 +13,7 @@
 #include "sd-dhcp6-protocol.h"
 #include "sd-event.h"
 
+#include "dhcp6-addr-reg.h"
 #include "dhcp6-internal.h"
 #include "dhcp6-lease-internal.h"
 #include "dhcp6-protocol.h"
@@ -1426,6 +1427,66 @@ TEST(lease_register_addresses) {
         /* Unsolicited option is ignored */
         test_lease_register_addresses_one(/* register_addresses= */ false, opt_empty, sizeof(opt_empty),
                                           /* expected= */ false);
+}
+
+TEST(addr_reg_validate_reply) {
+        static const struct in6_addr address = {{{
+                0x20, 0x01, 0x0d, 0xb8, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x43, 0x43,
+        }}};
+        static const uint8_t reply[] = {
+                /* Message type */
+                DHCP6_MESSAGE_ADDR_REG_REPLY,
+                /* Transaction ID */
+                0x12, 0x34, 0x56,
+                /* Client ID */
+                0x00, SD_DHCP6_OPTION_CLIENTID, 0x00, 0x0a,
+                0x00, 0x03, /* DUID-LL */
+                0x00, 0x01, /* htype */
+                0x02, 0x00, 0x00, 0x00, 0x00, 0x01, /* haddr */
+                /* IA Address for another address */
+                0x00, SD_DHCP6_OPTION_IAADDR, 0x00, 0x18,
+                0x20, 0x01, 0x0d, 0xb8, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x42, 0x42,
+                0x00, 0x00, 0x0e, 0x10, /* preferred lifetime */
+                0x00, 0x00, 0x1c, 0x20, /* valid lifetime */
+                /* IA Address */
+                0x00, SD_DHCP6_OPTION_IAADDR, 0x00, 0x18,
+                0x20, 0x01, 0x0d, 0xb8, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x43, 0x43,
+                0x00, 0x00, 0x0e, 0x10, /* preferred lifetime */
+                0x00, 0x00, 0x1c, 0x20, /* valid lifetime */
+        };
+        /* The offset of the second IA Address option. */
+        const size_t second_iaaddr = sizeof(reply) - 28;
+        const be32_t xid = htobe32(0x00123456);
+        uint8_t buf[sizeof(reply)];
+
+        /* Valid reply, the matching IA Address is not the first one */
+        ASSERT_OK_ZERO(dhcp6_addr_reg_validate_reply((const DHCP6Message*) reply, sizeof(reply), &address, xid));
+
+        /* Too short */
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) reply, 3, &address, xid), EBADMSG);
+
+        /* Wrong message type */
+        memcpy(buf, reply, sizeof(reply));
+        buf[0] = DHCP6_MESSAGE_REPLY;
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) buf, sizeof(buf), &address, xid), ENOMSG);
+
+        /* Wrong transaction ID */
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) reply, sizeof(reply), &address,
+                                                   htobe32(0x00123457)), ESRCH);
+
+        /* Missing IA Address for the registered address */
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) reply, second_iaaddr, &address, xid),
+                     ENXIO);
+
+        /* Truncated IA Address option */
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) reply, sizeof(reply) - 1, &address, xid),
+                     EBADMSG);
+
+        /* IA Address option too short to carry an address */
+        memcpy(buf, reply, sizeof(reply));
+        buf[second_iaaddr + 3] = 0x08;
+        ASSERT_ERROR(dhcp6_addr_reg_validate_reply((const DHCP6Message*) buf, second_iaaddr + 4 + 8, &address, xid),
+                     ENXIO);
 }
 
 static int intro(void) {

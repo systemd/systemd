@@ -12,6 +12,7 @@
 #include "alloc-util.h"
 #include "device-util.h"
 #include "dhcp-duid-internal.h"
+#include "dhcp6-addr-reg.h"
 #include "dhcp6-client-internal.h"
 #include "dhcp6-internal.h"
 #include "dhcp6-lease-internal.h"
@@ -64,6 +65,7 @@ int dhcp6_client_set_state_callback(
 int sd_dhcp6_client_set_ifindex(sd_dhcp6_client *client, int ifindex) {
         assert_return(client, -EINVAL);
         assert_return(!sd_dhcp6_client_is_running(client), -EBUSY);
+        assert_return(!dhcp6_client_addr_reg_is_active(client), -EBUSY);
         assert_return(ifindex > 0, -EINVAL);
 
         client->ifindex = ifindex;
@@ -520,6 +522,7 @@ int sd_dhcp6_client_set_rapid_commit(sd_dhcp6_client *client, int enable) {
 int sd_dhcp6_client_set_register_addresses(sd_dhcp6_client *client, int enable) {
         assert_return(client, -EINVAL);
         assert_return(!sd_dhcp6_client_is_running(client), -EBUSY);
+        assert_return(!dhcp6_client_addr_reg_is_active(client), -EBUSY);
 
         client->register_addresses = enable;
         return 0;
@@ -1433,6 +1436,11 @@ int sd_dhcp6_client_stop(sd_dhcp6_client *client) {
         client->receive_message = sd_event_source_unref(client->receive_message);
         client->fd = safe_close(client->fd);
 
+        /* Address registrations are kept: the client may be restarted while the link stays up, and
+         * RFC 9686 section 4.4 requires to keep registering until we disconnect from the link. The
+         * caller drops them with dhcp6_client_addr_reg_flush(). Until then, changing the interface or
+         * detaching the event loop is refused with -EBUSY. */
+
         return 0;
 }
 
@@ -1556,6 +1564,7 @@ int sd_dhcp6_client_attach_event(sd_dhcp6_client *client, sd_event *event, int64
 int sd_dhcp6_client_detach_event(sd_dhcp6_client *client) {
         assert_return(client, -EINVAL);
         assert_return(!sd_dhcp6_client_is_running(client), -EBUSY);
+        assert_return(!dhcp6_client_addr_reg_is_active(client), -EBUSY);
 
         client->event = sd_event_unref(client->event);
 
@@ -1579,6 +1588,8 @@ static sd_dhcp6_client *dhcp6_client_free(sd_dhcp6_client *client) {
                 return NULL;
 
         sd_dhcp6_lease_unref(client->lease);
+
+        dhcp6_client_addr_reg_flush(client);
 
         sd_event_source_disable_unref(client->receive_message);
         sd_event_source_disable_unref(client->timeout_resend);
@@ -1623,6 +1634,7 @@ int sd_dhcp6_client_new(sd_dhcp6_client **ret) {
                 .request_ia = DHCP6_REQUEST_IA_NA | DHCP6_REQUEST_IA_PD,
                 .fd = -EBADF,
                 .rapid_commit = true,
+                .addr_reg_fd = -EBADF,
         };
 
         *ret = TAKE_PTR(client);
