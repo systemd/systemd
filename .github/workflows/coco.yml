@@ -1,0 +1,38 @@
+---
+# vi: ts=2 sw=2 et:
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Runs the confidential computing integration tests. They need self-hosted runners on hosts with the
+# respective hardware, so they run on a schedule and on demand instead of for every pull request.
+name: coco
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    # The scheduled run is for the main branch, so it only runs in the main repository.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'systemd/systemd'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: fedora
+            release: rawhide
+            runner: amd-sev-snp
+
+    uses: ./.github/workflows/mkosi-integration-tests.yml
+    with:
+      distro: ${{ matrix.distro }}
+      release: ${{ matrix.release }}
+      runner: ${{ matrix.runner }}
+      coco: 1
+      tests: TEST-94-COCO

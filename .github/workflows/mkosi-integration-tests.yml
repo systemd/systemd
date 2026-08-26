@@ -33,6 +33,12 @@ on:
         type: string
       libc:
         type: string
+      coco:
+        description: Set to 1 to boot nspawn tests from a directory image and bind /var/lib/snp-certs into the tests
+        type: string
+      tests:
+        description: Space-separated names of the integration tests to run, all if empty
+        type: string
 
 permissions:
   contents: read
@@ -55,12 +61,14 @@ jobs:
       # immediately, we remove the files in the background. However, we first move them to a different location
       # so that nothing tries to use anything in these directories anymore while we're busy deleting them.
       - name: Free disk space
+        if: runner.environment == 'github-hosted'
         run: |
           sudo mv /usr/local /usr/local.trash
           sudo mv /opt/hostedtoolcache /opt/hostedtoolcache.trash
           sudo systemd-run rm -rf /usr/local.trash /opt/hostedtoolcache.trash
 
       - name: Btrfs
+        if: runner.environment == 'github-hosted'
         run: |
           truncate --size=100G btrfs.raw
           mkfs.btrfs btrfs.raw
@@ -85,13 +93,13 @@ jobs:
           Format=disk
 
           [Build]
-          UseSubvolumes=yes
+          UseSubvolumes=${{ runner.environment == 'github-hosted' && 'yes' || 'auto' }}
           ToolsTreeDistribution=${{ inputs.distro }}
           ToolsTreeRelease=${{ inputs.release }}
           WithTests=yes
 
-          WorkspaceDirectory=$TMPDIR
-          PackageCacheDirectory=$TMPDIR/cache
+          WorkspaceDirectory=${TMPDIR:-/var/tmp}
+          PackageCacheDirectory=${TMPDIR:-/var/tmp}/cache
 
           Environment=
                   # Build debuginfo packages since we'll be publishing the packages as artifacts.
@@ -158,6 +166,14 @@ jobs:
       - name: Build image
         run: sudo mkosi box -- meson compile -C build mkosi
 
+      - name: Build image directory
+        if: inputs.coco == 1
+        # The coco runner is an unprivileged container without loop devices, where nspawn boot mode can't
+        # dissect disk images, so also build a directory image for it (see $TEST_MKOSI_ARGS below). It goes
+        # to a separate output directory, as mkosi would otherwise remove the disk image that vmspawn boots.
+        run: |
+          sudo mkosi --format=directory --output-dir=build/mkosi.output.dir -f
+
       - name: Make sure sources weren't polluted by package build scripts
         run: |
           git status
@@ -190,6 +206,8 @@ jobs:
             TEST_NO_QEMU="${{ inputs.no_qemu || 0 }}" \
             TEST_NO_KVM="${{ inputs.no_kvm || 0 }}" \
             TEST_RUNNER="${{ inputs.runner || 'ubuntu-24.04' }}" \
+            TEST_MKOSI_ARGS="${{ inputs.coco == 1 && '--format=directory --output-dir=build/mkosi.output.dir' || '' }}" \
+            TEST_BIND_DIRS="${{ inputs.coco == 1 && '/var/lib/snp-certs' || '' }}" \
             meson test \
             -C build \
             --timeout-multiplier="${timeout_multiplier:-1}" \
@@ -199,7 +217,7 @@ jobs:
             --print-errorlogs \
             --no-stdsplit \
             --num-processes "$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))" \
-            "${MAX_LINES[@]}"
+            "${MAX_LINES[@]}" ${{ inputs.tests }}
 
       - name: Fix journal ownership
         if: failure()
