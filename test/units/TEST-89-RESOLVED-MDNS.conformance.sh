@@ -135,6 +135,19 @@ ref_count_events() {
     fi
 }
 
+# The current time in microseconds, for windows that whole seconds would blur. EPOCHREALTIME
+# always has six decimals, with the locale's radix character.
+ref_now_usec() {
+    echo "${EPOCHREALTIME/[.,]/}"
+}
+
+# Microseconds as the seconds that sleep and the peer's --duration take.
+ref_usec_to_sec() {
+    local usec="${1:?}"
+
+    printf '%d.%06d' $((usec / 1000000)) $((usec % 1000000))
+}
+
 # Wait for at least $6 (default 1) matching events to show up in the browse output.
 ref_wait_event() {
     local file="${1:?}" flag="${2:?}" instance="${3:?}" ifindex="${4:-}" iterations="${5:?}" count="${6:-1}"
@@ -696,6 +709,90 @@ ref_scenario_query_backoff() {
 
     cat "$listen_log" >&2
     return 2
+}
+
+# One attempt at the scenario below. Returns 3 when the capture missed its anchor, which says
+# something about the runner and nothing about resolved, so the scenario tries once more. Each
+# attempt gets files of its own: the browse output is appended to, and a second attempt must
+# not find the first one's events in it.
+ref_ttl_reconfirmation_attempt() {
+    local attempt="${1:?}"
+    local out="$REF_TMPDIR/reconfirm$attempt.browse" peer_log="$REF_TMPDIR/reconfirm$attempt.peer"
+    local listen_log="$REF_TMPDIR/reconfirm$attempt.listen"
+
+    local browse_start browse_started
+    browse_start="$(ref_now_usec)"
+    ref_start_browse "$out" "$REF_IF1_INDEX" || return 2
+    browse_started="$(ref_now_usec)"
+    # A 30s TTL against the browse question's own doubling: those queries fall at roughly
+    # 1, 3, 7, 15 and 31 seconds, and every answer re-puts the record with a fresh TTL, so
+    # the browse schedule alone carries it through the early window. Past 31s the doubling
+    # outruns the TTL -- the next browse query is due at ~63s while the record from the 31s
+    # answer lapses at ~61s -- and from there only the per-record ladder of section 5.2
+    # (80/85/90/95% of the record's lifetime, the first rung ~24s after the last refresh)
+    # keeps the instance listed. So the verdict needs the wire, not just the absence of a
+    # removal: the capture below straddles the gap between the 31s and 63s browse slots,
+    # where a query for the browsed name can only be the ladder's.
+    ref_start_peer "$peer_log" "$REF_IF1_PEER" "$REF_IF1_PEER_ADDR" RefReconfirm --ttl 30 || return 2
+    ref_wait_event "$out" added RefReconfirm "$REF_IF1_INDEX" 30 || { cat "$out" "$peer_log" >&2; return 2; }
+
+    # Let the browse schedule play out its early refreshes, then capture the inter-slot gap from
+    # 40s to 60s after browse start, clear of both browse slots: a 31s query that slipped on a
+    # loaded runner cannot pass for the ladder's, and neither can the 63s one. Anchored to the
+    # time just before the browse started, not to when the added event was noticed, as timers
+    # only ever fire late: the browse slots cannot come before their anchored times, while
+    # detection lag would slide the window onto the 63s slot. The ladder's first rung, ~24s after
+    # the refresh at ~31s, falls at ~55s, and stays inside when that refresh comes seconds late.
+    local launched ready
+    launched=$(($(ref_now_usec) - browse_start))
+    if [[ "$launched" -lt 40000000 ]]; then
+        sleep "$(ref_usec_to_sec $((40000000 - launched)))"
+        launched=$(($(ref_now_usec) - browse_start))
+    fi
+    ref_start_listener "$listen_log" "$(ref_usec_to_sec $((60000000 - launched)))" || return 2
+    ready=$(($(ref_now_usec) - browse_start))
+    # The gap only means "ladder territory" if the capture actually sits inside it. The listener
+    # counts its duration from when it is ready, so a slow start moves the end of the capture
+    # towards the 63s slot, where an ordinary re-query would satisfy the grep below, and a late
+    # one, or a browse that took long to start, can miss the first rung. That is an environment
+    # problem, not a verdict.
+    if (( browse_started - browse_start > 2000000 || launched > 50000000 || ready - launched > 2000000 )); then
+        echo >&2 "ttl_reconfirmation capture missed its window: browse started in $(((browse_started - browse_start) / 1000))ms," \
+                 "listener launched $((launched / 1000))ms after browse start and ready $(((ready - launched) / 1000))ms later"
+        return 3
+    fi
+    ref_marker_canary "$REF_TMPDIR/reconfirm$attempt.marker" "$listen_log" || return 2
+
+    # The silence on the event stream is only meaningful if everything survived the window: a
+    # dead browse unit (or a crashed and restarted resolved, which drops the varlink
+    # connection) appends nothing, and a dead or mute publisher turns a missing removal into
+    # a false verdict about the ladder, in either direction.
+    systemctl --quiet is-active "${REF_BROWSE_UNITS[-1]}" || { cat "$out" "$peer_log" >&2; return 2; }
+    ref_publisher_survived "$REF_LAST_PEER_PID" "$peer_log" || return 2
+
+    # The ladder had to put the question on the wire in the captured gap...
+    grep "Q name=$REF_SERVICE.local qtype=12" >/dev/null "$listen_log" ||
+        { cat "$listen_log" "$out" >&2; return 1; }
+    # ...and the instance had to stay listed throughout.
+    if [[ "$(ref_count_events "$out" removed RefReconfirm "$REF_IF1_INDEX")" -ne 0 ]]; then
+        cat "$out" "$peer_log" >&2
+        return 1
+    fi
+}
+
+ref_scenario_ttl_reconfirmation() {
+    : "A record whose publisher keeps answering is re-confirmed before its TTL lapses (RFC 6762 section 5.2)"
+    local rc=0
+
+    ref_ttl_reconfirmation_attempt 1 || rc=$?
+    if [[ "$rc" -eq 3 ]]; then
+        rc=0
+        ref_cleanup_scenario_state
+        ref_ttl_reconfirmation_attempt 2 || rc=$?
+        [[ "$rc" -ne 3 ]] || rc=2
+    fi
+
+    return "$rc"
 }
 
 ref_scenario_responder_unicast_qu() {
@@ -1786,6 +1883,7 @@ run_conformance_scorecard() {
         expiry_no_goodbye                   # 6762 section 5.2
         expiry_no_goodbye_plain_flags       # 6762 section 5.2
         query_backoff                       # 6762 section 5.2
+        ttl_reconfirmation                  # 6762 section 5.2
         responder_unicast_qu                # 6762 section 5.4
         responder_qu_refresh                # 6762 section 5.4
         shared_record_response_delay        # 6762 section 6
