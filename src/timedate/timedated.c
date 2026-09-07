@@ -803,7 +803,7 @@ static int context_set_timezone(Context *c, const char *z) {
         tzset();
 
         /* 3. Tell the kernel our timezone */
-        r = clock_set_timezone(/* ret_minutesdelta= */ NULL);
+        r = clock_set_timezone(c->local_rtc, /* ret_minutesdelta= */ NULL);
         if (r < 0)
                 log_debug_errno(r, "Failed to tell kernel about timezone, ignoring: %m");
 
@@ -936,7 +936,7 @@ static int context_set_local_rtc(Context *c, bool local_rtc, bool adjust_system_
         }
 
         /* 2. Tell the kernel our timezone */
-        r = clock_set_timezone(/* ret_minutesdelta= */ NULL);
+        r = clock_set_timezone(c->local_rtc, /* ret_minutesdelta= */ NULL);
         if (r < 0)
                 log_debug_errno(r, "Failed to tell kernel about timezone, ignoring: %m");
 
