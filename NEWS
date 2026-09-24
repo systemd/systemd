@@ -122,6 +122,15 @@ CHANGES WITH 264 in spe:
           interface description, which sd_varlink_idl_parse() turns back into
           the flag.
 
+        Changes in systemd-networkd:
+
+        * The DHCPv4 client gained support for persisting leases in
+          non-volatile storage, and loading them again on start, controlled by
+          the new PersistLeases= setting in the [DHCPv4] section of .network
+          files, with a default for all interfaces configurable with the same
+          setting in the [DHCPv4] section of networkd.conf. Optionally,
+          expired leases may be reused for a limited time, configurable with
+          ExpiredLeaseExtensionLifetimeSec= and ExpiredLeaseExtensionFuzz=.
 
 CHANGES WITH 263:
 
