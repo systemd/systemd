@@ -2876,6 +2876,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 return r;
                 }
 
+                /* Not wired up yet, QEMU loads IGVM firmware via an igvm-cfg object. */
+                if (ovmf_config_is_igvm(ovmf_config))
+                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                               "Firmware descriptor '%s' describes IGVM firmware, which is not supported yet.",
+                                               arg_firmware ?: ovmf_config->path);
+
                 /* Flash mode "combined" places the variable store in the (writable) executable,
                  * which would have to be cloned for each guest. */
                 if (streq_ptr(ovmf_config->mode, "combined"))
