@@ -1841,7 +1841,8 @@ static void process_pinned(sd_varlink *c, const int *n, int until) {
 static int pinned_reply_fiber(void *userdata) {
         PinnedReplyTest *t = ASSERT_PTR(userdata);
         _cleanup_(sd_varlink_flush_close_unrefp) sd_varlink *c = NULL;
-        sd_json_variant *p;
+        sd_json_variant *p, *j;
+        const char *error_id;
         int n_invoked = 0, r;
 
         ASSERT_OK(sd_varlink_connect_fd(&c, TAKE_FD(t->fd)));
@@ -1858,6 +1859,16 @@ static int pinned_reply_fiber(void *userdata) {
         ASSERT_OK(sd_varlink_bind_reply(c, reply_pinned_observe));
         ASSERT_OK(sd_varlink_observe(c, "io.test.DoSomethingMore", p));
         process_pinned(c, &t->n, 6);
+
+        /* sd_varlink_collect() drops the pinned reply too, hence pass parameters owned by it here as well */
+        p = call_pinned(c);
+        error_id = NULL;
+        ASSERT_OK(sd_varlink_collect(c, "io.test.DoSomethingMore", p, &j, &error_id));
+        ASSERT_NULL(error_id);
+        ASSERT_EQ(sd_json_variant_elements(j), 6U);
+        for (size_t i = 0; i < 6; i++)
+                ASSERT_EQ(sd_json_variant_integer(sd_json_variant_by_key(sd_json_variant_by_index(j, i), "sum")),
+                          (int64_t) (1 + 2 * i));
 
         /* Pipeline another call after each processing step until the first reply is dispatched. Parsing
          * and dispatching a reply are separate steps, hence one of these calls is made while the first
@@ -1904,7 +1915,7 @@ TEST(async_call_after_pinned_reply) {
                 .fd = connfd[1],
         };
 
-        ASSERT_OK(sd_fiber_new(e, "client", pinned_reply_fiber, &t, &f));
+        ASSERT_OK(sd_fiber_new(e, "client", pinned_reply_fiber, &t, /* destroy= */ NULL, &f));
         ASSERT_OK(sd_event_loop(e));
         ASSERT_OK(sd_future_result(f));
 }
