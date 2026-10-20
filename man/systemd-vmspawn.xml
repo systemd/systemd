@@ -435,10 +435,11 @@
           <para><literal>sev-snp</literal> enables AMD SEV-SNP. This requires KVM on an x86_64 host with
           SNP-capable hardware and firmware, and firmware declaring the <literal>amd-sev-snp</literal>
           firmware feature. Secure Boot is effectively off by default (see
-          <option>--secure-boot=</option>). Direct kernel boot via
-          <option>--linux=</option> is required so that the kernel, initrd and command line are hashed
-          into the launch measurement (<literal>kernel-hashes=on</literal>); booting the kernel off the
-          disk image via the firmware would leave it outside the measurement. Credentials passed via
+          <option>--secure-boot=</option>). Unless the firmware provides an SVSM, which boots the guest
+          from its disk image, direct kernel boot via <option>--linux=</option> is required so that the
+          kernel, initrd and command line are hashed into the launch measurement
+          (<literal>kernel-hashes=on</literal>); booting the kernel off the disk image via the firmware would
+          leave it outside the measurement. Without SVSM firmware, credentials passed via
           <option>--set-credential=</option> or <option>--load-credential=</option> are bundled into a
           cpio archive appended to the initrd (mirroring what <command>systemd-stub</command> does for
           ESP credentials), so they enter the launch measurement via <literal>kernel-hashes=on</literal>;
@@ -998,9 +999,9 @@
           <varname>systemd.set_credential_binary=</varname> which is not a confidential channel. Do not use
           this for passing secrets to the VM in that case.</para>
 
-          <para>Under <option>--coco=sev-snp</option>, SMBIOS and fw_cfg are not covered by the SNP launch
-          measurement and are discarded by PID1 in confidential guests. Credentials are therefore packaged
-          into a cpio archive containing
+          <para>Under <option>--coco=sev-snp</option> without SVSM firmware, SMBIOS and fw_cfg are not
+          covered by the SNP launch measurement and are discarded by PID1 in confidential guests. Credentials
+          are therefore packaged into a cpio archive containing
           <filename>.extra/system_credentials/<replaceable>ID</replaceable>.cred</filename> entries and
           appended to the initrd that QEMU loads, so they enter the launch measurement via
           <literal>kernel-hashes=on</literal>. PID1 imports them from the initramfs at boot. As with the
