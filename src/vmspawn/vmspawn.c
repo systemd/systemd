@@ -2901,12 +2901,6 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 return r;
                 }
 
-                /* Not wired up yet, QEMU loads IGVM firmware via an igvm-cfg object. */
-                if (ovmf_config_is_igvm(ovmf_config))
-                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
-                                               "Firmware descriptor '%s' describes IGVM firmware, which is not supported yet.",
-                                               arg_firmware ?: ovmf_config->path);
-
                 /* Flash mode "combined" places the variable store in the (writable) executable,
                  * which would have to be cloned for each guest. */
                 if (streq_ptr(ovmf_config->mode, "combined"))
@@ -2984,7 +2978,32 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                                        "which --coco=%s requires as keys cannot be enrolled at runtime in stateless firmware.",
                                                        arg_firmware ?: ovmf_config->path,
                                                        confidential_computing_to_string(arg_confidential_computing));
+
+                        if (arg_confidential_computing == COCO_SEV_SNP) {
+                                if (!svsm && !arg_linux)
+                                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "--coco=sev-snp requires either direct kernel boot via --linux= "
+                                                               "or firmware with SVSM support, to ensure the guest boot can be measured.");
+                                if (svsm && arg_directory)
+                                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "SVSM firmware boots the guest from a disk image, --directory= is not supported with it.");
+                                /* SVSM firmware is loaded via IGVM and hence gets no kernel hashes (see below), so
+                                 * OVMF built for SEV (OvmfPkg/AmdSev) refuses the kernel, initrd and command line
+                                 * passed via fw_cfg and boots from disk instead, so --linux= would silently have no
+                                 * effect. */
+                                if (svsm && arg_linux)
+                                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "SVSM firmware boots the guest from disk, --linux= is not supported with it.");
+                                if (svsm && arg_tpm > 0)
+                                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "SVSM firmware provides the guest's vTPM, refusing to attach a second "
+                                                               "one with --tpm=yes.");
+                        }
                 }
+
+                /* An SVSM runs below the guest in an SEV-SNP VM, there is nothing to run it on otherwise. */
+                if (svsm && arg_confidential_computing != COCO_SEV_SNP)
+                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "SVSM firmware is only supported with --coco=sev-snp.");
 
                 log_debug("Using OVMF firmware %s Secure Boot support.", sb ? "with" : "without");
         }
@@ -3044,6 +3063,19 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         if (arg_confidential_computing != COCO_NO) {
                 r = qemu_config_key(config_file, "kernel-irqchip", "split");
+                if (r < 0)
+                        return r;
+        }
+
+        if (ovmf_config_is_igvm(ovmf_config)) {
+                r = qemu_config_key(config_file, "igvm-cfg", "igvm0");
+                if (r < 0)
+                        return r;
+        }
+
+        if (arg_confidential_computing == COCO_SEV_SNP && ovmf_config_is_svsm(ovmf_config)) {
+                /* Mirrors COCONUT-SVSM's GUEST_VMPL, fixed for now. */
+                r = qemu_config_key(config_file, "device-plane", "2");
                 if (r < 0)
                         return r;
         }
@@ -3269,17 +3301,22 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (arg_confidential_computing == COCO_SEV_SNP) {
                 /* SNP marks encrypted guest pages via the "C-bit" in the page table entry. On all
                  * SNP-capable processors (Milan and later) the C-bit lives at bit 51, which reduces
-                 * the usable guest physical address space by one bit.
-                 * Embed the hashes of kernel, initrd and cmdline into the firmware
-                 * so they are covered by the launch measurement and the guest's
-                 * boot chain starts from a measured state. */
+                 * the usable guest physical address space by one bit. */
                 r = qemu_config_section(config_file, "object", "snp0",
                                         "qom-type", "sev-snp-guest",
                                         "cbitpos", "51",
-                                        "reduced-phys-bits", "1",
-                                        "kernel-hashes", "on");
+                                        "reduced-phys-bits", "1");
                 if (r < 0)
                         return r;
+
+                /* Embed the hashes of kernel, initrd and cmdline into the firmware so they are covered by the
+                 * launch measurement and the guest's boot chain starts from a measured state. QEMU cannot do
+                 * that for IGVM-loaded firmware, it never parses the OVMF GUID table in IGVM mode. */
+                if (!ovmf_config_is_igvm(ovmf_config)) {
+                        r = qemu_config_key(config_file, "kernel-hashes", "on");
+                        if (r < 0)
+                                return r;
+                }
         } else if (arg_confidential_computing == COCO_TDX) {
                 r = qemu_config_section(config_file, "object", "tdx0",
                                         "qom-type", "tdx-guest");
@@ -3531,9 +3568,16 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         }
 
         /* Memory-mapped firmware asks for -bios loading by definition. Under
-         * confidential computing -bios is used even for (stateless) flash firmware. */
+         * confidential computing -bios is used even for (stateless) flash firmware.
+         * IGVM firmware is passed via object. */
         _cleanup_close_pair_ int ovmf_vars_fds[2] = EBADF_PAIR;
-        if (ovmf_config && (arg_confidential_computing != COCO_NO || streq_ptr(ovmf_config->device, "memory"))) {
+        if (ovmf_config_is_igvm(ovmf_config)) {
+                r = qemu_config_section(config_file, "object", "igvm0",
+                                        "qom-type", "igvm-cfg",
+                                        "file", ovmf_config->path);
+                if (r < 0)
+                        return r;
+        } else if (ovmf_config && (arg_confidential_computing != COCO_NO || streq_ptr(ovmf_config->device, "memory"))) {
                 r = strv_extend_many(&cmdline, "-bios", ovmf_config->path);
                 if (r < 0)
                         return r;
@@ -4006,12 +4050,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * measured the SMBIOS table (the firmware's own SMBIOS measurement zeroes the OEM strings), so
          * direct linux boot uses the cpio as well. The Linux EFI stub measures the initrd into RTMR 2
          * there.
+         * With SVSM firmware under --coco=sev-snp the SMBIOS path is used instead: systemd-stub measures
+         * the OEM strings into the SVSM's vTPM, the same way it does under TDX.
          * The initrd path requires a guest PID1 that knows about /.extra/system_credentials/, so it stays
          * limited to these cases and everything else continues to use the SMBIOS path below, which works
          * with older systemd versions too.
          * Must run after all credential-mutating calls above so the cpio captures the complete set. */
         bool use_initrd_cpio = arg_credentials.n_credentials > 0 &&
-                               (arg_confidential_computing == COCO_SEV_SNP ||
+                               ((arg_confidential_computing == COCO_SEV_SNP && !ovmf_config_is_svsm(ovmf_config)) ||
                                 (arg_confidential_computing == COCO_TDX && arg_linux && arg_linux_image_type != KERNEL_IMAGE_TYPE_UKI));
 
         _cleanup_(unlink_and_freep) char *credentials_cpio_path = NULL;
@@ -4675,14 +4721,6 @@ static int verify_arguments(void) {
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "--coco=sev-snp can't be used with %s firmware",
                                                firmware_to_string(arg_firmware_type));
-                /* kernel-hashes=on only covers what QEMU itself loads via -kernel/-initrd/-append.
-                 * Without --linux= the kernel and initrd come off disk via OVMF and aren't part
-                 * of the launch measurement, leaving the guest unattestable in any meaningful
-                 * way. Require direct kernel boot so the boot chain starts from a measured state. */
-                if (!arg_linux)
-                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                               "--coco=sev-snp requires --linux= "
-                                               "so kernel, initrd and cmdline are covered by the launch measurement.");
         }
 
         if (arg_confidential_computing == COCO_TDX) {
