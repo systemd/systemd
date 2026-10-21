@@ -835,6 +835,11 @@ static void dns_transaction_cache_answer(DnsTransaction *t) {
         if (FLAGS_SET(t->query_flags, SD_RESOLVED_NO_VALIDATE) && t->scope->dnssec_mode != DNSSEC_NO)
                 return;
 
+        /* Don't cache replies to bypass queries with checking disabled, regardless of DNSSEC mode. This only
+         * matters if the client's packet goes out as is, see dns_transaction_make_packet(). */
+        if (t->bypass && t->bypass->protocol == t->scope->protocol && DNS_PACKET_CD(t->bypass))
+                return;
+
         /* Packet from localhost? */
         if (!t->scope->manager->cache_from_localhost &&
             in_addr_is_localhost(t->received->family, &t->received->sender) != 0)
