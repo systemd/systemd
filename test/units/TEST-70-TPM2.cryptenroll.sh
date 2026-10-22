@@ -100,17 +100,28 @@ cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e '[.tokens[] | select(.
 systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
 
 # An empty --tpm2-public-key-pcrs= must disable auto-discovery of the PCR public key rather than sealing
-# against it with an empty PCR mask, and must not collide with an existing signed PCR 11 slot.
+# against it with an empty PCR mask, and must not collide with an existing signed PCR 11 slot. The auto-found
+# key is only used if the UKI and the OS are measured into PCR 11, hence force that with
+# SYSTEMD_FORCE_MEASURE=1.
 if [[ -e /etc/systemd/tpm2-pcr-public-key.pem || -L /etc/systemd/tpm2-pcr-public-key.pem ]]; then
     mv /etc/systemd/tpm2-pcr-public-key.pem /etc/systemd/tpm2-pcr-public-key.pem.bak
 fi
 CREATED_TEST_PCR_PUBKEY=1
 openssl genpkey -algorithm RSA -out /tmp/test-pcr-priv.pem -pkeyopt rsa_keygen_bits:2048
 openssl pkey -in /tmp/test-pcr-priv.pem -pubout -out /etc/systemd/tpm2-pcr-public-key.pem
-PASSWORD=foo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= "$IMAGE"
+SYSTEMD_FORCE_MEASURE=1 PASSWORD=foo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= "$IMAGE"
 cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
     '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") and .tpm2_pubkey_pcrs == [11])'
-PASSWORD=foo cryptenroll_wipe_and_check --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= --tpm2-public-key-pcrs= "$IMAGE"
+SYSTEMD_FORCE_MEASURE=1 PASSWORD=foo cryptenroll_wipe_and_check --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= --tpm2-public-key-pcrs= "$IMAGE"
+cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
+    '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") | not) and (.[0] | has("tpm2_pubkey_pcrs") | not)'
+systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
+# Without the UKI and the OS measured into PCR 11, the auto-found key must not be used, as PCR 11 never
+# reaches the signed values and the slot couldn't be unlocked. Wipe the TPM2 slots first, as otherwise the
+# enrollment stops early because one with the same policy exists.
+systemd-cryptenroll --wipe-slot=tpm2 "$IMAGE"
+SYSTEMD_FORCE_MEASURE=0 PASSWORD=foo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= "$IMAGE" |& tee /tmp/cryptenroll.out
+grep -F "Not binding to the automatically found PCR public key" /tmp/cryptenroll.out >/dev/null
 cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
     '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") | not) and (.[0] | has("tpm2_pubkey_pcrs") | not)'
 systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
