@@ -79,6 +79,14 @@ portablectl detach --now --enable --runtime /tmp/minimal_1 minimal-app0
 portablectl list | grep -F "No images." >/dev/null
 busctl tree org.freedesktop.portable1 --no-pager | grep -F '/org/freedesktop/portable1/image/minimal_5f1' && exit 1 >/dev/null
 
+# A failed --now job must be logged
+rm -rf /tmp/minimal_failing
+cp -a /tmp/minimal_0 /tmp/minimal_failing
+printf '[Service]\nType=oneshot\nExecStart=false\n' >/tmp/minimal_failing/usr/lib/systemd/system/minimal-app0.service
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_failing minimal-app0 |& grep -F "Job for minimal-app0.service failed" >/dev/null
+portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
+rm -rf /tmp/minimal_failing
+
 mkdir /tmp/rootdir /tmp/app0 /tmp/app1 /tmp/overlay /tmp/os-release-fix /tmp/os-release-fix/etc
 mount /tmp/app0.raw /tmp/app0
 mount /tmp/app1.raw /tmp/app1
