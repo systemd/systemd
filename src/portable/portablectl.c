@@ -1294,14 +1294,14 @@ static int attach_reattach_image(int argc, char *argv[], const char *method) {
         print_changes(reply);
 
         if (STR_IN_SET(method, "AttachImage", "AttachImageWithExtensions"))
-                (void) maybe_enable_start(bus, reply);
+                r = maybe_enable_start(bus, reply);
         else {
                 /* ReattachImage returns 2 lists - removed units first, and changed/added second */
                 print_changes(reply);
-                (void) maybe_stop_enable_restart(bus, reply);
+                r = maybe_stop_enable_restart(bus, reply);
         }
 
-        return 0;
+        return r;
 }
 
 VERB(verb_attach_image, "attach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
