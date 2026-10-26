@@ -7,12 +7,14 @@
 #include <threads.h>
 #include <unistd.h>
 
+#include "alloc-util.h"
 #include "confidential-virt.h"
 #include "errno-util.h"                                 /* IWYU pragma: keep */
 #include "fd-util.h"
 #include "fileio.h"                                     /* IWYU pragma: keep */
 #include "fs-util.h"
 #include "log.h"
+#include "parse-util.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "utf8.h"
@@ -253,6 +255,36 @@ ConfidentialVirtualization detect_confidential_virtualization(void) {
                 cached_found = detect_confidential_virtualization_impl();
 
         return cached_found;
+}
+
+bool detect_svsm_vtpm(void) {
+        _cleanup_free_ char *s = NULL;
+        unsigned vmpl;
+        int r;
+
+        /* Whether the guest runs under an SVSM that provides a vTPM at a more privileged VMPL, i.e. one that
+         * is part of the confidential VM's launch measurement rather than host-emulated. The kernel
+         * registers the "tpm-svsm" platform device during early init only under SEV-SNP when the SVSM
+         * advertises its vTPM protocol, independently of the tpm_svsm driver being loaded yet, hence it's
+         * usable early during boot. As the device is identified by name only, also require the guest to
+         * run below VMPL 0, which the kernel determines from hardware. */
+
+        if (access("/sys/bus/platform/devices/tpm-svsm", F_OK) < 0)
+                return false;
+
+        r = read_one_line_file("/sys/devices/system/cpu/sev/vmpl", &s);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to read SEV VMPL, assuming no SVSM vTPM: %m");
+                return false;
+        }
+
+        r = safe_atou(s, &vmpl);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to parse SEV VMPL '%s', assuming no SVSM vTPM: %m", s);
+                return false;
+        }
+
+        return vmpl > 0;
 }
 
 static const char *const confidential_virtualization_table[_CONFIDENTIAL_VIRTUALIZATION_MAX] = {
