@@ -79,12 +79,22 @@ portablectl detach --now --enable --runtime /tmp/minimal_1 minimal-app0
 portablectl list | grep -F "No images." >/dev/null
 busctl tree org.freedesktop.portable1 --no-pager | grep -F '/org/freedesktop/portable1/image/minimal_5f1' && exit 1 >/dev/null
 
-# A failed --now job must be logged
+# A failed --now job must fail attach and reattach, and be logged, but the other units must still be
+# (re)started. Reattach replaces the attached image whose name matches up to the first "_", so
+# minimal_failing replaces minimal_0.
 rm -rf /tmp/minimal_failing
 cp -a /tmp/minimal_0 /tmp/minimal_failing
 printf '[Service]\nType=oneshot\nExecStart=false\n' >/tmp/minimal_failing/usr/lib/systemd/system/minimal-app0.service
-portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_failing minimal-app0 |& grep -F "Job for minimal-app0.service failed" >/dev/null
+(! portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_failing minimal-app0) |& grep -F "Job for minimal-app0.service failed" >/dev/null
+systemctl is-active minimal-app0-foo.service
 portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0
+systemctl stop minimal-app0-foo.service
+(! portablectl "${ARGS[@]}" reattach --now --runtime /tmp/minimal_failing minimal-app0) |& grep -F "Job for minimal-app0.service failed" >/dev/null
+systemctl is-active minimal-app0-foo.service
+portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
+# Don't leave minimal-app0.service failed: with its file gone, only a full reload can load it again
+systemctl reset-failed minimal-app0.service
 rm -rf /tmp/minimal_failing
 
 mkdir /tmp/rootdir /tmp/app0 /tmp/app1 /tmp/overlay /tmp/os-release-fix /tmp/os-release-fix/etc
