@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "ask-password-api.h"
 #include "openssl-util.h"
 #include "tests.h"
 
@@ -483,6 +484,25 @@ TEST(ecc_ecdh) {
         assert_se(memcmp_nn(secretAB, secretAB_size, secretBA, secretBA_size) == 0);
         assert_se(memcmp_nn(secretAC, secretAC_size, secretCA, secretCA_size) == 0);
         assert_se(memcmp_nn(secretAC, secretAC_size, secretAB, secretAB_size) != 0);
+}
+
+TEST(openssl_ask_password_ui_nested) {
+        OpenSSLAskPasswordUI *ui1 = NULL, *ui2 = NULL;
+        AskPasswordRequest request = {
+                .tty_fd = -EBADF,
+                .hup_fd = -EBADF,
+        };
+
+        /* ukify loads the PCR signing key while the UI of the Secure Boot key still exists. Freeing the
+         * inner UI must not reset the default UI method of the outer UI. openssl_ask_password_ui_free()
+         * asserts that the UI it frees is still the default. */
+        int r = openssl_ask_password_ui_new(&request, &ui1);
+        if (r == -EOPNOTSUPP)
+                return (void) log_tests_skipped("OpenSSL UI support disabled");
+        ASSERT_OK(r);
+        ASSERT_OK(openssl_ask_password_ui_new(&request, &ui2));
+        ui2 = openssl_ask_password_ui_free(ui2);
+        ui1 = openssl_ask_password_ui_free(ui1);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

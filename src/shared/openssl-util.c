@@ -1540,7 +1540,7 @@ static int openssl_load_private_key_from_file(const char *path, EVP_PKEY **ret) 
         return 0;
 }
 
-static int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret) {
+int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret) {
         assert(ret);
 
 #ifndef OPENSSL_NO_UI_CONSOLE
@@ -1558,6 +1558,7 @@ static int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSS
         *ui = (OpenSSLAskPasswordUI) {
                 .method = TAKE_PTR(method),
                 .request = *request,
+                .previous_method = UI_get_default_method(),
         };
 
         UI_set_default_method(ui->method);
@@ -1651,8 +1652,9 @@ OpenSSLAskPasswordUI* openssl_ask_password_ui_free(OpenSSLAskPasswordUI *ui) {
                 return NULL;
 
 #ifndef OPENSSL_NO_UI_CONSOLE
+        /* Nested password UIs must be freed in reverse order of allocation. */
         assert(UI_get_default_method() == ui->method);
-        UI_set_default_method(UI_OpenSSL());
+        UI_set_default_method(ui->previous_method ?: UI_OpenSSL());
         UI_destroy_method(ui->method);
 #endif
         return mfree(ui);

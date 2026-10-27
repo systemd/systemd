@@ -223,9 +223,13 @@ struct OpenSSLAskPasswordUI {
         AskPasswordRequest request;
 #ifndef OPENSSL_NO_UI_CONSOLE
         UI_METHOD *method;
+        const UI_METHOD *previous_method;
 #endif
 };
 
+/* Installs a UI method that asks for passwords with the request. UIs must be freed in the reverse order
+ * of their creation. */
+int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret);
 OpenSSLAskPasswordUI* openssl_ask_password_ui_free(OpenSSLAskPasswordUI *ui);
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL(OpenSSLAskPasswordUI*, openssl_ask_password_ui_free, NULL);
 #endif
