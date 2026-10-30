@@ -1293,19 +1293,23 @@ static int attach_reattach_image(int argc, char *argv[], const char *method) {
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
+        bool attach = STR_IN_SET(method, "AttachImage", "AttachImageWithExtensions");
 
         print_changes(reply);
-
-        if (STR_IN_SET(method, "AttachImage", "AttachImageWithExtensions"))
-                r = maybe_enable_start(bus, reply);
-        else {
-                /* ReattachImage returns 2 lists - removed units first, and changed/added second */
+        /* ReattachImage returns 2 lists - removed units first, and changed/added second */
+        if (!attach)
                 print_changes(reply);
-                r = maybe_stop_enable_restart(bus, reply);
-        }
 
-        return r;
+        /* Without a reload, the service manager may still have the old unit definitions loaded, so don't
+         * enable or start anything then. */
+        r = maybe_reload(&bus);
+        if (r < 0)
+                return r;
+
+        if (attach)
+                return maybe_enable_start(bus, reply);
+
+        return maybe_stop_enable_restart(bus, reply);
 }
 
 VERB(verb_attach_image, "attach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
@@ -1366,10 +1370,9 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
-
         print_changes(reply);
-        return 0;
+
+        return maybe_reload(&bus);
 }
 
 VERB(verb_reattach_image, "reattach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
