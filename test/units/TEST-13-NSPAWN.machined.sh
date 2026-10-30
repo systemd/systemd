@@ -35,6 +35,12 @@ for i in {0..4}; do
     create_dummy_container "/var/lib/machines/container$i"
     machinectl start "container$i"
 done
+
+# A container that fails to start must make machinectl start fail and log the job failure
+mkdir /var/lib/machines/container-broken
+(! machinectl start container-broken) |& grep -F "Job for systemd-nspawn@container-broken.service failed" >/dev/null
+rm -rf /var/lib/machines/container-broken
+
 # Create one "long running" container with some basic signal handling
 create_dummy_container /var/lib/machines/long-running
 cat >/var/lib/machines/long-running/sbin/init <<\EOF
