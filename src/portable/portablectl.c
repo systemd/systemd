@@ -763,7 +763,7 @@ static int print_changes(sd_bus_message *m) {
 
         r = sd_bus_message_exit_container(m);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         return 0;
 }
@@ -970,7 +970,7 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_rewind(reply, /* complete= */ true);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
         r = sd_bus_message_enter_container(reply, 'a', "(sss)");
         if (r < 0)
                 return bus_log_parse_error(r);
@@ -1000,7 +1000,7 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         (void) maybe_start_stop_restart_units(bus, start_names, "start", wait);
 
@@ -1029,7 +1029,7 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_rewind(reply, /* complete= */ true);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         /* First we get a list of units that were definitely removed, not just re-attached,
          * so we can also stop them if the user asked us to. */
@@ -1061,7 +1061,7 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         (void) maybe_start_stop_restart_units(bus, stop_names, "stop", wait);
 
@@ -1096,7 +1096,7 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         (void) maybe_start_stop_restart_units(bus, restart_names, "restart", wait);
 
@@ -1420,7 +1420,7 @@ static int verb_is_image_attached(int argc, char *argv[], uintptr_t _data, void 
 
         r = sd_bus_message_read(reply, "s", &state);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         if (!arg_quiet)
                 puts(state);
