@@ -128,6 +128,20 @@ systemctl is-active minimal-app0-foo.service
 portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
 rm -rf /tmp/minimal_failing
 
+# A failed reload must fail attach, but the units must still be started. Make the reload fail by using up
+# a reload rate limit, like TEST-59-RELOADING-RESTART does. NOTE: this waits up to 9 seconds, see below.
+mkdir -p /run/systemd/system.conf.d/
+printf '[Manager]\nReloadLimitIntervalSec=9\nReloadLimitBurst=1\n' >/run/systemd/system.conf.d/50-test-29-reload.conf
+systemctl daemon-reload
+timeout 15 bash -c 'while systemctl daemon-reload --no-block; do true; done'
+(! portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0) |& grep -F "rejected due to rate limit" >/dev/null
+systemctl is-active minimal-app0.service
+systemctl is-active minimal-app0-foo.service
+rm /run/systemd/system.conf.d/50-test-29-reload.conf
+# The reload dropping the rate limit is rate limited too, so retry until the 9s window is over
+timeout 15 bash -c 'until systemctl daemon-reload; do sleep 1; done'
+portablectl detach --now --runtime /tmp/minimal_0 minimal-app0
+
 mkdir /tmp/rootdir /tmp/app0 /tmp/app1 /tmp/overlay /tmp/os-release-fix /tmp/os-release-fix/etc
 mount /tmp/app0.raw /tmp/app0
 mount /tmp/app1.raw /tmp/app1
