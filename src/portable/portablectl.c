@@ -834,6 +834,18 @@ static int maybe_start_stop_restart(sd_bus *bus, const char *name, const char *m
                         &error,
                         &reply,
                         "ss", name, "replace");
+        if (sd_bus_error_has_name(&error, BUS_ERROR_ONLY_BY_DEPENDENCY)) {
+                /* An image may ship units that refuse manual start or stop on purpose, e.g. ones pulled in
+                 * by other units. That's not a failure. */
+                if (!arg_quiet)
+                        log_info("Not calling %s on portable service %s, it may be requested by dependency only.",
+                                 method, name);
+                return 0;
+        }
+        if (streq(method, "StopUnit") && sd_bus_error_has_name(&error, BUS_ERROR_NO_SUCH_UNIT))
+                /* The unit isn't loaded and is dead already, e.g. one that reattach removed, so there's
+                 * nothing to stop. */
+                return 0;
         if (r < 0)
                 return log_error_errno(r, "Failed to call %s on the portable service %s: %s",
                                        method,
@@ -952,16 +964,17 @@ static int maybe_start_stop_restart_units(
         log_debug_errno(r, "EnqueueUnitJobMany() failed (%s), falling back to per-unit calls.",
                         bus_error_message(&error, r));
 
+        int ret = 0;
         STRV_FOREACH(unit, units)
-                (void) maybe_start_stop_restart(bus, *unit, method, wait);
+                RET_GATHER(ret, maybe_start_stop_restart(bus, *unit, method, wait));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_strv_free_ char **start_names = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now)
                 return 0;
@@ -989,12 +1002,17 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
                         break;
 
                 if (STR_IN_SET(type, "symlink", "copy") && is_portable_managed(path)) {
-                        (void) maybe_enable_disable(bus, path, /* enable= */ true);
-
                         _cleanup_free_ char *name = NULL;
                         r = path_extract_filename(path, &name);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to extract file name from '%s': %m", path);
+
+                        /* A template with WantedBy= and no DefaultInstance= can't be enabled, and that's not
+                         * something the image can fix. Log it as before, but don't fail on it, like start
+                         * skips templates. */
+                        r = maybe_enable_disable(bus, path, /* enable= */ true);
+                        if (!unit_name_is_valid(name, UNIT_NAME_TEMPLATE))
+                                RET_GATHER(ret, r);
 
                         r = strv_consume(&start_names, TAKE_PTR(name));
                         if (r < 0)
@@ -1006,21 +1024,18 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
         if (r < 0)
                 return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, start_names, "start", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, start_names, "start", wait));
 
-        if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
-                if (r < 0)
-                        return r;
-        }
+        if (!arg_no_block)
+                RET_GATHER(ret, bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_strv_free_ char **stop_names = NULL, **restart_names = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now)
                 return 0;
@@ -1067,7 +1082,7 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
         if (r < 0)
                 return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, stop_names, "stop", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, stop_names, "stop", wait));
 
         /* Then we get a list of units that were either added or changed, so that we can
          * enable them and/or restart them if the user asked us to. */
@@ -1085,12 +1100,15 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
                         break;
 
                 if (STR_IN_SET(type, "symlink", "copy") && is_portable_managed(path)) {
-                        (void) maybe_enable_disable(bus, path, /* enable= */ true);
-
                         _cleanup_free_ char *name = NULL;
                         r = path_extract_filename(path, &name);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to extract file name from '%s': %m", path);
+
+                        /* Don't fail on templates, see maybe_enable_start() */
+                        r = maybe_enable_disable(bus, path, /* enable= */ true);
+                        if (!unit_name_is_valid(name, UNIT_NAME_TEMPLATE))
+                                RET_GATHER(ret, r);
 
                         r = strv_consume(&restart_names, TAKE_PTR(name));
                         if (r < 0)
@@ -1102,15 +1120,12 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
         if (r < 0)
                 return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, restart_names, "restart", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, restart_names, "restart", wait));
 
-        if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
-                if (r < 0)
-                        return r;
-        }
+        if (!arg_no_block)
+                RET_GATHER(ret, bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_clean_units(sd_bus *bus, char **units) {
