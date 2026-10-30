@@ -1308,19 +1308,21 @@ static int attach_reattach_image(int argc, char *argv[], const char *method) {
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
+        /* Carry on even if the reload fails, so that the units are still enabled and started as asked, but
+         * report it. */
+        int ret = maybe_reload(&bus);
 
         print_changes(reply);
 
         if (STR_IN_SET(method, "AttachImage", "AttachImageWithExtensions"))
-                r = maybe_enable_start(bus, reply);
+                RET_GATHER(ret, maybe_enable_start(bus, reply));
         else {
                 /* ReattachImage returns 2 lists - removed units first, and changed/added second */
                 print_changes(reply);
-                r = maybe_stop_enable_restart(bus, reply);
+                RET_GATHER(ret, maybe_stop_enable_restart(bus, reply));
         }
 
-        return r;
+        return ret;
 }
 
 VERB(verb_attach_image, "attach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
@@ -1381,10 +1383,10 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
+        r = maybe_reload(&bus);
 
         print_changes(reply);
-        return 0;
+        return r;
 }
 
 VERB(verb_reattach_image, "reattach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
