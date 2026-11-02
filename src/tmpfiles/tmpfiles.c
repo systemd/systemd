@@ -583,6 +583,21 @@ static DIR* opendir_nomod(const char *path) {
         return xopendirat_nomod(AT_FDCWD, path);
 }
 
+static int dir_is_empty_at_nomod(int dir_fd, const char *path) {
+        _cleanup_closedir_ DIR *d = NULL;
+
+        d = xopendirat_nomod(dir_fd, path);
+        if (!d)
+                return -errno;
+
+        FOREACH_DIRENT_ALL(de, d, return -errno) {
+                if (!dot_or_dot_dot(de->d_name))
+                        return 0;
+        }
+
+        return 1;
+}
+
 static int opendir_and_stat(
                 const char *path,
                 DIR **ret,
@@ -695,6 +710,7 @@ typedef struct CleanupDir {
         nsec_t atime_nsec, btime_nsec, ctime_nsec, mtime_nsec;
         bool deleted;           /* something in it was removed */
         bool done;              /* no more entries are read from it */
+        bool empty;             /* no entries will remain after cleanup */
         bool items_below;       /* an item may be configured for a path below it */
         bool globs_below;       /* a glob may match a path below it */
 } CleanupDir;
@@ -822,7 +838,8 @@ static int dir_cleanup_remove_dir(
                 nsec_t mtime_nsec,
                 nsec_t cutoff_nsec,
                 AgeBy age_by_dir,
-                bool keep_this_level) {
+                bool keep_this_level,
+                bool empty) {
 
         assert(d);
         assert(name);
@@ -844,6 +861,9 @@ static int dir_cleanup_remove_dir(
          */
         if (!needs_cleanup(atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
                            cutoff_nsec, sub_path, age_by_dir, /* is_dir= */ true))
+                return 0;
+
+        if (arg_dry_run && !empty)
                 return 0;
 
         log_action("Would remove", "Removing", "%s directory \"%s\"", sub_path);
@@ -870,7 +890,8 @@ static int dir_cleanup(
                 int maxdepth,
                 bool keep_this_level,
                 AgeBy age_by_file,
-                AgeBy age_by_dir) {
+                AgeBy age_by_dir,
+                bool *ret_empty) {
 
         CleanupDir *dirs = NULL;
         size_t n_dirs = 0;
@@ -882,6 +903,9 @@ static int dir_cleanup(
         assert(i);
         assert(p);
         assert(d);
+
+        if (ret_empty)
+                *ret_empty = false;
 
         /* mountpoint and keep_this_level only apply to the entries of d itself */
 
@@ -904,6 +928,7 @@ static int dir_cleanup(
                 .btime_nsec = NSEC_INFINITY,
                 .ctime_nsec = NSEC_INFINITY,
                 .mtime_nsec = self_mtime_nsec,
+                .empty = true,
                 .items_below = set_contains(c->item_parents, path),
                 .globs_below = globs_may_match_below(c->globs, path, path_len),
         };
@@ -917,13 +942,20 @@ static int dir_cleanup(
                 path_len = top->path_len;
                 path[path_len] = 0;
 
+                errno = 0;
                 de = top->done ? NULL : readdir_ensure_type(top->dir);
                 if (!de) {
+                        if (errno > 0)
+                                top->empty = false;
+
                         if (top->deleted)
                                 dir_cleanup_restore_timestamps(top->dir, path, top->atime_nsec, top->mtime_nsec);
 
-                        if (top_level)
+                        if (top_level) {
+                                if (ret_empty && r >= 0)
+                                        *ret_empty = top->empty;
                                 break;
+                        }
 
                         /* Back in the parent, deal with the directory itself. Its lock is only released
                          * after that. */
@@ -934,11 +966,14 @@ static int dir_cleanup(
 
                         k = dir_cleanup_remove_dir(parent->dir, path + path_len - top->name_len, path,
                                                    top->atime_nsec, top->btime_nsec, top->ctime_nsec, top->mtime_nsec,
-                                                   cutoff_nsec, age_by_dir, keep_this_level && n_dirs == 1);
+                                                   cutoff_nsec, age_by_dir, keep_this_level && n_dirs == 1,
+                                                   top->empty);
                         if (k < 0)
                                 r = k;
-                        if (k != 0)
+                        if (k > 0)
                                 parent->deleted = true;
+                        else
+                                parent->empty = false;
                         continue;
                 }
 
@@ -961,11 +996,13 @@ static int dir_cleanup(
                         /* FUSE, NFS mounts, SELinux might return EACCES */
                         log_full_errno(k == -EACCES ? LOG_DEBUG : LOG_ERR, k,
                                        "statx(%s/%s) failed: %m", path, de->d_name);
+                        top->empty = false;
                         continue;
                 }
 
                 if (FLAGS_SET(sx.stx_attributes, STATX_ATTR_MOUNT_ROOT)) {
                         log_debug("Ignoring \"%s/%s\": different mount points.", path, de->d_name);
+                        top->empty = false;
                         continue;
                 }
 
@@ -976,6 +1013,7 @@ static int dir_cleanup(
 
                 if (path_buffer_append(&path, &path_len, de->d_name) < 0) {
                         r = log_oom();
+                        top->empty = false;
                         top->done = true;
                         continue;
                 }
@@ -985,39 +1023,57 @@ static int dir_cleanup(
                 /* Is there an item configured for this path? */
                 if (top->items_below && ordered_hashmap_get(c->items, sub_path)) {
                         log_debug("Ignoring \"%s\": a separate entry exists.", sub_path);
+                        top->empty = false;
                         continue;
                 }
 
                 if (top->globs_below && find_glob(c->globs, sub_path)) {
                         log_debug("Ignoring \"%s\": a separate glob exists.", sub_path);
+                        top->empty = false;
                         continue;
                 }
 
                 if (S_ISDIR(sx.stx_mode)) {
+                        bool subdir_empty = false;
+
                         if (top_level &&
                             mountpoint &&
                             streq(de->d_name, "lost+found") &&
                             sx.stx_uid == 0) {
                                 log_debug("Ignoring directory \"%s\".", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
-                        if ((int) n_dirs > maxdepth)
+                        if ((int) n_dirs > maxdepth) {
                                 log_warning("Reached max depth on \"%s\".", sub_path);
-                        else {
+                                if (arg_dry_run) {
+                                        int q = dir_is_empty_at_nomod(dirfd(top->dir), de->d_name);
+
+                                        if (q == -ENOENT)
+                                                continue;
+                                        if (q < 0)
+                                                r = log_warning_errno(q, "Checking whether directory \"%s\" is empty failed, skipping: %m", sub_path);
+                                        else
+                                                subdir_empty = q > 0;
+                                }
+                        } else {
                                 _cleanup_closedir_ DIR *sub_dir = NULL;
 
                                 sub_dir = xopendirat_nomod(dirfd(top->dir), de->d_name);
                                 if (!sub_dir) {
-                                        if (errno != ENOENT)
-                                                r = log_warning_errno(errno, "Opening directory \"%s\" failed, ignoring: %m", sub_path);
+                                        if (errno == ENOENT)
+                                                continue;
 
+                                        r = log_warning_errno(errno, "Opening directory \"%s\" failed, ignoring: %m", sub_path);
+                                        top->empty = false;
                                         continue;
                                 }
 
                                 if (!arg_dry_run &&
                                     flock(dirfd(sub_dir), LOCK_EX|LOCK_NB) < 0) {
                                         log_debug_errno(errno, "Couldn't acquire exclusive BSD lock on directory \"%s\", skipping: %m", sub_path);
+                                        top->empty = false;
                                         continue;
                                 }
 
@@ -1030,6 +1086,7 @@ static int dir_cleanup(
                                         .btime_nsec = btime_nsec,
                                         .ctime_nsec = ctime_nsec,
                                         .mtime_nsec = mtime_nsec,
+                                        .empty = true,
                                         .items_below = top->items_below && set_contains(c->item_parents, path),
                                         .globs_below = top->globs_below && globs_may_match_below(c->globs, path, path_len),
                                 };
@@ -1038,11 +1095,14 @@ static int dir_cleanup(
 
                         k = dir_cleanup_remove_dir(top->dir, de->d_name, sub_path,
                                                    atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
-                                                   cutoff_nsec, age_by_dir, keep_this_level && top_level);
+                                                   cutoff_nsec, age_by_dir, keep_this_level && top_level,
+                                                   subdir_empty);
                         if (k < 0)
                                 r = k;
-                        if (k != 0)
+                        if (k > 0)
                                 top->deleted = true;
+                        else
+                                top->empty = false;
 
                 } else {
                         _cleanup_close_ int fd = -EBADF; /* This file descriptor is defined here so that the
@@ -1053,6 +1113,7 @@ static int dir_cleanup(
                          * unknown elsewhere. See XDG_RUNTIME_DIR specification for details. */
                         if (sx.stx_mode & S_ISVTX) {
                                 log_debug("Skipping \"%s\": sticky bit set.", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
@@ -1065,30 +1126,36 @@ static int dir_cleanup(
                                        "aquota.user",
                                        "aquota.group")) {
                                 log_debug("Skipping \"%s\".", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
                         /* Ignore sockets that are listed in /proc/net/unix */
                         if (S_ISSOCK(sx.stx_mode) && unix_socket_alive(c, sub_path)) {
                                 log_debug("Skipping \"%s\": live socket.", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
                         /* Ignore device nodes */
                         if (S_ISCHR(sx.stx_mode) || S_ISBLK(sx.stx_mode)) {
                                 log_debug("Skipping \"%s\": a device.", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
                         /* Keep files on this level if this was requested */
                         if (keep_this_level && top_level) {
                                 log_debug("Keeping \"%s\".", sub_path);
+                                top->empty = false;
                                 continue;
                         }
 
                         if (!needs_cleanup(atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
-                                           cutoff_nsec, sub_path, age_by_file, /* is_dir= */ false))
+                                           cutoff_nsec, sub_path, age_by_file, /* is_dir= */ false)) {
+                                top->empty = false;
                                 continue;
+                        }
 
                         if (!arg_dry_run) {
                                 fd = xopenat(dirfd(top->dir), de->d_name, O_RDONLY|O_NOFOLLOW|O_NOATIME|O_NONBLOCK|O_NOCTTY);
@@ -1096,6 +1163,7 @@ static int dir_cleanup(
                                         log_warning_errno(fd, "Opening file \"%s\" failed, proceeding without lock: %m", sub_path);
                                 if (fd >= 0 && flock(fd, LOCK_EX|LOCK_NB) < 0 && errno == EAGAIN) {
                                         log_debug_errno(errno, "Couldn't acquire exclusive BSD lock on file \"%s\", skipping: %m", sub_path);
+                                        top->empty = false;
                                         continue;
                                 }
                         }
@@ -1103,8 +1171,10 @@ static int dir_cleanup(
                         log_action("Would remove", "Removing", "%s \"%s\"", sub_path);
                         if (!arg_dry_run &&
                             unlinkat(dirfd(top->dir), de->d_name, 0) < 0 &&
-                            errno != ENOENT)
+                            errno != ENOENT) {
+                                top->empty = false;
                                 r = log_warning_errno(errno, "Failed to remove \"%s\", ignoring: %m", sub_path);
+                        }
 
                         top->deleted = true;
                 }
@@ -3674,7 +3744,8 @@ static int remove_recursive(
                         MAX_DEPTH,
                         /* keep_this_level= */ false,
                         /* age_by_file= */ 0,
-                        /* age_by_dir= */ 0);
+                        /* age_by_dir= */ 0,
+                        /* ret_empty= */ NULL);
         if (r < 0)
                 return r;
 
@@ -4129,7 +4200,8 @@ static int clean_item_instance_from_dir(
                 const char *instance,
                 DIR *d,
                 const struct statx *sx,
-                bool mountpoint) {
+                bool mountpoint,
+                bool *ret_empty) {
 
         assert(c);
         assert(i);
@@ -4138,12 +4210,18 @@ static int clean_item_instance_from_dir(
         assert(d);
         assert(sx);
 
-        if (!i->age_set)
+        if (!i->age_set) {
+                if (ret_empty)
+                        *ret_empty = false;
                 return 0;
+        }
 
         usec_t n = now(CLOCK_REALTIME);
-        if (n < i->age)
+        if (n < i->age) {
+                if (ret_empty)
+                        *ret_empty = false;
                 return 0;
+        }
 
         usec_t cutoff = n - i->age;
         nsec_t atime_nsec = FLAGS_SET(sx->stx_mask, STATX_ATIME) ? statx_timestamp_load_nsec(&sx->stx_atime) : NSEC_INFINITY;
@@ -4167,13 +4245,24 @@ static int clean_item_instance_from_dir(
                           ab_f, ab_d);
         }
 
-        return dir_cleanup(c, i, instance, d,
-                           atime_nsec,
-                           mtime_nsec,
-                           cutoff * NSEC_PER_USEC,
-                           mountpoint,
-                           MAX_DEPTH, i->keep_first_level,
-                           i->age_by_file, i->age_by_dir);
+        bool empty = false;
+        int r;
+
+        r = dir_cleanup(c, i, instance, d,
+                        atime_nsec,
+                        mtime_nsec,
+                        cutoff * NSEC_PER_USEC,
+                        mountpoint,
+                        MAX_DEPTH, i->keep_first_level,
+                        i->age_by_file, i->age_by_dir,
+                        ret_empty ? &empty : NULL);
+        if (r < 0)
+                return r;
+
+        if (ret_empty)
+                *ret_empty = empty;
+
+        return 0;
 }
 
 static int clean_item_instance(
@@ -4192,12 +4281,15 @@ static int clean_item_instance(
         _cleanup_closedir_ DIR *d = NULL;
         struct statx sx;
         bool mountpoint;
+        bool empty = false;
 
         r = opendir_and_stat(instance, &d, &sx, &mountpoint);
         if (r <= 0)
                 return r;
 
-        return clean_item_instance_from_dir(c, i, instance, d, &sx, mountpoint);
+        return clean_item_instance_from_dir(
+                        c, i, instance, d, &sx, mountpoint,
+                        arg_dry_run ? &empty : NULL);
 }
 
 static int clean_recursive_remove_item_instance(
@@ -4244,9 +4336,11 @@ static int clean_recursive_remove_item_instance(
         if (r < 0)
                 return log_error_errno(r, "statx(%s) failed: %m", instance);
 
-        bool cleanup_needed = item_instance_needs_cleanup(i, instance, &dir_sx);
+        bool cleanup_needed = item_instance_needs_cleanup(i, instance, &dir_sx), empty_after_cleanup = false;
 
-        r = clean_item_instance_from_dir(c, i, instance, d, &dir_sx, FLAGS_SET(dir_sx.stx_attributes, STATX_ATTR_MOUNT_ROOT));
+        r = clean_item_instance_from_dir(c, i, instance, d, &dir_sx,
+                                         FLAGS_SET(dir_sx.stx_attributes, STATX_ATTR_MOUNT_ROOT),
+                                         arg_dry_run ? &empty_after_cleanup : NULL);
         if (r < 0)
                 return r;
 
@@ -4254,6 +4348,9 @@ static int clean_recursive_remove_item_instance(
                 return 0;
 
         if (!cleanup_needed)
+                return 0;
+
+        if (arg_dry_run && !empty_after_cleanup)
                 return 0;
 
         return item_instance_remove_directory_if_empty(parent_fd, name, d, instance, /* assume_empty= */ arg_dry_run);
