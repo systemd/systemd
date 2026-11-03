@@ -76,7 +76,7 @@ int image_setup_pool(RuntimeScope scope, ImageClass class, bool use_btrfs_subvol
 
 int image_read_metadata(Image *i, const ImagePolicy *image_policy, RuntimeScope scope);
 
-bool image_in_search_path(RuntimeScope scope, ImageClass class, const char *root, const char *image);
+int image_in_search_path(RuntimeScope scope, ImageClass class, const char *root, const char *image);
 
 static inline char** image_extension_release(Image *image, ImageClass class) {
         assert(image);
