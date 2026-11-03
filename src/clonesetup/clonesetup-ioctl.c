@@ -1,20 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <fcntl.h>
+#include <asm-generic/ioctl.h>
 #include <linux/dm-ioctl.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 
 #include "sd-device.h"
 
+#include "alloc-util.h"
 #include "clonesetup-ioctl.h"
 #include "device-private.h"
-#include "errno-util.h"
-#include "fd-util.h"
-#include "fs-util.h"
+#include "devmapper-util.h"
 #include "log.h"
 #include "memory-util.h"
-#include "string-util.h"
 
 /* Returns the size in bytes of the block device at dev_path.
  * Loading the dm-clone table needs the source device size in sectors; sysfs
@@ -43,44 +40,6 @@ static int get_size(const char *dev_path, uint64_t *ret_size) {
                                "Device size overflow for '%s'", dev_path);
 
         *ret_size = temp_size;
-        return 0;
-}
-
-/* Common helper used to run dm ioctls. */
-static int dm_ioctl_run(const char *name, uint32_t cmd, struct dm_ioctl *data, size_t data_size) {
-        _cleanup_close_ int fd = -EBADF;
-        struct dm_ioctl *dm = data;
-        int r;
-
-        assert(name);
-        assert(data);
-        assert(data_size >= sizeof(struct dm_ioctl));
-
-        if (data_size > UINT32_MAX)
-                return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "DM ioctl data too large.");
-
-        dm->version[0] = DM_VERSION_MAJOR;
-        dm->version[1] = DM_VERSION_MINOR;
-        dm->version[2] = DM_VERSION_PATCHLEVEL;
-        dm->data_size = data_size;
-
-        if (strlen(name) >= sizeof_field(struct dm_ioctl, name))
-                return log_error_errno(SYNTHETIC_ERRNO(ENAMETOOLONG),
-                               "DM device name too long: %s", name);
-        strncpy_exact(dm->name, name, sizeof(dm->name));
-
-        fd = xopenat(AT_FDCWD, "/dev/mapper/control", O_RDWR);
-        if (fd < 0)
-                return log_error_errno(fd, "Failed to open /dev/mapper/control: %m");
-
-        r = RET_NERRNO(ioctl(fd, cmd, dm));
-        if (r < 0) {
-                if (r == -ENXIO && cmd == DM_DEV_REMOVE) {
-                        log_full_errno(LOG_DEBUG, r, "Device \"%s\" is already inactive, ignoring: %m", dm->name);
-                        return 0;
-                }
-                return log_error_errno(r, "DM ioctl failed: %m");
-        }
         return 0;
 }
 
