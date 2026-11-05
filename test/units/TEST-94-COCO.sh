@@ -56,7 +56,7 @@ at_exit() {
 }
 trap at_exit EXIT INT TERM
 
-# One-shot unit for the guest: verify systemd-detect-virt --cvm matches the type vmspawn launched.
+# Verify the guest type and that vmspawn didn't attach a host-provided TPM by default.
 # Created via the systemd.extra-unit.* credential and pulled into the boot by a multi-user.target drop-in.
 GUEST_PASS=123
 GUEST_UNIT="$(cat <<'EOF'
@@ -70,6 +70,7 @@ FailureActionExitStatus=1
 [Service]
 Type=oneshot
 ExecStart=bash -c 'test "$(systemd-detect-virt --cvm)" = "@COCO_TYPE@"'
+ExecStart=test ! -e /sys/class/tpm/tpm0
 EOF
 )"
 GUEST_UNIT="${GUEST_UNIT//@COCO_TYPE@/$COCO_TYPE}"
@@ -93,7 +94,6 @@ timeout -k 30 300 systemd-vmspawn \
     --image="$IMAGE_DIR/image.raw" \
     --linux="$IMAGE_DIR/image.vmlinuz" \
     --initrd="$IMAGE_DIR/image.initrd" \
-    --tpm=no \
     --console=read-only \
     --set-credential="systemd.extra-unit.coco-guest.service:$GUEST_UNIT" \
     --set-credential="systemd.unit-dropin.multi-user.target:$GUEST_DROPIN" \
