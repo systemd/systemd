@@ -22,7 +22,9 @@
 
 static const char *arg_test_dir = NULL;
 
-static void test_chase_extract_filename_one(const char *path, const char *root, const char *expected) {
+static void test_chase_split_prefix_filename_one(const char *path, const char *root, const char *expected) {
+        /* A path in the chase fixture may resolve through a symlink or to its root. Extracting the
+         * filename from the resolved path must match CHASE_EXTRACT_FILENAME. */
         _cleanup_free_ char *ret1 = NULL, *ret2 = NULL, *fname = NULL;
 
         log_debug("/* %s(path=%s, root=%s) */", __func__, path, strnull(root));
@@ -31,11 +33,76 @@ static void test_chase_extract_filename_one(const char *path, const char *root, 
         ASSERT_STREQ(ret1, expected);
 
         assert_se(chase(path, root, 0, &ret2, NULL) > 0);
-        ASSERT_OK(chase_extract_filename(ret2, root, &fname));
+        ASSERT_OK(chase_split_prefix_filename(ret2, root, /* ret_dir= */ NULL, &fname));
         ASSERT_STREQ(fname, expected);
 }
 
+TEST(chase_split_prefix_filename) {
+        /* Relative and absolute paths must split into a directory path and filename. A path ending
+         * in ".." must retain its directory path and use "." as the filename. A temporary root prefix
+         * must remain in the returned directory path. */
+        static const struct {
+                const char *path;
+                const char *dir;
+                const char *filename;
+                int result;
+        } cases[] = {
+                { "sub/file",   "sub",   "file", 0           },
+                { "file",       ".",     "file", 0           },
+                { "./file",     ".",     "file", 0           },
+                { "/sub/file",  "/sub",  "file", 0           },
+                { "../file",    "..",    "file", 0           },
+                { "..file",     ".",     "..file", 0         },
+                { ".",          ".",     ".",    0           },
+                { "./",         ".",     ".",    0           },
+                { "..",         "..",    ".",    0           },
+                { "../..",      "../..", ".",    0           },
+                { "/",          "/",     ".",    0           },
+                { "sub/file/",  "sub",   "file", O_DIRECTORY },
+        };
+
+        FOREACH_ELEMENT(c, cases) {
+                _cleanup_free_ char *dir = NULL, *filename = NULL;
+
+                ASSERT_EQ(chase_split_prefix_filename(c->path, /* root= */ NULL, &dir, &filename), c->result);
+                ASSERT_TRUE(path_equal(dir, c->dir));
+                ASSERT_STREQ(filename, c->filename);
+
+                /* Callers may request the directory path or filename independently. */
+                dir = mfree(dir);
+                filename = mfree(filename);
+                ASSERT_EQ(chase_split_prefix_filename(c->path, /* root= */ NULL, &dir, /* ret_filename= */ NULL), c->result);
+                ASSERT_TRUE(path_equal(dir, c->dir));
+                ASSERT_EQ(chase_split_prefix_filename(c->path, /* root= */ NULL, /* ret_dir= */ NULL, &filename), c->result);
+                ASSERT_STREQ(filename, c->filename);
+        }
+
+        /* A resolved path includes its root prefix, including when the result is the root itself. */
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_free_ char *dir = NULL, *filename = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/var/tmp/test-chase.XXXXXX", &root));
+        ASSERT_OK(chase_split_prefix_filename(strjoina(root, "/file"), root, &dir, &filename));
+        ASSERT_TRUE(path_equal(dir, root));
+        ASSERT_STREQ(filename, "file");
+
+        dir = mfree(dir);
+        filename = mfree(filename);
+        ASSERT_OK(chase_split_prefix_filename(root, root, &dir, &filename));
+        ASSERT_TRUE(path_equal(dir, root));
+        ASSERT_STREQ(filename, ".");
+
+        /* Invalid input and paths outside the supplied root must leave the outputs unchanged. */
+        ASSERT_ERROR(chase_split_prefix_filename("", /* root= */ NULL, &dir, &filename), EINVAL);
+        ASSERT_ERROR(chase_split_prefix_filename(strjoina(root, "-other/file"), root, &dir, &filename), EINVAL);
+        ASSERT_ERROR(chase_split_prefix_filename("file", root, &dir, &filename), EINVAL);
+        ASSERT_TRUE(path_equal(dir, root));
+        ASSERT_STREQ(filename, ".");
+}
+
 TEST(chase) {
+        /* A temporary directory contains symlinks to relative paths, absolute paths, and the root.
+         * Path and fd results must match the chase flags and stay within a configured root. */
         _cleanup_free_ char *result = NULL, *pwd = NULL;
         _cleanup_close_ int pfd = -EBADF;
         char *temp;
@@ -134,18 +201,18 @@ TEST(chase) {
         assert_se(path_equal(result, temp));
         result = mfree(result);
 
-        /* Tests for CHASE_EXTRACT_FILENAME and chase_extract_filename() */
+        /* Filename extraction must match CHASE_EXTRACT_FILENAME for paths through symlinks. */
 
         p = strjoina(temp, "/start");
         pslash = strjoina(p, "/");
-        test_chase_extract_filename_one(p, NULL, "usr");
-        test_chase_extract_filename_one(pslash, NULL, "usr");
-        test_chase_extract_filename_one(p, temp, "usr");
-        test_chase_extract_filename_one(pslash, temp, "usr");
+        test_chase_split_prefix_filename_one(p, /* root= */ NULL, "usr");
+        test_chase_split_prefix_filename_one(pslash, /* root= */ NULL, "usr");
+        test_chase_split_prefix_filename_one(p, temp, "usr");
+        test_chase_split_prefix_filename_one(pslash, temp, "usr");
 
         p = strjoina(temp, "/slash");
-        test_chase_extract_filename_one(p, NULL, ".");
-        test_chase_extract_filename_one(p, temp, ".");
+        test_chase_split_prefix_filename_one(p, /* root= */ NULL, ".");
+        test_chase_split_prefix_filename_one(p, temp, ".");
 
         /* Paths that would "escape" outside of the "root" */
 
