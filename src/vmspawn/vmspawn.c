@@ -4176,8 +4176,13 @@ static int verify_arguments(void) {
                 if (arg_credentials.n_credentials != 0)
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "SMBIOS credentials aren't trusted by the confidential computing guest and will be rejected.");
+                /* A TPM emulated by the host adds no trust to a confidential VM. Only attach one if
+                 * explicitly requested. */
                 if (arg_tpm > 0)
-                        log_warning("TPM can't be trusted by the confidential computing guest");
+                        log_warning("A TPM attached with --tpm=yes is under the host's control and can't be trusted by the confidential VM.");
+                else
+                        arg_tpm = false;
+
                 /* kernel-hashes=on only covers what QEMU itself loads via -kernel/-initrd/-append.
                  * Without --linux= the kernel and initrd come off disk via OVMF and aren't part
                  * of the launch measurement, leaving the guest unattestable in any meaningful

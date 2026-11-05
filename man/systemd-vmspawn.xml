@@ -243,7 +243,9 @@
             <para>Controls whether to serve a TPM device for guest, via <citerefentry project='debian'>
             <refentrytitle>swtpm</refentrytitle><manvolnum>8</manvolnum></citerefentry>. If not specified or
             set to <option>auto</option>, vmspawn will detect the presence of swtpm binary automatically.
-            If yes, swtpm support is insisted on. If no, TPM is disabled.</para>
+            If yes, swtpm support is insisted on. If no, TPM is disabled. With <option>--coco=</option>, a TPM
+            is only attached if set to yes, as a TPM provided by the host is under the host's control and
+            can't be trusted by the confidential VM.</para>
 
             <xi:include href="version-info.xml" xpointer="v256"/>
           </listitem>
@@ -361,8 +363,7 @@
           measurement. Direct kernel boot via <option>--linux=</option> is required so that the
           kernel, initrd and command line are hashed into the launch measurement
           (<literal>kernel-hashes=on</literal>); booting the kernel off the disk image via the
-          firmware would leave it outside the measurement. A vTPM, if attached via
-          <option>--tpm=</option>, must be treated as untrusted by the guest.</para>
+          firmware would leave it outside the measurement.</para>
 
           <xi:include href="version-info.xml" xpointer="v261"/></listitem>
         </varlistentry>
