@@ -11,6 +11,8 @@
 #include "string-util.h"
 #include "strv.h"
 
+#define HASHED_PASSWORD_LENGTH_MIN 4U
+
 int make_salt(char **ret) {
 
 #if HAVE_CRYPT_GENSALT_RA
@@ -119,6 +121,35 @@ static char* systemd_crypt_ra(const char *phrase, const char *setting, void **da
 
 #endif
 
+static int crypt_ra_safe(const char *phrase, const char *setting, void **data, int *size, const char **ret_phrase) {
+        const char *p;
+
+        assert(phrase);
+        assert(setting);
+        assert(data);
+        assert(size);
+        assert(ret_phrase);
+
+        /* A wrapper around crypt_ra() that adds extra protection: never accept a result that is too short to
+         * be a valid hashed password. This should protect us from vulnerabilities in the style of
+         * CVE-2026-123158, where a hashing failure results in a short constant string being returned, which
+         * might then match an equally short (corrupted or malicious) hashed password.
+         *
+         * Returns a negative errno on failure, and 0 on success, in which case the hashed string is returned
+         * in *ret_phrase. */
+
+        errno = 0;
+        p = crypt_ra(phrase, setting, data, size);
+        if (!p)
+                return errno_or_else(EINVAL);
+
+        if (strlen(p) < HASHED_PASSWORD_LENGTH_MIN)
+                return -EINVAL;
+
+        *ret_phrase = p;
+        return 0;
+}
+
 int hash_password_full(const char *password, void **cd_data, int *cd_size, char **ret) {
         _cleanup_free_ char *salt = NULL;
         _cleanup_(erase_and_freep) void *_cd_data = NULL;
@@ -131,11 +162,9 @@ int hash_password_full(const char *password, void **cd_data, int *cd_size, char 
         if (r < 0)
                 return log_debug_errno(r, "Failed to generate salt: %m");
 
-        errno = 0;
-        p = crypt_ra(password, salt, cd_data ?: &_cd_data, cd_size ?: &_cd_size);
-        if (!p)
-                return log_debug_errno(errno_or_else(SYNTHETIC_ERRNO(EINVAL)),
-                                       CRYPT_RA_NAME "() failed: %m");
+        r = crypt_ra_safe(password, salt, cd_data ?: &_cd_data, cd_size ?: &_cd_size, &p);
+        if (r < 0)
+                return log_debug_errno(r, CRYPT_RA_NAME "() failed: %m");
 
         return strdup_to(ret, p);
 }
@@ -161,14 +190,11 @@ int test_password_one(const char *hashed_password, const char *password) {
         int cd_size = 0;
         const char *k;
 
-        errno = 0;
-        k = crypt_ra(password, hashed_password, &cd_data, &cd_size);
-        if (!k) {
-                if (errno == ENOMEM)
-                        return -ENOMEM;
-                /* Unknown or unavailable hashing method or string too short */
+        int r = crypt_ra_safe(password, hashed_password, &cd_data, &cd_size, &k);
+        if (r == -ENOMEM)
+                return r;
+        if (r < 0) /* Unknown or unavailable hashing method or string too short */
                 return 0;
-        }
 
         return streq(k, hashed_password);
 }
