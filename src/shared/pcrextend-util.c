@@ -244,12 +244,15 @@ int pcrextend_verity_word(
 }
 
 int pcrextend_verity_now(
+                const char *nvpcr,
                 const char *name,
                 const struct iovec *root_hash,
                 const struct iovec *root_hash_sig) {
 
 #if HAVE_TPM2
         int r;
+
+        assert(nvpcr);
 
         _cleanup_free_ char *word = NULL;
         r = pcrextend_verity_word(
@@ -272,7 +275,7 @@ int pcrextend_verity_now(
                         "io.systemd.PCRExtend.Extend",
                         /* ret_reply= */ NULL,
                         &error_id,
-                        SD_JSON_BUILD_PAIR_STRING("nvpcr", "verity"),
+                        SD_JSON_BUILD_PAIR_STRING("nvpcr", nvpcr),
                         SD_JSON_BUILD_PAIR_STRING("text", word),
                         SD_JSON_BUILD_PAIR_STRING("eventType", "dm_verity"));
         if (r < 0)
@@ -285,7 +288,7 @@ int pcrextend_verity_now(
                 return log_debug_errno(r, "Failed to issue io.systemd.PCRExtend.Extend() varlink call: %s", error_id);
         }
 
-        log_debug("Measurement of '%s' into 'verity' NvPCR completed.", word);
+        log_debug("Measurement of '%s' into '%s' NvPCR completed.", word, nvpcr);
         return 1;
 #else
         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "TPM2 support disabled, not measuring Verity root hashes and signatures.");
