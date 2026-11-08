@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "device-path-util.h"
+#include "efi-log.h"
+#include "efi-string.h"
 #include "part-discovery.h"
 #include "proto/block-io.h"
 #include "proto/device-path.h"
@@ -68,6 +70,11 @@ static bool verify_gpt(/* const */ GptHeader *h, EFI_LBA lba_expected) {
         if (h->SizeOfPartitionEntry > SIZE_MAX / h->NumberOfPartitionEntries)
                 return false;
 
+        /* LBA 0 holds the protective MBR and LBA 1 the primary GPT header, hence the first usable LBA
+         * cannot be lower than 2. */
+        if (h->FirstUsableLBA < 2 || h->FirstUsableLBA > h->LastUsableLBA)
+                return false;
+
         return true;
 }
 
@@ -113,8 +120,10 @@ static EFI_STATUS try_gpt(
         if (ret_backup_lba)
                 *ret_backup_lba = gpt->AlternateLBA;
 
+        /* Don't return EFI_NOT_FOUND here, find_device() takes that to mean that this GPT is valid but has
+         * no matching partition, and consequently doesn't bother trying the other copy of the GPT. */
         if (!verify_gpt(gpt, lba))
-                return EFI_NOT_FOUND;
+                return EFI_VOLUME_CORRUPTED;
 
         /* Now load the GPT entry table */
         size = ALIGN_TO((size_t) gpt->SizeOfPartitionEntry * (size_t) gpt->NumberOfPartitionEntries, 512);
@@ -151,8 +160,16 @@ static EFI_STATUS try_gpt(
                 if (!efi_guid_equal(&entry->PartitionTypeGUID, type))
                         continue;
 
-                if (entry->EndingLBA < entry->StartingLBA) /* Bogus? */
+                /* The usable range declared in the header comes from the same untrusted source as the
+                 * entries, hence also make sure the partition lies within the disk itself. */
+                if (entry->StartingLBA < gpt->FirstUsableLBA ||
+                    entry->EndingLBA > gpt->LastUsableLBA ||
+                    entry->EndingLBA > block_io->Media->LastBlock ||
+                    entry->EndingLBA < entry->StartingLBA) {
+                        log_debug("Ignoring partition entry %zu with invalid LBA range %" PRIu64 "-%" PRIu64 ".",
+                                  i + 1, entry->StartingLBA, entry->EndingLBA);
                         continue;
+                }
 
                 *ret_hd = (HARDDRIVE_DEVICE_PATH) {
                         .Header = {
