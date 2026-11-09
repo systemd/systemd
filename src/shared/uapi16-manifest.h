@@ -228,6 +228,10 @@ int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **r
 void uapi16_object_done(Uapi16Object *o);
 int uapi16_object_check_validity(Uapi16Object *o);
 
+/* Returns true if the complete contents of the object are available as they are in the file named after the
+ * object itself, relative to the manifest's location. */
+bool uapi16_object_is_plain_file(const Uapi16Object *o) _pure_;
+
 /* Parses a file object. 'root' must be NULL when parsing the root file object of a manifest (i.e. its first
  * object), and point to the already parsed root file object otherwise, since the manifest-wide fields
  * declared on it (i.e. "features") govern the other file objects. */

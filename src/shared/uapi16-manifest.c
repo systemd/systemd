@@ -105,6 +105,36 @@ int uapi16_object_check_validity(Uapi16Object *o) {
         return 0;
 }
 
+bool uapi16_object_is_plain_file(const Uapi16Object *o) {
+        assert(o);
+
+        /* Returns true if the complete contents of the object are available as they are, i.e. without having
+         * to decode them, and without having to extract a section of a larger file, in the file named after
+         * the object itself, relative to the manifest's location. That's the case if no sources are listed,
+         * or if one of the "contents" entries refers to the object's own name (either explicitly, or by
+         * having no file, URL or literal data, which according to the specification refers to the object's
+         * name too), is not encoded, starts at offset zero, and has a size matching the object's (if both
+         * are declared). */
+
+        if (o->n_contents == 0)
+                return true;
+
+        FOREACH_ARRAY(c, o->contents, o->n_contents) {
+                if (c->file ? !streq(c->file, o->name) : (c->url || uapi16_contents_has_literal(c)))
+                        continue;
+
+                if (c->encoding || c->offset != 0)
+                        continue;
+
+                if (c->original_size != UINT64_MAX && o->size != UINT64_MAX && c->original_size != o->size)
+                        continue;
+
+                return true;
+        }
+
+        return false;
+}
+
 bool uapi16_name_is_valid(const char *s) {
         /* The specification requires the "name" field to be a normalized, relative UTF-8 path without a
          * trailing slash and without control characters, of at most 4095 bytes, that does not clash with the
