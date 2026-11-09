@@ -226,6 +226,7 @@ int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n);
 int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **ret);
 
 void uapi16_object_done(Uapi16Object *o);
+void uapi16_object_done_many(Uapi16Object *objects, size_t n);
 int uapi16_object_check_validity(Uapi16Object *o);
 
 /* Parses a file object. 'root' must be NULL when parsing the root file object of a manifest (i.e. its first
