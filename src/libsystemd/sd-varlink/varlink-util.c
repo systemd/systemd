@@ -44,6 +44,11 @@ int varlink_get_peer_pidref(sd_varlink *v, PidRef *ret) {
         return 1; /* got pidfd securely */
 }
 
+bool varlink_wants_reply(sd_varlink *v) {
+        return v && (VARLINK_STATE_WANTS_REPLY(v->state) ||
+                     IN_SET(v->state, VARLINK_PENDING_METHOD, VARLINK_PENDING_METHOD_MORE));
+}
+
 int varlink_call_and_log(
                 sd_varlink *v,
                 const char *method,
