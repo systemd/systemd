@@ -514,6 +514,40 @@ umount "$FSMNT"
 systemd-manifest verify --verify-signature=no --field=-mode,-uid,-gid,-hash,-size,+read-only,+flag-hidden,+flag-system,+flag-archive "$WORK/fatcopy" "$WORK/fat.manifest"
 systemd-manifest verify --verify-signature=no --field=-mode,-uid,-gid,-hash,-size,+read-only,+flag-hidden,+flag-system,+flag-archive,+fat-serial "$WORK/fatcopy" "$WORK/fat.manifest"
 
+: "systemd-vpick uses UAPI.16 manifests of .v/ directories on FAT in automatic mode"
+truncate -s 64M "$WORK/vpick.img"
+mkfs.vfat "$WORK/vpick.img"
+mount -o loop "$WORK/vpick.img" "$FSMNT"
+mkdir -p "$FSMNT/foo.v/sub"
+echo -n 1 >"$FSMNT/foo.v/foo_1.raw"
+echo -n 5 >"$FSMNT/foo.v/foo_5.raw"
+echo -n 3 >"$FSMNT/foo.v/foo_3.raw"
+echo -n 4 >"$FSMNT/foo.v/foo_4.raw"
+echo -n 4 >"$FSMNT/foo.v/sub/foo_4.raw"
+# Without a manifest the directory listing is used
+test "$(systemd-vpick --manifest=auto --suffix=.raw "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_5.raw"
+# foo_5.raw is not listed, foo_3.raw has an additional URL source, and the contents of foo_4.raw are not
+# stored in the file of its own name, hence it is ignored
+printf '\x1e{"mediaType":"application/vnd.uapi.16.manifest"}\n\x1e{"name":"foo_1.raw"}\n\x1e{"name":"foo_3.raw","contents":[{"url":"https://example.com/foo_3.raw"},{"file":"foo_3.raw"}]}\n\x1e{"name":"foo_4.raw","contents":[{"file":"sub/foo_4.raw"}]}\n\x1e{"mediaType":"application/vnd.uapi.16.trailer"}\n' >"$FSMNT/foo.v/Uapi16Manifest"
+test "$(systemd-vpick --manifest=auto --suffix=.raw "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_3.raw"
+test "$(systemd-vpick --manifest=auto --suffix=.raw -V 1 "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_1.raw"
+(! systemd-vpick --manifest=auto --suffix=.raw -V 5 "$FSMNT/foo.v")
+(! systemd-vpick --manifest=auto --suffix=.raw -V 4 "$FSMNT/foo.v")
+rm "$FSMNT/foo.v/foo_3.raw"
+test "$(systemd-vpick --manifest=auto --suffix=.raw "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_1.raw"
+test "$(systemd-vpick --manifest=no --suffix=.raw "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_5.raw"
+# Off FAT automatic mode ignores the manifest
+cp -r "$FSMNT/foo.v" "$WORK/"
+test "$(systemd-vpick --manifest=auto --suffix=.raw "$WORK/foo.v")" = "$WORK/foo.v/foo_5.raw"
+test "$(systemd-vpick --manifest=yes --suffix=.raw "$WORK/foo.v")" = "$WORK/foo.v/foo_1.raw"
+# Only the listed entries are considered, whether the manifest declares itself complete or not
+for complete in yes no no-dir foobar; do
+    sed "s/manifest\"}/manifest\",\"complete\":\"$complete\"}/" "$WORK/foo.v/Uapi16Manifest" >"$FSMNT/foo.v/Uapi16Manifest"
+    test "$(systemd-vpick --manifest=auto --suffix=.raw "$FSMNT/foo.v")" = "$FSMNT/foo.v/foo_1.raw"
+    (! systemd-vpick --manifest=auto --suffix=.raw -V 5 "$FSMNT/foo.v")
+done
+umount "$FSMNT"
+
 : "File system UUID and label are recorded and verified"
 truncate -s 64M "$WORK/ext4.img"
 mkfs.ext4 -q -L manifesttest -U 0fc63daf-8483-4772-8e79-3d69d8477de4 "$WORK/ext4.img"
