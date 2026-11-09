@@ -892,9 +892,13 @@ static int print_info(FILE *file, sd_journal *j, bool need_space) {
 }
 
 static int focus(sd_journal *j) {
+        usec_t usec;
         int r;
 
-        r = sd_journal_seek_tail(j);
+        if (arg_until != USEC_INFINITY)
+                r = sd_journal_seek_realtime_usec(j, arg_until);
+        else
+                r = sd_journal_seek_tail(j);
         if (r == 0)
                 r = sd_journal_previous(j);
         if (r < 0)
@@ -902,7 +906,15 @@ static int focus(sd_journal *j) {
         if (r == 0)
                 return log_error_errno(SYNTHETIC_ERRNO(ESRCH),
                                        "No match found.");
-        return r;
+        if (arg_since != USEC_INFINITY) {
+                r = sd_journal_get_realtime_usec(j, &usec);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to determine timestamp: %m");
+                if (usec < arg_since)
+                        return log_error_errno(SYNTHETIC_ERRNO(ESRCH), "No match found.");
+        }
+
+        return 0;
 }
 
 static int print_info_json(FILE *file, sd_journal *j) {
@@ -1043,7 +1055,12 @@ static int verb_dump_list(int argc, char *argv[], uintptr_t _data, void *userdat
                 pager_open(arg_pager_flags);
 
         /* "info" without pattern implies "-1" */
-        if ((arg_rows_max == 1 && arg_reverse) || (verb_is_info && argc == 1)) {
+        if (verb_is_info && argc == 1) {
+                arg_rows_max = 1;
+                arg_reverse = true;
+        }
+
+        if (arg_rows_max == 1 && arg_reverse) {
                 r = focus(j);
                 if (r < 0)
                         return r;
@@ -1287,6 +1304,16 @@ static int verb_dump_core(int argc, char *argv[], uintptr_t _data, void *userdat
                 return r;
 
         r = sd_journal_previous(j);
+        if (r > 0 && arg_since != USEC_INFINITY) {
+                usec_t usec;
+
+                int q = sd_journal_get_realtime_usec(j, &usec);
+                if (q < 0)
+                        return log_error_errno(q, "Failed to determine timestamp: %m");
+                if (usec < arg_since)
+                        r = 0;
+        }
+
         if (r > 0 && !arg_quiet)
                 log_notice("More than one entry matches, ignoring rest.");
 
