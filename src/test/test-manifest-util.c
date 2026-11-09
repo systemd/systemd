@@ -1906,6 +1906,53 @@ TEST(manifest_uapi16_timestamp_accuracy) {
         ASSERT_OK(verify_buffer(&c, tfd, buf, size));
 }
 
+TEST(uapi16_object_is_plain_file) {
+        _cleanup_(uapi16_object_done) Uapi16Object o = UAPI16_OBJECT_NULL;
+
+        /* No sources listed: the object's own name */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\"}", 1, &o));
+        ASSERT_TRUE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        ASSERT_OK(dispatch_one("{\"name\":\"sub/a\"}", 1, &o));
+        ASSERT_TRUE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        /* An empty contents entry refers to the object's own name too */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"contents\":[{\"url\":\"https://example.com/a\"},{}]}", 1, &o));
+        ASSERT_TRUE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        /* Unusable sources are skipped, any usable one referring to the object's own name suffices */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"contents\":["
+                               "{\"url\":\"https://example.com/a\"},"
+                               "{\"literal\":\"YQo=\"},"
+                               "{\"file\":\"a\",\"encoding\":\"zstd\"},"
+                               "{\"file\":\"a\",\"offset\":1},"
+                               "{\"file\":\"sub/a\"},"
+                               "{\"file\":\"a\"}]}", 1, &o));
+        ASSERT_TRUE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        /* Sources larger than the object are only sections of it */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"size\":1,\"contents\":[{\"file\":\"a\",\"originalSize\":2}]}", 1, &o));
+        ASSERT_FALSE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"size\":1,\"contents\":[{\"file\":\"a\",\"originalSize\":2},{\"file\":\"a\",\"originalSize\":1}]}", 1, &o));
+        ASSERT_TRUE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        /* Contents stored in a file of a different name */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"contents\":[{\"file\":\"b\"},{\"file\":\"sub/a\"}]}", 1, &o));
+        ASSERT_FALSE(uapi16_object_is_plain_file(&o));
+        uapi16_object_done(&o);
+
+        /* Nothing usable */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"contents\":[{\"url\":\"https://example.com/a\"}]}", 1, &o));
+        ASSERT_FALSE(uapi16_object_is_plain_file(&o));
+}
+
 TEST(manifest_uapi16_xattr) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
