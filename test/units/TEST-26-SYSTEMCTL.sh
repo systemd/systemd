@@ -378,6 +378,13 @@ systemctl stop status-quoting-test.service
 grep -F ' "foo bar" "" "a\$b" (code=exited, status=0/SUCCESS)' <<<"$output"
 
 # --marked
+# needs-restart should be silently ignored on inactive units (D-Bus)
+systemctl stop "$UNIT_NAME"
+systemctl set-property "$UNIT_NAME" "Markers=needs-restart"
+(! systemctl show -P Markers "$UNIT_NAME" | grep needs-restart)
+systemctl set-property "$UNIT_NAME" "Markers=+needs-restart"
+(! systemctl show -P Markers "$UNIT_NAME" | grep needs-restart)
+
 systemctl restart "$UNIT_NAME"
 systemctl set-property "$UNIT_NAME" Markers=needs-restart
 systemctl show -P Markers "$UNIT_NAME" | grep needs-restart
