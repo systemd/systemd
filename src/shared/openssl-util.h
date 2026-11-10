@@ -54,6 +54,28 @@ int parse_openssl_key_source_argument(const char *argument, char **private_key_s
 #    include <openssl/store.h>          /* IWYU pragma: export */
 #  endif
 
+#  if OPENSSL_VERSION_NUMBER < 0x40100000L
+#    include "log.h"
+
+static inline size_t ASN1_STRING_get_length(const ASN1_STRING *x) {
+        return MAX(ASN1_STRING_length(x), 0);
+}
+
+static inline int ASN1_STRING_set1_data(ASN1_STRING *str, const uint8_t *data, size_t len) {
+        if (ASN1_STRING_type(str) == V_ASN1_BIT_STRING) {
+                log_debug("Cannot set ASN.1 bit string data with ASN1_STRING_set1_data().");
+                return 0;
+        }
+
+        if (len > INT_MAX) {
+                log_debug("ASN.1 string data is too large for ASN1_STRING_set(): %zu bytes.", len);
+                return 0;
+        }
+
+        return ASN1_STRING_set(str, data, (int) len);
+}
+#  endif
+
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL_MACRO(void*, OPENSSL_free, NULL);
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL(ASN1_OCTET_STRING*, ASN1_OCTET_STRING_free, NULL);
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL(ASN1_TIME*, ASN1_TIME_free, NULL);
