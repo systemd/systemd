@@ -2377,6 +2377,13 @@ static int merge(ImageClass image_class,
         (void) dlopen_libblkid();
         (void) dlopen_libmount();
 
+        /* A refresh may remove the extension that requested a manager reload. */
+        int reload_before = need_reload(image_class, hierarchies, no_reload);
+        if (reload_before == -ENOMEM)
+                return reload_before;
+        if (reload_before < 0)
+                log_warning_errno(reload_before, "Failed to read metadata of the merged extensions, ignoring: %m");
+
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
         r = pidref_safe_fork("(sd-merge)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
         if (r < 0)
@@ -2409,14 +2416,16 @@ static int merge(ImageClass image_class,
         if (r > 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Failed to merge hierarchies");
 
-        r = need_reload(image_class, hierarchies, no_reload);
-        if (r < 0)
-                return r;
-        if (r > 0) {
+        int reload_after = need_reload(image_class, hierarchies, no_reload);
+        if (reload_after == -ENOMEM)
+                return reload_after;
+        if (reload_before > 0 || reload_after > 0) {
                 r = daemon_reload();
                 if (r < 0)
                         return r;
         }
+        if (reload_after < 0)
+                return reload_after;
 
         return 1;
 }
