@@ -231,7 +231,7 @@ static int spc_indirect_data_content_new(const void *digest, size_t digestsz, ui
         if (!link->value.file->value.unicode)
                 return log_oom();
 
-        if (ASN1_STRING_set(link->value.file->value.unicode, obsolete, sizeof(obsolete)) == 0)
+        if (ASN1_STRING_set1_data(link->value.file->value.unicode, obsolete, sizeof(obsolete)) == 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EIO), "Failed to set ASN1 string: %s",
                                        ERR_error_string(ERR_get_error(), NULL));
 
@@ -262,7 +262,7 @@ static int spc_indirect_data_content_new(const void *digest, size_t digestsz, ui
                 return log_error_errno(SYNTHETIC_ERRNO(EIO), "Failed to get SpcPeImageData object: %s",
                                        ERR_error_string(ERR_get_error(), NULL));
 
-        if (!ASN1_STRING_set(idc->data->value->value.sequence, peidraw, peidrawsz))
+        if (!ASN1_STRING_set1_data(idc->data->value->value.sequence, peidraw, peidrawsz))
                 return log_error_errno(SYNTHETIC_ERRNO(EIO), "Failed to set ASN1_STRING data.");
 
         idc->messageDigest->digestAlgorithm->algorithm = OBJ_nid2obj(NID_sha256);
@@ -625,7 +625,7 @@ static int verb_sign(int argc, char *argv[], void *userdata) {
         if (!p7c->d.other->value.sequence)
                 return log_oom();
 
-        if (ASN1_STRING_set(p7c->d.other->value.sequence, idcraw, idcrawsz) == 0)
+        if (ASN1_STRING_set1_data(p7c->d.other->value.sequence, idcraw, idcrawsz) == 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EIO), "Failed to set ASN1 string: %s",
                                        ERR_error_string(ERR_get_error(), NULL));
 
