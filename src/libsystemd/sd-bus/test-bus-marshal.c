@@ -28,7 +28,7 @@ REENABLE_WARNING
 #include "memstream-util.h"
 #include "tests.h"
 
-static void test_bus_path_encode_unique(void) {
+TEST(bus_path_encode_unique) {
         _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL;
 
         assert_se(bus_path_encode_unique(NULL, "/foo/bar", "some.sender", "a.suffix", &a) >= 0 && streq_ptr(a, "/foo/bar/some_2esender/a_2esuffix"));
@@ -38,7 +38,7 @@ static void test_bus_path_encode_unique(void) {
         assert_se(bus_path_decode_unique("/foo/bar/_/_", "/foo/bar", &d, &e) > 0 && streq_ptr(d, "") && streq_ptr(e, ""));
 }
 
-static void test_bus_path_encode(void) {
+TEST(bus_path_encode) {
         _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL, *f = NULL, *g = NULL;
 
         assert_se(sd_bus_path_encode("/foo/bar", "waldo", &a) >= 0 && streq(a, "/foo/bar/waldo"));
@@ -57,7 +57,7 @@ static void test_bus_path_encode(void) {
         assert_se(sd_bus_path_decode("/waldo", "/waldo", &g) > 0 && streq(g, ""));
 }
 
-static void test_bus_path_encode_many(void) {
+TEST(bus_path_encode_many) {
         _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL, *f = NULL;
 
         assert_se(sd_bus_path_decode_many("/foo/bar", "/prefix/%", NULL) == 0);
@@ -100,7 +100,7 @@ static void test_bus_label_escape_one(const char *a, const char *b) {
         assert_se(streq(a, y));
 }
 
-static void test_bus_nested_variant_depth_limit(void) {
+TEST(bus_nested_variant_depth_limit) {
         /* Craft a raw D-Bus message with an unknown header field whose value is a variant
          * containing a variant containing a variant... nested beyond BUS_CONTAINER_DEPTH.
          * Without the depth limit in message_skip_fields(), this causes unbounded recursion
@@ -152,7 +152,7 @@ static void test_bus_nested_variant_depth_limit(void) {
         ASSERT_ERROR(bus_message_from_malloc(bus, buf, total, NULL, 0, NULL, &m), EBADMSG);
 }
 
-static void test_bus_label_escape(void) {
+TEST(bus_label_escape) {
         test_bus_label_escape_one("foo123bar", "foo123bar");
         test_bus_label_escape_one("foo.bar", "foo_2ebar");
         test_bus_label_escape_one("foo_2ebar", "foo_5f2ebar");
@@ -162,7 +162,7 @@ static void test_bus_label_escape(void) {
         test_bus_label_escape_one(":1", "_3a1");
 }
 
-int main(int argc, char *argv[]) {
+TEST(marshal) {
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL, *copy = NULL;
         _cleanup_free_ char *h = NULL, *first = NULL, *second = NULL, *third = NULL;
         const int32_t integer_array[] = { -1, -2, 0, 1, 2 }, *return_array;
@@ -178,13 +178,11 @@ int main(int argc, char *argv[]) {
         FILE *mf;
         char *s;
 
-        test_setup_logging(LOG_INFO);
-
         r = sd_bus_default_user(&bus);
         if (r < 0)
                 r = sd_bus_default_system(&bus);
         if (r < 0)
-                return log_tests_skipped("Failed to connect to bus");
+                return (void) log_tests_skipped_errno(r, "Failed to connect to bus");
 
         r = sd_bus_message_new_method_call(bus, &m, "foobar.waldo", "/", "foobar.waldo", "Piep");
         assert_se(r >= 0);
@@ -464,11 +462,6 @@ int main(int argc, char *argv[]) {
         assert_se(streq(c, "ccc"));
         assert_se(streq(d, "3"));
 
-        test_bus_label_escape();
-        test_bus_path_encode();
-        test_bus_path_encode_unique();
-        test_bus_path_encode_many();
-        test_bus_nested_variant_depth_limit();
-
-        return 0;
 }
+
+DEFINE_TEST_MAIN(LOG_INFO);
