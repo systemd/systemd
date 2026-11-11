@@ -574,7 +574,7 @@ static bool single_label_nonsynthetic(const char *name) {
         return !streq(name, first_label);
 }
 
-static int resolve_record(sd_bus *bus, const char *name, uint16_t class, uint16_t type, bool warn_missing) {
+static int resolve_record(sd_bus *bus, const char *name, uint16_t class, uint16_t type, sd_bus_error *ret_missing) {
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *req = NULL, *reply = NULL;
         _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
         _cleanup_free_ char *idnafied = NULL;
@@ -612,9 +612,10 @@ static int resolve_record(sd_bus *bus, const char *name, uint16_t class, uint16_
 
         r = sd_bus_call(bus, req, SD_RESOLVED_QUERY_TIMEOUT_USEC, &error, &reply);
         if (r < 0) {
-                if (warn_missing || r != -ENXIO)
-                        log_error("%s: resolve call failed: %s", name, bus_error_message(&error, r));
-                return r;
+                if (ret_missing && sd_bus_error_has_names(&error, BUS_ERROR_DNS_NXDOMAIN, BUS_ERROR_NO_SUCH_RR))
+                        return sd_bus_error_move(ret_missing, &error);
+
+                return log_error_errno(r, "%s: resolve call failed: %s", name, bus_error_message(&error, r));
         }
 
         ts = now(CLOCK_MONOTONIC) - ts;
@@ -671,9 +672,10 @@ static int resolve_record(sd_bus *bus, const char *name, uint16_t class, uint16_
                 return bus_log_parse_error(r);
 
         if (n == 0) {
-                if (warn_missing)
-                        log_error("%s: no records found", name);
-                return -ESRCH;
+                if (ret_missing)
+                        return sd_bus_error_set_const(ret_missing, BUS_ERROR_NO_SUCH_RR, "No records found");
+
+                return log_error_errno(SYNTHETIC_ERRNO(ESRCH), "%s: no records found", name);
         }
 
         print_source(flags, ts);
@@ -796,7 +798,7 @@ static int resolve_rfc4501(sd_bus *bus, const char *name) {
         if (type == 0)
                 type = arg_type ?: DNS_TYPE_A;
 
-        return resolve_record(bus, n, class, type, true);
+        return resolve_record(bus, n, class, type, /* ret_missing= */ NULL);
 
 invalid:
         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
@@ -813,7 +815,7 @@ static int verb_query(int argc, char **argv, void *userdata) {
 
         if (arg_type != 0)
                 STRV_FOREACH(p, strv_skip(argv, 1))
-                        RET_GATHER(ret, resolve_record(bus, *p, arg_class, arg_type, true));
+                        RET_GATHER(ret, resolve_record(bus, *p, arg_class, arg_type, /* ret_missing= */ NULL));
 
         else
                 STRV_FOREACH(p, strv_skip(argv, 1)) {
@@ -1064,38 +1066,46 @@ static int resolve_openpgp(sd_bus *bus, const char *address) {
         if (r < 0)
                 return log_error_errno(r, "Failed to join DNS suffix: %m");
 
-        _cleanup_free_ char *full = NULL;
-        r = dns_name_concat(hashed, suffix, /* flags= */ 0, &full);
+        _cleanup_free_ char *full_sha256 = NULL;
+        r = dns_name_concat(hashed, suffix, /* flags= */ 0, &full_sha256);
         if (r < 0)
                 return log_error_errno(r, "Failed to join OPENPGPKEY name: %m");
-        log_debug("Looking up \"%s\".", full);
+        log_debug("Looking up \"%s\".", full_sha256);
 
-        r = resolve_record(
+        _cleanup_(sd_bus_error_free) sd_bus_error error_sha256 = SD_BUS_ERROR_NULL;
+        int q = resolve_record(
                         bus,
-                        full,
+                        full_sha256,
                         arg_class ?: DNS_CLASS_IN,
                         arg_type ?: DNS_TYPE_OPENPGPKEY,
-                        /* warn_missing= */ false);
-        if (!IN_SET(r, -ENXIO, -ESRCH)) /* Not NXDOMAIN or NODATA? Then fail immediately. */
-                return r;
+                        &error_sha256);
+        if (!sd_bus_error_is_set(&error_sha256))
+                return q;
 
+        /* Fall back to the draft-03 SHA-224 name only for NXDOMAIN and NODATA. */
         hashed = mfree(hashed);
         r = string_hashsum_sha224(address, domain - 1 - address, &hashed);
         if (r < 0)
                 return log_error_errno(r, "Hashing failed: %m");
 
-        full = mfree(full);
-        r = dns_name_concat(hashed, suffix, /* flags= */ 0, &full);
+        _cleanup_free_ char *full_sha224 = NULL;
+        r = dns_name_concat(hashed, suffix, /* flags= */ 0, &full_sha224);
         if (r < 0)
                 return log_error_errno(r, "Failed to join OPENPGPKEY name: %m");
-        log_debug("Looking up \"%s\".", full);
+        log_debug("Looking up \"%s\".", full_sha224);
 
-        return resolve_record(
+        _cleanup_(sd_bus_error_free) sd_bus_error error_sha224 = SD_BUS_ERROR_NULL;
+        r = resolve_record(
                         bus,
-                        full,
+                        full_sha224,
                         arg_class ?: DNS_CLASS_IN,
                         arg_type ?: DNS_TYPE_OPENPGPKEY,
-                        /* warn_missing= */ true);
+                        &error_sha224);
+        if (!sd_bus_error_is_set(&error_sha224))
+                return r;
+
+        /* Neither record exists. Report the original failure under the canonical RFC 7929 name. */
+        return log_error_errno(q, "%s: resolve call failed: %s", full_sha256, bus_error_message(&error_sha256, q));
 }
 #endif
 
@@ -1149,7 +1159,7 @@ static int resolve_tlsa(sd_bus *bus, const char *family, const char *address) {
 
         return resolve_record(bus, full,
                               arg_class ?: DNS_CLASS_IN,
-                              arg_type ?: DNS_TYPE_TLSA, true);
+                              arg_type ?: DNS_TYPE_TLSA, /* ret_missing= */ NULL);
 }
 
 static bool service_family_is_valid(const char *s) {
