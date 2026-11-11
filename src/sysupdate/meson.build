@@ -5,6 +5,7 @@ systemd_sysupdate_sources = files(
         'sysupdate-cleanup.c',
         'sysupdate-feature.c',
         'sysupdate-instance.c',
+        'sysupdate-manifest.c',
         'sysupdate-partition.c',
         'sysupdate-pattern.c',
         'sysupdate-provider.c',
