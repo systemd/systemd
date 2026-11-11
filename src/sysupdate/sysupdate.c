@@ -52,6 +52,7 @@
 #include "sysupdate-component.h"
 #include "sysupdate-feature.h"
 #include "sysupdate-instance.h"
+#include "sysupdate-manifest.h"
 #include "sysupdate-provider.h"
 #include "sysupdate-target.h"
 #include "sysupdate-transfer.h"
@@ -1330,12 +1331,18 @@ static int context_show_version(Context *c, const char *version) {
 static int context_vacuum(
                 Context *c,
                 uint64_t space,
-                const char *extra_protected_version) {
+                const char *extra_protected_version,
+                bool manifest_errors_fatal) {
 
         size_t disabled_count = 0;
-        int r, count = 0;
+        int r, count = 0, manifest_ret = 0;
 
         assert(c);
+
+        /* Brings the manifests of the transfers we removed instances of up to date right away. If that fails,
+         * the removal is in place nonetheless, hence continue, and propagate the error at the end, unless
+         * manifest_errors_fatal is false, in which case the failure is only logged: the caller then
+         * guarantees that the manifests are brought up to date later on, see context_update_manifests(). */
 
         if (space == 0)
                 log_info("Making room%s", glyph(GLYPH_ELLIPSIS));
@@ -1350,18 +1357,29 @@ static int context_vacuum(
                         continue;
 
                 r = transfer_vacuum(t, space, extra_protected_version);
-                if (r < 0)
+                if (r < 0) {
+                        /* Some instances might have been removed before the failure, hence bring the manifest
+                         * up to date nonetheless. Failures to do so are logged, the vacuum failure is what we
+                         * report. */
+                        (void) transfer_update_manifest(t, /* added= */ NULL);
                         return r;
+                }
+                if (r > 0)
+                        RET_GATHER(manifest_ret, transfer_update_manifest(t, /* added= */ NULL));
 
                 count = MAX(count, r);
         }
 
         FOREACH_ARRAY(tr, c->disabled_transfers, c->n_disabled_transfers) {
                 r = transfer_vacuum(*tr, UINT64_MAX /* wipe all instances */, /* extra_protected_version= */ NULL);
-                if (r < 0)
+                if (r < 0) {
+                        (void) transfer_update_manifest(*tr, /* added= */ NULL); /* see above */
                         return r;
-                if (r > 0)
+                }
+                if (r > 0) {
+                        RET_GATHER(manifest_ret, transfer_update_manifest(*tr, /* added= */ NULL));
                         disabled_count++;
+                }
         }
 
         if (!sd_json_format_enabled(arg_json_format_flags)) {
@@ -1387,7 +1405,7 @@ static int context_vacuum(
                         return log_error_errno(r, "Failed to print JSON: %m");
         }
 
-        return 0;
+        return manifest_errors_fatal ? manifest_ret : 0;
 }
 
 typedef enum ProcessImageFlags {
@@ -2254,7 +2272,8 @@ static int context_acquire(
         r = context_vacuum(
                         c,
                         /* space= */ 1,
-                        /* extra_protected_version= */ us->version);
+                        /* extra_protected_version= */ us->version,
+                        /* manifest_errors_fatal= */ false);
         if (r < 0)
                 return r;
 
@@ -2438,6 +2457,38 @@ static int context_notify_subscribers(Context *c, UpdateSet *us) {
         return 0;
 }
 
+static int context_update_manifests(Context *c, UpdateSet *us, size_t n_installed) {
+        int ret = 0;
+
+        assert(c);
+        assert(us || n_installed == 0);
+
+        /* Brings the manifests in the target directories of all transfers (including disabled ones) up to
+         * date. If 'us' is non-NULL, the first 'n_installed' transfers just installed their instance of it.
+         * Continues on failure, so that a failure to update one manifest does not prevent the others from
+         * being updated. Note that transfers which don't write a manifest are no-ops here, and the manifests
+         * are only written if they actually changed. */
+
+        for (size_t i = 0; i < c->n_transfers; i++) {
+                Transfer *t = c->transfers[i];
+                Instance *inst = i < n_installed ? us->instances[i] : NULL;
+
+                /* Instances that were already installed earlier are picked up like any other installed
+                 * instance */
+                if (inst && inst->resource == &t->target && !inst->is_pending)
+                        inst = NULL;
+
+                RET_GATHER(ret, transfer_update_manifest(t, inst));
+        }
+
+        /* Also catch up on the manifests of disabled transfers, whose instances are removed by
+         * context_vacuum() */
+        FOREACH_ARRAY(tr, c->disabled_transfers, c->n_disabled_transfers)
+                RET_GATHER(ret, transfer_update_manifest(*tr, /* added= */ NULL));
+
+        return ret;
+}
+
 static int context_install(
                 Context *c,
                 const char *version,
@@ -2478,9 +2529,18 @@ static int context_install(
                         continue;
 
                 r = transfer_install_instance(t, inst);
-                if (r < 0)
+                if (r < 0) {
+                        /* Make sure the manifests reflect what we installed so far nonetheless */
+                        (void) context_update_manifests(c, us, i);
                         return r;
+                }
         }
+
+        /* Update the manifests only once everything else is in place, so that failing to do so does not
+         * leave the update half-installed. If that fails, the update is in place nonetheless, hence
+         * complete the installation, and propagate the error only at the end. The next run will try to
+         * bring the manifests up to date again. */
+        int ret = context_update_manifests(c, us, c->n_transfers);
 
         log_info("%s Successfully installed update '%s'.", glyph(GLYPH_SPARKLES), us->version);
 
@@ -2490,7 +2550,7 @@ static int context_install(
         if (ret_applied)
                 *ret_applied = us;
 
-        return 1;
+        return ret < 0 ? ret : 1;
 }
 
 static int context_get_transfers_for_feature(Context *context, const char *feature_id, char ***ret_transfers) {
@@ -3668,26 +3728,40 @@ static int context_update(
                         r = context_acquire(c, version);
                 else
                         r = context_process_partial_and_pending(c, version);
-                if (r < 0)
+                if (r < 0) {
+                        /* context_acquire() might have removed instances before failing, without bringing
+                         * the manifests up to date (see context_vacuum()), hence catch up on them now. The
+                         * failure is what we report though, failures to update manifests are logged. */
+                        (void) context_update_manifests(c, /* us= */ NULL, /* n_installed= */ 0);
                         return r;
+                }
 
                 if (FLAGS_SET(action_flags, UPDATE_ACTION_INSTALL) && r > 0) { /* installation of update indicated */
                         r = context_install(c, version, &applied);
-                        if (r < 0)
-                                return r;
-
-                        if (r > 0)
+                        if (applied) /* Might be set even on failure, if only the manifests couldn't be updated */
                                 updated = *installed = true;
+                        if (r < 0) {
+                                if (!applied)
+                                        return r;
+
+                                RET_GATHER(ret, r);
+                        }
                 }
+
+                /* If we didn't install anything (including if we only acquired), bring the manifests up to
+                 * date nonetheless, since context_acquire() might have removed instances, and an earlier run
+                 * might have failed to update them */
+                if (!applied)
+                        RET_GATHER(ret, context_update_manifests(c, /* us= */ NULL, /* n_installed= */ 0));
 
                 if (updated) {
                         context_notify_phase(c, UPDATE_PHASE_NOTIFYING, /* t= */ NULL, applied->version, /* progress= */ NULL);
                         (void) context_notify_subscribers(c, applied);
                 }
 
-                /* context_install() returns > 0 only if it actually applied an update. If nothing was applied
-                 * but SYSTEMD_SYSUPDATE_FORCE_NOTIFY=1 is set, still notify subscribers (without a resource
-                 * list), so e.g. a kernel/policy refresh can be triggered unconditionally. */
+                /* context_install() sets 'applied' only if it actually applied an update. If nothing was
+                 * applied but SYSTEMD_SYSUPDATE_FORCE_NOTIFY=1 is set, still notify subscribers (without a
+                 * resource list), so e.g. a kernel/policy refresh can be triggered unconditionally. */
                 if (FLAGS_SET(action_flags, UPDATE_ACTION_INSTALL) && !updated &&
                     secure_getenv_bool_default("SYSTEMD_SYSUPDATE_FORCE_NOTIFY", /* default_value= */ false)) {
                         context_notify_phase(c, UPDATE_PHASE_NOTIFYING, /* t= */ NULL, /* version= */ NULL, /* progress= */ NULL);
@@ -3695,8 +3769,12 @@ static int context_update(
                 }
         }
 
-        if (c->cleanup > 0)
+        if (c->cleanup > 0) {
                 RET_GATHER(ret, installdb_cleanup_component(c));
+
+                /* The cleanup might have removed files listed in manifests, hence catch up */
+                RET_GATHER(ret, context_update_manifests(c, /* us= */ NULL, /* n_installed= */ 0));
+        }
 
         if (updated && booted_version) {
                 /* We installed something, yay */
@@ -4129,7 +4207,7 @@ static int verb_vacuum(int argc, char *argv[], uintptr_t _data, void *userdata) 
         if (r < 0)
                 return r;
 
-        return context_vacuum(&context, /* space= */ 0, /* extra_protected_version= */ NULL);
+        return context_vacuum(&context, /* space= */ 0, /* extra_protected_version= */ NULL, /* manifest_errors_fatal= */ true);
 }
 
 VERB_NOARG(verb_cleanup, "cleanup", "Clean up orphaned files");
@@ -4167,6 +4245,8 @@ static int verb_cleanup(int argc, char *argv[], uintptr_t _data, void *userdata)
 
         int ret = 0;
         RET_GATHER(ret, installdb_cleanup_component(&context));
+        /* The cleanup might have removed files listed in manifests, hence catch up */
+        RET_GATHER(ret, context_update_manifests(&context, /* us= */ NULL, /* n_installed= */ 0));
         release_lock_file(&lock);
 
         if (context.component_select == SELECT_ALL) {
@@ -4207,6 +4287,7 @@ static int verb_cleanup(int argc, char *argv[], uintptr_t _data, void *userdata)
                                 return r;
 
                         RET_GATHER(ret, installdb_cleanup_component(&component_context));
+                        RET_GATHER(ret, context_update_manifests(&component_context, /* us= */ NULL, /* n_installed= */ 0));
                 }
         }
 

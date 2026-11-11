@@ -1281,6 +1281,229 @@ sed -e 's|^Type=url-file|Type=regular-file|' -e "s|^Path=file://|Path=|" "$MP/de
 (! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list) |& grep -F "ManifestPath= is only supported for URL sources" >/dev/null
 rm -rf "$MP"
 
+# WriteManifest=uapi16 in [Target] maintains a UAPI.16 manifest in the target directory (i.e. Path=), which
+# lists the files we install and those matching the patterns (also in subdirectories), keeps unrelated entries
+# whose files still exist, and drops entries whose files are gone. Objects acquired from a UAPI.16 manifest
+# are copied from there (without "contents"), others are generated locally.
+TM="$WORKDIR/target-manifest"
+rm -rf "$TM"
+mkdir -p "$TM/definitions" "$TM/bad-definitions" "$TM/payload/blobs" "$TM/target/old" "$TM/sums-payload" "$TM/sums-target"
+tm_sha256() { sha256sum "$1" | cut -d' ' -f1; }
+# Validates the manifest we wrote against the directory it describes
+# Extended attributes are only verified where requested (via the 2nd argument), i.e. where all entries are
+# generated from the files themselves: where they are copied from a source manifest, the manifest might
+# deliberately not match the files in this regard
+tm_verify() { systemd-manifest verify --verify-signature=no --field="size,hash,mtime${2:+,$2}" "$1" "$1/Uapi16Manifest"; }
+tm_source_manifest() {
+    {
+        printf '\036{"mediaType":"application/vnd.uapi.16.manifest","features":["gid","group-name","hardlink","mode","mtime","read-only","sha256","size","uid","user-name","user-xattr"]}\n'
+        for v in "$@"; do
+            printf '\036{"name":"tm-%s.bin","size":%s,"sha256":"%s","mode":292,"uid":4711,"gid":4711,"userName":"tmuser","groupName":"tmgroup","readOnly":true,"inodeToken":1,"mTimeNSec":1700000000123456789,"extendedAttributes":{"user":{"tm":{"text":"yes"}},"undefinedns":{"tm":{"text":"no"}}},"contents":[{"file":"blobs/tm-%s.raw"}]}\n' \
+                "$v" "$(stat -c %s "$TM/payload/blobs/tm-$v.raw")" "$(tm_sha256 "$TM/payload/blobs/tm-$v.raw")" "$v"
+        done
+        printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+    } >"$TM/payload/Uapi16Manifest"
+}
+head -c 1500 /dev/urandom >"$TM/payload/blobs/tm-v1.raw"
+tm_source_manifest v1
+# Pre-existing files: one matching the second pattern, one not matching any pattern
+head -c 700 /dev/urandom >"$TM/target/old/tm-v0.bin"
+setfattr -n user.local -v yes "$TM/target/old/tm-v0.bin"
+echo unrelated >"$TM/target/other.txt"
+# systemd-manifest verify checks entries by name, hence create files of the names of the pre-existing entries
+# below that are retained (the retention logic only looks at their "contents" though)
+touch "$TM/target/aliased" "$TM/target/alt" "$TM/target/inline"
+# A file that was replaced by a directory
+mkdir "$TM/target/nowdir"
+# Pre-existing manifest: entries with at least one local source (an existing file or literal data) are
+# retained (even if not matching), entries whose sources are all missing files or remote URLs are dropped
+{
+    # The default features plus "mtime". The modification time of the root directory is dropped, as we cannot
+    # keep it accurate.
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest","comment":"keep me","features":["device","gid","hardlink","mode","mtime","sha256","size","symlink","uid"],"mTimeNSec":1}\n'
+    # Not a regular file anymore, hence dropped
+    printf '\036{"name":"nowdir"}\n'
+    # The size doesn't match the file, hence the entry is regenerated
+    printf '\036{"name":"other.txt","size":1}\n'
+    printf '\036{"name":"gone.bin","size":5}\n'
+    # Directories are not listed, hence this is dropped, even though it exists
+    printf '\036{"name":"old","type":"dir"}\n'
+    # An object of a type we don't know, which is skipped
+    printf '\036{"mediaType":"application/x-unknown","foo":1}\n'
+    printf '\036{"name":"aliased","contents":[{"file":"other.txt"}]}\n'
+    printf '\036{"name":"stale","contents":[{"file":"missing.dat"}]}\n'
+    printf '\036{"name":"alt","contents":[{"file":"missing.dat"},{"url":"https://example.com/alt"},{"file":"other.txt"}]}\n'
+    printf '\036{"name":"remote","contents":[{"url":"https://example.com/remote"},{"file":"missing.dat"}]}\n'
+    # Retained, but the fields of the features the manifest we write doesn't declare are dropped
+    # … as are undefined extended attribute namespaces
+    printf '\036{"name":"inline","mode":420,"uid":0,"extendedAttributes":{"undefinedns":{"x":{"text":"y"}}},"contents":[{"url":"https://example.com/inline"},{"literal":"aGVsbG8K"}]}\n'
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$TM/target/Uapi16Manifest"
+cat >"$TM/definitions/01-tm.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$TM/payload
+ManifestFormat=uapi16
+MatchPattern=tm-@v.bin
+
+[Target]
+Type=regular-file
+Path=$TM/target
+MatchPattern=tm-@v.bin
+MatchPattern=old/tm-@v.bin
+WriteManifest=uapi16
+InstancesMax=3
+EOF
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+cmp "$TM/payload/blobs/tm-v1.raw" "$TM/target/tm-v1.bin"
+# Only placed in Path=, not in the subdirectories patterns refer to
+[[ ! -e "$TM/target/old/Uapi16Manifest" ]]
+# Files in subdirectories are listed, but not the directories they are located in (nor any others), as the
+# manifest declares itself incomplete
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$TM/target/Uapi16Manifest" | tr '\n' ' ')" == "aliased alt inline old/tm-v0.bin other.txt tm-v1.bin " ]]
+(! jq --seq -e 'select(.type == "dir")' "$TM/target/Uapi16Manifest" >/dev/null)
+# The leading object declares the features, the ordering and the incompleteness of the manifest
+jq --seq -e 'select(.mediaType == "application/vnd.uapi.16.manifest") | .features == ["mtime","sha256","size","user-xattr"] and .order == "codepoint" and .complete == "no"' "$TM/target/Uapi16Manifest" >/dev/null
+# The object from the source manifest is copied, but without "contents", "readOnly", "inodeToken", the access
+# mode and the ownership, as the manifest doesn't declare these features
+jq --seq -e "select(.name == \"tm-v1.bin\") | .mTimeNSec == 1700000000123456789 and .contents == null and .size == 1500 and .sha256 == \"$(tm_sha256 "$TM/target/tm-v1.bin")\"" "$TM/target/Uapi16Manifest" >/dev/null
+jq --seq -e 'select(.name == "tm-v1.bin") | .mode == null and .uid == null and .gid == null and .userName == null and .groupName == null and .readOnly == null and .inodeToken == null' "$TM/target/Uapi16Manifest" >/dev/null
+# Extended attributes are copied from the source manifest as they are, as we declare the "user-xattr" feature,
+# i.e. not the ones systemd-pull sets on the file (we accept that mismatch)
+jq --seq -e 'select(.name == "tm-v1.bin") | .extendedAttributes.user | keys == ["tm"]' "$TM/target/Uapi16Manifest" >/dev/null
+jq --seq -e 'select(.name == "tm-v1.bin") | .extendedAttributes.user.tm.text == "yes"' "$TM/target/Uapi16Manifest" >/dev/null
+# … but only those in the "user" namespace, the only one the specification defines
+jq --seq -e 'select(.name == "tm-v1.bin") | .extendedAttributes | keys == ["user"]' "$TM/target/Uapi16Manifest" >/dev/null
+# A retained entry whose size doesn't match the file is regenerated
+jq --seq -e 'select(.name == "other.txt") | .size == 10' "$TM/target/Uapi16Manifest" >/dev/null
+# Files we did not install get an entry generated from what we know about them, including their extended
+# attributes, as we declare the "user-xattr" feature
+jq --seq -e 'select(.name == "old/tm-v0.bin") | .size == 700 and .mode == null and .uid == null and .sha256 == null' "$TM/target/Uapi16Manifest" >/dev/null
+jq --seq -e 'select(.name == "old/tm-v0.bin") | .extendedAttributes.user.local.text == "yes"' "$TM/target/Uapi16Manifest" >/dev/null
+# Retained entries lose the fields of features the manifest doesn't declare
+jq --seq -e 'select(.name == "inline") | .mode == null and .uid == null and .contents != null and .extendedAttributes == null' "$TM/target/Uapi16Manifest" >/dev/null
+# The leading object of the pre-existing manifest is retained
+jq --seq -e 'select(.mediaType == "application/vnd.uapi.16.manifest") | .comment == "keep me" and .mTimeNSec == null' "$TM/target/Uapi16Manifest" >/dev/null
+tm_verify "$TM/target"
+# The trailer is in place
+[[ "$(jq --seq -r '.mediaType // empty' "$TM/target/Uapi16Manifest" | tail -n 1)" == "application/vnd.uapi.16.trailer" ]]
+
+# Removing old versions drops their entries, also if someone else removed the file
+head -c 1700 /dev/urandom >"$TM/payload/blobs/tm-v2.raw"
+tm_source_manifest v1 v2
+sed -i 's/^InstancesMax=.*/InstancesMax=2/' "$TM/definitions/01-tm.transfer"
+rm "$TM/target/other.txt"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no acquire
+# Pending instances are not listed
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$TM/target/Uapi16Manifest" | tr '\n' ' ')" == "inline tm-v1.bin " ]]
+# A stale entry of the name of the file we are about to install is replaced
+{
+    grep -v -F '"application/vnd.uapi.16.trailer"' "$TM/target/Uapi16Manifest"
+    printf '\036{"name":"tm-v2.bin","size":1}\n'
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$TM/stale.Uapi16Manifest"
+mv "$TM/stale.Uapi16Manifest" "$TM/target/Uapi16Manifest"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+jq --seq -e 'select(.name == "tm-v2.bin") | .size == 1700' "$TM/target/Uapi16Manifest" >/dev/null
+cmp "$TM/payload/blobs/tm-v2.raw" "$TM/target/tm-v2.bin"
+[[ ! -e "$TM/target/old/tm-v0.bin" ]]
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$TM/target/Uapi16Manifest" | tr '\n' ' ')" == "inline tm-v1.bin tm-v2.bin " ]]
+# The object is copied from the source manifest also if the instance was acquired earlier
+jq --seq -e 'select(.name == "tm-v2.bin") | .userName == null and .contents == null and .mTimeNSec == 1700000000123456789' "$TM/target/Uapi16Manifest" >/dev/null
+tm_verify "$TM/target"
+# … but not if the installed file evidently differs from what the source manifest describes, as we'd list a
+# digest the file doesn't have otherwise: then the (retained) entry is regenerated locally
+printf x >>"$TM/target/tm-v1.bin"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+jq --seq -e 'select(.name == "tm-v1.bin") | .size == 1501 and .sha256 == null and .extendedAttributes.user.tm.text == "yes"' "$TM/target/Uapi16Manifest" >/dev/null
+tm_verify "$TM/target"
+
+# Without a UAPI.16 manifest as source we generate the object ourselves
+head -c 900 /dev/urandom >"$TM/sums-payload/sums-v1.bin"
+(cd "$TM/sums-payload" && sha256sum sums-v1.bin >SHA256SUMS)
+cat >"$TM/definitions/02-sums.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$TM/sums-payload
+MatchPattern=sums-@v.bin
+
+[Target]
+Type=regular-file
+Path=$TM/sums-target
+MatchPattern=sub/sums-@v.bin
+WriteManifest=uapi16
+CurrentSymlink=$TM/sums-current
+EOF
+rm "$TM/definitions/01-tm.transfer"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+# The manifest is placed in Path=, even though the pattern refers to a subdirectory, and the entries of files
+# not installed from a UAPI.16 source are generated from what we know about them
+[[ ! -e "$TM/sums-target/sub/Uapi16Manifest" ]]
+jq --seq -e "select(.name == \"sub/sums-v1.bin\") | .size == 900 and .mode == null and .uid == null and .mTimeNSec == $(LC_ALL=C stat -c %.9Y "$TM/sums-target/sub/sums-v1.bin" | tr -d .)" "$TM/sums-target/Uapi16Manifest" >/dev/null
+tm_verify "$TM/sums-target" user-xattr
+
+# A signed manifest is not replaced by an unsigned one: updating it fails, and it is left as it is. (Any
+# signature counts, regardless of its mechanism.) The update is installed nonetheless, since the manifest is
+# updated last.
+cp "$TM/sums-target/Uapi16Manifest" "$TM/unsigned.Uapi16Manifest"
+{
+    grep -v -F '"application/vnd.uapi.16.trailer"' "$TM/unsigned.Uapi16Manifest"
+    printf '\036{"mediaType":"application/vnd.uapi.16.signature","mechanism":"openpgp","data":"AAEC"}\n'
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$TM/sums-target/Uapi16Manifest"
+cp "$TM/sums-target/Uapi16Manifest" "$TM/signed.Uapi16Manifest"
+head -c 950 /dev/urandom >"$TM/sums-payload/sums-v2.bin"
+(cd "$TM/sums-payload" && sha256sum sums-v1.bin sums-v2.bin >SHA256SUMS)
+(! "$SYSUPDATE" --definitions="$TM/definitions" --verify=no update) |& grep -F "is signed, refusing to replace it by an unsigned one" >/dev/null
+cmp "$TM/signed.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+cmp "$TM/sums-payload/sums-v2.bin" "$TM/sums-target/sub/sums-v2.bin"
+[[ "$(readlink -f "$TM/sums-current")" == "$TM/sums-target/sub/sums-v2.bin" ]]
+# Once the manifest can be updated again, the next run catches up, even though there's nothing to install
+mv "$TM/unsigned.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$TM/sums-target/Uapi16Manifest" | tr '\n' ' ')" == "sub/sums-v1.bin sub/sums-v2.bin " ]]
+tm_verify "$TM/sums-target" user-xattr
+# A signed manifest that is up-to-date is left alone, without failing
+{
+    grep -v -F '"application/vnd.uapi.16.trailer"' "$TM/sums-target/Uapi16Manifest"
+    printf '\036{"mediaType":"application/vnd.uapi.16.signature","mechanism":"openpgp","data":"AAEC"}\n'
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$TM/signed.Uapi16Manifest"
+cp "$TM/signed.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+cmp "$TM/signed.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+# … also if only its leading object differs from what we'd generate, as its entries are up-to-date
+sed -e 's/"order":"codepoint",//' -e 's/,"order":"codepoint"//' "$TM/signed.Uapi16Manifest" >"$TM/signed-noorder.Uapi16Manifest"
+(! cmp "$TM/signed.Uapi16Manifest" "$TM/signed-noorder.Uapi16Manifest")
+cp "$TM/signed-noorder.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+cmp "$TM/signed-noorder.Uapi16Manifest" "$TM/sums-target/Uapi16Manifest"
+# … while an unsigned one is rewritten
+grep -v -F '"application/vnd.uapi.16.signature"' "$TM/signed-noorder.Uapi16Manifest" >"$TM/sums-target/Uapi16Manifest"
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no update
+jq --seq -e 'select(.mediaType == "application/vnd.uapi.16.manifest") | .order == "codepoint"' "$TM/sums-target/Uapi16Manifest" >/dev/null
+rm "$TM/signed-noorder.Uapi16Manifest"
+# Drop the signature again, so that the manifest can be updated below
+grep -v -F '"application/vnd.uapi.16.signature"' "$TM/signed.Uapi16Manifest" >"$TM/sums-target/Uapi16Manifest"
+rm -f "$TM/sums-current" "$TM/sums-target/sub/sums-v2.bin" "$TM/sums-payload/sums-v2.bin" "$TM/signed.Uapi16Manifest"
+(cd "$TM/sums-payload" && sha256sum sums-v1.bin >SHA256SUMS)
+
+# If nothing is left to list, the manifest is removed: disable the transfer via a feature, so that vacuuming
+# removes all its instances
+sed -i 's/^\[Source\]$/[Transfer]\nFeatures=tm-gone\n\n[Source]/' "$TM/definitions/02-sums.transfer"
+printf '[Feature]\nDescription=Gone\n' >"$TM/definitions/tm-gone.feature"
+[[ -e "$TM/sums-target/Uapi16Manifest" ]]
+"$SYSUPDATE" --definitions="$TM/definitions" --verify=no vacuum
+[[ ! -e "$TM/sums-target/sub/sums-v1.bin" ]]
+[[ ! -e "$TM/sums-target/Uapi16Manifest" ]]
+
+# Only UAPI.16 manifests are supported, and only for regular file targets
+sed 's|^WriteManifest=.*|WriteManifest=sha256sums|' "$TM/definitions/02-sums.transfer" >"$TM/bad-definitions/02-sums.transfer"
+(! "$SYSUPDATE" --definitions="$TM/bad-definitions" --verify=no list) |& grep -F "Manifest format 'sha256sums' not supported for WriteManifest=" >/dev/null
+sed 's|^Type=regular-file|Type=partition|' "$TM/definitions/02-sums.transfer" >"$TM/bad-definitions/02-sums.transfer"
+(! "$SYSUPDATE" --definitions="$TM/bad-definitions" --verify=no list) |& grep -F "only supported for regular-file targets" >/dev/null
+rm -rf "$TM"
+
 # Check that the sources listed in the "contents" arrays of a UAPI.16 manifest are honoured: "file"
 # entries are fetched relative to Path= (not relative to ManifestPath=), "url" entries from the specified
 # URL, "literal" and "url" entries may carry the file embedded in more data (at "offset"), and alternative
@@ -2003,6 +2226,67 @@ rm "$CONFIGDIR/01-alpha.transfer"
 test ! -f "$CLEANUP/target/alpha-v1.bin"
 test ! -f "$CLEANUP/target/alpha-v2.bin"
 [[ "$(installdb_count)" -eq 0 ]]
+
+rm -rf "$CONFIGDIR" "$INSTALLDB" "$CLEANUP"
+
+# Manifests written via WriteManifest= are recorded in the install database too: "cleanup" drops the entries
+# of the files it removes from the manifest, regardless whether some transfer still maintains it. The manifest
+# is only removed if no entries are left, since other components might maintain it too.
+mkdir -p "$CONFIGDIR" "$CLEANUP/source" "$CLEANUP/target"
+for n in alpha gamma; do
+    echo "$RANDOM" >"$CLEANUP/source/$n-v1.bin"
+    cat >"$CONFIGDIR/01-$n.transfer" <<EOF
+[Source]
+Type=regular-file
+Path=$CLEANUP/source
+MatchPattern=$n-@v.bin
+
+[Target]
+Type=regular-file
+Path=$CLEANUP/target
+MatchPattern=$n-@v.bin
+WriteManifest=uapi16
+EOF
+done
+(cd "$CLEANUP/source" && sha256sum alpha-* gamma-* >SHA256SUMS)
+"$SYSUPDATE" --verify=no update
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$CLEANUP/target/Uapi16Manifest" | tr '\n' ' ')" == "alpha-v1.bin gamma-v1.bin " ]]
+rm "$CONFIGDIR/01-gamma.transfer"
+"$SYSUPDATE" cleanup
+test ! -e "$CLEANUP/target/gamma-v1.bin"
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$CLEANUP/target/Uapi16Manifest" | tr '\n' ' ')" == "alpha-v1.bin " ]]
+# An entry some other component maintains (or that is otherwise unrelated) survives the cleanup
+echo keep >"$CLEANUP/target/keep.txt"
+{
+    grep -v -F '"application/vnd.uapi.16.trailer"' "$CLEANUP/target/Uapi16Manifest"
+    printf '\036{"name":"keep.txt","size":5}\n'
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$CLEANUP/keep.Uapi16Manifest"
+mv "$CLEANUP/keep.Uapi16Manifest" "$CLEANUP/target/Uapi16Manifest"
+rm "$CONFIGDIR/01-alpha.transfer"
+"$SYSUPDATE" cleanup
+test ! -e "$CLEANUP/target/alpha-v1.bin"
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$CLEANUP/target/Uapi16Manifest" | tr '\n' ' ')" == "keep.txt " ]]
+# … but once no entries are left, the manifest is removed
+rm "$CLEANUP/target/keep.txt"
+cat >"$CONFIGDIR/01-alpha.transfer" <<EOF
+[Source]
+Type=regular-file
+Path=$CLEANUP/source
+MatchPattern=alpha-@v.bin
+
+[Target]
+Type=regular-file
+Path=$CLEANUP/target
+MatchPattern=alpha-@v.bin
+WriteManifest=uapi16
+EOF
+"$SYSUPDATE" --verify=no update
+[[ "$(jq --seq -r 'select(.name != null) | .name' "$CLEANUP/target/Uapi16Manifest" | tr '\n' ' ')" == "alpha-v1.bin " ]]
+rm "$CONFIGDIR/01-alpha.transfer"
+"$SYSUPDATE" cleanup
+test ! -e "$CLEANUP/target/alpha-v1.bin"
+test ! -e "$CLEANUP/target/Uapi16Manifest"
 
 rm -rf "$CONFIGDIR" "$INSTALLDB" "$CLEANUP"
 

@@ -189,7 +189,8 @@ static inline bool uapi16_manifest_filename_is_suffixed(const char *name) {
 /* The maximum length of the "name" field of a file object, in bytes */
 #define UAPI16_NAME_MAX 4095U
 
-/* Validates the "name" field of a file object: a normalized relative path, that is not reserved. */
+/* Validates the "name" field of a file object: a normalized relative path, that is not reserved. Returns
+ * false for NULL. */
 bool uapi16_name_is_valid(const char *s) _pure_;
 
 /* Validates the name of an extended attribute (without namespace prefix) */

@@ -1050,7 +1050,7 @@ nope:
         return 0;
 }
 
-static int manifest_read_user_xattrs(int inode_fd, Uapi16Xattr **ret, size_t *ret_n) {
+int manifest_read_user_xattrs(int inode_fd, Uapi16Xattr **ret, size_t *ret_n) {
         int r;
 
         assert(inode_fd >= 0);

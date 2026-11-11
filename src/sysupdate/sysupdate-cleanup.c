@@ -12,15 +12,18 @@
 #include "path-util.h"
 #include "recurse-dir.h"
 #include "rm-rf.h"
+#include "set.h"
 #include "sha256.h"
 #include "string-util.h"
 #include "strv.h"
 #include "sysupdate.h"
 #include "sysupdate-cleanup.h"
+#include "sysupdate-manifest.h"
 #include "sysupdate-pattern.h"
 #include "sysupdate-resource.h"
 #include "sysupdate-transfer.h"
 #include "sysupdate-util.h"
+#include "uapi16-manifest.h"
 
 /* This implements the "installdb", which is a simple database of directories + patterns that we ever
  * installed something into, i.e. for any resource we ever considered "owned" by a transfer file. This is
@@ -187,7 +190,8 @@ static int context_is_path_currently_owned(
         assert(relpath);
 
         /* Checks if there's a transfer file for the directory 'path', and then if any of its patterns
-         * match 'relpath' */
+         * match 'relpath'. The manifest file is owned by any transfer for the directory that maintains it
+         * via WriteManifest=. */
 
         FOREACH_ARRAY(_t, c->transfers, c->n_transfers) {
                 Transfer *t = *_t;
@@ -203,6 +207,9 @@ static int context_is_path_currently_owned(
 
                 if (!path_equal(target_path, path))
                         continue;
+
+                if (t->write_manifest >= 0 && streq(relpath, UAPI16_MANIFEST_FILENAME))
+                        return true;
 
                 /* OK, so we found a transfer that covers this directory. Now let's see if any of its patterns match */
 
@@ -230,7 +237,8 @@ static int context_installdb_process_directory(
                 const char *relpath,         /* For recursive path matches the path we encountered so far */
                 int dir_fd,
                 DirectoryEntries *de,
-                const char *pattern) {
+                const char *pattern,
+                Set **manifest_dirs) {       /* Directories whose manifest shall be pruned, see below */
 
         int r;
 
@@ -239,6 +247,7 @@ static int context_installdb_process_directory(
         assert(dir_fd >= 0);
         assert(de);
         assert(pattern);
+        assert(manifest_dirs);
 
         int ret = 0;
         bool keep_installdb = false;
@@ -258,8 +267,13 @@ static int context_installdb_process_directory(
                 } else
                         p = d->d_name;
 
-                /* Let's see if this entry matches the pattern we recorded in the installdb? */
-                r = pattern_match(pattern, p, /* ret= */ NULL);
+                /* Let's see if this entry matches the pattern we recorded in the installdb? The manifest
+                 * written via WriteManifest= is recorded under its literal name, which is not a valid pattern
+                 * (as it lacks the version field marker), see transfer_update_manifest(). */
+                if (streq(pattern, UAPI16_MANIFEST_FILENAME))
+                        r = streq(p, UAPI16_MANIFEST_FILENAME) ? PATTERN_MATCH_YES : PATTERN_MATCH_NO;
+                else
+                        r = pattern_match(pattern, p, /* ret= */ NULL);
                 if (r < 0) {
                         log_warning_errno(r, "Failed to match pattern '%s' against '%s', ignoring: %m", pattern, p);
                         /* Can't match, do not clean up */
@@ -288,7 +302,7 @@ static int context_installdb_process_directory(
                                 continue;
                         }
 
-                        r = context_installdb_process_directory(c, path, p, subdir_fd, subde, pattern);
+                        r = context_installdb_process_directory(c, path, p, subdir_fd, subde, pattern, manifest_dirs);
                         if (r < 0)
                                 RET_GATHER(ret, r);
                         else
@@ -307,6 +321,19 @@ static int context_installdb_process_directory(
                         log_debug("Path '%s' is owned by current transfer files, keeping.", p);
 
                         keep_installdb = true; /* We are keeping the file, let's also keep the installdb entry for it hence */
+                        continue;
+                }
+
+                /* A manifest no transfer of ours maintains anymore is not removed, as other components
+                 * might maintain it too (e.g. in a shared directory such as /var/lib/extensions/): it is only
+                 * pruned of the entries whose files are gone, once we are done removing files. Keep the
+                 * installdb entry as long as the manifest exists, so that we try again on the next cleanup if
+                 * pruning fails, or if files listed in it are removed later. */
+                if (streq(p, UAPI16_MANIFEST_FILENAME)) {
+                        if (set_put_strdup(manifest_dirs, path) < 0)
+                                return log_oom();
+
+                        keep_installdb = true;
                         continue;
                 }
 
@@ -331,7 +358,8 @@ static int context_installdb_process_directory(
 static int context_installdb_process_entry(
                 Context *c,
                 const char *key,
-                const char *value) {
+                const char *value,
+                Set **manifest_dirs) {
 
         int r;
 
@@ -380,7 +408,7 @@ static int context_installdb_process_entry(
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate resource path '%s': %m", path);
 
-        return context_installdb_process_directory(c, path, /* relpath= */ NULL, dir_fd, de, pattern);
+        return context_installdb_process_directory(c, path, /* relpath= */ NULL, dir_fd, de, pattern, manifest_dirs);
 }
 
 int installdb_cleanup_component(Context *context) {
@@ -402,6 +430,7 @@ int installdb_cleanup_component(Context *context) {
                 return log_error_errno(r, "Failed to enumerate install database for component '%s': %m", strna(context->component));
 
         int ret = 0;
+        _cleanup_set_free_ Set *manifest_dirs = NULL;
         FOREACH_ARRAY(_d, de->entries, de->n_entries) {
                 const struct dirent *d = *_d;
 
@@ -414,7 +443,7 @@ int installdb_cleanup_component(Context *context) {
                         continue;
                 }
 
-                r = context_installdb_process_entry(context, d->d_name, v);
+                r = context_installdb_process_entry(context, d->d_name, v, &manifest_dirs);
                 if (r < 0)  {
                         RET_GATHER(ret, r);
                         continue;
@@ -425,6 +454,27 @@ int installdb_cleanup_component(Context *context) {
                 r = RET_NERRNO(unlinkat(context->installdb_fd, d->d_name, /* flags= */ 0));
                 if (r < 0 && r != -ENOENT)
                         RET_GATHER(ret, log_warning_errno(r, "Failed to remove install database entry '%s': %m", d->d_name));
+        }
+
+        /* Now that all orphaned files are removed, drop their entries from the manifests no transfer of ours
+         * maintains anymore */
+        const char *path;
+        SET_FOREACH(path, manifest_dirs) {
+                _cleanup_close_ int dir_fd = chase_and_openat(
+                                context->root_fd,
+                                context->root_fd,
+                                path,
+                                CHASE_MUST_BE_DIRECTORY|CHASE_PROHIBIT_SYMLINKS,
+                                O_DIRECTORY,
+                                /* ret_path= */ NULL);
+                if (dir_fd == -ENOENT)
+                        continue;
+                if (dir_fd < 0) {
+                        RET_GATHER(ret, log_error_errno(dir_fd, "Failed to open resource path '%s': %m", path));
+                        continue;
+                }
+
+                RET_GATHER(ret, context_prune_manifest(context, dir_fd, path));
         }
 
         return ret;

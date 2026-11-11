@@ -241,6 +241,8 @@ int manifest_parse_sums(FILE *f, size_t *line_nr, char **ret_filename, struct io
  * guarantees they are listed. */
 int manifest_verify(ManifestContext *c, int dir_fd, FILE *f);
 
+int manifest_read_user_xattrs(int inode_fd, Uapi16Xattr **ret, size_t *ret_n);
+
 /* Calculates the hash of the file the specified fd refers to, with the algorithm configured in the context.
  * The digest written to the buffer is manifest_hash_size(c->hash) bytes long. The fd may be an O_PATH fd.
  * Flushes the output stream first, so that users get an idea where we are when hashing takes a while. */
