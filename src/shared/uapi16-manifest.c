@@ -2008,7 +2008,7 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
         return 0;
 }
 
-int uapi16_manifest_read(
+Uapi16ReadStatus uapi16_manifest_read(
                 FILE *f,
                 X509 *const *certificates,
                 size_t n_certificates,
@@ -2168,7 +2168,10 @@ int uapi16_manifest_read(
                                        "Manifest carries no signature, but signature verification requested, refusing.");
         }
 
-        return 0;
+        if (signature_verified)
+                return UAPI16_READ_SIGNED;
+
+        return signature_seen ? UAPI16_READ_UNVERIFIED_SIGNATURE : UAPI16_READ_UNSIGNED;
 }
 
 void uapi16_certificates_free(X509 **certificates, size_t n) {
