@@ -232,7 +232,10 @@ static int dlopen_tpm2_mu(void) {
                         DLSYM_ARG(Tss2_MU_UINT32_Marshal));
 }
 
-static int dlopen_tpm2_tcti_device(void) {
+#endif
+
+int dlopen_tpm2_tcti_device(void) {
+#if HAVE_TPM2
         /* The "device" TCTI is the most relevant one, let's also load it explicitly on dlopen_tpm2(), even
          * if we don't resolve any symbols here. */
 
@@ -244,9 +247,10 @@ static int dlopen_tpm2_tcti_device(void) {
         return dlopen_verbose(
                         &libtss2_tcti_device_dl,
                         "libtss2-tcti-device.so.0");
-}
-
+#else
+        return -EOPNOTSUPP;
 #endif
+}
 
 int dlopen_tpm2(void) {
 #if HAVE_TPM2
@@ -264,9 +268,11 @@ int dlopen_tpm2(void) {
         if (r < 0)
                 return r;
 
-        r = dlopen_tpm2_tcti_device();
-        if (r < 0)
-                return r;
+        /* The device TCTI is only needed to talk to a TPM, not for offline calculations (for example
+         * systemd-measure or ukify --policy-digest, often used in build environments without a TPM). Load
+         * it if available, so that tpm2_context_new() still finds it once dlopen() is blocked, but don't
+         * fail without it: tpm2_context_new() returns -ENOPKG if a TPM is actually accessed. */
+        (void) dlopen_tpm2_tcti_device();
 
         return 0;
 #else

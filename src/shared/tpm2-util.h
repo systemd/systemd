@@ -42,6 +42,7 @@ static inline bool TPM2_PCR_MASK_VALID(uint64_t pcr_mask) {
 #define TPM2_N_HASH_ALGORITHMS 4U
 
 int dlopen_tpm2(void);
+int dlopen_tpm2_tcti_device(void);
 
 /* tpm2_unseal() returns a bunch of different errors for various flavours of PCR issues, let's group them.
  * Kept outside the HAVE_TPM2 guard as callers switch on these errnos even in builds without TPM2. Note that
