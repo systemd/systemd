@@ -15,6 +15,10 @@ executables += [
                         'rtwatchd-varlink.c',
                 ),
         },
+        executable_template + {
+                'name' : 'systemd-rtwatch',
+                'sources' : files('rtwatch-tool.c'),
+        },
 ]
 
 install_data('org.freedesktop.RealtimeKit1.conf',
