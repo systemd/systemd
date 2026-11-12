@@ -101,7 +101,11 @@ int pid_get_comm(pid_t pid, char **ret) {
         assert(pid >= 0);
         assert(ret);
 
-        if (pid == 0 || pid == getpid_cached()) {
+        /* PR_GET_NAME returns the name of the calling thread, not of the process (i.e. of its main thread),
+         * hence only use it when called from the main thread. Note that this function works for threads
+         * too: /proc/$TID/ exists for every thread (it's just not listed), and its comm file reports the
+         * name of that specific thread. */
+        if ((pid == 0 || pid == getpid_cached()) && is_main_thread()) {
                 comm = new0(char, TASK_COMM_LEN + 1); /* Must fit in 16 byte according to prctl(2) */
                 if (!comm)
                         return -ENOMEM;

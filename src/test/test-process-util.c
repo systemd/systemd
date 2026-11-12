@@ -231,6 +231,65 @@ TEST(pid_get_comm_escape) {
         ASSERT_OK(proc_set_comm(saved));
 }
 
+typedef struct CommThread {
+        int tid_pipe[2];
+        int quit_pipe[2];
+        char *process_comm;
+        char *own_comm;
+} CommThread;
+
+static void* thread_comm_thread(void *userdata) {
+        CommThread *ct = ASSERT_PTR(userdata);
+        pid_t tid;
+        char c;
+
+        ASSERT_EQ(pthread_setname_np(pthread_self(), "threadcomm"), 0);
+
+        /* PR_GET_NAME would return our own name here, but we want the one of the process */
+        ASSERT_OK(pid_get_comm(/* pid= */ 0, &ct->process_comm));
+        ASSERT_OK(pid_get_comm(gettid(), &ct->own_comm));
+
+        tid = gettid();
+        ASSERT_EQ(write(ct->tid_pipe[1], &tid, sizeof(tid)), (ssize_t) sizeof(tid));
+        (void) read(ct->quit_pipe[0], &c, sizeof(c)); /* Returns once the write end is closed */
+        return NULL;
+}
+
+TEST(pid_get_comm_thread) {
+        _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL;
+        CommThread ct = {
+                .tid_pipe = EBADF_PAIR,
+                .quit_pipe = EBADF_PAIR,
+        };
+        pthread_t thread;
+        pid_t tid;
+
+        ASSERT_OK(pid_get_comm(/* pid= */ 0, &a));
+        ASSERT_OK(pid_get_comm(getpid_cached(), &b));
+        ASSERT_STREQ(a, b);
+
+        ASSERT_OK_ERRNO(pipe2(ct.tid_pipe, O_CLOEXEC));
+        ASSERT_OK_ERRNO(pipe2(ct.quit_pipe, O_CLOEXEC));
+        ASSERT_EQ(pthread_create(&thread, /* attr= */ NULL, thread_comm_thread, &ct), 0);
+        ASSERT_EQ(read(ct.tid_pipe[0], &tid, sizeof(tid)), (ssize_t) sizeof(tid));
+
+        /* Called from another thread we get the name of the process too, and that thread's own name if
+         * we ask for its TID */
+        ASSERT_STREQ(ct.process_comm, a);
+        ASSERT_STREQ(ct.own_comm, "threadcomm");
+
+        /* /proc/$TID/comm reports the name of the thread, even though it's not the main thread */
+        ASSERT_OK(pid_get_comm(tid, &c));
+        ASSERT_STREQ(c, "threadcomm");
+
+        ct.quit_pipe[1] = safe_close(ct.quit_pipe[1]);
+        ASSERT_EQ(pthread_join(thread, /* retval= */ NULL), 0);
+        safe_close_pair(ct.tid_pipe);
+        safe_close_pair(ct.quit_pipe);
+        free(ct.process_comm);
+        free(ct.own_comm);
+}
+
 TEST(pid_is_unwaited) {
         pid_t pid;
 
