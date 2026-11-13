@@ -344,6 +344,13 @@ def test_parse_args_many():
     assert opts.measure is False
     assert opts.policy_digest is False
 
+
+def test_parse_args_policy_digest_phases():
+    args = ['build', '--linux=LINUX', '--output=OUTPUT', '--policy-digest', '--pcr-public-key=PKEY']
+    opts = ukify.parse_args([*args, '--phases=enter-initrd', '--phases=enter-initrd:leave-initrd'])
+    assert opts.phase_path_groups == [['enter-initrd'], ['enter-initrd:leave-initrd']]
+
+
 def test_parse_sections():
     opts = ukify.parse_args(
         ['build',
@@ -1122,7 +1129,8 @@ def test_key_cert_generation(tmp_path):
     assert re.search(r'Issuer: CN\s?=\s?SecureBoot signing key on host', out)
 
 @pytest.mark.skipif(not slow_tests, reason='slow')
-def test_join_pcrsig(capsys, kernel_initrd, tmp_path):
+@pytest.mark.parametrize('phases', [[], ['enter-initrd'], ['enter-initrd', 'enter-initrd:leave-initrd']])
+def test_join_pcrsig(capsys, kernel_initrd, tmp_path, phases):
     if kernel_initrd is None:
         pytest.skip('linux+initrd not found')
     try:
@@ -1141,6 +1149,7 @@ def test_join_pcrsig(capsys, kernel_initrd, tmp_path):
         f'--pcr-public-key={pub.name}',
         '--json=short',
         '--policy-digest',
+        *(f'--phases={phase}' for phase in phases),
     ] + arg_tools
     opts = ukify.parse_args(args)
     try:
@@ -1151,6 +1160,8 @@ def test_join_pcrsig(capsys, kernel_initrd, tmp_path):
     ukify.make_uki(opts)
     pcrs = json.loads(capsys.readouterr().out)
     for bank, sigs in pcrs.items():
+        if phases:
+            assert len({sig['pol'] for sig in sigs}) == len(phases)
         for sig in sigs:
             sig['sig'] = 'a' * int(bank[3:])
 
