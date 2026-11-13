@@ -84,6 +84,8 @@ typedef struct sd_varlink {
          * delegated. */
         JsonStream stream;
 
+        /* Number of method calls we issued as client that have not been fully replied to yet. Must be zero
+         * in VARLINK_IDLE_CLIENT state, and is reset to zero when the connection is closed. */
         unsigned n_pending;
 
         /* Per-call protocol-upgrade marker: set when the *current* method call carries the
