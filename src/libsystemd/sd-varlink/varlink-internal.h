@@ -112,6 +112,9 @@ struct sd_varlink {
                           * low, if you so will) state, and while they are not entirely unrelated and
                           * sometimes propagate effects to each other they are only asynchronously connected
                           * at most. */
+
+        /* Number of method calls we issued as client that have not been fully replied to yet. Must be zero
+         * in VARLINK_IDLE_CLIENT state, and is reset to zero when the connection is closed. */
         unsigned n_pending;
 
         int input_fd;
