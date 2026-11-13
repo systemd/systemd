@@ -763,8 +763,10 @@
           <citerefentry><refentrytitle>systemd-measure</refentrytitle><manvolnum>1</manvolnum></citerefentry>
           will be used.</para>
 
-          <para>On the command line, when this argument is present, it must appear the same number of times as
-          the <option>--pcr-private-key=</option> option. </para>
+          <para>Unless <option>--policy-digest</option> is used, when this argument is present on the command
+          line, it must appear the same number of times as the <option>--pcr-private-key=</option> option.
+          With <option>--policy-digest</option>, each occurrence results in a separate policy for the given
+          public key.</para>
 
           <xi:include href="version-info.xml" xpointer="v253"/></listitem>
         </varlistentry>
