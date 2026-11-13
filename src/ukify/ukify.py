@@ -300,7 +300,7 @@ class UkifyConfig:
     pcrpkey: Optional[Path]
     pcrsig: Union[str, Path, None]
     join_pcrsig: Optional[Path]
-    phase_path_groups: Optional[list[str]]
+    phase_path_groups: Optional[list[list[str]]]
     policy_digest: bool
     profile: Optional[str]
     sb_cert: Union[str, Path, None]
@@ -755,7 +755,9 @@ def combine_signatures(pcrsigs: list[dict[str, str]]) -> str:
     return json.dumps(combined)
 
 
-def key_path_groups(opts: UkifyConfig) -> Iterator[tuple[str, Optional[str], Optional[str], Optional[str]]]:
+def key_path_groups(
+    opts: UkifyConfig,
+) -> Iterator[tuple[str, Optional[str], Optional[str], Optional[list[str]]]]:
     if not opts.pcr_private_keys:
         return
 
@@ -830,8 +832,6 @@ def call_systemd_measure(uki: UKI, opts: UkifyConfig, profile_start: int = 0) ->
             if dtbauto is not None:
                 to_measure[dtbauto.name] = dtbauto
 
-            pp_groups = opts.phase_path_groups or []
-
             cmd = [
                 measure_tool,
                 'calculate' if opts.measure else 'policy-digest',
@@ -839,9 +839,6 @@ def call_systemd_measure(uki: UKI, opts: UkifyConfig, profile_start: int = 0) ->
                 opts.json,
                 *(f'--{s.name.removeprefix(".")}={s.content}' for s in to_measure.values()),
                 *(f'--bank={bank}' for bank in banks),
-                # For measurement, the keys are not relevant, so we can lump all the phase paths
-                # into one call to systemd-measure calculate.
-                *(f'--phase={phase_path}' for phase_path in itertools.chain.from_iterable(pp_groups)),
             ]
 
             # The JSON object will be used for offline signing, include the public key
@@ -855,14 +852,20 @@ def call_systemd_measure(uki: UKI, opts: UkifyConfig, profile_start: int = 0) ->
                     if opts.certificate_provider:
                         cmd += ['--certificate-source', f'provider:{opts.certificate_provider}']
 
-            print('+', shell_join(cmd), file=sys.stderr)
-            output = subprocess.check_output(cmd, text=True)  # type: ignore
-
-            if opts.policy_digest:
-                pcrsig = json.loads(output)
-                pcrsigs += [pcrsig]
+                policy_groups = opts.phase_path_groups or [[]]
             else:
-                print(output)
+                # For measurement, combine all phase paths in a single call.
+                policy_groups = [list(itertools.chain.from_iterable(opts.phase_path_groups or []))]
+
+            for phases in policy_groups:
+                command = [*cmd, *(f'--phase={phase}' for phase in phases)]
+                print('+', shell_join(command), file=sys.stderr)
+                output = subprocess.check_output(command, text=True)
+
+                if opts.policy_digest:
+                    pcrsigs.append(json.loads(output))
+                else:
+                    print(output)
 
         if opts.policy_digest:
             combined = combine_signatures(pcrsigs)
