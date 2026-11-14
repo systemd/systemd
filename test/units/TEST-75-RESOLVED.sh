@@ -1635,6 +1635,70 @@ EOF
     grep -qF "1.2.3.4" "$RUN_OUT"
 }
 
+# Issue: https://github.com/systemd/systemd/issues/44813
+testcase_search_domain_special_use_names() {
+    # Cleanup
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        resolvectl revert dns0
+    }
+
+    trap cleanup RETURN
+
+    # A bare "onion" and "alt" must still be resolvable via a search domain
+    resolvectl domain dns0 unsigned.test
+
+    run resolvectl query onion
+    grep -qF "10.0.0.150" "$RUN_OUT"
+    grep -qF "onion.unsigned.test" "$RUN_OUT"
+
+    run resolvectl query alt
+    grep -qF "10.0.0.151" "$RUN_OUT"
+    grep -qF "alt.unsigned.test" "$RUN_OUT"
+
+    # "invalid" is refused even as a single-label name, a search domain does not change that
+    (! run resolvectl query invalid)
+    grep -qF "not found" "$RUN_OUT"
+
+    # Without a search domain, these names must all be refused
+    resolvectl domain dns0 ""
+    for name in hello.onion hello.alt hello.invalid invalid; do
+        (! run resolvectl query "$name")
+        grep -qF "not found" "$RUN_OUT"
+    done
+}
+
+# Issue: https://github.com/systemd/systemd/issues/44813
+# If the lookup of "onion.<search domain>" fails, that failure must be reported, and must not be replaced
+# by a synthesized NXDOMAIN for the bare name "onion".
+testcase_special_use_names_search_domain_failure() {
+    local cursor_file
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        rm -f "${cursor_file:-}"
+        resolvectl revert dns0
+    }
+
+    trap cleanup RETURN
+
+    resolvectl flush-caches
+    # There is no "onion" record in signed.test, so "onion.signed.test" gives NXDOMAIN.
+    resolvectl domain dns0 signed.test
+
+    cursor_file="$(mktemp)"
+    journalctl --sync
+    journalctl -n0 -q --cursor-file="$cursor_file"
+
+    (! run resolvectl query onion)
+    grep -qF "not found" "$RUN_OUT"
+
+    journalctl --sync
+    # The lookup through the search domain really happened.
+    journalctl -u systemd-resolved.service --after-cursor="$(cat "$cursor_file")" --grep "Firing .* transaction .* for <onion.signed.test IN A>"
+    (! journalctl -u systemd-resolved.service --after-cursor="$(cat "$cursor_file")" --grep "Found synthetic NXDOMAIN response")
+}
+
 # Regression test for CVE/strict-DoT verification: when the global
 # DNSOverTLS= is "no" or "opportunistic" but a specific link is configured
 # with DNSOverTLS=yes (per-link strict mode), resolved must still enable
