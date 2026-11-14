@@ -1368,8 +1368,10 @@ bool dns_name_dont_resolve(const char *name) {
         if (dns_name_endswith(name, "invalid") > 0)
                 return true;
 
-        /* Never respond to the domains listed in RFC7686 */
-        if (dns_name_endswith(name, "onion") > 0)
+        /* Never respond to the domains listed in RFC7686. We refuse names below ".onion", but not the
+         * bare "onion" label, as that might be a local host name that is resolved via search domains. */
+        if (dns_name_endswith(name, "onion") > 0 &&
+            dns_name_equal(name, "onion") <= 0)
                 return true;
 
         /* Never respond to some of the domains listed in RFC9476 */
