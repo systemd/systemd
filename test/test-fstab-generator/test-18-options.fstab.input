@@ -15,3 +15,8 @@
 /dev/sdx15 /mnt/noauto             auto noauto                                              0 0
 /dev/sdx16 /mnt/nofail             auto nofail                                              0 0
 /dev/sdx17 /mnt/wantedby-automount auto x-systemd.wanted-by=foo.service,x-systemd.automount 0 0
+/dev/sdx20 /mnt/growfsnofail       auto x-systemd.growfs,nofail                             0 0
+/dev/sdx21 /mnt/validatefs         auto x-systemd.validatefs                                0 0
+/dev/sdx22 /mnt/validatefsnofail   auto x-systemd.validatefs,nofail                         0 0
+/dev/sdx23 /mnt/quota              ext4 usrquota                                            0 0
+/dev/sdx24 /mnt/quotanofail        ext4 usrquota,nofail                                     0 0
