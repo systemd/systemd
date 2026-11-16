@@ -339,10 +339,14 @@ static int fscrypt_setup(
                 r = unbase64mem_full(value, e - value, /* secure= */ false, &salt, &salt_size);
                 if (r < 0)
                         return log_error_errno(r, "Failed to decode salt of %s: %m", xa);
+                if (salt_size == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid legacy salt size.");
 
                 r = unbase64mem_full(e + 1, vsize - (e - value) - 1, /* secure= */ false, &encrypted, &encrypted_size);
                 if (r < 0)
                         return log_error_errno(r, "Failed to decode encrypted key of %s: %m", xa);
+                if (encrypted_size == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Empty legacy ciphertext.");
 
                 r = -ENOANO;
                 char **list;
