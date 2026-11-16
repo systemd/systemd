@@ -3585,45 +3585,19 @@ static bool insist_on_sandboxing(
         return false;
 }
 
-static int setup_ephemeral(
-                const ExecContext *context,
+static int make_ephemeral_copy(
                 ExecRuntime *runtime,
-                PinnedResource *rootfs,  /* both input and output! modified if ephemeral logic enabled */
+                const PinnedResource *rootfs,
+                const char *new_root,
                 char **reterr_path) {
 
         _cleanup_close_ int fd = -EBADF;
-        _cleanup_free_ char *new_root = NULL;
         int r;
 
-        assert(context);
         assert(runtime);
         assert(rootfs);
-
-        if (!rootfs->image && !rootfs->directory)
-                return 0;
-
-        if (!runtime->ephemeral_copy)
-                return 0;
-
-        assert(runtime->ephemeral_storage_socket[0] >= 0);
-        assert(runtime->ephemeral_storage_socket[1] >= 0);
-
-        new_root = strdup(runtime->ephemeral_copy);
-        if (!new_root)
-                return log_oom_debug();
-
-        r = posix_lock(runtime->ephemeral_storage_socket[0], LOCK_EX);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to lock ephemeral storage socket: %m");
-
-        CLEANUP_POSIX_UNLOCK(runtime->ephemeral_storage_socket[0]);
-
-        fd = receive_one_fd(runtime->ephemeral_storage_socket[0], MSG_PEEK|MSG_DONTWAIT);
-        if (fd >= 0)
-                /* We got an fd! That means ephemeral has already been set up, so nothing to do here. */
-                return 0;
-        if (fd != -EAGAIN)
-                return log_debug_errno(fd, "Failed to receive file descriptor queued on ephemeral storage socket: %m");
+        assert(new_root);
+        assert(reterr_path);
 
         if (rootfs->image) {
                 log_debug("Making ephemeral copy of %s to %s", rootfs->image, new_root);
@@ -3654,10 +3628,59 @@ static int setup_ephemeral(
                 }
         }
 
+        /* Queue the fd, so that subsequent spawns of the service can reuse the copy. */
         r = send_one_fd(runtime->ephemeral_storage_socket[1], fd, MSG_DONTWAIT);
         if (r < 0)
                 return log_debug_errno(r, "Failed to queue file descriptor on ephemeral storage socket: %m");
 
+        return TAKE_FD(fd);
+}
+
+static int setup_ephemeral(
+                const ExecContext *context,
+                ExecRuntime *runtime,
+                PinnedResource *rootfs,  /* both input and output! modified if ephemeral logic enabled */
+                char **reterr_path) {
+
+        _cleanup_close_ int fd = -EBADF;
+        _cleanup_free_ char *new_root = NULL;
+        int r;
+
+        assert(context);
+        assert(runtime);
+        assert(rootfs);
+        assert(reterr_path);
+
+        if (!rootfs->image && !rootfs->directory)
+                return 0;
+
+        if (!runtime->ephemeral_copy)
+                return 0;
+
+        assert(runtime->ephemeral_storage_socket[0] >= 0);
+        assert(runtime->ephemeral_storage_socket[1] >= 0);
+
+        new_root = strdup(runtime->ephemeral_copy);
+        if (!new_root)
+                return log_oom_debug();
+
+        r = posix_lock(runtime->ephemeral_storage_socket[0], LOCK_EX);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to lock ephemeral storage socket: %m");
+
+        CLEANUP_POSIX_UNLOCK(runtime->ephemeral_storage_socket[0]);
+
+        /* Either an fd is queued already, i.e. the ephemeral copy is set up and we reuse it, or
+         * nothing is queued yet and we make the copy now. */
+        fd = receive_one_fd(runtime->ephemeral_storage_socket[0], MSG_PEEK|MSG_DONTWAIT);
+        if (fd == -EAGAIN) {
+                fd = make_ephemeral_copy(runtime, rootfs, new_root, reterr_path);
+                if (fd < 0)
+                        return fd;
+        } else if (fd < 0)
+                return log_debug_errno(fd, "Failed to receive file descriptor queued on ephemeral storage socket: %m");
+
+        /* Switch the pinned root fs over to the ephemeral copy. */
         if (rootfs->image) {
                 free_and_replace(rootfs->image, new_root);
                 close_and_replace(rootfs->image_fd, fd);
