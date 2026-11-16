@@ -36,6 +36,7 @@
 #include "fs-util.h"
 #include "fsck-util.h"
 #include "glyph-util.h"
+#include "gpt.h"
 #include "home-util.h"
 #include "homework.h"
 #include "homework-blob.h"
@@ -2223,6 +2224,15 @@ int home_create_luks(
                 return r;
 
         assert_se(ip = user_record_image_path(h));
+
+        /* The partition is looked up by its label on activation, hence refuse if it would be truncated */
+        r = gpt_partition_label_valid(user_record_user_name_and_realm(h));
+        if (r < 0)
+                return log_error_errno(r, "Failed to validate GPT partition label: %m");
+        if (r == 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "User name '%s' not valid as GPT partition label, refusing.",
+                                       user_record_user_name_and_realm(h));
 
         fstype = user_record_file_system_type(h);
         if (!supported_fstype(fstype))
