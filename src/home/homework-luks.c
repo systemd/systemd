@@ -2734,7 +2734,7 @@ static int ext4_offline_resize_fs(
                 execlp("e2fsck", "e2fsck", "-fp", setup->dm_node, NULL);
                 log_open();
                 log_error_errno(errno, "Failed to execute e2fsck: %m");
-                _exit(EXIT_FAILURE);
+                _exit(FSCK_OPERATIONAL_ERROR);
         }
 
         exit_status = pidref_wait_for_terminate_and_check("e2fsck", &fsck_pidref, WAIT_LOG_ABNORMAL);
