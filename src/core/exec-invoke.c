@@ -3544,6 +3544,57 @@ static bool insist_on_sandboxing(
         return false;
 }
 
+static int make_ephemeral_copy(
+                ExecRuntime *runtime,
+                const char *root_image,
+                const char *root_directory,
+                const char *new_root,
+                char **reterr_path) {
+
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(runtime);
+        assert(new_root);
+        assert(reterr_path);
+
+        if (root_image) {
+                log_debug("Making ephemeral copy of %s to %s", root_image, new_root);
+
+                fd = copy_file(root_image, new_root, O_EXCL, 0600,
+                               COPY_LOCK_BSD|COPY_REFLINK|COPY_CRTIME|COPY_NOCOW_AFTER);
+                if (fd < 0) {
+                        *reterr_path = strdup(root_image);
+                        return log_debug_errno(fd, "Failed to copy image %s to %s: %m",
+                                               root_image, new_root);
+                }
+        } else {
+                assert(root_directory);
+
+                log_debug("Making ephemeral snapshot of %s to %s", root_directory, new_root);
+
+                fd = btrfs_subvol_snapshot_at(
+                                AT_FDCWD, root_directory,
+                                AT_FDCWD, new_root,
+                                BTRFS_SNAPSHOT_FALLBACK_COPY |
+                                BTRFS_SNAPSHOT_FALLBACK_DIRECTORY |
+                                BTRFS_SNAPSHOT_RECURSIVE |
+                                BTRFS_SNAPSHOT_LOCK_BSD);
+                if (fd < 0) {
+                        *reterr_path = strdup(root_directory);
+                        return log_debug_errno(fd, "Failed to snapshot directory %s to %s: %m",
+                                               root_directory, new_root);
+                }
+        }
+
+        /* Queue the fd, so that subsequent spawns of the service can reuse the copy. */
+        r = send_one_fd(runtime->ephemeral_storage_socket[1], fd, MSG_DONTWAIT);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to queue file descriptor on ephemeral storage socket: %m");
+
+        return TAKE_FD(fd);
+}
+
 static int setup_ephemeral(
                 const ExecContext *context,
                 ExecRuntime *runtime,
@@ -3560,6 +3611,7 @@ static int setup_ephemeral(
         assert(runtime);
         assert(root_image);
         assert(root_directory);
+        assert(reterr_path);
 
         if (!*root_image && !*root_directory)
                 return 0;
@@ -3580,45 +3632,15 @@ static int setup_ephemeral(
 
         CLEANUP_POSIX_UNLOCK(runtime->ephemeral_storage_socket[0]);
 
+        /* Either an fd is queued already, i.e. the ephemeral copy is set up and we reuse it, or
+         * nothing is queued yet and we make the copy now. */
         fd = receive_one_fd(runtime->ephemeral_storage_socket[0], MSG_PEEK|MSG_DONTWAIT);
-        if (fd >= 0)
-                /* We got an fd! That means ephemeral has already been set up, so nothing to do here. */
-                return 0;
-        if (fd != -EAGAIN)
+        if (fd == -EAGAIN) {
+                fd = make_ephemeral_copy(runtime, *root_image, *root_directory, new_root, reterr_path);
+                if (fd < 0)
+                        return fd;
+        } else if (fd < 0)
                 return log_debug_errno(fd, "Failed to receive file descriptor queued on ephemeral storage socket: %m");
-
-        if (*root_image) {
-                log_debug("Making ephemeral copy of %s to %s", *root_image, new_root);
-
-                fd = copy_file(*root_image, new_root, O_EXCL, 0600,
-                               COPY_LOCK_BSD|COPY_REFLINK|COPY_CRTIME|COPY_NOCOW_AFTER);
-                if (fd < 0) {
-                        *reterr_path = strdup(*root_image);
-                        return log_debug_errno(fd, "Failed to copy image %s to %s: %m",
-                                               *root_image, new_root);
-                }
-        } else {
-                assert(*root_directory);
-
-                log_debug("Making ephemeral snapshot of %s to %s", *root_directory, new_root);
-
-                fd = btrfs_subvol_snapshot_at(
-                                AT_FDCWD, *root_directory,
-                                AT_FDCWD, new_root,
-                                BTRFS_SNAPSHOT_FALLBACK_COPY |
-                                BTRFS_SNAPSHOT_FALLBACK_DIRECTORY |
-                                BTRFS_SNAPSHOT_RECURSIVE |
-                                BTRFS_SNAPSHOT_LOCK_BSD);
-                if (fd < 0) {
-                        *reterr_path = strdup(*root_directory);
-                        return log_debug_errno(fd, "Failed to snapshot directory %s to %s: %m",
-                                               *root_directory, new_root);
-                }
-        }
-
-        r = send_one_fd(runtime->ephemeral_storage_socket[1], fd, MSG_DONTWAIT);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to queue file descriptor on ephemeral storage socket: %m");
 
         if (*root_image)
                 free_and_replace(*root_image, new_root);
