@@ -120,12 +120,16 @@ cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --use-uran
 varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
     "{\"node\":\"$VL_IMAGE\",\"mechanism\":\"recovery\",\"unlockKeyFile\":\"/tmp/password\"}" | grep recoveryKey >/dev/null
 
+# Enrolling a password runs the argon2id benchmark and the argon2id key derivation of libcryptsetup. The
+# benchmark and the key derivation together take longer than the 45s default timeout of varlinkctl when the VM
+# gets little CPU time. The calls that enroll a password hence use a longer timeout.
+#
 # Enroll a password, unlocking via key file (cf. NEWPASSWORD=… systemd-cryptenroll --unlock-key-file= --password)
-varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
+varlinkctl --timeout=5min call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
     "{\"node\":\"$VL_IMAGE\",\"mechanism\":\"password\",\"unlockKeyFile\":\"/tmp/password\",\"password\":\"varlinkpassword\"}"
 
 # Enroll a password, unlocking via the key file passed as a file descriptor instead of a path
-varlinkctl --push-fd=3 call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
+varlinkctl --timeout=5min --push-fd=3 call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
     "{\"node\":\"$VL_IMAGE\",\"mechanism\":\"password\",\"unlockKeyFileDescriptor\":0,\"password\":\"fdpassword\"}" 3</tmp/password
 
 # List enrolled slots (must be called with 'more'); we should see the password and recovery slots
@@ -134,7 +138,7 @@ varlinkctl call --more "$VL_ADDRESS" io.systemd.CryptEnroll.ListSlots "{\"node\"
 
 # Enroll combined with a wipe of the recovery key slot (cf. systemd-cryptenroll --wipe-slot=recovery --password).
 # The recovery key slot just got wiped, so it should be reported back in the (non-empty) wipedSlots output.
-varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
+varlinkctl --timeout=5min call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
     "{\"node\":\"$VL_IMAGE\",\"mechanism\":\"password\",\"unlockKeyFile\":\"/tmp/password\",\"password\":\"wipepassword\",\"wipeTypes\":[\"recovery\"]}" | grep -E '"wipedSlots":\[[0-9]+(,[0-9]+)*\]' >/dev/null
 (! varlinkctl call --more "$VL_ADDRESS" io.systemd.CryptEnroll.ListSlots "{\"node\":\"$VL_IMAGE\"}" | grep '"type":"recovery"' >/dev/null)
 
