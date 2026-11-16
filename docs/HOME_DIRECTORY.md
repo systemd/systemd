@@ -52,8 +52,10 @@ This storage mechanism is mostly identical to the plain directory storage
 mechanism, except that the home directory is encrypted using `fscrypt`.
 (Use `--storage=fscrypt` on the `homectl` command line.)
 Key management is implemented via extended attributes on the directory itself:
-for each password an extended attribute `trusted.fscrypt_slot0`, `trusted.fscrypt_slot1`,
-`trusted.fscrypt_slot2`, … is maintained.
+for each password an extended attribute `trusted.fscrypt_slot<N>` is maintained, where `<N>` is a
+decimal index. The indexes start at 0 when the home is created, but needn't start at 0 or be
+contiguous later on: changing the password writes the new slots above the existing ones, and only
+then removes the old ones.
 Its value contains a colon-separated pair of Base64 encoded data fields.
 The first field contains a salt value, the second field the encrypted volume key.
 The latter is encrypted using AES256 in counter mode, using a key derived from the password via PBKDF2-HMAC-SHA512,
