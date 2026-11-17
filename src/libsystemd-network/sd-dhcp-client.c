@@ -1220,6 +1220,7 @@ static int client_send_request(sd_dhcp_client *client) {
 
         if (client->state == DHCP_STATE_RENEWING)
                 r = dhcp_network_send_udp_socket(client->fd,
+                                                 client->lease->address,
                                                  client->lease->server_address,
                                                  client->server_port,
                                                  &request->dhcp,
@@ -1983,7 +1984,9 @@ static int client_enter_bound_now(sd_dhcp_client *client, int notify_event) {
                 client->receive_message = sd_event_source_disable_unref(client->receive_message);
                 client->fd = safe_close(client->fd);
         } else {
-                r = dhcp_network_bind_udp_socket(client->ifindex, client->lease->address, client->port, client->ip_service_type);
+                /* Do not bind to the leased address: a server refusing the renewal broadcasts the DHCPNAK
+                 * (RFC2131, section 4.1). */
+                r = dhcp_network_bind_udp_socket(client->ifindex, INADDR_ANY, client->port, client->ip_service_type);
                 if (r < 0)
                         return log_dhcp_client_errno(client, r, "could not bind UDP socket: %m");
 
@@ -2416,6 +2419,7 @@ static int client_send_release_or_decline(sd_dhcp_client *client, uint8_t type) 
         case DHCP_RELEASE:
                 r = dhcp_network_send_udp_socket(
                                 client->fd,
+                                client->lease->address,
                                 client->lease->server_address,
                                 client->server_port,
                                 &packet->dhcp,
