@@ -588,7 +588,8 @@ static int install_entry_token(void) {
         if (!p)
                 return log_oom();
 
-        r = write_string_file(p, arg_entry_token, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_ATOMIC|WRITE_STRING_FILE_MKDIR_0755);
+        r = write_string_file(p, arg_entry_token,
+                              WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_ATOMIC|WRITE_STRING_FILE_MKDIR_0755|WRITE_STRING_FILE_VERIFY_ON_FAILURE);
         if (r < 0)
                 return log_error_errno(r, "Failed to write entry token '%s' to %s: %m", arg_entry_token, p);
 
