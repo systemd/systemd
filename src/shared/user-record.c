@@ -2809,7 +2809,7 @@ bool user_record_matches_user_name(const UserRecord *u, const char *user_name) {
         return false;
 }
 
-int suitable_blob_filename(const char *name) {
+bool suitable_blob_filename(const char *name) {
         /* Enforces filename requirements as described in docs/USER_RECORD_BULK_DIRS.md */
         return filename_is_valid(name) &&
                in_charset(name, URI_UNRESERVED) &&
