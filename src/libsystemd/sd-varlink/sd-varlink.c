@@ -615,6 +615,13 @@ static void varlink_clear_current(sd_varlink *v) {
         v->n_input_fds = 0;
 }
 
+static void varlink_free_input_buffer(sd_varlink *v) {
+        assert(v);
+
+        v->input_buffer = v->input_sensitive ? erase_and_free(v->input_buffer) : mfree(v->input_buffer);
+        v->input_buffer_index = v->input_buffer_size = v->input_buffer_unscanned = 0;
+}
+
 static void varlink_clear(sd_varlink *v) {
         assert(v);
 
@@ -628,7 +635,7 @@ static void varlink_clear(sd_varlink *v) {
 
         varlink_clear_current(v);
 
-        v->input_buffer = v->input_sensitive ? erase_and_free(v->input_buffer) : mfree(v->input_buffer);
+        varlink_free_input_buffer(v);
         v->output_buffer = v->output_buffer_sensitive ? erase_and_free(v->output_buffer) : mfree(v->output_buffer);
 
         v->input_control_buffer = mfree(v->input_control_buffer);
@@ -896,8 +903,11 @@ static int varlink_read(sd_varlink *v) {
                                 n = -errno;
                 }
         }
-        if (ERRNO_IS_NEG_TRANSIENT(n))
+        if (ERRNO_IS_NEG_TRANSIENT(n)) {
+                if (v->input_buffer_size == 0)
+                        varlink_free_input_buffer(v);
                 return 0;
+        }
         if (ERRNO_IS_NEG_DISCONNECT(n)) {
                 v->read_disconnected = true;
                 return 1;
@@ -1005,8 +1015,9 @@ static int varlink_parse_message(sd_varlink *v) {
 
         v->input_buffer_size -= sz;
 
+        /* An idle connection waiting for a method call to finish need not retain the read buffer. */
         if (v->input_buffer_size == 0)
-                v->input_buffer_index = 0;
+                varlink_free_input_buffer(v);
         else
                 v->input_buffer_index += sz;
 
