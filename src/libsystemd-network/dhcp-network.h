@@ -26,6 +26,7 @@ int dhcp_network_send_raw_socket(
                 size_t len);
 int dhcp_network_send_udp_socket(
                 int s,
+                be32_t src_addr,
                 be32_t address,
                 uint16_t port,
                 const void *packet,

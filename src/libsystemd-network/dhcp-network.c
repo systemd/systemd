@@ -14,6 +14,7 @@
 #include "dhcp-protocol.h"
 #include "ether-addr-util.h"
 #include "fd-util.h"
+#include "iovec-util.h"
 #include "socket-util.h"
 #include "unaligned.h"
 
@@ -231,10 +232,6 @@ int dhcp_network_bind_udp_socket(int ifindex, be32_t address, uint16_t port, int
                         if (r < 0)
                                 return r;
                 }
-        } else {
-                r = setsockopt_int(s, IPPROTO_IP, IP_FREEBIND, true);
-                if (r < 0)
-                        return r;
         }
 
         if (bind(s, &src.sa, sizeof(src.in)) < 0)
@@ -264,6 +261,7 @@ int dhcp_network_send_raw_socket(
 
 int dhcp_network_send_udp_socket(
                 int s,
+                be32_t src_addr,
                 be32_t address,
                 uint16_t port,
                 const void *packet,
@@ -279,7 +277,28 @@ int dhcp_network_send_udp_socket(
         assert(packet);
         assert(len > 0);
 
-        if (sendto(s, packet, len, 0, &dest.sa, sizeof(dest.in)) < 0)
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct in_pktinfo))) control = {};
+        struct msghdr msg = {
+                .msg_name = &dest,
+                .msg_namelen = sizeof(dest.in),
+                .msg_iov = &IOVEC_MAKE(packet, len),
+                .msg_iovlen = 1,
+        };
+
+        if (src_addr != INADDR_ANY) {
+                msg.msg_control = &control;
+                msg.msg_controllen = sizeof(control);
+
+                struct cmsghdr *cmsg = ASSERT_PTR(CMSG_FIRSTHDR(&msg));
+                cmsg->cmsg_level = IPPROTO_IP;
+                cmsg->cmsg_type = IP_PKTINFO;
+                cmsg->cmsg_len = CMSG_LEN(sizeof(struct in_pktinfo));
+
+                struct in_pktinfo *pktinfo = ASSERT_PTR(CMSG_TYPED_DATA(cmsg, struct in_pktinfo));
+                pktinfo->ipi_spec_dst.s_addr = src_addr;
+        }
+
+        if (sendmsg(s, &msg, MSG_NOSIGNAL) < 0)
                 return -errno;
 
         return 0;
