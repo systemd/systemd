@@ -23,6 +23,9 @@ typedef struct DnssdRegisteredService {
         char *path;
         char *id;
         char *name_template;
+        /* The name a .dnssd file configures, which a rename after a conflict leaves as it is. Unset for a
+         * service registered via D-Bus. */
+        char *config_name_template;
         char *type;
         char *subtype;
         uint16_t port;
@@ -51,6 +54,11 @@ typedef struct DnssdRegisteredService {
 } DnssdRegisteredService;
 
 extern const struct hash_ops dnssd_registered_service_hash_ops;
+
+void dnssd_snapshot_file_service_rrs(Manager *m, DnsAnswer **ret);
+void dnssd_snapshot_renamed_names(Manager *m, Hashmap **ret);
+void dnssd_restore_renamed_names(Manager *m, Hashmap *renamed);
+int dnssd_withdraw_filtered(Manager *m, DnsAnswer *candidates, const DnssdRegisteredService *except);
 
 DnssdTxtData* dnssd_txtdata_free(DnssdTxtData *txt_data);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdTxtData*, dnssd_txtdata_free);
