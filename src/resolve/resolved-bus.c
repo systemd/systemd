@@ -2082,9 +2082,13 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
          * bus, hence keep the bus track object pinned for the lifetime of the service. */
         service->bus_track = TAKE_PTR(bus_track);
 
-        TAKE_PTR(service);
+        s = TAKE_PTR(service);
 
-        manager_refresh_rrs(m);
+        r = dnssd_registered_service_publish(s);
+        if (r < 0) {
+                dnssd_registered_service_free(s);
+                return r;
+        }
 
         return sd_bus_reply_method_return(message, "o", path);
 }
