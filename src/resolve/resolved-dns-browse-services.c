@@ -474,6 +474,11 @@ static void mdns_querier_schedule_maintenance(DnsServiceQuerier *sq) {
         } else if (sd_event_source_get_enabled(sq->maintenance_event, /* ret= */ NULL) > 0)
                 return;
 
+        /* A cached goodbye (TTL 0 on the wire, 1 in the cache, RFC 6762 section 10.1) only gets the
+         * terminal expiry check, not a re-confirmation query: its publisher has withdrawn it. */
+        if (soonest->rr->ttl <= 1)
+                sq->rr_ttl_state = DNS_RECORD_TTL_STATE_100_PERCENT;
+
         usec_t span = mdns_maintenance_span(soonest->rr);
         usec_t usec = now(CLOCK_BOOTTIME);
 
@@ -613,9 +618,10 @@ int dns_service_match_and_update(
 
         int r;
 
-        /* Check if a discovered service matching the given resource record, owner family, and ifindex exists
-         * in the list. If found, update the service's expiration time if the new 'until' is later, unless the
-         * TTL is <= 1 (goodbye packet). Return positive if a matching service is found, zero otherwise. */
+        /* Find the discovered service matching the record, owner family and ifindex, and take the
+         * cache's expiry for it even if shorter: the ladder is armed off it, and a re-announcement
+         * may lower the TTL, or a goodbye cut it to a second. Returns positive if found, zero
+         * otherwise. */
 
         LIST_FOREACH(dns_services, service, services) {
                 r = dns_service_matches(service, rr, owner_family, ifindex);
@@ -624,10 +630,7 @@ int dns_service_match_and_update(
                 if (r == 0)
                         continue;
 
-                if (rr->ttl <= 1)
-                        return 1;
-
-                if (service->until < until)
+                if (service->until != until)
                         mdns_service_update(service, rr, until);
 
                 return 1;
