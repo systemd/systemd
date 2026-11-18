@@ -384,9 +384,7 @@ static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userda
 
         dns_cache_prune(&scope->cache);
 
-        r = mdns_notify_browsers_goodbye(scope);
-        if (r < 0)
-                log_warning_errno(r, "mDNS: Failed to notify service subscribers of goodbyes, ignoring: %m");
+        mdns_queriers_notify_goodbye(scope);
 
         if (dns_cache_expiry_in_one_second(&scope->cache, usec)) {
                 r = sd_event_add_time_relative(
@@ -522,7 +520,7 @@ int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
                 }
                 /* Check if incoming packet key matches with active browse clients. If yes, update the same */
                 if (unsolicited_packet)
-                        mdns_notify_browsers_unsolicited_updates(scope->manager, p->answer, p->family);
+                        mdns_queriers_notify_answer(scope, p->answer, p->family);
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got mDNS query packet for id %u", DNS_PACKET_ID(p));
 
