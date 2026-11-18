@@ -402,6 +402,29 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
         return 0;
 }
 
+/* The RFC 6763 section 9 type enumeration PTR for a service type. The announce and withdrawal paths
+ * both use this, as removing the record from the zone and from peer caches needs an identical one. */
+int mdns_enumeration_service_ptr_new(const char *service_type, DnsResourceRecord **ret) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+
+        assert(service_type);
+        assert(ret);
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR,
+                                          "_services._dns-sd._udp.local");
+        if (!rr)
+                return -ENOMEM;
+
+        rr->ptr.name = strdup(service_type);
+        if (!rr->ptr.name)
+                return -ENOMEM;
+
+        rr->ttl = MDNS_DEFAULT_TTL;
+
+        *ret = TAKE_PTR(rr);
+        return 0;
+}
+
 static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userdata);
 
 /* With force_reset=false an armed timer keeps its deadline, whatever 'until' says. That is safe: no
