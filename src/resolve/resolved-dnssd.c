@@ -433,11 +433,24 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
         if (r < 0)
                 log_warning_errno(r, "Failed to send goodbye messages, ignoring: %m");
 
-        /* This drops the service from the manager's hashmap, hence the subsequent refresh will not simply
-         * add its RRs back. */
+        /* This drops the service from the manager's hashmap, hence the refresh below will not simply add
+         * its RRs back. */
         dnssd_registered_service_free(service);
 
-        manager_refresh_rrs(m);
+        /* Only after a failed withdrawal, for the type enumeration PTR it may have left behind: the
+         * refresh puts every other service back into probing. */
+        if (r < 0) {
+                manager_refresh_rrs(m);
+                return;
+        }
+
+        /* The withdrawal stops the service's probes without completing them, so none of them runs the
+         * announcement pass that a probe runs when it ends without an answer. Other services may be waiting
+         * for that pass: to be announced after their own probing, or renamed after a conflict. Run it on the
+         * scopes that still owe an announcement. */
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (!scope->announced && link_get_mdns_support(scope->link) == RESOLVE_SUPPORT_YES)
+                        (void) dns_scope_announce(scope, /* goodbye= */ false);
 }
 
 void dnssd_registered_service_clear_on_reload(Hashmap *services) {

@@ -1520,8 +1520,8 @@ TEST(dnssd_unregister_last_of_its_type) {
 
 /* UnregisterService() of one of two services of a type: its PTR gets its goodbye, without the cache-flush
  * bit, which would evict the other service's PTR from peer caches, and so does the second transmission,
- * although the zone still holds the other PTR under the same name. The type's enumeration PTR gets no
- * goodbye, as the other service still publishes it, and neither do that service's records. */
+ * although the zone still holds the other PTR under the same name. The type's enumeration PTR stays, as the
+ * other service still publishes it, and so do that service's records, which are not announced again. */
 TEST(dnssd_unregister_one_of_two_of_a_type) {
         _cleanup_(scope_env_teardown) ScopeEnv env = {};
         _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *types = NULL, *ptr = NULL, *srv = NULL,
@@ -2503,6 +2503,192 @@ TEST(dnssd_registered_service_publish) {
         env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
         LIST_REMOVE(scopes, env.manager.dns_scopes, &llmnr);
         LIST_REMOVE(scopes, env.manager.dns_scopes, &resolving);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* Unregistering a service takes its records out alone: the other services' records stay established, rather
+ * than probing again as a full refresh would make them. A scope that still owes its announcement, as the
+ * service was still probing, gets it now: the withdrawal stopped that probe, whose end would have run it. */
+TEST(dnssd_unregister_keeps_the_other_services) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *types = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        DnssdRegisteredService *a, *b;
+        DnsResourceRecord *rr;
+        DnsAnswerItem *item;
+        DnsZoneItem *i;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        env.manager.mdns_support = env.link.mdns_support = RESOLVE_SUPPORT_YES;
+        env.link.mdns_ipv4_scope = &env.scope;
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        ASSERT_OK(hashmap_ensure_put(&env.manager.links, /* hash_ops= */ NULL, INT_TO_PTR(env.link.ifindex),
+                                     &env.link));
+        ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+
+        a = service_new(&env.manager, "printer", 631);
+        b = service_new(&env.manager, "scanner", 80);
+        types = ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        FOREACH_ARGUMENT(rr, types, b->ptr_rr, b->srv_rr, b->txt_data_items->rr, a->ptr_rr)
+                zone_put_in_state(&env, rr, DNS_ZONE_ITEM_ESTABLISHED);
+        ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, a->srv_rr, /* probe= */ true));
+        ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, a->txt_data_items->rr, /* probe= */ true));
+
+        dnssd_registered_service_unregister(a);
+
+        /* No goodbye, as its SRV and TXT never passed probing: the one datagram is the announcement. */
+        p = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(p->answer, b->srv_rr));
+        DNS_ANSWER_FOREACH_ITEM(item, p->answer)
+                ASSERT_GT(item->rr->ttl, 0u);
+        assert_no_packet(&env);
+        ASSERT_TRUE(env.scope.announced);
+        ASSERT_NOT_NULL(i = dns_zone_get(&env.scope.zone, b->srv_rr));
+        ASSERT_EQ((int) i->state, DNS_ZONE_ITEM_ESTABLISHED);
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
+        env.manager.links = hashmap_free(env.manager.links);
+        env.link.mdns_ipv4_scope = NULL;
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* Two services configured with the same name and type, one with another TXT: unregistering one takes its
+ * TXT out without a goodbye, as the other's replaces it (RFC 6762 section 8.4), and the other's is
+ * announced again, with the cache-flush bit that drops the old TXT from peer caches. */
+TEST(dnssd_unregister_namesake_announces_the_remaining_txt) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *txt_a = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        DnssdRegisteredService *a, *b;
+        DnsAnswerItem *item;
+        bool found = false;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        env.manager.mdns_support = env.link.mdns_support = RESOLVE_SUPPORT_YES;
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+
+        a = service_new(&env.manager, "printer", 631);
+        b = service_new(&env.manager, "printer-copy", 631);
+        free(b->name_template);
+        ASSERT_NOT_NULL(b->name_template = strdup("printer"));
+        dns_txt_item_free_all(b->txt_data_items->txts);
+        ASSERT_OK(dnssd_txt_item_new_from_data("k", "v", 1, &b->txt_data_items->txts));
+        ASSERT_OK(dnssd_update_rrs(b));
+        txt_a = dns_resource_record_ref(a->txt_data_items->rr);
+        zone_put_in_state(&env, a->ptr_rr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, a->srv_rr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, a->txt_data_items->rr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, b->txt_data_items->rr, DNS_ZONE_ITEM_ESTABLISHED);
+        env.scope.announced = true;
+
+        dnssd_registered_service_unregister(a);
+        ASSERT_NULL(dns_zone_get(&env.scope.zone, txt_a));
+        ASSERT_NULL(env.manager.mdns_withdrawal_retransmit_event_source);
+
+        p = recv_mdns_packet(&env);
+        DNS_ANSWER_FOREACH_ITEM(item, p->answer)
+                if (dns_resource_record_equal(item->rr, b->txt_data_items->rr) > 0) {
+                        ASSERT_GT(item->rr->ttl, 0u);
+                        ASSERT_FALSE(FLAGS_SET(item->flags, DNS_ANSWER_SHARED_OWNER));
+                        found = true;
+                }
+        ASSERT_TRUE(found);
+        assert_no_packet(&env);
+        ASSERT_TRUE(env.scope.announced);
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* The pass that an unregistration runs leaves out the scopes that publish nothing, like the rename pass:
+ * they never probe, so the pass would rename a service that lost a conflict there before the scopes that
+ * publish are done probing, e.g. for a new hostname. */
+TEST(dnssd_unregister_pass_leaves_out_scopes_that_publish_nothing) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        DnssdRegisteredService *lost, *gone;
+        DnsTransaction *t;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        env.manager.mdns_support = env.link.mdns_support = RESOLVE_SUPPORT_YES;
+        Link resolving_link = {
+                .manager = &env.manager,
+                .ifindex = 2,
+                .mdns_support = RESOLVE_SUPPORT_RESOLVE,
+        };
+        DnsScope resolving = {
+                .manager = &env.manager,
+                .link = &resolving_link,
+                .protocol = DNS_PROTOCOL_MDNS,
+                .family = AF_INET,
+                .cache.cache_max = DEFAULT_CACHE_MAX,
+        };
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &resolving);
+        ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+        lost = service_new(&env.manager, "printer", 631);
+        lost->withdrawn = true;
+        gone = service_new(&env.manager, "scanner", 80);
+
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_ANY, "host2.local"));
+        ASSERT_OK(dns_transaction_new(&t, &env.scope, key, /* bypass= */ NULL,
+                                      SD_RESOLVED_NO_CACHE|SD_RESOLVED_NO_ZONE));
+        t->probing = true;
+        t->state = DNS_TRANSACTION_PENDING;
+
+        dnssd_registered_service_unregister(gone);
+        ASSERT_TRUE(lost->withdrawn);
+        ASSERT_STREQ(lost->name_template, "printer");
+        assert_no_packet(&env);
+
+        dns_transaction_free(t);
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &resolving);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* The unregistration of a service that lost a conflict, e.g. by a client that gives up on it, runs the
+ * announcement pass on a scope whose repeat the pending rename held back. */
+TEST(dnssd_unregister_announces_a_held_back_repeat) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        DnssdRegisteredService *lost, *other;
+        DnsResourceRecord *rr;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        env.manager.mdns_support = env.link.mdns_support = RESOLVE_SUPPORT_YES;
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+        lost = service_new(&env.manager, "printer", 631);
+        other = service_new(&env.manager, "scanner", 80);
+        FOREACH_ARGUMENT(rr, other->ptr_rr, other->srv_rr, other->txt_data_items->rr)
+                zone_put_in_state(&env, rr, DNS_ZONE_ITEM_ESTABLISHED);
+
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ false));
+        p = recv_mdns_packet(&env);
+        ASSERT_TRUE(env.scope.announced);
+
+        lost->withdrawn = true;
+        manager_schedule_dnssd_rename(&env.manager, /* conflict= */ true);
+        ASSERT_OK(sd_event_source_set_time(env.scope.announce_event_source, 1));
+        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, /* timeout= */ 0));
+        assert_no_packet(&env);
+        ASSERT_FALSE(env.scope.announced);
+
+        dnssd_registered_service_unregister(lost);
+        p = dns_packet_unref(p);
+        p = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(p->answer, other->srv_rr));
+        assert_no_packet(&env);
+        ASSERT_TRUE(env.scope.announced);
+        ASSERT_NOT_NULL(env.scope.announce_event_source);
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
         LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
 }
 
