@@ -1420,6 +1420,7 @@ TEST(mdns_querier_queries_go_out) {
         ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
         ASSERT_NOT_NULL(rr = new_test_service_rr(120));
 
+        /* Past the series' first query, which a joiner leaves to the schedule. */
         DnsServiceQuerier sq = {
                 .n_ref = 1,
                 .manager = &env.manager,
@@ -1427,6 +1428,7 @@ TEST(mdns_querier_queries_go_out) {
                 .question_idna = question,
                 .question_utf8 = question,
                 .flags = SD_RESOLVED_MDNS,
+                .delay = USEC_PER_SEC,
         };
         ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
 
@@ -1984,6 +1986,84 @@ TEST(mdns_querier_ladder_rung_times) {
         ASSERT_LE(deadline, usec_add(now(CLOCK_BOOTTIME), USEC_PER_SEC));
 
         querier_done(&sq);
+}
+
+/* The first query of a series waits a random 20-120 ms (RFC 6762 section 5.2), timed to the
+ * millisecond: a new querier's, and one after a restart, which also begins the backoff anew. Sampled
+ * often enough that a missing bound shows. */
+TEST(mdns_querier_first_query_waits_20_to_120_ms) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL;
+        DnsServiceQuerier *sq;
+        Manager manager = {};
+        usec_t before, due, accuracy, shortest = USEC_INFINITY, longest = 0;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+        a = new_quiet_link();
+
+        before = now(CLOCK_BOOTTIME);
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_NOT_NULL(sq = hashmap_first(manager.dns_service_queriers));
+
+        for (unsigned i = 0; i < 100; i++) {
+                if (i > 0) {
+                        sq->delay = 8 * USEC_PER_SEC;
+                        before = now(CLOCK_BOOTTIME);
+                        dns_browse_services_restart(&manager);
+                        ASSERT_EQ(sq->delay, (usec_t) 0);
+                }
+
+                ASSERT_OK(sd_event_source_get_time(sq->schedule_event, &due));
+                ASSERT_GE(due, usec_add(before, 20 * USEC_PER_MSEC));
+                ASSERT_LE(due, usec_add(now(CLOCK_BOOTTIME), 120 * USEC_PER_MSEC));
+                ASSERT_OK(sd_event_source_get_time_accuracy(sq->schedule_event, &accuracy));
+                ASSERT_EQ(accuracy, USEC_PER_MSEC);
+                shortest = MIN(shortest, usec_sub_unsigned(due, before));
+                longest = MAX(longest, usec_sub_unsigned(due, before));
+        }
+
+        /* Random within the range, not one fixed delay: 100 draws spread over half of it at least. */
+        ASSERT_GE(longest - shortest, 50 * USEC_PER_MSEC);
+
+        dns_unsubscribe_browse_service(&manager, a);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+        hashmap_free(manager.dns_service_browsers);
+        hashmap_free(manager.dns_service_queriers);
+}
+
+/* A subscriber that joins before the series' first query leaves it to that query, which waits its
+ * random 20-120 ms, rather than asking at once. */
+TEST(mdns_querier_joiner_waits_for_the_first_query) {
+        _cleanup_(link_env_teardown) LinkEnv env = {};
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL, *b = NULL;
+        DnsServiceQuerier *sq;
+
+        link_env_setup(&env);
+        a = new_quiet_link();
+        b = new_quiet_link();
+
+        ASSERT_OK(dns_subscribe_browse_service(&env.manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_OK(dns_subscribe_browse_service(&env.manager, b, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_EQ(hashmap_size(env.manager.dns_service_queriers), 1u);
+        ASSERT_NOT_NULL(sq = hashmap_first(env.manager.dns_service_queriers));
+        ASSERT_NULL(sq->in_flight_query);
+        ASSERT_EQ(pending_unsent(&env.v4), 0u);
+
+        /* The first query then goes out, for both. */
+        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 3 * USEC_PER_SEC));
+        ASSERT_NOT_NULL(sq->in_flight_query);
+        ASSERT_EQ(pending_unsent(&env.v4), 1u);
+        ASSERT_EQ(pending_unsent(&env.v6), 1u);
+
+        /* Long enough after the last query that the querier is not kept. */
+        dns_unsubscribe_browse_service(&env.manager, a);
+        sq->last_wire_query_usec = 0;
+        dns_unsubscribe_browse_service(&env.manager, b);
+        ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
 }
 
 /* A joiner is sent what the querier knows, each instance "added" with the family it was seen over, and
