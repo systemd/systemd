@@ -673,7 +673,7 @@ static int specifier_dnssd_hostname(char specifier, const void *data, const char
         return strdup_to(ret, m->llmnr_hostname);
 }
 
-int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret) {
+static int dnssd_render_name_template(Manager *m, const char *name_template, size_t max, char **ret) {
         static const Specifier specifier_table[] = {
                 { 'a', specifier_architecture,   NULL },
                 { 'b', specifier_boot_id,        NULL },
@@ -686,6 +686,15 @@ int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret
                 { 'W', specifier_os_variant_id,  NULL },
                 {}
         };
+
+        assert(m);
+        assert(name_template);
+        assert(ret);
+
+        return specifier_printf(name_template, max, specifier_table, /* root= */ NULL, m, ret);
+}
+
+int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret) {
         _cleanup_free_ char *name = NULL;
         int r;
 
@@ -693,7 +702,7 @@ int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret
         assert(s);
         assert(s->name_template);
 
-        r = specifier_printf(s->name_template, DNS_LABEL_MAX, specifier_table, /* root= */ NULL, m, &name);
+        r = dnssd_render_name_template(m, s->name_template, DNS_LABEL_MAX, &name);
         if (r < 0)
                 return log_debug_errno(r, "Failed to replace specifiers: %m");
 
@@ -852,6 +861,211 @@ int dnssd_registered_service_publish(DnssdRegisteredService *s) {
         return 0;
 }
 
+/* The length of the escape at 'p': a backslash and three decimal digits, or a backslash and the character
+ * it escapes. 1 if there is none. */
+static size_t dnssd_escape_length(const char *p) {
+        assert(p);
+
+        if (p[0] != '\\' || p[1] == 0)
+                return 1;
+
+        return ascii_isdigit(p[1]) && ascii_isdigit(p[2]) && ascii_isdigit(p[3]) ? 4 : 2;
+}
+
+/* Where the number at the end of a name or name template starts: at its trailing digits, but not at those
+ * of a decimal escape such as \065, which stand for one character. The end of the name if there is no
+ * number. */
+const char* dnssd_name_number(const char *name) {
+        const char *number = NULL;
+
+        assert(name);
+
+        /* An escape starts with a backslash, which ends a number, and its digits are skipped. */
+        for (const char *p = name; *p; p += dnssd_escape_length(p)) {
+                if (!ascii_isdigit(*p))
+                        number = NULL;
+                else if (!number)
+                        number = p;
+        }
+
+        return number ?: strchr(name, 0);
+}
+
+/* A renamed service's template is the old one with a new number at its end, which can render to a name
+ * too long for a label. If it does, shorten the rendered name in front of the number until it fits, as
+ * Avahi does, and return that, with '%' escaped, as the template: the service keeps that name, its
+ * specifiers expanded. */
+int dnssd_fit_name_template(Manager *m, const char *name_template, char **ret) {
+        _cleanup_free_ char *name = NULL, *prefix = NULL, *t = NULL;
+        size_t n, digits, cut;
+        int r;
+
+        assert(m);
+        assert(name_template);
+        assert(ret);
+
+        r = dnssd_render_name_template(m, name_template, SIZE_MAX, &name);
+        if (r < 0)
+                return r;
+
+        n = strlen(name);
+        if (n <= DNS_LABEL_MAX) {
+                t = strdup(name_template);
+                if (!t)
+                        return -ENOMEM;
+
+                *ret = TAKE_PTR(t);
+                return 0;
+        }
+
+        /* The number at the end of the template renders as it is. */
+        digits = strlen(dnssd_name_number(name_template));
+        if (digits == 0 || digits >= DNS_LABEL_MAX)
+                return -ENAMETOOLONG;
+
+        /* Cut between characters: not inside a UTF-8 sequence, nor inside an escape, as a backslash cut off
+         * from what it escapes would escape the number's first digit. */
+        cut = 0;
+        for (;;) {
+                size_t l = dnssd_escape_length(name + cut);
+
+                /* The rest of a UTF-8 sequence. */
+                while (((uint8_t) name[cut + l] & 0xc0) == 0x80)
+                        l++;
+
+                if (cut + l > DNS_LABEL_MAX - digits)
+                        break;
+
+                cut += l;
+        }
+
+        prefix = strndup(name, cut);
+        if (!prefix)
+                return -ENOMEM;
+
+        t = strreplace(prefix, "%", "%%");
+        if (!t || !strextend(&t, name + n - digits))
+                return -ENOMEM;
+
+        *ret = TAKE_PTR(t);
+        return 0;
+}
+
+/* Take a service's records under its old name, 'old_rrs', out of the zones after it lost a conflict. On a
+ * link where it lost, on either family, they leave without a goodbye, and a goodbye still queued for them
+ * there is dropped: the name is the winner's there, and the winner publishes the same PTR. Elsewhere they
+ * leave with one, like any withdrawal, so that peers there do not keep listing the old name. Its type's
+ * enumeration PTR stays, and so do the records another service publishes too, e.g. one configured with the
+ * same name and type. */
+static void dnssd_withdraw_old_name(
+                DnssdRegisteredService *s,
+                DnsResourceRecord *old_srv,
+                DnsAnswer *old_rrs) {
+
+        _cleanup_(dns_answer_unrefp) DnsAnswer *gone = NULL;
+        _cleanup_set_free_ Set *published = NULL, *lost = NULL;
+        DnsResourceRecord *rr;
+        bool queued = false;
+        int r;
+
+        assert(s);
+        assert(s->manager);
+        assert(old_srv);
+
+        r = dnssd_collect_published_rrs(s->manager, s, &published);
+        if (r < 0)
+                goto silently;
+
+        DNS_ANSWER_FOREACH(rr, old_rrs) {
+                if (set_contains(published, rr))
+                        continue;
+
+                r = dns_answer_add_extend(&gone, rr, /* ifindex= */ 0, /* flags= */ 0, /* rrsig= */ NULL);
+                if (r < 0)
+                        goto silently;
+        }
+
+        /* Find the links where it lost before anything leaves a zone. */
+        r = dnssd_find_lost_links(s->manager, dns_resource_key_name(old_srv->key), &lost);
+        if (r < 0)
+                goto silently;
+
+        FOREACH_MDNS_SCOPE(scope, s->manager->dns_scopes) {
+                if (!set_contains(lost, scope->link)) {
+                        if (dns_scope_withdraw_rrs(scope, gone))
+                                queued = true;
+                        continue;
+                }
+
+                DNS_ANSWER_FOREACH(rr, gone)
+                        dns_zone_remove_rr(&scope->zone, rr);
+                dnssd_drop_pending_withdrawals(scope, dns_resource_key_name(old_srv->key), /* also= */ NULL);
+        }
+
+        if (queued)
+                manager_arm_mdns_withdrawal_retransmit(s->manager);
+        return;
+
+silently:
+        /* Without knowing where it lost and what the other services publish, any goodbye could hit a record
+         * that the winner or another service still publishes. */
+        log_debug_errno(r,
+                        "Failed to pick goodbyes for the old name of DNS-SD service '%s', sending none: %m",
+                        s->id);
+        FOREACH_MDNS_SCOPE(scope, s->manager->dns_scopes) {
+                DNS_ANSWER_FOREACH(rr, old_rrs)
+                        dns_zone_remove_rr(&scope->zone, rr);
+                dnssd_drop_pending_withdrawals(scope, dns_resource_key_name(old_srv->key), /* also= */ NULL);
+        }
+}
+
+/* Give the service a new name after it lost a conflict, and move its records over to it. If the new name
+ * fails to render, the service keeps its old name and records. */
+int dnssd_registered_service_rename(DnssdRegisteredService *s, const char *name_template) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *old_srv = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *old_rrs = NULL;
+        _cleanup_free_ char *t = NULL;
+        DnsResourceRecord *rr;
+        int r;
+
+        assert(s);
+        assert(s->manager);
+        assert(s->srv_rr);
+        assert(name_template);
+
+        r = dnssd_fit_name_template(s->manager, name_template, &t);
+        if (r < 0)
+                return r;
+
+        /* Hold on to the records under the old name, which dnssd_update_rrs() drops, to take them out of
+         * the zones once the new ones are rendered. */
+        r = dnssd_registered_service_own_rrs(s, &old_rrs);
+        if (r < 0)
+                return r;
+        old_srv = dns_resource_record_ref(s->srv_rr);
+
+        SWAP_TWO(s->name_template, t);
+        r = dnssd_update_rrs(s);
+        if (r < 0) {
+                /* Back to the old name, whose records are still in the zones. */
+                SWAP_TWO(s->name_template, t);
+                if (dnssd_update_rrs(s) < 0)
+                        /* Rendering it again can only run out of memory, which leaves the service without
+                         * records until the next refresh. Take the old ones out of the zones then, as
+                         * nothing else would: the service no longer knows them. */
+                        FOREACH_MDNS_SCOPE(scope, s->manager->dns_scopes)
+                                DNS_ANSWER_FOREACH(rr, old_rrs)
+                                        dns_zone_remove_rr(&scope->zone, rr);
+                return r;
+        }
+
+        dnssd_withdraw_old_name(s, old_srv, old_rrs);
+        s->withdrawn = false;
+
+        dnssd_registered_service_add_to_scopes(s);
+        return 0;
+}
+
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
         size_t length;
         DnsTxtItem *i;
@@ -911,43 +1125,49 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
 
 int dnssd_signal_conflict(Manager *manager, const char *name) {
         DnssdRegisteredService *s;
-        int r;
+        bool found = false;
+        int r, ret = 0;
 
         assert(manager);
 
+        /* Mark every service under the name: services with identical records share the zone items, and one
+         * left unmarked would keep the lost name, as nothing would rename it. */
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
+                _cleanup_free_ char *path = NULL;
+
                 /* Already awaiting a new name, or without records after a failed render. */
                 if (s->withdrawn || !s->srv_rr)
                         continue;
 
-                if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
-                        _cleanup_free_ char *path = NULL;
+                if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) <= 0)
+                        continue;
 
-                        s->withdrawn = true;
-                        manager_schedule_dnssd_rename(manager, /* conflict= */ true);
+                s->withdrawn = true;
+                found = true;
 
-                        /* Early in boot the bus may not be up yet. Only the signal needs it, not the
-                         * rename. */
-                        if (sd_bus_is_ready(manager->bus) <= 0)
-                                break;
+                /* Early in boot the bus may not be up yet. Only the signal needs it, not the rename. */
+                if (sd_bus_is_ready(manager->bus) <= 0)
+                        continue;
 
-                        r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
-                        if (r < 0)
-                                return log_error_errno(r, "Can't get D-BUS object path: %m");
-
-                        r = sd_bus_emit_signal(manager->bus,
-                                               path,
-                                               "org.freedesktop.resolve1.DnssdService",
-                                               "Conflicted",
-                                               /* types= */ NULL);
-                        if (r < 0)
-                                return log_error_errno(r, "Cannot emit signal: %m");
-
-                        break;
+                r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
+                if (r < 0) {
+                        RET_GATHER(ret, log_error_errno(r, "Can't get D-BUS object path: %m"));
+                        continue;
                 }
+
+                r = sd_bus_emit_signal(manager->bus,
+                                       path,
+                                       "org.freedesktop.resolve1.DnssdService",
+                                       "Conflicted",
+                                       /* types= */ NULL);
+                if (r < 0)
+                        RET_GATHER(ret, log_error_errno(r, "Cannot emit signal: %m"));
         }
 
-        return 0;
+        if (found)
+                manager_schedule_dnssd_rename(manager, /* conflict= */ true);
+
+        return ret;
 }
 
 int config_parse_dnssd_name(
