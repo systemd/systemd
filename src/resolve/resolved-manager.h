@@ -17,6 +17,12 @@
 #define MANAGER_SEARCH_DOMAINS_MAX 1024
 #define MANAGER_DNS_SERVERS_MAX 256
 
+/* RFC 6762 section 8.1: "If fifteen conflicts occur within any ten-second period, then the host MUST wait
+ * at least five seconds before each successive additional probe attempt." */
+#define DNSSD_CONFLICT_BURST 15U
+#define DNSSD_CONFLICT_PERIOD_USEC (10 * USEC_PER_SEC)
+#define DNSSD_CONFLICT_DELAY_USEC (5 * USEC_PER_SEC)
+
 typedef struct Manager {
         sd_event *event;
 
@@ -100,6 +106,11 @@ typedef struct Manager {
 
         /* DNS-SD */
         Hashmap *dnssd_registered_services;
+        /* Runs an announcement pass after a service lost a conflict, which renames it. */
+        sd_event_source *dnssd_rename_event_source;
+        /* When the last DNSSD_CONFLICT_BURST conflicts happened, the oldest at dnssd_conflict_next. */
+        usec_t dnssd_conflict_usec[DNSSD_CONFLICT_BURST];
+        size_t dnssd_conflict_next;
 
         /* dbus */
         sd_bus *bus;
@@ -244,6 +255,7 @@ void manager_reset_server_features(Manager *m);
 void manager_cleanup_saved_user(Manager *m);
 
 bool manager_next_dnssd_names(Manager *m);
+void manager_schedule_dnssd_rename(Manager *m, bool conflict);
 
 bool manager_server_is_stub(Manager *m, DnsServer *s);
 

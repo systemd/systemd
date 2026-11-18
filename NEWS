@@ -11,6 +11,12 @@ CHANGES WITH 264 in spe:
           shutting down, as the service would never be announced. Clients may
           retry once systemd-resolved is running again.
 
+        * org.freedesktop.resolve1.Manager.RegisterService() now fails for a
+          service whose DNS records cannot be built, e.g. because its name
+          contains an invalid escape sequence. Previously, such a
+          registration crashed systemd-resolved if mDNS was enabled on any
+          link.
+
         Changes in systemd-resolved and resolvectl:
 
         * As before v256, systemd-resolved sends mDNS goodbye announcements

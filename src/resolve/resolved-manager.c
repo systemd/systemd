@@ -1141,6 +1141,7 @@ Manager* manager_free(Manager *m) {
 
         sd_event_source_unref(m->mdns_goodbye_retransmit_event_source);
         sd_event_source_unref(m->mdns_withdrawal_retransmit_event_source);
+        sd_event_source_unref(m->dnssd_rename_event_source);
 
         sd_event_unref(m->event);
 
@@ -1760,9 +1761,13 @@ void manager_refresh_rrs(Manager *m) {
                 link_add_rrs(l, /* force_remove= */ true);
 
         if (m->mdns_support == RESOLVE_SUPPORT_YES)
-                HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                        /* Every service probes again, those awaiting a new name after a conflict too. */
+                        s->withdrawn = false;
+
                         if (dnssd_update_rrs(s) < 0)
                                 log_warning("Failed to refresh DNS-SD service '%s'", s->id);
+                }
 
         HASHMAP_FOREACH(l, m->links)
                 link_add_rrs(l, /* force_remove= */ false);
@@ -2243,12 +2248,30 @@ void manager_cleanup_saved_user(Manager *m) {
         }
 }
 
+static bool manager_dnssd_rename_pending(Manager *m) {
+        DnssdRegisteredService *s;
+
+        assert(m);
+
+        HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                if (s->withdrawn)
+                        return true;
+
+        return false;
+}
+
 bool manager_next_dnssd_names(Manager *m) {
         DnssdRegisteredService *s;
         bool tried = false;
         int r;
 
         assert(m);
+
+        /* While the timer that paces renames is pending, leave them to it, and hold back the announcement
+         * passes too: they would announce a lost name on the links where the conflict was not seen, only to
+         * withdraw it a moment later. The timer runs the passes. */
+        if (m->dnssd_rename_event_source)
+                return manager_dnssd_rename_pending(m);
 
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
                 _cleanup_free_ char * new_name = NULL;
@@ -2273,6 +2296,80 @@ bool manager_next_dnssd_names(Manager *m) {
                 manager_refresh_rrs(m);
 
         return tried;
+}
+
+static int on_dnssd_rename(sd_event_source *s, uint64_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        bool rename;
+
+        m->dnssd_rename_event_source = sd_event_source_disable_unref(m->dnssd_rename_event_source);
+
+        /* Nothing may be left to rename, e.g. after a hostname change gave every service a fresh try, or
+         * once the service went away. Then the pass runs only on the scopes that still owe an
+         * announcement, because a pass was held back there while this timer was pending: on the others,
+         * it would only announce whole zones again. */
+        rename = manager_dnssd_rename_pending(m);
+
+        /* The announcement pass renames once probing is over, so that a new hostname gets a chance to
+         * resolve the conflict first. A scope still probing returns early, and runs the pass again when
+         * a probe runs out of attempts. Leave out scopes that publish nothing: they never probe, so the
+         * pass would rename there before the publishing scopes are done probing. */
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (link_get_mdns_support(scope->link) == RESOLVE_SUPPORT_YES &&
+                    (rename || !scope->announced))
+                        (void) dns_scope_announce(scope, /* goodbye= */ false);
+
+        return 0;
+}
+
+/* A service that lost a conflict is renamed by an announcement pass, but not before this timer fires:
+ * passes wait for it while it is pending. It also makes sure that a pass runs, since nothing else may
+ * start one, e.g. when that service was the only one probing. It fires a second after the conflict, the
+ * wait RFC 6762 section 8.2 gives the loser of simultaneous probes before it probes again, or five seconds
+ * after it if fifteen conflicts happened within the last ten seconds (section 8.1). Services that lose
+ * while it is pending are renamed by the same pass. 'conflict' is false when a service is found to await
+ * a new name again, which does not count as a conflict. */
+void manager_schedule_dnssd_rename(Manager *m, bool conflict) {
+        usec_t n, oldest, pending, delay = USEC_PER_SEC;
+        bool push = false;
+        int r;
+
+        assert(m);
+
+        n = now(CLOCK_BOOTTIME);
+
+        /* Count every conflict, also one that a pending pass covers already, in a ring of the last
+         * DNSSD_CONFLICT_BURST: the new entry replaces the oldest, and the one after it becomes the
+         * oldest. */
+        if (conflict) {
+                m->dnssd_conflict_usec[m->dnssd_conflict_next] = n;
+                m->dnssd_conflict_next = (m->dnssd_conflict_next + 1) % DNSSD_CONFLICT_BURST;
+        }
+
+        oldest = m->dnssd_conflict_usec[m->dnssd_conflict_next];
+        if (oldest > 0 && n - oldest <= DNSSD_CONFLICT_PERIOD_USEC) {
+                delay = DNSSD_CONFLICT_DELAY_USEC;
+
+                /* A pass already pending keeps its time, unless it is due in less than five seconds:
+                 * every probe attempt has to wait that long (section 8.1). */
+                push = m->dnssd_rename_event_source &&
+                        sd_event_source_get_time(m->dnssd_rename_event_source, &pending) >= 0 &&
+                        pending < usec_add(n, delay);
+        }
+
+        r = event_reset_time(
+                        m->event,
+                        &m->dnssd_rename_event_source,
+                        CLOCK_BOOTTIME,
+                        usec_add(n, delay),
+                        /* accuracy= */ 0,
+                        on_dnssd_rename,
+                        m,
+                        /* priority= */ 0,
+                        "dnssd-rename",
+                        /* force_reset= */ push);
+        if (r < 0)
+                log_warning_errno(r, "Failed to schedule the DNS-SD service rename, ignoring: %m");
 }
 
 bool manager_server_is_stub(Manager *m, DnsServer *s) {

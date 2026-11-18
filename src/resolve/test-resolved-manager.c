@@ -2,6 +2,8 @@
 
 #include <sys/socket.h>
 
+#include "sd-event.h"
+
 #include "dns-packet.h"
 #include "fd-util.h"
 #include "hashmap.h"
@@ -12,6 +14,7 @@
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "tests.h"
+#include "time-util.h"
 
 /* ================ config_parse_dns_servers() ================ */
 
@@ -189,6 +192,84 @@ TEST(manager_arm_mdns_withdrawal_retransmit) {
                 manager.mdns_withdrawal_retransmit_event_source =
                         sd_event_source_disable_unref(manager.mdns_withdrawal_retransmit_event_source);
         }
+}
+
+/* ================================================================
+ * manager_schedule_dnssd_rename()
+ * ================================================================ */
+
+/* Schedule the rename pass and check its delay exactly, bracketed by the clock around the call. */
+static void assert_scheduled_in(Manager *m, bool conflict, usec_t delay) {
+        usec_t before, after, due;
+
+        before = now(CLOCK_BOOTTIME);
+        manager_schedule_dnssd_rename(m, conflict);
+        after = now(CLOCK_BOOTTIME);
+
+        ASSERT_NOT_NULL(m->dnssd_rename_event_source);
+        ASSERT_OK(sd_event_source_get_time(m->dnssd_rename_event_source, &due));
+        ASSERT_GE(due, usec_add(before, delay));
+        ASSERT_LE(due, usec_add(after, delay));
+
+        m->dnssd_rename_event_source = sd_event_source_disable_unref(m->dnssd_rename_event_source);
+}
+
+/* The rename waits a second after a conflict, and five seconds if fifteen conflicts happened within the
+ * last ten seconds (RFC 6762 section 8.1), and a second again once the oldest of them is older than that. A
+ * service found to await a new name again does not count. */
+TEST(manager_schedule_dnssd_rename_delays) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        Manager manager = {};
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        /* RFC 6762 section 8.1: fifteen conflicts within any ten-second period. */
+        ASSERT_EQ(DNSSD_CONFLICT_BURST, 15u);
+        ASSERT_EQ(DNSSD_CONFLICT_PERIOD_USEC, 10 * USEC_PER_SEC);
+
+        for (unsigned i = 1; i <= DNSSD_CONFLICT_BURST; i++)
+                assert_scheduled_in(&manager, /* conflict= */ true,
+                                    i < DNSSD_CONFLICT_BURST ? USEC_PER_SEC : 5 * USEC_PER_SEC);
+
+        /* Found again while the last fifteen conflicts are still recent: five seconds, and it does not
+         * count, so the first of the fifteen is still the oldest. */
+        assert_scheduled_in(&manager, /* conflict= */ false, 5 * USEC_PER_SEC);
+        ASSERT_EQ(manager.dnssd_conflict_next, 0u);
+
+        FOREACH_ELEMENT(u, manager.dnssd_conflict_usec)
+                *u = MAX(usec_sub_unsigned(*u, DNSSD_CONFLICT_PERIOD_USEC + 1), 1u);
+        assert_scheduled_in(&manager, /* conflict= */ false, USEC_PER_SEC);
+}
+
+/* A pass already pending keeps its time, unless fifteen conflicts within ten seconds call for five
+ * seconds: then it moves out to that. */
+TEST(manager_schedule_dnssd_rename_pending_pass) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        Manager manager = {};
+        usec_t before, after, due;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        manager_schedule_dnssd_rename(&manager, /* conflict= */ true);
+        ASSERT_NOT_NULL(manager.dnssd_rename_event_source);
+        ASSERT_OK(sd_event_source_set_time(manager.dnssd_rename_event_source, 1));
+
+        for (unsigned i = 2; i < DNSSD_CONFLICT_BURST; i++) {
+                manager_schedule_dnssd_rename(&manager, /* conflict= */ true);
+                ASSERT_OK(sd_event_source_get_time(manager.dnssd_rename_event_source, &due));
+                ASSERT_EQ(due, 1u);
+        }
+
+        before = now(CLOCK_BOOTTIME);
+        manager_schedule_dnssd_rename(&manager, /* conflict= */ true);
+        after = now(CLOCK_BOOTTIME);
+        ASSERT_OK(sd_event_source_get_time(manager.dnssd_rename_event_source, &due));
+        ASSERT_GE(due, usec_add(before, 5 * USEC_PER_SEC));
+        ASSERT_LE(due, usec_add(after, 5 * USEC_PER_SEC));
+
+        manager.dnssd_rename_event_source = sd_event_source_disable_unref(manager.dnssd_rename_event_source);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
