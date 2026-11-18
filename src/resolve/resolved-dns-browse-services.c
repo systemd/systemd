@@ -15,6 +15,7 @@
 #include "resolved-manager.h"
 #include "string-table.h"
 #include "string-util.h"
+#include "strv.h"
 
 typedef enum BrowseServiceUpdateEvent {
         BROWSE_SERVICE_UPDATE_ADDED,
@@ -386,6 +387,21 @@ void dns_browse_services_purge(Manager *m, int family) {
         }
 }
 
+/* A PTR answer's owner name is the browse question. Under a service type enumeration name (RFC 6763
+ * section 9) its targets are types, without an instance; under any other, instances. A record of the
+ * other kind is bogus, as is one whose owner name does not parse. */
+static bool browse_target_fits_question(DnsResourceRecord *rr, const char *name) {
+        int r;
+
+        assert(rr);
+
+        r = dns_name_startswith(dns_resource_key_name(rr->key), "_services._dns-sd._udp");
+        if (r < 0)
+                return false;
+
+        return (r > 0) == !name;
+}
+
 static int mdns_manage_services_answer(DnsServiceBrowser *sb, DnsAnswer *answer, int owner_family) {
         DnsAnswerItem *item;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *array = NULL;
@@ -413,17 +429,10 @@ static int mdns_manage_services_answer(DnsServiceBrowser *sb, DnsAnswer *answer,
                         goto finish;
                 }
 
-                if (!name) {
-                        type = mfree(type);
-                        domain = mfree(domain);
-                        r = dns_service_split(dns_resource_key_name(item->rr->key), &name, &type, &domain);
-                        if (r < 0) {
-                                log_error_errno(r, "Failed to split DNS service name (fallback): %m");
-                                goto finish;
-                        }
-                }
-
                 if (!type)
+                        continue;
+
+                if (!browse_target_fits_question(item->rr, name))
                         continue;
 
                 r = dns_add_new_service(sb, item->rr, owner_family, ifindex, item->until);
@@ -488,17 +497,6 @@ static int mdns_manage_services_answer(DnsServiceBrowser *sb, DnsAnswer *answer,
                         goto finish;
                 }
 
-                if (!name) {
-                        type = mfree(type);
-                        domain = mfree(domain);
-                        r = dns_service_split(dns_resource_key_name(service->rr->key), &name, &type, &domain);
-                        if (r < 0) {
-                                log_error_errno(r,
-                                                "Failed to split DNS service name (fallback) from list: %m");
-                                goto finish;
-                        }
-                }
-
                 /* Capture ifindex before removing the service */
                 ifindex = service->ifindex;
 
@@ -518,7 +516,8 @@ static int mdns_manage_services_answer(DnsServiceBrowser *sb, DnsAnswer *answer,
                                                 browse_service_update_event_to_string(
                                                                 BROWSE_SERVICE_UPDATE_REMOVED)),
                                 SD_JSON_BUILD_PAIR_INTEGER("family", owner_family),
-                                SD_JSON_BUILD_PAIR_STRING("name", strempty(name)),
+                                SD_JSON_BUILD_PAIR_CONDITION(
+                                                !isempty(name), "name", SD_JSON_BUILD_STRING(name)),
                                 SD_JSON_BUILD_PAIR_STRING("type", strempty(type)),
                                 SD_JSON_BUILD_PAIR_STRING("domain", strempty(domain)),
                                 SD_JSON_BUILD_PAIR_INTEGER("ifindex", ifindex));
@@ -851,6 +850,21 @@ int dns_subscribe_browse_service(
                         return sd_varlink_error_invalid_parameter_name(link, "domain");
         }
 
+        /* A domain enumeration (RFC 6763 section 11) answers with domains rather than services, so a
+         * browse for one would never report anything. */
+        if (!type)
+                FOREACH_STRING(prefix, "b._dns-sd._udp", "db._dns-sd._udp", "r._dns-sd._udp",
+                               "dr._dns-sd._udp", "lb._dns-sd._udp") {
+                        r = dns_name_startswith(domain, prefix);
+                        if (r < 0)
+                                return r;
+                        if (r > 0)
+                                return sd_varlink_error_invalid_parameter_name(link, "domain");
+                }
+
+        /* Without a type the question is PTR <domain>, so 'domain' can carry the full browse name.
+         * RFC 6763 section 9 service type enumeration is asked that way, as _services._dns-sd._udp.<domain>,
+         * which 'type' would refuse. */
         r = dns_question_new_service_pointer(
                         &question_utf8, type, domain, /* convert_idna= */ false);
         if (r < 0)
