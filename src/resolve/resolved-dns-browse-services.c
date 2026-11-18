@@ -240,7 +240,8 @@ static void mdns_querier_revisit_cache_family(DnsServiceQuerier *sq, int family)
                 if (family != AF_UNSPEC && family != af)
                         continue;
 
-                /* The first family's revisit can drop the last subscriber, which retires the querier. */
+                /* The first family's revisit can drop the last subscriber, which retires the querier,
+                 * unless it is kept for a second after its last query. */
                 if (sq->retired)
                         return;
 
@@ -407,10 +408,9 @@ void mdns_querier_run_maintenance(DnsServiceQuerier *sq) {
                 mdns_querier_revisit_cache_family(sq, AF_UNSPEC);
 
                 /* A successful revisit re-armed the ladder already; this covers a failed one, so
-                 * that the ladder keeps running. Not if no subscriber is left, though: then the
-                 * querier is about to be freed. */
-                if (sq->subscribers)
-                        mdns_querier_schedule_maintenance(sq);
+                 * that the ladder keeps running, also for a querier kept without subscribers that
+                 * one rejoins. A retired querier's ladder stays disarmed. */
+                mdns_querier_schedule_maintenance(sq);
 
                 return;
         }
@@ -423,6 +423,12 @@ void mdns_querier_run_maintenance(DnsServiceQuerier *sq) {
                 sq->rr_ttl_state + 1;
 
         mdns_querier_schedule_maintenance(sq);
+
+        /* A querier kept for a second after its last subscriber left (its retire timer is armed until
+         * one joins) asks nothing: nobody listens for the answers (RFC 6762 section 5.2). The ladder
+         * stays armed for a subscriber that rejoins. */
+        if (sq->retire_event)
+                return;
 
         /* The one-second floor: the ladder and the continuous schedule run on independent timers and
          * can fire within a second of each other, and the query just sent re-confirms the records too. */
@@ -909,6 +915,12 @@ static int on_mdns_querier_next_query(sd_event_source *s, uint64_t usec, void *u
         if (r < 0)
                 log_warning_errno(r, "Failed to schedule next continuous browse query, ignoring: %m");
 
+        /* A querier kept for a second after its last subscriber left (its retire timer is armed until
+         * one joins) asks nothing: nobody listens for the answers (RFC 6762 section 5.2). The schedule
+         * stays armed for a subscriber that rejoins. */
+        if (sq->retire_event)
+                return 0;
+
         /* Only the schedule's first query may be answered from the cache; the later ones are meant
          * for the network. Skipping one for the one-second floor costs nothing, as the backoff has
          * advanced. */
@@ -993,11 +1005,26 @@ DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
                 DnsServiceBrowser,
                 dns_service_browser_free);
 
-DEFINE_PRIVATE_HASH_OPS(
+static void dns_service_querier_stop(DnsServiceQuerier *sq);
+
+/* The registry holds no references of its own. Freeing it, at manager teardown, drops the one a
+ * querier's retire timer holds until a second after its last query, and stops that querier. */
+static void dns_service_querier_let_go(DnsServiceQuerier *sq) {
+        if (!sq || !sq->retire_event)
+                return;
+
+        sq->retire_event = sd_event_source_disable_unref(sq->retire_event);
+        dns_service_querier_stop(sq);
+        dns_service_querier_unref(sq);
+}
+
+DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
                 dns_service_querier_hash_ops,
                 DnsServiceQuerier,
                 dns_service_querier_hash_func,
-                dns_service_querier_compare_func);
+                dns_service_querier_compare_func,
+                DnsServiceQuerier,
+                dns_service_querier_let_go);
 
 /* Bring a subscriber that joined an already-running querier up to speed: synthesize "added" events
  * for everything discovered so far, mirroring what a first cache-served query would have yielded. */
@@ -1089,14 +1116,59 @@ static void dns_service_querier_retire(DnsServiceQuerier *sq) {
         dns_service_querier_stop(sq);
 }
 
-/* Detach a subscriber. When the last one goes, the querier is retired. */
+static int on_dns_service_querier_retire(sd_event_source *s, uint64_t usec, void *userdata) {
+        DnsServiceQuerier *sq = ASSERT_PTR(userdata);
+
+        /* A subscriber joining cancels this timer, so nobody is left. */
+        assert(!sq->subscribers);
+
+        sq->retire_event = sd_event_source_disable_unref(sq->retire_event);
+        dns_service_querier_retire(sq);
+
+        /* Drop the reference the timer held. */
+        dns_service_querier_unref(sq);
+        return 0;
+}
+
+/* Keep a querier whose last subscriber is leaving until its one-second floor is over (see
+ * mdns_querier_may_query_now()): a client that subscribes and leaves in a loop would otherwise get a
+ * new querier, and a new query, each time. The timer holds a reference until then. */
+static void dns_service_querier_retain(DnsServiceQuerier *sq) {
+        int r;
+
+        assert(sq);
+
+        if (sq->retire_event || mdns_querier_may_query_now(sq))
+                return;
+
+        r = event_reset_time(
+                        sq->manager->event,
+                        &sq->retire_event,
+                        CLOCK_BOOTTIME,
+                        usec_add(sq->last_wire_query_usec, USEC_PER_SEC),
+                        /* accuracy= */ 0,
+                        on_dns_service_querier_retire,
+                        sq,
+                        /* priority= */ 0,
+                        "dns-service-querier-retire",
+                        /* force_reset= */ true);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to arm the browse querier's retire timer, retiring it now: %m");
+                return;
+        }
+
+        dns_service_querier_ref(sq);
+}
+
+/* Detach a subscriber. When the last one goes, the querier is retired, unless it is kept until a
+ * second after its last query (see dns_service_querier_retain()). */
 static void dns_service_querier_detach(DnsServiceQuerier *sq, DnsServiceBrowser *sb) {
         assert(sq);
         assert(sb);
 
         LIST_REMOVE(subscribers, sq->subscribers, sb);
 
-        if (sq->subscribers)
+        if (sq->subscribers || sq->retire_event)
                 return;
 
         dns_service_querier_retire(sq);
@@ -1245,6 +1317,12 @@ int dns_subscribe_browse_service(
 
         LIST_PREPEND(subscribers, sq->subscribers, sb);
 
+        /* A querier kept after its last subscriber left serves this subscriber now. */
+        if (sq->retire_event) {
+                sq->retire_event = sd_event_source_disable_unref(sq->retire_event);
+                dns_service_querier_unref(sq);
+        }
+
         if (!shared) {
                 r = hashmap_ensure_put(&m->dns_service_queriers, &dns_service_querier_hash_ops, sq, sq);
                 if (r < 0)
@@ -1287,6 +1365,10 @@ void dns_unsubscribe_browse_service(Manager *m, sd_varlink *link) {
         if (!sb)
                 return;
 
+        /* The last subscriber is leaving: keep the querier until a second after its last query. */
+        if (sb->querier && sb->querier->subscribers == sb && !sb->subscribers_next)
+                dns_service_querier_retain(sb->querier);
+
         dns_service_browser_free(sb);
 }
 
@@ -1314,6 +1396,7 @@ static DnsServiceQuerier* dns_service_querier_free(DnsServiceQuerier *sq) {
 
         sq->schedule_event = sd_event_source_disable_unref(sq->schedule_event);
         sq->maintenance_event = sd_event_source_disable_unref(sq->maintenance_event);
+        sq->retire_event = sd_event_source_disable_unref(sq->retire_event);
 
         sq->question_idna = dns_question_unref(sq->question_idna);
         sq->question_utf8 = dns_question_unref(sq->question_utf8);
