@@ -2,6 +2,7 @@
 
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 
 #include "sd-event.h"
 
@@ -22,6 +23,7 @@
 #include "resolved-manager.h"
 #include "resolved-mdns.h"
 #include "tests.h"
+#include "time-util.h"
 
 typedef struct ScopeEnv {
         Manager manager;
@@ -574,8 +576,9 @@ TEST(dns_scope_shutdown_goodbye_does_not_wait_for_probes) {
         assert_no_packet(&env);
 }
 
-/* An exit sends the goodbyes, on every mDNS scope, from the exit handler, which the exiting event loop runs
- * before it finishes, so that they still go out, and without the host's own records. */
+/* An exit other than by a stop signal sends the goodbyes once, on every mDNS scope, from the exit handler,
+ * which the exiting event loop runs before it finishes, so that they still go out, and without the host's
+ * own records. */
 TEST(on_mdns_exit) {
         _cleanup_(scope_env_teardown) ScopeEnv env = {};
         _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *host = NULL, *srv = NULL;
@@ -626,6 +629,403 @@ TEST(on_mdns_exit) {
         env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
         LIST_REMOVE(scopes, env.manager.dns_scopes, &other);
         LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* A multicast mDNS query for the 'type' records of 'name', from a peer on port 5353, as on_mdns_packet()
+ * hands it on after the socket read. */
+static DnsPacket* make_query(uint16_t type, const char *name) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, type, name));
+        ASSERT_OK(dns_packet_new(&p, DNS_PROTOCOL_MDNS, /* min_alloc_dsize= */ 0, DNS_PACKET_SIZE_MAX));
+        ASSERT_OK(dns_packet_append_key(p, key, /* flags= */ 0, /* start= */ NULL));
+        DNS_PACKET_HEADER(p)->qdcount = htobe16(1);
+
+        p->family = AF_INET;
+        p->sender.in.s_addr = htobe32(0xc0000209);
+        p->sender_port = MDNS_PORT;
+        p->destination.in = MDNS_MULTICAST_IPV4_ADDRESS;
+        p->ifindex = 1;
+
+        return TAKE_PTR(p);
+}
+
+/* During the grace second, after the goodbyes went out, a query is answered with the host's own records
+ * only, the reverse mappings of its addresses included: the others would go back into the caches the
+ * goodbyes just cleaned, while a peer probing for our hostname must still see it defended (RFC 6762
+ * section 8.1). */
+TEST(mdns_query_during_the_stop_hold_answers_host_records_only) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *host = NULL, *reverse = NULL, *other = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *host_query = NULL, *reverse_query = NULL,
+                *other_query = NULL, *control = NULL, *reply = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        host = a_rr("host.local", 0xc0000201);
+        reverse = ptr_rr("1.2.0.192.in-addr.arpa", "host.local");
+        other = a_rr("printer.local", 0xc0000202);
+
+        LinkAddress address = {
+                .link = &env.link,
+                .family = AF_INET,
+                .mdns_address_rr = host,
+                .mdns_ptr_rr = reverse,
+        };
+        LIST_PREPEND(addresses, env.link.addresses, &address);
+        ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, host, /* probe= */ false));
+        ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, reverse, /* probe= */ false));
+        ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, other, /* probe= */ false));
+
+        /* Control: outside the grace second, the other record is answered too. */
+        control = make_query(DNS_TYPE_A, "printer.local");
+        ASSERT_OK(mdns_scope_process_packet(&env.scope, control));
+        reply = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(reply->answer, other));
+        reply = dns_packet_unref(reply);
+
+        env.manager.mdns_shutting_down = true;
+
+        host_query = make_query(DNS_TYPE_A, "host.local");
+        ASSERT_OK(mdns_scope_process_packet(&env.scope, host_query));
+        reply = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(reply->answer, host));
+        reply = dns_packet_unref(reply);
+
+        reverse_query = make_query(DNS_TYPE_PTR, "1.2.0.192.in-addr.arpa");
+        ASSERT_OK(mdns_scope_process_packet(&env.scope, reverse_query));
+        reply = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(reply->answer, reverse));
+
+        other_query = make_query(DNS_TYPE_A, "printer.local");
+        ASSERT_OK(mdns_scope_process_packet(&env.scope, other_query));
+        assert_no_packet(&env);
+
+        LIST_REMOVE(addresses, env.link.addresses, &address);
+}
+
+/* During the grace second, a peer's conflicting answer starts no re-verification, which would hardly
+ * finish before we exit. LLMNR is not affected: it still sends its conflict advisory. */
+TEST(dns_scope_check_conflicts_during_the_stop_hold) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *own = NULL, *received = NULL;
+        union in_addr_union sender = { .in.s_addr = htobe32(0xc0000202) };
+
+        {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+                DnsZoneItem *item;
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                own = a_rr("host.local", 0xc0000264);
+                received = a_rr("host.local", 0xc0000265);
+                ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, own, /* probe= */ false));
+                ASSERT_NOT_NULL(item = dns_zone_get(&env.scope.zone, own));
+
+                env.manager.mdns_shutting_down = true;
+                p = make_reply(DNS_PROTOCOL_MDNS, received, &sender);
+                dns_scope_check_conflicts(&env.scope, p);
+                ASSERT_EQ((int) item->state, DNS_ZONE_ITEM_ESTABLISHED);
+                ASSERT_NULL(item->probe_transaction);
+        }
+
+        {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+
+                scope_env_setup(&env, DNS_PROTOCOL_LLMNR);
+                env.manager.mdns_shutting_down = true;
+                check_conflicts_between_two_responders(&env);
+                ASSERT_EQ(ordered_hashmap_size(env.scope.conflict_queue), 1u);
+        }
+}
+
+/* A conflict on the hostname in the grace second still withdraws the address record, deferring to the
+ * winner, but renames no host: the next instance probes anew. LLMNR is not affected: its conflict still
+ * renames the host. */
+TEST(dns_zone_item_conflict_on_the_host_name_during_the_stop_hold) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *mdns_host = NULL, *llmnr_host = NULL;
+
+        mdns_host = a_rr("host.local", 0xc0000201);
+        llmnr_host = a_rr("host", 0xc0000201);
+
+        for (unsigned llmnr = 0; llmnr < 2; llmnr++) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                DnsResourceRecord *host = llmnr ? llmnr_host : mdns_host;
+                DnsZoneItem *i;
+
+                scope_env_setup(&env, llmnr ? DNS_PROTOCOL_LLMNR : DNS_PROTOCOL_MDNS);
+                ASSERT_NOT_NULL(env.manager.llmnr_hostname = strdup("host"));
+                ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+                zone_put_in_state(&env, host, DNS_ZONE_ITEM_ESTABLISHED);
+                ASSERT_NOT_NULL(i = dns_zone_get(&env.scope.zone, host));
+
+                env.manager.mdns_shutting_down = true;
+                dns_zone_item_conflict(i);
+                ASSERT_EQ((int) i->state, DNS_ZONE_ITEM_WITHDRAWN);
+                ASSERT_EQ(streq(env.manager.llmnr_hostname, "host"), !llmnr);
+                ASSERT_EQ(streq(env.manager.mdns_hostname, "host.local"), !llmnr);
+
+                env.manager.llmnr_hostname = mfree(env.manager.llmnr_hostname);
+                env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
+        }
+}
+
+/* During the grace second, announcements stay off: a completing probe or a pending repeat must not publish
+ * what the goodbyes took back. The goodbye itself still goes out. */
+TEST(dns_scope_announce_during_the_stop_hold) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *srv = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        srv = srv_rr("a._http._tcp.local");
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+
+        env.manager.mdns_shutting_down = true;
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ false));
+        assert_no_packet(&env);
+
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        assert_goodbye_sent(&env, srv, /* unique= */ true);
+        assert_no_packet(&env);
+}
+
+/* During the grace second, nothing puts back what the goodbyes took: adding the services to a scope, e.g.
+ * one that came up meanwhile, adds nothing, and taking them out of a scope keeps the zone, which the
+ * goodbye's second transmission is built from. A resume from suspend starts no re-verification, whose probes
+ * would put the records back on the wire, and an address change leaves the host's own records in place, on
+ * either address family, and publishes no address that comes up meanwhile. */
+TEST(dns_scope_publishing_frozen_during_the_stop_hold) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ptr = NULL, *srv = NULL, *host = NULL,
+                *host6 = NULL;
+        DnssdRegisteredService s = {
+                .id = (char*) "printer",
+                .manager = &env.manager,
+        };
+        DnsZoneItem *i;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        env.link.mdns_ipv4_scope = &env.scope;
+        s.ptr_rr = ptr = ptr_rr("_http._tcp.local", "printer._http._tcp.local");
+        s.srv_rr = srv = srv_rr("printer._http._tcp.local");
+        host = a_rr("host.local", 0xc0000201);
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dnssd_registered_services, &string_hash_ops, s.id, &s));
+
+        LinkAddress address = {
+                .link = &env.link,
+                .family = AF_INET,
+                .mdns_address_rr = dns_resource_record_ref(host),
+        };
+
+        env.manager.mdns_shutting_down = true;
+
+        ASSERT_OK(dns_scope_add_dnssd_registered_services(&env.scope));
+        ASSERT_TRUE(dns_zone_is_empty(&env.scope.zone));
+
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, host, DNS_ZONE_ITEM_ESTABLISHED);
+        ASSERT_OK(dns_scope_remove_dnssd_registered_services(&env.scope));
+        ASSERT_NOT_NULL(dns_zone_get(&env.scope.zone, ptr));
+        ASSERT_NOT_NULL(i = dns_zone_get(&env.scope.zone, srv));
+
+        manager_verify_all(&env.manager);
+        ASSERT_EQ((int) i->state, DNS_ZONE_ITEM_ESTABLISHED);
+        ASSERT_NULL(i->probe_transaction);
+
+        link_address_add_rrs(&address, /* force_remove= */ true);
+        ASSERT_NOT_NULL(dns_zone_get(&env.scope.zone, host));
+        ASSERT_PTR_EQ(address.mdns_address_rr, host);
+
+        env.manager.mdns_support = env.link.mdns_support = RESOLVE_SUPPORT_YES;
+        ASSERT_NOT_NULL(env.manager.mdns_hostname = strdup("host.local"));
+        LinkAddress fresh = {
+                .link = &env.link,
+                .family = AF_INET,
+                .in_addr.in.s_addr = htobe32(0xc0000202),
+        };
+        link_address_add_rrs(&fresh, /* force_remove= */ false);
+        ASSERT_NULL(fresh.mdns_address_rr);
+
+        DnsScope ipv6 = {
+                .manager = &env.manager,
+                .link = &env.link,
+                .protocol = DNS_PROTOCOL_MDNS,
+                .family = AF_INET6,
+                .cache.cache_max = DEFAULT_CACHE_MAX,
+        };
+        env.link.mdns_ipv6_scope = &ipv6;
+        ASSERT_NOT_NULL(host6 = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_AAAA, "host.local"));
+        host6->ttl = 120;
+        host6->aaaa.in6_addr = (struct in6_addr) { .s6_addr = { 0x20, 0x01, 0x0d, 0xb8, [15] = 0x01 } };
+        LinkAddress address6 = {
+                .link = &env.link,
+                .family = AF_INET6,
+                .in_addr.in6 = host6->aaaa.in6_addr,
+                .mdns_address_rr = dns_resource_record_ref(host6),
+        };
+        ASSERT_OK(dns_zone_put(&ipv6.zone, &ipv6, host6, /* probe= */ false));
+        link_address_add_rrs(&address6, /* force_remove= */ true);
+        ASSERT_NOT_NULL(dns_zone_get(&ipv6.zone, host6));
+        ASSERT_PTR_EQ(address6.mdns_address_rr, host6);
+
+        LinkAddress fresh6 = {
+                .link = &env.link,
+                .family = AF_INET6,
+                .in_addr.in6.s6_addr = { 0x20, 0x01, 0x0d, 0xb8, [15] = 0x02 },
+        };
+        link_address_add_rrs(&fresh6, /* force_remove= */ false);
+        ASSERT_NULL(fresh6.mdns_address_rr);
+
+        dns_resource_record_unref(address6.mdns_address_rr);
+        dns_zone_flush(&ipv6.zone);
+        env.link.mdns_ipv6_scope = NULL;
+        env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
+        dns_resource_record_unref(address.mdns_address_rr);
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.link.mdns_ipv4_scope = NULL;
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+}
+
+/* Point $NOTIFY_SOCKET at an abstract datagram socket of our own, and return that. */
+static int notify_socket_new(void) {
+        struct sockaddr_un sa = { .sun_family = AF_UNIX };
+        int fd, n;
+
+        fd = ASSERT_OK_ERRNO(socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        n = snprintf(sa.sun_path + 1, sizeof(sa.sun_path) - 1, "test-dns-scope-%i", (int) getpid());
+        ASSERT_OK_ERRNO(bind(fd, (struct sockaddr*) &sa, offsetof(struct sockaddr_un, sun_path) + 1 + n));
+        ASSERT_OK_ERRNO(setenv("NOTIFY_SOCKET", strjoina("@", sa.sun_path + 1), /* overwrite= */ true));
+
+        return fd;
+}
+
+/* A stop signal sends the goodbyes, without the host's own records, and holds the exit for a second: then
+ * they go out again (RFC 6762 section 8.3), and the loop exits. A second signal during the grace second
+ * exits right away, and so does a signal with nothing to withdraw. The exit handler sends nothing more. */
+TEST(manager_dispatch_exit_signal) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *host = NULL, *srv = NULL;
+        usec_t before, after, due;
+        int code;
+
+        host = a_rr("host.local", 0xc0000201);
+        srv = srv_rr("printer._http._tcp.local");
+
+        for (unsigned second_signal = 0; second_signal < 2; second_signal++) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                DnssdRegisteredService s = {
+                        .id = (char*) "printer",
+                        .manager = &env.manager,
+                        .srv_rr = srv,
+                };
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+                ASSERT_OK(hashmap_ensure_put(&env.manager.dnssd_registered_services, &string_hash_ops,
+                                             s.id, &s));
+                LinkAddress address = {
+                        .link = &env.link,
+                        .family = AF_INET,
+                        .mdns_address_rr = host,
+                };
+                LIST_PREPEND(addresses, env.link.addresses, &address);
+                zone_put_in_state(&env, host, DNS_ZONE_ITEM_ESTABLISHED);
+                zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+
+                _cleanup_close_ int notify_fd = notify_socket_new();
+                char notified[128] = {};
+
+                /* Run the loop once and wait a little, so that its cached time lags behind, as after a slow
+                 * send: the grace second counts from after the goodbyes, not from the loop's wakeup. */
+                ASSERT_OK(sd_event_run(env.manager.event, /* timeout= */ 0));
+                ASSERT_OK(usleep_safe(USEC_PER_MSEC));
+
+                before = now(CLOCK_BOOTTIME);
+                ASSERT_OK(manager_dispatch_exit_signal(/* s= */ NULL, /* si= */ NULL, &env.manager));
+                after = now(CLOCK_BOOTTIME);
+                ASSERT_TRUE(env.manager.mdns_shutting_down);
+                ASSERT_OK_ERRNO(unsetenv("NOTIFY_SOCKET"));
+                /* The unit leaves the running state with the goodbyes, not only a second later. */
+                ASSERT_OK_ERRNO(recv(notify_fd, notified, sizeof(notified) - 1, MSG_DONTWAIT));
+                ASSERT_NOT_NULL(strstr(notified, "STOPPING=1"));
+                assert_goodbye_sent(&env, srv, /* unique= */ true);
+                assert_no_packet(&env);
+                ASSERT_ERROR(sd_event_get_exit_code(env.manager.event, &code), ENODATA);
+                ASSERT_NOT_NULL(env.manager.mdns_goodbye_retransmit_event_source);
+                ASSERT_OK(sd_event_source_get_time(env.manager.mdns_goodbye_retransmit_event_source, &due));
+                ASSERT_GE(due, usec_add(before, USEC_PER_SEC));
+                ASSERT_LE(due, usec_add(after, USEC_PER_SEC));
+
+                if (second_signal) {
+                        ASSERT_OK(manager_dispatch_exit_signal(/* s= */ NULL, /* si= */ NULL, &env.manager));
+                        assert_no_packet(&env);
+                } else {
+                        ASSERT_OK(sd_event_source_set_time(
+                                        env.manager.mdns_goodbye_retransmit_event_source, 1));
+                        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, /* timeout= */ 0));
+                        assert_goodbye_sent(&env, srv, /* unique= */ true);
+                        assert_no_packet(&env);
+                }
+                ASSERT_OK(sd_event_get_exit_code(env.manager.event, &code));
+
+                ASSERT_OK(on_mdns_exit(/* s= */ NULL, &env.manager));
+                assert_no_packet(&env);
+
+                env.manager.mdns_goodbye_retransmit_event_source =
+                        sd_event_source_disable_unref(env.manager.mdns_goodbye_retransmit_event_source);
+                LIST_REMOVE(addresses, env.link.addresses, &address);
+                env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+                LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+        }
+
+        /* Nothing to withdraw: the host's own records alone get no goodbye and do not hold the exit. */
+        {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+                zone_put_in_state(&env, host, DNS_ZONE_ITEM_ESTABLISHED);
+
+                ASSERT_OK(manager_dispatch_exit_signal(/* s= */ NULL, /* si= */ NULL, &env.manager));
+                assert_no_packet(&env);
+                ASSERT_NULL(env.manager.mdns_goodbye_retransmit_event_source);
+                ASSERT_OK(sd_event_get_exit_code(env.manager.event, &code));
+
+                LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+        }
+
+        /* Nor does a registered service whose records are all still probing, e.g. one registered a moment
+         * ago, next to the host's own records. */
+        {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                DnssdRegisteredService s = {
+                        .id = (char*) "printer",
+                        .manager = &env.manager,
+                        .srv_rr = srv,
+                };
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+                ASSERT_OK(hashmap_ensure_put(&env.manager.dnssd_registered_services, &string_hash_ops,
+                                             s.id, &s));
+                LinkAddress address = {
+                        .link = &env.link,
+                        .family = AF_INET,
+                        .mdns_address_rr = host,
+                };
+                LIST_PREPEND(addresses, env.link.addresses, &address);
+                zone_put_in_state(&env, host, DNS_ZONE_ITEM_ESTABLISHED);
+                zone_put_in_state(&env, srv, DNS_ZONE_ITEM_PROBING);
+
+                ASSERT_OK(manager_dispatch_exit_signal(/* s= */ NULL, /* si= */ NULL, &env.manager));
+                assert_no_packet(&env);
+                ASSERT_NULL(env.manager.mdns_goodbye_retransmit_event_source);
+                ASSERT_OK(sd_event_get_exit_code(env.manager.event, &code));
+
+                LIST_REMOVE(addresses, env.link.addresses, &address);
+                env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+                LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
