@@ -16,6 +16,7 @@
 #include "resolved-dns-scope.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-dns-zone.h"
+#include "resolved-dnssd.h"
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
@@ -302,6 +303,24 @@ TEST(dns_scope_check_conflicts_mdns_own_record) {
         ASSERT_TRUE(t->probing);
         ASSERT_TRUE(ordered_hashmap_isempty(env.scope.conflict_queue));
         ASSERT_NULL(env.scope.conflict_event_source);
+}
+
+/* A service whose records failed to render, e.g. after a hostname change made its name too long, has none:
+ * adding the services to a scope must skip it rather than hit an assertion. */
+TEST(dnssd_service_without_records) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        DnssdRegisteredService s = {
+                .id = (char*) "norecords",
+                .manager = &env.manager,
+        };
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dnssd_registered_services, &string_hash_ops, s.id, &s));
+
+        ASSERT_OK(dns_scope_add_dnssd_registered_services(&env.scope));
+        ASSERT_TRUE(dns_zone_is_empty(&env.scope.zone));
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
