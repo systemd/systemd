@@ -669,6 +669,125 @@ testcase_mdns_bus_client_vanish_withdrawal() {
     echo testcase_end
 }
 
+testcase_mdns_conflict_rename() {
+    : "A registered service that loses a conflict must be renamed without probing other records again"
+
+    resolvectl flush-caches
+
+    local out_file error_file unit_name service_type orig_level since ok journal renamed off
+    out_file="$(mktemp)"
+    error_file="$(mktemp)"
+    unit_name="varlinkctl-conflict-$SRANDOM.service"
+    service_type="_conflictBye._udp"
+    orig_level="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level)"
+
+    # shellcheck disable=SC2064
+    trap "systemctl stop $unit_name 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- systemctl stop conflict-client.service 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- resolvectl log-level $orig_level 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_1 --wait --pipe -- rm -f /etc/systemd/dnssd/conflict-canary.dnssd 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_1 --wait --pipe -- systemctl reload systemd-resolved.service 2>/dev/null || :; \
+          rm -f $out_file $error_file" EXIT
+
+    # The first container publishes the instance before the second one registers it, on a port above
+    # the client's 8010: the browser can list the instance while its probes still run, and
+    # simultaneous probes go to the greater SRV (RFC 6762 section 8.2), with equal ports the second
+    # container's, by host name.
+    systemd-run -M "$CONTAINER_1" --wait --pipe -- tee /etc/systemd/dnssd/conflict-canary.dnssd <<EOF
+[Service]
+Name=Conflict Canary
+Type=$service_type
+Port=8011
+EOF
+    systemd-run -M "$CONTAINER_1" --wait --pipe -- systemctl reload systemd-resolved.service
+
+    start_browse "$unit_name" "$out_file" "$error_file" "$service_type"
+
+    ok=0
+    for _ in {0..14}; do
+        if grep -F '"name":"Conflict Canary"' "$out_file" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never discovered the first container's canary"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level debug
+    since="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- date '+%Y-%m-%d %H:%M:%S')"
+
+    # The second container registers the same instance. The first container answers its probe, so
+    # the service must take a new name, the old one with a number appended, while nothing else
+    # probes. Checkpoint the browser's output first, for the check that it keeps the first container's
+    # instance.
+    off="$(wc -c <"$out_file")"
+    start_bus_service_client conflict-client.service conflictbye "Conflict Canary" "$service_type"
+
+    ok=0
+    for _ in {0..14}; do
+        if grep -E '"name":"Conflict Canary[0-9]+"' "$out_file" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The second container's canary was not renamed after losing the conflict"
+        journalctl -M "$CONTAINER_2" -u conflict-client.service >&2 || :
+        publisher_journal "$since" >&2
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # Only the canary may have finished probing, under its new name: neither the registration nor
+    # the rename may probe the second container's other records again. Poll for the renamed
+    # canary's line first, as the journal can lag behind, and run the checks below on that copy, so
+    # that a failed journalctl cannot pass them. resolved prints the space in the name as \032. SRV
+    # and TXT lines only, as an address appearing on host0 gets probed too.
+    renamed='Record Conflict\\032Canary[0-9]+\.'"$service_type"'\.local IN (SRV|TXT) .* successfully probed'
+    ok=0
+    for _ in {0..9}; do
+        journal="$(publisher_journal "$since")"
+        if grep -E "$renamed" >/dev/null <<<"$journal"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never saw the renamed canary finish probing"
+        echo >&2 "$journal"
+        return 1
+    fi
+    if grep -E " IN (SRV|TXT) .* successfully probed" <<<"$journal" | grep -v -E "$renamed" >&2; then
+        echo >&2 "Registering or renaming the canary probed the records above again"
+        return 1
+    fi
+
+    # The old name belongs to the first container now, so the rename must send no goodbye for it: one
+    # for its PTR would make peers drop that container's instance. Check the publisher's log: the
+    # generic withdrawal path logs 'Withdrawing' even when it sends nothing, so its absence shows that
+    # the rename took its own path, which leaves a lost name silently. The browser must not have
+    # dropped the first container's instance either, though on its own it proves little: it may ask
+    # again after a goodbye and get that container's answer.
+    if grep -E "Withdrawing [0-9]+ DNS-SD record|Scheduling the mDNS withdrawal retransmission" <<<"$journal" >&2; then
+        echo >&2 "Renaming the canary sent a goodbye for the old name, which is the first container's"
+        return 1
+    fi
+    sleep 2
+    if removed_since "$out_file" "$off" '"name":"Conflict Canary"'; then
+        echo >&2 "The browser dropped the first container's instance when the second container's was renamed"
+        tail -c "+$((off + 1))" "$out_file" >&2
+        return 1
+    fi
+
+    echo testcase_end
+}
+
 # Start the host's resolved again and check that mDNS is still on for the bridge.
 restore_host_resolved() {
     systemctl start systemd-resolved.service || return 1
