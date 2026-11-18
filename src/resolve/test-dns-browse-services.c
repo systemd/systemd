@@ -524,16 +524,19 @@ TEST(dns_service_match_and_update_goodbye_and_expiry) {
         ASSERT_OK_POSITIVE(dns_service_match_and_update(&service, rr, AF_INET, 2, 100));
         ASSERT_EQ(service.until, (usec_t) 100);
 
+        /* A shorter expiry is taken too: it is the cache's, and the ladder is armed off it. */
         ASSERT_OK_POSITIVE(dns_service_match_and_update(&service, rr, AF_INET, 2, 75));
-        ASSERT_EQ(service.until, (usec_t) 100);
+        ASSERT_EQ(service.until, (usec_t) 75);
 
+        /* A cached goodbye (TTL 0 on the wire, 1 in the cache) is taken too: its expiry is when the
+         * cache drops the record. */
         rr = dns_resource_record_unref(rr);
         ASSERT_NOT_NULL(rr = new_test_service_rr(1));
         service.rr = rr;
         service.until = 10;
 
         ASSERT_OK_POSITIVE(dns_service_match_and_update(&service, rr, AF_INET, 2, 200));
-        ASSERT_EQ(service.until, (usec_t) 10);
+        ASSERT_EQ(service.until, (usec_t) 200);
 }
 
 TEST(dns_service_match_and_update_ifindex) {
@@ -1306,6 +1309,110 @@ TEST(mdns_querier_ladder_keeps_its_rung_on_an_unchanged_revisit) {
         sq.maintenance_event = sd_event_source_disable_unref(sq.maintenance_event);
         while (sq.dns_services)
                 dns_remove_service(&sq, sq.dns_services);
+}
+
+/* A cached goodbye (TTL 1, RFC 6762 section 10.1) gets no re-confirmation query: the ladder goes straight
+ * to the terminal rung, armed at the record's expiry. */
+TEST(mdns_querier_ladder_does_not_query_for_goodbye) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL, *goodbye = NULL,
+                *short_lived = NULL;
+        usec_t t = now(CLOCK_BOOTTIME);
+        usec_t until = usec_add(t, 10 * USEC_PER_SEC);
+        usec_t deadline;
+
+        ASSERT_OK(sd_event_new(&event));
+
+        Manager manager = {
+                .event = event,
+        };
+        DnsServiceQuerier sq = {
+                .n_ref = 1,
+                .manager = &manager,
+                .ifindex = 2,
+        };
+
+        ASSERT_NOT_NULL(rr = new_test_service_rr(120));
+        ASSERT_OK(dns_add_new_service(&sq, rr, AF_INET, /* ifindex= */ 2, usec_add(t, 60 * USEC_PER_SEC)));
+
+        /* What the cache holds after the goodbye: the same record with TTL 1. The ladder reads only the TTL
+         * and the expiry, which lies further out than a goodbye's second, so that a slow runner does not
+         * pass it before the ladder is armed. */
+        ASSERT_NOT_NULL(goodbye = new_test_service_rr(1));
+        ASSERT_OK(dns_answer_add_extend_full(
+                          &answer, goodbye, /* ifindex= */ 2, DNS_ANSWER_CACHEABLE, /* rrsig= */ NULL,
+                          until));
+        ASSERT_OK(mdns_manage_services_answer(&sq, answer, AF_INET));
+
+        /* The service takes the goodbye's TTL, which the ladder reads. */
+        ASSERT_EQ(sq.dns_services->rr->ttl, 1u);
+        ASSERT_EQ(sq.rr_ttl_state, DNS_RECORD_TTL_STATE_100_PERCENT);
+        ASSERT_NOT_NULL(sq.maintenance_event);
+        ASSERT_OK(sd_event_source_get_time(sq.maintenance_event, &deadline));
+        ASSERT_EQ(deadline, until);
+
+        /* Control: a record with a TTL of 2 is no goodbye, and is re-confirmed at 80% of it. */
+        sq.maintenance_event = sd_event_source_disable_unref(sq.maintenance_event);
+        dns_remove_service(&sq, sq.dns_services);
+        ASSERT_NOT_NULL(short_lived = new_test_service_rr(2));
+        until = usec_add(now(CLOCK_BOOTTIME), 2 * USEC_PER_SEC);
+        answer = dns_answer_unref(answer);
+        ASSERT_OK(dns_answer_add_extend_full(
+                          &answer, short_lived, /* ifindex= */ 2, DNS_ANSWER_CACHEABLE, /* rrsig= */ NULL,
+                          until));
+        ASSERT_OK(mdns_manage_services_answer(&sq, answer, AF_INET));
+        ASSERT_EQ(sq.rr_ttl_state, DNS_RECORD_TTL_STATE_80_PERCENT);
+
+        sq.maintenance_event = sd_event_source_disable_unref(sq.maintenance_event);
+        dns_remove_service(&sq, sq.dns_services);
+}
+
+/* A goodbye (TTL 0 on the wire, RFC 6762 section 10.1) is reported as a removal once the cache drops the
+ * record a second later, with nothing else asking. */
+TEST(mdns_querier_reports_a_goodbye_a_second_later) {
+        _cleanup_(link_env_teardown) LinkEnv env = {};
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL, *goodbye = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL, *bye = NULL;
+        usec_t t, deadline;
+
+        link_env_setup(&env);
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_PTR, "_http._tcp.local"));
+        ASSERT_NOT_NULL(question = dns_question_new(1));
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+        ASSERT_NOT_NULL(rr = new_test_service_rr(120));
+        ASSERT_NOT_NULL(goodbye = new_test_service_rr(/* ttl= */ 0));
+
+        DnsServiceQuerier sq = {
+                .n_ref = 1,
+                .manager = &env.manager,
+                .key = key,
+                .question_idna = question,
+                .question_utf8 = question,
+                .flags = SD_RESOLVED_MDNS,
+        };
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
+
+        p = make_mdns_reply(rr);
+        ASSERT_OK(mdns_scope_process_packet(&env.v4, p));
+        ASSERT_NOT_NULL(sq.dns_services);
+
+        t = now(CLOCK_BOOTTIME);
+        bye = make_mdns_reply(goodbye);
+        ASSERT_OK(mdns_scope_process_packet(&env.v4, bye));
+        ASSERT_NOT_NULL(sq.dns_services);
+
+        deadline = usec_add(t, 3 * USEC_PER_SEC);
+        while (sq.dns_services) {
+                ASSERT_LT(now(CLOCK_BOOTTIME), deadline);
+                ASSERT_OK(sd_event_run(env.manager.event, 100 * USEC_PER_MSEC));
+        }
+        ASSERT_GE(now(CLOCK_BOOTTIME), usec_add(t, USEC_PER_SEC));
+
+        querier_done(&sq);
+        ASSERT_EQ(sq.n_ref, 1u);
 }
 
 /* With 5% of the span under a second, the ladder goes from the 80% query straight to the terminal
