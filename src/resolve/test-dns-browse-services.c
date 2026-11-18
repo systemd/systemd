@@ -2430,6 +2430,76 @@ TEST(browse_link_gaining_an_mdns_scope_restarts_only_its_queriers) {
         safe_close(manager.mdns_ipv6_fd);
 }
 
+static int method_browse_one_family(
+                sd_varlink *link,
+                sd_json_variant *parameters,
+                sd_varlink_method_flags_t flags,
+                void *userdata) {
+
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
+
+        return dns_subscribe_browse_service(m, link, "local", "_http._tcp", /* ifindex= */ 0,
+                                            SD_RESOLVED_MDNS_IPV4);
+}
+
+static int on_no_reply(sd_event_source *s, uint64_t usec, void *userdata) {
+        log_error("No reply to the browse within 5s.");
+        assert_not_reached();
+}
+
+static int reply_invalid_flags(
+                sd_varlink *link,
+                sd_json_variant *parameters,
+                const char *error_id,
+                sd_varlink_reply_flags_t flags,
+                void *userdata) {
+
+        bool *replied = ASSERT_PTR(userdata);
+
+        ASSERT_STREQ(error_id, SD_VARLINK_ERROR_INVALID_PARAMETER);
+        ASSERT_STREQ(sd_json_variant_string(sd_json_variant_by_key(parameters, "parameter")), "flags");
+        *replied = true;
+        return sd_event_exit(sd_varlink_get_event(link), EXIT_SUCCESS);
+}
+
+/* A browse that does not ask over mDNS on both families is refused as an invalid parameter, and
+ * nothing is subscribed. */
+TEST(browse_without_mdns_is_an_invalid_parameter) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *server = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *client = NULL;
+        int fds[2];
+        bool replied = false;
+        Manager manager = {};
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        ASSERT_OK(sd_varlink_server_new(&server, /* flags= */ 0));
+        sd_varlink_server_set_userdata(server, &manager);
+        ASSERT_OK(sd_varlink_server_attach_event(server, event, /* priority= */ 0));
+        ASSERT_OK(sd_varlink_server_bind_method(server, "io.systemd.Resolve.BrowseServices",
+                                                method_browse_one_family));
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(sd_varlink_server_add_connection(server, fds[0], /* ret= */ NULL));
+        ASSERT_OK(sd_varlink_connect_fd(&client, fds[1]));
+        ASSERT_OK(sd_varlink_attach_event(client, event, /* priority= */ 0));
+        sd_varlink_set_userdata(client, &replied);
+        ASSERT_OK(sd_varlink_bind_reply(client, reply_invalid_flags));
+        ASSERT_OK(sd_varlink_observebo(client, "io.systemd.Resolve.BrowseServices",
+                                       SD_JSON_BUILD_PAIR_STRING("type", "_http._tcp")));
+
+        /* A browse accepted by mistake gets no reply at all: fail within seconds rather than at meson's
+         * timeout. */
+        ASSERT_OK(sd_event_add_time_relative(event, /* ret= */ NULL, CLOCK_MONOTONIC, 5 * USEC_PER_SEC,
+                                             /* accuracy= */ 0, on_no_reply, /* userdata= */ NULL));
+        ASSERT_OK(sd_event_loop(event));
+        ASSERT_TRUE(replied);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_browsers));
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+}
+
 /* A joiner is sent what the querier knows, each instance "added" with the family it was seen over, and
  * from then on every diff reaches every subscriber. */
 TEST(browse_joiner_gets_a_snapshot_and_every_subscriber_every_diff) {
