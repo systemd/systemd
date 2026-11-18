@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <linux/if.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -11,6 +13,7 @@
 #include "dns-question.h"
 #include "dns-rr.h"
 #include "fd-util.h"
+#include "fs-util.h"
 #include "json-util.h"
 #include "resolved-dns-browse-services.h"
 #include "resolved-dns-query.h"
@@ -1572,7 +1575,7 @@ TEST(mdns_querier_queries_go_out) {
         ASSERT_OK(mdns_scope_process_packet(&env.v4, p));
         ASSERT_NOT_NULL(sq.dns_services);
         sq.last_wire_query_usec = 0;
-        dns_browse_services_restart(&env.manager);
+        dns_browse_services_restart(&env.manager, /* ifindex= */ 0);
         ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 200 * USEC_PER_MSEC));
         ASSERT_OK(sd_event_now(env.manager.event, CLOCK_BOOTTIME, &loop));
         ASSERT_NULL(sq.in_flight_query);
@@ -1590,7 +1593,7 @@ TEST(mdns_querier_queries_go_out) {
         ASSERT_OK(mdns_scope_process_packet(&env.v6, p));
         ASSERT_NULL(env.v6.transactions);
         sq.last_wire_query_usec = 0;
-        dns_browse_services_restart(&env.manager);
+        dns_browse_services_restart(&env.manager, /* ifindex= */ 0);
         ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 200 * USEC_PER_MSEC));
         ASSERT_NULL(sq.in_flight_query);
         ASSERT_EQ(sq.last_wire_query_usec, 0u);
@@ -1640,7 +1643,7 @@ TEST(mdns_querier_schedule_and_joiner_keep_the_floor) {
         ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
 
         /* The schedule's first query comes due within the floor: skipped, the backoff advanced. */
-        dns_browse_services_restart(&env.manager);
+        dns_browse_services_restart(&env.manager, /* ifindex= */ 0);
         ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 3 * USEC_PER_SEC));
         ASSERT_EQ(sq.delay, USEC_PER_SEC);
         ASSERT_PTR_EQ(sq.in_flight_query, pending);
@@ -2118,7 +2121,7 @@ TEST(mdns_querier_first_query_waits_20_to_120_ms) {
                 if (i > 0) {
                         sq->delay = 8 * USEC_PER_SEC;
                         before = now(CLOCK_BOOTTIME);
-                        dns_browse_services_restart(&manager);
+                        dns_browse_services_restart(&manager, /* ifindex= */ 0);
                         ASSERT_EQ(sq->delay, (usec_t) 0);
                 }
 
@@ -2171,6 +2174,260 @@ TEST(mdns_querier_joiner_waits_for_the_first_query) {
         sq->last_wire_query_usec = 0;
         dns_unsubscribe_browse_service(&env.manager, b);
         ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
+}
+
+/* A purge reconciles and leaves the continuous query as it is. A restart re-asks only for the
+ * queriers covering the link. */
+TEST(dns_browse_services_purge_and_restart) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL, *b = NULL;
+        DnsServiceQuerier *all, *on_2;
+        Manager manager = {};
+        usec_t due, before;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+        a = new_quiet_link();
+        b = new_quiet_link();
+
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_NOT_NULL(all = hashmap_first(manager.dns_service_queriers));
+        ASSERT_OK(dns_subscribe_browse_service(&manager, b, "local", "_http._tcp", /* ifindex= */ 2,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 2u);
+        on_2 = hashmap_get(manager.dns_service_queriers, &(DnsServiceQuerier) {
+                                   .key = all->key,
+                                   .ifindex = 2,
+                                   .flags = all->flags,
+                           });
+        ASSERT_NOT_NULL(on_2);
+
+        /* Further along its backoff, a purge leaves the schedule alone. */
+        all->delay = 8 * USEC_PER_SEC;
+        ASSERT_OK(sd_event_source_get_time(all->schedule_event, &before));
+        dns_browse_services_purge(&manager, AF_UNSPEC, /* ifindex= */ 0);
+        ASSERT_OK_POSITIVE(sd_event_source_get_enabled(all->schedule_event, /* ret= */ NULL));
+        ASSERT_OK(sd_event_source_get_time(all->schedule_event, &due));
+        ASSERT_EQ(due, before);
+        ASSERT_EQ(all->delay, 8 * USEC_PER_SEC);
+
+        /* A restart for link 3 begins the backoff anew for the querier covering all links, whose first
+         * query may use the cache again, and leaves the one bound to link 2 alone. */
+        on_2->delay = 8 * USEC_PER_SEC;
+        all->initial_query_done = on_2->initial_query_done = true;
+        dns_browse_services_restart(&manager, /* ifindex= */ 3);
+        ASSERT_EQ(all->delay, (usec_t) 0);
+        ASSERT_FALSE(all->initial_query_done);
+        ASSERT_EQ(on_2->delay, 8 * USEC_PER_SEC);
+        ASSERT_TRUE(on_2->initial_query_done);
+
+        /* One for all links, as after a cache flush, re-asks that one too. */
+        dns_browse_services_restart(&manager, /* ifindex= */ 0);
+        ASSERT_EQ(on_2->delay, (usec_t) 0);
+
+        dns_unsubscribe_browse_service(&manager, a);
+        dns_unsubscribe_browse_service(&manager, b);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+        hashmap_free(manager.dns_service_browsers);
+        hashmap_free(manager.dns_service_queriers);
+}
+
+/* Flushing the caches reports what was browsed as removed, and asks again at once rather than when the
+ * RFC 6762 section 5.2 backoff next allows, its first query letting the cache answer again. */
+TEST(browse_cache_flush_reports_removals_and_asks_again) {
+        _cleanup_(link_env_teardown) LinkEnv env = {};
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        link_env_setup(&env);
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_PTR, "_http._tcp.local"));
+        ASSERT_NOT_NULL(question = dns_question_new(1));
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+        ASSERT_NOT_NULL(rr = new_test_service_rr(120));
+
+        /* Far along its backoff. */
+        DnsServiceQuerier sq = {
+                .n_ref = 1,
+                .manager = &env.manager,
+                .key = key,
+                .question_idna = question,
+                .question_utf8 = question,
+                .flags = SD_RESOLVED_MDNS,
+                .delay = 8 * USEC_PER_SEC,
+                .initial_query_done = true,
+        };
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
+
+        p = make_mdns_reply(rr);
+        ASSERT_OK(mdns_scope_process_packet(&env.v4, p));
+        ASSERT_NOT_NULL(sq.dns_services);
+
+        manager_flush_caches(&env.manager, LOG_DEBUG);
+        ASSERT_NULL(sq.dns_services);
+        ASSERT_EQ(sq.delay, (usec_t) 0);
+        ASSERT_FALSE(sq.initial_query_done);
+        ASSERT_OK_POSITIVE(sd_event_source_get_enabled(sq.schedule_event, /* ret= */ NULL));
+
+        sq.schedule_event = sd_event_source_disable_unref(sq.schedule_event);
+        querier_done(&sq);
+        ASSERT_EQ(sq.n_ref, 1u);
+}
+
+static DnsScope* mdns_scope_new(Manager *m, Link *l, int family) {
+        DnsScope *s;
+
+        ASSERT_NOT_NULL(s = new(DnsScope, 1));
+        *s = (DnsScope) {
+                .manager = m,
+                .link = l,
+                .protocol = DNS_PROTOCOL_MDNS,
+                .family = family,
+                .cache.cache_max = DEFAULT_CACHE_MAX,
+        };
+        LIST_PREPEND(scopes, m->dns_scopes, s);
+        return s;
+}
+
+static void mdns_reply_to(DnsScope *s, DnsResourceRecord *rr) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        p = make_mdns_reply_of(s->family, s->link->ifindex, &rr, 1);
+        ASSERT_OK(mdns_scope_process_packet(s, p));
+}
+
+/* Freeing a scope, e.g. as its link goes down, reports what it saw removed, to the subscribers covering its
+ * link and for its family only. A subscriber bound to another link is told nothing, and every continuous
+ * query keeps its schedule. */
+TEST(browse_scope_going_away) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *server = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *foo = NULL, *bar = NULL;
+        BrowseClient all = {}, on_3 = {};
+        Manager manager = {
+                .enable_cache = DNS_CACHE_MODE_YES,
+        };
+        Link link2 = {
+                .manager = &manager,
+                .ifindex = 2,
+        };
+        Link link3 = {
+                .manager = &manager,
+                .ifindex = 3,
+        };
+        DnsServiceQuerier *sq;
+        DnsScope *v4_on_2, *v6_on_2, *v4_on_3;
+        usec_t due[2], after;
+        size_t i = 0;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+        /* Leaving the multicast groups, freeing a scope fails on these without touching a network. */
+        ASSERT_OK(manager.mdns_ipv4_fd = xopenat(AT_FDCWD, "/dev/null", O_RDWR|O_CLOEXEC));
+        ASSERT_OK(manager.mdns_ipv6_fd = xopenat(AT_FDCWD, "/dev/null", O_RDWR|O_CLOEXEC));
+        v4_on_2 = mdns_scope_new(&manager, &link2, AF_INET);
+        v6_on_2 = mdns_scope_new(&manager, &link2, AF_INET6);
+        v4_on_3 = mdns_scope_new(&manager, &link3, AF_INET);
+        browse_server_new(&server, event, &manager);
+
+        browse_client_connect(server, event, &all, "local", "_http._tcp", /* ifindex= */ 0);
+        browse_client_connect(server, event, &on_3, "local", "_http._tcp", 3);
+        while (!browse_server_links[1])
+                ASSERT_OK_POSITIVE(sd_event_run(event, 3 * USEC_PER_SEC));
+        ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 2u);
+
+        foo = new_service_rr("Foo._http._tcp.local", 120);
+        bar = new_service_rr("Bar._http._tcp.local", 120);
+        mdns_reply_to(v4_on_2, foo);
+        mdns_reply_to(v6_on_2, foo);
+        mdns_reply_to(v4_on_3, bar);
+        browse_client_wait(event, &all, 3);
+        browse_client_wait(event, &on_3, 1);
+        browse_settle(event);
+        ASSERT_EQ(browse_client_count(&on_3, "added", AF_INET, "Bar", "_http._tcp", 3), 1u);
+        HASHMAP_FOREACH(sq, manager.dns_service_queriers)
+                ASSERT_OK(sd_event_source_get_time(sq->schedule_event, &due[i++]));
+
+        dns_scope_free(v4_on_2);
+        browse_settle(event);
+        ASSERT_EQ(sd_json_variant_elements(all.entries), 4u);
+        ASSERT_EQ(browse_client_count(&all, "removed", AF_INET, "Foo", "_http._tcp", 2), 1u);
+        ASSERT_EQ(sd_json_variant_elements(on_3.entries), 1u);
+        i = 0;
+        HASHMAP_FOREACH(sq, manager.dns_service_queriers) {
+                ASSERT_OK_POSITIVE(sd_event_source_get_enabled(sq->schedule_event, /* ret= */ NULL));
+                ASSERT_OK(sd_event_source_get_time(sq->schedule_event, &after));
+                ASSERT_EQ(after, due[i++]);
+        }
+
+        browse_teardown(&manager, event, (BrowseClient*[]) { &all, &on_3 }, 2);
+        dns_scope_free(v6_on_2);
+        dns_scope_free(v4_on_3);
+        safe_close(manager.mdns_ipv4_fd);
+        safe_close(manager.mdns_ipv6_fd);
+}
+
+/* A link gaining an mDNS scope re-asks the browse questions covering it, those bound to it and those
+ * across all links, and leaves those bound to another link alone. */
+TEST(browse_link_gaining_an_mdns_scope_restarts_only_its_queriers) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL, *b = NULL, *c = NULL;
+        DnsServiceQuerier *sq, *by_ifindex[4] = {};
+        Manager manager = {
+                .mdns_support = RESOLVE_SUPPORT_YES,
+        };
+        Link *link;
+        sd_varlink *vl;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+        /* Joining and leaving the multicast groups fails on these without touching a network. */
+        ASSERT_OK(manager.mdns_ipv4_fd = xopenat(AT_FDCWD, "/dev/null", O_RDWR|O_CLOEXEC));
+        ASSERT_OK(manager.mdns_ipv6_fd = xopenat(AT_FDCWD, "/dev/null", O_RDWR|O_CLOEXEC));
+        a = new_quiet_link();
+        b = new_quiet_link();
+        c = new_quiet_link();
+
+        /* Across all links, bound to link 2, and bound to link 3, all far along their backoff. */
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_OK(dns_subscribe_browse_service(&manager, b, "local", "_http._tcp", /* ifindex= */ 2,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_OK(dns_subscribe_browse_service(&manager, c, "local", "_http._tcp", /* ifindex= */ 3,
+                                               SD_RESOLVED_MDNS));
+        HASHMAP_FOREACH(sq, manager.dns_service_queriers) {
+                sq->delay = 8 * USEC_PER_SEC;
+                by_ifindex[sq->ifindex] = sq;
+        }
+        ASSERT_NOT_NULL(by_ifindex[0]);
+        ASSERT_NOT_NULL(by_ifindex[2]);
+        ASSERT_NOT_NULL(by_ifindex[3]);
+
+        /* Link 2 comes up, with an IPv4 address for mDNS to use. */
+        ASSERT_OK(link_new(&manager, &link, 2));
+        link->flags = IFF_UP | IFF_LOWER_UP | IFF_MULTICAST;
+        link->operstate = IF_OPER_UP;
+        ASSERT_OK(link_address_new(link, /* ret= */ NULL, AF_INET,
+                                   &(union in_addr_union) { .in.s_addr = htobe32(0xc0a84301) },
+                                   &(union in_addr_union) { .in.s_addr = htobe32(0xc0a843ff) }));
+        link_allocate_scopes(link);
+        ASSERT_NOT_NULL(link->mdns_ipv4_scope);
+
+        ASSERT_EQ(by_ifindex[0]->delay, (usec_t) 0);
+        ASSERT_EQ(by_ifindex[2]->delay, (usec_t) 0);
+        ASSERT_EQ(by_ifindex[3]->delay, 8 * USEC_PER_SEC);
+
+        link_free(link);
+        FOREACH_ARGUMENT(vl, a, b, c)
+                dns_unsubscribe_browse_service(&manager, vl);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+        hashmap_free(manager.dns_service_browsers);
+        hashmap_free(manager.dns_service_queriers);
+        hashmap_free(manager.links);
+        safe_close(manager.mdns_ipv4_fd);
+        safe_close(manager.mdns_ipv6_fd);
 }
 
 /* A joiner is sent what the querier knows, each instance "added" with the family it was seen over, and
@@ -2430,7 +2687,7 @@ TEST(mdns_querier_revisit_that_drops_the_last_subscriber) {
         ASSERT_OK(dns_subscribe_browse_service(&env.manager, a, "local", "_http._tcp", /* ifindex= */ 0,
                                                SD_RESOLVED_MDNS));
         ASSERT_EQ(hashmap_size(env.manager.dns_service_queriers), 1u);
-        dns_browse_services_purge(&env.manager, AF_UNSPEC);
+        dns_browse_services_purge(&env.manager, AF_UNSPEC, /* ifindex= */ 0);
         ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_browsers));
         ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
 
@@ -2492,7 +2749,7 @@ TEST(mdns_querier_lists_what_each_family_caches) {
         };
         ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
 
-        dns_browse_services_restart(&env.manager);
+        dns_browse_services_restart(&env.manager, /* ifindex= */ 0);
         ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 200 * USEC_PER_MSEC));
         ASSERT_NULL(sq.in_flight_query);
         ASSERT_EQ(count_services(&sq, AF_INET, "A._http._tcp.local"), 1u);
