@@ -157,6 +157,93 @@ static sd_varlink* new_quiet_link(void) {
         return link;
 }
 
+/* A client that subscribes and leaves in a loop must not get a new querier, and a new query, each
+ * time: the last subscriber leaving keeps the querier until a second after its last query, and a
+ * subscriber coming back within it joins that querier. Manager teardown lets go of a kept querier. */
+TEST(browse_querier_is_kept_until_a_second_after_its_last_query) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL, *b = NULL, *c = NULL;
+        DnsServiceQuerier *sq;
+        Manager manager = {};
+        usec_t t, due;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+        a = new_quiet_link();
+        b = new_quiet_link();
+        c = new_quiet_link();
+
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 1u);
+        ASSERT_NOT_NULL(sq = hashmap_first(manager.dns_service_queriers));
+
+        /* Subscribers leaving while another stays keep nothing, whether they joined first or last. */
+        ASSERT_OK(dns_subscribe_browse_service(&manager, b, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_OK(dns_subscribe_browse_service(&manager, c, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        sq->last_wire_query_usec = now(CLOCK_BOOTTIME);
+        dns_unsubscribe_browse_service(&manager, a);
+        ASSERT_NULL(sq->retire_event);
+        dns_unsubscribe_browse_service(&manager, c);
+        ASSERT_NULL(sq->retire_event);
+        sq->last_wire_query_usec = 0;
+        dns_unsubscribe_browse_service(&manager, b);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_NOT_NULL(sq = hashmap_first(manager.dns_service_queriers));
+
+        /* The question went out just now: leaving keeps the querier, held by its timer alone. */
+        sq->last_wire_query_usec = t = now(CLOCK_BOOTTIME);
+        dns_unsubscribe_browse_service(&manager, a);
+        ASSERT_PTR_EQ(hashmap_first(manager.dns_service_queriers), sq);
+        ASSERT_EQ(sq->n_ref, 1u);
+        ASSERT_NOT_NULL(sq->retire_event);
+        ASSERT_OK(sd_event_source_get_time(sq->retire_event, &due));
+        ASSERT_EQ(due, usec_add(t, USEC_PER_SEC));
+
+        /* Coming back within that second joins it, and ends the hold. */
+        ASSERT_OK(dns_subscribe_browse_service(&manager, b, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 1u);
+        ASSERT_PTR_EQ(hashmap_first(manager.dns_service_queriers), sq);
+        ASSERT_NULL(sq->retire_event);
+
+        /* Leaving again keeps it once more, until the second is over. */
+        dns_unsubscribe_browse_service(&manager, b);
+        ASSERT_NOT_NULL(sq->retire_event);
+        while (!hashmap_isempty(manager.dns_service_queriers))
+                ASSERT_OK_POSITIVE(sd_event_run(event, 3 * USEC_PER_SEC));
+
+        /* Control: with no query in the last second, leaving retires the querier at once. */
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 1u);
+        dns_unsubscribe_browse_service(&manager, a);
+        ASSERT_TRUE(hashmap_isempty(manager.dns_service_queriers));
+
+        /* Kept when the manager goes: freeing the registry lets go of it, as LeakSanitizer checks. */
+        ASSERT_OK(dns_subscribe_browse_service(&manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_NOT_NULL(sq = hashmap_first(manager.dns_service_queriers));
+        sq->last_wire_query_usec = now(CLOCK_BOOTTIME);
+        dns_unsubscribe_browse_service(&manager, a);
+        ASSERT_NOT_NULL(sq->retire_event);
+
+        /* It is stopped, too, for whoever still holds it. */
+        dns_service_querier_ref(sq);
+        ASSERT_EQ(manager.n_dns_queries, 0u);
+        hashmap_free(manager.dns_service_browsers);
+        hashmap_free(manager.dns_service_queriers);
+        ASSERT_TRUE(sq->retired);
+        ASSERT_NULL(sq->schedule_event);
+        ASSERT_NULL(sq->retire_event);
+        ASSERT_EQ(sq->n_ref, 1u);
+        dns_service_querier_unref(sq);
+}
+
 static sd_varlink *browse_server_link = NULL;
 
 static int method_browse(
@@ -1445,6 +1532,8 @@ TEST(mdns_querier_retired_with_its_query_in_flight) {
         ASSERT_FALSE(FLAGS_SET(sq->in_flight_query->flags, SD_RESOLVED_NO_CACHE));
         ASSERT_EQ(env.manager.n_dns_queries, 1u);
 
+        /* Long enough after the last query that the querier is not kept. */
+        sq->last_wire_query_usec = 0;
         dns_unsubscribe_browse_service(&env.manager, a);
         ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
         ASSERT_EQ(env.manager.n_dns_queries, 0u);
@@ -1959,6 +2048,51 @@ TEST(mdns_querier_queries_after_the_first) {
         sq->last_wire_query_usec = 0;
         dns_unsubscribe_browse_service(&env.manager, a);
         dns_unsubscribe_browse_service(&env.manager, b);
+        ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
+        ASSERT_EQ(env.manager.n_dns_queries, 0u);
+}
+
+/* A querier kept for a second after its last subscriber left asks nothing, neither on its schedule nor on
+ * its ladder, although its one-second floor is over: nobody listens for the answers. */
+TEST(browse_querier_kept_without_subscribers_asks_nothing) {
+        _cleanup_(link_env_teardown) LinkEnv env = {};
+        _cleanup_(sd_varlink_unrefp) sd_varlink *a = NULL;
+        DnsServiceQuerier *sq;
+        usec_t delay;
+
+        link_env_setup(&env);
+        a = new_quiet_link();
+        ASSERT_OK(dns_subscribe_browse_service(&env.manager, a, "local", "_http._tcp", /* ifindex= */ 0,
+                                               SD_RESOLVED_MDNS));
+        ASSERT_NOT_NULL(sq = hashmap_first(env.manager.dns_service_queriers));
+
+        /* The first query goes out and closes the floor, so that leaving keeps the querier. */
+        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 3 * USEC_PER_SEC));
+        ASSERT_NOT_NULL(sq->in_flight_query);
+        sq->in_flight_query = dns_query_free(sq->in_flight_query);
+        dns_unsubscribe_browse_service(&env.manager, a);
+        ASSERT_PTR_EQ(hashmap_first(env.manager.dns_service_queriers), sq);
+        ASSERT_NOT_NULL(sq->retire_event);
+
+        /* The schedule comes due past the floor: it advances, and asks nothing. */
+        sq->last_wire_query_usec = usec_sub_unsigned(now(CLOCK_BOOTTIME), USEC_PER_SEC);
+        delay = sq->delay;
+        ASSERT_OK(sd_event_source_set_time_relative(sq->schedule_event, /* usec= */ 0));
+        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 3 * USEC_PER_SEC));
+        ASSERT_NOT_NULL(sq->retire_event);
+        ASSERT_GT(sq->delay, delay);
+        ASSERT_NULL(sq->in_flight_query);
+
+        /* So does a ladder rung. */
+        sq->rr_ttl_state = DNS_RECORD_TTL_STATE_80_PERCENT;
+        mdns_querier_run_maintenance(sq);
+        ASSERT_NULL(sq->in_flight_query);
+        ASSERT_EQ(pending_unsent(&env.v4), 0u);
+        ASSERT_EQ(pending_unsent(&env.v6), 0u);
+
+        /* Its retire timer then retires it. */
+        ASSERT_OK(sd_event_source_set_time_relative(sq->retire_event, /* usec= */ 0));
+        ASSERT_OK_POSITIVE(sd_event_run(env.manager.event, 3 * USEC_PER_SEC));
         ASSERT_TRUE(hashmap_isempty(env.manager.dns_service_queriers));
         ASSERT_EQ(env.manager.n_dns_queries, 0u);
 }
