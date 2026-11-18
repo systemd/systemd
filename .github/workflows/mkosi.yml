@@ -65,8 +65,8 @@ jobs:
           - distro: debian
             release: testing
             shim: 1
-          - distro: debian
-            release: testing
+          - distro: ubuntu
+            release: resolute
             runner: ubuntu-24.04-arm
             no_qemu: 1
             no_kvm: 1
