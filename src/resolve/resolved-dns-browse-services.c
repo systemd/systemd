@@ -695,29 +695,14 @@ static void mdns_queriers_revisit(Manager *m, int family, int ifindex, DnsAnswer
         }
 }
 
-void dns_browse_services_purge(Manager *m, int family) {
-        DnsServiceQuerier *sq;
-        int r;
-
-        /* Called after caches are flushed: report the removals, and stop the continuous queries until
-         * dns_browse_services_restart() starts them again. */
+void dns_browse_services_purge(Manager *m, int family, int ifindex) {
+        /* Called after cached records went away (caches flushed, a scope freed, or a goodbye pruned
+         * a scope's cache), so that the affected queriers report the removals. Their continuous
+         * queries are left alone: restarting them would reset the RFC 6762 section 5.2 backoff
+         * needlessly, and a flapping link gets here for every scope it takes down. */
         assert(m);
 
-        HASHMAP_FOREACH(sq, m->dns_service_queriers) {
-                r = sd_event_source_set_enabled(sq->schedule_event, SD_EVENT_OFF);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to stop the continuous browse query, ignoring: %m");
-        }
-
-        mdns_queriers_revisit(m, family, /* ifindex= */ 0, /* match= */ NULL);
-}
-
-/* A goodbye's records have left the scope's cache: report them removed. */
-void mdns_queriers_notify_goodbye(DnsScope *scope) {
-        assert(scope);
-        assert(scope->manager);
-
-        mdns_queriers_revisit(scope->manager, scope->family, /* ifindex= */ 0, /* match= */ NULL);
+        mdns_queriers_revisit(m, family, ifindex, /* match= */ NULL);
 }
 
 /* Fail a subscription and drop it. If even the error cannot be queued, the client is not reading:
@@ -976,14 +961,19 @@ static void mdns_querier_restart_schedule(DnsServiceQuerier *sq) {
                 log_warning_errno(r, "Failed to restart continuous browse query, ignoring: %m");
 }
 
-/* Re-ask the browse questions, restarting their section 5.2 backoff. */
-void dns_browse_services_restart(Manager *m) {
+/* Re-ask the browse questions covering the given link (0: all), restarting their RFC 6762 section
+ * 5.2 backoff. A querier has one schedule for both families, so there is no family to select. */
+void dns_browse_services_restart(Manager *m, int ifindex) {
         DnsServiceQuerier *sq;
 
         assert(m);
 
-        HASHMAP_FOREACH(sq, m->dns_service_queriers)
+        HASHMAP_FOREACH(sq, m->dns_service_queriers) {
+                if (!dns_service_querier_covers_ifindex(sq, ifindex))
+                        continue;
+
                 mdns_querier_restart_schedule(sq);
+        }
 }
 
 static void dns_service_querier_hash_func(const DnsServiceQuerier *sq, struct siphash *state) {
