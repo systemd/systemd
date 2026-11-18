@@ -1155,7 +1155,8 @@ Manager* manager_free(Manager *m) {
         manager_etc_hosts_flush(m);
         manager_static_records_flush(m);
 
-        /* Browsers first: freeing a querier's last browser removes it from the queriers map. */
+        /* Browsers first: freeing a querier's last browser removes it from the queriers map. Freeing
+         * the map then lets go of the queriers kept until a second after their last query. */
         hashmap_free(m->dns_service_browsers);
         hashmap_free(m->dns_service_queriers);
 
