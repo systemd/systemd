@@ -127,6 +127,7 @@ const char* dns_scope_ifname(DnsScope *s);
 void dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
 
+void dns_scope_add_dnssd_registered_service(DnsScope *scope, DnssdRegisteredService *service);
 int dns_scope_add_dnssd_registered_services(DnsScope *scope);
 int dns_scope_remove_dnssd_registered_services(DnsScope *scope);
 
