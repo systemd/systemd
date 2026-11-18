@@ -509,7 +509,8 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                 return 0;
 
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
-                if (s->withdrawn)
+                /* Already awaiting a new name, or without records after a failed render. */
+                if (s->withdrawn || !s->srv_rr)
                         continue;
 
                 if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
