@@ -509,6 +509,12 @@ void dns_zone_item_conflict(DnsZoneItem *i) {
         /* Withdraw the conflict item */
         i->state = DNS_ZONE_ITEM_WITHDRAWN;
 
+        /* Once the shutdown goodbyes went out, skip the Conflicted signal and any rename: the next
+         * instance probes anew. The record is still withdrawn above, deferring to the winner
+         * (RFC 6762 sections 8.1 and 8.2). */
+        if (dns_scope_mdns_shutting_down(i->scope))
+                return;
+
         (void) dnssd_signal_conflict(i->scope->manager, dns_resource_key_name(i->rr->key));
 
         /* Maybe change the hostname */
