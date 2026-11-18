@@ -21,6 +21,7 @@
 #include "resolved-dns-scope.h"
 #include "resolved-dns-zone.h"
 #include "resolved-dnssd.h"
+#include "resolved-link.h"
 #include "resolved-manager.h"
 #include "resolved-mdns.h"
 #include "set.h"
@@ -766,6 +767,24 @@ oom:
         return -ENOMEM;
 }
 
+/* Add the service's records, rendered already, to the mDNS scopes of every link that publishes. The other
+ * services' records stay as they are: a full refresh would put them all back into probing. */
+void dnssd_registered_service_add_to_scopes(DnssdRegisteredService *s) {
+        assert(s);
+        assert(s->manager);
+
+        FOREACH_MDNS_SCOPE(scope, s->manager->dns_scopes) {
+                if (link_get_mdns_support(scope->link) != RESOLVE_SUPPORT_YES)
+                        continue;
+
+                dns_scope_add_dnssd_registered_service(scope, s);
+
+                /* Announce right away if nothing needs probing, as otherwise nothing would. While
+                 * something probes, this returns early, and a probe that runs out of attempts announces. */
+                (void) dns_scope_announce(scope, /* goodbye= */ false);
+        }
+}
+
 bool dnssd_txt_key_is_valid(const char *key) {
         /* RFC 6763 section 6.4: the key must be at least one character long, and consist of printable
          * US-ASCII characters (0x20-0x7E) except for '='. */
@@ -861,9 +880,6 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
 
         assert(manager);
 
-        if (sd_bus_is_ready(manager->bus) <= 0)
-                return 0;
-
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
                 /* Already awaiting a new name, or without records after a failed render. */
                 if (s->withdrawn || !s->srv_rr)
@@ -873,6 +889,12 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                         _cleanup_free_ char *path = NULL;
 
                         s->withdrawn = true;
+                        manager_schedule_dnssd_rename(manager, /* conflict= */ true);
+
+                        /* Early in boot the bus may not be up yet. Only the signal needs it, not the
+                         * rename. */
+                        if (sd_bus_is_ready(manager->bus) <= 0)
+                                break;
 
                         r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
                         if (r < 0)
