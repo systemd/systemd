@@ -499,11 +499,10 @@ static bool mdns_answer_rewrite_goodbye_ttls(DnsAnswer *answer) {
 }
 
 /* Handle an mDNS packet that arrived on the scope: check a reply for conflicts with our records, cache it
- * and pass it on to the transactions and browsers waiting for it, or answer a query. Kept apart from the
- * socket read, so that unit tests can hand it packets. */
+ * and pass it on to the transactions and browse queriers waiting for it, or answer a query. Kept apart
+ * from the socket read, so that unit tests can hand it packets. */
 int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
         int r;
-        bool unsolicited_packet = true;
 
         assert(scope);
         assert(p);
@@ -593,7 +592,6 @@ int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
                                         continue;
                                 }
 
-                                unsolicited_packet = false;
                                 /* This packet matches the transaction, let's pass it on as reply */
                                 dns_transaction_process_reply(t, p, /* encrypted= */ false);
 
@@ -604,9 +602,11 @@ int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
                                 break;
                         }
                 }
-                /* Check if incoming packet key matches with active browse clients. If yes, update the same */
-                if (unsolicited_packet)
-                        mdns_queriers_notify_answer(scope, p->answer, p->family);
+                /* Let the browse queriers whose question the packet answers see it, also when it
+                 * completed a transaction: a query asking on several scopes completes with the first
+                 * answer, and the transactions it left on the other scopes take theirs without telling
+                 * anybody. */
+                mdns_queriers_notify_answer(scope, p->answer, p->family);
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got mDNS query packet for id %u", DNS_PACKET_ID(p));
 
