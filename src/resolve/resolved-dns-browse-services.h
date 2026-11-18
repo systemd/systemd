@@ -74,8 +74,8 @@ struct DnsServiceQuerier {
 DECLARE_TRIVIAL_REF_UNREF_FUNC(DnsServiceQuerier, dns_service_querier);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnsServiceQuerier *, dns_service_querier_unref);
 
-void dns_browse_services_purge(Manager *m, int family);
-void dns_browse_services_restart(Manager *m);
+void dns_browse_services_purge(Manager *m, int family, int ifindex);
+void dns_browse_services_restart(Manager *m, int ifindex);
 
 int dns_subscribe_browse_service(
                 Manager *m,
@@ -88,7 +88,6 @@ void dns_unsubscribe_browse_service(Manager *m, sd_varlink *link);
 void dns_service_querier_forget_query(DnsServiceQuerier *sq, DnsQuery *q);
 sd_varlink* dns_service_querier_sole_client(const DnsServiceQuerier *sq);
 void mdns_queriers_notify_answer(DnsScope *scope, DnsAnswer *answer, int owner_family);
-void mdns_queriers_notify_goodbye(DnsScope *scope);
 
 /* Exposed for src/resolve/test-dns-browse-services.c only; not part of the interface above. */
 void dns_remove_service(DnsServiceQuerier *sq, DnssdDiscoveredService *service);
