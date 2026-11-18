@@ -1780,16 +1780,7 @@ static int manager_next_random_name(const char *old, char **ret_new) {
 
         assert(ret_new);
 
-        p = strchr(old, 0);
-        assert(p);
-
-        while (p > old) {
-                if (!ascii_isdigit(p[-1]))
-                        break;
-
-                p--;
-        }
-
+        p = dnssd_name_number(old);
         if (*p == 0 || safe_atou64(p, &u) < 0 || u <= 0)
                 u = 1;
 
@@ -2285,15 +2276,17 @@ bool manager_next_dnssd_names(Manager *m) {
                         continue;
                 }
 
-                free_and_replace(s->name_template, new_name);
-
-                s->withdrawn = false;
+                r = dnssd_registered_service_rename(s, new_name);
+                if (r < 0) {
+                        /* Not retried right away. The service keeps its old name: a refresh renders it
+                         * anew, and adding it to a scope again finds the name it lost. */
+                        log_warning_errno(r, "Failed to rename DNS-SD service '%s', ignoring: %m", s->id);
+                        s->withdrawn = false;
+                        continue;
+                }
 
                 tried = true;
         }
-
-        if (tried)
-                manager_refresh_rrs(m);
 
         return tried;
 }

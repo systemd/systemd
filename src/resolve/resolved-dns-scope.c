@@ -1827,11 +1827,15 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                         if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
                                 return 0;
 
-                /* Check if there're services pending conflict resolution. This pass may be the repeat of an
-                 * announcement: mark the scope as not announced, so that a later pass announces it again,
-                 * repeat included. */
+                /* Check if there're services pending conflict resolution. A pass that the pending rename
+                 * timer holds back may be the repeat of an announcement: mark the scope as not announced,
+                 * so that the timer's pass announces it again, repeat included. A rename marks the scopes
+                 * that it adds the service to itself, and may announce them right away: marking them again
+                 * here would turn that announcement's repeat into a first announcement of its own. */
+                bool held = scope->manager->dnssd_rename_event_source;
                 if (manager_next_dnssd_names(scope->manager)) {
-                        scope->announced = false;
+                        if (held)
+                                scope->announced = false;
                         return 0;
                 }
         }
