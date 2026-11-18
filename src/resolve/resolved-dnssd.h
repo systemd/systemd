@@ -83,6 +83,7 @@ bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
 unsigned dnssd_txt_records_max(void);
 int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
 int dnssd_update_rrs(DnssdRegisteredService *s);
+void dnssd_registered_service_add_to_scopes(DnssdRegisteredService *s);
 int dnssd_signal_conflict(Manager *manager, const char *name);
 
 const struct ConfigPerfItem* resolved_dnssd_gperf_lookup(const char *str, GPERF_LEN_TYPE length);
