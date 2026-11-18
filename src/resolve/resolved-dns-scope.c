@@ -14,6 +14,7 @@
 #include "dns-rr.h"
 #include "dns-type.h"
 #include "errno-util.h"
+#include "event-util.h"
 #include "fd-util.h"
 #include "hostname-util.h"
 #include "json-util.h"
@@ -1652,9 +1653,8 @@ static bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bo
             !dns_zone_ptr_target_established(&i->scope->zone, i->rr->ptr.name))
                 return false;
 
-        /* Nor does a record at a name that lost a conflict, e.g. the TXT of an instance whose SRV lost: the
-         * name is the winner's now, and a goodbye with the cache-flush bit would drop the winner's records
-         * from peer caches. */
+        /* Nor does a record at a name that lost a conflict: the name is the winner's now, and a goodbye
+         * with the cache-flush bit would drop the winner's records from peer caches. */
         if (i->rr->key->type != DNS_TYPE_PTR &&
             dns_zone_name_lost(&i->scope->zone, dns_resource_key_name(i->rr->key)))
                 return false;
@@ -1827,9 +1827,13 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                         if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
                                 return 0;
 
-                /* Check if there're services pending conflict resolution. */
-                if (manager_next_dnssd_names(scope->manager))
-                        return 0; /* we reach this point only if changing hostname didn't help */
+                /* Check if there're services pending conflict resolution. This pass may be the repeat of an
+                 * announcement: mark the scope as not announced, so that a later pass announces it again,
+                 * repeat included. */
+                if (manager_next_dnssd_names(scope->manager)) {
+                        scope->announced = false;
+                        return 0;
+                }
         }
 
         /* Calculate answer's size. */
@@ -1915,37 +1919,72 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (!scope->announced && !goodbye) {
                 scope->announced = true;
 
-                r = sd_event_add_time_relative(
+                /* Re-arm a repeat still pending from an earlier pass, rather than lose track of it. */
+                r = event_reset_time_relative(
                                 scope->manager->event,
                                 &scope->announce_event_source,
                                 CLOCK_BOOTTIME,
                                 MDNS_ANNOUNCE_DELAY,
                                 /* accuracy= */ 0,
-                                on_announcement_timeout, scope);
+                                on_announcement_timeout,
+                                scope,
+                                /* priority= */ 0,
+                                "mdns-announce",
+                                /* force_reset= */ true);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to schedule second announcement: %m");
-
-                (void) sd_event_source_set_description(scope->announce_event_source, "mdns-announce");
         }
 
         return 0;
 }
 
-int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
-        DnssdRegisteredService *service;
+void dns_scope_add_dnssd_registered_service(DnsScope *scope, DnssdRegisteredService *service) {
         int r;
 
         assert(scope);
+        assert(service);
 
         /* Publish nothing once the shutdown goodbyes went out, not even on a scope that came up since:
          * the probes would put the withdrawn records back on the wire. */
         if (dns_scope_mdns_shutting_down(scope))
-                return 0;
-
-        if (hashmap_isempty(scope->manager->dnssd_registered_services))
-                return 0;
+                return;
 
         scope->announced = false;
+
+        r = dns_zone_put(&scope->zone, scope, service->ptr_rr, /* probe= */ false);
+        if (r < 0)
+                log_warning_errno(r, "Failed to add PTR record to MDNS zone: %m");
+
+        if (service->sub_ptr_rr) {
+                r = dns_zone_put(&scope->zone, scope, service->sub_ptr_rr, /* probe= */ false);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add selective PTR record to MDNS zone: %m");
+        }
+
+        r = dns_zone_put(&scope->zone, scope, service->srv_rr, /* probe= */ true);
+        if (r < 0)
+                log_warning_errno(r, "Failed to add SRV record to MDNS zone: %m");
+
+        /* The zone keeps the state of a record it holds already, so one that lost a conflict stays
+         * withdrawn. A service loaded anew by a reload no longer knows that it awaits a new name: tell it
+         * again. */
+        DnsZoneItem *i = dns_zone_get(&scope->zone, service->srv_rr);
+        if (i && i->state == DNS_ZONE_ITEM_WITHDRAWN && !service->withdrawn) {
+                service->withdrawn = true;
+                manager_schedule_dnssd_rename(scope->manager, /* conflict= */ false);
+        }
+
+        LIST_FOREACH(items, txt_data, service->txt_data_items) {
+                r = dns_zone_put(&scope->zone, scope, txt_data->rr, /* probe= */ true);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add TXT record to MDNS zone: %m");
+        }
+}
+
+int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
+        DnssdRegisteredService *service;
+
+        assert(scope);
 
         HASHMAP_FOREACH(service, scope->manager->dnssd_registered_services) {
                 /* A service whose records failed to render, e.g. after a hostname change made its name
@@ -1953,27 +1992,7 @@ int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
                 if (!service->srv_rr)
                         continue;
 
-                service->withdrawn = false;
-
-                r = dns_zone_put(&scope->zone, scope, service->ptr_rr, /* probe= */ false);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to add PTR record to MDNS zone: %m");
-
-                if (service->sub_ptr_rr) {
-                        r = dns_zone_put(&scope->zone, scope, service->sub_ptr_rr, /* probe= */ false);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to add selective PTR record to MDNS zone: %m");
-                }
-
-                r = dns_zone_put(&scope->zone, scope, service->srv_rr, /* probe= */ true);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to add SRV record to MDNS zone: %m");
-
-                LIST_FOREACH(items, txt_data, service->txt_data_items) {
-                        r = dns_zone_put(&scope->zone, scope, txt_data->rr, /* probe= */ true);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to add TXT record to MDNS zone: %m");
-                }
+                dns_scope_add_dnssd_registered_service(scope, service);
         }
 
         return 0;
