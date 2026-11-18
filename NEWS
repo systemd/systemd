@@ -92,6 +92,11 @@ CHANGES WITH 264 in spe:
           for the org.freedesktop.resolve1.register-service polkit action now
           implies org.freedesktop.resolve1.unregister-service.
 
+        * As before v256, systemd-resolved sends mDNS goodbye announcements
+          (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
+          that peers drop them within a second instead of when the record TTL
+          runs out.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
