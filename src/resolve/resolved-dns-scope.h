@@ -124,8 +124,8 @@ DnsScope* dns_scope_first_mdns(DnsScope *s);
 
 const char* dns_scope_ifname(DnsScope *s);
 
+void dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
-int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer);
 
 int dns_scope_add_dnssd_registered_services(DnsScope *scope);
 int dns_scope_remove_dnssd_registered_services(DnsScope *scope);
