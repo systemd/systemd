@@ -301,12 +301,15 @@ sd_varlink* dns_service_querier_sole_client(const DnsServiceQuerier *sq) {
 }
 
 /* The flags the querier's queries go out with. sq->flags stays as it is: it is part of the querier's
- * identity. With cache_ok, a query may be answered from the cache, which is how a fresh querier serves
- * its first subscriber at once. */
+ * identity. The queries skip our own zone: the querier reads only the cache, and on a scope where we
+ * publish the type the zone would answer, keeping the question off the network. With cache_ok, a
+ * query may be answered from the cache, which is how a fresh querier serves its first subscriber
+ * what is already cached. */
 uint64_t mdns_querier_query_flags(DnsServiceQuerier *sq, bool cache_ok) {
         assert(sq);
 
-        return sq->flags | SD_RESOLVED_QUERY_CONTINUOUS | (cache_ok ? 0 : SD_RESOLVED_NO_CACHE);
+        return sq->flags | SD_RESOLVED_QUERY_CONTINUOUS | SD_RESOLVED_NO_ZONE |
+                (cache_ok ? 0 : SD_RESOLVED_NO_CACHE);
 }
 
 /* Whether a transaction for the querier's question is pending on a scope the querier covers, e.g. one
@@ -1261,13 +1264,13 @@ int dns_subscribe_browse_service(
 
         /* The flags are part of the querier's identity, and clients asking the same question must
          * share a querier, so keep only those that change what an mDNS browse sees: NO_NETWORK (cache
-         * only), NO_SYNTHESIZE (static records at the browse name) and NO_ZONE (on a scope where we
-         * publish the type, our own zone answers the query and keeps it off the network), besides the
-         * mDNS family bits, which are always both set (see above). NO_CACHE is decided per query.
-         * NO_STALE would make a cache revisit miss the whole key over one lapsed instance and report
-         * all the others as removed; the mDNS cache serves nothing stale anyway. */
+         * only) and NO_SYNTHESIZE (static records at the browse name), besides the mDNS family bits,
+         * which are always both set (see above). NO_ZONE changes nothing, as the queries skip our
+         * own zone anyway (see mdns_querier_query_flags()). NO_CACHE is decided per query. NO_STALE
+         * would make a cache revisit miss the whole key over one lapsed instance and report all the
+         * others as removed; the mDNS cache serves nothing stale anyway. */
         flags &= SD_RESOLVED_MDNS_IPV4 | SD_RESOLVED_MDNS_IPV6 |
-                SD_RESOLVED_NO_NETWORK | SD_RESOLVED_NO_SYNTHESIZE | SD_RESOLVED_NO_ZONE;
+                SD_RESOLVED_NO_NETWORK | SD_RESOLVED_NO_SYNTHESIZE;
 
         /* Without a type the question is PTR <domain>, so 'domain' can carry the full browse name.
          * RFC 6763 section 9 service type enumeration is asked that way, as _services._dns-sd._udp.<domain>,
