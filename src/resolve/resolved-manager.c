@@ -1155,7 +1155,9 @@ Manager* manager_free(Manager *m) {
         manager_etc_hosts_flush(m);
         manager_static_records_flush(m);
 
+        /* Browsers first: freeing a querier's last browser removes it from the queriers map. */
         hashmap_free(m->dns_service_browsers);
+        hashmap_free(m->dns_service_queriers);
 
         hashmap_free(m->hooks);
 
@@ -1510,18 +1512,21 @@ static int dns_query_client_to_json(const DnsQuery *q, sd_json_variant **ret) {
         /* Get original query if this is an auxiliary query. */
         const DnsQuery *origin = q->auxiliary_for ?: q;
 
-        if (origin->varlink_request || origin->service_browser_request) {
+        if (origin->varlink_request || origin->service_querier_request) {
                 _cleanup_free_ char *cgroup = NULL;
                 _cleanup_strv_free_ char **cmdline = NULL;
                 _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
                 uid_t uid = UID_INVALID;
                 uint64_t cgroup_id = 0;
-                sd_varlink *link = origin->varlink_request ?: origin->service_browser_request->link;
+                /* A browse query asks for every subscriber of its question: name its client only
+                 * while there is just one. */
+                sd_varlink *link = origin->varlink_request ?:
+                        dns_service_querier_sole_client(origin->service_querier_request);
 
                 /* Read peer credentials only while the varlink
                  * connection is open, to avoid reading from a closed
                  * socket. */
-                if (sd_varlink_is_connected(link) > 0) {
+                if (link && sd_varlink_is_connected(link) > 0) {
                         (void) sd_varlink_get_peer_uid(link, &uid);
 
                         if (varlink_get_peer_pidref(link, &pidref) > 0) {

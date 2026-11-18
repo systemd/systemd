@@ -457,7 +457,6 @@ static void mdns_goodbye_arm(DnsScope *scope, usec_t until, bool force_reset) {
 static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userdata) {
         DnsScope *scope = userdata;
         usec_t until;
-        int r;
 
         assert(scope);
 
@@ -466,9 +465,7 @@ static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userda
 
         dns_cache_prune(&scope->cache);
 
-        r = mdns_notify_browsers_goodbye(scope);
-        if (r < 0)
-                log_warning_errno(r, "mDNS: Failed to notify service subscribers of goodbyes, ignoring: %m");
+        mdns_queriers_notify_goodbye(scope);
 
         /* Go on while anything is due by the time the records of the last goodbye expire: a goodbye
          * received while the timer was armed kept its deadline, which its records outlive. Records that
@@ -624,7 +621,7 @@ int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
                 }
                 /* Check if incoming packet key matches with active browse clients. If yes, update the same */
                 if (unsolicited_packet)
-                        mdns_notify_browsers_unsolicited_updates(scope->manager, p->answer, p->family);
+                        mdns_queriers_notify_answer(scope, p->answer, p->family);
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got mDNS query packet for id %u", DNS_PACKET_ID(p));
 
