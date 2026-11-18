@@ -140,6 +140,7 @@ int dns_scope_announce(DnsScope *scope, bool goodbye);
  * The shutdown goodbyes leave those out, and they are still answered during the grace second. */
 bool dns_scope_rr_is_host_record(const DnsScope *scope, const DnsResourceRecord *rr);
 
+void dns_scope_add_dnssd_registered_service(DnsScope *scope, DnssdRegisteredService *service);
 int dns_scope_add_dnssd_registered_services(DnsScope *scope);
 int dns_scope_remove_dnssd_registered_services(DnsScope *scope);
 
