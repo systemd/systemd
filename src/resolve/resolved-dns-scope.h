@@ -51,6 +51,9 @@ typedef struct DnsScope {
 
         sd_event_source *announce_event_source;
 
+        /* Runtime withdrawals sent on this scope, awaiting their second transmission. */
+        DnsAnswer *pending_withdrawals;
+
         sd_event_source *mdns_goodbye_event_source;
         /* When the records of the last goodbye received expire: the passes of the goodbye timer go on
          * until then. */
@@ -130,8 +133,9 @@ DnsScope* dns_scope_first_mdns(DnsScope *s);
 const char* dns_scope_ifname(DnsScope *s);
 
 bool dns_scope_shutdown_goodbye_has_content(const DnsScope *scope);
+bool dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates);
+void dns_scope_flush_pending_withdrawals(DnsScope *scope);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
-int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer);
 /* Is this one of the host's address records on this scope's link, or the reverse mapping of one?
  * The shutdown goodbyes leave those out, and they are still answered during the grace second. */
 bool dns_scope_rr_is_host_record(const DnsScope *scope, const DnsResourceRecord *rr);
