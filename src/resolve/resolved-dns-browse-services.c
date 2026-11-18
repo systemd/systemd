@@ -940,7 +940,16 @@ static int on_mdns_querier_next_query(sd_event_source *s, uint64_t usec, void *u
         return 0;
 }
 
-/* Restart the continuous query, and begin the RFC 6762 section 5.2 backoff anew. */
+/* RFC 6762 section 5.2: "To avoid accidental synchronization when, for some reason, multiple clients
+ * begin querying at exactly the same moment (e.g., because of some common external trigger event), a
+ * Multicast DNS querier SHOULD also delay the first query of the series by a randomly chosen amount
+ * in the range 20-120 ms." The timer gets a millisecond's accuracy for that. */
+static usec_t mdns_first_query_delay(void) {
+        return 20 * USEC_PER_MSEC + random_u64_range(100 * USEC_PER_MSEC);
+}
+
+/* Restart the continuous query after the first query's random delay, and begin the RFC 6762 section
+ * 5.2 backoff anew. */
 static void mdns_querier_restart_schedule(DnsServiceQuerier *sq) {
         int r;
 
@@ -953,8 +962,8 @@ static void mdns_querier_restart_schedule(DnsServiceQuerier *sq) {
                         sq->manager->event,
                         &sq->schedule_event,
                         CLOCK_BOOTTIME,
-                        /* usec= */ 0,
-                        /* accuracy= */ 0,
+                        mdns_first_query_delay(),
+                        USEC_PER_MSEC,
                         on_mdns_querier_next_query,
                         sq,
                         /* priority= */ 0,
@@ -1084,8 +1093,8 @@ static int dns_service_querier_new(
                         m->event,
                         &sq->schedule_event,
                         CLOCK_BOOTTIME,
-                        /* usec= */ 0,
-                        /* accuracy= */ 0,
+                        mdns_first_query_delay(),
+                        USEC_PER_MSEC,
                         on_mdns_querier_next_query,
                         sq,
                         /* priority= */ 0,
@@ -1187,6 +1196,12 @@ void mdns_querier_ask_for_joiner(DnsServiceQuerier *sq) {
         int r;
 
         assert(sq);
+
+        /* Not before the series' first query, which waits a random 20-120 ms so that hosts with a
+         * common trigger do not all ask at once (see mdns_first_query_delay()): it serves this
+         * subscriber too. */
+        if (sq->delay == 0 && sd_event_source_get_enabled(sq->schedule_event, /* ret= */ NULL) > 0)
+                return;
 
         /* Not while a query is in flight: its answers reach this subscriber too, and a client
          * subscribing in a loop must not keep superseding it. */
