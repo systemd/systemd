@@ -53,6 +53,9 @@ struct DnsServiceQuerier {
         usec_t delay;
         sd_event_source *schedule_event;      /* continuous browse query (RFC 6762 section 5.2 backoff) */
         sd_event_source *maintenance_event;   /* single TTL re-confirmation ladder for the whole RRset */
+        sd_event_source *retire_event;        /* holds a reference that keeps the querier until a
+                                                 second after its last query, once its last
+                                                 subscriber left */
         DnsQuery *in_flight_query;            /* the single query in flight, whoever sent it;
                                                  cleared by dns_query_free() */
         DnsRecordTTLState rr_ttl_state;       /* the ladder's next rung for maintenance_until */
