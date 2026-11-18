@@ -77,6 +77,9 @@ void dnssd_registered_service_clear_on_reload(Hashmap *services);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
 unsigned dnssd_services_max(void);
+const char* dnssd_name_number(const char *name);
+/* Only for test-resolved-dnssd */
+int dnssd_fit_name_template(Manager *m, const char *name_template, char **ret);
 int dnssd_load(Manager *manager);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
@@ -84,6 +87,7 @@ unsigned dnssd_txt_records_max(void);
 int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
 int dnssd_update_rrs(DnssdRegisteredService *s);
 void dnssd_registered_service_add_to_scopes(DnssdRegisteredService *s);
+int dnssd_registered_service_rename(DnssdRegisteredService *s, const char *name_template);
 int dnssd_signal_conflict(Manager *manager, const char *name);
 
 const struct ConfigPerfItem* resolved_dnssd_gperf_lookup(const char *str, GPERF_LEN_TYPE length);
