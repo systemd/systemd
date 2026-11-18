@@ -330,8 +330,9 @@ static bool mdns_querier_question_pending(DnsServiceQuerier *sq) {
         return false;
 }
 
-/* Fire the querier's browse question once; its successful completion revisits the querier. At most
- * one such query in flight per querier: one still pending when the next is due is superseded. */
+/* Ask the querier's browse question once: each answer received revisits the querier, and so does the
+ * query's successful completion. At most one such query in flight per querier: one still pending when
+ * the next is due is superseded. */
 static int mdns_querier_send_question(DnsServiceQuerier *sq, bool cache_ok) {
         _cleanup_(dns_service_querier_unrefp) DnsServiceQuerier *pin = NULL;
         _cleanup_(dns_query_freep) DnsQuery *q = NULL;

@@ -463,6 +463,50 @@ static void querier_done(DnsServiceQuerier *sq) {
         sq->schedule_event = sd_event_source_disable_unref(sq->schedule_event);
 }
 
+/* A query asking on several scopes completes with the first answer, and the transactions it leaves on
+ * the other scopes take theirs without completing anything the querier waits on. Their answers reach
+ * the querier all the same. */
+TEST(mdns_answer_completing_a_transaction_reaches_the_querier) {
+        _cleanup_(link_env_teardown) LinkEnv env = {};
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        DnsTransaction *t;
+
+        link_env_setup(&env);
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_PTR, "_http._tcp.local"));
+        ASSERT_NOT_NULL(question = dns_question_new(1));
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+        ASSERT_NOT_NULL(rr = new_test_service_rr(120));
+
+        DnsServiceQuerier sq = {
+                .n_ref = 1,
+                .manager = &env.manager,
+                .key = key,
+                .question_idna = question,
+                .question_utf8 = question,
+                .flags = SD_RESOLVED_MDNS,
+        };
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dns_service_queriers, /* hash_ops= */ NULL, &sq, &sq));
+
+        /* What a query that completed on another scope leaves here: sent, and waiting for an answer. */
+        ASSERT_OK(dns_transaction_new(&t, &env.v4, key, /* bypass= */ NULL,
+                                      SD_RESOLVED_QUERY_CONTINUOUS));
+        t->state = DNS_TRANSACTION_PENDING;
+        t->n_attempts = 1;
+        t->wait_for_answer = true;
+
+        p = make_mdns_reply(rr);
+        ASSERT_OK(mdns_scope_process_packet(&env.v4, p));
+
+        /* The transaction took the answer, and is gone. */
+        ASSERT_NULL(env.v4.transactions);
+        ASSERT_NOT_NULL(sq.dns_services);
+        ASSERT_EQ(sq.dns_services->family, AF_INET);
+        querier_done(&sq);
+}
+
 TEST(dns_service_match_and_update_goodbye_and_expiry) {
         _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
