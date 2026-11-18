@@ -1604,20 +1604,12 @@ static int dns_scope_emit_announcement(DnsScope *scope, DnsAnswer *answer) {
         return ret;
 }
 
-int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer) {
-        assert(scope);
-        assert(answer);
+/* RFC 6762 section 10.2: the cache-flush bit is for unique records only. DNS-SD PTRs are shared,
+ * and flushing them would also evict other publishers' records from peer caches. */
+static DnsAnswerFlags dns_scope_announce_flags(const DnsResourceKey *key, bool goodbye) {
+        DnsAnswerFlags flags = dns_resource_key_is_dnssd_ptr(key) ? 0 : DNS_ANSWER_CACHE_FLUSH;
 
-        /* Sends an unsolicited response withdrawing the specified RRs, which are expected to be flagged as
-         * goodbye (TTL 0), without touching anything else published in the zone. */
-
-        if (scope->protocol != DNS_PROTOCOL_MDNS)
-                return 0;
-
-        if (dns_answer_isempty(answer))
-                return 0;
-
-        return dns_scope_emit_announcement(scope, answer);
+        return goodbye ? (flags | DNS_ANSWER_GOODBYE) : flags;
 }
 
 /* Which zone items an announcement carries. A goodbye also covers items being re-verified, e.g. right
@@ -1650,6 +1642,58 @@ static bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye) {
                 return false;
 
         return true;
+}
+
+/* Withdraw the given records from this scope: send a goodbye for those the zone has established or is
+ * re-verifying, never for records still probing or lost to a conflict (RFC 6762 sections 8.1 and 9), nor
+ * for a PTR to such a record, and remove all of them from the zone, even if the goodbye fails. */
+void dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *goodbyes = NULL, *subset = NULL;
+        DnsResourceRecord *rr;
+        int r;
+
+        assert(scope);
+
+        /* Pick the goodbyes before removing anything, so that a PTR is judged with its target still in
+         * the zone. */
+        DNS_ANSWER_FOREACH(rr, candidates) {
+                DnsZoneItem *i;
+
+                i = dns_zone_get(&scope->zone, rr);
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true))
+                        continue;
+
+                r = dns_answer_add_extend(&goodbyes, rr, /* ifindex= */ 0, /* flags= */ 0,
+                                          /* rrsig= */ NULL);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add record to mDNS withdrawal, ignoring: %m");
+        }
+
+        DNS_ANSWER_FOREACH(rr, candidates)
+                dns_zone_remove_rr(&scope->zone, rr);
+
+        DNS_ANSWER_FOREACH(rr, goodbyes) {
+                DnsAnswerFlags flags = dns_scope_announce_flags(rr->key, /* goodbye= */ true);
+
+                /* A unique record whose name and type the zone still holds, e.g. one of several TXT records
+                 * of a service, gets no goodbye: the others' next announcement carries the cache-flush bit,
+                 * which drops it from peer caches (RFC 6762 section 8.4). A goodbye would have to carry that
+                 * bit too (section 10.2), and would drop the others as well. */
+                if (FLAGS_SET(flags, DNS_ANSWER_CACHE_FLUSH) &&
+                    hashmap_contains(scope->zone.by_key, rr->key))
+                        continue;
+
+                r = dns_answer_add_extend(&subset, rr, /* ifindex= */ 0, flags, /* rrsig= */ NULL);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add record to mDNS withdrawal, ignoring: %m");
+        }
+
+        if (dns_answer_isempty(subset))
+                return;
+
+        r = dns_scope_emit_announcement(scope, subset);
+        if (r < 0)
+                log_debug_errno(r, "Failed to emit mDNS withdrawal, ignoring: %m");
 }
 
 int dns_scope_announce(DnsScope *scope, bool goodbye) {
@@ -1729,10 +1773,7 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                         if (!dns_scope_wants_announce_item(i, goodbye))
                                 continue;
 
-                        if (dns_resource_key_is_dnssd_ptr(i->rr->key))
-                                flags = goodbye ? DNS_ANSWER_GOODBYE : 0;
-                        else
-                                flags = goodbye ? (DNS_ANSWER_GOODBYE|DNS_ANSWER_CACHE_FLUSH) : DNS_ANSWER_CACHE_FLUSH;
+                        flags = dns_scope_announce_flags(i->rr->key, goodbye);
 
                         r = dns_answer_add(answer, i->rr, /* ifindex= */ 0, flags, /* rrsig= */ NULL);
                         if (r < 0)
@@ -1743,16 +1784,9 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         SET_FOREACH(service_type, types) {
                 _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
-                rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR,
-                                                  "_services._dns-sd._udp.local");
-                if (!rr)
+                r = mdns_enumeration_service_ptr_new(service_type, &rr);
+                if (r < 0)
                         return log_oom();
-
-                rr->ptr.name = strdup(service_type);
-                if (!rr->ptr.name)
-                        return log_oom();
-
-                rr->ttl = MDNS_DEFAULT_TTL;
 
                 r = dns_zone_put(&scope->zone, scope, rr, /* probe= */ false);
                 if (r < 0)
