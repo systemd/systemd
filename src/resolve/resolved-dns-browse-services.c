@@ -1268,7 +1268,7 @@ int dns_subscribe_browse_service(
 
         /* Only mDNS continuous querying is currently supported. See RFC 6762 */
         if (!FLAGS_SET(flags, SD_RESOLVED_MDNS))
-                return -EINVAL;
+                return sd_varlink_error_invalid_parameter_name(link, "flags");
 
         /* The flags are part of the querier's identity, and clients asking the same question must
          * share a querier, so keep only those that change what an mDNS browse sees: NO_NETWORK (cache
