@@ -12,6 +12,19 @@ CONTAINER_ZONE="test-$RANDOM"
 CONTAINER_1="test-mdns-1"
 CONTAINER_2="test-mdns-2"
 
+# SD_RESOLVED_MDNS_IPV4|SD_RESOLVED_MDNS_IPV6|SD_RESOLVED_NO_ZONE|SD_RESOLVED_NO_STALE
+# (src/shared/resolved-def.h): browse over mDNS only, never from our own zone. NO_STALE is inert
+# for a browse: the mDNS cache serves nothing stale.
+BROWSE_FLAGS=$(((1 << 3) | (1 << 4) | (1 << 13) | (1 << 24)))
+
+# The io.systemd.Resolve.BrowseServices parameters blob, for a name to browse,
+# such as a service type, given without its .local suffix, on one interface --
+# 0 for all of them. An explicit third argument overrides the default flags.
+browse_params() {
+    printf '{ "domain": "%s.local", "type": "", "ifindex": %s, "flags": %s }' \
+        "${1:?}" "${2:?}" "${3:-$BROWSE_FLAGS}"
+}
+
 # Prepare containers
 create_container() {
     local container="${1:?}"
@@ -106,6 +119,13 @@ check_first() {
     return 1
 }
 
+# The 'removed' events that arrived in $1 after byte offset $2, one match per line.
+removed_events() {
+    local file="${1:?}" off="${2:?}"
+
+    tail -c "+$((off + 1))" "$file" | { grep -oE '"updateFlag":"removed"[^}]*"name":"[^"]*"' || :; }
+}
+
 run_and_check_services() {
     local service_id="${1:?}"
     local check_func="${2:?}"
@@ -164,6 +184,25 @@ run_and_check_services() {
     return 1
 }
 
+# Start a BrowseServices subscription on the bridge, writing its notifications to $2 and its errors
+# to $3. It can idle for longer than varlinkctl's default 45s timeout, hence --timeout=infinity.
+start_browse() {
+    local unit_name="${1:?}" out_file="${2:?}" error_file="${3:?}" service_type="${4:?}"
+
+    systemd-run --unit="$unit_name" --service-type=exec --collect \
+        -p StandardOutput="file:$out_file" -p StandardError="file:$error_file" \
+        varlinkctl call --more --timeout=infinity /run/systemd/resolve/io.systemd.Resolve io.systemd.Resolve.BrowseServices \
+        "$(browse_params "$service_type" "${BRIDGE_INDEX:?}")"
+}
+
+# The publishing container's resolved journal since $1, further arguments passed to journalctl.
+publisher_journal() {
+    local since="${1:?}"
+    shift
+
+    journalctl -M "$CONTAINER_2" -u systemd-resolved.service --since "$since" "$@" || :
+}
+
 testcase_all_sequential() {
     : "Test each service type (sequentially)"
     resolvectl flush-caches
@@ -194,6 +233,292 @@ testcase_single_service_multiple_times() {
     for _ in {0..4}; do
         run_and_check_services 4 check_both
     done
+}
+
+# Start the second container's resolved again and check that mDNS is still on for host0.
+restore_second_container_resolved() {
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl start systemd-resolved.service || return 1
+    if ! [[ "$(systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl mdns host0)" =~ :\ yes$ ]]; then
+        echo >&2 "mDNS is off on $CONTAINER_2's host0 after restarting its resolved"
+        return 1
+    fi
+}
+
+testcase_mdns_goodbye_on_stop() {
+    : "Stopping resolved must withdraw its published services promptly via goodbye"
+    resolvectl flush-caches
+
+    local out_file error_file unit_name service_type orig_level
+    out_file="$(mktemp)"
+    error_file="$(mktemp)"
+    unit_name="varlinkctl-goodbye-$SRANDOM.service"
+    service_type="_testService6._udp"
+    orig_level="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level)"
+
+    # An EXIT trap, as an abort under set -e skips RETURN traps, armed before the testcase changes
+    # anything. It also starts the container's resolved again for the testcases that follow, and puts
+    # back its log level, which the restart resets but a failure before the stop leaves at debug.
+    # shellcheck disable=SC2064
+    trap "systemctl stop $unit_name 2>/dev/null || :; rm -f $out_file $error_file; \
+          restore_second_container_resolved || exit 1; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- resolvectl log-level $orig_level 2>/dev/null || :" EXIT
+
+    start_browse "$unit_name" "$out_file" "$error_file" "$service_type"
+
+    # Wait for all of the second container's instances of this type, over both address families:
+    # the browser only reports 'removed' for what it has seen, and the check below counts every
+    # instance per family. Each event's text up to the name holds its family.
+    local ok=0 seen
+    for _ in {0..29}; do
+        seen="$( { grep -oE '"updateFlag":"added"[^}]*"name":"[^"]*"' "$out_file" || :; } \
+                 | { grep "on $CONTAINER_2" || :; } | sort -u | { grep -c . || :; })"
+        if [[ "$seen" -ge $((2 * SERVICE_COUNT)) ]]; then ok=1; break; fi
+        sleep 2
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Only discovered $seen of $((2 * SERVICE_COUNT)) $CONTAINER_2 instances, counted per address family"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # The goodbyes must not withdraw the container's own address records. Get them into the cache, A
+    # and AAAA, to check after the stop that each of them is still there. Match address records only:
+    # the container's name also appears in the records of its 200 services, which would still match
+    # after the flush this check is meant to catch.
+    local addrs
+    for _ in {0..9}; do
+        resolvectl query -p mdns "$CONTAINER_2.local" >/dev/null || :
+        addrs="$( { resolvectl show-cache || :; } | { grep -E "$CONTAINER_2\.local IN (A|AAAA) " || :; } | sort -u)"
+        if [[ "$addrs" == *" IN A "* && "$addrs" == *" IN AAAA "* ]]; then break; fi
+        sleep 1
+    done
+    if [[ "$addrs" != *" IN A "* || "$addrs" != *" IN AAAA "* ]]; then
+        echo >&2 "Expected $CONTAINER_2's A and AAAA records in the cache, got: $addrs"
+        resolvectl show-cache >&2 || :
+        return 1
+    fi
+
+    # Debug logging for the probing and retransmission checks below; runtime-only, reset by the
+    # restart.
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level debug
+    local since journal
+    since="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- date '+%Y-%m-%d %H:%M:%S')"
+
+    # Registering a service and unregistering it again, as busctl's disconnect does, must leave the
+    # other records alone: probing them again would also cost them their goodbye below. Wait for the
+    # withdrawal, then give any probing the two changes started time to finish.
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- \
+        busctl call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager \
+        RegisterService "sssqqqaa{say}" regcanary "Registration Canary" _regcanary._udp 4711 0 0 0
+    ok=0
+    for _ in {0..9}; do
+        if publisher_journal "$since" | grep -E "Withdrawing [0-9]+ DNS-SD record" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The registration canary was never withdrawn"
+        publisher_journal "$since" >&2
+        return 1
+    fi
+    sleep 2
+    # Both checks on one copy of the journal, so that a failed journalctl cannot pass the second.
+    # SRV and TXT lines only, as an address appearing on host0 gets probed too.
+    journal="$(publisher_journal "$since")"
+    if ! grep -E "Withdrawing [0-9]+ DNS-SD record" >/dev/null <<<"$journal"; then
+        echo >&2 "Could not read back the publisher's journal"
+        return 1
+    fi
+    if grep -E " IN (SRV|TXT) .* successfully probed" <<<"$journal" | grep -v "_regcanary" >&2; then
+        echo >&2 "Registering and unregistering a service probed the records above again"
+        return 1
+    fi
+
+    # Checkpoint the output, so that only 'removed' events after the stop count.
+    local off
+    off="$(wc -c <"$out_file")"
+
+    # Stop resolved in the second container right after one more registration: its goodbyes must
+    # make the browser report 'removed' well before the 120s TTL, and still carry every SRV and TXT
+    # record (checked below). RegisterService() calls during the stop must fail with the
+    # ShuttingDown error, matched by its message, as busctl does not print error names. They start
+    # with the stop, so that waiting for the unit's state does not use up the second in which they
+    # are refused: calls before the goodbyes are still accepted, but none may succeed once one was
+    # refused. --auto-start=no keeps a call from queueing an activation job that cancels the stop.
+    # shellcheck disable=SC2016
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- bash -ec '
+        busctl --auto-start=no call org.freedesktop.resolve1 /org/freedesktop/resolve1 \
+            org.freedesktop.resolve1.Manager RegisterService "sssqqqaa{say}" \
+            stop-canary "Stop Canary" _stopcanary._udp 4711 0 0 0 >/dev/null
+        systemctl stop systemd-resolved.service &
+        stop_pid=$!
+        seen=0
+        for i in $(seq 1 1000); do
+            kill -0 "$stop_pid" 2>/dev/null || break
+            if out="$(busctl --auto-start=no call org.freedesktop.resolve1 /org/freedesktop/resolve1 \
+                          org.freedesktop.resolve1.Manager RegisterService "sssqqqaa{say}" \
+                          "shutdown-canary-$i" "Shutdown Canary $i" _shutdownbye._udp 4711 0 0 0 2>&1)"; then
+                if [ "$seen" -eq 1 ]; then
+                    echo "RegisterService() succeeded after one was refused" >&2
+                    exit 1
+                fi
+            else
+                case "$out" in
+                    *"Refusing to register a DNS-SD service while shutting down"*) seen=1 ;;
+                esac
+            fi
+            sleep 0.01
+        done
+        wait "$stop_pid"
+        if [ "$seen" -ne 1 ]; then
+            echo "No RegisterService() call was refused while systemd-resolved was shutting down" >&2
+            exit 1
+        fi'
+
+    # Count distinct withdrawn instances per address family rather than stop at the first: each of
+    # host0's two scopes sends its own goodbye, the goodbye for 200 services spans several
+    # packets, and a truncated emission would still withdraw a random subset.
+    local removed_names removed=0
+    for _ in {0..29}; do  # up to 60s, well below the 120s record TTL
+        removed_names="$(removed_events "$out_file" "$off" \
+                         | { grep "on $CONTAINER_2" || :; } \
+                         | sed 's/.*"family":\([0-9]*\),"name":"\(.*\)"$/\1 \2/' | sort -u)"
+        removed="$(printf '%s\n' "$removed_names" | { grep -c . || :; })"
+        if [[ "$removed" -ge $((2 * SERVICE_COUNT)) ]]; then
+            break
+        fi
+        sleep 2
+    done
+
+    if [[ "$removed" -lt $((2 * SERVICE_COUNT)) ]]; then
+        echo >&2 "Only $removed of $((2 * SERVICE_COUNT)) $CONTAINER_2 instances, counted per address family, were 'removed' after stopping its resolved (goodbye missing on a scope, or truncated?):"
+        printf '%s\n' "$removed_names" >&2
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # The container's address records must have survived the goodbyes. A goodbye keeps a record
+    # cached for another second (RFC 6762 section 10.1), the second goodbye renews that, and the cache
+    # is pruned once a second: wait that out, but no longer, as with the container's resolver down
+    # nothing refreshes their 120s TTL.
+    sleep 3
+    local cache_now
+    cache_now="$(resolvectl show-cache)"
+    if comm -13 <(grep -E "$CONTAINER_2\.local IN (A|AAAA) " <<<"$cache_now" | sort -u) \
+                <(printf '%s\n' "$addrs") | grep . >&2; then
+        echo >&2 "The container's address records above did not survive its service withdrawal"
+        resolvectl show-cache >&2 || :
+        return 1
+    fi
+
+    # The goodbyes go out twice, one second apart, like announcements (RFC 6762 section 8.3). Count
+    # the passes in which both of host0's mDNS scopes, IPv4 and IPv6, carried at least as many
+    # records as the services' PTR, SRV and TXT records and their types' enumeration PTRs, each
+    # logging one emission line: the browser's 'removed' events need the PTRs only. Poll, as the
+    # journal can lag behind.
+    local goodbyes=0
+    for _ in {0..9}; do
+        journal="$(publisher_journal "$since")"
+        goodbyes="$(awk -v min=$((3 * SERVICE_TYPE_COUNT * SERVICE_COUNT + SERVICE_TYPE_COUNT)) '
+            /Sending mDNS goodbye announcements/ { if (full >= 2) passes++; full = 0; in_pass = 1; next }
+            in_pass && match($0, /carrying [0-9]+ record\(s\)/) {
+                split(substr($0, RSTART), f, " "); if (f[2] + 0 >= min) full++ }
+            END { if (full >= 2) passes++; print passes + 0 }' <<<"$journal")"
+        if [[ "$goodbyes" -ge 2 ]]; then break; fi
+        sleep 1
+    done
+    if [[ "$goodbyes" -lt 2 ]]; then
+        echo >&2 "Expected 2 goodbye transmissions carrying every service record on both scopes, saw $goodbyes"
+        publisher_journal "$since" >&2
+        return 1
+    fi
+
+    # The goodbye for the container's 200 services does not fit into one packet, and the emission
+    # line reports how many packets each scope's emission took: one would mean the split is gone.
+    # Only full emissions count, as a withdrawal's retransmission can go out in between, in one packet.
+    local packets
+    packets="$(awk -v recs=$((3 * SERVICE_TYPE_COUNT * SERVICE_COUNT + SERVICE_TYPE_COUNT)) '
+        /Sending mDNS goodbye announcements/ { in_pass = 1; next }
+        in_pass && match($0, /Emitted [0-9]+ mDNS announcement packet\(s\) carrying [1-9]/) {
+            split(substr($0, RSTART), f, " ")
+            if (f[7] + 0 >= recs && (!min || f[2] + 0 < min)) min = f[2] + 0 }
+        END { print min + 0 }' <<<"$journal")"
+    if [[ "$packets" -lt 2 ]]; then
+        echo >&2 "A goodbye pass fit into $packets packet(s); the announcement is not being split"
+        publisher_journal "$since" >&2
+        return 1
+    fi
+
+    # And a second apart. Take both timestamps from the journal, one per pass: timing the stop from
+    # here would mostly measure its own round trip.
+    local gap_msec
+    gap_msec="$( publisher_journal "$since" -o short-unix \
+                 | awk '/Sending mDNS goodbye announcements/ { if (!first) first = $1; else last = $1 }
+                        END { if (first && last) printf "%d\n", (last - first) * 1000; else print -1 }')"
+    if [[ "$gap_msec" -lt 900 || "$gap_msec" -gt 3000 ]]; then
+        echo >&2 "The two goodbye passes were ${gap_msec}ms apart, not one second"
+        publisher_journal "$since" >&2
+        return 1
+    fi
+
+    echo testcase_end
+}
+
+# Start the host's resolved again and check that mDNS is still on for the bridge.
+restore_host_resolved() {
+    systemctl start systemd-resolved.service || return 1
+    if ! [[ "$(resolvectl mdns "vz-$CONTAINER_ZONE")" =~ :\ yes$ ]]; then
+        echo >&2 "mDNS is off on the bridge after restarting resolved"
+        return 1
+    fi
+}
+
+testcase_mdns_no_goodbye_without_services() {
+    : "A resolved with no published services must stop without goodbyes or the grace second"
+
+    # The host's resolved publishes no DNS-SD services. Starting it again in the trap resets the debug
+    # log level; the trap also puts it back itself, for when the stop fails.
+    local since ok journal orig_level
+    orig_level="$(resolvectl log-level)"
+
+    # Arm the restore before changing anything, so that the host's resolver comes back however this
+    # testcase ends.
+    # shellcheck disable=SC2064
+    trap "restore_host_resolved || exit 1; resolvectl log-level $orig_level || :" EXIT
+
+    resolvectl log-level debug
+    since="$(date '+%Y-%m-%d %H:%M:%S')"
+
+    systemctl stop systemd-resolved.service
+
+    # Check the daemon's own log rather than time the stop, which would measure bus round trips and
+    # cgroup teardown as much as the daemon: the fast path's line must appear, the goodbye line must
+    # not. Wait for the former first, or an incomplete journal would pass the absence check.
+    ok=0
+    for _ in {0..9}; do
+        journalctl --sync || :
+        # Capture first: piped into grep, a failing journalctl would make the negative check pass.
+        journal="$(journalctl -u systemd-resolved.service --since "$since")"
+        if grep "exiting right away" >/dev/null <<<"$journal"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never saw a service-less resolved take its no-goodbye exit path:"
+        echo >&2 "$journal"
+        return 1
+    fi
+    if grep "Sending mDNS goodbye announcements" >/dev/null <<<"$journal"; then
+        echo >&2 "A service-less resolved sent goodbye announcements on stop:"
+        echo >&2 "$journal"
+        return 1
+    fi
+
+    echo testcase_end
 }
 
 # Helper function to run browse services with a custom ifindex
@@ -284,7 +609,7 @@ testcase_browse_ifindex_zero_no_flap() {
     # would sever it (and the assertion) mid-observation.
     systemd-run --unit="$unit_name" --service-type=exec -p StandardOutput="file:$out_file" \
         varlinkctl call --more --timeout=infinity /run/systemd/resolve/io.systemd.Resolve io.systemd.Resolve.BrowseServices \
-        "{ \"domain\": \"$service_type.local\", \"type\": \"\", \"ifindex\": 0, \"flags\": 16785432 }"
+        "$(browse_params "$service_type" "0")"
 
     # Wait until both containers' services (20 each, 40 total) have been
     # discovered. Count occurrences, not lines: varlinkctl --more emits compact
@@ -318,7 +643,24 @@ testcase_browse_ifindex_zero_no_flap() {
 testcase_second_unreachable() {
     : "Test each service type while the second container is unreachable"
     systemd-run -M "$CONTAINER_2" --wait --pipe -- networkctl down host0
-    resolvectl flush-caches
+    # Earlier testcases make the second container's resolved announce its services again, and packets
+    # received before the link went down can still be processed after a single flush. Flush until the
+    # cache holds no record of that container.
+    local clean=0 cache_dump
+    for _ in {0..29}; do
+        resolvectl flush-caches
+        sleep 1
+        # Capture first: in a negated pipeline, a failing resolvectl would pass for a clean cache.
+        if cache_dump="$(resolvectl show-cache)" && ! grep "$CONTAINER_2" >/dev/null <<<"$cache_dump"; then
+            clean=1
+            break
+        fi
+    done
+    if [[ "$clean" -ne 1 ]]; then
+        echo >&2 "Cache could not be cleaned of $CONTAINER_2 records after its link went down"
+        resolvectl show-cache >&2
+        return 1
+    fi
     for id in $(seq 0 $((SERVICE_TYPE_COUNT - 1))); do
         run_and_check_services "$id" check_first
     done
@@ -340,6 +682,35 @@ cat >/run/systemd/resolved.conf.d/99-mdns-llmnr.conf <<EOF
 [Resolve]
 MulticastDNS=yes
 LLMNR=yes
+EOF
+
+# A fixed subnet for the zone bridge, and otherwise the settings of 80-container-vz.network. With its
+# Address=0.0.0.0/24, networkd acquires a new address for the bridge when the carrier comes back, as it
+# does while the first container joins, but the DHCP server keeps handing out leases in the old subnet:
+# the host then cannot reach the containers over IPv4, and testcase_mdns_goodbye_on_stop needs both
+# address families.
+mkdir -p /run/systemd/network/
+cat >/run/systemd/network/10-test-89-zone.network <<EOF
+[Match]
+Kind=bridge
+Name=vz-$CONTAINER_ZONE
+
+[Link]
+RequiredForOnline=no
+
+[Network]
+Address=192.168.89.1/24
+LinkLocalAddressing=yes
+DHCPServer=yes
+IPMasquerade=both
+LLDP=yes
+EmitLLDP=customer-bridge
+IPv6AcceptRA=no
+IPv6SendRA=yes
+
+[DHCPServer]
+PersistLeases=runtime
+LocalLeaseDomain=_dhcp
 EOF
 
 systemctl unmask systemd-resolved.service systemd-networkd.{service,socket} systemd-machined.service
