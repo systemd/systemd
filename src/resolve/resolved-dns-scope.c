@@ -1354,6 +1354,11 @@ void dns_scope_check_conflicts(DnsScope *scope, DnsPacket *p) {
         if (!IN_SET(p->protocol, DNS_PROTOCOL_LLMNR, DNS_PROTOCOL_MDNS))
                 return;
 
+        /* Not during the shutdown grace second: a re-verification would hardly finish before we exit, and a
+         * conflict it lost would change nothing then. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return;
+
         if (DNS_PACKET_RRCOUNT(p) <= 0)
                 return;
 
@@ -1484,7 +1489,8 @@ bool dns_scope_name_wants_search_domain(DnsScope *s, const char *name) {
         return true;
 }
 
-/* Whether the shutdown goodbyes went out. Never true for LLMNR scopes: their records are not
+/* Whether the daemon is stopping: from the shutdown goodbyes on, nothing may publish this scope's records
+ * again (probes already under way still finish). Never true for LLMNR scopes: their records are not
  * withdrawn. */
 bool dns_scope_mdns_shutting_down(const DnsScope *scope) {
         assert(scope);
@@ -1695,6 +1701,11 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (scope->protocol != DNS_PROTOCOL_MDNS)
                 return 0;
 
+        /* After the shutdown goodbyes, a completing probe or a pending re-announcement must not
+         * publish the withdrawn records again. */
+        if (dns_scope_mdns_shutting_down(scope) && !goodbye)
+                return 0;
+
         r = sd_event_get_state(scope->manager->event);
         if (r < 0)
                 return log_debug_errno(r, "Failed to get event loop state: %m");
@@ -1831,6 +1842,11 @@ int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
 
         assert(scope);
 
+        /* Publish nothing once the shutdown goodbyes went out, not even on a scope that came up since:
+         * the probes would put the withdrawn records back on the wire. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return 0;
+
         if (hashmap_isempty(scope->manager->dnssd_registered_services))
                 return 0;
 
@@ -1874,6 +1890,11 @@ int dns_scope_remove_dnssd_registered_services(DnsScope *scope) {
         int r;
 
         assert(scope);
+
+        /* Keep the zone as it is during the grace second: the goodbyes' second transmission is built
+         * from it, and dns_scope_add_dnssd_registered_services() would not put anything back. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return 0;
 
         key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_PTR,
                                    "_services._dns-sd._udp.local");
