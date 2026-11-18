@@ -465,7 +465,7 @@ static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userda
 
         dns_cache_prune(&scope->cache);
 
-        mdns_queriers_notify_goodbye(scope);
+        dns_browse_services_purge(scope->manager, scope->family, dns_scope_ifindex(scope));
 
         /* Go on while anything is due by the time the records of the last goodbye expire: a goodbye
          * received while the timer was armed kept its deadline, which its records outlive. Records that
