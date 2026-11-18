@@ -46,6 +46,12 @@
 #define MULTICAST_RESEND_TIMEOUT_MIN_USEC (100 * USEC_PER_MSEC)
 #define MULTICAST_RESEND_TIMEOUT_MAX_USEC (1 * USEC_PER_SEC)
 
+/* A record that another mDNS responder sent with a short TTL is announced again after 20-120 ms, like a
+ * response that others may send too, and each record at most once a second (RFC 6762 section 6). */
+#define MDNS_REFRESH_DELAY_MIN_USEC (20 * USEC_PER_MSEC)
+#define MDNS_REFRESH_DELAY_MAX_USEC (120 * USEC_PER_MSEC)
+#define MDNS_REFRESH_INTERVAL_MIN_USEC (1 * USEC_PER_SEC)
+
 int dns_scope_new(
                 Manager *m,
                 DnsScope **ret,
@@ -161,6 +167,9 @@ DnsScope* dns_scope_free(DnsScope *s) {
         sd_event_source_disable_unref(s->conflict_event_source);
 
         sd_event_source_disable_unref(s->announce_event_source);
+
+        dns_answer_unref(s->mdns_pending_refresh);
+        sd_event_source_disable_unref(s->mdns_refresh_event_source);
 
         sd_event_source_disable_unref(s->mdns_goodbye_event_source);
 
@@ -1354,6 +1363,215 @@ int dns_scope_notify_conflict(DnsScope *scope, DnsResourceRecord *rr) {
         return 0;
 }
 
+static int dns_scope_emit_announcement(DnsScope *scope, DnsAnswer *answer);
+static int on_mdns_refresh(sd_event_source *s, usec_t usec, void *userdata);
+
+/* Arm the refresh timer for 'when', unless it is armed for 'latest' or earlier already, in which case the
+ * newly queued records go out with that refresh. */
+static void dns_scope_mdns_arm_refresh(DnsScope *scope, usec_t when, usec_t latest) {
+        usec_t armed;
+        int r;
+
+        assert(scope);
+
+        if (scope->mdns_refresh_event_source &&
+            sd_event_source_get_enabled(scope->mdns_refresh_event_source, /* ret= */ NULL) > 0 &&
+            sd_event_source_get_time(scope->mdns_refresh_event_source, &armed) >= 0 &&
+            armed <= latest)
+                return;
+
+        r = event_reset_time(
+                        scope->manager->event,
+                        &scope->mdns_refresh_event_source,
+                        CLOCK_BOOTTIME,
+                        when,
+                        USEC_PER_MSEC,
+                        on_mdns_refresh,
+                        scope,
+                        /* priority= */ 0,
+                        "mdns-refresh",
+                        /* force_reset= */ true);
+        if (r < 0)
+                log_debug_errno(r, "Failed to schedule mDNS refresh, ignoring: %m");
+}
+
+/* Add the zone item's record to the refresh. As in our announcements, shared records go without the
+ * cache-flush bit. A unique record takes the rest of its RRset along, each with the cache-flush bit: a
+ * response with some members of a unique RRset carries all of them, or queriers would flush the others
+ * (RFC 6762 section 10.2). */
+static void dns_scope_mdns_add_refresh(DnsScope *scope, DnsAnswer **answer, DnsZoneItem *i, usec_t n) {
+        int r;
+
+        assert(scope);
+        assert(answer);
+        assert(i);
+
+        if (dns_resource_key_is_dnssd_ptr(i->rr->key)) {
+                r = dns_answer_add_extend(answer, i->rr, /* ifindex= */ 0, /* flags= */ 0,
+                                          /* rrsig= */ NULL);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to add record to mDNS refresh, ignoring: %m");
+                        return;
+                }
+
+                i->mdns_refreshed_usec = n;
+                return;
+        }
+
+        LIST_FOREACH(by_key, j, (DnsZoneItem*) hashmap_get(scope->zone.by_key, i->rr->key)) {
+                if (j->state != DNS_ZONE_ITEM_ESTABLISHED)
+                        continue;
+
+                r = dns_answer_add_extend(answer, j->rr, /* ifindex= */ 0, DNS_ANSWER_CACHE_FLUSH,
+                                          /* rrsig= */ NULL);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to add record to mDNS refresh, ignoring: %m");
+                        return;
+                }
+
+                j->mdns_refreshed_usec = n;
+        }
+}
+
+static int on_mdns_refresh(sd_event_source *s, usec_t usec, void *userdata) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *pending = NULL, *answer = NULL, *waiting = NULL;
+        DnsScope *scope = ASSERT_PTR(userdata);
+        usec_t n, next = USEC_INFINITY;
+        DnsResourceRecord *rr;
+        DnsAnswerItem *item;
+        int r;
+
+        assert(s);
+
+        pending = TAKE_PTR(scope->mdns_pending_refresh);
+        n = now(CLOCK_BOOTTIME);
+
+        DNS_ANSWER_FOREACH_ITEM(item, pending) {
+                DnsZoneItem *i;
+                usec_t due;
+
+                /* Send only what the zone still has established: a record may have been withdrawn, or be
+                 * under verification again, by now. */
+                i = dns_zone_get(&scope->zone, item->rr);
+                if (!i || i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                        continue;
+
+                /* An earlier record of its unique RRset has taken it along already. */
+                if (dns_answer_contains(answer, i->rr))
+                        continue;
+
+                /* A record that went out less than a second ago, e.g. with the rest of its unique RRset,
+                 * waits until a second has passed (RFC 6762 section 6). */
+                due = usec_add(i->mdns_refreshed_usec, MDNS_REFRESH_INTERVAL_MIN_USEC);
+                if (i->mdns_refreshed_usec > 0 && due > n) {
+                        r = dns_answer_add_extend(&waiting, i->rr, /* ifindex= */ 0, /* flags= */ 0,
+                                                  /* rrsig= */ NULL);
+                        if (r < 0)
+                                log_debug_errno(r, "Failed to keep mDNS record for refresh, ignoring: %m");
+                        continue;
+                }
+
+                dns_scope_mdns_add_refresh(scope, &answer, i, n);
+        }
+
+        /* A waiting record goes out anyway when a member of its unique RRset is due, as a refresh carries
+         * the whole RRset (section 10.2). Queue the others again, for when the first of them is due. */
+        DNS_ANSWER_FOREACH(rr, waiting) {
+                if (dns_answer_contains(answer, rr))
+                        continue;
+
+                r = dns_answer_add_extend(&scope->mdns_pending_refresh, rr, /* ifindex= */ 0, /* flags= */ 0,
+                                          /* rrsig= */ NULL);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to keep mDNS record for refresh, ignoring: %m");
+                        continue;
+                }
+
+                next = MIN(next, usec_add(dns_zone_get(&scope->zone, rr)->mdns_refreshed_usec,
+                                          MDNS_REFRESH_INTERVAL_MIN_USEC));
+        }
+
+        if (next != USEC_INFINITY)
+                dns_scope_mdns_arm_refresh(scope, next, next);
+
+        if (dns_answer_isempty(answer))
+                return 0;
+
+        log_debug("Refreshing %zu mDNS record(s) on scope %s after a short TTL from another responder.",
+                  dns_answer_size(answer), dns_scope_ifname(scope) ?: "*");
+
+        r = dns_scope_emit_announcement(scope, answer);
+        if (r < 0)
+                log_debug_errno(r, "Failed to send mDNS refresh, ignoring: %m");
+
+        return 0;
+}
+
+/* RFC 6762 section 6.6: another responder sent a record we publish too. With less than half our TTL,
+ * queriers would drop it before we expect them to, e.g. one second after the goodbye (TTL 0) of a host
+ * that published it too. That second is for us to announce it again (section 10.1). */
+static void dns_scope_mdns_check_ttl(DnsScope *scope, DnsResourceRecord *rr) {
+        DnsZoneItem *i;
+        usec_t n, when;
+        int r;
+
+        assert(scope);
+        assert(scope->protocol == DNS_PROTOCOL_MDNS);
+        assert(rr);
+
+        i = dns_zone_get(&scope->zone, rr);
+        if (!i || i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                return;
+
+        /* With at least our TTL, the other responder did what our refresh would do, so ours is dropped
+         * (section 7.4). */
+        if (rr->ttl >= i->rr->ttl) {
+                r = dns_answer_remove_by_rr(&scope->mdns_pending_refresh, i->rr);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to drop record from mDNS refresh, ignoring: %m");
+                return;
+        }
+
+        /* At least half our TTL calls for no refresh. Doubling theirs, rather than halving ours, keeps an
+         * odd TTL from being rounded down. */
+        if ((uint64_t) rr->ttl * 2 >= i->rr->ttl)
+                return;
+
+        /* A record already queued is not added twice. */
+        r = dns_answer_add_extend(&scope->mdns_pending_refresh, i->rr, /* ifindex= */ 0, /* flags= */ 0,
+                                  /* rrsig= */ NULL);
+        if (r < 0)
+                return (void) log_debug_errno(r, "Failed to queue mDNS record for refresh, ignoring: %m");
+
+        /* Wait like any response that other responders may send too: the first of us to send refreshes the
+         * record, and the others drop theirs if it carried at least their TTL (section 7.4). A record goes
+         * out at most once a second. A refresh armed to go out within the wait takes the record along; one
+         * armed for later, because another record went out less than a second ago, is re-armed for this
+         * one. */
+        n = now(CLOCK_BOOTTIME);
+        when = usec_add(n, MDNS_REFRESH_DELAY_MIN_USEC +
+                           random_u64_range(MDNS_REFRESH_DELAY_MAX_USEC - MDNS_REFRESH_DELAY_MIN_USEC));
+        if (i->mdns_refreshed_usec > 0)
+                when = MAX(when, usec_add(i->mdns_refreshed_usec, MDNS_REFRESH_INTERVAL_MIN_USEC));
+
+        dns_scope_mdns_arm_refresh(scope, when, MAX(when, usec_add(n, MDNS_REFRESH_DELAY_MAX_USEC)));
+}
+
+/* Whether the packet was multicast to the mDNS group, so that every querier on the link saw it, rather than
+ * sent to us alone. */
+static bool dns_packet_mdns_multicast(DnsPacket *p) {
+        assert(p);
+
+        switch (p->family) {
+        case AF_INET:
+                return in4_addr_equal(&p->destination.in, &MDNS_MULTICAST_IPV4_ADDRESS);
+        case AF_INET6:
+                return in6_addr_equal(&p->destination.in6, &MDNS_MULTICAST_IPV6_ADDRESS);
+        default:
+                return false;
+        }
+}
+
 void dns_scope_check_conflicts(DnsScope *scope, DnsPacket *p) {
         DnsResourceRecord *rr;
         int r;
@@ -1389,7 +1607,15 @@ void dns_scope_check_conflicts(DnsScope *scope, DnsPacket *p) {
 
         log_debug("Checking for conflicts...");
 
+        /* Only a response that every querier on the link saw can make them drop one of our records early. */
+        bool refresh = scope->protocol == DNS_PROTOCOL_MDNS && dns_packet_mdns_multicast(p);
+
         DNS_ANSWER_FOREACH(rr, p->answer) {
+                /* Check this before the skip below: the shared PTRs of DNS-SD are the records that other
+                 * responders are most likely to publish too. */
+                if (refresh)
+                        dns_scope_mdns_check_ttl(scope, rr);
+
                 /* No conflict if it is DNS-SD RR used for service enumeration. */
                 if (dns_resource_key_is_dnssd_ptr(rr->key))
                         continue;
