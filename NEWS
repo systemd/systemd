@@ -6,6 +6,11 @@ CHANGES WITH 264 in spe:
 
         Feature Removals and Incompatible Changes:
 
+        * org.freedesktop.resolve1.Manager.RegisterService() now fails for a
+          service whose DNS records cannot be built, e.g. because its name
+          contains an invalid escape sequence. Previously, such a
+          registration succeeded, but the service was never published.
+
         Changes in systemd-resolved and resolvectl:
 
         * As before v256, systemd-resolved sends mDNS goodbye announcements
