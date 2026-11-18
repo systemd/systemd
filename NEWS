@@ -6,12 +6,19 @@ CHANGES WITH 264 in spe:
 
         Feature Removals and Incompatible Changes:
 
+        * org.freedesktop.resolve1.Manager.RegisterService() now fails with
+          org.freedesktop.resolve1.ShuttingDown while systemd-resolved is
+          shutting down, as the service would never be announced. Clients may
+          retry once systemd-resolved is running again.
+
         Changes in systemd-resolved and resolvectl:
 
         * As before v256, systemd-resolved sends mDNS goodbye announcements
           (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
-          that peers drop them within a second instead of when the record TTL
-          runs out.
+          that peers drop them within about two seconds instead of when the
+          record TTL runs out. As the goodbyes are repeated after a second,
+          like announcements (section 8.3), stopping systemd-resolved now
+          takes about a second longer on hosts that publish DNS-SD services.
 
 CHANGES WITH 263 in spe:
 

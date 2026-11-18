@@ -133,7 +133,7 @@ bool dns_scope_shutdown_goodbye_has_content(const DnsScope *scope);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
 int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer);
 /* Is this one of the host's address records on this scope's link, or the reverse mapping of one?
- * The shutdown goodbyes leave those out. */
+ * The shutdown goodbyes leave those out, and they are still answered during the grace second. */
 bool dns_scope_rr_is_host_record(const DnsScope *scope, const DnsResourceRecord *rr);
 
 int dns_scope_add_dnssd_registered_services(DnsScope *scope);
