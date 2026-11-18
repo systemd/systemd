@@ -666,6 +666,14 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         Link *l;
         int r;
 
+        /* A reload during the grace second would republish what the goodbyes took back, so leave
+         * the configuration to the next instance. This skips the notify-reload messages too, which PID 1
+         * refuses after our STOPPING=1. */
+        if (m->mdns_shutting_down) {
+                log_debug("Not reloading the configuration, already shutting down.");
+                return 0;
+        }
+
         (void) notify_reloading();
 
         dns_server_unlink_on_reload(m->dns_servers);
@@ -747,8 +755,16 @@ static bool manager_needs_mdns_goodbyes(Manager *m) {
 static void manager_send_mdns_goodbyes(Manager *m) {
         assert(m);
 
-        /* From now on, the goodbyes leave out the host's own records. */
+        /* Set the flag first: it makes the goodbyes below leave out the host's own records, and it stops a
+         * pending re-announcement, a completing probe or a query answer from republishing the withdrawn
+         * records while the event loop keeps running during the grace second. It is manager-wide, so it
+         * also covers scopes created after this point. */
         m->mdns_shutting_down = true;
+
+        /* The second transmission may find nothing left, e.g. after the last service was unregistered
+         * during the grace second. */
+        if (!manager_needs_mdns_goodbyes(m))
+                return;
 
         /* Send mDNS goodbye packets (RFC 6762 section 10.1, records with TTL=0) for our published DNS-SD
          * services, so that peers drop them within a second instead of waiting out the TTL. */
@@ -761,17 +777,73 @@ static void manager_send_mdns_goodbyes(Manager *m) {
 int on_mdns_exit(sd_event_source *s, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
 
-        /* Say goodbye on the way out. manager_free() is too late for that: link_free() finds the event
-         * loop finished, and dns_scope_announce() does nothing then. */
-        if (manager_needs_mdns_goodbyes(m))
+        /* Say goodbye on the way out, unless a stop signal already did. manager_free() is too late for
+         * that: link_free() finds the event loop finished, and dns_scope_announce() does nothing then. */
+        if (!m->mdns_shutting_down)
                 manager_send_mdns_goodbyes(m);
 
         return 0;
 }
 
+static int on_mdns_goodbye_retransmit(sd_event_source *s, usec_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        manager_send_mdns_goodbyes(m);
+        return sd_event_exit(m->event, /* code= */ 0);
+}
+
+int manager_dispatch_exit_signal(
+                sd_event_source *s,
+                const struct signalfd_siginfo *si,
+                void *userdata) {
+
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        /* A second stop signal during the grace second: exit right away. */
+        if (m->mdns_goodbye_retransmit_event_source)
+                return sd_event_exit(m->event, /* code= */ 0);
+
+        /* Nothing published that needs a goodbye? Then nothing holds the exit. */
+        if (!manager_needs_mdns_goodbyes(m)) {
+                log_debug("No DNS-SD services to withdraw, exiting right away.");
+                return sd_event_exit(m->event, /* code= */ 0);
+        }
+
+        /* Send the goodbyes on the way out, then hold the exit for one second and send them again, like an
+         * announcement (RFC 6762 section 8.3). The event loop keeps running and serving meanwhile. */
+        manager_send_mdns_goodbyes(m);
+        /* Send STOPPING=1 before holding the exit: the services are withdrawn and registrations
+         * refused, so the unit must not look ready for the grace second. Sending it again when the
+         * loop returns is harmless. */
+        (void) sd_notify(/* unset_environment= */ false, NOTIFY_STOPPING_MESSAGE);
+
+        /* Count the second from now rather than from the loop's wakeup, as sending the goodbyes can take a
+         * while. */
+        r = sd_event_add_time(
+                        m->event,
+                        &m->mdns_goodbye_retransmit_event_source,
+                        CLOCK_BOOTTIME,
+                        usec_add(now(CLOCK_BOOTTIME), MDNS_ANNOUNCE_DELAY),
+                        /* accuracy= */ 0,
+                        on_mdns_goodbye_retransmit,
+                        m);
+        if (r < 0) {
+                log_debug_errno(r,
+                                "Failed to schedule mDNS goodbye retransmission, exiting immediately: %m");
+                return sd_event_exit(m->event, /* code= */ 0);
+        }
+
+        (void) sd_event_source_set_description(
+                        m->mdns_goodbye_retransmit_event_source, "mdns-goodbye-retransmit");
+
+        log_debug("Holding the exit for the mDNS goodbye retransmission.");
+        return 0;
+}
+
 int manager_new(Manager **ret) {
         _cleanup_(manager_freep) Manager *m = NULL;
-        int r;
+        int sig, r;
 
         assert(ret);
 
@@ -809,9 +881,15 @@ int manager_new(Manager **ret) {
         if (r < 0)
                 return r;
 
-        r = sd_event_set_signal_exit(m->event, true);
-        if (r < 0)
-                return r;
+        /* Instead of sd_event_set_signal_exit(), install our own SIGTERM/SIGINT handlers, so that the
+         * exit can be held for one second to send the mDNS goodbyes again. */
+        FOREACH_ARGUMENT(sig, SIGTERM, SIGINT) {
+                r = sd_event_add_signal(
+                                m->event, /* ret= */ NULL, sig | SD_EVENT_SIGNAL_PROCMASK,
+                                manager_dispatch_exit_signal, m);
+                if (r < 0)
+                        return r;
+        }
 
         r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
@@ -956,6 +1034,8 @@ Manager* manager_free(Manager *m) {
 
         sd_event_source_unref(m->hostname_event_source);
         safe_close(m->hostname_fd);
+
+        sd_event_source_unref(m->mdns_goodbye_retransmit_event_source);
 
         sd_event_unref(m->event);
 
@@ -1729,8 +1809,14 @@ DnsScope* manager_find_scope_from_protocol(Manager *m, int ifindex, DnsProtocol 
 void manager_verify_all(Manager *m) {
         assert(m);
 
-        LIST_FOREACH(scopes, s, m->dns_scopes)
+        /* A resume from suspend can get here during the shutdown grace second. Skip re-verification
+         * then: its probes would put the withdrawn records back on the wire. */
+        LIST_FOREACH(scopes, s, m->dns_scopes) {
+                if (dns_scope_mdns_shutting_down(s))
+                        continue;
+
                 dns_zone_verify_all(&s->zone);
+        }
 }
 
 int manager_is_own_hostname(Manager *m, const char *name) {

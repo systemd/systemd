@@ -90,7 +90,9 @@ typedef struct Manager {
         int mdns_ipv6_fd;
         sd_event_source *mdns_ipv4_event_source;
         sd_event_source *mdns_ipv6_event_source;
-        /* Set when the shutdown goodbyes go out. */
+        /* Holds the exit for a second, the grace second, for the shutdown goodbyes' second transmission. */
+        sd_event_source *mdns_goodbye_retransmit_event_source;
+        /* Set when the shutdown goodbyes go out, after which nothing may publish the records again. */
         bool mdns_shutting_down;
 
         /* DNS-SD */
@@ -195,6 +197,7 @@ LinkAddress* manager_find_link_address(Manager *m, int family, const union in_ad
 void manager_refresh_rrs(Manager *m);
 
 /* Only for test-dns-scope */
+int manager_dispatch_exit_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata);
 int on_mdns_exit(sd_event_source *s, void *userdata);
 
 int manager_next_hostname(Manager *m);

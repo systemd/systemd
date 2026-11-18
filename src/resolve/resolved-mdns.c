@@ -334,6 +334,25 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
                         }
                 }
 
+                /* After the shutdown goodbyes, answering for the withdrawn records would put them back
+                 * into the caches the goodbyes just cleaned. Only the host's own records are still
+                 * answered: a peer probing for our hostname must see it defended (RFC 6762 section 8.1). */
+                if (dns_scope_mdns_shutting_down(s)) {
+                        _cleanup_(dns_answer_unrefp) DnsAnswer *kept = NULL;
+
+                        DNS_ANSWER_FOREACH_ITEM(item, answer) {
+                                if (!dns_scope_rr_is_host_record(s, item->rr))
+                                        continue;
+
+                                r = dns_answer_add_extend_full(&kept, item->rr, item->ifindex,
+                                                               item->flags, item->rrsig, item->until);
+                                if (r < 0)
+                                        return log_debug_errno(r, "Failed to add host record to answer: %m");
+                        }
+
+                        DNS_ANSWER_REPLACE(answer, TAKE_PTR(kept));
+                }
+
                 if (dns_answer_isempty(answer))
                         continue;
 
