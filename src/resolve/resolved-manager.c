@@ -662,6 +662,8 @@ static void manager_set_defaults(Manager *m) {
 }
 
 static int manager_dispatch_reload_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *old_dnssd_rrs = NULL;
+        _cleanup_hashmap_free_ Hashmap *renamed_dnssd_names = NULL;
         Manager *m = ASSERT_PTR(userdata);
         Link *l;
         int r;
@@ -673,6 +675,10 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         dns_search_domain_unlink_all(m->search_domains);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
+        /* Snapshot the file-sourced services' records before dropping them, so that whatever does
+         * not come back out of dnssd_load() below can be withdrawn. */
+        dnssd_snapshot_file_service_rrs(m, &old_dnssd_rrs);
+        dnssd_snapshot_renamed_names(m, &renamed_dnssd_names);
         dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
         m->unicast_scope = dns_scope_free(m->unicast_scope);
         m->delegates = hashmap_free(m->delegates);
@@ -696,6 +702,14 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 log_info("Config file reloaded.");
 
         (void) dnssd_load(m);
+        dnssd_restore_renamed_names(m, renamed_dnssd_names);
+
+        /* Send goodbyes for service records that did not survive the reload, or peers would keep
+         * the vanished services listed until their TTLs expire. */
+        r = dnssd_withdraw_filtered(m, old_dnssd_rrs, /* except= */ NULL);
+        if (r < 0)
+                log_warning_errno(r, "Failed to withdraw dropped DNS-SD records on reload, ignoring: %m");
+
         (void) manager_load_delegates(m);
 
         /* The default scope configuration is influenced by the manager's configuration (modes, etc.), so
