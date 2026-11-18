@@ -730,6 +730,25 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         return 0;
 }
 
+/* Runs while the event loop exits, before it finishes. */
+int on_mdns_exit(sd_event_source *s, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        /* Send mDNS goodbyes (RFC 6762 section 10.1) for our DNS-SD services on the way out, so that peers
+         * drop them within a second instead of when their TTL runs out. Not from manager_free():
+         * link_free() finds the event loop finished, and dns_scope_announce() does nothing then. The
+         * host's own records were put into the zone without goodbyes, so there is nothing to send
+         * without a service. */
+        if (hashmap_isempty(m->dnssd_registered_services))
+                return 0;
+
+        log_debug("Sending mDNS goodbyes for the published DNS-SD services.");
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                (void) dns_scope_announce(scope, /* goodbye= */ true);
+
+        return 0;
+}
+
 int manager_new(Manager **ret) {
         _cleanup_(manager_freep) Manager *m = NULL;
         int r;
@@ -771,6 +790,10 @@ int manager_new(Manager **ret) {
                 return r;
 
         r = sd_event_set_signal_exit(m->event, true);
+        if (r < 0)
+                return r;
+
+        r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
                 return r;
 
