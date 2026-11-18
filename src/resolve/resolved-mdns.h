@@ -27,6 +27,8 @@ int manager_mdns_start(Manager *m);
 
 int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p);
 
+int mdns_enumeration_service_ptr_new(const char *service_type, DnsResourceRecord **ret);
+
 void mdns_announcement_max_sizes(
                 int family,
                 size_t link_mtu,
