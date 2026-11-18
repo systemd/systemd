@@ -20,6 +20,16 @@ CHANGES WITH 264 in spe:
           like announcements (section 8.3), stopping systemd-resolved now
           takes about a second longer on hosts that publish DNS-SD services.
 
+        * When a DNS-SD service goes away at runtime, systemd-resolved now
+          repeats its goodbyes after a second, also withdraws its type's
+          enumeration PTR once the last instance of the type is gone, and
+          spares records that another service still publishes. This covers
+          org.freedesktop.resolve1.Manager.UnregisterService() and clients
+          that disconnect. Reloads now also withdraw the records that removed
+          or changed .dnssd files no longer configure, with goodbyes where no
+          new data replaces them. Previously, such records stayed published
+          until the next restart.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:

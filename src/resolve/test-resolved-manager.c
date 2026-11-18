@@ -131,4 +131,64 @@ TEST(manager_compile_dns_servers_does_not_use_fallback_for_route_only_servers) {
         manager.links = hashmap_free(manager.links);
 }
 
+/* ================================================================
+ * manager_arm_mdns_withdrawal_retransmit()
+ * ================================================================ */
+
+/* The runtime withdrawals go out a second time a second after the first. A later batch pushes that out to a
+ * second after itself, but no further than two seconds after the batch that armed it, or a steady stream of
+ * withdrawals could defer it forever; an overdue one goes right away. Once it has gone out, the next batch
+ * arms it afresh. */
+TEST(manager_arm_mdns_withdrawal_retransmit) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        Manager manager = {};
+        usec_t before, after, due;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        for (unsigned i = 0; i < 2; i++) {
+                before = now(CLOCK_BOOTTIME);
+                manager_arm_mdns_withdrawal_retransmit(&manager);
+                after = now(CLOCK_BOOTTIME);
+                ASSERT_NOT_NULL(manager.mdns_withdrawal_retransmit_event_source);
+                ASSERT_OK(sd_event_source_get_time(manager.mdns_withdrawal_retransmit_event_source, &due));
+                ASSERT_GE(due, usec_add(before, USEC_PER_SEC));
+                ASSERT_LE(due, usec_add(after, USEC_PER_SEC));
+                ASSERT_GE(manager.mdns_withdrawal_queued_since, before);
+                ASSERT_LE(manager.mdns_withdrawal_queued_since, after);
+
+                /* A batch half a second after the first: a second after itself. */
+                manager.mdns_withdrawal_queued_since =
+                        usec_sub_unsigned(now(CLOCK_BOOTTIME), USEC_PER_SEC / 2);
+                before = now(CLOCK_BOOTTIME);
+                manager_arm_mdns_withdrawal_retransmit(&manager);
+                after = now(CLOCK_BOOTTIME);
+                ASSERT_OK(sd_event_source_get_time(manager.mdns_withdrawal_retransmit_event_source, &due));
+                ASSERT_GE(due, usec_add(before, USEC_PER_SEC));
+                ASSERT_LE(due, usec_add(after, USEC_PER_SEC));
+
+                /* A batch one and a half seconds after the first: two seconds after the first. */
+                manager.mdns_withdrawal_queued_since =
+                        usec_sub_unsigned(now(CLOCK_BOOTTIME), 3 * USEC_PER_SEC / 2);
+                manager_arm_mdns_withdrawal_retransmit(&manager);
+                ASSERT_OK(sd_event_source_get_time(manager.mdns_withdrawal_retransmit_event_source, &due));
+                ASSERT_EQ(due, manager.mdns_withdrawal_queued_since + 2 * USEC_PER_SEC);
+
+                /* Overdue, e.g. after a suspend: right away. */
+                manager.mdns_withdrawal_queued_since =
+                        usec_sub_unsigned(now(CLOCK_BOOTTIME), 3 * USEC_PER_SEC);
+                before = now(CLOCK_BOOTTIME);
+                manager_arm_mdns_withdrawal_retransmit(&manager);
+                after = now(CLOCK_BOOTTIME);
+                ASSERT_OK(sd_event_source_get_time(manager.mdns_withdrawal_retransmit_event_source, &due));
+                ASSERT_GE(due, before);
+                ASSERT_LE(due, after);
+
+                /* It has gone out: the next round starts afresh. */
+                manager.mdns_withdrawal_retransmit_event_source =
+                        sd_event_source_disable_unref(manager.mdns_withdrawal_retransmit_event_source);
+        }
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
