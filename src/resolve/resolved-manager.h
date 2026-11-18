@@ -194,6 +194,10 @@ int manager_find_ifindex(Manager *m, int family, const union in_addr_union *in_a
 LinkAddress* manager_find_link_address(Manager *m, int family, const union in_addr_union *in_addr);
 
 void manager_refresh_rrs(Manager *m);
+
+/* Only for test-dns-scope */
+int on_mdns_exit(sd_event_source *s, void *userdata);
+
 int manager_next_hostname(Manager *m);
 
 bool manager_packet_from_local_address(Manager *m, DnsPacket *p);
