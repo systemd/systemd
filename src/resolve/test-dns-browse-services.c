@@ -131,18 +131,20 @@ TEST(browse_service_update_append) {
                             "removed", AF_INET6, /* name= */ NULL, "_ipp._tcp", /* ifindex= */ 3);
 }
 
-/* The queries leave the querier's identity flags as they are. Only a query that the cache may
- * answer goes without NO_CACHE. */
+/* The queries skip our own zone, which on a scope where we publish the type would answer them and
+ * keep the question off the network, and leave the querier's identity flags as they are. Only a
+ * query that the cache may answer goes without NO_CACHE. */
 TEST(mdns_querier_query_flags) {
         DnsServiceQuerier sq = {
                 .flags = SD_RESOLVED_MDNS | SD_RESOLVED_NO_SYNTHESIZE,
         };
 
         ASSERT_EQ(mdns_querier_query_flags(&sq, /* cache_ok= */ true),
-                  SD_RESOLVED_MDNS | SD_RESOLVED_NO_SYNTHESIZE | SD_RESOLVED_QUERY_CONTINUOUS);
+                  SD_RESOLVED_MDNS | SD_RESOLVED_NO_SYNTHESIZE | SD_RESOLVED_QUERY_CONTINUOUS |
+                  SD_RESOLVED_NO_ZONE);
         ASSERT_EQ(mdns_querier_query_flags(&sq, /* cache_ok= */ false),
                   SD_RESOLVED_MDNS | SD_RESOLVED_NO_SYNTHESIZE | SD_RESOLVED_QUERY_CONTINUOUS |
-                  SD_RESOLVED_NO_CACHE);
+                  SD_RESOLVED_NO_ZONE | SD_RESOLVED_NO_CACHE);
 }
 
 /* A connection for a subscription. Nothing goes over it: subscribing only starts a query, and an
@@ -1399,10 +1401,11 @@ TEST(mdns_querier_maintenance_span_is_capped_not_wire_ttl) {
         dns_remove_service(&sq, sq.dns_services);
 }
 
-/* The querier's queries as they go out: on both scopes of its link, past the cache unless it may
- * answer, and stamping the one-second floor with the loop's time. A series' first query, which the
- * cache may answer, stamps it all the same when the cache answers on one scope and the other scope
- * still asks, but not when the caches answer everywhere. A joiner's query goes past the cache. */
+/* The querier's queries as they go out: on both scopes of its link, skipping our own zone, past the
+ * cache unless it may answer, and stamping the one-second floor with the loop's time. A series' first
+ * query, which the cache may answer, stamps it all the same when the cache answers on one scope and
+ * the other scope still asks, but not when the caches answer everywhere. A joiner's query goes past
+ * the cache. */
 TEST(mdns_querier_queries_go_out) {
         _cleanup_(link_env_teardown) LinkEnv env = {};
         _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
@@ -1437,7 +1440,7 @@ TEST(mdns_querier_queries_go_out) {
         ASSERT_EQ(sq.in_flight_query->ifindex, 0);
         ASSERT_EQ(sq.in_flight_query->flags & SD_RESOLVED_MDNS, SD_RESOLVED_MDNS);
         ASSERT_TRUE(FLAGS_SET(sq.in_flight_query->flags,
-                              SD_RESOLVED_QUERY_CONTINUOUS | SD_RESOLVED_NO_CACHE));
+                              SD_RESOLVED_QUERY_CONTINUOUS | SD_RESOLVED_NO_ZONE | SD_RESOLVED_NO_CACHE));
         ASSERT_EQ(pending_unsent(&env.v4), 1u);
         ASSERT_EQ(pending_unsent(&env.v6), 1u);
         ASSERT_EQ(sq.last_wire_query_usec, loop);
@@ -1676,7 +1679,7 @@ TEST(browse_queriers_are_shared_by_question_link_and_mdns_relevant_flags) {
 
         /* Bits that change nothing for an mDNS browse: it joins. */
         ASSERT_OK(dns_subscribe_browse_service(&manager, b, "local", "_http._tcp", /* ifindex= */ 0,
-                                               SD_RESOLVED_MDNS |
+                                               SD_RESOLVED_MDNS | SD_RESOLVED_NO_ZONE |
                                                SD_RESOLVED_NO_STALE | SD_RESOLVED_NO_CACHE |
                                                SD_RESOLVED_DNS | SD_RESOLVED_LLMNR | SD_RESOLVED_NO_CNAME));
         ASSERT_EQ(hashmap_size(manager.dns_service_queriers), 1u);
