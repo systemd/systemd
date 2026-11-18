@@ -2176,8 +2176,10 @@ void manager_flush_caches(Manager *m, int log_level) {
         LIST_FOREACH(scopes, scope, m->dns_scopes)
                 dns_cache_flush(&scope->cache);
 
-        dns_browse_services_purge(m, AF_UNSPEC); /* Clear records of DNS service browse subscriber, since caches are flushed */
-        dns_browse_services_restart(m);
+        /* Report the browsed records as removed, then ask again right away rather than when the
+         * RFC 6762 section 5.2 backoff next allows, which can be an hour away. */
+        dns_browse_services_purge(m, AF_UNSPEC, /* ifindex= */ 0);
+        dns_browse_services_restart(m, /* ifindex= */ 0);
 
         log_full(log_level, "Flushed all caches.");
 }
