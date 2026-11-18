@@ -1061,11 +1061,13 @@ void link_address_add_rrs(LinkAddress *a, bool force_remove) {
                                 a->mdns_ptr_rr->ttl = MDNS_DEFAULT_TTL;
                         }
 
-                        r = dns_zone_put(&a->link->mdns_ipv4_scope->zone, a->link->mdns_ipv4_scope, a->mdns_address_rr, /* probe= */ true);
+                        r = dns_zone_put_full(&a->link->mdns_ipv4_scope->zone, a->link->mdns_ipv4_scope, a->mdns_address_rr,
+                                              /* probe= */ true, /* allow_goodbye= */ false);
                         if (r < 0)
                                 log_link_warning_errno(a->link, r, "Failed to add A record to MDNS zone, ignoring: %m");
 
-                        r = dns_zone_put(&a->link->mdns_ipv4_scope->zone, a->link->mdns_ipv4_scope, a->mdns_ptr_rr, /* probe= */ false);
+                        r = dns_zone_put_full(&a->link->mdns_ipv4_scope->zone, a->link->mdns_ipv4_scope, a->mdns_ptr_rr,
+                                              /* probe= */ false, /* allow_goodbye= */ false);
                         if (r < 0)
                                 log_link_warning_errno(a->link, r, "Failed to add IPv4 PTR record to MDNS zone, ignoring: %m");
                 } else {
@@ -1170,11 +1172,13 @@ void link_address_add_rrs(LinkAddress *a, bool force_remove) {
                                 a->mdns_ptr_rr->ttl = MDNS_DEFAULT_TTL;
                         }
 
-                        r = dns_zone_put(&a->link->mdns_ipv6_scope->zone, a->link->mdns_ipv6_scope, a->mdns_address_rr, /* probe= */ true);
+                        r = dns_zone_put_full(&a->link->mdns_ipv6_scope->zone, a->link->mdns_ipv6_scope, a->mdns_address_rr,
+                                              /* probe= */ true, /* allow_goodbye= */ false);
                         if (r < 0)
                                 log_link_warning_errno(a->link, r, "Failed to add AAAA record to MDNS zone, ignoring: %m");
 
-                        r = dns_zone_put(&a->link->mdns_ipv6_scope->zone, a->link->mdns_ipv6_scope, a->mdns_ptr_rr, /* probe= */ false);
+                        r = dns_zone_put_full(&a->link->mdns_ipv6_scope->zone, a->link->mdns_ipv6_scope, a->mdns_ptr_rr,
+                                              /* probe= */ false, /* allow_goodbye= */ false);
                         if (r < 0)
                                 log_link_warning_errno(a->link, r, "Failed to add IPv6 PTR record to MDNS zone, ignoring: %m");
                 } else {
