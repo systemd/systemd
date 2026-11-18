@@ -1484,6 +1484,15 @@ bool dns_scope_name_wants_search_domain(DnsScope *s, const char *name) {
         return true;
 }
 
+/* Whether the shutdown goodbyes went out. Never true for LLMNR scopes: their records are not
+ * withdrawn. */
+bool dns_scope_mdns_shutting_down(const DnsScope *scope) {
+        assert(scope);
+        assert(scope->manager);
+
+        return scope->protocol == DNS_PROTOCOL_MDNS && scope->manager->mdns_shutting_down;
+}
+
 bool dns_scope_network_good(DnsScope *s) {
         /* Checks whether the network is in good state for lookups on this scope. For mDNS/LLMNR/Classic DNS scopes
          * bound to links this is easy, as they don't even exist if the link isn't in a suitable state. For the global
@@ -1497,6 +1506,14 @@ bool dns_scope_network_good(DnsScope *s) {
                 return true;
 
         return manager_routable(s->manager);
+}
+
+DnsScope* dns_scope_first_mdns(DnsScope *s) {
+        LIST_FOREACH(scopes, i, s)
+                if (i->protocol == DNS_PROTOCOL_MDNS)
+                        return i;
+
+        return NULL;
 }
 
 int dns_scope_ifindex(DnsScope *s) {
@@ -1594,6 +1611,76 @@ int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer) {
         return dns_scope_emit_announcement(scope, answer);
 }
 
+bool dns_scope_rr_is_host_record(const DnsScope *scope, const DnsResourceRecord *rr) {
+        assert(scope);
+        assert(scope->link);
+        assert(rr);
+
+        /* Only address records and their reverse-mapping PTRs can be host records. */
+        if (!IN_SET(rr->key->type, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_PTR))
+                return false;
+
+        LIST_FOREACH(addresses, a, scope->link->addresses) {
+                if (a->mdns_address_rr && dns_resource_record_equal(rr, a->mdns_address_rr) > 0)
+                        return true;
+                if (a->mdns_ptr_rr && dns_resource_record_equal(rr, a->mdns_ptr_rr) > 0)
+                        return true;
+        }
+
+        return false;
+}
+
+/* Which zone items an announcement carries. A goodbye also covers items being re-verified, e.g. right
+ * after a reload: they were announced before. */
+static bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bool exclude_host_records) {
+        assert(i);
+
+        if (!goodbye)
+                return i->state == DNS_ZONE_ITEM_ESTABLISHED;
+
+        if (!IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                return false;
+
+        /* A PTR goes only with its target. A DNS-SD instance that lost its name to another host, or has not
+         * won it yet, may share this PTR with that host, and a goodbye for it would delete theirs from peer
+         * caches. For the same reason, the type's enumeration PTR goes only with an instance that goes. */
+        if (i->rr->key->type == DNS_TYPE_PTR &&
+            !dns_zone_ptr_target_established(&i->scope->zone, i->rr->ptr.name))
+                return false;
+
+        /* Nor does a record at a name that lost a conflict, e.g. the TXT of an instance whose SRV lost: the
+         * name is the winner's now, and a goodbye with the cache-flush bit would drop the winner's records
+         * from peer caches. */
+        if (i->rr->key->type != DNS_TYPE_PTR &&
+            dns_zone_name_lost(&i->scope->zone, dns_resource_key_name(i->rr->key)))
+                return false;
+
+        /* The shutdown goodbye leaves out the host's own records: the host usually outlives its resolver
+         * and must stay resolvable. A parameter rather than the manager's flag, so that
+         * manager_needs_mdns_goodbyes() can ask before the flag is set. */
+        if (exclude_host_records && dns_scope_rr_is_host_record(i->scope, i->rr))
+                return false;
+
+        return true;
+}
+
+/* Whether the shutdown goodbye would carry anything on this scope. A non-empty zone is not enough: the
+ * goodbye skips items still probing or withdrawn, records at a name that lost a conflict, PTRs without an
+ * established target, and the host's own records. */
+bool dns_scope_shutdown_goodbye_has_content(const DnsScope *scope) {
+        DnsZoneItem *z;
+
+        assert(scope);
+
+        HASHMAP_FOREACH(z, scope->zone.by_key)
+                LIST_FOREACH(by_key, i, z)
+                        if (dns_scope_wants_announce_item(i, /* goodbye= */ true,
+                                                          /* exclude_host_records= */ true))
+                                return true;
+
+        return false;
+}
+
 int dns_scope_announce(DnsScope *scope, bool goodbye) {
         _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
         _cleanup_set_free_ Set *types = NULL;
@@ -1616,18 +1703,22 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (r == SD_EVENT_FINISHED)
                 return 0;
 
-        /* Check if we're done with probing. */
-        LIST_FOREACH(transactions_by_scope, t, scope->transactions)
-                if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
-                        return 0;
+        /* Probing or pending conflict resolution must not hold back a goodbye: it only carries records
+         * that passed probing, and dropping it would leave peers caching them for their full TTL. */
+        if (!goodbye) {
+                /* Check if we're done with probing. */
+                LIST_FOREACH(transactions_by_scope, t, scope->transactions)
+                        if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
+                                return 0;
 
-        /* Check if there're services pending conflict resolution. */
-        if (manager_next_dnssd_names(scope->manager))
-                return 0; /* we reach this point only if changing hostname didn't help */
+                /* Check if there're services pending conflict resolution. */
+                if (manager_next_dnssd_names(scope->manager))
+                        return 0; /* we reach this point only if changing hostname didn't help */
+        }
 
         /* Calculate answer's size. */
         HASHMAP_FOREACH(z, scope->zone.by_key) {
-                if (z->state != DNS_ZONE_ITEM_ESTABLISHED)
+                if (!dns_scope_wants_announce_item(z, goodbye, dns_scope_mdns_shutting_down(scope)))
                         continue;
 
                 if (z->rr->key->type == DNS_TYPE_PTR &&
@@ -1640,8 +1731,9 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                 }
 
                 /* Collect service types for _services._dns-sd._udp.local RRs in a set. Only two-label names
-                 * (not selective names) are considered according to RFC6763 § 9. */
-                if (!scope->announced &&
+                 * (not selective names) are considered according to RFC 6763 section 9. Not for a goodbye:
+                 * the PTRs synthesized below carry a positive TTL and are put back into the zone. */
+                if (!scope->announced && !goodbye &&
                     dns_resource_key_is_dnssd_two_label_ptr(z->rr->key)) {
                         if (!set_contains(types, dns_resource_key_name(z->rr->key))) {
                                 r = set_ensure_put(&types, &dns_name_hash_ops, dns_resource_key_name(z->rr->key));
@@ -1663,7 +1755,7 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                 LIST_FOREACH (by_key, i, z) {
                         DnsAnswerFlags flags;
 
-                        if (i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                        if (!dns_scope_wants_announce_item(i, goodbye, dns_scope_mdns_shutting_down(scope)))
                                 continue;
 
                         if (dns_resource_key_is_dnssd_ptr(i->rr->key))
@@ -1712,9 +1804,9 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (r < 0)
                 log_debug_errno(r, "Failed to emit some announcement packets, ignoring: %m");
 
-        /* In section 8.3 of RFC6762: "The Multicast DNS responder MUST send at least two unsolicited
-         * responses, one second apart." */
-        if (!scope->announced) {
+        /* RFC 6762 section 8.3: "The Multicast DNS responder MUST send at least two unsolicited responses,
+         * one second apart." A goodbye is not one of those initial announcements. */
+        if (!scope->announced && !goodbye) {
                 scope->announced = true;
 
                 r = sd_event_add_time_relative(

@@ -729,6 +729,46 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         return 0;
 }
 
+static bool manager_needs_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* The goodbyes withdraw DNS-SD services only, never the host's address records, so without a
+         * registered service there is nothing to send. */
+        if (hashmap_isempty(m->dnssd_registered_services))
+                return false;
+
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (dns_scope_shutdown_goodbye_has_content(scope))
+                        return true;
+
+        return false;
+}
+
+static void manager_send_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* From now on, the goodbyes leave out the host's own records. */
+        m->mdns_shutting_down = true;
+
+        /* Send mDNS goodbye packets (RFC 6762 section 10.1, records with TTL=0) for our published DNS-SD
+         * services, so that peers drop them within a second instead of waiting out the TTL. */
+        log_debug("Sending mDNS goodbye announcements for the published DNS-SD services.");
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                (void) dns_scope_announce(scope, /* goodbye= */ true);
+}
+
+/* Runs while the event loop exits: timers no longer fire, but packets can still be sent. */
+int on_mdns_exit(sd_event_source *s, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        /* Say goodbye on the way out. manager_free() is too late for that: link_free() finds the event
+         * loop finished, and dns_scope_announce() does nothing then. */
+        if (manager_needs_mdns_goodbyes(m))
+                manager_send_mdns_goodbyes(m);
+
+        return 0;
+}
+
 int manager_new(Manager **ret) {
         _cleanup_(manager_freep) Manager *m = NULL;
         int r;
@@ -770,6 +810,10 @@ int manager_new(Manager **ret) {
                 return r;
 
         r = sd_event_set_signal_exit(m->event, true);
+        if (r < 0)
+                return r;
+
+        r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
                 return r;
 

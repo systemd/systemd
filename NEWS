@@ -1,5 +1,18 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Announcements of Future Feature Removals and Incompatible Changes:
+
+        Feature Removals and Incompatible Changes:
+
+        Changes in systemd-resolved and resolvectl:
+
+        * As before v256, systemd-resolved sends mDNS goodbye announcements
+          (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
+          that peers drop them within a second instead of when the record TTL
+          runs out.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:

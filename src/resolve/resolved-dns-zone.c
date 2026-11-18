@@ -683,6 +683,54 @@ bool dns_zone_is_empty(DnsZone *zone) {
         return hashmap_isempty(zone->by_key);
 }
 
+/* Whether a record at 'name' lost a conflict, e.g. an SRV whose TXT is still established: the name is
+ * another host's now, on this link, whatever else this host still holds under it. */
+bool dns_zone_name_lost(const DnsZone *z, const char *name) {
+        DnsZoneItem *first;
+
+        assert(z);
+        assert(name);
+
+        first = hashmap_get(z->by_name, name);
+        LIST_FOREACH(by_name, i, first)
+                if (i->state == DNS_ZONE_ITEM_WITHDRAWN && i->rr->key->type != DNS_TYPE_PTR)
+                        return true;
+
+        return false;
+}
+
+static bool dns_zone_ptr_target_established_internal(const DnsZone *z, const char *name, unsigned level) {
+        DnsZoneItem *first;
+
+        if (dns_zone_name_lost(z, name))
+                return false;
+
+        first = hashmap_get(z->by_name, name);
+        LIST_FOREACH(by_name, i, first) {
+                if (!IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                        continue;
+
+                if (i->rr->key->type != DNS_TYPE_PTR)
+                        return true;
+
+                if (level > 0 && dns_zone_ptr_target_established_internal(z, i->rr->ptr.name, level - 1))
+                        return true;
+        }
+
+        return false;
+}
+
+/* Whether this host stands behind what a PTR to 'name' points at: a record at the name that passed
+ * probing or is being re-verified, and none that lost a conflict. A service type enumeration PTR (RFC 6763
+ * section 9) points at the type, where only the instance PTRs are: it needs one of them that points at
+ * such a name. */
+bool dns_zone_ptr_target_established(const DnsZone *z, const char *name) {
+        assert(z);
+        assert(name);
+
+        return dns_zone_ptr_target_established_internal(z, name, /* level= */ 1);
+}
+
 bool dns_zone_contains_name(DnsZone *z, const char *name) {
         DnsZoneItem *first;
 
