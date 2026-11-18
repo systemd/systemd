@@ -36,6 +36,13 @@ CHANGES WITH 264 in spe:
           new data replaces them. Previously, such records stayed published
           until the next restart.
 
+        * Registering or unregistering a DNS-SD service, or renaming one after
+          a name conflict, no longer makes systemd-resolved probe all other
+          published records again. A renamed service's old name now gets
+          goodbyes on the links where it did not lose the conflict, and a
+          name that the appended number would make too long for a DNS label
+          is shortened in front of the number, as Avahi does.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
