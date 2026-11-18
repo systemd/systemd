@@ -126,6 +126,14 @@ removed_events() {
     tail -c "+$((off + 1))" "$file" | { grep -oE '"updateFlag":"removed"[^}]*"name":"[^"]*"' || :; }
 }
 
+# Did $1 get a 'removed' event after byte offset $2 whose text, up to and including the quoted
+# name, contains the literal $3? Without $3, any removal counts.
+removed_since() {
+    local file="${1:?}" off="${2:?}" needle="${3:-}"
+
+    removed_events "$file" "$off" | grep -F -e "$needle" >/dev/null
+}
+
 run_and_check_services() {
     local service_id="${1:?}"
     local check_func="${2:?}"
@@ -195,12 +203,88 @@ start_browse() {
         "$(browse_params "$service_type" "${BRIDGE_INDEX:?}")"
 }
 
+# Write a canary .dnssd file into the second container. The port change in
+# testcase_mdns_runtime_withdrawal expects Port=8010.
+write_dnssd_file() {
+    local id="${1:?}" name="${2:?}" service_type="${3:?}" extra="${4:-}"
+
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- tee "/etc/systemd/dnssd/$id.dnssd" <<EOF
+[Service]
+Name=$name
+Type=$service_type
+Port=8010
+TxtText=DC=Device PN=123456 SN=1234567890
+$extra
+EOF
+}
+
+# Does an mDNS PTR lookup of $1 return a record containing $2 (default: $1)? Match "IN PTR" too, as
+# resolvectl's message for a failed lookup also contains the name.
+mdns_ptr_answer_has() {
+    local name="${1:?}" needle="${2:-$1}" out
+
+    out="$(resolvectl query -p mdns -t PTR "$name" 2>&1 || :)"
+    grep -F "IN PTR" <<<"$out" | grep -F "$needle" >/dev/null
+}
+
+# Does one PTR lookup of $1 list $2 but not $3? Requiring $2 keeps a failed lookup from passing.
+mdns_ptr_answer_has_and_lacks() {
+    local name="${1:?}" present="${2:?}" absent="${3:?}" out
+
+    out="$(resolvectl query -p mdns -t PTR "$name" 2>&1 || :)"
+    out="$(grep -F "IN PTR" <<<"$out" || :)"
+    grep -F "$present" >/dev/null <<<"$out" && ! grep -F "$absent" >/dev/null <<<"$out"
+}
+
+# The same lookup in the second container, whose resolved answers it from its own zone: the host's may
+# answer from its cache.
+publisher_ptr_answer_has_and_lacks() {
+    local name="${1:?}" present="${2:?}" absent="${3:?}" out
+
+    out="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl query -p mdns -t PTR "$name" 2>&1 || :)"
+    out="$(grep -F "IN PTR" <<<"$out" || :)"
+    grep -F "$present" >/dev/null <<<"$out" && ! grep -F "$absent" >/dev/null <<<"$out"
+}
+
 # The publishing container's resolved journal since $1, further arguments passed to journalctl.
 publisher_journal() {
     local since="${1:?}"
     shift
 
     journalctl -M "$CONTAINER_2" -u systemd-resolved.service --since "$since" "$@" || :
+}
+
+# N from the publisher's latest 'Withdrawing N DNS-SD record(s)' line since $1, -1 if none shows
+# up in time. N counts the records past the published-record filter, before the per-scope one.
+publisher_withdrawn_count() {
+    local since="${1:?}" n
+
+    for _ in {0..9}; do
+        n="$(publisher_journal "$since" \
+             | awk 'match($0, /Withdrawing [0-9]+ DNS-SD record/) { split(substr($0, RSTART), f, " "); n = f[2] }
+                    END { print (n == "" ? -1 : n) }')"
+        [[ "$n" != -1 ]] && break
+        sleep 1
+    done
+    echo "$n"
+}
+
+# What the publisher's latest withdrawal since $1 carried on each of host0's two mDNS scopes, as
+# record counts, e.g. "4 4": the first two emission lines after its 'Withdrawing' line, as both scopes
+# send theirs right away. Empty if those do not show up in time.
+publisher_withdrawal_carried() {
+    local since="${1:?}" carried
+
+    for _ in {0..9}; do
+        carried="$(publisher_journal "$since" \
+                   | awk '/Withdrawing [0-9]+ DNS-SD record/ { n = 0; res = ""; armed = 1; next }
+                          armed && match($0, /carrying [0-9]+ record\(s\)/) {
+                              split(substr($0, RSTART), f, " "); res = res (n++ ? " " : "") f[2]; if (n == 2) armed = 0 }
+                          END { print (n == 2 ? res : "") }')"
+        [[ -n "$carried" ]] && break
+        sleep 1
+    done
+    echo "$carried"
 }
 
 testcase_all_sequential() {
@@ -422,6 +506,124 @@ testcase_mdns_goodbye_on_stop() {
     echo testcase_end
 }
 
+# Register a DNS-SD service in the second container from a bus client that stays connected, as
+# resolved unregisters a service when its client goes (busctl would disconnect right away). The
+# client is python3 with libsystemd loaded via ctypes. Under the sanitizers, it gets the ASan runtime
+# preloaded, as the interpreter itself is not instrumented.
+start_bus_service_client() {
+    local unit="${1:?}" id="${2:?}" name="${3:?}" service_type="${4:?}"
+
+    systemd-run -M "$CONTAINER_2" --unit="$unit" --service-type=exec --collect \
+        -p EnvironmentFile=-/usr/lib/systemd/systemd-asan-env -- python3 -c '
+import ctypes, sys, time
+sd = ctypes.CDLL("libsystemd.so.0")
+bus = ctypes.c_void_p()
+r = sd.sd_bus_open_system(ctypes.byref(bus))
+assert r >= 0, r
+r = sd.sd_bus_call_method(
+        bus, b"org.freedesktop.resolve1", b"/org/freedesktop/resolve1",
+        b"org.freedesktop.resolve1.Manager", b"RegisterService", None, None,
+        b"sssqqqaa{say}",
+        sys.argv[1].encode(), sys.argv[2].encode(), sys.argv[3].encode(),
+        ctypes.c_int(8010), ctypes.c_int(0), ctypes.c_int(0), ctypes.c_uint(0))
+assert r >= 0, r
+time.sleep(3600)
+' "$id" "$name" "$service_type"
+}
+
+testcase_mdns_bus_client_vanish_withdrawal() {
+    : "A bus-registered service must be withdrawn with a goodbye when its client vanishes"
+
+    resolvectl flush-caches
+
+    local out_file error_file unit_name service_type off ok removed
+    out_file="$(mktemp)"
+    error_file="$(mktemp)"
+    unit_name="varlinkctl-vanish-$SRANDOM.service"
+    service_type="_vanishBye._udp"
+
+    # shellcheck disable=SC2064
+    trap "systemctl stop $unit_name 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- systemctl stop vanish-client.service 2>/dev/null || :; \
+          rm -f $out_file $error_file" EXIT
+
+    # Register a service from a client that keeps its connection open until it is SIGKILLed below.
+    # resolved must then withdraw the service with a goodbye.
+    start_bus_service_client vanish-client.service vanishbye "Vanish Canary" "$service_type"
+
+    start_browse "$unit_name" "$out_file" "$error_file" "$service_type"
+
+    ok=0
+    for _ in {0..14}; do
+        if grep "Vanish Canary" "$out_file" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 2
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never discovered the bus-registered canary"
+        journalctl -M "$CONTAINER_2" -u vanish-client.service >&2 || :
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # The registration must also have published its type's enumeration PTR (RFC 6763 section 9).
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has _services._dns-sd._udp.local "$service_type.local"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The type enumeration never offered $service_type"
+        resolvectl query -p mdns -t PTR _services._dns-sd._udp.local >&2 || :
+        return 1
+    fi
+
+    # Checkpoint, then SIGKILL the client, so that it cannot unregister the service itself.
+    off="$(wc -c <"$out_file")"
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl kill --signal=SIGKILL vanish-client.service
+
+    removed=0
+    for _ in {0..14}; do
+        if removed_since "$out_file" "$off" "Vanish Canary"; then
+            removed=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$removed" -ne 1 ]]; then
+        echo >&2 "The canary was not withdrawn after its registering client vanished"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # It was the only instance of its type, so the type must leave the enumeration with it, in the
+    # browser's cache and in the publisher's zone. The first test type must still answer, which keeps a
+    # failed lookup from passing.
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has_and_lacks _services._dns-sd._udp.local _testService0._udp.local \
+                "$service_type.local" &&
+           publisher_ptr_answer_has_and_lacks _services._dns-sd._udp.local _testService0._udp.local \
+                "$service_type.local"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The type enumeration PTR outlived the only instance of its type"
+        resolvectl query -p mdns -t PTR _services._dns-sd._udp.local >&2 || :
+        return 1
+    fi
+
+    echo testcase_end
+}
+
 # Start the host's resolved again and check that mDNS is still on for the bridge.
 restore_host_resolved() {
     systemctl start systemd-resolved.service || return 1
@@ -470,6 +672,317 @@ testcase_mdns_no_goodbye_without_services() {
     if grep "Sending mDNS goodbyes" >/dev/null <<<"$journal"; then
         echo >&2 "A service-less resolved sent goodbyes on stop:"
         echo >&2 "$journal"
+        return 1
+    fi
+
+    echo testcase_end
+}
+
+testcase_mdns_runtime_withdrawal() {
+    : "Unregistering a service or dropping its file on reload must withdraw exactly that service"
+    resolvectl flush-caches
+
+    local out_file error_file unit_name service_type sub_type selective_name off orig_level
+    out_file="$(mktemp)"
+    error_file="$(mktemp)"
+    unit_name="varlinkctl-withdraw-$SRANDOM.service"
+    service_type="_withdrawBye._udp"
+    sub_type="_printer"
+    selective_name="$sub_type._sub.$service_type.local"
+    orig_level="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level)"
+
+    # An EXIT trap, as an abort under set -e skips RETURN traps, armed before the testcase changes
+    # anything. It also takes back the canaries a failure may have left published, reloading only
+    # then: a reload re-probes and re-announces every record, right before testcase_second_unreachable
+    # takes the container off the network. And it puts back the publisher's log level, which the
+    # checks below raise to debug.
+    # shellcheck disable=SC2064
+    trap "systemctl stop $unit_name 2>/dev/null || :; rm -f $out_file $error_file; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- bash -c 'if rm -fv /etc/systemd/dnssd/{unregbye,reloadbye,keepbye}.dnssd | grep . >/dev/null; then \
+                                                                    systemctl reload systemd-resolved.service; fi' 2>/dev/null || :; \
+          systemd-run -M $CONTAINER_2 --wait --pipe -- resolvectl log-level $orig_level 2>/dev/null || :" EXIT
+
+    # Three canary services in the second container, with ids that need no escaping in bus object
+    # paths. The first two share a sub-type (RFC 6763 section 7.1), which must go away with them.
+    # The third checks that a reload leaves a service with an unchanged .dnssd file alone.
+    write_dnssd_file unregbye "Unregister Canary" "$service_type" "SubType=$sub_type"
+    write_dnssd_file reloadbye "Reload Canary" "$service_type" "SubType=$sub_type"
+    write_dnssd_file keepbye "Keep Canary" "$service_type"
+    # Reload to pick up the files: a restart would also send goodbyes for every other service.
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl reload systemd-resolved.service
+
+    start_browse "$unit_name" "$out_file" "$error_file" "$service_type"
+
+    # Wait until all three canaries are discovered.
+    local ok=0
+    for _ in {0..14}; do
+        if grep "Unregister Canary" "$out_file" >/dev/null &&
+           grep "Reload Canary" "$out_file" >/dev/null &&
+           grep "Keep Canary" "$out_file" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 2
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never discovered all three canary instances"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # The sub-type PTR must be published first, or the checks for its removal below prove nothing.
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has "$selective_name"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The canaries' sub-type PTR ($selective_name) was never published"
+        resolvectl query -p mdns -t PTR "$selective_name" >&2 || :
+        return 1
+    fi
+
+    # Checkpoint the output: only events produced after the unregister count.
+    off="$(wc -c <"$out_file")"
+
+    # Debug logging in the publisher, for the record counts below.
+    local since
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- resolvectl log-level debug
+    since="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- date '+%Y-%m-%d %H:%M:%S')"
+
+    # Unregister the first canary at runtime. Remove its file first, so a later reload cannot
+    # resurrect the unregistered instance.
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- rm /etc/systemd/dnssd/unregbye.dnssd
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- \
+        busctl call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager \
+        UnregisterService o /org/freedesktop/resolve1/dnssd/unregbye
+
+    # Its goodbye must remove it well before the 120s record TTL...
+    local removed=0
+    for _ in {0..14}; do
+        if removed_since "$out_file" "$off" "Unregister Canary"; then
+            removed=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$removed" -ne 1 ]]; then
+        echo >&2 "The unregistered canary was not removed by its goodbye"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # ...and only that service: no 'removed' for the sibling a while later, and the sibling still
+    # resolves.
+    sleep 2
+    ok=0
+    for _ in {0..14}; do
+        if resolvectl service "Reload Canary" "$service_type" local >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The sibling canary no longer resolves after unregistering its sibling"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+    if removed_since "$out_file" "$off" "Reload Canary"; then
+        echo >&2 "Unregistering one service withdrew its still-published sibling:"
+        tail -c "+$((off + 1))" "$out_file" >&2
+        return 1
+    fi
+
+    # The publisher must have withdrawn the canary's PTR, sub-type PTR, SRV and TXT records, but
+    # not the type enumeration PTR its siblings still publish.
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has _services._dns-sd._udp.local "$service_type.local"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Unregistering one service withdrew the type enumeration PTR its siblings still publish"
+        resolvectl query -p mdns -t PTR _services._dns-sd._udp.local >&2 || :
+        return 1
+    fi
+    local withdrawn carried
+    withdrawn="$(publisher_withdrawn_count "$since")"
+    if [[ "$withdrawn" != 4 ]]; then
+        echo >&2 "The unregistration withdrew $withdrawn record(s) past the published-record filter, not the canary's own four:"
+        publisher_journal "$since" | grep -F "Withdrawing" >&2 || :
+        return 1
+    fi
+    # The count above is taken before the per-scope filter: both of host0's scopes must have sent
+    # all four.
+    carried="$(publisher_withdrawal_carried "$since")"
+    if [[ "$carried" != "4 4" ]]; then
+        echo >&2 "The unregistration's goodbye carried '$carried' record(s) per scope, not four on both scopes:"
+        publisher_journal "$since" | grep -E "Withdrawing|carrying" >&2 || :
+        return 1
+    fi
+
+    # Checkpoint again, then drop the second canary's file and reload: the reload must withdraw
+    # the vanished service with a goodbye, again well before its record TTL.
+    off="$(wc -c <"$out_file")"
+    since="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- date '+%Y-%m-%d %H:%M:%S')"
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- rm /etc/systemd/dnssd/reloadbye.dnssd
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl reload systemd-resolved.service
+
+    removed=0
+    for _ in {0..14}; do
+        if removed_since "$out_file" "$off" "Reload Canary"; then
+            removed=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$removed" -ne 1 ]]; then
+        echo >&2 "The canary whose file was removed was not withdrawn on reload"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+
+    # Both canaries with the sub-type are gone, so its name must no longer answer, either from the
+    # publisher's zone or from our cache. The type still answering guards against a failed lookup.
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has "$service_type.local" && ! mdns_ptr_answer_has "$selective_name"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The sub-type PTR outlived every instance declaring $sub_type"
+        resolvectl query -p mdns -t PTR "$selective_name" >&2 || :
+        return 1
+    fi
+
+    # The reload must leave the untouched canary alone, checked as for the sibling above. The
+    # browser's silence is not conclusive after a reload: its re-announcement can refresh a wrongly
+    # withdrawn PTR before its removal fires. The record counts pin this.
+    sleep 2
+    ok=0
+    for _ in {0..14}; do
+        if resolvectl service "Keep Canary" "$service_type" local >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The kept canary no longer resolves after the reload"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+    if removed_since "$out_file" "$off" "Keep Canary"; then
+        echo >&2 "A reload withdrew a service whose .dnssd file survived unchanged:"
+        tail -c "+$((off + 1))" "$out_file" >&2
+        return 1
+    fi
+    withdrawn="$(publisher_withdrawn_count "$since")"
+    if [[ "$withdrawn" != 4 ]]; then
+        echo >&2 "The reload withdrew $withdrawn record(s) past the published-record filter, not the dropped canary's four:"
+        publisher_journal "$since" | grep -F "Withdrawing" >&2 || :
+        return 1
+    fi
+    carried="$(publisher_withdrawal_carried "$since")"
+    if [[ "$carried" != "4 4" ]]; then
+        echo >&2 "The reload's goodbye carried '$carried' record(s) per scope, not four on both scopes:"
+        publisher_journal "$since" | grep -E "Withdrawing|carrying" >&2 || :
+        return 1
+    fi
+
+    # A reload reconciles per record: when only the port changes, the PTR and TXT stay, so the
+    # browser must see no 'removed', and the service must come to resolve with the new port.
+    off="$(wc -c <"$out_file")"
+    since="$(systemd-run -M "$CONTAINER_2" --wait --pipe -- date '+%Y-%m-%d %H:%M:%S')"
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- sed -i 's/^Port=8010$/Port=8011/' /etc/systemd/dnssd/keepbye.dnssd
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl reload systemd-resolved.service
+
+    ok=0
+    for _ in {0..14}; do
+        if resolvectl service "Keep Canary" "$service_type" local | grep ":8011" >/dev/null; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The kept canary did not come to resolve with its changed port"
+        cat "$out_file" "$error_file" >&2
+        return 1
+    fi
+    if removed_since "$out_file" "$off" "Keep Canary"; then
+        echo >&2 "A port-only change withdrew the whole service on reload:"
+        tail -c "+$((off + 1))" "$out_file" >&2
+        return 1
+    fi
+    # As above, the browser's silence is not conclusive. The publisher must have sent no goodbye at
+    # all: the old SRV leaves without one, as the new SRV's announcement carries the cache-flush bit,
+    # which drops it from peer caches (RFC 6762 section 8.4). Judged on a copy of the journal that
+    # shows the new SRV verified, which comes after the reload's withdrawal.
+    local journal
+    ok=0
+    for _ in {0..9}; do
+        journal="$(publisher_journal "$since")"
+        if grep -E "IN SRV [0-9]+ [0-9]+ 8011 .* successfully probed" >/dev/null <<<"$journal"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "Never saw the kept canary's new SRV verified"
+        echo >&2 "$journal"
+        return 1
+    fi
+    if grep -E "Withdrawing [0-9]+ DNS-SD record" <<<"$journal" >&2; then
+        echo >&2 "The port-only reload sent a goodbye, where the new SRV's announcement replaces the old one"
+        return 1
+    fi
+
+    # Removing the type's last canary must also withdraw its type enumeration PTR, or enumerations
+    # would keep offering a type nothing serves, in the browser's cache and in the publisher's zone.
+    # First make sure the enumeration offers the type at all, or the check below could pass on a PTR
+    # that was never published.
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has _services._dns-sd._udp.local "$service_type.local"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The type enumeration never offered $service_type"
+        resolvectl query -p mdns -t PTR _services._dns-sd._udp.local >&2 || :
+        return 1
+    fi
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- rm /etc/systemd/dnssd/keepbye.dnssd
+    systemd-run -M "$CONTAINER_2" --wait --pipe -- systemctl reload systemd-resolved.service
+
+    ok=0
+    for _ in {0..14}; do
+        if mdns_ptr_answer_has_and_lacks _services._dns-sd._udp.local _testService0._udp.local \
+                "$service_type.local" &&
+           publisher_ptr_answer_has_and_lacks _services._dns-sd._udp.local _testService0._udp.local \
+                "$service_type.local"; then
+            ok=1
+            break
+        fi
+        sleep 1
+    done
+    if [[ "$ok" -ne 1 ]]; then
+        echo >&2 "The type enumeration PTR outlived the last instance of its type"
+        resolvectl query -p mdns -t PTR _services._dns-sd._udp.local >&2 || :
         return 1
     fi
 
