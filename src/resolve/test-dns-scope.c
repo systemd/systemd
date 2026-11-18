@@ -20,6 +20,7 @@
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "resolved-mdns.h"
 #include "socket-util.h"
 #include "tests.h"
 
@@ -37,6 +38,9 @@ _public_ ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags)
 /* NOLINTNEXTLINE(misc-use-internal-linkage) */
 _public_ ssize_t __wrap___sendmsg64(int fd, const struct msghdr *message, int flags);
 
+/* The port of the protocol under test, set by scope_env_setup(). */
+static uint16_t expected_port;
+
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags) {
         const struct sockaddr_in *destination;
 
@@ -46,7 +50,7 @@ ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags) {
 
         ASSERT_NOT_NULL(destination);
         ASSERT_EQ(destination->sin_family, AF_INET);
-        ASSERT_EQ(be16toh(destination->sin_port), LLMNR_PORT);
+        ASSERT_EQ(be16toh(destination->sin_port), expected_port);
         ASSERT_EQ(message->msg_iovlen, (typeof(message->msg_iovlen)) 1);
 
         /* Preserve the datagram bytes, but deliver them only to the local socketpair. */
@@ -59,6 +63,8 @@ ssize_t __wrap___sendmsg64(int fd, const struct msghdr *message, int flags) {
 
 static void scope_env_setup(ScopeEnv *env, DnsProtocol protocol) {
         assert(env);
+
+        expected_port = protocol == DNS_PROTOCOL_LLMNR ? LLMNR_PORT : MDNS_PORT;
 
         *env = (ScopeEnv) {
                 .manager.enable_cache = DNS_CACHE_MODE_YES,
@@ -114,6 +120,81 @@ static DnsResourceRecord* a_rr(const char *name, uint32_t addr) {
         rr->a.in_addr.s_addr = htobe32(addr);
 
         return rr;
+}
+
+static DnsResourceRecord* ptr_rr(const char *name, const char *target) {
+        DnsResourceRecord *rr;
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR, name);
+        ASSERT_NOT_NULL(rr);
+        rr->ttl = 120;
+        ASSERT_NOT_NULL(rr->ptr.name = strdup(target));
+
+        return rr;
+}
+
+static DnsResourceRecord* srv_rr(const char *name) {
+        DnsResourceRecord *rr;
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_SRV, name);
+        ASSERT_NOT_NULL(rr);
+        rr->ttl = 120;
+        rr->srv.port = 80;
+        ASSERT_NOT_NULL(rr->srv.name = strdup("host.local"));
+
+        return rr;
+}
+
+/* Put 'rr' into the scope's zone, established, as the link does with the host's own records: without
+ * goodbyes. */
+static void zone_put_host_record(ScopeEnv *env, DnsResourceRecord *rr) {
+        ASSERT_OK(dns_zone_put_full(&env->scope.zone, &env->scope, rr, /* probe= */ false,
+                                    /* allow_goodbye= */ false));
+}
+
+/* Put 'rr' into the scope's zone, in the given state. */
+static void zone_put_in_state(ScopeEnv *env, DnsResourceRecord *rr, DnsZoneItemState state) {
+        DnsZoneItem *i;
+
+        ASSERT_OK(dns_zone_put(&env->scope.zone, &env->scope, rr, /* probe= */ false));
+        ASSERT_NOT_NULL(i = dns_zone_get(&env->scope.zone, rr));
+        i->state = state;
+}
+
+/* Receive the next datagram the scope sent, as an extracted mDNS packet. */
+static DnsPacket* recv_mdns_packet(ScopeEnv *env) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        ASSERT_OK(dns_packet_new(&p, DNS_PROTOCOL_MDNS, DNS_PACKET_SIZE_MAX, DNS_PACKET_SIZE_MAX));
+        ssize_t n = ASSERT_OK_ERRNO(recv(env->sockets[1], DNS_PACKET_DATA(p), p->allocated, MSG_DONTWAIT));
+        ASSERT_GE(n, (ssize_t) DNS_PACKET_HEADER_SIZE);
+        p->size = (size_t) n;
+        ASSERT_OK(dns_packet_extract(p));
+
+        return TAKE_PTR(p);
+}
+
+/* The datagram must carry a goodbye (TTL 0) for 'rr', with the cache-flush bit iff 'unique'. */
+static void assert_goodbye_for(DnsPacket *p, DnsResourceRecord *rr, bool unique) {
+        DnsAnswerItem *item;
+
+        DNS_ANSWER_FOREACH_ITEM(item, p->answer)
+                if (dns_resource_record_equal(item->rr, rr) > 0) {
+                        ASSERT_EQ(item->rr->ttl, 0u);
+                        ASSERT_EQ(!FLAGS_SET(item->flags, DNS_ANSWER_SHARED_OWNER), unique);
+                        return;
+                }
+
+        log_test_failed("No goodbye for %s in the datagram", dns_resource_record_to_string(rr));
+}
+
+/* The next datagram must be a goodbye for exactly 'rr'. */
+static void assert_goodbye_sent(ScopeEnv *env, DnsResourceRecord *rr, bool unique) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        p = recv_mdns_packet(env);
+        ASSERT_EQ(dns_answer_size(p->answer), 1u);
+        assert_goodbye_for(p, rr, unique);
 }
 
 static void cache_put_from(DnsScope *scope, DnsResourceRecord *rr, const union in_addr_union *owner) {
@@ -322,6 +403,191 @@ TEST(dnssd_service_without_records) {
         ASSERT_TRUE(dns_zone_is_empty(&env.scope.zone));
 
         env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+}
+
+/* A goodbye leaves out the host's own records, as the host outlives its resolver, and records still
+ * probing. Those alone make no goodbye. */
+TEST(dns_scope_shutdown_goodbye) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *host = NULL, *reverse = NULL, *srv = NULL,
+                *probing = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        host = a_rr("host.local", 0xc0000201);
+        reverse = ptr_rr("1.2.0.192.in-addr.arpa", "host.local");
+        srv = srv_rr("a._http._tcp.local");
+        probing = srv_rr("b._http._tcp.local");
+
+        zone_put_host_record(&env, host);
+        zone_put_host_record(&env, reverse);
+        zone_put_in_state(&env, probing, DNS_ZONE_ITEM_PROBING);
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        assert_no_packet(&env);
+
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        assert_goodbye_sent(&env, srv, /* unique= */ true);
+        assert_no_packet(&env);
+
+        /* A goodbye arms no second announcement. */
+        ASSERT_NULL(env.scope.announce_event_source);
+}
+
+/* A PTR goes only with its target: none for an instance that lost its name, whose PTR the winner publishes
+ * too, and none for its type's enumeration PTR while no other instance of the type is left. The enumeration
+ * PTR goes with any instance of the type that goes, also when the zone lists a lost one first. */
+TEST(dns_scope_goodbye_ptr_only_with_its_target) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *types = NULL, *ptr = NULL, *srv = NULL,
+                *ptr_b = NULL, *srv_b = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        types = ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        ptr = ptr_rr("_http._tcp.local", "a._http._tcp.local");
+        srv = srv_rr("a._http._tcp.local");
+        ptr_b = ptr_rr("_http._tcp.local", "b._http._tcp.local");
+        srv_b = srv_rr("b._http._tcp.local");
+        zone_put_in_state(&env, types, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_WITHDRAWN);
+
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        assert_no_packet(&env);
+
+        /* With the instance established, all three go, but nothing of another instance that lost its
+         * name, put last so that the zone lists it first. */
+        zone_put_in_state(&env, ptr_b, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv_b, DNS_ZONE_ITEM_WITHDRAWN);
+        dns_zone_get(&env.scope.zone, srv)->state = DNS_ZONE_ITEM_ESTABLISHED;
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 3u);
+        assert_goodbye_for(p, types, /* unique= */ false);
+        assert_goodbye_for(p, ptr, /* unique= */ false);
+        assert_goodbye_for(p, srv, /* unique= */ true);
+        assert_no_packet(&env);
+
+        /* So do they with an instance being re-verified, e.g. right after a reload: it was announced
+         * before. */
+        p = dns_packet_unref(p);
+        dns_zone_get(&env.scope.zone, srv)->state = DNS_ZONE_ITEM_VERIFYING;
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 3u);
+        assert_goodbye_for(p, types, /* unique= */ false);
+        assert_goodbye_for(p, ptr, /* unique= */ false);
+        assert_no_packet(&env);
+
+        /* An announcement still leaves it out until it is verified. */
+        p = dns_packet_unref(p);
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ false));
+        p = recv_mdns_packet(&env);
+        ASSERT_TRUE(dns_answer_contains(p->answer, ptr));
+        ASSERT_FALSE(dns_answer_contains(p->answer, srv));
+        assert_no_packet(&env);
+}
+
+/* Nor does anything at a name that lost a conflict while part of it is still established, e.g. the TXT of
+ * an instance whose SRV alone probed again, after a reload changed the port, and lost: the name is the
+ * winner's now, and so are the PTRs to it. */
+TEST(dns_scope_goodbye_leaves_out_a_name_that_lost) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *types = NULL, *ptr = NULL, *srv = NULL,
+                *txt = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        types = ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        ptr = ptr_rr("_http._tcp.local", "printer._http._tcp.local");
+        srv = srv_rr("printer._http._tcp.local");
+        ASSERT_NOT_NULL(txt = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_TXT,
+                                                           "printer._http._tcp.local"));
+        txt->ttl = 120;
+        ASSERT_OK(dns_txt_item_new_empty(&txt->txt.items));
+        zone_put_in_state(&env, types, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_WITHDRAWN);
+        zone_put_in_state(&env, txt, DNS_ZONE_ITEM_ESTABLISHED);
+
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        assert_no_packet(&env);
+}
+
+/* The shutdown goodbye does not wait for a probe still under way, e.g. of a service registered a moment ago:
+ * it carries only records that passed probing, and holding it back would leave them in peer caches for their
+ * full TTL. Nor does it add the type enumeration PTRs that an announcement adds, which carry a positive
+ * TTL. */
+TEST(dns_scope_shutdown_goodbye_does_not_wait_for_probes) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ptr = NULL, *srv = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        DnsTransaction *t;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        ptr = ptr_rr("_http._tcp.local", "a._http._tcp.local");
+        srv = srv_rr("a._http._tcp.local");
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+
+        ASSERT_NOT_NULL(key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_ANY, "b._http._tcp.local"));
+        ASSERT_OK(dns_transaction_new(&t, &env.scope, key, /* bypass= */ NULL,
+                                      SD_RESOLVED_NO_CACHE|SD_RESOLVED_NO_ZONE));
+        t->probing = true;
+        t->state = DNS_TRANSACTION_PENDING;
+
+        ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
+        p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 2u);
+        assert_goodbye_for(p, ptr, /* unique= */ false);
+        assert_goodbye_for(p, srv, /* unique= */ true);
+        assert_no_packet(&env);
+}
+
+/* An exit sends the goodbyes, on every mDNS scope, from the exit handler, which the exiting event loop runs
+ * before it finishes, so that they still go out, and without the host's own records. */
+TEST(on_mdns_exit) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *host = NULL, *srv = NULL;
+        DnssdRegisteredService s = {
+                .id = (char*) "printer",
+                .manager = &env.manager,
+        };
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        Link other_link = {
+                .manager = &env.manager,
+                .ifindex = 2,
+        };
+        DnsScope other = {
+                .manager = &env.manager,
+                .link = &other_link,
+                .protocol = DNS_PROTOCOL_MDNS,
+                .family = AF_INET,
+                .cache.cache_max = DEFAULT_CACHE_MAX,
+        };
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &other);
+        LIST_PREPEND(scopes, env.manager.dns_scopes, &env.scope);
+        host = a_rr("host.local", 0xc0000201);
+        s.srv_rr = srv = srv_rr("printer._http._tcp.local");
+        ASSERT_OK(hashmap_ensure_put(&env.manager.dnssd_registered_services, &string_hash_ops, s.id, &s));
+        zone_put_host_record(&env, host);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+        ASSERT_OK(dns_zone_put(&other.zone, &other, srv, /* probe= */ false));
+
+        /* Registered as manager_new() does, and run by the loop on its way out. */
+        ASSERT_OK(sd_event_add_exit(env.manager.event, /* ret= */ NULL, on_mdns_exit, &env.manager));
+        ASSERT_OK(sd_event_exit(env.manager.event, /* code= */ 0));
+        ASSERT_OK(sd_event_loop(env.manager.event));
+        ASSERT_EQ(sd_event_get_state(env.manager.event), SD_EVENT_FINISHED);
+        assert_goodbye_sent(&env, srv, /* unique= */ true);
+        assert_goodbye_sent(&env, srv, /* unique= */ true);
+        assert_no_packet(&env);
+
+        dns_zone_flush(&other.zone);
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &other);
+        LIST_REMOVE(scopes, env.manager.dns_scopes, &env.scope);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
