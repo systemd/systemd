@@ -59,6 +59,11 @@ typedef struct DnsScope {
          * until then. */
         usec_t mdns_goodbye_until;
 
+        /* Our records that another mDNS responder sent with a short TTL, to be announced again (RFC 6762
+         * section 6.6). */
+        DnsAnswer *mdns_pending_refresh;
+        sd_event_source *mdns_refresh_event_source;
+
         RateLimit ratelimit;
 
         usec_t resend_timeout;
