@@ -11,6 +11,10 @@
 /* The max TTL for stale data is set to 30 seconds. See RFC 8767, Section 6. */
 #define CACHE_STALE_TTL_MAX_USEC (30 * USEC_PER_SEC)
 
+/* We never keep any item longer than 2h in our cache unless StaleRetentionSec is greater than zero.
+ * Anything that derives a schedule from a cached record's lifetime has to apply the same cap. */
+#define CACHE_TTL_MAX_USEC (2 * USEC_PER_HOUR)
+
 typedef struct DnsCache {
         Hashmap *by_key;
         Prioq *by_expiry;
