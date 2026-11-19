@@ -25,6 +25,8 @@
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
 #include "resolved-mdns.h"
+#include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -2963,12 +2965,38 @@ TEST(dnssd_rename_after_a_trailing_escape) {
         env.manager.mdns_hostname = mfree(env.manager.mdns_hostname);
 }
 
+/* A real zone holds what its PTRs lead to, and a refresh, like a goodbye, carries a PTR only with its target.
+ * Put an established record under each PTR target that the zone lacks, an SRV for a DNS-SD instance and an
+ * A record for a host, so that the refresh tests can set up the PTRs alone. */
+static void zone_put_ptr_targets(DnsScope *scope) {
+        _cleanup_strv_free_ char **targets = NULL;
+        DnsZoneItem *z;
+
+        HASHMAP_FOREACH(z, scope->zone.by_key)
+                LIST_FOREACH(by_key, i, z)
+                        if (i->rr->key->type == DNS_TYPE_PTR &&
+                            !hashmap_contains(scope->zone.by_name, i->rr->ptr.name))
+                                ASSERT_OK(strv_extend(&targets, i->rr->ptr.name));
+
+        STRV_FOREACH(t, targets) {
+                _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+
+                if (hashmap_contains(scope->zone.by_name, *t))
+                        continue;
+
+                rr = endswith(*t, "._tcp.local") || endswith(*t, "._udp.local") ? srv_rr(*t) :
+                                                                                     a_rr(*t, 0xc0000201);
+                ASSERT_OK(dns_zone_put(&scope->zone, scope, rr, /* probe= */ false));
+        }
+}
+
 /* Another responder, 192.0.2.2, multicasts a copy of 'rr' with the given TTL, which 'scope' receives. */
 static void receive_copy_on(DnsScope *scope, DnsResourceRecord *rr, uint32_t ttl) {
         _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *copy = NULL;
         _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
         union in_addr_union sender = { .in.s_addr = htobe32(0xc0000202) };
 
+        zone_put_ptr_targets(scope);
         ASSERT_NOT_NULL(copy = dns_resource_record_copy(rr));
         copy->ttl = ttl;
         p = make_reply(DNS_PROTOCOL_MDNS, copy, &sender);
@@ -3016,6 +3044,7 @@ static void receive_response(
         p->sender.in.s_addr = htobe32(0xc0000202);
         p->destination.in = MDNS_MULTICAST_IPV4_ADDRESS;
 
+        zone_put_ptr_targets(&env->scope);
         dns_scope_check_conflicts(&env->scope, p);
 }
 
@@ -3039,6 +3068,7 @@ static void receive_copy_from_to(
         p = make_reply(env->scope.protocol, copy, &s);
         p->family = family;
         p->destination = d;
+        zone_put_ptr_targets(&env->scope);
         dns_scope_check_conflicts(&env->scope, p);
 }
 
@@ -3264,11 +3294,12 @@ TEST(dns_scope_check_conflicts_mdns_refresh_suppressed_by_our_ttl) {
 }
 
 /* Only what the zone has established is refreshed: nothing being verified, and nothing removed from the
- * zone, or withdrawn, before the refresh is due. */
+ * zone, or withdrawn, before the refresh is due. The type's enumeration PTR goes out as long as another
+ * instance of the type stays. */
 TEST(dns_scope_check_conflicts_mdns_refresh_only_established_records) {
         _cleanup_(scope_env_teardown) ScopeEnv env = {};
         _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *verifying = NULL, *ptr = NULL,
-                *withdrawn = NULL, *enumeration = NULL;
+                *withdrawn = NULL, *enumeration = NULL, *kept = NULL;
         DnsZoneItem *i;
 
         scope_env_setup(&env, DNS_PROTOCOL_MDNS);
@@ -3281,9 +3312,11 @@ TEST(dns_scope_check_conflicts_mdns_refresh_only_established_records) {
         ptr = ptr_rr("_http._tcp.local", "shared._http._tcp.local");
         withdrawn = ptr_rr("_http._tcp.local", "withdrawn._http._tcp.local");
         enumeration = ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        kept = ptr_rr("_http._tcp.local", "kept._http._tcp.local");
         zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
         zone_put_in_state(&env, withdrawn, DNS_ZONE_ITEM_ESTABLISHED);
         zone_put_in_state(&env, enumeration, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, kept, DNS_ZONE_ITEM_ESTABLISHED);
         receive_copy(&env, ptr, /* ttl= */ 0);
         receive_copy(&env, withdrawn, /* ttl= */ 0);
         receive_copy(&env, enumeration, /* ttl= */ 0);
@@ -3605,6 +3638,62 @@ TEST(dns_scope_check_conflicts_mdns_refresh_delay_spread) {
         /* sd-event's default accuracy would let the timer fire up to 250 ms late. */
         ASSERT_OK(sd_event_source_get_time_accuracy(env.scope.mdns_refresh_event_source, &accuracy));
         ASSERT_LE(accuracy, USEC_PER_MSEC);
+}
+
+/* During the stop's grace second, a refresh queued before it stays unsent: the shutdown goodbyes took the
+ * record back. */
+TEST(dns_scope_check_conflicts_mdns_refresh_not_during_the_stop_hold) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ptr = NULL, *srv = NULL;
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        ptr = ptr_rr("_http._tcp.local", "shared._http._tcp.local");
+        srv = srv_rr("shared._http._tcp.local");
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+
+        receive_copy(&env, ptr, /* ttl= */ 0);
+        ASSERT_TRUE(refresh_armed(&env));
+
+        env.manager.mdns_shutting_down = true;
+        run_until_refresh(&env);
+        assert_no_packet(&env);
+}
+
+/* A PTR whose target lost a conflict is not refreshed, nor is the type's enumeration PTR that leads to it:
+ * the winner holds the name, and the rename takes ours away. Neither when the goodbye comes after the
+ * conflict, nor when the conflict comes while the refresh waits. */
+TEST(dns_scope_check_conflicts_mdns_refresh_not_for_a_lost_name) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ptr = NULL, *types = NULL, *srv = NULL;
+
+        ptr = ptr_rr("_http._tcp.local", "lost._http._tcp.local");
+        types = ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        srv = srv_rr("lost._http._tcp.local");
+
+        for (unsigned conflict_first = 0; conflict_first < 2; conflict_first++) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                DnsResourceRecord *rr;
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                FOREACH_ARGUMENT(rr, ptr, types, srv)
+                        zone_put_in_state(&env, rr, DNS_ZONE_ITEM_ESTABLISHED);
+
+                if (conflict_first)
+                        dns_zone_get(&env.scope.zone, srv)->state = DNS_ZONE_ITEM_WITHDRAWN;
+
+                receive_copy(&env, ptr, /* ttl= */ 0);
+                receive_copy(&env, types, /* ttl= */ 0);
+
+                if (conflict_first) {
+                        ASSERT_TRUE(dns_answer_isempty(env.scope.mdns_pending_refresh));
+                        continue;
+                }
+
+                ASSERT_EQ(dns_answer_size(env.scope.mdns_pending_refresh), 2u);
+                dns_zone_get(&env.scope.zone, srv)->state = DNS_ZONE_ITEM_WITHDRAWN;
+                run_until_refresh(&env);
+                assert_no_packet(&env);
+        }
 }
 
 /* A scope that goes away, e.g. with its link, takes a pending refresh with it. */
