@@ -40,6 +40,10 @@ executables += [
                 ],
         },
         test_template + {
+                'sources' : files('test-machine.c'),
+                'objects' : ['systemd-machined'],
+        },
+        test_template + {
                 'sources' : files('test-machine-tables.c'),
                 'objects' : ['systemd-machined'],
                 'dependencies': threads,
