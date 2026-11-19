@@ -378,6 +378,96 @@ int uapi16_features_build_json(ManifestField features, sd_json_variant **ret) {
         return sd_json_variant_new_array_strv(ret, l);
 }
 
+static const struct {
+        const char *field;
+        ManifestField feature;
+} feature_field_table[] = {
+        { "mode",                  MANIFEST_FIELD_MODE              },
+        { "uid",                   MANIFEST_FIELD_UID               },
+        { "gid",                   MANIFEST_FIELD_GID               },
+        { "userName",              MANIFEST_FIELD_USER_NAME         },
+        { "groupName",             MANIFEST_FIELD_GROUP_NAME        },
+        { "size",                  MANIFEST_FIELD_SIZE              },
+        { "sha256",                MANIFEST_FIELD_HASH              },
+        { "major",                 MANIFEST_FIELD_DEVICE            },
+        { "minor",                 MANIFEST_FIELD_DEVICE            },
+        { "inodeToken",            MANIFEST_FIELD_HARDLINK          },
+        { "mTimeNSec",             MANIFEST_FIELD_MTIME             },
+        { "flagAppendOnly",        MANIFEST_FIELD_FLAG_APPEND_ONLY  },
+        { "flagImmutable",         MANIFEST_FIELD_FLAG_IMMUTABLE    },
+        { "flagNoAtime",           MANIFEST_FIELD_FLAG_NO_ATIME     },
+        { "flagNoCow",             MANIFEST_FIELD_FLAG_NO_COW       },
+        { "flagNoDump",            MANIFEST_FIELD_FLAG_NO_DUMP      },
+        { "readOnly",              MANIFEST_FIELD_READ_ONLY         },
+        { "flagHidden",            MANIFEST_FIELD_FLAG_HIDDEN       },
+        { "flagSystem",            MANIFEST_FIELD_FLAG_SYSTEM       },
+        { "flagArchive",           MANIFEST_FIELD_FLAG_ARCHIVE      },
+        { "fsUUID",                MANIFEST_FIELD_FS_UUID           },
+        { "fsLabel",               MANIFEST_FIELD_FS_LABEL          },
+        { "fatSerial",             MANIFEST_FIELD_FAT_SERIAL        },
+        { "gptLabel",              MANIFEST_FIELD_GPT_LABEL         },
+        { "gptUuid",               MANIFEST_FIELD_GPT_UUID          },
+        { "gptTypeUuid",           MANIFEST_FIELD_GPT_TYPE_UUID     },
+        { "gptDiskUuid",           MANIFEST_FIELD_GPT_DISK_UUID     },
+        { "gptFlags",              MANIFEST_FIELD_GPT_FLAGS         },
+        { "gptFlagNoAuto",         MANIFEST_FIELD_GPT_FLAG_NO_AUTO  },
+        { "gptFlagGrowFileSystem", MANIFEST_FIELD_GPT_FLAG_GROWFS   },
+};
+
+int uapi16_object_json_strip_features(sd_json_variant **v, ManifestField keep) {
+        int r;
+
+        assert(v);
+
+        /* Removes the fields of all features not listed in 'keep' from the JSON file object, so that it may
+         * be placed in a manifest that declares only these features. This is what the specification asks
+         * for when combining manifests that declare different features. Note that the "symlink" and
+         * "user-xattr" features only cover part of the "contents" and "extendedAttributes" fields. */
+
+        if (!sd_json_variant_is_object(*v))
+                return -EINVAL;
+
+        _cleanup_strv_free_ char **remove = NULL;
+        size_t n_remove = 0;
+        FOREACH_ELEMENT(i, feature_field_table)
+                if (!FLAGS_SET(keep, i->feature) && sd_json_variant_by_key(*v, i->field))
+                        if (strv_extend_with_size(&remove, &n_remove, i->field) < 0)
+                                return -ENOMEM;
+
+        /* The "symlink" feature covers the "contents" field of symlinks only */
+        if (!FLAGS_SET(keep, MANIFEST_FIELD_SYMLINK) &&
+            streq_ptr(sd_json_variant_string(sd_json_variant_by_key(*v, "type")), "lnk") &&
+            sd_json_variant_by_key(*v, "contents"))
+                if (strv_extend_with_size(&remove, &n_remove, "contents") < 0)
+                        return -ENOMEM;
+
+        r = sd_json_variant_filter(v, remove);
+        if (r < 0)
+                return r;
+
+        /* The "user-xattr" feature covers the "user" namespace of the "extendedAttributes" field only */
+        if (!FLAGS_SET(keep, MANIFEST_FIELD_USER_XATTR)) {
+                sd_json_variant *x = sd_json_variant_by_key(*v, "extendedAttributes");
+
+                if (sd_json_variant_by_key(x, "user")) {
+                        _cleanup_(sd_json_variant_unrefp) sd_json_variant *y = sd_json_variant_ref(x);
+
+                        r = sd_json_variant_filter(&y, STRV_MAKE("user"));
+                        if (r < 0)
+                                return r;
+
+                        if (sd_json_variant_is_blank_object(y))
+                                r = sd_json_variant_filter(v, STRV_MAKE("extendedAttributes"));
+                        else
+                                r = sd_json_variant_set_field(v, "extendedAttributes", y);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        return 0;
+}
+
 static int json_dispatch_features(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
         ManifestField *f = ASSERT_PTR(userdata);
 

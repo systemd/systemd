@@ -56,6 +56,9 @@ typedef enum Uapi16Validity {
 /* Builds the JSON array for the "features" field, sorted as the specification recommends */
 int uapi16_features_build_json(ManifestField features, sd_json_variant **ret);
 
+/* Removes the fields of all features not listed in 'keep' from a JSON file object */
+int uapi16_object_json_strip_features(sd_json_variant **v, ManifestField keep);
+
 /* The ordering of file objects a manifest declares in the "order" field of its root file object */
 typedef enum Uapi16Order {
         UAPI16_ORDER_CODEPOINT,
