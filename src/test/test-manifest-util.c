@@ -1561,6 +1561,54 @@ TEST(uapi16_dispatch_features) {
         ASSERT_STREQ(s, "[]");
 }
 
+static void test_strip_features_one(const char *in, ManifestField keep, const char *expected) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *w = NULL;
+
+        ASSERT_OK(sd_json_parse(in, /* flags= */ 0, &v, /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+        ASSERT_OK(sd_json_parse(expected, /* flags= */ 0, &w, /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+        ASSERT_OK(uapi16_object_json_strip_features(&v, keep));
+        ASSERT_TRUE(sd_json_variant_equal(v, w));
+}
+
+TEST(uapi16_object_json_strip_features) {
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"size\":3,\"uid\":0,\"userName\":\"root\",\"inodeToken\":1,\"readOnly\":true,\"gptLabel\":\"x\",\"validity\":\"good\"}",
+                        MANIFEST_FIELD_SIZE|MANIFEST_FIELD_UID,
+                        "{\"name\":\"a\",\"size\":3,\"uid\":0,\"validity\":\"good\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"size\":3}",
+                        _MANIFEST_FIELD_ALL,
+                        "{\"name\":\"a\",\"size\":3}");
+
+        /* Only the targets of symlinks are covered by the "symlink" feature */
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"type\":\"lnk\",\"contents\":[{\"literal\":\"eA==\"}]}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"type\":\"lnk\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"contents\":[{\"file\":\"b\"}]}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"contents\":[{\"file\":\"b\"}]}");
+
+        /* Only the "user" namespace is covered by the "user-xattr" feature */
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\"}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}},\"foo\":{}}}",
+                        /* keep= */ 0,
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"foo\":{}}}");
+        test_strip_features_one(
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}",
+                        MANIFEST_FIELD_USER_XATTR,
+                        "{\"name\":\"a\",\"extendedAttributes\":{\"user\":{\"x\":{\"text\":\"y\"}}}}");
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        ASSERT_OK(sd_json_variant_new_string(&v, "foo"));
+        ASSERT_ERROR(uapi16_object_json_strip_features(&v, /* keep= */ 0), EINVAL);
+}
+
 static int take_object(Uapi16Object *o, size_t index, void *userdata) {
         /* Handlers may take possession of the objects, which must not affect how the remaining objects are
          * parsed, even though the root object declares properties that govern them */
