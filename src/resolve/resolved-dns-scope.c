@@ -1432,6 +1432,20 @@ static void dns_scope_mdns_add_refresh(DnsScope *scope, DnsAnswer **answer, DnsZ
         }
 }
 
+/* Whether the zone item's record may go out in a refresh: only while it is established, and a PTR only with
+ * its target, as for a goodbye. After a lost conflict, the PTRs of the instance and its type stay
+ * established until the rename, but the winner holds the name: refreshing them would keep a PTR in peer
+ * caches that leads nowhere once the rename takes ours away. */
+static bool dns_scope_mdns_refreshable(DnsScope *scope, const DnsZoneItem *i) {
+        assert(scope);
+
+        if (!i || i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                return false;
+
+        return i->rr->key->type != DNS_TYPE_PTR ||
+                dns_zone_ptr_target_established(&scope->zone, i->rr->ptr.name);
+}
+
 static int on_mdns_refresh(sd_event_source *s, usec_t usec, void *userdata) {
         _cleanup_(dns_answer_unrefp) DnsAnswer *pending = NULL, *answer = NULL, *waiting = NULL;
         DnsScope *scope = ASSERT_PTR(userdata);
@@ -1449,10 +1463,10 @@ static int on_mdns_refresh(sd_event_source *s, usec_t usec, void *userdata) {
                 DnsZoneItem *i;
                 usec_t due;
 
-                /* Send only what the zone still has established: a record may have been withdrawn, or be
-                 * under verification again, by now. */
+                /* Send only what may still go out: a record may have been withdrawn, be under
+                 * verification again, or have lost its PTR target by now. */
                 i = dns_zone_get(&scope->zone, item->rr);
-                if (!i || i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                if (!dns_scope_mdns_refreshable(scope, i))
                         continue;
 
                 /* An earlier record of its unique RRset has taken it along already. */
@@ -1519,7 +1533,7 @@ static void dns_scope_mdns_check_ttl(DnsScope *scope, DnsResourceRecord *rr) {
         assert(rr);
 
         i = dns_zone_get(&scope->zone, rr);
-        if (!i || i->state != DNS_ZONE_ITEM_ESTABLISHED)
+        if (!dns_scope_mdns_refreshable(scope, i))
                 return;
 
         /* With at least our TTL, the other responder did what our refresh would do, so ours is dropped
