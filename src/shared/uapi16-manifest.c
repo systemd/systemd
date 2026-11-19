@@ -2000,7 +2000,9 @@ int uapi16_manifest_read(
         bool signature_seen = false, signature_supported_seen = false, signature_verified = false, trailer_seen = false;
         _cleanup_free_ char *unsupported_mechanism = NULL;
         _cleanup_(iovec_done) struct iovec buffer = {};
-        _cleanup_(uapi16_object_done) Uapi16Object root = UAPI16_OBJECT_NULL;
+        /* The manifest-wide properties declared by the root object, which govern the other objects. Only
+         * these are copied over, since the handler may take possession of the fields of the root object. */
+        Uapi16Object root = UAPI16_OBJECT_NULL;
         _cleanup_(uapi16_placement_done) Uapi16Placement placement = {};
         size_t n_objects = 0;
         for (;; n_objects++) {
@@ -2097,21 +2099,22 @@ int uapi16_manifest_read(
 
                 assert_se(iovec_consume(&buffer, bytes));
 
-                /* The root object is kept around for the whole manifest, as it declares manifest-wide
-                 * properties that govern the other objects */
                 _cleanup_(uapi16_object_done) Uapi16Object object = UAPI16_OBJECT_NULL;
-                Uapi16Object *o = n_objects == 0 ? &root : &object;
-                r = dispatch_uapi16_object(v, n_objects == 0 ? NULL : &root, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, o);
+                r = dispatch_uapi16_object(v, n_objects == 0 ? NULL : &root, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, &object);
                 if (r < 0)
                         return r;
 
-                if (n_objects > 0) {
-                        r = uapi16_placement_check(&placement, &root, o);
+                if (n_objects == 0) {
+                        root.features = object.features;
+                        root.order = object.order;
+                        root.complete = object.complete;
+                } else {
+                        r = uapi16_placement_check(&placement, &root, &object);
                         if (r < 0)
                                 return r;
                 }
 
-                r = handler(o, n_objects, userdata);
+                r = handler(&object, n_objects, userdata);
                 if (r < 0)
                         return r;
         }

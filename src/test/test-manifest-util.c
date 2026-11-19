@@ -1561,7 +1561,11 @@ TEST(uapi16_dispatch_features) {
         ASSERT_STREQ(s, "[]");
 }
 
-static int ignore_object(Uapi16Object *o, size_t index, void *userdata) {
+static int take_object(Uapi16Object *o, size_t index, void *userdata) {
+        /* Handlers may take possession of the objects, which must not affect how the remaining objects are
+         * parsed, even though the root object declares properties that govern them */
+        Uapi16Object taken = TAKE_GENERIC(*o, Uapi16Object, UAPI16_OBJECT_NULL);
+        uapi16_object_done(&taken);
         return 0;
 }
 
@@ -1584,7 +1588,7 @@ static int read_records(const char *root_fields, char * const *names) {
         ASSERT_NOT_NULL(strextend(&buf, "\x1e{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n"));
 
         ASSERT_NOT_NULL(f = fmemopen_unlocked(buf, strlen(buf), "r"));
-        return uapi16_manifest_read(f, /* certificates= */ NULL, /* n_certificates= */ 0, ignore_object, /* userdata= */ NULL);
+        return uapi16_manifest_read(f, /* certificates= */ NULL, /* n_certificates= */ 0, take_object, /* userdata= */ NULL);
 }
 
 TEST(uapi16_manifest_read_placement) {
@@ -1640,6 +1644,9 @@ TEST(uapi16_manifest_read_placement) {
         ASSERT_ERROR(read_records(",\"complete\":\"no-dir\",\"order\":\"codepoint\"", STRV_MAKE("a/x", "b", "a/y")), EBADMSG);
         ASSERT_ERROR(read_records(",\"complete\":\"no\",\"order\":\"codepoint\"", STRV_MAKE("a/x", "a/x")), EBADMSG);
         ASSERT_ERROR(read_records(",\"complete\":4711", STRV_EMPTY), EINVAL);
+
+        /* The declared features govern all objects, too */
+        ASSERT_OK(read_records(",\"features\":[\"size\"],\"order\":\"codepoint\"", STRV_MAKE("a/", "a/x", "b")));
 }
 
 static bool try_set_special_xattr(int dir_fd, const char *name) {
