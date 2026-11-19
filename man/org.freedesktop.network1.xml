@@ -589,6 +589,7 @@ $ gdbus introspect --system \
 
   <refsect1>
     <title>History</title>
+    <para>The <interfacename>org.freedesktop.network1</interfacename> D-Bus API was added in version 219.</para>
     <refsect2>
       <title>DHCPv4 Client Object</title>
       <para><varname>State</varname> was added in version 255.</para>
