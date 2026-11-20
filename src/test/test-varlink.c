@@ -884,7 +884,7 @@ TEST(notify_then_error) {
         ASSERT_OK(sd_event_loop(e));
 }
 
-static void test_method_flags_one(const char *flags, bool valid) {
+static void test_method_flags_one(const char *flags, int expected_error) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *v = NULL;
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
@@ -902,10 +902,15 @@ static void test_method_flags_one(const char *flags, bool valid) {
 
         while ((r = sd_varlink_process(v)) > 0)
                 ;
-        ASSERT_EQ(r, valid ? 0 : -EINVAL);
-        ASSERT_EQ(sd_varlink_is_connected(v), valid);
+        ASSERT_EQ(r, -expected_error);
 
-        if (valid) {
+        /* JSON parse errors schedule disconnection instead of closing the connection immediately. */
+        if (expected_error != 0)
+                while (sd_varlink_is_connected(v))
+                        ASSERT_OK_POSITIVE(sd_varlink_process(v));
+        ASSERT_EQ(sd_varlink_is_connected(v), expected_error == 0);
+
+        if (expected_error == 0) {
                 char buffer[4096];
                 ssize_t n = ASSERT_OK_ERRNO(recv(fds[1], buffer, sizeof(buffer), MSG_DONTWAIT));
                 ASSERT_GT(n, 0);
@@ -922,11 +927,17 @@ TEST(method_flags) {
                        "\"more\":true,\"oneway\":false",
                        "\"oneway\":false,\"more\":true",
                        "\"more\":false,\"oneway\":false")
-                test_method_flags_one(flags, /* valid= */ true);
+                test_method_flags_one(flags, /* expected_error= */ 0);
 
         FOREACH_STRING(flags,
                        "\"more\":true,\"oneway\":true",
                        "\"oneway\":true,\"more\":true",
+                       "\"more\":null",
+                       "\"more\":1")
+                test_method_flags_one(flags, EINVAL);
+
+        /* Duplicate flags are rejected by method dispatch, not the JSON parser. */
+        FOREACH_STRING(flags,
                        "\"oneway\":false,\"oneway\":false",
                        "\"oneway\":false,\"oneway\":true",
                        "\"oneway\":true,\"oneway\":false",
@@ -934,10 +945,8 @@ TEST(method_flags) {
                        "\"more\":false,\"more\":false",
                        "\"more\":false,\"more\":true",
                        "\"more\":true,\"more\":false",
-                       "\"more\":true,\"more\":true",
-                       "\"more\":null",
-                       "\"more\":1")
-                test_method_flags_one(flags, /* valid= */ false);
+                       "\"more\":true,\"more\":true")
+                test_method_flags_one(flags, EINVAL);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
