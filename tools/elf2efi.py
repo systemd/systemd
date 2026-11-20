@@ -42,6 +42,7 @@ from ctypes import (
 from elftools.elf.constants import SH_FLAGS
 from elftools.elf.elffile import ELFFile
 from elftools.elf.enums import (
+    ENUM_DT_FLAGS,
     ENUM_DT_FLAGS_1,
     ENUM_RELOC_TYPE_AARCH64,
     ENUM_RELOC_TYPE_ARM,
@@ -52,6 +53,7 @@ from elftools.elf.relocation import (
     Relocation as ElfRelocation,
     RelocationTable as ElfRelocationTable,
 )
+from elftools.elf.sections import Section as ElfSection
 
 
 class PeCoffHeader(LittleEndianStructure):
@@ -257,6 +259,35 @@ class BadSectionError(ValueError):
     "One of the sections is in a bad state"
 
 
+def is_x86_reserved_got(file: ELFFile, elf_s: ElfSection) -> bool:
+    if file['e_machine'] not in ('EM_386', 'EM_X86_64'):
+        return False
+    word_size = file.elfclass // 8
+    if elf_s['sh_size'] != 3 * word_size:
+        return False
+
+    dynamic = file.get_section_by_name('.dynamic')
+    if dynamic is None:
+        return False
+    if any(tag['d_tag'] in ('DT_NEEDED', 'DT_JMPREL') for tag in dynamic.iter_tags()):
+        return False
+    if not any(
+        tag['d_val'] & ENUM_DT_FLAGS['DF_BIND_NOW'] for tag in dynamic.iter_tags('DT_FLAGS')
+    ):
+        return False
+
+    # With immediate binding GNU ld folds the three reserved .got.plt words into .got.
+    if elf_s.data() != dynamic['sh_addr'].to_bytes(word_size, byteorder='little') + bytes(2 * word_size):
+        return False
+
+    start = elf_s['sh_addr']
+    return not any(
+        start <= reloc['r_offset'] < start + elf_s['sh_size']
+        for table in dynamic.get_relocation_tables().values()
+        for reloc in table.iter_relocations()
+    )
+
+
 def iter_copy_sections(elf: ELFFile) -> typing.Iterator[PeSection]:
     pe_s = None
 
@@ -280,11 +311,10 @@ def iter_copy_sections(elf: ELFFile) -> typing.Iterator[PeSection]:
             or elf_s["sh_size"] == 0
         ):
             continue
-        if elf_s["sh_type"] not in ["SHT_PROGBITS", "SHT_NOBITS"]:
-            raise BadSectionError(f"Unknown section {elf_s.name} with type {elf_s['sh_type']}")
-        if elf_s.name == '.got':
-            # FIXME: figure out why those sections are inserted
-            print("WARNING: Non-empty .got section", file=sys.stderr)
+        if elf_s['sh_type'] not in ['SHT_PROGBITS', 'SHT_NOBITS']:
+            raise BadSectionError(f'Unknown section {elf_s.name} with type {elf_s["sh_type"]}')
+        if elf_s.name == '.got' and not is_x86_reserved_got(elf, elf_s):
+            print('WARNING: Non-empty .got section', file=sys.stderr)
 
         if elf_s["sh_flags"] & SH_FLAGS.SHF_EXECINSTR:
             rwx = PE_CHARACTERISTICS_RX
