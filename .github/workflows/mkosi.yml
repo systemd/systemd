@@ -41,15 +41,20 @@ on:
       - "!.**"
       - ".github/workflows/mkosi.yml"
 
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   ci:
+    if: github.event_name != 'pull_request_target'
     runs-on: ${{ matrix.runner }}
-    concurrency:
-      group: ${{ github.workflow }}-${{ matrix.distro }}-${{ matrix.release }}-${{ github.ref }}-${{ matrix.runner }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:

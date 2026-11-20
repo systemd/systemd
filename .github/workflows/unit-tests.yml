@@ -22,16 +22,20 @@ on:
       - '.github/workflows/*.cross'
       - '.github/workflows/requirements.txt'
       - '.github/workflows/unit-tests.*'
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name == 'pull_request'
     runs-on: ${{ matrix.runner }}
-    concurrency:
-      group: ${{ github.workflow }}-${{ matrix.run_phase }}-${{ matrix.cross_arch || 'native' }}-${{ github.ref }}-${{ matrix.runner }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
