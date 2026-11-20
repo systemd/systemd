@@ -1,0 +1,536 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Network.Link"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Network.Link</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Network.Link</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Network.Link</refname>
+    <refpurpose>Query and control a network link</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Network.Link</interfacename> is part of the systemd Varlink API. This is
+    underdocumented, a contribution is welcome to expand this description.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Network.Link">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Network.Link
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPv6ClientState(
+	stopped,
+	information_request,
+	solicitation,
+	request,
+	bound,
+	renew,
+	rebind,
+	stopping
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LinkState(
+	pending,
+	initialized,
+	configuring,
+	configured,
+	unmanaged,
+	failed,
+	linger
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LinkConfiguringReason(
+	traffic_control,
+	link_layer,
+	activation,
+	stacked_netdevs,
+	static_addresses,
+	static_address_labels,
+	static_bridge_fdb,
+	static_bridge_mdb,
+	static_neighbors,
+	static_neighbor_proxy,
+	static_nexthops,
+	static_routes,
+	static_routing_policy_rules,
+	sr_iov,
+	bearer,
+	ipv6ll,
+	static_address_not_ready,
+	dhcp4_6rd,
+	dhcp4_6rd_prefix,
+	dhcp6_pd,
+	dhcp6_pd_prefix,
+	dynamic_addressing
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LinkAddressState(
+	off,
+	degraded,
+	routable
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LinkOnlineState(
+	offline,
+	partial,
+	online
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LinkRequiredAddressFamily(
+	any,
+	ipv4,
+	ipv6,
+	both
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Address(
+	Family: int,
+	Address: []int,
+	AddressString: string,
+	Peer: ?[]int,
+	PeerString: ?string,
+	PrefixLength: int,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string,
+	Broadcast: ?[]int,
+	BroadcastString: ?string,
+	Scope: ?int,
+	ScopeString: ?string,
+	Flags: ?int,
+	FlagsString: ?string,
+	Label: ?string,
+	PreferredLifetimeUSec: ?int,
+	PreferredLifetimeUsec: ?int,
+	ValidLifetimeUSec: ?int,
+	ValidLifetimeUsec: ?int,
+	ConfigState: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BitRates(
+	TxBitRate: int,
+	RxBitRate: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPLease(
+	LeaseTimestampUSec: ?int,
+	Timeout1USec: ?int,
+	Timeout2USec: ?int,
+	Hostname: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPServer(
+	PoolOffset: int,
+	PoolSize: int,
+	Leases: ?[]DHCPServerLease,
+	StaticLeases: ?[]DHCPServerLease
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPServerLease(
+	ClientId: ?[]int,
+	Address: ?[]int,
+	AddressString: ?string,
+	Hostname: ?string,
+	HardwareAddressType: ?int,
+	HardwareAddressLength: ?int,
+	HardwareAddress: ?[]int,
+	ExpirationUSec: ?int,
+	ExpirationRealtimeUSec: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPv6Client(
+	State: ?DHCPv6ClientState,
+	Lease: ?DHCPLease,
+	Prefixes: ?[]DHCPv6ClientPD,
+	VendorSpecificOptions: ?[]DHCPv6ClientVendorOption,
+	DUID: []int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPv6ClientPD(
+	Prefix: ?[]int,
+	PrefixString: ?string,
+	PrefixLength: int,
+	PreferredLifetimeUSec: ?int,
+	ValidLifetimeUSec: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DHCPv6ClientVendorOption(
+	EnterpriseId: int,
+	SubOptionCode: int,
+	SubOptionData: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNS(
+	Family: int,
+	Address: []int,
+	AddressString: string,
+	Port: ?int,
+	InterfaceIndex: ?int,
+	ServerName: ?string,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSSECNegativeTrustAnchor(
+	DNSSECNegativeTrustAnchor: string,
+	ConfigSource: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSSetting(
+	LLMNR: ?string,
+	MDNS: ?string,
+	DNSDefaultRoute: ?bool,
+	DNSOverTLS: ?string,
+	ConfigSource: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Domain(
+	Domain: string,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Interface(
+	Index: int,
+	Name: string,
+	AlternativeNames: ?[]string,
+	MasterInterfaceIndex: ?int,
+	Kind: ?string,
+	Type: string,
+	Driver: ?string,
+	Flags: int,
+	FlagsString: string,
+	KernelOperationalState: int,
+	KernelOperationalStateString: string,
+	MTU: int,
+	MinimumMTU: int,
+	MaximumMTU: int,
+	HardwareAddress: ?[]int,
+	PermanentHardwareAddress: ?[]int,
+	BroadcastAddress: ?[]int,
+	IPv6LinkLocalAddress: ?[]int,
+	IPv6LinkLocalAddressString: ?string,
+	WirelessLanInterfaceType: ?int,
+	WirelessLanInterfaceTypeString: ?string,
+	SSID: ?string,
+	BSSID: ?[]int,
+	AdministrativeState: LinkState,
+	ConfiguringReasons: ?[]LinkConfiguringReason,
+	OperationalState: string,
+	CarrierState: string,
+	AddressState: LinkAddressState,
+	IPv4AddressState: LinkAddressState,
+	IPv6AddressState: LinkAddressState,
+	OnlineState: ?LinkOnlineState,
+	NetworkFile: ?string,
+	NetworkFileDropins: ?[]string,
+	RequiredForOnline: ?bool,
+	RequiredOperationalStateForOnline: ?[]string,
+	RequiredFamilyForOnline: ?LinkRequiredAddressFamily,
+	ActivationPolicy: ?string,
+	NetDevFile: ?string,
+	NetDevFileDropins: ?[]string,
+	LinkFile: ?string,
+	LinkFileDropins: ?[]string,
+	Path: ?string,
+	Vendor: ?string,
+	Model: ?string,
+	DNS: ?[]DNS,
+	DNR: ?[]object,
+	NTP: ?[]NTP,
+	SIP: ?[]SIP,
+	SearchDomains: ?[]Domain,
+	RouteDomains: ?[]Domain,
+	DNSSECNegativeTrustAnchors: ?[]DNSSECNegativeTrustAnchor,
+	DNSSettings: ?[]DNSSetting,
+	CaptivePortal: ?string,
+	NDisc: ?NDisc,
+	Addresses: ?[]Address,
+	Neighbors: ?[]Neighbor,
+	NextHops: ?[]NextHop,
+	Routes: ?[]Route,
+	DHCPServer: ?DHCPServer,
+	DHCPv4Client: ?object,
+	DHCPv6Client: ?DHCPv6Client,
+	LLDP: ?LLDPNeighbor,
+	BitRates: ?BitRates
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LLDPNeighbor(
+	ChassisID: ?string,
+	RawChassisID: []int,
+	PortID: string,
+	RawPortID: []int,
+	PortDescription: ?string,
+	SystemName: ?string,
+	SystemDescription: ?string,
+	EnabledCapabilities: int,
+	MUDURL: ?string,
+	VlanID: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NDisc(
+	PREF64: ?[]Pref64
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Neighbor(
+	Family: int,
+	Destination: []int,
+	DestinationString: string,
+	LinkLayerAddress: []int,
+	ConfigSource: string,
+	ConfigState: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NextHop(
+	ID: int,
+	Family: int,
+	Gateway: ?[]int,
+	GatewayString: ?string,
+	Flags: ?int,
+	FlagsString: ?string,
+	Protocol: ?int,
+	ProtocolString: ?string,
+	Blackhole: ?bool,
+	Group: ?[]NextHopGroup,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string,
+	ConfigState: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NextHopGroup(
+	ID: int,
+	Weight: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NTP(
+	Family: ?int,
+	Address: ?[]int,
+	AddressString: ?string,
+	Server: ?string,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Pref64(
+	Prefix: ?[]int,
+	PrefixString: ?string,
+	PrefixLength: int,
+	LifetimeUSec: ?int,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PrivateOption(
+	Option: ?int,
+	PrivateOptionData: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Route(
+	Family: int,
+	Destination: []int,
+	DestinationString: string,
+	DestinationPrefixLength: int,
+	Gateway: ?[]int,
+	GatewayString: ?string,
+	Source: ?[]int,
+	SourceString: ?string,
+	SourcePrefixLength: ?int,
+	PreferredSource: ?[]int,
+	PreferredSourceString: ?string,
+	TOS: int,
+	Scope: int,
+	ScopeString: ?string,
+	Protocol: int,
+	ProtocolString: ?string,
+	Type: int,
+	TypeString: ?string,
+	Priority: int,
+	Table: int,
+	TableString: ?string,
+	Flags: int,
+	FlagsString: ?string,
+	NextHopID: ?int,
+	MTU: ?int,
+	Preference: ?int,
+	LifetimeUSec: ?int,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string,
+	ConfigState: ?string,
+	InterfaceIndex: ?int,
+	Metrics: ?[]int,
+	TCPCongestionControlAlgorithm: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SIP(
+	Family: ?int,
+	Address: ?[]int,
+	AddressString: ?string,
+	Domain: ?string,
+	ConfigSource: string,
+	ConfigProvider: ?[]int,
+	ConfigProviderString: ?string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Up(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Down(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Renew(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> ForceRenew(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Reconfigure(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Describe(
+	InterfaceIndex: ?int,
+	InterfaceName: ?string
+) -&gt; (
+	Interface: Interface
+)
+
+<emphasis role="varlink-keyword">error</emphasis> InterfaceUnmanaged()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Network.Link"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPv6ClientState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LinkState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LinkConfiguringReason"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LinkAddressState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LinkOnlineState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LinkRequiredAddressFamily"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Address"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BitRates"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPLease"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPServer"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPServerLease"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPv6Client"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPv6ClientPD"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DHCPv6ClientVendorOption"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNS"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSSECNegativeTrustAnchor"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSSetting"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Domain"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Interface"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LLDPNeighbor"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NDisc"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Neighbor"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NextHop"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NextHopGroup"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NTP"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Pref64"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PrivateOption"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Route"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SIP"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Up()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Down()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Renew()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ForceRenew()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Reconfigure()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Describe()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="InterfaceUnmanaged"/>
+
+    <variablelist generated="True"><title>Symbols and fields</title><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6)</para></listitem></varlistentry><varlistentry><term><literal>Address</literal></term><listitem><para>IP address</para></listitem></varlistentry><varlistentry><term><literal>AddressString</literal></term><listitem><para>IP address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Peer</literal></term><listitem><para>Peer address for point-to-point interfaces</para></listitem></varlistentry><varlistentry><term><literal>PeerString</literal></term><listitem><para>Peer address for point-to-point interfaces (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>PrefixLength</literal></term><listitem><para>Network prefix length</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this address</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider (DHCP server, router, etc.)</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (DHCP server, router, etc.) (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Broadcast</literal></term><listitem><para>Broadcast address for IPv4 networks</para></listitem></varlistentry><varlistentry><term><literal>BroadcastString</literal></term><listitem><para>Broadcast address for IPv4 networks (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Scope</literal></term><listitem><para>Address scope (RT_SCOPE_* value)</para></listitem></varlistentry><varlistentry><term><literal>ScopeString</literal></term><listitem><para>Human-readable scope string</para></listitem></varlistentry><varlistentry><term><literal>Flags</literal></term><listitem><para>Address flags (IFA_F_* values)</para></listitem></varlistentry><varlistentry><term><literal>FlagsString</literal></term><listitem><para>Human-readable flags string</para></listitem></varlistentry><varlistentry><term><literal>Label</literal></term><listitem><para>Address label for IPv4</para></listitem></varlistentry><varlistentry><term><literal>PreferredLifetimeUSec</literal></term><listitem><para>Preferred lifetime in microseconds</para></listitem></varlistentry><varlistentry><term><literal>PreferredLifetimeUsec</literal></term><listitem><para>Preferred lifetime in microseconds (deprecated, for backward compatibility)</para></listitem></varlistentry><varlistentry><term><literal>ValidLifetimeUSec</literal></term><listitem><para>Valid lifetime in microseconds</para></listitem></varlistentry><varlistentry><term><literal>ValidLifetimeUsec</literal></term><listitem><para>Valid lifetime in microseconds (deprecated, for backward compatibility)</para></listitem></varlistentry><varlistentry><term><literal>ConfigState</literal></term><listitem><para>Configuration state of this address</para></listitem></varlistentry><varlistentry><term><literal>TxBitRate</literal></term><listitem><para>Transmit bitrate in bits per second</para></listitem></varlistentry><varlistentry><term><literal>RxBitRate</literal></term><listitem><para>Receive bitrate in bits per second</para></listitem></varlistentry><varlistentry><term><literal>LeaseTimestampUSec</literal></term><listitem><para>Timestamp when the lease was acquired in microseconds</para></listitem></varlistentry><varlistentry><term><literal>Timeout1USec</literal></term><listitem><para>T1 timeout (lease renewal time) in microseconds</para></listitem></varlistentry><varlistentry><term><literal>Timeout2USec</literal></term><listitem><para>T2 timeout (lease rebinding time) in microseconds</para></listitem></varlistentry><varlistentry><term><literal>Hostname</literal></term><listitem><para>Hostname received from DHCP server</para></listitem></varlistentry><varlistentry><term><literal>PoolOffset</literal></term><listitem><para>Offset from the network address for the DHCP address pool</para></listitem></varlistentry><varlistentry><term><literal>PoolSize</literal></term><listitem><para>Size of the DHCP address pool</para></listitem></varlistentry><varlistentry><term><literal>Leases</literal></term><listitem><para>Active DHCP leases assigned by the server</para></listitem></varlistentry><varlistentry><term><literal>StaticLeases</literal></term><listitem><para>Static DHCP leases configured for specific clients</para></listitem></varlistentry><varlistentry><term><literal>ClientId</literal></term><listitem><para>DHCP client identifier</para></listitem></varlistentry><varlistentry><term><literal>Address</literal></term><listitem><para>Address assigned to the client</para></listitem></varlistentry><varlistentry><term><literal>AddressString</literal></term><listitem><para>Address assigned to the client (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Hostname</literal></term><listitem><para>Hostname provided by the DHCP client</para></listitem></varlistentry><varlistentry><term><literal>HardwareAddressType</literal></term><listitem><para>Hardware address type (ARPHRD_* value)</para></listitem></varlistentry><varlistentry><term><literal>HardwareAddressLength</literal></term><listitem><para>Length of hardware address in bytes</para></listitem></varlistentry><varlistentry><term><literal>HardwareAddress</literal></term><listitem><para>Hardware (MAC) address of the DHCP client</para></listitem></varlistentry><varlistentry><term><literal>ExpirationUSec</literal></term><listitem><para>Lease expiration time in monotonic microseconds</para></listitem></varlistentry><varlistentry><term><literal>ExpirationRealtimeUSec</literal></term><listitem><para>Lease expiration time in realtime microseconds</para></listitem></varlistentry><varlistentry><term><literal>State</literal></term><listitem><para>State of the DHCPv6 client</para></listitem></varlistentry><varlistentry><term><literal>Lease</literal></term><listitem><para>DHCPv6 lease information including timestamps and timeouts</para></listitem></varlistentry><varlistentry><term><literal>Prefixes</literal></term><listitem><para>Delegated prefixes received from DHCPv6 server</para></listitem></varlistentry><varlistentry><term><literal>VendorSpecificOptions</literal></term><listitem><para>Vendor-specific options received in DHCPv6 response</para></listitem></varlistentry><varlistentry><term><literal>DUID</literal></term><listitem><para>DHCP Unique Identifier (DUID) of the client</para></listitem></varlistentry><varlistentry><term><literal>Prefix</literal></term><listitem><para>Delegated IPv6 prefix</para></listitem></varlistentry><varlistentry><term><literal>PrefixString</literal></term><listitem><para>Human-readable delegated IPv6 prefix</para></listitem></varlistentry><varlistentry><term><literal>PrefixLength</literal></term><listitem><para>Length of the delegated prefix in bits</para></listitem></varlistentry><varlistentry><term><literal>PreferredLifetimeUSec</literal></term><listitem><para>Preferred lifetime of the prefix in microseconds</para></listitem></varlistentry><varlistentry><term><literal>ValidLifetimeUSec</literal></term><listitem><para>Valid lifetime of the prefix in microseconds</para></listitem></varlistentry><varlistentry><term><literal>EnterpriseId</literal></term><listitem><para>IANA enterprise number identifying the vendor</para></listitem></varlistentry><varlistentry><term><literal>SubOptionCode</literal></term><listitem><para>Vendor-specific sub-option code</para></listitem></varlistentry><varlistentry><term><literal>SubOptionData</literal></term><listitem><para>Raw data of the vendor-specific sub-option</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6)</para></listitem></varlistentry><varlistentry><term><literal>Address</literal></term><listitem><para>DNS server IP address</para></listitem></varlistentry><varlistentry><term><literal>AddressString</literal></term><listitem><para>DNS server IP address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Port</literal></term><listitem><para>DNS server port number</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Interface index for link-local DNS servers</para></listitem></varlistentry><varlistentry><term><literal>ServerName</literal></term><listitem><para>DNS server hostname for DoT/DoH</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this DNS server</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>DNSSECNegativeTrustAnchor</literal></term><listitem><para>Domain name for which DNSSEC validation is disabled</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this negative trust anchor</para></listitem></varlistentry><varlistentry><term><literal>LLMNR</literal></term><listitem><para>Link-Local Multicast Name Resolution setting</para></listitem></varlistentry><varlistentry><term><literal>MDNS</literal></term><listitem><para>Multicast DNS setting</para></listitem></varlistentry><varlistentry><term><literal>DNSDefaultRoute</literal></term><listitem><para>Whether this connection can be used as a default route for DNS lookups</para></listitem></varlistentry><varlistentry><term><literal>DNSOverTLS</literal></term><listitem><para>DNS-over-TLS mode setting</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this DNS setting</para></listitem></varlistentry><varlistentry><term><literal>Domain</literal></term><listitem><para>DNS search or route domain name</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this domain</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Index</literal></term><listitem><para>Network interface index</para></listitem></varlistentry><varlistentry><term><literal>Name</literal></term><listitem><para>Primary interface name</para></listitem></varlistentry><varlistentry><term><literal>AlternativeNames</literal></term><listitem><para>Alternative interface names</para></listitem></varlistentry><varlistentry><term><literal>MasterInterfaceIndex</literal></term><listitem><para>Interface index of the master device (for bridge/bond slaves)</para></listitem></varlistentry><varlistentry><term><literal>Kind</literal></term><listitem><para>Interface kind (vlan, bridge, bond, etc.)</para></listitem></varlistentry><varlistentry><term><literal>Type</literal></term><listitem><para>Interface type (ether, loopback, etc.)</para></listitem></varlistentry><varlistentry><term><literal>Driver</literal></term><listitem><para>Kernel driver name</para></listitem></varlistentry><varlistentry><term><literal>Flags</literal></term><listitem><para>Interface flags (IFF_* values)</para></listitem></varlistentry><varlistentry><term><literal>FlagsString</literal></term><listitem><para>Human-readable interface flags</para></listitem></varlistentry><varlistentry><term><literal>KernelOperationalState</literal></term><listitem><para>Kernel operational state (IF_OPER_* value)</para></listitem></varlistentry><varlistentry><term><literal>KernelOperationalStateString</literal></term><listitem><para>Human-readable kernel operational state</para></listitem></varlistentry><varlistentry><term><literal>MTU</literal></term><listitem><para>Current MTU in bytes</para></listitem></varlistentry><varlistentry><term><literal>MinimumMTU</literal></term><listitem><para>Minimum allowed MTU in bytes</para></listitem></varlistentry><varlistentry><term><literal>MaximumMTU</literal></term><listitem><para>Maximum allowed MTU in bytes</para></listitem></varlistentry><varlistentry><term><literal>HardwareAddress</literal></term><listitem><para>Current hardware (MAC) address</para></listitem></varlistentry><varlistentry><term><literal>PermanentHardwareAddress</literal></term><listitem><para>Permanent hardware (MAC) address from factory</para></listitem></varlistentry><varlistentry><term><literal>BroadcastAddress</literal></term><listitem><para>Broadcast address for Ethernet interfaces</para></listitem></varlistentry><varlistentry><term><literal>IPv6LinkLocalAddress</literal></term><listitem><para>IPv6 link-local address</para></listitem></varlistentry><varlistentry><term><literal>IPv6LinkLocalAddressString</literal></term><listitem><para>IPv6 link-local address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>WirelessLanInterfaceType</literal></term><listitem><para>Wireless LAN interface type (NL80211_IFTYPE_* value)</para></listitem></varlistentry><varlistentry><term><literal>WirelessLanInterfaceTypeString</literal></term><listitem><para>Human-readable wireless LAN interface type</para></listitem></varlistentry><varlistentry><term><literal>SSID</literal></term><listitem><para>Wireless network SSID</para></listitem></varlistentry><varlistentry><term><literal>BSSID</literal></term><listitem><para>Wireless access point BSSID (MAC address)</para></listitem></varlistentry><varlistentry><term><literal>AdministrativeState</literal></term><listitem><para>Administrative state (configuring, configured, etc.)</para></listitem></varlistentry><varlistentry><term><literal>ConfiguringReasons</literal></term><listitem><para>Why the link is still in the configuring state, set only in that state</para></listitem></varlistentry><varlistentry><term><literal>OperationalState</literal></term><listitem><para>Operational state (routable, degraded, etc.)</para></listitem></varlistentry><varlistentry><term><literal>CarrierState</literal></term><listitem><para>Carrier state (carrier, no-carrier, etc.)</para></listitem></varlistentry><varlistentry><term><literal>AddressState</literal></term><listitem><para>Address configuration state</para></listitem></varlistentry><varlistentry><term><literal>IPv4AddressState</literal></term><listitem><para>IPv4 address configuration state</para></listitem></varlistentry><varlistentry><term><literal>IPv6AddressState</literal></term><listitem><para>IPv6 address configuration state</para></listitem></varlistentry><varlistentry><term><literal>OnlineState</literal></term><listitem><para>Online state (online, offline, etc.)</para></listitem></varlistentry><varlistentry><term><literal>NetworkFile</literal></term><listitem><para>Path to .network configuration file</para></listitem></varlistentry><varlistentry><term><literal>NetworkFileDropins</literal></term><listitem><para>Paths to .network drop-in configuration files</para></listitem></varlistentry><varlistentry><term><literal>RequiredForOnline</literal></term><listitem><para>Whether this interface is required for online state</para></listitem></varlistentry><varlistentry><term><literal>RequiredOperationalStateForOnline</literal></term><listitem><para>Required operational state range for considering interface online [min, max]</para></listitem></varlistentry><varlistentry><term><literal>RequiredFamilyForOnline</literal></term><listitem><para>Required address family for considering interface online</para></listitem></varlistentry><varlistentry><term><literal>ActivationPolicy</literal></term><listitem><para>Activation policy (up, always-up, manual, etc.)</para></listitem></varlistentry><varlistentry><term><literal>NetDevFile</literal></term><listitem><para>Path to .netdev configuration file</para></listitem></varlistentry><varlistentry><term><literal>NetDevFileDropins</literal></term><listitem><para>Paths to .netdev drop-in configuration files</para></listitem></varlistentry><varlistentry><term><literal>LinkFile</literal></term><listitem><para>Path to .link configuration file</para></listitem></varlistentry><varlistentry><term><literal>LinkFileDropins</literal></term><listitem><para>Paths to .link drop-in configuration files</para></listitem></varlistentry><varlistentry><term><literal>Path</literal></term><listitem><para>Device path in sysfs</para></listitem></varlistentry><varlistentry><term><literal>Vendor</literal></term><listitem><para>Hardware vendor name</para></listitem></varlistentry><varlistentry><term><literal>Model</literal></term><listitem><para>Hardware model name</para></listitem></varlistentry><varlistentry><term><literal>DNS</literal></term><listitem><para>DNS servers configured for this interface</para></listitem></varlistentry><varlistentry><term><literal>DNR</literal></term><listitem><para>Discovery of Network-designated Resolvers (RFC9463)</para></listitem></varlistentry><varlistentry><term><literal>NTP</literal></term><listitem><para>NTP servers configured for this interface</para></listitem></varlistentry><varlistentry><term><literal>SIP</literal></term><listitem><para>SIP servers configured for this interface</para></listitem></varlistentry><varlistentry><term><literal>SearchDomains</literal></term><listitem><para>DNS search domains</para></listitem></varlistentry><varlistentry><term><literal>RouteDomains</literal></term><listitem><para>DNS route-only domains</para></listitem></varlistentry><varlistentry><term><literal>DNSSECNegativeTrustAnchors</literal></term><listitem><para>DNSSEC negative trust anchors</para></listitem></varlistentry><varlistentry><term><literal>DNSSettings</literal></term><listitem><para>DNS resolution settings (LLMNR, mDNS, etc.)</para></listitem></varlistentry><varlistentry><term><literal>CaptivePortal</literal></term><listitem><para>Captive portal detection URL (RFC8910)</para></listitem></varlistentry><varlistentry><term><literal>NDisc</literal></term><listitem><para>IPv6 Neighbor Discovery information</para></listitem></varlistentry><varlistentry><term><literal>Addresses</literal></term><listitem><para>IP addresses configured on this interface</para></listitem></varlistentry><varlistentry><term><literal>Neighbors</literal></term><listitem><para>Neighbor entries (ARP/NDP cache)</para></listitem></varlistentry><varlistentry><term><literal>NextHops</literal></term><listitem><para>Next hops for multipath routing</para></listitem></varlistentry><varlistentry><term><literal>Routes</literal></term><listitem><para>Routes configured on this interface</para></listitem></varlistentry><varlistentry><term><literal>DHCPServer</literal></term><listitem><para>DHCP server configuration and leases</para></listitem></varlistentry><varlistentry><term><literal>DHCPv4Client</literal></term><listitem><para>DHCPv4 client configuration and lease information</para></listitem></varlistentry><varlistentry><term><literal>DHCPv6Client</literal></term><listitem><para>DHCPv6 client configuration and lease information</para></listitem></varlistentry><varlistentry><term><literal>LLDP</literal></term><listitem><para>LLDP transmit configuration for this interface</para></listitem></varlistentry><varlistentry><term><literal>BitRates</literal></term><listitem><para>Current transmit/receive bitrates from speed meter</para></listitem></varlistentry><varlistentry><term><literal>ChassisID</literal></term><listitem><para>Chassis identifier in human-readable format</para></listitem></varlistentry><varlistentry><term><literal>RawChassisID</literal></term><listitem><para>Raw chassis identifier bytes</para></listitem></varlistentry><varlistentry><term><literal>PortID</literal></term><listitem><para>Port identifier in human-readable format</para></listitem></varlistentry><varlistentry><term><literal>RawPortID</literal></term><listitem><para>Raw port identifier bytes</para></listitem></varlistentry><varlistentry><term><literal>PortDescription</literal></term><listitem><para>Description of the port</para></listitem></varlistentry><varlistentry><term><literal>SystemName</literal></term><listitem><para>System name of the LLDP neighbor</para></listitem></varlistentry><varlistentry><term><literal>SystemDescription</literal></term><listitem><para>System description of the LLDP neighbor</para></listitem></varlistentry><varlistentry><term><literal>EnabledCapabilities</literal></term><listitem><para>Enabled capabilities bitmap (bridge, router, WLAN, etc.)</para></listitem></varlistentry><varlistentry><term><literal>MUDURL</literal></term><listitem><para>Manufacturer Usage Description URL (RFC8520)</para></listitem></varlistentry><varlistentry><term><literal>VlanID</literal></term><listitem><para>VLAN identifier</para></listitem></varlistentry><varlistentry><term><literal>PREF64</literal></term><listitem><para>PREF64 (RFC8781) prefixes advertised via IPv6 Router Advertisements</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6)</para></listitem></varlistentry><varlistentry><term><literal>Destination</literal></term><listitem><para>IP address of the neighbor</para></listitem></varlistentry><varlistentry><term><literal>DestinationString</literal></term><listitem><para>IP address of the neighbor (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>LinkLayerAddress</literal></term><listitem><para>Link layer (MAC) address of the neighbor</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this neighbor entry</para></listitem></varlistentry><varlistentry><term><literal>ConfigState</literal></term><listitem><para>Configuration state of this neighbor entry</para></listitem></varlistentry><varlistentry><term><literal>ID</literal></term><listitem><para>Next hop identifier</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6)</para></listitem></varlistentry><varlistentry><term><literal>Gateway</literal></term><listitem><para>Gateway address for this next hop</para></listitem></varlistentry><varlistentry><term><literal>GatewayString</literal></term><listitem><para>Gateway address for this next hop (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Flags</literal></term><listitem><para>Next hop flags (RTNH_F_* values)</para></listitem></varlistentry><varlistentry><term><literal>FlagsString</literal></term><listitem><para>Human-readable flags string</para></listitem></varlistentry><varlistentry><term><literal>Protocol</literal></term><listitem><para>Routing protocol identifier</para></listitem></varlistentry><varlistentry><term><literal>ProtocolString</literal></term><listitem><para>Human-readable routing protocol name</para></listitem></varlistentry><varlistentry><term><literal>Blackhole</literal></term><listitem><para>Whether this is a blackhole next hop (drops packets)</para></listitem></varlistentry><varlistentry><term><literal>Group</literal></term><listitem><para>Multipath group members with weights for load balancing</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this next hop</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>ConfigState</literal></term><listitem><para>Configuration state of this next hop</para></listitem></varlistentry><varlistentry><term><literal>ID</literal></term><listitem><para>Next hop identifier in the multipath group</para></listitem></varlistentry><varlistentry><term><literal>Weight</literal></term><listitem><para>Weight for load balancing (higher means more traffic)</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6) for address-based servers</para></listitem></varlistentry><varlistentry><term><literal>Address</literal></term><listitem><para>NTP server IP address</para></listitem></varlistentry><varlistentry><term><literal>AddressString</literal></term><listitem><para>NTP server IP address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Server</literal></term><listitem><para>NTP server</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this NTP server</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Prefix</literal></term><listitem><para>IPv6 prefix for NAT64/DNS64</para></listitem></varlistentry><varlistentry><term><literal>PrefixString</literal></term><listitem><para>Human-readable IPv6 prefix</para></listitem></varlistentry><varlistentry><term><literal>PrefixLength</literal></term><listitem><para>Length of the prefix in bits</para></listitem></varlistentry><varlistentry><term><literal>LifetimeUSec</literal></term><listitem><para>Lifetime of the prefix in microseconds</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of router that provided this prefix</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of router that provided this prefix (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Option</literal></term><listitem><para>DHCP option number</para></listitem></varlistentry><varlistentry><term><literal>PrivateOptionData</literal></term><listitem><para>Raw data of the private DHCP option</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6)</para></listitem></varlistentry><varlistentry><term><literal>Destination</literal></term><listitem><para>Destination network address</para></listitem></varlistentry><varlistentry><term><literal>DestinationString</literal></term><listitem><para>Destination network address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>DestinationPrefixLength</literal></term><listitem><para>Destination network prefix length</para></listitem></varlistentry><varlistentry><term><literal>Gateway</literal></term><listitem><para>Gateway address for this route</para></listitem></varlistentry><varlistentry><term><literal>GatewayString</literal></term><listitem><para>Gateway address for this route (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Source</literal></term><listitem><para>Source address prefix for route selection</para></listitem></varlistentry><varlistentry><term><literal>SourceString</literal></term><listitem><para>Source address prefix for route selection (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>SourcePrefixLength</literal></term><listitem><para>Source prefix length</para></listitem></varlistentry><varlistentry><term><literal>PreferredSource</literal></term><listitem><para>Preferred source address for outgoing packets</para></listitem></varlistentry><varlistentry><term><literal>PreferredSourceString</literal></term><listitem><para>Preferred source address for outgoing packets (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>TOS</literal></term><listitem><para>Type of Service (TOS) field</para></listitem></varlistentry><varlistentry><term><literal>Scope</literal></term><listitem><para>Route scope (RT_SCOPE_* value)</para></listitem></varlistentry><varlistentry><term><literal>ScopeString</literal></term><listitem><para>Human-readable scope string</para></listitem></varlistentry><varlistentry><term><literal>Protocol</literal></term><listitem><para>Routing protocol identifier</para></listitem></varlistentry><varlistentry><term><literal>ProtocolString</literal></term><listitem><para>Human-readable routing protocol name</para></listitem></varlistentry><varlistentry><term><literal>Type</literal></term><listitem><para>Route type (RTN_* value)</para></listitem></varlistentry><varlistentry><term><literal>TypeString</literal></term><listitem><para>Human-readable route type</para></listitem></varlistentry><varlistentry><term><literal>Priority</literal></term><listitem><para>Route priority/metric</para></listitem></varlistentry><varlistentry><term><literal>Table</literal></term><listitem><para>Routing table number</para></listitem></varlistentry><varlistentry><term><literal>TableString</literal></term><listitem><para>Human-readable routing table name</para></listitem></varlistentry><varlistentry><term><literal>Flags</literal></term><listitem><para>Route flags (RTM_F_* values)</para></listitem></varlistentry><varlistentry><term><literal>FlagsString</literal></term><listitem><para>Human-readable flags string</para></listitem></varlistentry><varlistentry><term><literal>NextHopID</literal></term><listitem><para>Next hop ID for multipath routing</para></listitem></varlistentry><varlistentry><term><literal>MTU</literal></term><listitem><para>Maximum Transmission Unit for this route</para></listitem></varlistentry><varlistentry><term><literal>Preference</literal></term><listitem><para>Route preference for IPv6 (low/medium/high)</para></listitem></varlistentry><varlistentry><term><literal>LifetimeUSec</literal></term><listitem><para>Route lifetime in microseconds</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this route</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>ConfigState</literal></term><listitem><para>Configuration state of this route</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Interface index for serialization</para></listitem></varlistentry><varlistentry><term><literal>Metrics</literal></term><listitem><para>Route metrics (RTAX_* values)</para></listitem></varlistentry><varlistentry><term><literal>TCPCongestionControlAlgorithm</literal></term><listitem><para>TCP congestion control algorithm for this route</para></listitem></varlistentry><varlistentry><term><literal>Family</literal></term><listitem><para>Address family (AF_INET or AF_INET6) for address-based servers</para></listitem></varlistentry><varlistentry><term><literal>Address</literal></term><listitem><para>SIP server IP address</para></listitem></varlistentry><varlistentry><term><literal>AddressString</literal></term><listitem><para>SIP server IP address (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Domain</literal></term><listitem><para>SIP server domain name</para></listitem></varlistentry><varlistentry><term><literal>ConfigSource</literal></term><listitem><para>Configuration source for this SIP server</para></listitem></varlistentry><varlistentry><term><literal>ConfigProvider</literal></term><listitem><para>Address of the configuration provider</para></listitem></varlistentry><varlistentry><term><literal>ConfigProviderString</literal></term><listitem><para>Address of the configuration provider (human-readable format)</para></listitem></varlistentry><varlistentry><term><literal>Up()</literal></term><listitem><para>Bring the specified link up.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>allowInteractiveAuthentication</literal></term><listitem><para>Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>Down()</literal></term><listitem><para>Bring the specified link down.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>allowInteractiveAuthentication</literal></term><listitem><para>Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>Renew()</literal></term><listitem><para>Renew DHCP leases on the specified link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>allowInteractiveAuthentication</literal></term><listitem><para>Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>ForceRenew()</literal></term><listitem><para>Force-renew DHCP server leases on the specified link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>allowInteractiveAuthentication</literal></term><listitem><para>Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>Reconfigure()</literal></term><listitem><para>Unconditionally reconfigure the specified link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>allowInteractiveAuthentication</literal></term><listitem><para>Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>Describe()</literal></term><listitem><para>Describe the specified link by index or name.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceIndex</literal></term><listitem><para>Index of the interface. If specified together with InterfaceName, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>InterfaceName</literal></term><listitem><para>Name of the interface. If specified together with InterfaceIndex, both must reference the same link.</para></listitem></varlistentry><varlistentry><term><literal>Interface</literal></term><listitem><para>Interface description</para></listitem></varlistentry><varlistentry><term><literal>InterfaceUnmanaged</literal></term><listitem><para>The specified interface is not managed by systemd-networkd.</para></listitem></varlistentry></variablelist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Network.Link</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Network.Link.Up '{}'</screen>
+    invokes its <function>Up()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Network.Link interface was added in version 260.</para><para><function>Down()</function>, and <function>Up()</function> were added in version 260.</para><para><varname>Address</varname>, <varname>BitRates</varname>, <varname>DHCPLease</varname>, <varname>DHCPServer</varname>, <varname>DHCPServerLease</varname>, <varname>DHCPv6Client</varname>, <varname>DHCPv6ClientPD</varname>, <varname>DHCPv6ClientVendorOption</varname>, <varname>DNS</varname>, <varname>DNSSECNegativeTrustAnchor</varname>, <varname>DNSSetting</varname>, <function>Describe()</function>, <varname>Domain</varname>, <function>ForceRenew()</function>, <varname>Interface</varname>, <varname>InterfaceUnmanaged</varname>, <varname>LLDPNeighbor</varname>, <varname>LinkAddressState</varname>, <varname>LinkOnlineState</varname>, <varname>LinkRequiredAddressFamily</varname>, <varname>LinkState</varname>, <varname>NDisc</varname>, <varname>NTP</varname>, <varname>Neighbor</varname>, <varname>NextHop</varname>, <varname>NextHopGroup</varname>, <varname>Pref64</varname>, <varname>PrivateOption</varname>, <function>Reconfigure()</function>, <function>Renew()</function>, <varname>Route</varname>, and <varname>SIP</varname> were added in version 261.</para><para><varname>DHCPv6ClientState</varname>, and <varname>LinkConfiguringReason</varname> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>

@@ -1,0 +1,245 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.SysUpdate.Provider"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.SysUpdate.Provider</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.SysUpdate.Provider</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.SysUpdate.Provider</refname>
+    <refpurpose>Interface for services providing component definitions to systemd-sysupdate</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.SysUpdate.Provider</interfacename> lets a service provide
+    component definitions to
+    <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
+    The tool connects to every socket bound in
+    <filename>/run/systemd/sysupdate/provider/</filename> and merges the components with those
+    defined in the file system. File system definitions take precedence. Among providers that claim
+    the same component, the socket name that sorts first wins. No specifier expansion is applied to
+    the strings a provider returns.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Security</title>
+
+    <para>Provider sockets are collected from <filename>/run/systemd/sysupdate/provider/</filename>, which
+    only the superuser may create entries in, and systemd-sysupdate runs as the superuser. The
+    protocol performs no further authentication, so a provider that can bind a socket there is
+    trusted as much as the component definitions in the file system it extends.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.SysUpdate.Provider">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.SysUpdate.Provider
+
+<emphasis role="varlink-keyword">type</emphasis> TargetClass(
+	machine,
+	portable,
+	sysext,
+	confext,
+	host,
+	component
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ComponentSuccessAction(
+	continue,
+	restart
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ComponentFailureAction(
+	continue,
+	fail
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceType(
+	url_file,
+	url_tar,
+	tar,
+	partition,
+	regular_file,
+	directory,
+	subvolume
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathRelativeTo(
+	root,
+	esp,
+	xbootldr,
+	boot,
+	explicit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ManifestFormat(
+	sha256sums,
+	uapi16
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TargetIdentifier(
+	class: TargetClass,
+	name: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Target(
+	id: TargetIdentifier,
+	currentVersion: ?string,
+	allVersions: ?[]string,
+	currentVersionIsPending: ?bool,
+	appStream: ?[]string,
+	description: ?string,
+	documentation: ?[]string,
+	enabled: ?bool,
+	successAction: ?ComponentSuccessAction,
+	failureAction: ?ComponentFailureAction,
+	suggested: ?bool,
+	minVersion: ?string,
+	maxVersion: ?string,
+	protectVersion: ?[]string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Feature(
+	id: string,
+	description: ?string,
+	documentation: ?[]string,
+	appStream: ?[]string,
+	enabled: ?bool,
+	suggested: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TransferSource(
+	type: ResourceType,
+	path: string,
+	pathRelativeTo: ?PathRelativeTo,
+	matchPattern: []string,
+	manifestFormat: ?ManifestFormat,
+	manifestPath: ?string,
+	matchXAttr: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TransferTarget(
+	type: ?ResourceType,
+	path: string,
+	pathRelativeTo: ?PathRelativeTo,
+	matchPattern: ?[]string,
+	matchPartitionType: ?string,
+	partitionUUID: ?string,
+	partitionFlags: ?int,
+	partitionNoAuto: ?bool,
+	partitionGrowFileSystem: ?bool,
+	partitionZeroFill: ?bool,
+	readOnly: ?bool,
+	mode: ?int,
+	triesLeft: ?int,
+	triesDone: ?int,
+	instancesMax: ?int,
+	removeTemporary: ?bool,
+	currentSymlink: ?string,
+	matchXAttr: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Transfer(
+	id: string,
+	minVersion: ?string,
+	maxVersion: ?string,
+	protectVersion: ?[]string,
+	verify: ?bool,
+	changeLog: ?[]string,
+	appStream: ?[]string,
+	features: ?[]string,
+	requisiteFeatures: ?[]string,
+	source: TransferSource,
+	target: TransferTarget
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListTargets() -&gt; (
+	targets: []Target
+)
+
+<emphasis role="varlink-keyword">method</emphasis> DescribeTarget(
+	id: TargetIdentifier
+) -&gt; (
+	target: Target,
+	features: []Feature,
+	transfers: []Transfer
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchTarget()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <para generated="True"><emphasis>This interface is experimental.</emphasis></para>
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.SysUpdate.Provider"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TargetClass"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ComponentSuccessAction"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ComponentFailureAction"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathRelativeTo"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ManifestFormat"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TargetIdentifier"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Target"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Feature"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TransferSource"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TransferTarget"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Transfer"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListTargets()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="DescribeTarget()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchTarget"/>
+
+    <variablelist generated="True"><title>Symbols and fields</title><varlistentry><term><literal>TargetClass</literal></term><listitem><para>Class of a target.</para></listitem></varlistentry><varlistentry><term><literal>machine</literal></term><listitem><para>Container or machine managed by systemd-machined.service(8).</para></listitem></varlistentry><varlistentry><term><literal>portable</literal></term><listitem><para>Portable service.</para></listitem></varlistentry><varlistentry><term><literal>sysext</literal></term><listitem><para>System extension managed by systemd-sysext.service(8).</para></listitem></varlistentry><varlistentry><term><literal>confext</literal></term><listitem><para>Configuration extension managed by systemd-confext.service(8).</para></listitem></varlistentry><varlistentry><term><literal>host</literal></term><listitem><para>Host system.</para></listitem></varlistentry><varlistentry><term><literal>component</literal></term><listitem><para>Component managed by systemd-sysupdate.service(8).</para></listitem></varlistentry><varlistentry><term><literal>ComponentSuccessAction</literal></term><listitem><para>Action to take after a component has been updated successfully.</para></listitem></varlistentry><varlistentry><term><literal>continue</literal></term><listitem><para>Continue with the next component</para></listitem></varlistentry><varlistentry><term><literal>restart</literal></term><listitem><para>Finish the current update iteration, and start the next one</para></listitem></varlistentry><varlistentry><term><literal>ComponentFailureAction</literal></term><listitem><para>Action to take if updating a component failed.</para></listitem></varlistentry><varlistentry><term><literal>continue</literal></term><listitem><para>Continue with the next component, but fail at the very end</para></listitem></varlistentry><varlistentry><term><literal>fail</literal></term><listitem><para>Fail immediately</para></listitem></varlistentry><varlistentry><term><literal>ResourceType</literal></term><listitem><para>The type of a source or target resource of a transfer.</para></listitem></varlistentry><varlistentry><term><literal>url_file</literal></term><listitem><para>A file downloaded from a URL, see Type=url-file in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>url_tar</literal></term><listitem><para>A tarball downloaded from a URL, see Type=url-tar in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>tar</literal></term><listitem><para>A local tarball, see Type=tar in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partition</literal></term><listitem><para>A partition in a GPT partition table, see Type=partition in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>regular_file</literal></term><listitem><para>A regular file, see Type=regular-file in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>directory</literal></term><listitem><para>A directory, see Type=directory in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>subvolume</literal></term><listitem><para>A btrfs subvolume, see Type=subvolume in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>PathRelativeTo</literal></term><listitem><para>What a resource path is relative to.</para></listitem></varlistentry><varlistentry><term><literal>root</literal></term><listitem><para>The path is relative to the root directory, see PathRelativeTo=root in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>esp</literal></term><listitem><para>The path is relative to the EFI System Partition, see PathRelativeTo=esp in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>xbootldr</literal></term><listitem><para>The path is relative to the Extended Boot Loader partition, see PathRelativeTo=xbootldr in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>boot</literal></term><listitem><para>The path is relative to $BOOT as defined by the Boot Loader Specification, see PathRelativeTo=boot in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>explicit</literal></term><listitem><para>The path is relative to the directory specified with --transfer-source= on the systemd-sysupdate command line, see PathRelativeTo=explicit in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>ManifestFormat</literal></term><listitem><para>The format of a manifest file listing the source files of a transfer.</para></listitem></varlistentry><varlistentry><term><literal>sha256sums</literal></term><listitem><para>A SHA256SUMS file, see ManifestFormat=sha256sums in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>uapi16</literal></term><listitem><para>A UAPI.16 manifest, see ManifestFormat=uapi16 in sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>TargetIdentifier</literal></term><listitem><para>Identifier of a target.</para></listitem></varlistentry><varlistentry><term><literal>class</literal></term><listitem><para>Where the target was enumerated.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>Name of the target, unique within a class.</para></listitem></varlistentry><varlistentry><term><literal>Target</literal></term><listitem><para>A target, i.e. a component offered by the provider along with its metadata, mirroring sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>id</literal></term><listitem><para>Identifier for the target.</para></listitem></varlistentry><varlistentry><term><literal>currentVersion</literal></term><listitem><para>The currently installed version of the target, if any.</para></listitem></varlistentry><varlistentry><term><literal>allVersions</literal></term><listitem><para>All locally-known versions of the target.</para></listitem></varlistentry><varlistentry><term><literal>currentVersionIsPending</literal></term><listitem><para>Whether the current version is installed but pending a reboot to become active. Always set when returned by ListTargets(). Not set by component providers, since this is a property of the local installation.</para></listitem></varlistentry><varlistentry><term><literal>appStream</literal></term><listitem><para>URLs to zero or more AppStream catalog XML files describing the target.</para></listitem></varlistentry><varlistentry><term><literal>description</literal></term><listitem><para>The following fields carry the metadata of targets of class 'component', mirroring the settings of sysupdate.components(5). They are unset for targets of other classes. A short human readable description of the component.</para></listitem></varlistentry><varlistentry><term><literal>documentation</literal></term><listitem><para>URLs to documentation for the component.</para></listitem></varlistentry><varlistentry><term><literal>enabled</literal></term><listitem><para>Whether the component is enabled. When returned by ListTargets() this is the effective state and always set for components. If unset, the component is enabled.</para></listitem></varlistentry><varlistentry><term><literal>successAction</literal></term><listitem><para>What to do after the component has been updated successfully, see SuccessAction= in sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>failureAction</literal></term><listitem><para>What to do if updating the component failed, see FailureAction= in sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>suggested</literal></term><listitem><para>Whether the component is suggested for enablement. When returned by ListTargets() this is the evaluated state and always set for components. If unset, the component is not suggested.</para></listitem></varlistentry><varlistentry><term><literal>minVersion</literal></term><listitem><para>The minimum version to permit for all transfers of the component, see MinVersion= in sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>maxVersion</literal></term><listitem><para>The maximum version to permit for all transfers of the component, see MaxVersion= in sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>protectVersion</literal></term><listitem><para>Versions to protect from removal for all transfers of the component, see ProtectVersion= in sysupdate.components(5).</para></listitem></varlistentry><varlistentry><term><literal>Feature</literal></term><listitem><para>An optional feature, mirroring sysupdate.features(5).</para></listitem></varlistentry><varlistentry><term><literal>id</literal></term><listitem><para>Identifier of the feature. Corresponds to the file name of a sysupdate.features(5) file, without the .feature suffix.</para></listitem></varlistentry><varlistentry><term><literal>description</literal></term><listitem><para>A short human readable description of the feature, see Description= in sysupdate.features(5).</para></listitem></varlistentry><varlistentry><term><literal>documentation</literal></term><listitem><para>URLs to documentation about the feature, see Documentation= in sysupdate.features(5).</para></listitem></varlistentry><varlistentry><term><literal>appStream</literal></term><listitem><para>URLs to AppStream catalog XML files describing the feature, see AppStream= in sysupdate.features(5). Currently at most one URL is supported.</para></listitem></varlistentry><varlistentry><term><literal>enabled</literal></term><listitem><para>Whether the feature is enabled, see Enabled= in sysupdate.features(5). If unset, the feature is disabled.</para></listitem></varlistentry><varlistentry><term><literal>suggested</literal></term><listitem><para>Whether the feature is suggested for enablement, see Suggest= in sysupdate.features(5). If unset, the feature is not suggested.</para></listitem></varlistentry><varlistentry><term><literal>TransferSource</literal></term><listitem><para>The source of a transfer, mirroring the [Source] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>type</literal></term><listitem><para>The resource type of the source, see Type= in the [Source] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>path</literal></term><listitem><para>The path or URL of the source, see Path= in the [Source] section of sysupdate.d(5). Unlike in the configuration file no specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>pathRelativeTo</literal></term><listitem><para>What the path is relative to, see PathRelativeTo= in the [Source] section of sysupdate.d(5). If unset, the path is relative to the root directory.</para></listitem></varlistentry><varlistentry><term><literal>matchPattern</literal></term><listitem><para>Patterns to match the source against, see MatchPattern= in the [Source] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>manifestFormat</literal></term><listitem><para>The format of the manifest file listing the available source files, see ManifestFormat= in the [Source] section of sysupdate.d(5). If unset, defaults to 'sha256sums'.</para></listitem></varlistentry><varlistentry><term><literal>manifestPath</literal></term><listitem><para>The URL of the manifest file, see ManifestPath= in the [Source] section of sysupdate.d(5). If unset, the manifest is acquired from the source URL, under the file name appropriate for the manifest format. No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>matchXAttr</literal></term><listitem><para>Whether to match the user.uapi.match_* extended attributes of instances against the local system, see MatchXAttr= in the [Source] section of sysupdate.d(5). If unset, defaults to true.</para></listitem></varlistentry><varlistentry><term><literal>TransferTarget</literal></term><listitem><para>The target of a transfer, mirroring the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>type</literal></term><listitem><para>The resource type of the target, see Type= in the [Target] section of sysupdate.d(5). If unset, it is derived from the source type.</para></listitem></varlistentry><varlistentry><term><literal>path</literal></term><listitem><para>The path of the target, see Path= in the [Target] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>pathRelativeTo</literal></term><listitem><para>What the path is relative to, see PathRelativeTo= in the [Target] section of sysupdate.d(5). If unset, the path is relative to the root directory.</para></listitem></varlistentry><varlistentry><term><literal>matchPattern</literal></term><listitem><para>Patterns to match the target against, see MatchPattern= in the [Target] section of sysupdate.d(5). If unset, the source patterns are used. No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>matchPartitionType</literal></term><listitem><para>The GPT partition type to match, see MatchPartitionType= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partitionUUID</literal></term><listitem><para>The partition UUID to use for newly created partitions, see PartitionUUID= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partitionFlags</literal></term><listitem><para>The partition flags to use for newly created partitions, see PartitionFlags= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partitionNoAuto</literal></term><listitem><para>Whether to set the NoAuto partition flag, see PartitionNoAuto= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partitionGrowFileSystem</literal></term><listitem><para>Whether to set the GrowFileSystem partition flag, see PartitionGrowFileSystem= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>partitionZeroFill</literal></term><listitem><para>Whether to zero out the remainder of the target partition after writing the payload, see PartitionZeroFill= in the [Target] section of sysupdate.d(5). If unset, defaults to on for Verity signature partitions and off otherwise.</para></listitem></varlistentry><varlistentry><term><literal>readOnly</literal></term><listitem><para>Whether to mark the target read-only, see ReadOnly= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>mode</literal></term><listitem><para>The UNIX file access mode to use for the target, see Mode= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>triesLeft</literal></term><listitem><para>The boot counting tries left, see TriesLeft= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>triesDone</literal></term><listitem><para>The boot counting tries done, see TriesDone= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>instancesMax</literal></term><listitem><para>The maximum number of instances to keep, see InstancesMax= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>removeTemporary</literal></term><listitem><para>Whether to remove temporary files from previous runs, see RemoveTemporary= in the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>currentSymlink</literal></term><listitem><para>The path of a symlink to maintain pointing to the newest instance, see CurrentSymlink= in the [Target] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>matchXAttr</literal></term><listitem><para>Whether to match the user.uapi.match_* extended attributes of instances against the local system, see MatchXAttr= in the [Target] section of sysupdate.d(5). If unset, defaults to false.</para></listitem></varlistentry><varlistentry><term><literal>Transfer</literal></term><listitem><para>A transfer, mirroring a sysupdate.d(5) transfer file.</para></listitem></varlistentry><varlistentry><term><literal>id</literal></term><listitem><para>Identifier of the transfer. Corresponds to the file name of a sysupdate.d(5) transfer file, without the .transfer suffix.</para></listitem></varlistentry><varlistentry><term><literal>minVersion</literal></term><listitem><para>The minimum version to permit, see MinVersion= in the [Transfer] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>maxVersion</literal></term><listitem><para>The maximum version to permit, see MaxVersion= in the [Transfer] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>protectVersion</literal></term><listitem><para>Versions to protect from removal, see ProtectVersion= in the [Transfer] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>verify</literal></term><listitem><para>Whether to cryptographically verify downloads, see Verify= in the [Transfer] section of sysupdate.d(5). If unset, verification is enabled.</para></listitem></varlistentry><varlistentry><term><literal>changeLog</literal></term><listitem><para>URLs to changelogs, see ChangeLog= in the [Transfer] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>appStream</literal></term><listitem><para>URLs to AppStream catalog XML files, see AppStream= in the [Transfer] section of sysupdate.d(5). No specifier expansion is applied.</para></listitem></varlistentry><varlistentry><term><literal>features</literal></term><listitem><para>Identifiers of the optional features the transfer belongs to, see Features= in the [Transfer] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>requisiteFeatures</literal></term><listitem><para>Identifiers of the optional features the transfer requires, see RequisiteFeatures= in the [Transfer] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>source</literal></term><listitem><para>The source of the transfer, see the [Source] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>target</literal></term><listitem><para>The target of the transfer, see the [Target] section of sysupdate.d(5).</para></listitem></varlistentry><varlistentry><term><literal>ListTargets()</literal></term><listitem><para>Lists the components this provider offers, as targets.</para></listitem></varlistentry><varlistentry><term><literal>targets</literal></term><listitem><para>The components this provider offers, as targets of class 'component', in the same format as returned by ListTargets() of the io.systemd.SysUpdate interface. Targets of other classes are ignored. Metadata fields left unset take their documented defaults.</para></listitem></varlistentry><varlistentry><term><literal>DescribeTarget()</literal></term><listitem><para>Returns the full definition of one target: the target object with its metadata, and for components their features and transfers.</para></listitem></varlistentry><varlistentry><term><literal>id</literal></term><listitem><para>The identifier of the target to describe. Currently only targets of class 'component' are supported.</para></listitem></varlistentry><varlistentry><term><literal>target</literal></term><listitem><para>The target object, carrying the component's metadata, as also returned by ListTargets().</para></listitem></varlistentry><varlistentry><term><literal>features</literal></term><listitem><para>The optional features of the component, equivalent to the *.feature files of a component defined in the file system.</para></listitem></varlistentry><varlistentry><term><literal>transfers</literal></term><listitem><para>The transfers of the component, equivalent to the *.transfer files of a component defined in the file system.</para></listitem></varlistentry><varlistentry><term><literal>NoSuchTarget</literal></term><listitem><para>The provider does not offer the specified target.</para></listitem></varlistentry></variablelist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.SysUpdate.Provider</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.SysUpdate.Provider.ListTargets '{}'</screen>
+    invokes its <function>ListTargets()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.SysUpdate.Provider interface was added in version 263.</para><para><varname>ComponentFailureAction</varname>, <varname>ComponentSuccessAction</varname>, <function>DescribeTarget()</function>, <varname>Feature</varname>, <function>ListTargets()</function>, <varname>ManifestFormat</varname>, <varname>NoSuchTarget</varname>, <varname>PathRelativeTo</varname>, <varname>ResourceType</varname>, <varname>Target</varname>, <varname>TargetClass</varname>, <varname>TargetIdentifier</varname>, <varname>Transfer</varname>, <varname>TransferSource</varname>, and <varname>TransferTarget</varname> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
