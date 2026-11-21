@@ -242,8 +242,8 @@ int vl_method_reload_manager(sd_varlink *link, sd_json_variant *parameters, sd_v
                 manager_log_caller(manager, &pidref, "Reload");
 
         /* See method_reload(). */
-        if (manager->pending_reload_message_vl || manager->pending_reload_message_dbus) {
-                log_warning("Reloading request rejected, reply to previous reload still pending.");
+        if (!manager_can_reload(manager)) {
+                log_warning("Reloading request rejected, another conflicting operation is still pending.");
                 return sd_varlink_error_errno(link, -EBUSY);
         }
 
@@ -295,6 +295,12 @@ int vl_method_reexecute_manager(sd_varlink *link, sd_json_variant *parameters, s
         else
                 manager_log_caller(manager, &pidref, "Reexecute");
 
+        /* See method_reload(). */
+        if (!manager_can_reload(manager)) {
+                log_warning("Reexecution request rejected, another conflicting operation is still pending.");
+                return sd_varlink_error_errno(link, -EBUSY);
+        }
+
         /* Check the rate limit after the authorization succeeds, to avoid denial-of-service issues. */
         if (!ratelimit_below(&manager->reload_reexec_ratelimit)) {
                 log_warning("Reexecution request rejected due to rate limit.");
@@ -302,9 +308,6 @@ int vl_method_reexecute_manager(sd_varlink *link, sd_json_variant *parameters, s
         }
 
         /* We don't send a reply back here, the client should just wait for us disconnecting. */
-
-        assert(!manager->pending_reexecute_message_vl);
-        assert(!manager->pending_reexecute_message_dbus);
 
         manager->pending_reexecute_message_vl = sd_varlink_ref(link);
         manager->objective = MANAGER_REEXECUTE;
