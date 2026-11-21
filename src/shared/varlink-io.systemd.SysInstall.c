@@ -39,8 +39,12 @@ static SD_VARLINK_DEFINE_METHOD_FULL(
                 SD_VARLINK_DEFINE_INPUT(erase, SD_VARLINK_BOOL, 0),
                 SD_VARLINK_FIELD_COMMENT("If true, EFI variables are modified to register the installed boot loader in the firmware's boot options database."),
                 SD_VARLINK_DEFINE_INPUT(variables, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
-                SD_VARLINK_FIELD_COMMENT("The path to a kernel image, if missing the current kernel is detected and used."),
+                SD_VARLINK_FIELD_COMMENT("The path to a kernel image, if missing the current kernel is detected and used. May not be combined with installKernel=false."),
                 SD_VARLINK_DEFINE_INPUT(kernelImagePath, SD_VARLINK_STRING, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("If false, no kernel image is installed on the target, and no credentials either, and kernelImagePath may not be set. Useful if the copied partitions already carry the boot chain. If not specified, the service's default is used, which is true unless configured otherwise."),
+                SD_VARLINK_DEFINE_INPUT(installKernel, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("If false, no boot loader is installed on the target and EFI variables are not modified, regardless of variables. If not specified, the service's default is used, which is true unless configured otherwise."),
+                SD_VARLINK_DEFINE_INPUT(installBootLoader, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
 
                 SD_VARLINK_FIELD_COMMENT("If true, the current locale is copied to target system"),
                 SD_VARLINK_DEFINE_INPUT(copyLocale, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
