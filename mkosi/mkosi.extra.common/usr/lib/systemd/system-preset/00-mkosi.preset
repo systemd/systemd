@@ -64,3 +64,7 @@ disable multipathd.service
 # The socket unit is disabled by default in the upstream:
 # https://github.com/opensvc/multipath-tools/commit/346e9adda4e5f0ccfcbb7a3eccf5f96001d95027
 disable multipathd.socket
+
+# nftables.service is enabled by default on Nura, with a default-drop firewall
+# that drops e.g. mDNS and DHCP packets, and breaks many integration tests.
+disable nftables.service
