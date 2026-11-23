@@ -9661,12 +9661,15 @@ static int context_manifest_gpt(Context *context) {
         if (r < 0)
                 return log_error_errno(r, "Failed to build features JSON array: %m");
 
-        /* The root object carries the fields of the GPT header */
+        /* The root object carries the fields of the GPT header. The manifest only lists the image and its
+         * split artifacts, while the directory it is placed in typically contains other artifacts too (and
+         * the manifest itself), hence declare it as not complete. */
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
         r = sd_json_buildo(
                         &v,
                         SD_JSON_BUILD_PAIR("mediaType", JSON_BUILD_CONST_STRING(UAPI16_MANIFEST_MEDIA_TYPE)),
                         SD_JSON_BUILD_PAIR_VARIANT("features", features),
+                        SD_JSON_BUILD_PAIR_STRING("complete", uapi16_complete_to_string(UAPI16_COMPLETE_NO)),
                         SD_JSON_BUILD_PAIR_UUID("gptDiskUuid", context->disk_uuid));
         if (r < 0)
                 return log_error_errno(r, "Failed to build JSON object: %m");
