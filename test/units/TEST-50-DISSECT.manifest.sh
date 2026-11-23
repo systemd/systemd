@@ -76,9 +76,49 @@ systemd-manifest verify --format=list "$ROOT" "$WORK/list"
 (cd "$ROOT" && systemd-manifest make --format=sha256sums | systemd-manifest verify --format=sha256sums)
 (cd "$ROOT" && systemd-manifest make --format=list | systemd-manifest verify --format=list)
 
+: "The list format matches find's output, and plain file lists from find verify"
+diff <(systemd-manifest make --format=list "$ROOT" | LC_ALL=C sort) \
+     <(cd "$ROOT" && find . -mindepth 1 -type d -printf '%P/\n' -o -printf '%P\n' | LC_ALL=C sort)
+(cd "$ROOT" && find . -mindepth 1 -printf '%P\n') | systemd-manifest verify --format=list "$ROOT"
+(cd "$ROOT" && find . -mindepth 1 -type d -printf '%P/\n' -o -printf '%P\n') | systemd-manifest verify --format=list "$ROOT"
+
 : "mtree cannot be verified"
 (! systemd-manifest verify "$ROOT" "$WORK/tree.mtree")
 (! systemd-manifest verify --format=mtree "$ROOT" <"$WORK/tree.mtree")
+
+: "Inode type filter"
+# Device nodes are dropped, everything else is identical
+systemd-manifest make --filter-inode-type=-chr,-blk "$ROOT" >"$WORK/nodev.Uapi16Manifest"
+jq --seq -s -e '[.[] | select(.type == "chr" or .type == "blk")] | length == 0' "$WORK/nodev.Uapi16Manifest" >/dev/null
+diff <(jq --seq -c 'select(.type != "chr" and .type != "blk")' "$WORK/Uapi16Manifest") <(jq --seq -c . "$WORK/nodev.Uapi16Manifest")
+# Directories not listed are still descended into
+systemd-manifest make --format=list --filter-inode-type=reg "$ROOT" >"$WORK/reg.list"
+grep -Fx "subdir/nested.txt" "$WORK/reg.list"
+(! grep -Fx "subdir/" "$WORK/reg.list")
+systemd-manifest make --format=list --filter-inode-type=dir "$ROOT" | cmp - <(printf 'dir with space/\nsubdir/\n')
+# UAPI.16 manifests list directories
+(! systemd-manifest make --filter-inode-type=-dir "$ROOT")
+(! systemd-manifest make --filter-inode-type=foo "$ROOT")
+# Same semantics as --field=: plain lists assign, "+" and "-" prefixed items adjust
+systemd-manifest make --filter-inode-type=reg,dir,lnk --filter-inode-type=+fifo,+sock "$ROOT" | cmp - "$WORK/nodev.Uapi16Manifest"
+systemd-manifest make --filter-inode-type=chr --filter-inode-type=all "$ROOT" | cmp - "$WORK/Uapi16Manifest"
+# Plain lists only replace the default on first use, later uses add to it
+systemd-manifest make --format=list --filter-inode-type=reg --filter-inode-type=dir "$ROOT" | \
+    cmp - <(systemd-manifest make --format=list --filter-inode-type=reg,dir "$ROOT")
+# Inode types not selected are not verified
+mv "$ROOT/fifo" "$WORK/fifo"
+(! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/Uapi16Manifest")
+systemd-manifest verify --verify-signature=no --filter-inode-type=-fifo "$ROOT" "$WORK/Uapi16Manifest"
+# The list format only encodes whether an entry is a directory, hence the type found in the tree is used for
+# entries without trailing slash, which may be directories too
+mkdir "$ROOT/fifo"
+systemd-manifest verify --format=list "$ROOT" "$WORK/list"
+systemd-manifest verify --format=list "$ROOT" <<<"fifo/"
+rmdir "$ROOT/fifo"
+mv "$WORK/fifo" "$ROOT/fifo"
+# … while entries with trailing slash must be directories, unless directories are not verified
+(! systemd-manifest verify --format=list "$ROOT" <<<"fifo/")
+systemd-manifest verify --format=list --filter-inode-type=-dir "$ROOT" <<<"fifo/"
 
 : "Field selection"
 systemd-manifest make --field=size,hash "$ROOT" | tr -d '\036' >"$WORK/minimal.jsonl"
