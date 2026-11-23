@@ -1089,7 +1089,10 @@ static int mount_inaccessible(const char *dest, CustomMount *m) {
 }
 
 static int mount_arbitrary(const char *dest, CustomMount *m) {
-        _cleanup_free_ char *where = NULL;
+        _cleanup_free_ char *where = NULL, *remaining_options = NULL;
+        _cleanup_strv_free_ char **options = NULL;
+        unsigned long mount_flags, mount_flags_to_apply = 0, flags_mask = 0;
+        bool is_bind;
         int r;
 
         assert(dest);
@@ -1104,7 +1107,74 @@ static int mount_arbitrary(const char *dest, CustomMount *m) {
                         return log_error_errno(r, "Creating mount point for mount %s failed: %m", where);
         }
 
-        return mount_nofollow_verbose(LOG_ERR, m->source, where, m->type_argument, /* flags= */ 0, m->options);
+        r = mount_option_mangle(m->options, /* mount_flags= */ 0, &mount_flags, &remaining_options);
+        if (r < 0)
+                return r;
+
+        is_bind = streq_ptr(m->type_argument, "bind") || FLAGS_SET(mount_flags, MS_BIND);
+        if (is_bind) {
+                static const struct {
+                        const char *name;
+                        unsigned long flag;
+                        bool set;
+                } flag_options[] = {
+                        { "ro", MS_RDONLY, true }, { "rw", MS_RDONLY, false },
+                        { "nosuid", MS_NOSUID, true }, { "suid", MS_NOSUID, false },
+                        { "nodev", MS_NODEV, true }, { "dev", MS_NODEV, false },
+                        { "noexec", MS_NOEXEC, true }, { "exec", MS_NOEXEC, false },
+                        { "nosymfollow", MS_NOSYMFOLLOW, true }, { "symfollow", MS_NOSYMFOLLOW, false },
+                        { "relatime", MS_RELATIME, true }, { "norelatime", MS_RELATIME, false },
+                        { "noatime", MS_NOATIME, true }, { "atime", MS_NOATIME, false },
+                        { "strictatime", MS_STRICTATIME, true }, { "nostrictatime", MS_STRICTATIME, false },
+                        { "nodiratime", MS_NODIRATIME, true }, { "diratime", MS_NODIRATIME, false },
+                };
+
+                if (m->options) {
+                        options = strv_split(m->options, ",");
+                        if (!options)
+                                return log_oom();
+
+                        STRV_FOREACH(option, options)
+                                FOREACH_ELEMENT(flag_option, flag_options)
+                                        if (streq(*option, flag_option->name)) {
+                                                flags_mask |= flag_option->flag;
+                                                if (flag_option->set)
+                                                        mount_flags_to_apply |= flag_option->flag;
+                                                else
+                                                        mount_flags_to_apply &= ~flag_option->flag;
+                                                break;
+                                        }
+                }
+
+                if (m->read_only) {
+                        flags_mask |= MS_RDONLY;
+                        mount_flags_to_apply |= MS_RDONLY;
+                }
+
+                if (mount_flags & ~(MS_BIND|MS_REC|flags_mask))
+                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                               "Cannot preserve all requested bind mount flags");
+        }
+
+        r = mount_nofollow_verbose(LOG_ERR, m->source, where, m->type_argument, /* flags= */ 0, m->options);
+        if (r < 0)
+                return r;
+
+        if (is_bind) {
+                if (flags_mask != 0) {
+                        r = bind_remount_recursive(where, mount_flags_to_apply, flags_mask, /* deny_list= */ NULL);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to apply bind mount flags recursively: %m");
+                }
+        }
+
+        if (m->read_only && flags_mask == 0) {
+                r = bind_remount_recursive(where, MS_RDONLY, MS_RDONLY, /* deny_list= */ NULL);
+                if (r < 0)
+                        return log_error_errno(r, "Read-only bind mount failed: %m");
+        }
+
+        return 0;
 }
 
 int mount_custom(
