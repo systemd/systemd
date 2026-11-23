@@ -3487,7 +3487,15 @@ finish:
          * If we failed above, we want to freeze after finishing cleanup. */
         if (arg_runtime_scope == RUNTIME_SCOPE_SYSTEM &&
             IN_SET(r, MANAGER_EXIT, MANAGER_REBOOT, MANAGER_POWEROFF, MANAGER_HALT, MANAGER_KEXEC)) {
-                r = become_shutdown(r, retval);
+                ManagerObjective objective = r;
+
+                r = become_shutdown(objective, retval);
+                if (IN_SET(objective, MANAGER_EXIT, MANAGER_POWEROFF, MANAGER_HALT) && detect_container() > 0) {
+                        log_full_errno(r == -ENOENT ? LOG_DEBUG : LOG_WARNING, r,
+                                       "Failed to execute shutdown binary, exiting container: %m");
+                        return retval;
+                }
+
                 log_error_errno(r, "Failed to execute shutdown binary, %s: %m", getpid_cached() == 1 ? "freezing" : "quitting");
                 error_message = "Failed to execute shutdown binary";
         }
