@@ -15,6 +15,12 @@ CHANGES WITH 264 in spe:
           descriptors were dropped. This prevents clients from receiving file
           descriptors they did not ask for.
 
+        * systemd-journald (with ForwardToSocket=) and
+          systemd-journal-upload now include the new __BOOTTIME_TIMESTAMP=
+          field in the entries they send. Older versions of
+          systemd-journal-remote do not know this field, and log a notice
+          about an unknown field for every received entry.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
