@@ -611,14 +611,16 @@ int main(int argc, char *argv[]) {
 
         notify_supervisor();
 
-        if (streq(arg_verb, "exit")) {
-                if (in_container) {
-                        log_info("Exiting container.");
-                        return arg_exit_code;
-                }
-
-                cmd = RB_POWER_OFF; /* We cannot exit() on the host, fallback on another method. */
+        /* In a container, prefer exiting over reboot(RB_POWER_OFF/RB_HALT_SYSTEM) when shutting down, so
+         * that our exit status is propagated to the container manager. (For reboots we stick to reboot(),
+         * since that is how the container manager learns that a reboot was requested.) */
+        if (in_container && (streq(arg_verb, "exit") || IN_SET(cmd, RB_POWER_OFF, RB_HALT_SYSTEM))) {
+                log_info("Exiting container.");
+                return arg_exit_code;
         }
+
+        if (streq(arg_verb, "exit"))
+                cmd = RB_POWER_OFF; /* We cannot exit() on the host, fallback on another method. */
 
         switch (cmd) {
 
@@ -671,7 +673,7 @@ int main(int argc, char *argv[]) {
                 /* If we are in a container, and we lacked CAP_SYS_BOOT just exit, this will kill our
                  * container for good. */
                 log_info("Exiting container.");
-                return EXIT_SUCCESS;
+                return arg_exit_code;
         }
 
         r = log_error_errno(errno, "Failed to invoke reboot(): %m");
