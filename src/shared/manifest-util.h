@@ -3,6 +3,7 @@
 
 #include "sd-json.h"
 
+#include "dirent-util.h"
 #include "forward.h"
 #include "time-util.h"
 
@@ -88,6 +89,10 @@ typedef enum ManifestHash {
 typedef struct ManifestContext {
         ManifestFormat format;
         ManifestField fields;
+        /* The inode types to include in a manifest (and to verify), as mask of 1U << DT_REG, 1U << DT_DIR,
+         * …. Inodes of other types are ignored, but directories are still descended into. The top-level
+         * inode is never ignored. */
+        uint32_t inode_types;
         ManifestHash hash;
         FILE *output;           /* not owned */
         bool color;
@@ -98,6 +103,9 @@ typedef struct ManifestContext {
         /* Of the above, how many were skipped because the format does not list inodes of their type by
          * design (i.e. anything but regular files in SHA256SUMS). This is expected, hence not a failure. */
         uint64_t n_skipped_expected;
+
+        /* Track how many inodes we ignored, because their type is not included in inode_types */
+        uint64_t n_filtered;
 
         /* Track how many times we omitted some metadata of an inode we did serialize, because we couldn't
          * read it or it is not representable in this manifest format */
@@ -139,6 +147,7 @@ typedef struct ManifestContext {
         (const ManifestContext) {                                                        \
                 .format = _MANIFEST_FORMAT_INVALID,                                      \
                 .fields = _MANIFEST_FIELD_DEFAULT,                                       \
+                .inode_types = DT_TYPE_MASK_ALL,                                         \
                 .hash = MANIFEST_HASH_SHA256,                                            \
                 .db_fd = -EBADF,                                                         \
                 .json_format_flags = SD_JSON_FORMAT_OFF,                                 \
@@ -170,7 +179,7 @@ ManifestHash manifest_hash_from_string(const char *s) _pure_;
 size_t manifest_hash_size(ManifestHash h) _const_;
 
 /* Generates a manifest of the directory tree the specified fd refers to, in the format and with the fields
- * configured in the context. */
+ * and inode types configured in the context. */
 int manifest_make(ManifestContext *c, int dir_fd);
 
 /* Low-level UAPI.16 stream writer, for callers that generate the objects themselves rather than via
@@ -193,7 +202,8 @@ int manifest_parse_sums(FILE *f, size_t *line_nr, char **ret_filename, struct io
 /* Verifies the directory tree the specified fd refers to against the manifest read from the specified
  * stream. The manifest is processed entry by entry, and never loaded into memory as a whole. Every mismatch is
  * logged and counted, and once the whole manifest is processed -EBADMSG is returned if there was at least
- * one. Only the list, sha256sums and uapi16 formats are supported. */
+ * one. Only the list, sha256sums and uapi16 formats are supported. Inodes whose type is not included in the
+ * inode types configured in the context are not verified. */
 int manifest_verify(ManifestContext *c, int dir_fd, FILE *f);
 
 /* Calculates the hash of the file the specified fd refers to, with the algorithm configured in the context.

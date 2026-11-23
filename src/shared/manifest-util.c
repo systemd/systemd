@@ -15,6 +15,7 @@
 #include "chase.h"
 #include "chattr-util.h"
 #include "crypto-util.h"
+#include "dirent-util.h"
 #include "errno-util.h"
 #include "escape.h"
 #include "fd-util.h"
@@ -337,6 +338,28 @@ static bool manifest_handle_skip_event(ManifestContext *c, RecurseDirEvent event
         return true;
 }
 
+static bool manifest_inode_filtered(ManifestContext *c, const char *path, const struct statx *sx) {
+        assert(c);
+
+        /* Returns true if the inode shall be ignored, because its type is not included in the inode types
+         * to list. Never ignores the top-level inode, nor inodes of unknown type. Note that ignored
+         * directories shall still be descended into. */
+
+        if (c->inode_types == DT_TYPE_MASK_ALL || isempty(path))
+                return false;
+
+        /* All callers request the inode type, and recurse_dir() guarantees it */
+        assert(sx);
+        assert(FLAGS_SET(sx->stx_mask, STATX_TYPE));
+
+        if (!inode_type_to_string(sx->stx_mode) || BIT_SET(c->inode_types, IFTODT(sx->stx_mode)))
+                return false;
+
+        log_debug("Ignoring '%s', as inodes of type '%s' are not selected.", path, inode_type_to_string(sx->stx_mode));
+        c->n_filtered++;
+        return true;
+}
+
 static int manifest_list_item(
                 RecurseDirEvent event,
                 const char *path,
@@ -351,6 +374,10 @@ static int manifest_list_item(
         assert(path);
 
         if (manifest_handle_skip_event(c, event, path))
+                return RECURSE_DIR_CONTINUE;
+
+        if (IN_SET(event, RECURSE_DIR_ENTER, RECURSE_DIR_ENTRY) &&
+            manifest_inode_filtered(c, path, sx))
                 return RECURSE_DIR_CONTINUE;
 
         if (event == RECURSE_DIR_ENTER)
@@ -521,6 +548,11 @@ static int manifest_mtree_item(
                 return RECURSE_DIR_CONTINUE;
 
         assert(sx);
+
+        /* The top-level inode (the only one without dirent) is always included. Note that its path is "."
+         * here, not empty, as we pass that to recurse_dir() */
+        if (de && manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
 
         if (isempty(path))
                 path = ".";
@@ -1366,6 +1398,9 @@ static int manifest_uapi16_item(
                 return RECURSE_DIR_SKIP_ENTRY;
         }
 
+        if (manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
+
         bool is_root = isempty(path);
 
         _cleanup_free_ char *data = NULL;
@@ -1597,6 +1632,9 @@ static int manifest_sha256sums_item(
                 return RECURSE_DIR_CONTINUE;
         }
 
+        if (manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
+
         /* We ignore this to avoid input-as-output cycles (only on top-level though!) */
         if (streq(path, "SHA256SUMS") || (startswith(path, "SHA256SUMS.") && !strchr(path, '/'))) {
                 log_debug("Skipping directory entry '%s' to avoid recursive manifest generation.", path);
@@ -1753,6 +1791,9 @@ int manifest_make(ManifestContext *c, int dir_fd) {
         switch (c->format) {
 
         case MANIFEST_FORMAT_LIST:
+                /* We need the inode type only for filtering */
+                if (c->inode_types != DT_TYPE_MASK_ALL)
+                        statx_mask |= STATX_TYPE;
                 item_callback = manifest_list_item;
                 break;
 
@@ -1773,6 +1814,10 @@ int manifest_make(ManifestContext *c, int dir_fd) {
                 break;
 
         case MANIFEST_FORMAT_UAPI16:
+                /* The file objects of all directories other file objects are located in must be listed */
+                if (!BIT_SET(c->inode_types, DT_DIR))
+                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "UAPI.16 manifests must list directories.");
+
                 statx_mask |= manifest_uapi16_fields_to_statx(c->fields);
                 flags |= RECURSE_DIR_INODE_FD|RECURSE_DIR_TOPLEVEL;
                 item_callback = manifest_uapi16_item;
@@ -2070,6 +2115,12 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (isempty(line) || path_is_absolute(line) || !path_is_normalized(line))
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid path specified at manifest line %zu, refusing.", line_nr);
 
+                if (is_dir && !BIT_SET(c->inode_types, DT_DIR)) {
+                        log_debug("Not verifying '%s', as directories are not selected.", line);
+                        c->n_filtered++;
+                        continue;
+                }
+
                 struct statx sx;
                 r = manifest_stat_file(
                                 c,
@@ -2084,19 +2135,19 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (r == 0) /* check already failed */
                         continue;
 
-                if (is_dir) {
-                        if (!S_ISDIR(sx.stx_mode))
-                                manifest_verify_error(c, line, "Expected directory, but found non-directory.");
-                        else
-                                log_debug("'%s' exists and is a directory as expected.", line);
-                } else {
-                        /* Directories are always listed with a trailing slash, hence an entry without one
-                         * refers to a non-directory */
-                        if (S_ISDIR(sx.stx_mode))
-                                manifest_verify_error(c, line, "Expected non-directory, but found directory.");
-                        else
-                                log_debug("'%s' exists.", line);
-                }
+                /* Entries without trailing slash do not tell us their inode type, hence filter by what we
+                 * found in the tree */
+                if (!is_dir && manifest_inode_filtered(c, line, &sx))
+                        continue;
+
+                /* An entry with a trailing slash must be a directory. One without may be an inode of any
+                 * type: while we always suffix directories with a slash when generating a manifest, we do
+                 * not insist on it, so that simple file lists such as generated by "find -printf '%P\n'"
+                 * may be verified too. */
+                if (is_dir && !S_ISDIR(sx.stx_mode))
+                        manifest_verify_error(c, line, "Expected directory, but found non-directory.");
+                else
+                        log_debug("'%s' exists%s.", line, is_dir ? " and is a directory as expected" : "");
         }
 
         return 0;
@@ -2160,6 +2211,13 @@ static int verify_sha256sums(ManifestContext *c, int dir_fd, FILE *f) {
                         return r;
                 if (r == 0)
                         return 0;
+
+                /* SHA256SUMS files only list regular files */
+                if (!BIT_SET(c->inode_types, DT_REG)) {
+                        log_debug("Not verifying '%s', as regular files are not selected.", fn);
+                        c->n_filtered++;
+                        continue;
+                }
 
                 r = verify_sha256sums_line(c, dir_fd, fn, &digest);
                 if (r < 0)
@@ -2567,6 +2625,13 @@ static int verify_object_handler(Uapi16Object *o, size_t index, void *userdata) 
                 log_warning_errno(r, "File object has been revoked, processing anyway.");
         else if (r < 0)
                 return log_error_errno(r, "Failed to check file object validity: %m");
+
+        /* The root object is always verified, like it is always generated */
+        if (index > 0 && !BIT_SET(vc->context->inode_types, IFTODT(o->type))) {
+                log_debug("Not verifying '%s', as inodes of type '%s' are not selected.", o->name, strna(inode_type_to_string(o->type)));
+                vc->context->n_filtered++;
+                return 0;
+        }
 
         return verify_object(vc->context, vc->dir_fd, o);
 }

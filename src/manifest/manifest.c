@@ -9,6 +9,7 @@
 #include "ask-password-api.h"
 #include "build.h"
 #include "crypto-util.h"
+#include "dirent-util.h"
 #include "dlopen-note.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -19,6 +20,7 @@
 #include "pager.h"
 #include "parse-argument.h"
 #include "path-util.h"
+#include "stat-util.h"
 #include "string-util.h"
 #include "time-util.h"
 #include "tmpfile-util.h"
@@ -28,6 +30,7 @@
 
 static ManifestFormat arg_format = _MANIFEST_FORMAT_INVALID;
 static ManifestField arg_fields = _MANIFEST_FIELD_INVALID; /* → _MANIFEST_FIELD_DEFAULT if not specified */
+static uint32_t arg_inode_types = UINT32_MAX; /* → DT_TYPE_MASK_ALL if not specified */
 static ManifestHash arg_hash = _MANIFEST_HASH_INVALID;
 static sd_json_format_flags_t arg_json_format_flags = SD_JSON_FORMAT_OFF;
 static PagerFlags arg_pager_flags = 0;
@@ -94,6 +97,12 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         r = manifest_fields_from_string(opts.arg, &arg_fields);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse field list: %s", opts.arg);
+                        break;
+
+                OPTION_LONG("filter-inode-type", "TYPES", "Inode types to include (make) or to verify (verify) (reg, dir, lnk, chr, blk, fifo, sock, all, none, or +/- prefixed to adjust)"):
+                        r = dt_type_mask_from_string(opts.arg, &arg_inode_types);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse inode type list: %s", opts.arg);
                         break;
 
                 OPTION_LONG("hash", "ALGORITHM", "Hash algorithm to use for mtree manifests (sha256, sha512)"):
@@ -170,6 +179,8 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
         if (arg_fields < 0)
                 arg_fields = _MANIFEST_FIELD_DEFAULT;
+        if (arg_inode_types == UINT32_MAX)
+                arg_inode_types = DT_TYPE_MASK_ALL;
 
         if (arg_private_key_source && !arg_certificate)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "When using --private-key-source=, --certificate= must be specified.");
@@ -270,6 +281,7 @@ static void context_from_args(ManifestContext *c) {
         *c = MANIFEST_CONTEXT_NULL;
         c->format = arg_format;
         c->fields = arg_fields;
+        c->inode_types = arg_inode_types;
         c->hash = arg_hash >= 0 ? arg_hash : MANIFEST_HASH_SHA256;
         c->json_format_flags = arg_json_format_flags;
         c->timestamp_accuracy_nsec = arg_timestamp_accuracy;
@@ -341,6 +353,9 @@ static int verb_make(int argc, char *argv[], uintptr_t _data, void *userdata) {
          * doesn't even cover that is useless. */
         if (!c.top_level_covered)
                 return log_error_errno(SYNTHETIC_ERRNO(EUCLEAN), "Top-level inode not covered by manifest, refusing.");
+
+        if (c.n_filtered > 0)
+                log_info("%" PRIu64 " entries ignored, as inodes of their type are not selected.", c.n_filtered);
 
         uint64_t n_failed = c.n_skipped - c.n_skipped_expected;
         int level = arg_graceful ? LOG_WARNING : LOG_ERR;
@@ -475,6 +490,8 @@ static int verb_verify(int argc, char *argv[], uintptr_t _data, void *userdata) 
         r = manifest_verify(&c, dfd, f);
 
         /* Show this also if verification failed, it might help understanding what was checked */
+        if (c.n_filtered > 0)
+                log_info("%" PRIu64 " entries listed in the manifest not verified, as inodes of their type are not selected.", c.n_filtered);
         if (c.n_not_applicable > 0)
                 log_info("%" PRIu64 " fields listed in the manifest not verified, as they do not apply to the file system.", c.n_not_applicable);
 
