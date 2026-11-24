@@ -639,6 +639,8 @@ static void manager_set_defaults(Manager *m) {
         m->read_etc_hosts = true;
         m->resolve_unicast_single_label = false;
         m->cache_from_localhost = false;
+        m->read_resolv_conf = true;
+        m->need_builtin_fallbacks = true;
         m->stale_retention_usec = 0;
         m->refuse_record_types = set_free(m->refuse_record_types);
         m->resolv_conf_stat = (struct stat) {};
@@ -727,8 +729,6 @@ int manager_new(Manager **ret) {
                 .mdns_ipv6_fd = -EBADF,
                 .hostname_fd = -EBADF,
 
-                .read_resolv_conf = true,
-                .need_builtin_fallbacks = true,
                 .etc_hosts_last = USEC_INFINITY,
 
                 .sigrtmin18_info.memory_pressure_handler = manager_memory_pressure,
