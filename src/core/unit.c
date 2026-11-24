@@ -453,14 +453,16 @@ void unit_release_resources(Unit *u) {
                 return;
 
         ec = unit_get_exec_context(u);
-        if (ec && ec->runtime_directory_preserve_mode == EXEC_PRESERVE_RESTART)
+        if (ec && ec->runtime_directory_preserve_mode == EXEC_PRESERVE_RESTART) {
                 unit_destroy_runtime_directory(u, ec);
+                unit_add_to_gc_queue(u);
+        }
 
         if (UNIT_VTABLE(u)->release_resources)
                 UNIT_VTABLE(u)->release_resources(u);
 }
 
-bool unit_may_gc(Unit *u) {
+static bool unit_may_gc_fast(Unit *u) {
         UnitActiveState state;
         int r;
 
@@ -533,6 +535,32 @@ bool unit_may_gc(Unit *u) {
         return UNIT_VTABLE(u)->may_gc(u);
 }
 
+bool unit_may_gc(Unit *u) {
+        _cleanup_strv_free_ char **paths = NULL;
+        int r;
+
+        if (!unit_may_gc_fast(u))
+                return false;
+
+        /* Failed units get this far only with CollectMode=inactive-or-failed. Directory settings must
+         * not keep them on the manager's failed-unit list. */
+        if (!unit_may_pin_directories(u) || unit_active_state(u) == UNIT_FAILED)
+                return true;
+
+        /* Only check the filesystem at sweep time, not every time the unit is queued. */
+        r = unit_get_clean_directories(u, EXEC_CLEAN_ALL, &paths);
+        if (r < 0) {
+                log_unit_debug_errno(u, r, "Failed to get directories to clean, deferring garbage collection: %m");
+                return false;
+        }
+
+        STRV_FOREACH(p, paths)
+                if (!unit_clean_path_is_absent(u, *p))
+                        return false;
+
+        return true;
+}
+
 void unit_add_to_load_queue(Unit *u) {
         assert(u);
         assert(u->type != _UNIT_TYPE_INVALID);
@@ -560,7 +588,7 @@ void unit_add_to_gc_queue(Unit *u) {
         if (u->in_gc_queue || u->in_cleanup_queue)
                 return;
 
-        if (!unit_may_gc(u))
+        if (!unit_may_gc_fast(u))
                 return;
 
         LIST_PREPEND(gc_queue, u->manager->gc_unit_queue, u);
