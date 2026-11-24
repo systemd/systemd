@@ -15,6 +15,8 @@ const char* socket_address_bind_ipv6_only_to_string(SocketAddressBindIPv6Only b)
 SocketAddressBindIPv6Only socket_address_bind_ipv6_only_from_string(const char *s) _pure_;
 SocketAddressBindIPv6Only socket_address_bind_ipv6_only_or_bool_from_string(const char *s);
 
+int socket_bind_unix_path_label(int fd, const char *path, mode_t directory_mode, mode_t socket_mode);
+
 int socket_address_listen(
                 const SocketAddress *a,
                 int flags,
