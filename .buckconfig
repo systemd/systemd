@@ -5,8 +5,8 @@ prelude = prelude
 none = none
 root = .
 tine = tine/tine
+settings = tine/settings
 catalog = tine/tine/catalog
-settings = tine/tine/settings
 
 [cell_aliases]
 config = prelude
@@ -36,3 +36,6 @@ defer_write_actions = true
 status = if_available
 enable_suspension = true
 preferred_action_suspend_strategy = cgroup_freeze
+
+[tine]
+distribution = fedora
