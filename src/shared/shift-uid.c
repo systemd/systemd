@@ -277,22 +277,24 @@ static int is_fs_fully_userns_compatible(const struct statfs *sfs) {
 
         assert(sfs);
 
-        return F_TYPE_EQUAL(sfs->f_type, BINFMTFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, CGROUP_SUPER_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, CGROUP2_SUPER_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, DEBUGFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, DEVPTS_SUPER_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, EFIVARFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, HUGETLBFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, MQUEUE_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, PROC_SUPER_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, PSTOREFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, SELINUX_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, SMACK_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, SECURITYFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, BPF_FS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, TRACEFS_MAGIC) ||
-               F_TYPE_EQUAL(sfs->f_type, SYSFS_MAGIC);
+        return is_fs_types(
+                        sfs,
+                        BINFMTFS_MAGIC,
+                        CGROUP_SUPER_MAGIC,
+                        CGROUP2_SUPER_MAGIC,
+                        DEBUGFS_MAGIC,
+                        DEVPTS_SUPER_MAGIC,
+                        EFIVARFS_MAGIC,
+                        HUGETLBFS_MAGIC,
+                        MQUEUE_MAGIC,
+                        PROC_SUPER_MAGIC,
+                        PSTOREFS_MAGIC,
+                        SELINUX_MAGIC,
+                        SMACK_MAGIC,
+                        SECURITYFS_MAGIC,
+                        BPF_FS_MAGIC,
+                        TRACEFS_MAGIC,
+                        SYSFS_MAGIC);
 }
 
 static int recurse_fd(int input_fd, const struct stat *st, uid_t shift, bool is_toplevel) {
