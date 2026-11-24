@@ -1204,8 +1204,7 @@ static int start_tpm(
                 const char *scope,
                 const char *swtpm,
                 const char *runtime_dir,
-                const char *sd_socket_activate,
-                char **ret_listen_address,
+                int *ret_fd,
                 PidRef *ret_pidref) {
 
         int r;
@@ -1213,15 +1212,13 @@ static int start_tpm(
         assert(scope);
         assert(swtpm);
         assert(runtime_dir);
+        assert(ret_fd);
+        assert(ret_pidref);
 
         _cleanup_free_ char *scope_prefix = NULL;
         r = unit_name_to_prefix(scope, &scope_prefix);
         if (r < 0)
                 return log_error_errno(r, "Failed to strip .scope suffix from scope: %m");
-
-        _cleanup_free_ char *listen_address = path_join(runtime_dir, "tpm.sock");
-        if (!listen_address)
-                return log_oom();
 
         _cleanup_free_ char *transient_state_dir = NULL;
         const char *state_dir;
@@ -1284,8 +1281,12 @@ static int start_tpm(
         if (r < 0)
                 return log_error_errno(r, "Failed to run swtpm_setup: %m");
 
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair) < 0)
+                return log_error_errno(errno, "Failed to create TPM socketpair: %m");
+
         strv_free(argv);
-        argv = strv_new(sd_socket_activate, "--listen", listen_address, swtpm, "socket", "--tpm2", "--tpmstate");
+        argv = strv_new(swtpm, "socket", "--tpm2", "--tpmstate");
         if (!argv)
                 return log_oom();
 
@@ -1293,16 +1294,26 @@ static int start_tpm(
         if (r < 0)
                 return log_oom();
 
-        r = strv_extend_many(&argv, "--ctrl", "type=unixio,fd=3");
+        r = strv_extend_many(&argv, "--ctrl", "type=unixio,clientfd=3");
         if (r < 0)
                 return log_oom();
 
-        r = fork_notify(argv, ret_pidref);
+        r = pidref_safe_fork_full(
+                        "(swtpm)",
+                        (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
+                        (int[]) { pair[0] }, 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF,
+                        ret_pidref);
         if (r < 0)
                 return r;
+        if (r == 0) {
+                /* Child */
+                execv(argv[0], argv);
+                log_error_errno(errno, "Failed to execute '%s': %m", argv[0]);
+                _exit(EXIT_FAILURE);
+        }
 
-        if (ret_listen_address)
-                *ret_listen_address = TAKE_PTR(listen_address);
+        *ret_fd = TAKE_FD(pair[1]);
 
         return 0;
 }
@@ -2522,14 +2533,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 }
         }
 
-        _cleanup_free_ char *tpm_socket_address = NULL;
+        _cleanup_close_ int tpm_fd = -EBADF;
         if (swtpm) {
                 _cleanup_(fork_notify_terminate) PidRef child = PIDREF_NULL;
 
                 if (!GREEDY_REALLOC(children, n_children + 1))
                         return log_oom();
 
-                r = start_tpm(unit, swtpm, runtime_dir, sd_socket_activate, &tpm_socket_address, &child);
+                r = start_tpm(unit, swtpm, runtime_dir, &tpm_fd, &child);
                 if (r < 0) {
                         /* only bail if the user asked for a tpm */
                         if (arg_tpm > 0)
@@ -2547,15 +2558,16 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 }
         }
 
-        if (tpm_socket_address) {
-                _cleanup_free_ char *escaped_tpm_socket_address = escape_qemu_value(tpm_socket_address);
-                if (!escaped_tpm_socket_address)
+        if (tpm_fd >= 0) {
+                if (!GREEDY_REALLOC(pass_fds, n_pass_fds + 1))
                         return log_oom();
+
+                pass_fds[n_pass_fds++] = tpm_fd;
 
                 if (strv_extend(&cmdline, "-chardev") < 0)
                         return log_oom();
 
-                if (strv_extend_joined(&cmdline, "socket,id=chrtpm,path=", tpm_socket_address) < 0)
+                if (strv_extendf(&cmdline, "socket,id=chrtpm,fd=%d", tpm_fd) < 0)
                         return log_oom();
 
                 if (strv_extend_many(&cmdline, "-tpmdev", "emulator,id=tpm0,chardev=chrtpm") < 0)
@@ -2750,6 +2762,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         /* Close relevant fds we passed to qemu in the parent. We don't need them anymore. */
         child_vsock_fd = safe_close(child_vsock_fd);
         tap_fd = safe_close(tap_fd);
+        tpm_fd = safe_close(tpm_fd);
 
         if (!arg_keep_unit) {
                 /* When a new scope is created for this container, then we'll be registered as its controller, in which
