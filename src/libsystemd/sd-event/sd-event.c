@@ -2054,8 +2054,7 @@ _public_ int sd_event_add_memory_pressure(
                         if (fstatfs(fd, &sfs) < 0)
                                 return -errno;
 
-                        if (!is_fs_type(&sfs, PROC_SUPER_MAGIC) &&
-                            !is_fs_type(&sfs, CGROUP2_SUPER_MAGIC))
+                        if (!is_fs_types(&sfs, PROC_SUPER_MAGIC, CGROUP2_SUPER_MAGIC))
                                 return -ENOTTY;
 
                         events = EPOLLPRI;
