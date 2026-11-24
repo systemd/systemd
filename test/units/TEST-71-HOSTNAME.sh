@@ -261,7 +261,8 @@ testcase_nss-myhostname() {
 test_varlink() {
     A="$(mktemp -u)"
     B="$(mktemp -u)"
-    varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe '{}' --json=short > "$A"
+    varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe \
+        '{"allowInteractiveAuthentication":null}' --json=short >"$A"
     hostnamectl --json=short > "$B"
     cmp "$A" "$B"
 }
