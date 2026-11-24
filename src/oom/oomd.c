@@ -13,7 +13,6 @@
 #include "fileio.h"
 #include "log.h"
 #include "main-func.h"
-#include "oomd-conf.h"
 #include "oomd-manager.h"
 #include "oomd-manager-bus.h"
 #include "parse-util.h"

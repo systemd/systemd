@@ -2,6 +2,7 @@
 #pragma once
 
 #include "conf-parser-forward.h"
+#include "oomd-conf.h"
 #include "shared-forward.h"
 #include "oomd-util.h"
 
@@ -31,9 +32,7 @@ typedef struct Manager {
         Hashmap *polkit_registry;
 
         bool dry_run;
-        int swap_used_limit_permyriad;
-        loadavg_t default_mem_pressure_limit;
-        usec_t default_mem_pressure_duration_usec;
+        OomdConfig config;
 
         /* k: cgroup paths -> v: OomdCGroupContext
          * Used to detect when to take action. */

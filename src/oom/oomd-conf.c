@@ -53,28 +53,21 @@ static int config_parse_duration(
         return 0;
 }
 
-void manager_set_defaults(Manager *m) {
+int oomd_config_parse(OomdConfig *config) {
         int r;
 
-        assert(m);
+        assert(config);
 
-        m->default_mem_pressure_duration_usec = DEFAULT_MEM_PRESSURE_DURATION_USEC;
-
-        m->swap_used_limit_permyriad = DEFAULT_SWAP_USED_LIMIT_PERCENT * 100;
-        r = store_loadavg_fixed_point(DEFAULT_MEM_PRESSURE_LIMIT_PERCENT, 0, &m->default_mem_pressure_limit);
-        if (r < 0)
-                log_warning_errno(r, "Failed to set default for default_mem_pressure_limit, ignoring: %m");
-}
-
-void manager_parse_config_file(Manager *m) {
-        int r;
-
-        assert(m);
+        *config = (OomdConfig) {
+                .swap_used_limit_permyriad = DEFAULT_SWAP_USED_LIMIT_PERCENT * 100,
+                .default_mem_pressure_limit = DEFAULT_MEM_PRESSURE_LIMIT_PERCENT * LOADAVG_FIXED_POINT_1_0,
+                .default_mem_pressure_duration_usec = DEFAULT_MEM_PRESSURE_DURATION_USEC,
+        };
 
         const ConfigTableItem items[] = {
-                { "OOM", "SwapUsedLimit",                    config_parse_permyriad, 0, &m->swap_used_limit_permyriad          },
-                { "OOM", "DefaultMemoryPressureLimit",       config_parse_loadavg,   0, &m->default_mem_pressure_limit         },
-                { "OOM", "DefaultMemoryPressureDurationSec", config_parse_duration,  0, &m->default_mem_pressure_duration_usec },
+                { "OOM", "SwapUsedLimit",                    config_parse_permyriad, 0, &config->swap_used_limit_permyriad          },
+                { "OOM", "DefaultMemoryPressureLimit",       config_parse_loadavg,   0, &config->default_mem_pressure_limit         },
+                { "OOM", "DefaultMemoryPressureDurationSec", config_parse_duration,  0, &config->default_mem_pressure_duration_usec },
                 {}
         };
 
@@ -84,7 +77,8 @@ void manager_parse_config_file(Manager *m) {
                         config_item_table_lookup,
                         items,
                         CONFIG_PARSE_WARN,
-                        /* userdata= */ m);
+                        /* userdata= */ NULL);
         if (r >= 0)
                 log_debug("Config file successfully parsed.");
+        return r;
 }
