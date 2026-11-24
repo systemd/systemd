@@ -506,8 +506,7 @@ int cg_has_legacy(void) {
                 return log_error_errno(errno, "Failed to statfs /sys/fs/cgroup/: %m");
         }
 
-        if (is_fs_type(&fs, CGROUP2_SUPER_MAGIC) ||
-            is_fs_type(&fs, SYSFS_MAGIC)) /* not mounted yet */
+        if (is_fs_types(&fs, CGROUP2_SUPER_MAGIC, SYSFS_MAGIC)) /* unified hierarchy, or not mounted yet */
                 return false;
 
         if (is_fs_type(&fs, TMPFS_MAGIC)) {
