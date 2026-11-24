@@ -7,6 +7,7 @@
 #include "cgroup.h"
 #include "condition.h"
 #include "dbus.h"
+#include "escape.h"
 #include "extract-word.h"
 #include "fileio.h"
 #include "format-util.h"
@@ -60,6 +61,69 @@ static int deserialize_markers(Unit *u, const char *value) {
 
                 u->markers |= 1u << m;
         }
+}
+
+static int serialize_clean_directories(Unit *u, FILE *f) {
+        int r;
+
+        if (!unit_may_pin_directories(u))
+                return 0;
+
+        /* The fragment may no longer be there when we reload. */
+        for (ExecDirectoryType t = 0; t < _EXEC_DIRECTORY_TYPE_MAX; t++) {
+                _cleanup_strv_free_ char **paths = NULL;
+
+                r = unit_get_clean_directories(u, 1U << t, &paths);
+                if (r < 0)
+                        return r;
+                if (strv_isempty(paths) && !BIT_SET(u->orphaned_directory_types, t))
+                        continue;
+
+                _cleanup_free_ char *key = strjoin("clean-directory-", exec_resource_type_to_string(t));
+                if (!key)
+                        return -ENOMEM;
+
+                /* An empty entry preserves the capability across another reload without reintroducing a
+                 * path that has already been cleaned. */
+                r = strv_isempty(paths) ? serialize_item(f, key, "") : serialize_strv(f, key, paths);
+                if (r < 0)
+                        return r;
+        }
+        return 0;
+}
+
+static int deserialize_clean_directory(Unit *u, const char *type, const char *value) {
+        _cleanup_free_ char *path = NULL;
+        int r;
+
+        /* A new fragment is authoritative. Mount and swap units may be loaded from kernel state alone. */
+        if (!unit_may_pin_directories(u) ||
+            (u->load_state != UNIT_NOT_FOUND && (u->fragment_path || !IN_SET(u->type, UNIT_MOUNT, UNIT_SWAP))))
+                return 0;
+
+        ExecDirectoryType t = exec_resource_type_from_string(type);
+        if (t < 0)
+                return t;
+
+        if (!isempty(value)) {
+                r = cunescape(value, /* flags= */ 0, &path);
+                if (r < 0)
+                        return r;
+                if (!u->manager->prefix[t] || !path_is_normalized(path))
+                        return -EINVAL;
+                const char *suffix = path_startswith(path, u->manager->prefix[t]);
+                if (isempty(suffix) || path_equal(suffix, "private"))
+                        return -EINVAL;
+
+                if (!unit_clean_path_is_absent(u, path) && !strv_contains(u->orphaned_directories[t], path)) {
+                        r = strv_consume(&u->orphaned_directories[t], TAKE_PTR(path));
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        u->orphaned_directory_types |= 1U << t;
+        return 0;
 }
 
 int unit_serialize_state(Unit *u, FILE *f, FDSet *fds, bool switching_root) {
@@ -138,6 +202,10 @@ int unit_serialize_state(Unit *u, FILE *f, FDSet *fds, bool switching_root) {
                 (void) serialize_item(f, "ref", *i);
 
         if (!switching_root) {
+                r = serialize_clean_directories(u, f);
+                if (r < 0)
+                        return r;
+
                 if (u->job) {
                         fputs("job\n", f);
                         job_serialize(u->job, f);
@@ -203,7 +271,7 @@ static int unit_deserialize_job(Unit *u, FILE *f) {
                 _deserialize_matched;                                   \
         })
 
-int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds) {
+int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds, bool restore_clean_directories) {
         int r;
 
         assert(u);
@@ -214,6 +282,7 @@ int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds) {
                 _cleanup_free_ char *l  = NULL;
                 size_t k;
                 char *v;
+                const char *type;
 
                 r = deserialize_read_line(f, &l);
                 if (r < 0)
@@ -305,6 +374,15 @@ int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds) {
                                 if (r < 0)
                                         return r;
                         }
+                        continue;
+
+                } else if ((type = startswith(l, "clean-directory-"))) {
+                        if (!restore_clean_directories)
+                                continue;
+
+                        r = deserialize_clean_directory(u, type, v);
+                        if (r < 0)
+                                log_unit_warning_errno(u, r, "Failed to restore '%s=%s', ignoring: %m", l, v);
                         continue;
 
                 } else if (streq(l, "ref-uid")) {
