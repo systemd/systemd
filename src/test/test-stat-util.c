@@ -205,6 +205,16 @@ TEST(path_is_fs_type) {
         ASSERT_ERROR(path_is_fs_type("/i-dont-exist", BTRFS_SUPER_MAGIC), ENOENT);
 }
 
+TEST(is_fs_types) {
+        struct statfs sfs = { .f_type = (statfs_f_type_t) BTRFS_SUPER_MAGIC };
+
+        ASSERT_TRUE(is_fs_types(&sfs, BTRFS_SUPER_MAGIC));
+        ASSERT_TRUE(is_fs_types(&sfs, BTRFS_SUPER_MAGIC, TMPFS_MAGIC));
+        ASSERT_TRUE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, BTRFS_SUPER_MAGIC));
+        ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC));
+        ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, CGROUP2_SUPER_MAGIC));
+}
+
 TEST(path_is_temporary_fs) {
         int r;
 

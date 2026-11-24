@@ -123,8 +123,7 @@ int home_update_quota_auto(UserRecord *h, int fd, const char *path) {
         if (fstatfs(fd, &sfs) < 0)
                 return log_error_errno(errno, "Failed to statfs() file system: %m");
 
-        if (is_fs_type(&sfs, XFS_SUPER_MAGIC) ||
-            is_fs_type(&sfs, EXT4_SUPER_MAGIC))
+        if (is_fs_types(&sfs, XFS_SUPER_MAGIC, EXT4_SUPER_MAGIC))
                 return home_update_quota_classic(h, fd, path);
 
         if (is_fs_type(&sfs, BTRFS_SUPER_MAGIC)) {

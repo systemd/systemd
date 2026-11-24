@@ -465,12 +465,14 @@ int userns_restrict_setgroups_deny_by_fd(
 bool userns_restrict_fs_type_is_vetted(const struct statfs *sfs) {
         assert(sfs);
 
-        return is_fs_type(sfs, BTRFS_SUPER_MAGIC) ||
-                is_fs_type(sfs, EROFS_SUPER_MAGIC_V1) ||
-                is_fs_type(sfs, EXT4_SUPER_MAGIC) ||
-                is_fs_type(sfs, F2FS_SUPER_MAGIC) ||
-                is_fs_type(sfs, MSDOS_SUPER_MAGIC) ||
-                is_fs_type(sfs, SQUASHFS_MAGIC) ||
-                is_fs_type(sfs, TMPFS_MAGIC) ||
-                is_fs_type(sfs, XFS_SUPER_MAGIC);
+        return is_fs_types(
+                        sfs,
+                        BTRFS_SUPER_MAGIC,
+                        EROFS_SUPER_MAGIC_V1,
+                        EXT4_SUPER_MAGIC,
+                        F2FS_SUPER_MAGIC,
+                        MSDOS_SUPER_MAGIC,
+                        SQUASHFS_MAGIC,
+                        TMPFS_MAGIC,
+                        XFS_SUPER_MAGIC);
 }
