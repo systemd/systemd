@@ -8,8 +8,8 @@
 #include "alloc-util.h"
 #include "bpf-restrict-fsaccess.h"
 #include "devnum-util.h"
+#include "dissect-image.h"
 #include "fd-util.h"
-#include "fileio.h"
 #include "initrd-util.h"
 #include "log.h"
 #include "lsm-util.h"
@@ -86,19 +86,6 @@ assert_cc(sizeof_field(typeof_field(struct restrict_fsaccess_bpf, bss[0]), initr
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_MAP_GUARD]     = (obj)->links.restrict_fsaccess_bpf_map_guard,              \
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_PROG_GUARD]    = (obj)->links.restrict_fsaccess_bpf_prog_guard,             \
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_GUARD]         = (obj)->links.restrict_fsaccess_bpf_guard,                  \
-}
-
-static bool dm_verity_require_signatures(void) {
-        int r;
-
-        r = read_boolean_file("/sys/module/dm_verity/parameters/require_signatures");
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_warning_errno(r, "bpf-restrict-fsaccess: Failed to read dm-verity require_signatures: %m");
-                return false;
-        }
-
-        return r > 0;
 }
 
 /* proc_mem.force_override= is __ro_after_init. We require "never" because "ptrace" still lets a tracer
