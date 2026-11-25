@@ -2,16 +2,20 @@
 
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/netlink.h>
 #include <linux/seccomp.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include "errno-util.h"
 #include "fuzz-network.h"
 #include "tests.h"
 
@@ -88,4 +92,27 @@ void fuzz_forbid_network(void) {
 #endif
 
         installed = true;
+}
+
+/* Binds fd, an AF_UNIX datagram socket, to an address that reads as a netlink address with the given
+ * port ID and multicast groups. Fuzzers send data from fd to code that expects it on a netlink socket
+ * and checks the sender, e.g. that it is the kernel (port ID 0).
+ *
+ * nl_pad overlaps the first bytes of sun_path and is zero, so the address is abstract. */
+int fuzz_bind_netlink_address(int fd, uint32_t nl_pid, uint32_t nl_groups) {
+        static unsigned counter = 0;
+        struct {
+                struct sockaddr_nl nl;
+                char unique[sizeof(struct sockaddr_un) - sizeof(struct sockaddr_nl)];
+        } address = {
+                .nl.nl_family = AF_UNIX,
+                .nl.nl_pid = nl_pid,
+                .nl.nl_groups = nl_groups,
+        };
+        int n;
+
+        n = snprintf(address.unique, sizeof(address.unique), "fuzz/%i/%u", (int) getpid(), counter++);
+        assert(n > 0 && (size_t) n < sizeof(address.unique));
+
+        return RET_NERRNO(bind(fd, (const struct sockaddr*) &address, sizeof(address.nl) + n));
 }
