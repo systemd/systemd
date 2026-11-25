@@ -39,6 +39,9 @@ executables += [
                         'HAVE_OPENSSL',
                         'HAVE_TPM2',
                 ],
+                'dependencies' : [
+                        libkmod_cflags,
+                ],
         },
 ]
 
