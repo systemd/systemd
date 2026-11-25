@@ -191,6 +191,38 @@ int cg_create_and_attach(const char *path, pid_t pid) {
         return r;
 }
 
+int cg_pin_attribute(int dir_fd, const char *name) {
+        struct statx sx, dir_sx;
+        int r;
+
+        assert(dir_fd >= 0);
+        assert(filename_is_valid(name));
+
+        _cleanup_close_ int fd = xopenat(dir_fd, name, O_PATH|O_NOFOLLOW|O_CLOEXEC);
+        if (fd < 0)
+                return fd;
+
+        if (statx(fd, "", AT_EMPTY_PATH|AT_STATX_DONT_SYNC, STATX_TYPE|STATX_MNT_ID, &sx) < 0)
+                return -errno;
+        if (!FLAGS_SET(sx.stx_mask, STATX_TYPE|STATX_MNT_ID) ||
+            !FLAGS_SET(sx.stx_attributes_mask, STATX_ATTR_MOUNT_ROOT))
+                return -EUNATCH;
+
+        /* Both fds pin their mounts, so neither mount ID can be recycled between the two queries. */
+        if (statx(dir_fd, "", AT_EMPTY_PATH|AT_STATX_DONT_SYNC, STATX_MNT_ID, &dir_sx) < 0)
+                return -errno;
+        if (!FLAGS_SET(dir_sx.stx_mask, STATX_MNT_ID))
+                return -EUNATCH;
+        if (sx.stx_mnt_id != dir_sx.stx_mnt_id || FLAGS_SET(sx.stx_attributes, STATX_ATTR_MOUNT_ROOT))
+                return -EXDEV;
+
+        r = stat_verify_regular(&(struct stat) { .st_mode = sx.stx_mode });
+        if (r < 0)
+                return r;
+
+        return TAKE_FD(fd);
+}
+
 int cg_set_access(
                 const char *path,
                 uid_t uid,
