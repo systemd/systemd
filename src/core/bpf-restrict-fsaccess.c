@@ -5,8 +5,8 @@
 #include <sys/stat.h>
 
 #include "bpf-restrict-fsaccess.h"
+#include "dissect-image.h"
 #include "fd-util.h"
-#include "fileio.h"
 #include "initrd-util.h"
 #include "log.h"
 #include "lsm-util.h"
@@ -81,19 +81,6 @@ assert_cc(offsetof(struct restrict_fsaccess_bss, protected_map_id_bss) ==
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_MAP_GUARD]     = (obj)->links.restrict_fsaccess_bpf_map_guard,              \
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_PROG_GUARD]    = (obj)->links.restrict_fsaccess_bpf_prog_guard,             \
         [RESTRICT_FILESYSTEM_ACCESS_LINK_BPF_GUARD]         = (obj)->links.restrict_fsaccess_bpf_guard,                  \
-}
-
-bool dm_verity_require_signatures(void) {
-        int r;
-
-        r = read_boolean_file("/sys/module/dm_verity/parameters/require_signatures");
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_warning_errno(r, "bpf-restrict-fsaccess: Failed to read dm-verity require_signatures: %m");
-                return false;
-        }
-
-        return r > 0;
 }
 
 static int get_root_s_dev(uint32_t *ret) {
@@ -600,10 +587,6 @@ int bpf_restrict_fsaccess_serialize(Manager *m, FILE *f, FDSet *fds) {
 }
 
 #else /* ! BPF_FRAMEWORK || ! HAVE_LSM_INTEGRITY_TYPE */
-
-bool dm_verity_require_signatures(void) {
-        return false;
-}
 
 bool bpf_restrict_fsaccess_supported(void) {
         return false;
