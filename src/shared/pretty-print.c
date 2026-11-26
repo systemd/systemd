@@ -544,8 +544,17 @@ int terminal_tint_color(double hue, char **ret) {
 
 DEFINE_GETENV_BOOL_CACHED(shall_tint_background, "SYSTEMD_TINT_BACKGROUND", true);
 
+/* Allows turning off progress bars, for example when a tool is invoked as helper by another tool which draws
+ * its own progress bar, based on information passed via other means. */
+DEFINE_PRIVATE_GETENV_BOOL_CACHED(progress_bar_env, "SYSTEMD_PROGRESS_BAR", true);
+
+static bool progress_bar_enabled(void) {
+        /* Progress bars are only drawn if we are connected to a TTY */
+        return on_tty() && progress_bar_env();
+}
+
 void draw_progress_bar_unbuffered(const char *prefix, double percentage) {
-        if (!on_tty())
+        if (!progress_bar_enabled())
                 return;
 
         fputc('\r', stderr);
@@ -614,7 +623,7 @@ void draw_progress_bar_unbuffered(const char *prefix, double percentage) {
 }
 
 void clear_progress_bar_unbuffered(const char *prefix) {
-        if (!on_tty())
+        if (!progress_bar_enabled())
                 return;
 
         fputc('\r', stderr);
@@ -633,7 +642,7 @@ void clear_progress_bar_unbuffered(const char *prefix) {
 }
 
 void draw_progress_bar(const char *prefix, double percentage) {
-        if (!on_tty())
+        if (!progress_bar_enabled())
                 return;
 
         /* We are going output a bunch of small strings that shall appear as a single line to STDERR which is
@@ -648,7 +657,7 @@ int draw_progress_barf(double percentage, const char *prefixf, ...) {
         va_list ap;
         int r;
 
-        if (!on_tty())
+        if (!progress_bar_enabled())
                 return 0;
 
         va_start(ap, prefixf);
@@ -663,7 +672,7 @@ int draw_progress_barf(double percentage, const char *prefixf, ...) {
 }
 
 void clear_progress_bar(const char *prefix) {
-        if (!on_tty())
+        if (!progress_bar_enabled())
                 return;
 
         WITH_BUFFERED_STDERR;
