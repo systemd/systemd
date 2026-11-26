@@ -14,6 +14,22 @@ CHANGES WITH 264 in spe:
           on whether the system is a confidential computing VM. For example,
           CONDITION_COCO=no hides a profile in confidential VMs.
 
+        Changes in systemd-sysupdate:
+
+        * A new Update() Varlink method allows triggering updates, similar to
+          the "update" and "acquire" commands. If invoked with the 'more'
+          flag, progress is reported, including the download progress of
+          the individual transfers. Both Update() and CheckNew() operate on
+          the host and all of its components if no target is specified, like
+          --component-all, which "check-new" now supports, too.
+          When invoked interactively, systemd-sysupdate now shows a progress
+          bar per transfer. Concurrent updates of the same component are now
+          serialized.
+          sysupdated reports a target without (enabled) transfer
+          definitions via the new org.freedesktop.sysupdate1.NoTransfers
+          D-Bus error.
+
+
 CHANGES WITH 263:
 
         Announcements of Future Feature Removals and Incompatible Changes:
