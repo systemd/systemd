@@ -190,6 +190,45 @@ static void test_apply_ambient_caps(void) {
         ASSERT_OK_EQ_ERRNO(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, CAP_CHOWN, 0, 0), 0);
 }
 
+static void test_drop_to_ambient(void) {
+        const uint64_t chown_mask = UINT64_C(1) << CAP_CHOWN;
+        CapabilityQuintet before, after;
+
+        if (test_uid == UID_INVALID || userns_has_single_user())
+                return (void) log_tests_skipped("need root and a non-root UID");
+        if (have_effective_cap(CAP_CHOWN) <= 0 || have_effective_cap(CAP_SETUID) <= 0)
+                return (void) log_tests_skipped("required capabilities not available");
+
+        /* Follow the executor's UID change, deferred PAM ambient setup and final securebits setup. */
+        ASSERT_OK_ERRNO(prctl(PR_SET_KEEPCAPS, 1));
+        ASSERT_OK_ERRNO(setresuid(test_uid, test_uid, test_uid));
+        ASSERT_OK(capability_ambient_set_apply(chown_mask, /* also_inherit= */ true));
+        ASSERT_OK(keep_capability(CAP_CHOWN));
+        ASSERT_OK_ERRNO(prctl(PR_SET_KEEPCAPS, 0));
+        ASSERT_OK(capability_gain_cap_setpcap());
+
+        PidRef self = PIDREF_MAKE_FROM_PID(getpid_cached());
+        ASSERT_OK(pidref_get_capability(&self, &before));
+        ASSERT_OK(capability_drop_to_ambient());
+        ASSERT_OK(pidref_get_capability(&self, &after));
+        ASSERT_EQ(after.permitted, chown_mask);
+        ASSERT_EQ(after.effective, chown_mask);
+        ASSERT_EQ(after.ambient, chown_mask);
+        ASSERT_EQ(after.inheritable, before.inheritable);
+        ASSERT_EQ(after.bounding, before.bounding);
+
+        /* An empty ambient set must clear permitted and effective, but leave inheritable alone. */
+        ASSERT_OK_ERRNO(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0));
+        ASSERT_OK(capability_drop_to_ambient());
+        ASSERT_OK(pidref_get_capability(&self, &after));
+        ASSERT_EQ(after.permitted, UINT64_C(0));
+        ASSERT_EQ(after.effective, UINT64_C(0));
+        ASSERT_EQ(after.ambient, UINT64_C(0));
+        ASSERT_EQ(after.inheritable, before.inheritable);
+        ASSERT_EQ(after.bounding, before.bounding);
+        _exit(EXIT_SUCCESS);
+}
+
 static void test_ensure_cap_64_bit(void) {
         unsigned long p = 0;
         int r;
@@ -297,8 +336,10 @@ int main(int argc, char *argv[]) {
         if (!userns_has_single_user())
                 fork_test(test_have_effective_cap);
 
-        if (run_ambient)
+        if (run_ambient) {
                 fork_test(test_apply_ambient_caps);
+                fork_test(test_drop_to_ambient);
+        }
 
         test_capability_get_ambient();
 
