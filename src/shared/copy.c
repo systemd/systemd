@@ -1390,7 +1390,7 @@ static int fd_copy_tree_generic(
         assert(!FLAGS_SET(copy_flags, COPY_LOCK_BSD));
 
         if (S_ISDIR(st->st_mode))
-                return fd_copy_directory(df, from, st, dt, to, original_device, depth_left-1, override_uid,
+                return fd_copy_directory(df, from, st, dt, to, original_device, depth_left, override_uid,
                                          override_gid, copy_flags, ts_clamp, denylist, subvolumes, hardlink_context,
                                          display_path, progress_path, progress_bytes, userdata);
 
