@@ -19,6 +19,7 @@ typedef struct Transfer {
         char **features;
         char **requisite_features;
         bool enabled;
+        size_t index; /* Position in Context.transfers if enabled, SIZE_MAX otherwise */
 
         Resource source, target;
 
