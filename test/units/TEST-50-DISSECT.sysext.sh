@@ -358,6 +358,19 @@ extension_verify_mount_option() (
     done
 )
 
+extension_verify_status_json() (
+    local root=${1:-}
+    local hierarchy=${2:?}
+    local expected_extensions=${3:?}
+
+    # v261 reports "none" instead of an empty array for an unmerged hierarchy.
+    run_systemd_sysext "$root" status --json=pretty |
+        jq -e --arg h "$hierarchy" --argjson e "$expected_extensions" '
+            any(.[]; .hierarchy == $h and
+                (if $e == [] then .extensions == "none" and .since == null
+                 else .extensions == $e and .since != null end))' >/dev/null
+)
+
 run_systemd_sysext() {
     local root=${1:-}
     shift
@@ -1220,6 +1233,27 @@ prepare_read_only_hierarchy "$fake_root" "$hierarchy"
 
 run_systemd_sysext "$fake_root" merge
 extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+
+run_systemd_sysext "$fake_root" unmerge
+extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
+)
+
+
+( init_trap
+: "Check that .mstack/ directories are skipped when merging, and do not affect other extensions"
+fake_root=${roots_dir:+"$roots_dir/skip-mstack"}
+hierarchy=/opt
+mstack_dir="$fake_root/var/lib/extensions/other.mstack"
+
+prepare_root "$fake_root" "$hierarchy"
+prepare_extension_image "$fake_root" "$hierarchy"
+mkdir -p "$mstack_dir"
+prepend_trap "rm -rf ${mstack_dir@Q}"
+prepare_read_only_hierarchy "$fake_root" "$hierarchy"
+
+run_systemd_sysext "$fake_root" merge
+extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
 
 run_systemd_sysext "$fake_root" unmerge
 extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
