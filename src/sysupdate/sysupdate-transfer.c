@@ -114,6 +114,7 @@ Transfer* transfer_new(Context *ctx) {
                 .tries_left = UINT64_MAX,
                 .tries_done = UINT64_MAX,
                 .verify = -1,
+                .index = SIZE_MAX,
 
                 /* the three flags, as configured by the user */
                 .no_auto = -1,
