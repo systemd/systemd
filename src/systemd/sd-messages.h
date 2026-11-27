@@ -321,6 +321,9 @@ _SD_BEGIN_DECLARATIONS;
 #define SD_MESSAGE_MISSING_DEPENDENCY                 SD_ID128_MAKE(ea,c6,d3,94,c9,25,49,3d,ea,c2,ba,99,f3,c2,bb,11)
 #define SD_MESSAGE_MISSING_DEPENDENCY_STR             SD_ID128_MAKE_STR(ea,c6,d3,94,c9,25,49,3d,ea,c2,ba,99,f3,c2,bb,11)
 
+#define SD_MESSAGE_NEGATIVE_PERMISSIONS               SD_ID128_MAKE(02,72,8c,8e,db,a1,4c,4d,99,8d,6c,61,9b,ab,8e,3c)
+#define SD_MESSAGE_NEGATIVE_PERMISSIONS_STR           SD_ID128_MAKE_STR(02,72,8c,8e,db,a1,4c,4d,99,8d,6c,61,9b,ab,8e,3c)
+
 _SD_END_DECLARATIONS;
 
 #endif
