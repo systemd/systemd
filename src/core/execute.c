@@ -3402,7 +3402,7 @@ int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, boo
 
         /* Pin the parent without following service-controlled links. Create the final directory
          * separately: it has its own mode and the caller needs to know whether it already existed. */
-        pfd = chase_and_open_parent_at(parent_fd, parent_fd, path, CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755_LABEL, &name);
+        pfd = chase_and_open_parent_at(parent_fd, parent_fd, path, CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755|CHASE_MKDIR_LABEL, &name);
         if (pfd < 0)
                 return pfd;
 
