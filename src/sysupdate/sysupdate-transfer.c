@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "sd-daemon.h"
 #include "sd-id128.h"
 
 #include "alloc-util.h"
@@ -856,7 +857,7 @@ static int transfer_instance_vacuum(
                 }
 
                 log_debug("Resetting partition '%s' to empty.", pinfo.device);
-                r = patch_partition(t->target.path, &pinfo, change);
+                r = patch_partition(&t->target, &pinfo, change);
                 if (r < 0)
                         return r;
 
@@ -1199,13 +1200,48 @@ static int transfer_open_install_parent(Transfer *t, bool make) {
 
 static const char* transfer_sync_argument(const Transfer *t) {
         /* For rooted transfers the helper only knows a procfd. Sync the real inode and directory ourselves. */
-        return t->context->sync && !(t->context->root && RESOURCE_IS_FILESYSTEM(t->target.type)) ? "--sync=yes" : "--sync=no";
+        return t->context->sync && !t->context->root ? "--sync=yes" : "--sync=no";
+}
+
+static int transfer_prepare_destination(Transfer *t, int child_fd, char **ret_path) {
+        assert(t);
+        assert(t->staging_fd < 0);
+        assert(child_fd >= 0);
+        assert(ret_path);
+
+        if (!t->context->root) {
+                if (strdup_to(ret_path, t->target.type == RESOURCE_PARTITION ? t->target.path : t->temporary_partial_path) < 0)
+                        return log_oom();
+                return 0;
+        }
+
+        /* Append "/." for directories so helpers can open them without following a symlink at the final component. */
+        bool directory = IN_SET(t->target.type, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME);
+        _cleanup_free_ char *path = strjoin(FORMAT_PROC_FD_PATH(child_fd), directory ? "/." : "");
+        if (!path)
+                return log_oom();
+
+        if (t->target.type == RESOURCE_PARTITION)
+                t->staging_fd = fd_reopen(ASSERT_FD(t->target.pin_fd), O_RDWR|O_CLOEXEC);
+        else
+                t->staging_fd = xopenat_full(
+                                ASSERT_FD(t->install_parent_fd), last_path_component(t->temporary_partial_path),
+                                O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|(directory ? O_DIRECTORY : O_RDWR),
+                                t->target.type == RESOURCE_SUBVOLUME ? XO_SUBVOLUME : 0,
+                                directory ? 0755 : 0664);
+        if (t->staging_fd < 0)
+                return log_error_errno(t->staging_fd, "Failed to open update destination for '%s': %m", t->target.path);
+
+        *ret_path = TAKE_PTR(path);
+        return 0;
 }
 
 static int run_callout(
                 const char *name,
                 char *cmdline[],
-                Transfer *transfer,
+                int source_fd,
+                int output_fd,
+                const Transfer *transfer,
                 const Instance *instance,
                 TransferProgress callback,
                 void *userdata) {
@@ -1215,29 +1251,6 @@ static int run_callout(
         assert(name);
         assert(cmdline);
         assert(cmdline[0]);
-
-        _cleanup_close_ int source_fd = -EBADF;
-        int output_fd = -EBADF;
-
-        bool directory = IN_SET(transfer->target.type, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME);
-        if (transfer->context->root && RESOURCE_IS_FILESYSTEM(transfer->target.type)) {
-                if (RESOURCE_IS_FILESYSTEM(instance->resource->type)) {
-                        source_fd = resource_open_instance(instance->resource, instance->path);
-                        if (source_fd < 0)
-                                return log_error_errno(source_fd, "Failed to pin local update source '%s': %m", instance->path);
-                }
-
-                assert(transfer->staging_fd < 0);
-                assert(transfer->install_parent_fd >= 0);
-                transfer->staging_fd = xopenat_full(
-                                transfer->install_parent_fd, last_path_component(transfer->temporary_partial_path),
-                                O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|(directory ? O_DIRECTORY : O_RDWR),
-                                transfer->target.type == RESOURCE_SUBVOLUME ? XO_SUBVOLUME : 0,
-                                directory ? 0755 : 0664);
-                if (transfer->staging_fd < 0)
-                        return log_error_errno(transfer->staging_fd, "Failed to open update destination for '%s': %m", transfer->target.path);
-                output_fd = transfer->staging_fd;
-        }
 
         _cleanup_(callout_context_freep) CalloutContext *ctx = NULL;
         r = callout_context_new(transfer, instance, callback, name, userdata, &ctx);
@@ -1279,16 +1292,7 @@ static int run_callout(
                 return log_error_errno(r, "Failed to fork process %s: %m", ctx->name);
         if (r == 0) {
                 /* Child */
-                char proc[PROC_FD_PATH_MAX + 2];
-                if (output_fd >= 0) {
-                        /* All import/pull helpers take the source and destination as their final two arguments. */
-                        size_t n = strv_length(cmdline);
-                        assert(n >= 3);
-                        if (source_fd >= 0)
-                                cmdline[n-2] = (char*) "-";
-                        xsprintf(proc, "/proc/self/fd/%i%s", output_fd, directory ? "/." : "");
-                        cmdline[n-1] = proc;
-                }
+                assert(output_fd < 0 || output_fd == SD_LISTEN_FDS_START);
                 if (setenv("NOTIFY_SOCKET", bind_name, 1) < 0) {
                         log_error_errno(errno, "setenv() failed: %m");
                         _exit(EXIT_FAILURE);
@@ -1445,7 +1449,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
 
         if (t->target.type == RESOURCE_PARTITION) {
                 r = find_suitable_partition(
-                                t->target.path,
+                                &t->target,
                                 i->metadata.size,
                                 t->target.partition_type_set ? &t->target.partition_type.uuid : NULL,
                                 &t->partition_info);
@@ -1470,7 +1474,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                           t->partition_info.label,
                           SD_ID128_TO_UUID_STRING(t->partition_info.type));
                 r = patch_partition(
-                                t->target.path,
+                                &t->target,
                                 &t->partition_info,
                                 t->partition_change);
                 if (r < 0)
@@ -1497,6 +1501,20 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                         return log_oom();
         }
 
+        _cleanup_close_ int source_fd = -EBADF;
+        const char *from = i->path;
+        if (t->context->root && RESOURCE_IS_FILESYSTEM(i->resource->type)) {
+                source_fd = resource_open_instance(i->resource, i->path);
+                if (source_fd < 0)
+                        return log_error_errno(source_fd, "Failed to pin local update source '%s': %m", i->path);
+                from = "-"; /* read the pinned inode from stdin */
+        }
+
+        _cleanup_free_ char *to = NULL;
+        r = transfer_prepare_destination(t, SD_LISTEN_FDS_START, &to);
+        if (r < 0)
+                return r;
+
         switch (i->resource->type) { /* Source */
 
         case RESOURCE_REGULAR_FILE:
@@ -1516,9 +1534,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                                "raw",
                                                "--direct",          /* just copy/unpack the specified file, don't do anything else */
                                                transfer_sync_argument(t),
-                                               i->path,
-                                               t->temporary_partial_path),
-                                        t, i, cb, userdata);
+                                               from, to),
+                                        source_fd, t->staging_fd, t, i, cb, userdata);
                         break;
 
                 case RESOURCE_PARTITION:
@@ -1534,9 +1551,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                                "--size-max", max_size,
                                                transfer_zero_fill(t) ? "--zero-fill=yes" : "--zero-fill=no",
                                                transfer_sync_argument(t),
-                                               i->path,
-                                               t->target.path),
-                                        t, i, cb, userdata);
+                                               from, to),
+                                        source_fd, t->staging_fd, t, i, cb, userdata);
                         break;
 
                 default:
@@ -1558,9 +1574,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                        "--direct",          /* just untar the specified file, don't do anything else */
                                        transfer_sync_argument(t),
                                        !t->context->root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
-                                       i->path,
-                                       t->temporary_partial_path),
-                                t, i, cb, userdata);
+                                       from, to),
+                                source_fd, t->staging_fd, t, i, cb, userdata);
                 break;
 
         case RESOURCE_TAR:
@@ -1575,9 +1590,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                        "--direct",          /* just untar the specified file, don't do anything else */
                                        transfer_sync_argument(t),
                                        !t->context->root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
-                                       i->path,
-                                       t->temporary_partial_path),
-                                t, i, cb, userdata);
+                                       from, to),
+                                source_fd, t->staging_fd, t, i, cb, userdata);
                 break;
 
         case RESOURCE_URL_FILE:
@@ -1595,9 +1609,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                                "--direct",          /* just download the specified URL, don't download anything else */
                                                "--verify", digest,  /* validate by explicit SHA256 sum */
                                                transfer_sync_argument(t),
-                                               i->path,
-                                               t->temporary_partial_path),
-                                        t, i, cb, userdata);
+                                               from, to),
+                                        source_fd, t->staging_fd, t, i, cb, userdata);
                         break;
 
                 case RESOURCE_PARTITION:
@@ -1614,9 +1627,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                                "--size-max", max_size,
                                                transfer_zero_fill(t) ? "--zero-fill=yes" : "--zero-fill=no",
                                                transfer_sync_argument(t),
-                                               i->path,
-                                               t->target.path),
-                                        t, i, cb, userdata);
+                                               from, to),
+                                        source_fd, t->staging_fd, t, i, cb, userdata);
                         break;
 
                 default:
@@ -1636,9 +1648,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                                        "--verify", digest,  /* validate by explicit SHA256 sum */
                                        !t->context->root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
                                        transfer_sync_argument(t),
-                                       i->path,
-                                       t->temporary_partial_path),
-                                t, i, cb, userdata);
+                                       from, to),
+                                source_fd, t->staging_fd, t, i, cb, userdata);
                 break;
 
         default:
@@ -1685,6 +1696,11 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
         }
 
         if (t->target.type == RESOURCE_PARTITION) {
+                /* The helper uses --sync=no for a pinned destination. Flush the payload before the GPT
+                 * update marks the slot ready to install. */
+                if (t->staging_fd >= 0 && t->context->sync && fsync(t->staging_fd) < 0)
+                        return log_error_errno(errno, "Failed to synchronize partition data: %m");
+
                 /* Now change the partition type to the derived "pending" type UUID to indicate that the
                  * acquire is complete and the partition is ready for install. */
                 t->partition_info.type = t->partition_type_pending;
@@ -1719,7 +1735,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                           t->partition_info.device,
                           SD_ID128_TO_UUID_STRING(t->partition_info.type));
                 r = patch_partition(
-                                t->target.path,
+                                &t->target,
                                 &t->partition_info,
                                 t->partition_change);
                 if (r < 0)
@@ -1821,7 +1837,7 @@ int transfer_install_instance(Transfer *t, Instance *i) {
                 t->partition_change = PARTITION_LABEL | PARTITION_TYPE;
 
                 r = patch_partition(
-                                t->target.path,
+                                &t->target,
                                 &t->partition_info,
                                 t->partition_change);
                 if (r < 0)

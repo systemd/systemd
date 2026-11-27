@@ -858,16 +858,12 @@ root_transfer directory / directory /target PathRelativeTo=explicit
 "$SYSUPDATE" --root="$ROOTDIR" --transfer-source="$WORKDIR/root-source" update
 cmp "$WORKDIR/root-source/root-1/content" "$ROOTDIR/store/root-1/content"
 
-root_reject() {
-    local error="${1:?}"
-    shift
+root_reject_manifest() {
     root_transfer "$@"
-    if [[ "$1" == url-file ]]; then
-        "$SYSUPDATE" --root="$ROOTDIR" --offline list
-    fi
-    (! "$SYSUPDATE" --root="$ROOTDIR" --verify=no list) |& grep -F "$error" >/dev/null
+    "$SYSUPDATE" --root="$ROOTDIR" --offline list
+    (! "$SYSUPDATE" --root="$ROOTDIR" --verify=no list) |& grep -F 'Only HTTP(S) transfer URLs are allowed with --root= or --image=, refusing manifest' >/dev/null
 }
-root_reject 'Only HTTP(S) transfer URLs' url-file file:///source regular-file /target
+root_reject_manifest url-file file:///source regular-file /target
 "$SYSUPDATE" --root="$ROOTDIR" vacuum
 
 # A disabled transfer with a local URL must not prevent other transfers from discovering updates.
@@ -878,6 +874,23 @@ root_transfer regular-file /source regular-file /target
 "$SYSUPDATE" --root="$ROOTDIR" list 2
 rm "$ROOTDIR/etc/sysupdate.d/local-url.transfer"
 
+root_transfer regular-file /source partition /target
+(! "$SYSUPDATE" --root="$ROOTDIR" --offline list) |& grep -F 'Cannot use the backing device of a directory' >/dev/null
+
+# Update a regular disk image through one hard link and verify the partition label and payload through the other.
+truncate -s 4M "$ROOTDIR/disk.raw"
+sfdisk "$ROOTDIR/disk.raw" <<EOF
+label: gpt
+sector-size: 512
+
+start=2048, size=1024, type=linux, name=_empty
+start=4096, size=1024, type=linux, name=_empty
+EOF
+ln "$ROOTDIR/disk.raw" "$ROOTDIR/second-link.raw"
+root_transfer regular-file /source partition /second-link.raw
+"$SYSUPDATE" --root="$ROOTDIR" update
+[[ $(sfdisk --part-label "$ROOTDIR/disk.raw" 1) == root-2 ]]
+cmp -n "$(stat -c %s "$ROOTDIR/source/root-2")" "$ROOTDIR/source/root-2" "$ROOTDIR/disk.raw" 0 $((2048 * 512))
 rm -rf "$ROOTDIR"
 
 # Cleanup
