@@ -394,6 +394,46 @@ extension_verify_mount_option() (
     done
 )
 
+# Checks that the file system UUID of the merged hierarchy, if the kernel exposes one via FS_IOC_GETFSUUID
+# (which requires overlayfs to have an upper directory, and kernel 6.6 for generating UUIDs for overlayfs),
+# is recorded in the metadata directory.
+extension_verify_fs_uuid() (
+    local root=${1:-}
+    local hierarchy=${2:?}
+    local fs_uuid
+
+    if ! command -v python3 >/dev/null; then
+        echo "python3 not available, skipping file system UUID check"
+        return 0
+    fi
+
+    fs_uuid="$(python3 - "$root$hierarchy" <<'EOF'
+import fcntl, os, sys, uuid
+fd = os.open(sys.argv[1], os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC)
+buf = bytearray(17)  # struct fsuuid2
+# FS_IOC_GETFSUUID is _IOR(0x15, 0, struct fsuuid2), whose encoding differs between architectures
+if os.uname().machine.startswith(("ppc", "powerpc", "mips", "sparc", "alpha", "parisc")):
+    req = 0x40111500
+else:
+    req = 0x80111500
+try:
+    fcntl.ioctl(fd, req, buf, True)
+except OSError:
+    sys.exit(0)
+if buf[0] == 16 and any(buf[1:17]):
+    print(uuid.UUID(bytes=bytes(buf[1:17])))
+EOF
+)"
+
+    if [[ -z "$fs_uuid" ]]; then
+        echo "File system UUID of $root$hierarchy not available, not checking it"
+        test ! -e "$root$hierarchy/.systemd-sysext/uuid"
+        return 0
+    fi
+
+    assert_eq "$(cat "$root$hierarchy/.systemd-sysext/uuid")" "$fs_uuid"
+)
+
 extension_verify_status_json() (
     local root=${1:-}
     local hierarchy=${2:?}
@@ -454,6 +494,7 @@ run_systemd_sysext "$fake_root" merge
 (! touch "$fake_root$hierarchy/should-still-fail-on-read-only-fs")
 extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
 extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
+extension_verify_fs_uuid "$fake_root" "$hierarchy"
 
 # Read-only hierarchies are mounted with the metadata directory as upper directory, and get their own default
 # mount options (similar to the ones of mutable hierarchies, but without redirect_dir=on). (overlayfs does not
@@ -461,10 +502,69 @@ extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
 # default options were applied.)
 extension_verify_mount_option "$fake_root$hierarchy" noatime
 
+# If the file system UUID does not match the stored one, the hierarchy must not be considered ours. Since
+# the metadata directory is the upper directory, we can change the stored UUID by remounting writable. (Use
+# mount(2) for that: with the new mount API libmount passes all overlayfs options again, which overlayfs
+# refuses on reconfiguration.)
+uuid_file="$fake_root$hierarchy/.systemd-sysext/uuid"
+if [[ -s "$uuid_file" ]]; then
+    stored_uuid="$(cat "$uuid_file")"
+    LIBMOUNT_FORCE_MOUNT2=always mount -o remount,rw "$fake_root$hierarchy"
+    systemd-id128 new -u >"$uuid_file"
+    LIBMOUNT_FORCE_MOUNT2=always mount -o remount,ro "$fake_root$hierarchy"
+    extension_verify_status_json "$fake_root" "$hierarchy" '[]'
+
+    # Unmerging must leave the hierarchy alone, since it is not ours anymore
+    run_systemd_sysext "$fake_root" unmerge
+    extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+
+    LIBMOUNT_FORCE_MOUNT2=always mount -o remount,rw "$fake_root$hierarchy"
+    echo "$stored_uuid" >"$uuid_file"
+    LIBMOUNT_FORCE_MOUNT2=always mount -o remount,ro "$fake_root$hierarchy"
+    extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
+fi
+
 run_systemd_sysext "$fake_root" unmerge
 extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
 extension_verify_status_json "$fake_root" "$hierarchy" '[]'
 (! touch "$fake_root$hierarchy/should-still-fail-on-read-only-fs")
+)
+
+
+( init_trap
+: "No extension data in /var/lib/extensions.mutable/…, nested R/O hierarchies, read-only merged"
+fake_root=${roots_dir:+"$roots_dir/nested-read-only-hierarchies"}
+hierarchy=/opt
+nested_hierarchy=/opt/nested
+export SYSTEMD_SYSEXT_HIERARCHIES="$hierarchy:$nested_hierarchy"
+
+prepare_root "$fake_root" "$hierarchy"
+if [[ ! -d "$fake_root$nested_hierarchy" ]]; then
+    mkdir "$fake_root$nested_hierarchy"
+    prepend_trap "rmdir ${fake_root@Q}${nested_hierarchy@Q}"
+fi
+prepare_extension_image "$fake_root" "$hierarchy"
+mkdir -p "$fake_root/var/lib/extensions/test-extension$nested_hierarchy"
+touch "$fake_root/var/lib/extensions/test-extension$nested_hierarchy/preexisting-file-in-extension-image"
+prepare_read_only_hierarchy "$fake_root" "$hierarchy"
+
+# Both hierarchies are mounted with their metadata directory as upper directory, which hence must not be
+# nested in each other, and nothing of our internal state must show up in the merged hierarchies
+run_systemd_sysext "$fake_root" merge
+extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+extension_verify_after_merge "$fake_root" "$nested_hierarchy" -e
+extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
+extension_verify_status_json "$fake_root" "$nested_hierarchy" '["test-extension"]'
+extension_verify_fs_uuid "$fake_root" "$hierarchy"
+extension_verify_fs_uuid "$fake_root" "$nested_hierarchy"
+assert_eq "$(find "$fake_root$hierarchy" -maxdepth 1 -name '.systemd-*' -printf '%f\n')" ".systemd-sysext"
+assert_eq "$(find "$fake_root$nested_hierarchy" -maxdepth 1 -name '.systemd-*' -printf '%f\n')" ".systemd-sysext"
+
+run_systemd_sysext "$fake_root" unmerge
+extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
+extension_verify_after_unmerge "$fake_root" "$nested_hierarchy"
+extension_verify_status_json "$fake_root" "$hierarchy" '[]'
+extension_verify_status_json "$fake_root" "$nested_hierarchy" '[]'
 )
 
 
@@ -1117,6 +1217,7 @@ prepare_read_only_hierarchy "$fake_root" "$hierarchy"
 run_systemd_sysext "$fake_root" --mutable=ephemeral merge
 touch "$fake_root$hierarchy/now-is-mutable"
 extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+extension_verify_fs_uuid "$fake_root" "$hierarchy"
 test ! -f "$extension_data_dir/now-is-mutable"
 
 run_systemd_sysext "$fake_root" unmerge
