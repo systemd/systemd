@@ -1846,6 +1846,57 @@ testcase_dot_strict_per_link_verify() {
         --grep "Failed to invoke SSL_do_handshake.*(certificate verify failed|self[- ]signed certificate|unable to get local issuer)"
 }
 
+testcase_link_dns_unsupported_scheme() {
+    local journal_cursor
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        rm -f /run/systemd/network/10-dns4-scheme.netdev
+        rm -f /run/systemd/network/10-dns4-scheme.network
+        networkctl reload || :
+        ip link del dns4-scheme 2>/dev/null || :
+        rm -f "$journal_cursor"
+    }
+
+    trap cleanup RETURN ERR
+
+    # networkd only checks the syntax of a URI, so it passes on a scheme resolved doesn't know. resolved
+    # must skip that one entry and keep the other servers of the link.
+    {
+        echo "[NetDev]"
+        echo "Name=dns4-scheme"
+        echo "Kind=dummy"
+    } >/run/systemd/network/10-dns4-scheme.netdev
+    {
+        echo "[Match]"
+        echo "Name=dns4-scheme"
+        echo ""
+        echo "[Network]"
+        echo "IPv6AcceptRA=no"
+        echo "Address=10.123.98.1/24"
+        echo "DNS=10.123.98.2 dnz://10.123.98.3 dns://10.123.98.4"
+    } >/run/systemd/network/10-dns4-scheme.network
+
+    journal_cursor="$(mktemp)"
+    journalctl -n0 -q --cursor-file="$journal_cursor"
+
+    networkctl reload
+    networkctl reconfigure dns4-scheme
+    /usr/lib/systemd/systemd-networkd-wait-online --timeout=30 --interface=dns4-scheme --dns
+
+    # networkd hands all three entries on, including the one with the unknown scheme
+    assert_in 'dnz://10.123.98.3' "$(networkctl status dns4-scheme)"
+
+    timeout 10s bash -c "until resolvectl dns dns4-scheme | grep -F 10.123.98.4 >/dev/null; do sleep 0.2; done"
+    assert_in '10.123.98.2' "$(resolvectl dns dns4-scheme)"
+    assert_in '10.123.98.4' "$(resolvectl dns dns4-scheme)"
+    assert_not_in '10.123.98.3' "$(resolvectl dns dns4-scheme)"
+
+    journalctl --sync
+    journalctl -u systemd-resolved.service --cursor-file="$journal_cursor" \
+        --grep "Ignoring DNS server 'dnz://10.123.98.3' configured by networkd"
+}
+
 testcase_cd_bypass_not_cached() {
     # shellcheck disable=SC2317,SC2329
     cleanup() {
