@@ -1400,6 +1400,10 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
         log_info("%s Acquiring %s %s %s...", glyph(GLYPH_DOWNLOAD), i->path, glyph(GLYPH_ARROW_RIGHT), where);
 
         if (RESOURCE_IS_URL(i->resource->type)) {
+                if (!resource_url_is_allowed(i->resource, i->path))
+                        return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                               "Only HTTP(S) transfer URLs are allowed with --root= or --image=, refusing payload '%s'.", i->path);
+
                 /* For URL sources we require the SHA256 sum to be known so that we can validate the
                  * download. */
 
