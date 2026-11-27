@@ -36,6 +36,7 @@
 #include "sysupdate-resource.h"
 #include "time-util.h"
 #include "utf8.h"
+#include "web-util.h"
 
 void resource_destroy(Resource *rr) {
         assert(rr);
@@ -348,13 +349,20 @@ static int resource_load_from_blockdev(Resource *rr) {
         return 0;
 }
 
+bool resource_url_is_allowed(const Resource *rr, const char *url) {
+        assert(rr);
+        assert(url);
+
+        return !rr->root || http_url_is_valid(url);
+}
+
 static int download_manifest(
                 const char *url,
                 bool verify_signature,
                 char **ret_buffer,
                 size_t *ret_size) {
 
-        _cleanup_free_ char *buffer = NULL, *suffixed_url = NULL;
+        _cleanup_free_ char *buffer = NULL;
         _cleanup_close_pair_ int pfd[2] = EBADF_PAIR;
         _cleanup_fclose_ FILE *manifest = NULL;
         size_t size = 0;
@@ -365,17 +373,11 @@ static int download_manifest(
         assert(ret_buffer);
         assert(ret_size);
 
-        /* Download a SHA256SUMS file as manifest */
-
-        r = import_url_append_component(url, "SHA256SUMS", &suffixed_url);
-        if (r < 0)
-                return log_error_errno(r, "Failed to append SHA256SUMS to URL: %m");
-
         if (pipe2(pfd, O_CLOEXEC) < 0)
                 return log_error_errno(errno, "Failed to allocate pipe: %m");
 
         log_info("%s Acquiring manifest file %s%s", glyph(GLYPH_DOWNLOAD),
-                 suffixed_url, glyph(GLYPH_ELLIPSIS));
+                 url, glyph(GLYPH_ELLIPSIS));
 
         r = safe_fork_full("(sd-pull)",
                            (int[]) { -EBADF, pfd[1], STDERR_FILENO },
@@ -392,7 +394,7 @@ static int download_manifest(
                         "raw",
                         "--direct",                        /* just download the specified URL, don't download anything else */
                         "--verify", verify_signature ? "signature" : "no", /* verify the manifest file */
-                        suffixed_url,
+                        url,
                         "-",                               /* write to stdout */
                         NULL
                 };
@@ -447,6 +449,14 @@ static int resource_load_from_web(
 
         assert(rr);
 
+        _cleanup_free_ char *manifest_url = NULL;
+        r = import_url_append_component(rr->path, "SHA256SUMS", &manifest_url);
+        if (r < 0)
+                return log_error_errno(r, "Failed to append SHA256SUMS to URL: %m");
+        if (!resource_url_is_allowed(rr, manifest_url))
+                return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                       "Only HTTP(S) transfer URLs are allowed with --root= or --image=, refusing manifest '%s'.", manifest_url);
+
         ci = web_cache ? web_cache_get_item(*web_cache, rr->path, verify) : NULL;
         if (ci) {
                 log_debug("Manifest web cache hit for %s.", rr->path);
@@ -456,7 +466,7 @@ static int resource_load_from_web(
         } else {
                 log_debug("Manifest web cache miss for %s.", rr->path);
 
-                r = download_manifest(rr->path, verify, &buf, &manifest_size);
+                r = download_manifest(manifest_url, verify, &buf, &manifest_size);
                 if (r < 0)
                         return r;
 
@@ -529,6 +539,10 @@ static int resource_load_from_web(
                         r = import_url_append_component(rr->path, fn, &path);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to build instance URL: %m");
+                        if (!resource_url_is_allowed(rr, path)) {
+                                log_warning("Local URL '%s' for '%s' is not allowed with --root= or --image=, ignoring source.", path, fn);
+                                goto next;
+                        }
 
                         r = resource_add_instance(rr, path, &extracted_fields, &instance);
                         if (r < 0)
@@ -545,6 +559,7 @@ static int resource_load_from_web(
                         }
                 }
 
+        next:
                 left -= (e - p) + 1;
                 p = e + 1;
 
