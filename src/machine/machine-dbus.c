@@ -937,10 +937,6 @@ int machine_send_create_reply(Machine *m, sd_bus_error *error) {
         if (error)
                 return sd_bus_reply_method_error(c, error);
 
-        /* Update the machine state file before we notify the client
-         * about the result. */
-        machine_save(m);
-
         p = machine_bus_path(m);
         if (!p)
                 return -ENOMEM;
