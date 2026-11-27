@@ -380,6 +380,9 @@ CHANGES WITH 263 in spe:
           up at runtime from the exec search path instead of being
           hardcoded at build time.
 
+        * The systemd-stable repository has been archived. All supported stable
+          branches are now available in the main repo.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
