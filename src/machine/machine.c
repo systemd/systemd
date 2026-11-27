@@ -9,6 +9,7 @@
 #include "sd-messages.h"
 
 #include "alloc-util.h"
+#include "bus-common-errors.h"
 #include "bus-error.h"
 #include "bus-internal.h"
 #include "bus-locator.h"
@@ -25,6 +26,7 @@
 #include "log.h"
 #include "machine.h"
 #include "machine-dbus.h"
+#include "machine-varlink.h"
 #include "machined-resolve-hook.h"
 #include "machined-ssh-agent.h"
 #include "machined.h"
@@ -140,6 +142,10 @@ Machine* machine_free(Machine *m) {
         pidref_done(&m->supervisor);
 
         sd_bus_message_unref(m->create_message);
+
+        /* Don't leave a pending Register() call hanging, e.g. if the leader exited before the unit started. */
+        (void) machine_send_create_varlink_reply(
+                        m, &SD_BUS_ERROR_MAKE_CONST(BUS_ERROR_JOB_FAILED, "Machine went away before its unit started"));
 
         m->cgroup_empty_event_source = sd_event_source_disable_unref(m->cgroup_empty_event_source);
 
@@ -839,12 +845,18 @@ int machine_stop(Machine *m) {
 
         if (m->unit && !m->subgroup) {
                 /* If the machine runs as its own unit, then we'll terminate that */
+                const sd_bus_error superseded =
+                        SD_BUS_ERROR_MAKE_CONST(BUS_ERROR_JOB_FAILED, "Machine was terminated before its unit started");
                 _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
                 char *job = NULL;
 
                 r = manager_stop_unit(m->manager, m->unit, &error, &job);
                 if (r < 0)
                         return log_error_errno(r, "Failed to stop machine unit: %s", bus_error_message(&error, r));
+
+                /* The stop job supersedes the start job if that is still pending. Fail a Register() call
+                 * waiting for the latter, or it would be answered with success once the stop job is done. */
+                (void) machine_send_create_varlink_reply(m, &superseded);
 
                 free_and_replace(m->scope_job, job);
 
