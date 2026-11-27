@@ -120,6 +120,12 @@ systemctl status fake-report-server
 
 "$REPORT" generate io.systemd.Manager.UnitsTotal | jq .
 
+# --url= must reject anything that is not a valid http:// or https:// URL
+(! "$REPORT" upload --url=file:///tmp/test.txt 2>&1) | grep -F "Invalid HTTP(S) URL" >/dev/null
+(! "$REPORT" upload --url=ftp://example.com/report 2>&1) | grep -F "Invalid HTTP(S) URL" >/dev/null
+(! "$REPORT" upload --url=example.com 2>&1) | grep -F "Invalid HTTP(S) URL" >/dev/null
+(! "$REPORT" upload --url= 2>&1) | grep -F "via /run/systemd/report.upload" >/dev/null
+
 "$REPORT" upload --url=http://localhost:8089/
 
 # Test HTTPS upload with generated TLS certificates.
