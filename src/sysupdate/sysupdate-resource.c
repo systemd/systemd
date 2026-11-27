@@ -319,9 +319,9 @@ static int resource_load_from_blockdev(Resource *rr) {
 
         assert(rr);
 
-        r = fdisk_new_context_at(AT_FDCWD, rr->path, /* read_only= */ true, /* sector_size= */ UINT32_MAX, &c);
+        r = partition_open_table(rr, /* read_only= */ true, &c);
         if (r < 0)
-                return log_error_errno(r, "Failed to create fdisk context from '%s': %m", rr->path);
+                return r;
 
         if (!fdisk_is_labeltype(c, FDISK_DISKLABEL_GPT))
                 return log_error_errno(SYNTHETIC_ERRNO(EHWPOISON), "Disk %s has no GPT disk label, not suitable.", rr->path);
@@ -848,6 +848,17 @@ static int get_sysext_overlay_block(const char *p, dev_t *ret) {
         return 1;
 }
 
+static int resource_pin_image_device(Resource *rr, LoopDevice *loop) {
+        assert(rr);
+        assert(rr->pin_fd < 0);
+        assert(loop);
+
+        rr->pin_fd = fcntl(loop->fd, F_DUPFD_CLOEXEC, 3);
+        if (rr->pin_fd < 0)
+                return log_error_errno(errno, "Failed to pin image device '%s': %m", loop->node);
+        return free_and_strdup_warn(&rr->path, loop->node);
+}
+
 int resource_resolve_path(Resource *rr, Context *context) {
         _cleanup_free_ char *p = NULL;
         dev_t d;
@@ -879,7 +890,7 @@ int resource_resolve_path(Resource *rr, Context *context) {
                                                "Automatic root path discovery only supported for partition resources.");
 
                 if (context->loop_device)
-                        return free_and_strdup_warn(&rr->path, context->loop_device->node);
+                        return resource_pin_image_device(rr, context->loop_device);
 
                 if (root)
                         return log_error_errno(SYNTHETIC_ERRNO(EPERM),
@@ -907,7 +918,7 @@ int resource_resolve_path(Resource *rr, Context *context) {
                 _cleanup_free_ char *resolved = NULL;
                 struct stat st;
 
-                r = chase(rr->path, root, CHASE_PREFIX_ROOT|CHASE_TRIGGER_AUTOFS, &resolved, &fd);
+                r = chaseat(rr->root_fd, rr->path, CHASE_AT_RESOLVE_IN_ROOT|CHASE_TRIGGER_AUTOFS, &resolved, &fd);
                 if (r < 0)
                         return log_error_errno(r, "Failed to resolve '%s': %m", rr->path);
 
@@ -918,16 +929,25 @@ int resource_resolve_path(Resource *rr, Context *context) {
                         return log_error_errno(SYNTHETIC_ERRNO(EPERM), "When using --root= or --image= access to device nodes is prohibited.");
 
                 if (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode)) {
-                        /* Not a directory, hence no need to find backing block device for the path */
-                        free_and_replace(rr->path, resolved);
-                        return 0;
+                        /* Keep using the inspected inode, not a name in the foreign tree. */
+                        if (root)
+                                rr->pin_fd = TAKE_FD(fd);
+
+                        char *absolute = path_join(empty_to_root(root), skip_leading_slash(resolved));
+                        if (!absolute)
+                                return log_oom();
+                        return free_and_replace(rr->path, absolute);
                 }
 
                 if (!S_ISDIR(st.st_mode))
                         return log_error_errno(SYNTHETIC_ERRNO(ENOTDIR), "Target path '%s' does not refer to regular file, directory or block device, refusing.",  rr->path);
 
                 if (context->loop_device)
-                        return free_and_strdup_warn(&rr->path, context->loop_device->node);
+                        return resource_pin_image_device(rr, context->loop_device);
+
+                if (root)
+                        return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                               "Cannot use the backing device of a directory as a partition resource with --root=.");
 
                 real_fd = fd_reopen(fd, O_RDONLY|O_CLOEXEC|O_DIRECTORY);
                 if (real_fd < 0)
