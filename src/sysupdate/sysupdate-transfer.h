@@ -41,6 +41,8 @@ typedef struct Transfer {
         /* If we create a new file/dir/subvol in the fs, the temporary and final path we create it under, as well as the read-only flag for it */
         char *temporary_path;
         char *final_path;
+        int install_parent_fd;
+        int staging_fd;
         int install_read_only;
 
         /* If we write to a partition in a partition table, the metrics of it */
@@ -58,10 +60,10 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(Transfer*, transfer_free);
 
 int transfer_read_definition(Transfer *t, const char *path, const char **dirs, Hashmap *features);
 
-int transfer_resolve_paths(Transfer *t, const char *root, const char *node);
+int transfer_resolve_paths(Transfer *t);
 
 int transfer_vacuum(Transfer *t, uint64_t space, const char *extra_protected_version);
 
 int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, void *userdata);
 
-int transfer_install_instance(Transfer *t, Instance *i, const char *root);
+int transfer_install_instance(Transfer *t, Instance *i);

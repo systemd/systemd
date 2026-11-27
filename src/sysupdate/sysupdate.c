@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <getopt.h>
 #include <unistd.h>
 
@@ -9,7 +10,9 @@
 #include "conf-files.h"
 #include "constants.h"
 #include "dissect-image.h"
+#include "fd-util.h"
 #include "format-table.h"
+#include "fs-util.h"
 #include "glyph-util.h"
 #include "hexdecoct.h"
 #include "image-policy.h"
@@ -65,23 +68,6 @@ const Specifier specifier_table[] = {
         {}
 };
 
-typedef struct Context {
-        Transfer **transfers;
-        size_t n_transfers;
-
-        Transfer **disabled_transfers;
-        size_t n_disabled_transfers;
-
-        Hashmap *features; /* Defined features, keyed by ID */
-
-        UpdateSet **update_sets;
-        size_t n_update_sets;
-
-        UpdateSet *newest_installed, *candidate;
-
-        Hashmap *web_cache; /* Cache for downloaded resources, keyed by URL */
-} Context;
-
 static Context* context_free(Context *c) {
         if (!c)
                 return NULL;
@@ -102,14 +88,20 @@ static Context* context_free(Context *c) {
 
         hashmap_free(c->web_cache);
 
+        safe_close(c->root_fd);
+        umount_and_rmdir_and_free(c->mounted_dir);
+        loop_device_unref(c->loop_device);
+
         return mfree(c);
 }
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Context*, context_free);
 
 static Context* context_new(void) {
-        /* For now, no fields to initialize non-zero */
-        return new0(Context, 1);
+        Context *c = new0(Context, 1);
+        if (c)
+                c->root_fd = AT_FDCWD;
+        return c;
 }
 
 static void free_transfers(Transfer **array, size_t n) {
@@ -121,8 +113,7 @@ static void free_transfers(Transfer **array, size_t n) {
 static int read_definitions(
                 Context *c,
                 const char **dirs,
-                const char *suffix,
-                const char *node) {
+                const char *suffix) {
 
         ConfFile **files = NULL;
         Transfer **transfers = NULL, **disabled = NULL;
@@ -137,7 +128,9 @@ static int read_definitions(
         assert(dirs);
         assert(suffix);
 
-        r = conf_files_list_strv_full(suffix, arg_root, CONF_FILES_REGULAR|CONF_FILES_FILTER_MASKED, dirs, &files, &n_files);
+        /* The path-based config parser expects names prefixed with the same root used for drop-ins. */
+        r = conf_files_list_strv_full(suffix, c->root_fd >= 0 ? FORMAT_PROC_FD_PATH(c->root_fd) : NULL,
+                                      CONF_FILES_REGULAR|CONF_FILES_FILTER_MASKED, dirs, &files, &n_files);
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate sysupdate.d/*%s definitions: %m", suffix);
 
@@ -154,7 +147,7 @@ static int read_definitions(
                 if (r < 0)
                         return r;
 
-                r = transfer_resolve_paths(t, arg_root, node);
+                r = transfer_resolve_paths(t);
                 if (r < 0)
                         return r;
 
@@ -174,7 +167,7 @@ static int read_definitions(
         return 0;
 }
 
-static int context_read_definitions(Context *c, const char* node, bool requires_enabled_transfers) {
+static int context_read_definitions(Context *c, bool requires_enabled_transfers) {
         _cleanup_strv_free_ char **dirs = NULL;
         int r;
 
@@ -209,7 +202,7 @@ static int context_read_definitions(Context *c, const char* node, bool requires_
 
         CLEANUP_ARRAY(files, n_files, conf_file_free_many);
 
-        r = conf_files_list_strv_full(".feature", arg_root,
+        r = conf_files_list_strv_full(".feature", c->root_fd >= 0 ? FORMAT_PROC_FD_PATH(c->root_fd) : NULL,
                                       CONF_FILES_REGULAR|CONF_FILES_FILTER_MASKED,
                                       (const char**) dirs, &files, &n_files);
         if (r < 0)
@@ -223,7 +216,7 @@ static int context_read_definitions(Context *c, const char* node, bool requires_
                 if (!f)
                         return log_oom();
 
-                r = feature_read_definition(f, e->result, (const char**) dirs);
+                r = feature_read_definition(f, c->root_fd, e->result, (const char**) dirs);
                 if (r < 0)
                         return r;
 
@@ -233,13 +226,13 @@ static int context_read_definitions(Context *c, const char* node, bool requires_
                 TAKE_PTR(f);
         }
 
-        r = read_definitions(c, (const char**) dirs, ".transfer", node);
+        r = read_definitions(c, (const char**) dirs, ".transfer");
         if (r < 0)
                 return r;
 
         if (c->n_transfers + c->n_disabled_transfers == 0) {
                 /* Backwards-compat: If no .transfer defs are found, fall back to trying .conf! */
-                r = read_definitions(c, (const char**) dirs, ".conf", node);
+                r = read_definitions(c, (const char**) dirs, ".conf");
                 if (r < 0)
                         return r;
 
@@ -905,7 +898,46 @@ static int context_vacuum(
         return 0;
 }
 
-static int context_make_offline(Context **ret, const char *node, bool requires_enabled_transfers) {
+static int context_process_image(Context *c, bool ro) {
+        int r;
+
+        assert(c);
+
+        if (arg_root) {
+                c->root_fd = xopenat(AT_FDCWD, arg_root, O_DIRECTORY|O_PATH|O_CLOEXEC);
+                if (c->root_fd < 0)
+                        return log_error_errno(c->root_fd, "Failed to open root directory '%s': %m", arg_root);
+                return 0;
+        }
+        if (!arg_image)
+                return 0;
+
+        r = mount_image_privately_interactively(
+                        arg_image,
+                        arg_image_policy,
+                        (ro ? DISSECT_IMAGE_READ_ONLY : 0) |
+                        DISSECT_IMAGE_FSCK |
+                        DISSECT_IMAGE_MKDIR |
+                        DISSECT_IMAGE_GROWFS |
+                        DISSECT_IMAGE_RELAX_VAR_CHECK |
+                        DISSECT_IMAGE_USR_NO_ROOT |
+                        DISSECT_IMAGE_GENERIC_ROOT |
+                        DISSECT_IMAGE_REQUIRE_ROOT |
+                        DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
+                        &c->mounted_dir,
+                        &c->root_fd,
+                        &c->loop_device);
+        if (r < 0)
+                return r;
+
+        arg_root = strdup(c->mounted_dir);
+        if (!arg_root)
+                return log_oom();
+
+        return 0;
+}
+
+static int context_make_offline(Context **ret, bool ro, bool requires_enabled_transfers) {
         _cleanup_(context_freep) Context* context = NULL;
         int r;
 
@@ -918,7 +950,11 @@ static int context_make_offline(Context **ret, const char *node, bool requires_e
         if (!context)
                 return log_oom();
 
-        r = context_read_definitions(context, node, requires_enabled_transfers);
+        r = context_process_image(context, ro);
+        if (r < 0)
+                return r;
+
+        r = context_read_definitions(context, requires_enabled_transfers);
         if (r < 0)
                 return r;
 
@@ -930,7 +966,7 @@ static int context_make_offline(Context **ret, const char *node, bool requires_e
         return 0;
 }
 
-static int context_make_online(Context **ret, const char *node) {
+static int context_make_online(Context **ret, bool ro) {
         _cleanup_(context_freep) Context* context = NULL;
         int r;
 
@@ -939,7 +975,7 @@ static int context_make_online(Context **ret, const char *node) {
         /* Like context_make_offline(), but also communicates with the update source looking for new
          * versions (as long as --offline is not specified on the command line). */
 
-        r = context_make_offline(&context, node, /* requires_enabled_transfers= */ true);
+        r = context_make_offline(&context, ro, /* requires_enabled_transfers= */ true);
         if (r < 0)
                 return r;
 
@@ -1084,7 +1120,7 @@ static int context_apply(
                 if (inst->resource == &t->target)
                         continue;
 
-                r = transfer_install_instance(t, inst, arg_root);
+                r = transfer_install_instance(t, inst);
                 if (r < 0)
                         return r;
         }
@@ -1100,54 +1136,7 @@ static int context_apply(
         return 1;
 }
 
-static int process_image(
-                bool ro,
-                char **ret_mounted_dir,
-                LoopDevice **ret_loop_device) {
-
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_freep) char *mounted_dir = NULL;
-        int r;
-
-        assert(ret_mounted_dir);
-        assert(ret_loop_device);
-
-        if (!arg_image)
-                return 0;
-
-        assert(!arg_root);
-
-        r = mount_image_privately_interactively(
-                        arg_image,
-                        arg_image_policy,
-                        (ro ? DISSECT_IMAGE_READ_ONLY : 0) |
-                        DISSECT_IMAGE_FSCK |
-                        DISSECT_IMAGE_MKDIR |
-                        DISSECT_IMAGE_GROWFS |
-                        DISSECT_IMAGE_RELAX_VAR_CHECK |
-                        DISSECT_IMAGE_USR_NO_ROOT |
-                        DISSECT_IMAGE_GENERIC_ROOT |
-                        DISSECT_IMAGE_REQUIRE_ROOT |
-                        DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
-                        &mounted_dir,
-                        /* ret_dir_fd= */ NULL,
-                        &loop_device);
-        if (r < 0)
-                return r;
-
-        arg_root = strdup(mounted_dir);
-        if (!arg_root)
-                return log_oom();
-
-        *ret_mounted_dir = TAKE_PTR(mounted_dir);
-        *ret_loop_device = TAKE_PTR(loop_device);
-
-        return 0;
-}
-
 static int verb_list(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
         _cleanup_(context_freep) Context* context = NULL;
         _cleanup_strv_free_ char **appstream_urls = NULL;
         const char *version;
@@ -1156,11 +1145,7 @@ static int verb_list(int argc, char **argv, void *userdata) {
         assert(argc <= 2);
         version = argc >= 2 ? argv[1] : NULL;
 
-        r = process_image(/* ro= */ true, &mounted_dir, &loop_device);
-        if (r < 0)
-                return r;
-
-        r = context_make_online(&context, loop_device ? loop_device->node : NULL);
+        r = context_make_online(&context, /* ro= */ true);
         if (r < 0)
                 return r;
 
@@ -1211,8 +1196,6 @@ static int verb_list(int argc, char **argv, void *userdata) {
 }
 
 static int verb_features(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
         _cleanup_(context_freep) Context* context = NULL;
         _cleanup_(table_unrefp) Table *table = NULL;
         const char *feature_id;
@@ -1222,11 +1205,7 @@ static int verb_features(int argc, char **argv, void *userdata) {
         assert(argc <= 2);
         feature_id = argc >= 2 ? argv[1] : NULL;
 
-        r = process_image(/* ro= */ true, &mounted_dir, &loop_device);
-        if (r < 0)
-                return r;
-
-        r = context_make_offline(&context, loop_device ? loop_device->node : NULL, /* requires_enabled_transfers= */ false);
+        r = context_make_offline(&context, /* ro= */ true, /* requires_enabled_transfers= */ false);
         if (r < 0)
                 return r;
 
@@ -1345,18 +1324,12 @@ static int verb_features(int argc, char **argv, void *userdata) {
 }
 
 static int verb_check_new(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
         _cleanup_(context_freep) Context* context = NULL;
         int r;
 
         assert(argc <= 1);
 
-        r = process_image(/* ro= */ true, &mounted_dir, &loop_device);
-        if (r < 0)
-                return r;
-
-        r = context_make_online(&context, loop_device ? loop_device->node : NULL);
+        r = context_make_online(&context, /* ro= */ true);
         if (r < 0)
                 return r;
 
@@ -1386,8 +1359,6 @@ static int verb_check_new(int argc, char **argv, void *userdata) {
 }
 
 static int verb_vacuum(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
         _cleanup_(context_freep) Context* context = NULL;
         int r;
 
@@ -1397,11 +1368,7 @@ static int verb_vacuum(int argc, char **argv, void *userdata) {
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                       "The --instances-max argument must be >= 1 while vacuuming");
 
-        r = process_image(/* ro= */ false, &mounted_dir, &loop_device);
-        if (r < 0)
-                return r;
-
-        r = context_make_offline(&context, loop_device ? loop_device->node : NULL, /* requires_enabled_transfers= */ false);
+        r = context_make_offline(&context, /* ro= */ false, /* requires_enabled_transfers= */ false);
         if (r < 0)
                 return r;
 
@@ -1409,8 +1376,6 @@ static int verb_vacuum(int argc, char **argv, void *userdata) {
 }
 
 static int verb_update(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
         _cleanup_(context_freep) Context* context = NULL;
         _cleanup_free_ char *booted_version = NULL;
         UpdateSet *applied = NULL;
@@ -1434,11 +1399,7 @@ static int verb_update(int argc, char **argv, void *userdata) {
                         return log_error_errno(SYNTHETIC_ERRNO(ENODATA), "/etc/os-release lacks IMAGE_VERSION field.");
         }
 
-        r = process_image(/* ro= */ false, &mounted_dir, &loop_device);
-        if (r < 0)
-                return r;
-
-        r = context_make_online(&context, loop_device ? loop_device->node : NULL);
+        r = context_make_online(&context, /* ro= */ false);
         if (r < 0)
                 return r;
 
@@ -1478,7 +1439,7 @@ static int verb_pending_or_reboot(int argc, char **argv, void *userdata) {
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                        "The --root=/--image= switches may not be combined with the '%s' operation.", argv[0]);
 
-        r = context_make_offline(&context, /* node= */ NULL, /* requires_enabled_transfers= */ true);
+        r = context_make_offline(&context, /* ro= */ true, /* requires_enabled_transfers= */ true);
         if (r < 0)
                 return r;
 
@@ -1542,15 +1503,18 @@ static int component_name_valid(const char *c) {
 }
 
 static int verb_components(int argc, char **argv, void *userdata) {
-        _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
-        _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
+        _cleanup_(context_freep) Context* context = NULL;
         _cleanup_set_free_ Set *names = NULL;
         bool has_default_component = false;
         int r;
 
         assert(argc <= 1);
 
-        r = process_image(/* ro= */ false, &mounted_dir, &loop_device);
+        context = context_new();
+        if (!context)
+                return log_oom();
+
+        r = context_process_image(context, /* ro= */ false);
         if (r < 0)
                 return r;
 
@@ -1559,7 +1523,8 @@ static int verb_components(int argc, char **argv, void *userdata) {
 
         CLEANUP_ARRAY(directories, n_directories, conf_file_free_many);
 
-        r = conf_files_list_strv_full(".d", arg_root, CONF_FILES_DIRECTORY, (const char * const *) CONF_PATHS_STRV(""), &directories, &n_directories);
+        r = conf_files_list_strv_at_full(".d", context->root_fd, CONF_FILES_DIRECTORY,
+                                         (const char * const *) CONF_PATHS_STRV(""), &directories, &n_directories);
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate directories: %m");
 

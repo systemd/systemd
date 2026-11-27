@@ -73,6 +73,9 @@ typedef struct Resource {
 
         /* Where to look for instances, and what to match precisely */
         char *path;
+        const char *root; /* Borrowed prefix for display paths; resolve I/O relative to root_fd instead. */
+        int root_fd;      /* Borrowed from the context, or pin_fd for an explicit transfer source */
+        int pin_fd;       /* Owned fd for an explicit source root */
         bool path_auto; /* automatically find root path (only available if target resource, not source resource) */
         PathRelativeTo path_relative_to;
         char **patterns;
@@ -93,7 +96,11 @@ int resource_load_instances(Resource *rr, bool verify, Hashmap **web_cache);
 
 Instance* resource_find_instance(Resource *rr, const char *version);
 
-int resource_resolve_path(Resource *rr, const char *root, const char *relative_to_directory, const char *node);
+int resource_resolve_path(Resource *rr, Context *context);
+int resource_open_directory(const Resource *rr);
+int resource_open_parent(const Resource *rr, const char *path, bool mkdir_parents, char **ret_name);
+int resource_rmdir_parents(const Resource *rr, const char *path);
+int resource_open_instance(const Resource *rr, const char *path);
 
 ResourceType resource_type_from_string(const char *s) _pure_;
 const char* resource_type_to_string(ResourceType t) _const_;

@@ -10,3 +10,24 @@ extern char *arg_root;
 extern char *arg_transfer_source;
 
 extern const Specifier specifier_table[];
+
+struct Context {
+        int root_fd;
+        LoopDevice *loop_device;
+        char *mounted_dir;
+
+        Transfer **transfers;
+        size_t n_transfers;
+
+        Transfer **disabled_transfers;
+        size_t n_disabled_transfers;
+
+        Hashmap *features; /* Defined features, keyed by ID */
+
+        UpdateSet **update_sets;
+        size_t n_update_sets;
+
+        UpdateSet *newest_installed, *candidate;
+
+        Hashmap *web_cache; /* Cache for downloaded resources, keyed by URL */
+};

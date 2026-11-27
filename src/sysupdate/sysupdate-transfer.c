@@ -8,23 +8,22 @@
 
 #include "alloc-util.h"
 #include "build-path.h"
-#include "chase.h"
 #include "conf-parser.h"
 #include "dirent-util.h"
-#include "errno-util.h"
 #include "event-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "fs-util.h"
 #include "glyph-util.h"
 #include "gpt.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
 #include "install-file.h"
-#include "mkdir.h"
 #include "notify-recv.h"
 #include "parse-helpers.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "percent-util.h"
 #include "pidref.h"
 #include "process-util.h"
@@ -33,7 +32,6 @@
 #include "specifier.h"
 #include "stdio-util.h"
 #include "strv.h"
-#include "sync-util.h"
 #include "sysupdate.h"
 #include "sysupdate-feature.h"
 #include "sysupdate-instance.h"
@@ -51,7 +49,12 @@ Transfer* transfer_free(Transfer *t) {
         if (!t)
                 return NULL;
 
-        t->temporary_path = rm_rf_subvolume_and_free(t->temporary_path);
+        if (t->temporary_path && (!arg_root || t->staging_fd >= 0))
+                (void) rm_rf_child(t->install_parent_fd, last_path_component(t->temporary_path),
+                                   REMOVE_PHYSICAL|REMOVE_SUBVOLUME|REMOVE_CHMOD);
+        free(t->temporary_path);
+        safe_close(t->install_parent_fd);
+        safe_close(t->staging_fd);
 
         free(t->id);
 
@@ -83,7 +86,9 @@ Transfer* transfer_new(Context *ctx) {
 
         *t = (Transfer) {
                 .source.type = _RESOURCE_TYPE_INVALID,
+                .source.pin_fd = -EBADF,
                 .target.type = _RESOURCE_TYPE_INVALID,
+                .target.pin_fd = -EBADF,
                 .remove_temporary = true,
                 .mode = MODE_INVALID,
                 .tries_left = UINT64_MAX,
@@ -97,6 +102,8 @@ Transfer* transfer_new(Context *ctx) {
 
                 /* the read only flag, as ultimately determined */
                 .install_read_only = -1,
+                .install_parent_fd = -EBADF,
+                .staging_fd = -EBADF,
 
                 .partition_info = PARTITION_INFO_NULL,
 
@@ -547,7 +554,7 @@ int transfer_read_definition(Transfer *t, const char *path, const char **dirs, H
                         STRV_MAKE_CONST(path),
                         dirs,
                         strjoina(filename, ".d"),
-                        arg_root,
+                        t->context->root_fd >= 0 ? FORMAT_PROC_FD_PATH(t->context->root_fd) : NULL,
                         "Transfer\0"
                         "Source\0"
                         "Target\0",
@@ -665,11 +672,7 @@ int transfer_read_definition(Transfer *t, const char *path, const char **dirs, H
         return 0;
 }
 
-int transfer_resolve_paths(
-                Transfer *t,
-                const char *root,
-                const char *node) {
-
+int transfer_resolve_paths(Transfer *t) {
         int r;
 
         /* If Path=auto is used in [Source] or [Target] sections, let's automatically detect the path of the
@@ -679,11 +682,11 @@ int transfer_resolve_paths(
 
         assert(t);
 
-        r = resource_resolve_path(&t->source, root, arg_transfer_source, node);
+        r = resource_resolve_path(&t->source, t->context);
         if (r < 0)
                 return r;
 
-        r = resource_resolve_path(&t->target, root, /* relative_to_directory= */ NULL, node);
+        r = resource_resolve_path(&t->target, t->context);
         if (r < 0)
                 return r;
 
@@ -705,14 +708,15 @@ static void transfer_remove_temporary(Transfer *t) {
         /* Removes all incomplete files/dirs from previous runs in the target directory. Clean both the
          * current partial sysupdate prefix and the legacy '.#' prefix. */
 
-        d = opendir(t->target.path);
-        if (!d) {
-                if (errno == ENOENT)
-                        return;
-
-                log_debug_errno(errno, "Failed to open target directory '%s', ignoring: %m", t->target.path);
+        _cleanup_close_ int fd = resource_open_directory(&t->target);
+        if (fd == -ENOENT)
                 return;
-        }
+        if (fd < 0)
+                return (void) log_debug_errno(fd, "Failed to open target directory '%s', ignoring: %m", t->target.path);
+
+        d = take_fdopendir(&fd);
+        if (!d)
+                return (void) log_debug_errno(errno, "Failed to enumerate target directory '%s', ignoring: %m", t->target.path);
 
         for (;;) {
                 struct dirent *de;
@@ -844,14 +848,23 @@ int transfer_vacuum(
 
                 case RESOURCE_REGULAR_FILE:
                 case RESOURCE_DIRECTORY:
-                case RESOURCE_SUBVOLUME:
-                        r = rm_rf(oldest->path, REMOVE_ROOT|REMOVE_PHYSICAL|REMOVE_SUBVOLUME|REMOVE_MISSING_OK|REMOVE_CHMOD);
+                case RESOURCE_SUBVOLUME: {
+                        _cleanup_free_ char *name = NULL;
+                        _cleanup_close_ int pfd = resource_open_parent(&t->target, oldest->path, /* mkdir_parents= */ false, &name);
+                        if (pfd == -ENOENT)
+                                break;
+                        if (pfd < 0)
+                                return log_error_errno(pfd, "Failed to open parent of '%s': %m", oldest->path);
+
+                        r = rm_rf_child(pfd, name, REMOVE_PHYSICAL|REMOVE_SUBVOLUME|REMOVE_CHMOD);
                         if (r < 0 && r != -ENOENT)
                                 return log_error_errno(r, "Failed to make room, deleting '%s' failed: %m", oldest->path);
 
-                        (void) rmdir_parents(oldest->path, t->target.path);
-
+                        r = resource_rmdir_parents(&t->target, oldest->path);
+                        if (r < 0)
+                                log_debug_errno(r, "Failed to remove empty parent directories of '%s', ignoring: %m", oldest->path);
                         break;
+                }
 
                 case RESOURCE_PARTITION: {
                         PartitionInfo pinfo = oldest->partition_info;
@@ -1041,10 +1054,25 @@ static int helper_on_notify(sd_event_source *s, int fd, uint32_t revents, void *
         return 0;
 }
 
+static int transfer_open_install_parent(Transfer *t, bool make) {
+        if (t->install_parent_fd >= 0)
+                return 0;
+
+        t->install_parent_fd = resource_open_parent(&t->target, t->final_path, make, /* ret_name= */ NULL);
+        if (t->install_parent_fd < 0)
+                return log_error_errno(t->install_parent_fd, "Failed to open install directory for '%s': %m", t->final_path);
+        return 0;
+}
+
+static const char* transfer_sync_argument(const Transfer *t) {
+        /* For rooted transfers the helper only knows a procfd. Sync the real inode and directory ourselves. */
+        return arg_sync && !(arg_root && RESOURCE_IS_FILESYSTEM(t->target.type)) ? "--sync=yes" : "--sync=no";
+}
+
 static int run_callout(
                 const char *name,
                 char *cmdline[],
-                const Transfer *transfer,
+                Transfer *transfer,
                 const Instance *instance,
                 TransferProgress callback,
                 void *userdata) {
@@ -1054,6 +1082,29 @@ static int run_callout(
         assert(name);
         assert(cmdline);
         assert(cmdline[0]);
+
+        _cleanup_close_ int source_fd = -EBADF;
+        int output_fd = -EBADF;
+
+        bool directory = IN_SET(transfer->target.type, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME);
+        if (arg_root && RESOURCE_IS_FILESYSTEM(transfer->target.type)) {
+                if (RESOURCE_IS_FILESYSTEM(instance->resource->type)) {
+                        source_fd = resource_open_instance(instance->resource, instance->path);
+                        if (source_fd < 0)
+                                return log_error_errno(source_fd, "Failed to pin local update source '%s': %m", instance->path);
+                }
+
+                assert(transfer->staging_fd < 0);
+                assert(transfer->install_parent_fd >= 0);
+                transfer->staging_fd = xopenat_full(
+                                transfer->install_parent_fd, last_path_component(transfer->temporary_path),
+                                O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC|(directory ? O_DIRECTORY : O_RDWR),
+                                transfer->target.type == RESOURCE_SUBVOLUME ? XO_SUBVOLUME : 0,
+                                directory ? 0755 : 0664);
+                if (transfer->staging_fd < 0)
+                        return log_error_errno(transfer->staging_fd, "Failed to open update destination for '%s': %m", transfer->target.path);
+                output_fd = transfer->staging_fd;
+        }
 
         _cleanup_(callout_context_freep) CalloutContext *ctx = NULL;
         r = callout_context_new(transfer, instance, callback, name, userdata, &ctx);
@@ -1083,11 +1134,28 @@ static int run_callout(
         if (r < 0)
                 return log_error_errno(r, "Failed to prepare notify socket: %m");
 
-        r = pidref_safe_fork(ctx->name, FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_LOG, &ctx->pid);
+        r = pidref_safe_fork_full(
+                        ctx->name,
+                        source_fd >= 0 ? (int[]) { source_fd, STDOUT_FILENO, STDERR_FILENO } : NULL,
+                        output_fd >= 0 ? &output_fd : NULL, output_fd >= 0 ? 1 : 0,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_LOG|
+                        (source_fd >= 0 ? FORK_REARRANGE_STDIO : 0)|
+                        (output_fd >= 0 ? FORK_CLOSE_ALL_FDS|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_REOPEN_LOG : 0),
+                        &ctx->pid);
         if (r < 0)
                 return log_error_errno(r, "Failed to fork process %s: %m", ctx->name);
         if (r == 0) {
                 /* Child */
+                char proc[PROC_FD_PATH_MAX + 2];
+                if (output_fd >= 0) {
+                        /* All import/pull helpers take the source and destination as their final two arguments. */
+                        size_t n = strv_length(cmdline);
+                        assert(n >= 3);
+                        if (source_fd >= 0)
+                                cmdline[n-2] = (char*) "-";
+                        xsprintf(proc, "/proc/self/fd/%i%s", output_fd, directory ? "/." : "");
+                        cmdline[n-1] = proc;
+                }
                 if (setenv("NOTIFY_SOCKET", bind_name, 1) < 0) {
                         log_error_errno(errno, "setenv() failed: %m");
                         _exit(EXIT_FAILURE);
@@ -1150,9 +1218,9 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                 if (!t->final_path)
                         return log_oom();
 
-                r = mkdir_parents(t->final_path, 0755);
+                r = transfer_open_install_parent(t, /* make= */ true);
                 if (r < 0)
-                        return log_error_errno(r, "Cannot create target directory: %m");
+                        return r;
 
                 r = tempfn_random(t->final_path, "sysupdate", &t->temporary_path);
                 if (r < 0)
@@ -1216,7 +1284,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                                SYSTEMD_IMPORT_PATH,
                                                "raw",
                                                "--direct",          /* just copy/unpack the specified file, don't do anything else */
-                                               arg_sync ? "--sync=yes" : "--sync=no",
+                                               transfer_sync_argument(t),
                                                i->path,
                                                t->temporary_path),
                                         t, i, cb, userdata);
@@ -1233,7 +1301,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                                "--direct",          /* just copy/unpack the specified file, don't do anything else */
                                                "--offset", offset,
                                                "--size-max", max_size,
-                                               arg_sync ? "--sync=yes" : "--sync=no",
+                                               transfer_sync_argument(t),
                                                i->path,
                                                t->target.path),
                                         t, i, cb, userdata);
@@ -1256,8 +1324,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                        SYSTEMD_IMPORT_FS_PATH,
                                        "run",
                                        "--direct",          /* just untar the specified file, don't do anything else */
-                                       arg_sync ? "--sync=yes" : "--sync=no",
-                                       t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
+                                       transfer_sync_argument(t),
+                                       !arg_root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
                                        i->path,
                                        t->temporary_path),
                                 t, i, cb, userdata);
@@ -1273,8 +1341,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                        SYSTEMD_IMPORT_PATH,
                                        "tar",
                                        "--direct",          /* just untar the specified file, don't do anything else */
-                                       arg_sync ? "--sync=yes" : "--sync=no",
-                                       t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
+                                       transfer_sync_argument(t),
+                                       !arg_root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
                                        i->path,
                                        t->temporary_path),
                                 t, i, cb, userdata);
@@ -1294,7 +1362,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                                "raw",
                                                "--direct",          /* just download the specified URL, don't download anything else */
                                                "--verify", digest,  /* validate by explicit SHA256 sum */
-                                               arg_sync ? "--sync=yes" : "--sync=no",
+                                               transfer_sync_argument(t),
                                                i->path,
                                                t->temporary_path),
                                         t, i, cb, userdata);
@@ -1312,7 +1380,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                                "--verify", digest,      /* validate by explicit SHA256 sum */
                                                "--offset", offset,
                                                "--size-max", max_size,
-                                               arg_sync ? "--sync=yes" : "--sync=no",
+                                               transfer_sync_argument(t),
                                                i->path,
                                                t->target.path),
                                         t, i, cb, userdata);
@@ -1333,8 +1401,8 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                                        "tar",
                                        "--direct",          /* just download the specified URL, don't download anything else */
                                        "--verify", digest,  /* validate by explicit SHA256 sum */
-                                       t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
-                                       arg_sync ? "--sync=yes" : "--sync=no",
+                                       !arg_root && t->target.type == RESOURCE_SUBVOLUME ? "--btrfs-subvol=yes" : "--btrfs-subvol=no",
+                                       transfer_sync_argument(t),
                                        i->path,
                                        t->temporary_path),
                                 t, i, cb, userdata);
@@ -1347,8 +1415,15 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
                 return r;
 
         if (RESOURCE_IS_FILESYSTEM(t->target.type)) {
-                bool need_sync = false;
                 assert(t->temporary_path);
+
+                const char *partial = last_path_component(t->temporary_path);
+                if (t->staging_fd < 0) {
+                        t->staging_fd = xopenat(t->install_parent_fd, partial, O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|
+                                                (t->target.type == RESOURCE_REGULAR_FILE ? O_RDONLY : O_DIRECTORY));
+                        if (t->staging_fd < 0)
+                                return log_error_errno(t->staging_fd, "Failed to open acquired instance '%s': %m", t->temporary_path);
+                }
 
                 /* Apply file attributes if set */
                 if (f.mtime != USEC_INFINITY) {
@@ -1356,34 +1431,12 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
 
                         timespec_store(&ts, f.mtime);
 
-                        if (utimensat(AT_FDCWD, t->temporary_path, (struct timespec[2]) { ts, ts }, AT_SYMLINK_NOFOLLOW) < 0)
+                        if (futimens(t->staging_fd, (struct timespec[2]) { ts, ts }) < 0)
                                 return log_error_errno(errno, "Failed to adjust mtime of '%s': %m", t->temporary_path);
-
-                        need_sync = true;
                 }
 
-                if (f.mode != MODE_INVALID) {
-                        /* Try with AT_SYMLINK_NOFOLLOW first, because it's the safe thing to do. Older
-                         * kernels don't support that however, in that case we fall back to chmod(). Not as
-                         * safe, but shouldn't be a problem, given that we don't create symlinks here. */
-                        if (fchmodat(AT_FDCWD, t->temporary_path, f.mode, AT_SYMLINK_NOFOLLOW) < 0 &&
-                            (!ERRNO_IS_NOT_SUPPORTED(errno) || chmod(t->temporary_path, f.mode) < 0))
-                                return log_error_errno(errno, "Failed to adjust mode of '%s': %m", t->temporary_path);
-
-                        need_sync = true;
-                }
-
-                /* Synchronize */
-                if (arg_sync && need_sync) {
-                        if (t->target.type == RESOURCE_REGULAR_FILE)
-                                r = fsync_path_and_parent_at(AT_FDCWD, t->temporary_path);
-                        else {
-                                assert(IN_SET(t->target.type, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME));
-                                r = syncfs_path(AT_FDCWD, t->temporary_path);
-                        }
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to synchronize file system backing '%s': %m", t->temporary_path);
-                }
+                if (f.mode != MODE_INVALID && fchmod(t->staging_fd, f.mode) < 0)
+                        return log_error_errno(errno, "Failed to adjust mode of '%s': %m", t->temporary_path);
 
                 t->install_read_only = f.read_only;
         }
@@ -1426,11 +1479,7 @@ int transfer_acquire_instance(Transfer *t, Instance *i, TransferProgress cb, voi
         return 0;
 }
 
-int transfer_install_instance(
-                Transfer *t,
-                Instance *i,
-                const char *root) {
-
+int transfer_install_instance(Transfer *t, Instance *i) {
         int r;
 
         assert(t);
@@ -1442,11 +1491,10 @@ int transfer_install_instance(
                 assert(RESOURCE_IS_FILESYSTEM(t->target.type));
                 assert(t->final_path);
 
-                r = install_file(AT_FDCWD, t->temporary_path,
-                                 AT_FDCWD, t->final_path,
-                                 INSTALL_REPLACE|
-                                 (t->install_read_only > 0 ? INSTALL_READ_ONLY : 0)|
-                                 (t->target.type == RESOURCE_REGULAR_FILE ? INSTALL_FSYNC_FULL : INSTALL_SYNCFS));
+                r = install_file_full(t->install_parent_fd, last_path_component(t->temporary_path), t->staging_fd,
+                                      t->install_parent_fd, last_path_component(t->final_path),
+                                      INSTALL_REPLACE|(t->install_read_only > 0 ? INSTALL_READ_ONLY : 0)|
+                                      (t->target.type == RESOURCE_REGULAR_FILE ? INSTALL_FSYNC_FULL : INSTALL_SYNCFS));
                 if (r < 0)
                         return log_error_errno(r, "Failed to move '%s' into place: %m", t->final_path);
 
@@ -1477,60 +1525,43 @@ int transfer_install_instance(
         }
 
         if (t->current_symlink) {
-                _cleanup_free_ char *buf = NULL, *parent = NULL, *relative = NULL, *resolved = NULL;
-                const char *link_path, *link_target;
-                bool resolve_link_path = false;
-
+                _cleanup_free_ char *link_path = NULL, *final_path = NULL, *parent = NULL, *relative = NULL, *name = NULL;
+                const char *link_target;
                 if (RESOURCE_IS_FILESYSTEM(t->target.type)) {
+                        _cleanup_free_ char *dir = NULL;
+                        r = fd_get_path(t->install_parent_fd, &dir);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to determine directory of installed instance: %m");
 
-                        assert(t->target.path);
-
-                        if (path_is_absolute(t->current_symlink)) {
-                                link_path = t->current_symlink;
-                                resolve_link_path = true;
-                        } else {
-                                buf = path_make_absolute(t->current_symlink, t->target.path);
-                                if (!buf)
-                                        return log_oom();
-
-                                link_path = buf;
-                        }
-
-                        link_target = t->final_path;
-
+                        final_path = path_join(dir, last_path_component(t->final_path));
+                        if (!final_path)
+                                return log_oom();
+                        link_target = final_path;
                 } else if (t->target.type == RESOURCE_PARTITION) {
-
                         assert(path_is_absolute(t->current_symlink));
-
-                        link_path = t->current_symlink;
                         link_target = t->partition_info.device;
-
-                        resolve_link_path = true;
                 } else
                         assert_not_reached();
 
-                if (resolve_link_path && root) {
-                        r = chase(link_path, root, CHASE_PREFIX_ROOT|CHASE_NONEXISTENT|CHASE_TRIGGER_AUTOFS, &resolved, NULL);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to resolve current symlink path '%s': %m", link_path);
-
-                        link_path = resolved;
-                }
+                link_path = path_join(path_is_absolute(t->current_symlink) ? empty_to_root(arg_root) : t->target.path,
+                                      skip_leading_slash(t->current_symlink));
+                if (!link_path)
+                        return log_oom();
 
                 if (link_target) {
-                        r = path_extract_directory(link_path, &parent);
+                        _cleanup_close_ int pfd = resource_open_parent(&t->target, link_path, /* mkdir_parents= */ true, &name);
+                        if (pfd < 0)
+                                return log_error_errno(pfd, "Failed to open parent for current symlink '%s': %m", link_path);
+
+                        r = fd_get_path(pfd, &parent);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to extract directory of target path '%s': %m", link_path);
+                                return log_error_errno(r, "Failed to determine directory of current symlink '%s': %m", link_path);
 
                         r = path_make_relative(parent, link_target, &relative);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to make symlink path '%s' relative to '%s': %m", link_target, parent);
 
-                        r = mkdir_parents(link_path, 0755);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to create directory for current symlink '%s': %m", link_path);
-
-                        r = symlink_atomic(relative, link_path);
+                        r = symlinkat_atomic_full(relative, pfd, name, /* flags= */ 0);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to update current symlink '%s' %s '%s': %m",
                                                        link_path,

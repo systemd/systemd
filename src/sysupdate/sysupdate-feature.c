@@ -2,6 +2,7 @@
 
 #include "alloc-util.h"
 #include "conf-parser.h"
+#include "fd-util.h"
 #include "hash-funcs.h"
 #include "path-util.h"
 #include "string-util.h"
@@ -80,7 +81,7 @@ static int config_parse_url_specifiers(
         return free_and_replace(*s, resolved);
 }
 
-int feature_read_definition(Feature *f, const char *path, const char *const *dirs) {
+int feature_read_definition(Feature *f, int root_fd, const char *path, const char *const *dirs) {
         assert(f);
 
         ConfigTableItem table[] = {
@@ -105,7 +106,7 @@ int feature_read_definition(Feature *f, const char *path, const char *const *dir
                         STRV_MAKE_CONST(path),
                         dirs,
                         strjoina(filename, ".d"),
-                        arg_root,
+                        root_fd >= 0 ? FORMAT_PROC_FD_PATH(root_fd) : NULL,
                         "Feature\0",
                         config_item_table_lookup, table,
                         CONFIG_PARSE_WARN,
