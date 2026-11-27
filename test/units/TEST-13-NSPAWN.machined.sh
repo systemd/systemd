@@ -358,6 +358,24 @@ timeout 30 bash -c "until varlinkctl call /run/systemd/machine/io.systemd.Machin
 varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Unregister '{"name": "registered-container"}'
 timeout 30 bash -c "while varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.List '{\"name\":\"registered-container\"}'; do sleep 0.5; done"
 
+# test io.systemd.Machine.Register with allocateUnit: the reply only comes once the leader is in the scope
+sleep infinity &
+leader=$!
+varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Register "{\"name\": \"allocated\", \"class\": \"container\", \"leader\": $leader, \"allocateUnit\": true}"
+grep '/machine-allocated\.scope$' "/proc/$leader/cgroup" >/dev/null
+varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Terminate '{"name": "allocated"}'
+timeout 30 bash -c "while varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.List '{\"name\":\"allocated\"}'; do sleep 0.5; done"
+wait "$leader" || :
+
+# same with a oneway call, which gets no reply at all
+sleep infinity &
+leader=$!
+varlinkctl call --oneway /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Register "{\"name\": \"allocated\", \"class\": \"container\", \"leader\": $leader, \"allocateUnit\": true}"
+timeout 30 bash -c "until grep '/machine-allocated\.scope$' /proc/$leader/cgroup >/dev/null; do sleep 0.5; done"
+varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Terminate '{"name": "allocated"}'
+timeout 30 bash -c "while varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.List '{\"name\":\"allocated\"}'; do sleep 0.5; done"
+wait "$leader" || :
+
 # test io.systemd.Machine.List with sshAddress and sshPrivateKeyPath fields
 varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Register '{"name": "registered-container", "class": "container", "sshAddress": "localhost", "sshPrivateKeyPath": "/non-existent"}'
 timeout 30 bash -c "until varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.List '{\"name\":\"registered-container\"}'; do sleep 0.5; done"

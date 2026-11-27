@@ -224,6 +224,7 @@ static SD_VARLINK_DEFINE_ERROR(NoSuchUser);
 static SD_VARLINK_DEFINE_ERROR(NoSuchGroup);
 static SD_VARLINK_DEFINE_ERROR(UserInHostRange);
 static SD_VARLINK_DEFINE_ERROR(GroupInHostRange);
+static SD_VARLINK_DEFINE_ERROR(UnitAllocationFailed);
 
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Machine,
@@ -286,4 +287,6 @@ SD_VARLINK_DEFINE_INTERFACE(
                 SD_VARLINK_SYMBOL_COMMENT("User belongs to host UID range"),
                 &vl_error_UserInHostRange,
                 SD_VARLINK_SYMBOL_COMMENT("Group belongs to host GID range"),
-                &vl_error_GroupInHostRange);
+                &vl_error_GroupInHostRange,
+                SD_VARLINK_SYMBOL_COMMENT("Failed to start the unit allocated for the machine"),
+                &vl_error_UnitAllocationFailed);
