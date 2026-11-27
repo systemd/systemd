@@ -452,6 +452,11 @@ run_systemd_sysext "$fake_root" merge
 extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
 extension_verify_status_json "$fake_root" "$hierarchy" '["test-extension"]'
 
+# Read-only hierarchies are mounted with the metadata directory as upper directory, and get the same default
+# mount options as mutable ones. (overlayfs does not show options that match the kernel's defaults, hence
+# only check for noatime here, which shows that the default options were applied.)
+extension_verify_mount_option "$fake_root$hierarchy" noatime
+
 run_systemd_sysext "$fake_root" unmerge
 extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
 extension_verify_status_json "$fake_root" "$hierarchy" '[]'
