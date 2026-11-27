@@ -17,6 +17,10 @@ simple_fuzzers += files(
 
 executables += [
         fuzz_template + {
+                'sources' : files('fuzz-efi-vars.c'),
+                'conditions' : ['ENABLE_EFI'],
+        },
+        fuzz_template + {
                 'sources' : files('fuzz-pe-binary.c'),
                 'dependencies' : libopenssl_cflags,
         },
