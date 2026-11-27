@@ -858,6 +858,26 @@ root_transfer directory / directory /target PathRelativeTo=explicit
 "$SYSUPDATE" --root="$ROOTDIR" --transfer-source="$WORKDIR/root-source" update
 cmp "$WORKDIR/root-source/root-1/content" "$ROOTDIR/store/root-1/content"
 
+root_reject() {
+    local error="${1:?}"
+    shift
+    root_transfer "$@"
+    if [[ "$1" == url-file ]]; then
+        "$SYSUPDATE" --root="$ROOTDIR" --offline list
+    fi
+    (! "$SYSUPDATE" --root="$ROOTDIR" --verify=no list) |& grep -F "$error" >/dev/null
+}
+root_reject 'Only HTTP(S) transfer URLs' url-file file:///source regular-file /target
+"$SYSUPDATE" --root="$ROOTDIR" vacuum
+
+# A disabled transfer with a local URL must not prevent other transfers from discovering updates.
+mv "$ROOT_TRANSFER" "$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+printf '\n[Transfer]\nFeatures=rootfeat\n' >>"$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+root_transfer regular-file /source regular-file /target
+"$SYSUPDATE" --root="$ROOTDIR" disable-feature rootfeat
+"$SYSUPDATE" --root="$ROOTDIR" list 2
+rm "$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+
 rm -rf "$ROOTDIR"
 
 # Cleanup
