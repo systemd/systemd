@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "sd-bus.h"
@@ -9,6 +10,7 @@
 
 #include "build.h"
 #include "bus-polkit.h"
+#include "chase.h"
 #include "condition.h"
 #include "conf-files.h"
 #include "conf-parser.h"
@@ -20,7 +22,9 @@
 #include "env-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "format-table.h"
+#include "fs-util.h"
 #include "glyph-util.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
@@ -96,6 +100,7 @@ COMMAND(
                 .verify = -1,                                     \
                 .offline = true,                                  \
                 .cleanup = -1,                                    \
+                .root_fd = -EBADF,                                \
                 .installdb_fd = -EBADF,                           \
                 .target_identifier.class = _TARGET_CLASS_INVALID, \
                 .component_suggest = -1,                          \
@@ -103,9 +108,6 @@ COMMAND(
 
 void context_done(Context *c) {
         assert(c);
-
-        c->mounted_dir = umount_and_rmdir_and_free(c->mounted_dir);
-        c->loop_device = loop_device_unref(c->loop_device);
 
         FOREACH_ARRAY(tr, c->transfers, c->n_transfers)
                 transfer_free(*tr);
@@ -127,6 +129,9 @@ void context_done(Context *c) {
         c->web_cache = hashmap_free(c->web_cache);
 
         c->installdb_fd = safe_close(c->installdb_fd);
+        c->root_fd = safe_close(c->root_fd);
+        c->mounted_dir = umount_and_rmdir_and_free(c->mounted_dir);
+        c->loop_device = loop_device_unref(c->loop_device);
 
         c->definitions = mfree(c->definitions);
         c->root = mfree(c->root);
@@ -215,11 +220,13 @@ static int context_from_base_with_component(const Context *base, const char *com
         if (strdup_to(&context.component, component) < 0)
                 return log_oom();
 
-        /* NB: we do not copy .loop_device/.mounted_dir here, since that's for lifetime tracking only, and
-         * not needed for access (we only need to copy .root/.image) for that. Under the assumption that the
-         * contexts initialized via context_from_base_with_component() have a shorter lifetime than the
-         * contexts they are copied from we don't bother with lifetime tracking of the loopback device/mount
-         * point here. */
+        /* Keep the same device and pinned root. The base context outlives us and owns the mount. */
+        context.loop_device = loop_device_ref(base->loop_device);
+        if (base->root_fd >= 0) {
+                context.root_fd = fcntl(base->root_fd, F_DUPFD_CLOEXEC, 3);
+                if (context.root_fd < 0)
+                        return log_error_errno(errno, "Failed to duplicate root directory fd: %m");
+        }
 
         *ret = TAKE_GENERIC(context, Context, CONTEXT_NULL);
         return 0;
@@ -292,8 +299,7 @@ static int read_features(
 static int read_transfers(
                 Context *c,
                 const char **dirs,
-                const char *suffix,
-                const char *node) {
+                const char *suffix) {
 
         ConfFile **files = NULL;
         Transfer **transfers = NULL, **disabled = NULL;
@@ -327,7 +333,7 @@ static int read_transfers(
                 if (r < 0)
                         return r;
 
-                r = transfer_resolve_paths(t, c->root, node);
+                r = transfer_resolve_paths(t);
                 if (r < 0)
                         return r;
 
@@ -401,7 +407,7 @@ typedef enum ReadDefinitionsFlags {
         READ_DEFINITIONS_REQUIRES_ENABLED_COMPONENT = 1 << 2, /* fail if component is disabled */
 } ReadDefinitionsFlags;
 
-static int context_read_definitions(Context *c, const char* node, ReadDefinitionsFlags flags) {
+static int context_read_definitions(Context *c, ReadDefinitionsFlags flags) {
         _cleanup_strv_free_ char **dirs = NULL;
         int r;
 
@@ -439,13 +445,13 @@ static int context_read_definitions(Context *c, const char* node, ReadDefinition
         if (r < 0)
                 return r;
 
-        r = read_transfers(c, (const char**) dirs, ".transfer", node);
+        r = read_transfers(c, (const char**) dirs, ".transfer");
         if (r < 0)
                 return r;
 
         if (c->n_transfers + c->n_disabled_transfers == 0) {
                 /* Backwards-compat: If no .transfer defs are found, fall back to trying .conf! */
-                r = read_transfers(c, (const char**) dirs, ".conf", node);
+                r = read_transfers(c, (const char**) dirs, ".conf");
                 if (r < 0)
                         return r;
 
@@ -455,6 +461,7 @@ static int context_read_definitions(Context *c, const char* node, ReadDefinition
 
         if (FLAGS_SET(flags, READ_DEFINITIONS_REQUIRES_ANY_TRANSFERS) &&
             c->n_transfers + (FLAGS_SET(flags, READ_DEFINITIONS_REQUIRES_ENABLED_TRANSFERS) ? 0 : c->n_disabled_transfers) == 0) {
+                c->missing_transfers = true;
                 if (c->component)
                         return log_error_errno(SYNTHETIC_ERRNO(ENOENT),
                                                "No transfer definitions for component '%s' found.",
@@ -1133,12 +1140,26 @@ static int context_process_image(
 
         _cleanup_(loop_device_unrefp) LoopDevice *loop_device = NULL;
         _cleanup_(umount_and_rmdir_and_freep) char *mounted_dir = NULL;
+        _cleanup_close_ int root_fd = -EBADF;
         int r;
 
         assert(c);
 
-        if (c->root || !c->image) /* Idempotent or nothing to do */
+        if (c->root_fd >= 0)
                 return 0;
+
+        if (c->root) {
+                root_fd = xopenat(AT_FDCWD, c->root, O_DIRECTORY|O_PATH|O_CLOEXEC);
+                if (root_fd < 0)
+                        return log_error_errno(root_fd, "Failed to open root directory '%s': %m", c->root);
+
+                c->root_fd = TAKE_FD(root_fd);
+                return 0;
+        }
+        if (!c->image) {
+                c->root_fd = XAT_FDROOT;
+                return 0;
+        }
 
         assert(!c->mounted_dir);
         assert(!c->loop_device);
@@ -1156,7 +1177,7 @@ static int context_process_image(
                         DISSECT_IMAGE_REQUIRE_ROOT |
                         DISSECT_IMAGE_ALLOW_USERSPACE_VERITY,
                         &mounted_dir,
-                        /* ret_dir_fd= */ NULL,
+                        &root_fd,
                         &loop_device);
         if (r < 0)
                 return r;
@@ -1165,6 +1186,7 @@ static int context_process_image(
         if (!c->root)
                 return log_oom();
 
+        c->root_fd = TAKE_FD(root_fd);
         c->mounted_dir = TAKE_PTR(mounted_dir);
         c->loop_device = TAKE_PTR(loop_device);
 
@@ -1184,11 +1206,12 @@ static int context_load_offline(
         /* Sets up a context object and initializes everything we can initialize offline, i.e. without
          * checking on the update source (i.e. the Internet) what versions are available */
 
+        context->missing_transfers = false;
         r = context_process_image(context, process_image_flags);
         if (r < 0)
                 return r;
 
-        r = context_read_definitions(context, context->loop_device ? context->loop_device->node : NULL, read_definitions_flags);
+        r = context_read_definitions(context, read_definitions_flags);
         if (r < 0)
                 return r;
 
@@ -1867,7 +1890,7 @@ static int context_install(
                     !inst->is_pending)
                         continue;
 
-                r = transfer_install_instance(t, inst, c->root);
+                r = transfer_install_instance(t, inst);
                 if (r < 0)
                         return r;
         }
@@ -2234,9 +2257,9 @@ static int make_dropin_dir(Context *c, char **ret) {
                 if (!n)
                         return log_oom();
 
-                dir = path_join(c->root, SYSCONF_DIR, n);
+                dir = path_join(SYSCONF_DIR, n);
         } else
-                dir = path_join(c->root, SYSCONF_DIR "/sysupdate.d");
+                dir = strdup(SYSCONF_DIR "/sysupdate.d");
         if (!dir)
                 return log_oom();
 
@@ -2248,6 +2271,30 @@ static const char *context_component_display(const Context *c) {
         assert(c);
 
         return c->component ?: "<default>";
+}
+
+static int write_enablement_dropin(
+                const Context *c,
+                const char *dir,
+                const char *filename,
+                const char *section,
+                const char *verb,
+                bool enable) {
+
+        _cleanup_free_ char *path = NULL, *name = NULL;
+        int r;
+
+        r = drop_in_file(dir, filename, 50, "systemd-sysupdate-enabled", /* ret_unit_dir= */ NULL, &path);
+        if (r < 0)
+                return r;
+
+        _cleanup_close_ int pfd = chase_and_open_parent_at(c->root_fd, c->root_fd, path, CHASE_MKDIR_0755|CHASE_NOFOLLOW, &name);
+        if (pfd < 0)
+                return pfd;
+
+        return write_string_filef_at(pfd, name, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_ATOMIC|WRITE_STRING_FILE_LABEL,
+                                     "# Generated via 'systemd-sysupdate %s'\n\n[%s]\nEnabled=%s\n",
+                                     verb, section, yes_no(enable));
 }
 
 static int context_enable_feature(
@@ -2330,16 +2377,7 @@ static int context_enable_feature(
                         return log_oom();
 
                 /* We assume that no sysadmin will name their config 50-systemd-sysupdate-enabled.conf */
-                r = write_drop_in_format(
-                                dropin_dir,
-                                fname,
-                                50,
-                                "systemd-sysupdate-enabled",
-                                "# Generated via 'systemd-sysupdate %s'\n\n"
-                                "[Feature]\n"
-                                "Enabled=%s\n",
-                                argv0,
-                                yes_no(enable));
+                r = write_enablement_dropin(c, dropin_dir, fname, "Feature", argv0, enable);
                 if (r < 0) {
                         RET_GATHER(ret, log_error_errno(r, "Failed to write drop-in for feature '%s': %m", *name));
                         continue;
@@ -2660,11 +2698,14 @@ static int context_update(
                         READ_DEFINITIONS_REQUIRES_ANY_TRANSFERS|
                         READ_DEFINITIONS_REQUIRES_ENABLED_COMPONENT);
         if (r < 0) {
-                if (r != -ENOENT)
+                if (!c->missing_transfers)
                         return r;
 
-                /* No transfer files found. In that case, still do the installdb cleanup below */
-                RET_GATHER(ret, r);
+                /* Only a completed lookup may declare previously installed resources orphaned. The
+                 * default component is optional with --component-all. */
+                assert(r == -ENOENT);
+                if (c->component_select != SELECT_ALL)
+                        ret = r;
         } else {
                 if (FLAGS_SET(action_flags, UPDATE_ACTION_ACQUIRE))
                         r = context_acquire(c, version);
@@ -2768,8 +2809,11 @@ static int verb_update_impl(int argc, char **argv, UpdateActionFlags action_flag
                  * that we enumerate the components inside the image rather than on the host. A missing
                  * default installation (ENOENT) is not an error in this mode. */
                 r = context_update(&context, version, booted_version, action_flags);
-                if (r != -ENOENT)
+                if (r < 0) {
+                        if (!wildcard_fd_is_valid(context.root_fd))
+                                return r; /* No target in which to enumerate the remaining components. */
                         RET_GATHER(ret, r);
+                }
 
                 _cleanup_strv_free_ char **component_names = NULL;
                 r = context_list_components(&context, &component_names, /* ret_has_default_component= */ NULL);
@@ -3318,25 +3362,13 @@ static int verb_enable_component(int argc, char *argv[], uintptr_t _data, void *
 
         /* Component definition files live directly below the configuration directories, hence the drop-in
          * goes right next to them below /etc. */
-        _cleanup_free_ char *dropin_dir = path_join(context.root, SYSCONF_DIR);
-        if (!dropin_dir)
-                return log_oom();
-
         STRV_FOREACH(name, arguments) {
                 _cleanup_free_ char *fname = strjoin("sysupdate.", *name, ".component");
                 if (!fname)
                         return log_oom();
 
                 /* We assume that no sysadmin will name their config 50-systemd-sysupdate-enabled.conf */
-                r = write_drop_in_format(
-                                dropin_dir,
-                                fname,
-                                50, "systemd-sysupdate-enabled",
-                                "# Generated via 'systemd-sysupdate %s'\n\n"
-                                "[Component]\n"
-                                "Enabled=%s\n",
-                                argv[0],
-                                yes_no(enable));
+                r = write_enablement_dropin(&context, SYSCONF_DIR, fname, "Component", argv[0], enable);
                 if (r < 0)
                         return log_error_errno(r, "Failed to write drop-in for component '%s': %m", *name);
 
