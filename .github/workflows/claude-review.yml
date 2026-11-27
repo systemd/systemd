@@ -1610,7 +1610,15 @@ jobs:
                 console.log("Not changing labels: the PR was closed or updated during review.");
                 return;
               }
-              if (pr.draft || pr.labels.some((l) => l.name.startsWith("good-to-merge/")) ||
+              /* The labeler sets please-review on a PR that was good-to-merge/with-minor-suggestions
+               * when it is updated, putting it back on the review queue. Handle this here too. But
+               * if the label was only set while the review was running, it is a fresh approval of
+               * this very head by a maintainer, so leave it alone. */
+              const stale = "good-to-merge/with-minor-suggestions";
+              const hadStale = context.payload.pull_request.labels.some((l) => l.name === stale);
+              if (pr.draft ||
+                  pr.labels.some((l) => l.name.startsWith("good-to-merge/") &&
+                                        !(hadStale && l.name === stale)) ||
                   !pr.labels.some((l) => l.name === "please-review")) {
                 console.log("Not changing labels: the PR is not awaiting review.");
                 return;
@@ -1631,6 +1639,15 @@ jobs:
               } catch (e) {
                 core.warning(`Failed to mark the PR for rework: ${e.message}; restoring please-review.`);
                 await github.rest.issues.addLabels({ ...issue, labels: ["please-review"] });
+                return;
+              }
+              if (!hadStale)
+                return;
+              try {
+                await github.rest.issues.removeLabel({ ...issue, name: stale });
+              } catch (e) {
+                if (e.status !== 404)
+                  console.log(`  Failed to drop 'good-to-merge/with-minor-suggestions' label, ignoring: ${e.message}`);
               }
             } catch (e) {
               core.warning(`Failed to update labels: ${e.message}`);
