@@ -359,16 +359,21 @@ static int log_prohibited_symlink(int fd, ChaseFlags flags) {
                                  strna(n1));
 }
 
-int chaseat_full(
+static int chaseat_walk(
                 int root_fd,
                 int dir_fd,
                 const char *path,
                 ChaseFlags flags,
                 LabelContext *label_context,
                 char **ret_path,
-                int *ret_fd) {
+                int *ret_fd,
+                bool *final_from_symlink) {
 
         int r;
+
+        /* The caller initializes *final_from_symlink to false; it is only meaningful on success, see
+         * chaseat_internal() below. */
+        assert(final_from_symlink);
 
         assert(!FLAGS_SET(flags, CHASE_PREFIX_ROOT));
         assert(!FLAGS_SET(flags, CHASE_STEP|CHASE_EXTRACT_FILENAME));
@@ -604,6 +609,12 @@ int chaseat_full(
 
         const char *todo = buffer;
         bool exists = true;
+
+        /* The length of the tail of 'todo' that stems from the caller's path rather than from the
+         * destination of a symlink we followed. Only components in that tail are created by
+         * CHASE_MKDIR_0755/CHASE_MKDIR_0700, so that we never create directories in locations a symlink
+         * points us to. */
+        size_t caller_todo_len = strlen(buffer);
         for (unsigned n_steps = 0;; n_steps++) {
                 _cleanup_free_ char *first = NULL;
                 _cleanup_close_ int child = -EBADF;
@@ -624,6 +635,8 @@ int chaseat_full(
                 first = strndup(e, r);
                 if (!first)
                         return -ENOMEM;
+
+                bool from_caller = strlen(e) <= caller_todo_len;
 
                 /* Two dots? Then chop off the last bit of what we already found out. */
                 if (streq(first, "..")) {
@@ -788,7 +801,7 @@ int chaseat_full(
                                 return r;
 
                         mode_t mkdir_mode = chase_mkdir_flags_to_mode(flags);
-                        if (mkdir_mode != 0 && (!isempty(todo) || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                        if (mkdir_mode != 0 && from_caller && (!isempty(todo) || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
                                 child = xopenat_full_label(
                                                 fd,
                                                 first,
@@ -801,6 +814,8 @@ int chaseat_full(
                         } else if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
                                 if (!path_extend(&done, first))
                                         return -ENOMEM;
+
+                                *final_from_symlink = !from_caller;
 
                                 break;
                         } else if (FLAGS_SET(flags, CHASE_NONEXISTENT)) {
@@ -876,7 +891,10 @@ int chaseat_full(
                         }
 
                         /* Prefix what's left to do with what we just read, and start the loop again, but
-                         * remain in the current directory. */
+                         * remain in the current directory. What's left of the caller's path remains at the
+                         * end of the new buffer, minus any leading slashes path_extend() might merge. */
+                        caller_todo_len = MIN(caller_todo_len, strlen(todo + strspn(todo, "/")));
+
                         if (!path_extend(&destination, todo))
                                 return -ENOMEM;
 
@@ -1004,9 +1022,58 @@ chased_one:
         return 0;
 }
 
-int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path, int *ret_fd) {
+static int chaseat_internal(
+                int root_fd,
+                int dir_fd,
+                const char *path,
+                ChaseFlags flags,
+                LabelContext *label_context,
+                char **ret_path,
+                int *ret_fd,
+                bool *ret_final_from_symlink) {
+
+        bool final_from_symlink = false;
+        int r;
+
+        /* If ret_final_from_symlink is non-NULL, it is set to true if CHASE_PARENT is specified, the final
+         * component does not exist, and it stems from the destination of a symlink we followed rather than
+         * from the specified path itself. chase_and_open() and chase_and_openat_full() use this to refuse
+         * creating the final directory in that case, like the CHASE_MKDIR_* logic refuses to create
+         * missing intermediary directories referenced by symlink destinations. */
+
+        r = chaseat_walk(root_fd, dir_fd, path, flags, label_context, ret_path, ret_fd, &final_from_symlink);
+        if (r < 0)
+                return r;
+
+        if (ret_final_from_symlink)
+                *ret_final_from_symlink = final_from_symlink;
+
+        return r;
+}
+
+int chaseat_full(
+                int root_fd,
+                int dir_fd,
+                const char *path,
+                ChaseFlags flags,
+                LabelContext *label_context,
+                char **ret_path,
+                int *ret_fd) {
+
+        return chaseat_internal(root_fd, dir_fd, path, flags, label_context, ret_path, ret_fd, /* ret_final_from_symlink= */ NULL);
+}
+
+static int chase_internal(
+                const char *path,
+                const char *root,
+                ChaseFlags flags,
+                char **ret_path,
+                int *ret_fd,
+                bool *ret_final_from_symlink) {
+
         _cleanup_free_ char *root_abs = NULL, *absolute = NULL, *p = NULL;
         _cleanup_close_ int fd = -EBADF, pfd = -EBADF;
+        bool final_from_symlink = false;
         int r;
 
         assert(path);
@@ -1075,7 +1142,15 @@ int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path,
                         return fd;
         }
 
-        r = chaseat(fd, fd, path, (flags & ~CHASE_PREFIX_ROOT)|CHASE_EMPTY_PATH, ret_path ? &p : NULL, ret_fd ? &pfd : NULL);
+        r = chaseat_internal(
+                        fd,
+                        fd,
+                        path,
+                        (flags & ~CHASE_PREFIX_ROOT)|CHASE_EMPTY_PATH,
+                        /* label_context= */ NULL,
+                        ret_path ? &p : NULL,
+                        ret_fd ? &pfd : NULL,
+                        &final_from_symlink);
         if (r < 0)
                 return r;
 
@@ -1109,8 +1184,22 @@ int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path,
 
         if (ret_fd)
                 *ret_fd = TAKE_FD(pfd);
+        if (ret_final_from_symlink)
+                *ret_final_from_symlink = final_from_symlink;
 
         return r;
+}
+
+int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path, int *ret_fd) {
+        return chase_internal(path, root, flags, ret_path, ret_fd, /* ret_final_from_symlink= */ NULL);
+}
+
+static bool chase_refuse_create(ChaseFlags chase_flags, int open_flags, bool final_from_symlink) {
+        /* Never create the final directory if its name stems from the destination of a symlink, under the
+         * same rules CHASE_MKDIR_0755/CHASE_MKDIR_0700 apply to intermediary directories. */
+        return final_from_symlink &&
+                FLAGS_SET(open_flags, O_CREAT|O_DIRECTORY) &&
+                chase_mkdir_flags_to_mode(chase_flags) != 0;
 }
 
 int chaseat_make_absolute(const char *path, const char *base, char **ret) {
@@ -1275,10 +1364,13 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH, /* label_context= */ NULL);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
+        bool final_from_symlink;
+        r = chase_internal(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd, &final_from_symlink);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
+        if (!FLAGS_SET(chase_flags, CHASE_PARENT) && chase_refuse_create(chase_flags, open_flags, final_from_symlink))
+                return -ENOENT;
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
@@ -1494,9 +1586,12 @@ int chase_and_openat_full(
         ChaseFlags flags = chase_flags;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
-        r = chaseat_full(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), label_context, &p, &path_fd);
+        bool final_from_symlink;
+        r = chaseat_internal(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), label_context, &p, &path_fd, &final_from_symlink);
         if (r < 0)
                 return r;
+        if (!FLAGS_SET(chase_flags, CHASE_PARENT) && chase_refuse_create(chase_flags, open_flags, final_from_symlink))
+                return -ENOENT;
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
