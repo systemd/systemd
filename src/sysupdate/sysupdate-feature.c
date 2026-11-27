@@ -80,7 +80,7 @@ static int config_parse_url_specifiers(
         return free_and_replace(*s, resolved);
 }
 
-int feature_read_definition(Feature *f, const char *path, const char *const *dirs) {
+int feature_read_definition(Feature *f, int root_fd, const char *path, const char *const *dirs) {
         assert(f);
 
         ConfigTableItem table[] = {
@@ -106,7 +106,7 @@ int feature_read_definition(Feature *f, const char *path, const char *const *dir
                         dirs,
                         strjoina(filename, ".d"),
                         arg_root,
-                        /* root_fd= */ -EBADF,
+                        root_fd,
                         "Feature\0",
                         config_item_table_lookup, table,
                         CONFIG_PARSE_WARN,
