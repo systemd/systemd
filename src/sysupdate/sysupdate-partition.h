@@ -39,5 +39,6 @@ void partition_info_destroy(PartitionInfo *p);
 
 int read_partition_info(struct fdisk_context *c, struct fdisk_table *t, size_t i, PartitionInfo *ret);
 
-int find_suitable_partition(const char *device, uint64_t space, sd_id128_t *partition_type, PartitionInfo *ret);
-int patch_partition(const char *device, const PartitionInfo *info, PartitionChange change);
+int partition_open_table(const Resource *resource, bool read_only, struct fdisk_context **ret);
+int find_suitable_partition(const Resource *resource, uint64_t space, sd_id128_t *partition_type, PartitionInfo *ret);
+int patch_partition(const Resource *resource, const PartitionInfo *info, PartitionChange change);
