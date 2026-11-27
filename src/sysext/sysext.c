@@ -129,6 +129,7 @@ static ImageClass arg_image_class = IMAGE_SYSEXT;
 /* redirect_dir=on and noatime prevent unnecessary upcopies, metacopy=off prevents broken
  * files from partial upcopies after umount, index=off allows reuse of the upper/work dirs */
 #define MUTABLE_EXTENSIONS_MOUNT_OPTIONS "redirect_dir=on,noatime,metacopy=off,index=off"
+#define READ_ONLY_EXTENSIONS_MOUNT_OPTIONS "noatime,metacopy=off,index=off"
 
 STATIC_DESTRUCTOR_REGISTER(arg_root, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_image_policy, image_policy_freep);
@@ -727,6 +728,7 @@ static int mount_overlayfs(
                 char **layers,
                 const char *upper_dir,
                 const char *work_dir,
+                bool read_only,
                 const char *mount_options) {
 
         _cleanup_free_ char *options = NULL;
@@ -736,6 +738,7 @@ static int mount_overlayfs(
 
         assert(where);
         assert((upper_dir && work_dir) || (!upper_dir && !work_dir));
+        assert(read_only || upper_dir);
 
         options = strdup("lowerdir=");
         if (!options)
@@ -758,16 +761,27 @@ static int mount_overlayfs(
                 if (r < 0)
                         return r;
 
-                flags &= ~MS_RDONLY;
-
                 r = append_overlayfs_path_option(&options, ",", "workdir", work_dir);
                 if (r < 0)
                         return r;
 
-                if (!mount_options)
+                if (!read_only)
+                        flags &= ~MS_RDONLY;
+
+                if (read_only) {
+                        /* In the read-only case our metadata directory serves as upper directory. Turn off
+                         * the index feature in that case too, since it otherwise might refuse lower
+                         * directories that are in use as upper or work directory by other overlayfs
+                         * instances. Since there was no upper directory in the read-only case originally
+                         * (and hence no index), always turn it off, also if mount options are explicitly
+                         * configured (these are appended, hence can still override this). Do not set
+                         * redirect_dir=on though, since it is pointless without writes, and the kernel
+                         * refuses it without privileges in the initial user namespace. */
+                        if (!strextend(&options, ",", mount_options ? "index=off" : READ_ONLY_EXTENSIONS_MOUNT_OPTIONS))
+                                return log_oom();
+                } else if (!mount_options)
                         mount_options = MUTABLE_EXTENSIONS_MOUNT_OPTIONS;
         }
-
 
         if (!isempty(mount_options) && !strextend(&options, ",", mount_options))
                 return log_oom();
@@ -1426,6 +1440,33 @@ static int extension_has_meta_directory(const Context *c, const char *extension_
         return false;
 }
 
+static int mkdir_and_label(const char *path, const char *label_path, int *ret_fd) {
+        int r;
+
+        assert(path);
+        assert(label_path);
+
+        /* Creates the specified directory (and its parents), and labels it as if it was 'label_path', and
+         * optionally returns an fd to it. Note that we cannot use xopenat() with XO_LABEL here: that labels
+         * the inode after its own path, not after 'label_path', and does not create parent directories. */
+
+        r = mkdir_p(path, 0700);
+        if (r < 0)
+                return log_error_errno(r, "Failed to make directory '%s': %m", path);
+
+        _cleanup_close_ int fd = xopenat(AT_FDCWD, path, O_DIRECTORY);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open directory '%s': %m", path);
+
+        r = mac_selinux_fix_full(fd, /* inode_path= */ NULL, label_path, /* flags= */ 0, /* label_context= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", path);
+
+        if (ret_fd)
+                *ret_fd = TAKE_FD(fd);
+        return 0;
+}
+
 static int mount_overlayfs_with_op(
                 OverlayFSPaths *op,
                 ImageClass image_class,
@@ -1434,8 +1475,10 @@ static int mount_overlayfs_with_op(
                 const char *meta_path,
                 const char *mount_options) {
 
+        _cleanup_free_ char *meta_work_dir = NULL;
+        const char *top_layer = NULL, *upper_dir, *work_dir;
+        char **layers;
         int r;
-        const char *top_layer = NULL;
 
         assert(op);
         assert(overlay_path);
@@ -1451,17 +1494,10 @@ static int mount_overlayfs_with_op(
         if (r < 0)
                 return log_error_errno(r, "Failed to make directory '%s': %m", overlay_path);
 
-        r = mkdir_p(meta_path, 0700);
+        _cleanup_close_ int atfd = -EBADF;
+        r = mkdir_and_label(meta_path, op->hierarchy, &atfd);
         if (r < 0)
-                return log_error_errno(r, "Failed to make directory '%s': %m", meta_path);
-
-        _cleanup_close_ int atfd = xopenat(AT_FDCWD, meta_path, O_DIRECTORY);
-        if (atfd < 0)
-                return log_error_errno(atfd, "Failed to open directory '%s': %m", meta_path);
-
-        r = mac_selinux_fix_full(atfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
-        if (r < 0)
-                return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", meta_path);
+                return r;
 
         /* Create the metadata directory in our meta layer already now, and mark it opaque, so that
          * overlayfs does not merge it with directories of the same name in the layers below (i.e. the
@@ -1488,22 +1524,46 @@ static int mount_overlayfs_with_op(
                 return log_error_errno(r, "Failed to mark '%s/%s' as opaque: %m", meta_path, dot_dir);
 
         if (op->upper_dir && op->work_dir) {
-                r = mkdir_p(op->work_dir, 0700);
+                r = mkdir_and_label(op->work_dir, op->hierarchy, /* ret_fd= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to make directory '%s': %m", op->work_dir);
-
-                _cleanup_close_ int dfd = xopenat(AT_FDCWD, op->work_dir, O_DIRECTORY);
-                if (dfd < 0)
-                        return log_error_errno(dfd, "Failed to open directory '%s': %m", op->work_dir);
-
-                r = mac_selinux_fix_full(dfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", op->work_dir);
+                        return r;
 
                 top_layer = op->upper_dir;
+
+                upper_dir = op->upper_dir;
+                work_dir = op->work_dir;
+                layers = op->lower_dirs;
         } else {
                 assert(!strv_isempty(op->lower_dirs));
                 top_layer = op->lower_dirs[0];
+
+                if (path_equal(top_layer, meta_path) && strv_length(op->lower_dirs) >= 2) {
+                        /* overlayfs only assigns a UUID to its superblock (as exposed via FS_IOC_GETFSUUID)
+                         * if it has an upper directory. Hence, for read-only overlays, use our metadata
+                         * directory (which is the top layer anyway, and which is located on our temporary
+                         * workspace) as upper directory, and mount the overlayfs read-only. Since the
+                         * directory is freshly created the kernel (6.6 and newer) generates a new UUID for
+                         * it, with its default uuid=auto logic.
+                         *
+                         * Note that this means that the overlayfs may be remounted writable later (which
+                         * the kernel refuses for overlayfs instances without upper directory), in which
+                         * case writes end up in our metadata directory. Only privileged code may do that,
+                         * which could just as well mount something else on top, hence we accept that. */
+                        r = work_dir_for_hierarchy(op->hierarchy, meta_path, &meta_work_dir);
+                        if (r < 0)
+                                return r;
+
+                        r = mkdir_and_label(meta_work_dir, op->hierarchy, /* ret_fd= */ NULL);
+                        if (r < 0)
+                                return r;
+
+                        upper_dir = meta_path;
+                        work_dir = meta_work_dir;
+                        layers = op->lower_dirs + 1;
+                } else {
+                        upper_dir = work_dir = NULL;
+                        layers = op->lower_dirs;
+                }
         }
 
         /* Overlayfs merged directory has the same mode as the top layer (either first lowerdir in options in
@@ -1513,7 +1573,15 @@ static int mount_overlayfs_with_op(
         if (chmod(top_layer, op->hierarchy_mode) < 0)
                 return log_error_errno(errno, "Failed to set permissions of '%s' to %04o: %m", top_layer, op->hierarchy_mode);
 
-        r = mount_overlayfs(image_class, noexec, overlay_path, op->lower_dirs, op->upper_dir, op->work_dir, mount_options);
+        r = mount_overlayfs(
+                        image_class,
+                        noexec,
+                        overlay_path,
+                        layers,
+                        upper_dir,
+                        work_dir,
+                        /* read_only= */ !op->upper_dir,
+                        mount_options);
         if (r < 0)
                 return r;
 
@@ -2579,9 +2647,17 @@ static int merge_subprocess(
 
         /* Create overlayfs mounts for all hierarchies */
         STRV_FOREACH(h, c->hierarchies) {
-                _cleanup_free_ char *meta_path = NULL, *overlay_path = NULL, *merge_hierarchy_workspace = NULL, *submounts_path = NULL;
+                _cleanup_free_ char *meta_path = NULL, *overlay_path = NULL, *merge_hierarchy_workspace = NULL, *submounts_path = NULL, *f = NULL;
 
-                meta_path = path_join(workspace, "meta", *h); /* The place where to store metadata about this instance */
+                /* The place where to store metadata about this instance. Note that we flatten the hierarchy
+                 * path into a single path component here: the metadata directory is used as upper directory
+                 * of read-only overlayfs instances, and upper directories of nested hierarchies (e.g. /usr/
+                 * and /usr/local/) must not be nested in each other. */
+                f = hierarchy_as_single_path_component(*h);
+                if (!f)
+                        return log_oom();
+
+                meta_path = path_join(workspace, "meta", f);
                 if (!meta_path)
                         return log_oom();
 
