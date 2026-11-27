@@ -965,37 +965,72 @@ cmp "$WORKDIR/source/tiny-v1.bin" "$WORKDIR/blobs/tiny-v1.bin"
 [[ $(varlinkctl call "$VARLINK_SOCKET" io.systemd.SysUpdate.ListFeatures '{"target":{"class":"host"}}' | jq -r '.features') == "[]" ]]
 
 # Test that definitions found through --root= are not prefixed twice.
-rm -rf "$WORKDIR/root-definitions"
-mkdir -p "$WORKDIR/root-definitions/etc/sysupdate.d" \
-         "$WORKDIR/root-definitions/etc" \
-         "$WORKDIR/root-definitions/source" \
-         "$WORKDIR/root-definitions/target"
-printf '%s\n' 'ID=repro' 'VERSION_ID=1' >"$WORKDIR/root-definitions/etc/os-release"
-cat >"$WORKDIR/root-definitions/etc/sysupdate.d/rootfeat.feature" <<EOF
+ROOTDIR="$WORKDIR/root-definitions"
+ROOT_TRANSFER="$ROOTDIR/etc/sysupdate.d/01-root.transfer"
+mkdir -p "$ROOTDIR/etc/sysupdate.d" "$ROOTDIR/source" "$ROOTDIR/store"
+ln -s /store "$ROOTDIR/target"
+printf '%s\n' 'ID=repro' 'VERSION_ID=1' >"$ROOTDIR/etc/os-release"
+cat >"$ROOTDIR/etc/sysupdate.d/rootfeat.feature" <<EOF
 [Feature]
 Description=Root Feature
 EOF
-cat >"$WORKDIR/root-definitions/etc/sysupdate.d/01-root.transfer" <<EOF
-[Transfer]
-
+root_transfer() {
+    local source_type="${1:?}" source_path="${2:?}" target_type="${3:?}" target_path="${4:?}" source_option="${5:-}"
+    cat >"$ROOT_TRANSFER" <<EOF
 [Source]
-Type=regular-file
-Path=/source
-MatchPattern=root-@v.bin
+Type=$source_type
+Path=$source_path
+MatchPattern=root-@v
+$source_option
 
 [Target]
-Type=regular-file
-Path=/target
-MatchPattern=root-@v.bin
-InstancesMax=2
+Type=$target_type
+Path=$target_path
+MatchPattern=root-@v
 EOF
-"$SYSUPDATE" \
-    --root="$WORKDIR/root-definitions" \
-    --verify=no \
-    --offline \
-    features rootfeat \
-    | grep -F "Root Feature" >/dev/null
-rm -rf "$WORKDIR/root-definitions"
+}
+root_transfer regular-file /source regular-file /target/nested
+cat >>"$ROOT_TRANSFER" <<EOF
+InstancesMax=2
+CurrentSymlink=current
+RemoveTemporary=no
+EOF
+"$SYSUPDATE" --root="$ROOTDIR" --verify=no --offline features rootfeat | grep -F "Root Feature" >/dev/null
+
+# Absolute symlinks resolve inside the root. An occupied staging name must not overwrite an installed file.
+printf 'first update\n' >"$ROOTDIR/source/root-1"
+"$SYSUPDATE" --root="$ROOTDIR" update
+[[ $(readlink "$ROOTDIR/store/nested/current") == root-1 ]]
+cmp "$ROOTDIR/source/root-1" "$ROOTDIR/store/nested/current"
+printf 'second update\n' >"$ROOTDIR/source/root-2"
+ln -s root-1 "$ROOTDIR/store/nested/.sysupdate.partial.root-2"
+(! "$SYSUPDATE" --root="$ROOTDIR" update) |& grep -F "Failed to open update destination for '$ROOTDIR/store/nested': File exists" >/dev/null
+cmp "$ROOTDIR/source/root-1" "$ROOTDIR/store/nested/root-1"
+rm "$ROOTDIR/store/nested/.sysupdate.partial.root-2"
+
+# Rename the destination while the helper is running. Both the write and publication must use the
+# original directory, not its replacement.
+cat >"$WORKDIR/move-and-import" <<'EOF'
+#!/bin/sh
+set -eu
+mv "$STORE/nested" "$STORE/moved"
+mkdir "$STORE/nested"
+exec /usr/lib/systemd/systemd-import "$@"
+EOF
+chmod +x "$WORKDIR/move-and-import"
+STORE="$ROOTDIR/store" SYSTEMD_IMPORT_PATH="$WORKDIR/move-and-import" "$SYSUPDATE" --root="$ROOTDIR" update
+cmp "$ROOTDIR/source/root-2" "$ROOTDIR/store/moved/root-2"
+cmp "$ROOTDIR/source/root-2" "$ROOTDIR/store/nested/current"
+test ! -e "$ROOTDIR/store/nested/root-2"
+
+# A directory supplied by the caller is a valid external source.
+mkdir -p "$WORKDIR/root-source/root-1"
+printf 'directory update\n' >"$WORKDIR/root-source/root-1/content"
+root_transfer directory / directory /target PathRelativeTo=explicit
+"$SYSUPDATE" --root="$ROOTDIR" --transfer-source="$WORKDIR/root-source" update
+cmp "$WORKDIR/root-source/root-1/content" "$ROOTDIR/store/root-1/content"
+
+rm -rf "$ROOTDIR"
 
 # Cleanup
 rm "$CONFIGDIR/01-tiny-url.transfer"
@@ -1641,6 +1676,12 @@ cleanup_new_version v1
 cleanup_new_version v2
 "$SYSUPDATE" --verify=no update
 
+# Failure to open the selected target must leave this installation and its database untouched, even
+# when updating all components.
+(! "$SYSUPDATE" --root="$WORKDIR/missing-root" --cleanup=yes update) |& \
+    grep -F "Failed to open root directory '$WORKDIR/missing-root'" >/dev/null
+(! "$SYSUPDATE" --image="$WORKDIR/missing.raw" --component-all --cleanup=yes update)
+
 # All four resources must be installed, and the directory resources must have
 # been synced over completely.
 test -f "$CLEANUP/target/alpha-v1.bin"
@@ -1717,6 +1758,19 @@ ln -s "$ROOT_CLEANUP_DB_VALUE" \
 "$SYSUPDATE" --root="$ROOT_CLEANUP_ROOT" --verify=no cleanup
 test -f "$ROOT_CLEANUP_ROOT/target/alpha-v1.bin"
 test -L "$ROOT_CLEANUP_ROOT/var/lib/systemd/sysupdate/installdb/$ROOT_CLEANUP_DB_KEY"
+
+# ENOENT while loading a transfer in an existing root is not an empty set of definitions either.
+printf '\n[Source]\nPathRelativeTo=explicit\n' >>"$ROOT_CLEANUP_ROOT/etc/sysupdate.d/01-alpha.transfer"
+(! "$SYSUPDATE" --root="$ROOT_CLEANUP_ROOT" --transfer-source="$ROOT_CLEANUP/missing-source" --cleanup=yes update) |& \
+    grep -F "Failed to open explicit transfer source '$ROOT_CLEANUP/missing-source'" >/dev/null
+test -f "$ROOT_CLEANUP_ROOT/target/alpha-v1.bin"
+test -L "$ROOT_CLEANUP_ROOT/var/lib/systemd/sysupdate/installdb/$ROOT_CLEANUP_DB_KEY"
+
+# Once the definition really is removed, update still cleans up the orphan inside the selected root.
+rm "$ROOT_CLEANUP_ROOT/etc/sysupdate.d/01-alpha.transfer"
+(! "$SYSUPDATE" --root="$ROOT_CLEANUP_ROOT" --cleanup=yes update) |& grep -F 'No transfer definitions found.' >/dev/null
+test ! -e "$ROOT_CLEANUP_ROOT/target/alpha-v1.bin"
+test ! -L "$ROOT_CLEANUP_ROOT/var/lib/systemd/sysupdate/installdb/$ROOT_CLEANUP_DB_KEY"
 
 rm -rf "$ROOT_CLEANUP"
 
@@ -3032,6 +3086,12 @@ Description=Feature A
 EOF
 "$SYSUPDATE" --root="$ROOT_FEATURE_ROOT" --component-all enable-feature --feature-all
 assert_dropin "$ROOT_FEATURE_ROOT$(feat_enable_dropin_default feata)" yes
+
+# Component enablement must also write inside the selected root, not the host configuration directory.
+printf '[Component]\nEnabled=no\n' >"$ROOT_FEATURE_ROOT/etc/sysupdate.root-only.component"
+"$SYSUPDATE" --root="$ROOT_FEATURE_ROOT" enable-component root-only
+assert_dropin "$ROOT_FEATURE_ROOT$(comp_enable_dropin root-only)" yes
+test ! -e "$(comp_enable_dropin root-only)"
 
 rm -rf "$ROOT_FEATURE"
 

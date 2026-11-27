@@ -407,7 +407,8 @@
         <term><option>--root=</option></term>
 
         <listitem><para>Takes a path to a directory to use as root file system when searching for
-        <filename>*.transfer</filename> and <filename>*.feature</filename> files.</para>
+        <filename>*.transfer</filename> and <filename>*.feature</filename> files and resolving local transfer
+        paths. Filesystem targets are installed beneath this root.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
       </varlistentry>
@@ -474,7 +475,9 @@
         command, automatically performs the equivalent of the <command>cleanup</command> command afterwards,
         removing any orphaned files that are no longer covered by the patterns of the currently defined
         transfer files. This is useful to garbage-collect files that used to be owned by a transfer file that
-        has since been modified, disabled or removed. Defaults to off.</para>
+        has since been modified, disabled or removed. Cleanup is skipped if the selected installation
+        cannot be opened, or for a component whose transfer definitions cannot be loaded. Defaults to
+        off.</para>
 
         <xi:include href="version-info.xml" xpointer="v262"/></listitem>
       </varlistentry>
