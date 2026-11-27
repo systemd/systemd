@@ -69,7 +69,7 @@ jobs:
     # The scheduled run is for the main branch, so it only runs in the main repository.
     if: >
       github.event_name == 'pull_request' ||
-      (github.event_name == 'push' && (github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable')) ||
+      (github.event_name == 'push' && github.repository == 'systemd/systemd') ||
       (github.event_name == 'schedule' && github.repository == 'systemd/systemd')
     runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
     strategy:
