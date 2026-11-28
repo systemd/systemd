@@ -7,6 +7,7 @@
 #include "sd-event.h"
 
 #include "alloc-util.h"
+#include "blockdev-util.h"
 #include "compress.h"
 #include "copy.h"
 #include "fd-util.h"
@@ -66,6 +67,14 @@ typedef struct RawImport {
 
         uint64_t offset;
         uint64_t size_max;
+
+        /* The range of the decoded input to write, and how much decoded input we have seen so far */
+        uint64_t source_offset;
+        uint64_t source_size;
+        uint64_t decoded_total;
+
+        /* The position of the input fd when we started, if it is seekable, -1 otherwise */
+        off_t input_start;
 } RawImport;
 
 RawImport* raw_import_unref(RawImport *i) {
@@ -121,6 +130,8 @@ int raw_import_new(
                 .offset = UINT64_MAX,
                 .compression = _COMPRESSION_INVALID,
                 .size_max = UINT64_MAX,
+                .source_size = UINT64_MAX,
+                .input_start = -1,
         };
 
         if (event)
@@ -355,6 +366,9 @@ static int raw_import_try_reflink(RawImport *i) {
         if (i->offset != UINT64_MAX || i->size_max != UINT64_MAX)
                 return 0;
 
+        if (i->source_offset != 0 || i->source_size != UINT64_MAX)
+                return 0;
+
         if (!S_ISREG(i->input_stat.st_mode) || !S_ISREG(i->output_stat.st_mode))
                 return 0;
 
@@ -381,6 +395,26 @@ static int raw_import_write(const void *p, size_t sz, void *userdata) {
 
         assert(p);
         assert(sz > 0);
+
+        /* Only write the requested range of the decoded input, i.e. skip over everything before it and
+         * drop everything after it */
+        uint64_t pos = i->decoded_total;
+        if (!INC_SAFE(&i->decoded_total, sz))
+                return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "File too large, overflow");
+
+        if (i->decoded_total <= i->source_offset)
+                return 0;
+        if (pos < i->source_offset) {
+                p = (const uint8_t*) p + (i->source_offset - pos);
+                sz -= i->source_offset - pos;
+        }
+
+        if (i->source_size != UINT64_MAX) {
+                if (i->written_uncompressed >= i->source_size)
+                        return 0;
+
+                sz = MIN(sz, i->source_size - i->written_uncompressed);
+        }
 
         if (i->written_uncompressed >= UINT64_MAX - sz)
                 return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "File too large, overflow");
@@ -423,6 +457,48 @@ finish:
                 return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "File too large");
 
         return 0;
+}
+
+static bool raw_import_source_range_done(RawImport *i) {
+        assert(i);
+
+        /* Returns true if we have written the complete requested source range, and hence can stop reading */
+
+        return i->source_size != UINT64_MAX &&
+                i->written_uncompressed >= i->source_size;
+}
+
+static int raw_import_skip_to_source_range(RawImport *i) {
+        int r;
+
+        assert(i);
+
+        /* If the input is not compressed, and we can seek on it, skip directly to the requested source
+         * range, instead of reading through everything before it */
+
+        if (i->source_offset == 0 || i->input_start < 0)
+                return 0;
+
+        /* Note that --verify-decoded= covers the requested range only, hence there's no need to read
+         * what's before it in that case either */
+        if (compressor_type(i->compress) != COMPRESSION_NONE)
+                return 0;
+
+        /* Seeking does not fail beyond the end of regular files, hence check for that explicitly */
+        uint64_t end;
+        r = get_inode_size(i->input_fd, &end);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine size of input: %m");
+        if (i->source_offset > LESS_BY(end, (uint64_t) i->input_start))
+                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Input ends before the requested range begins, refusing.");
+
+        if (lseek(i->input_fd, i->input_start + (off_t) i->source_offset, SEEK_SET) < 0)
+                return log_error_errno(errno, "Failed to seek to source offset: %m");
+
+        /* Forget about what we read already, as it is all before the range */
+        i->decoded_total = i->written_compressed = i->source_offset;
+        i->buffer_size = 0;
+        return 1;
 }
 
 static int raw_import_process(RawImport *i) {
@@ -479,6 +555,12 @@ static int raw_import_process(RawImport *i) {
                         goto finish;
                 if (r > 0)
                         goto complete;
+
+                r = raw_import_skip_to_source_range(i);
+                if (r < 0)
+                        goto finish;
+                if (r > 0)
+                        return 0;
         }
 
         r = decompressor_push(i->compress, i->buffer, i->buffer_size, raw_import_write, i);
@@ -490,7 +572,8 @@ static int raw_import_process(RawImport *i) {
         i->written_compressed += i->buffer_size;
         i->buffer_size = 0;
 
-        if (l == 0) /* EOF */
+        /* Stop early once we have what we need, there's no need to read (or decode) the rest */
+        if (l == 0 || raw_import_source_range_done(i))
                 goto complete;
 
         raw_import_report_progress(i);
@@ -500,6 +583,12 @@ static int raw_import_process(RawImport *i) {
 complete:
         if (isatty_safe(STDERR_FILENO))
                 clear_progress_bar(/* prefix= */ NULL);
+
+        if (!raw_import_source_range_done(i) &&
+            (i->decoded_total < i->source_offset || i->source_size != UINT64_MAX)) {
+                r = log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Decoded input ends before the requested range does, refusing.");
+                goto finish;
+        }
 
         r = raw_import_finish(i);
 
@@ -530,6 +619,8 @@ int raw_import_start(
                 const char *local,
                 uint64_t offset,
                 uint64_t size_max,
+                uint64_t source_offset,
+                uint64_t source_size,
                 Compression compression,
                 const struct iovec *decoded_checksum,
                 ImportFlags flags) {
@@ -542,6 +633,8 @@ int raw_import_start(
         assert(!(flags & ~IMPORT_FLAGS_MASK_RAW));
         assert(offset == UINT64_MAX || FLAGS_SET(flags, IMPORT_DIRECT));
         assert(!FLAGS_SET(flags, IMPORT_ZERO_FILL) || (offset != UINT64_MAX && size_max != UINT64_MAX));
+        assert((source_offset == 0 && source_size == UINT64_MAX) || FLAGS_SET(flags, IMPORT_DIRECT));
+        assert(source_size == UINT64_MAX || source_size <= UINT64_MAX - source_offset);
 
         if (!import_validate_local(local, flags))
                 return -EINVAL;
@@ -560,11 +653,19 @@ int raw_import_start(
         i->flags = flags;
         i->offset = offset;
         i->size_max = size_max;
+        i->source_offset = source_offset;
+        i->source_size = source_size;
         i->compression = compression;
         import_digest_init(&i->decoded_digest, decoded_checksum);
 
         if (fstat(fd, &i->input_stat) < 0)
                 return -errno;
+
+        if (S_ISREG(i->input_stat.st_mode) || S_ISBLK(i->input_stat.st_mode)) {
+                i->input_start = lseek(fd, 0, SEEK_CUR);
+                if (i->input_start < 0)
+                        return -errno;
+        }
 
         r = sd_event_add_io(i->event, &i->input_event_source, fd, EPOLLIN, raw_import_on_input, i);
         if (r == -EPERM) {
