@@ -24,7 +24,7 @@ int nvme_subsystem_add(ExposedDevice *d, const char *nqn, sd_device *device);
 /* Removes the subsystem again, and resets the NVMe fields of the device object */
 void nvme_subsystem_done(ExposedDevice *d);
 
-/* Shows how to connect to the subsystem of the device */
+/* Shows how to connect to the subsystem of the device, if it is exposed via NVMe-TCP */
 int nvme_subsystem_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ipv6);
 
 /* Creates a port for the specified IP protocol, with a port number derived from the specified name */
