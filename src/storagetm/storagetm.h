@@ -51,7 +51,7 @@ typedef struct ExposedDevice {
         int device_fd;           /* Kept open (and locked) for as long as we expose the device */
 
         /* The following fields are only relevant if NVMe-TCP is enabled */
-        char *nvme_nqn;             /* The NQN of the subsystem */
+        char *nvme_nqn;             /* The NQN of the subsystem, NULL if not exposed via NVMe-TCP */
         int nvme_all_subsystems_fd; /* The /sys/kernel/config/nvmet/subsystems/ dir, that contains all subsystems */
         int nvme_our_subsystem_fd;  /* Our private subsystem dir below it. */
 

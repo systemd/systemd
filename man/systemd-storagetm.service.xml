@@ -109,6 +109,15 @@
       </varlistentry>
 
       <varlistentry>
+        <term><option>--nvme=</option></term>
+
+        <listitem><para>Takes a boolean. Controls whether to expose the devices via NVMe-TCP. Defaults to
+        true.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><option>--http=</option></term>
 
         <listitem><para>Takes a boolean or the special value <literal>insecure</literal>. Controls whether
@@ -151,6 +160,15 @@
     respective command line switches, which take precedence if specified:</para>
 
     <variablelist class='kernel-commandline-options'>
+      <varlistentry>
+        <term><varname>systemd.storagetm.nvme=</varname></term>
+        <term><varname>rd.systemd.storagetm.nvme=</varname></term>
+
+        <listitem><para>Takes a boolean, see <option>--nvme=</option> above.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
       <varlistentry>
         <term><varname>systemd.storagetm.http=</varname></term>
         <term><varname>rd.systemd.storagetm.http=</varname></term>
