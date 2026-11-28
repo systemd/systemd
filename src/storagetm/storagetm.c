@@ -133,45 +133,45 @@ static int parse_argv(int argc, char *argv[]) {
         return 1;
 }
 
-typedef struct NvmeSubsystem {
+typedef struct ExposedDevice {
         char *name;
         struct stat device_stat;
         int device_fd;
         int nvme_all_subsystems_fd; /* The /sys/kernel/config/nvmet/subsystems/ dir, that contains all subsystems */
         int nvme_our_subsystem_fd;  /* Our private subsystem dir below it. */
         char *device;
-} NvmeSubsystem;
+} ExposedDevice;
 
-static NvmeSubsystem* nvme_subsystem_free(NvmeSubsystem *s) {
-        if (!s)
+static ExposedDevice* exposed_device_free(ExposedDevice *d) {
+        if (!d)
                 return NULL;
 
-        free(s->name);
-        safe_close(s->nvme_all_subsystems_fd);
-        safe_close(s->nvme_our_subsystem_fd);
-        safe_close(s->device_fd);
-        free(s->device);
+        free(d->name);
+        safe_close(d->nvme_all_subsystems_fd);
+        safe_close(d->nvme_our_subsystem_fd);
+        safe_close(d->device_fd);
+        free(d->device);
 
-        return mfree(s);
+        return mfree(d);
 }
 
-static int nvme_subsystem_unlink(NvmeSubsystem *s) {
+static int nvme_subsystem_unlink(ExposedDevice *d) {
         int r;
 
-        assert(s);
+        assert(d);
 
-        if (s->nvme_our_subsystem_fd >= 0) {
+        if (d->nvme_our_subsystem_fd >= 0) {
                 _cleanup_close_ int namespaces_fd = -EBADF;
 
-                namespaces_fd = xopenat(s->nvme_our_subsystem_fd, "namespaces", O_DIRECTORY|O_RDONLY);
+                namespaces_fd = xopenat(d->nvme_our_subsystem_fd, "namespaces", O_DIRECTORY|O_RDONLY);
                 if (namespaces_fd < 0)
-                        log_warning_errno(namespaces_fd, "Failed to open 'namespaces' directory of subsystem '%s': %m", s->name);
+                        log_warning_errno(namespaces_fd, "Failed to open 'namespaces' directory of subsystem '%s': %m", d->name);
                 else {
                         _cleanup_free_ DirectoryEntries *de = NULL;
 
                         r = readdir_all(namespaces_fd, RECURSE_DIR_SORT|RECURSE_DIR_IGNORE_DOT, &de);
                         if (r < 0)
-                                log_warning_errno(r, "Failed to read 'namespaces' dir of subsystem '%s', ignoring: %m", s->name);
+                                log_warning_errno(r, "Failed to read 'namespaces' dir of subsystem '%s', ignoring: %m", d->name);
                         else {
                                 FOREACH_ARRAY(ee, de->entries, de->n_entries) {
                                         _cleanup_free_ char *enable_fn = NULL;
@@ -183,39 +183,39 @@ static int nvme_subsystem_unlink(NvmeSubsystem *s) {
 
                                         r = write_string_file_at(namespaces_fd, enable_fn, "0", WRITE_STRING_FILE_DISABLE_BUFFER);
                                         if (r < 0)
-                                                log_warning_errno(r, "Failed to disable namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, s->name);
+                                                log_warning_errno(r, "Failed to disable namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, d->name);
 
                                         if (unlinkat(namespaces_fd, e->d_name, AT_REMOVEDIR) < 0 && errno != ENOENT)
-                                                log_warning_errno(errno, "Failed to remove namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, s->name);
+                                                log_warning_errno(errno, "Failed to remove namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, d->name);
                                 }
                         }
                 }
 
-                s->nvme_our_subsystem_fd = safe_close(s->nvme_our_subsystem_fd);
+                d->nvme_our_subsystem_fd = safe_close(d->nvme_our_subsystem_fd);
         }
 
-        if (s->nvme_all_subsystems_fd >= 0 && s->name) {
-                if (unlinkat(s->nvme_all_subsystems_fd, s->name, AT_REMOVEDIR) < 0 && errno != ENOENT)
-                        log_warning_errno(errno, "Failed to remove NVME subsystem '%s', ignoring: %m", s->name);
+        if (d->nvme_all_subsystems_fd >= 0 && d->name) {
+                if (unlinkat(d->nvme_all_subsystems_fd, d->name, AT_REMOVEDIR) < 0 && errno != ENOENT)
+                        log_warning_errno(errno, "Failed to remove NVME subsystem '%s', ignoring: %m", d->name);
 
-                s->nvme_all_subsystems_fd = safe_close(s->nvme_all_subsystems_fd); /* Invalidate the subsystems/ dir fd, to remember we unlinked the thing already */
+                d->nvme_all_subsystems_fd = safe_close(d->nvme_all_subsystems_fd); /* Invalidate the subsystems/ dir fd, to remember we unlinked the thing already */
 
-                log_info("NVME subsystem '%s' removed.", s->name);
+                log_info("NVME subsystem '%s' removed.", d->name);
         }
 
         return 0;
 }
 
-static NvmeSubsystem *nvme_subsystem_destroy(NvmeSubsystem *s) {
-        if (!s)
+static ExposedDevice *exposed_device_destroy(ExposedDevice *d) {
+        if (!d)
                 return NULL;
 
-        (void) nvme_subsystem_unlink(s);
+        (void) nvme_subsystem_unlink(d);
 
-        return nvme_subsystem_free(s);
+        return exposed_device_free(d);
 }
 
-DEFINE_TRIVIAL_CLEANUP_FUNC(NvmeSubsystem*, nvme_subsystem_destroy);
+DEFINE_TRIVIAL_CLEANUP_FUNC(ExposedDevice*, exposed_device_destroy);
 
 static int nvme_subsystem_write_metadata(int subsystem_fd, sd_device *device) {
         _cleanup_free_ char *image_id = NULL, *image_version = NULL, *os_id = NULL, *os_version = NULL, *combined_model = NULL, *synthetic_serial = NULL;
@@ -349,7 +349,7 @@ static int nvme_namespace_write_metadata(int namespace_fd, sd_device *device, co
         return 0;
 }
 
-static int nvme_subsystem_add(const char *node, int consumed_fd, sd_device *device, NvmeSubsystem **ret) {
+static int exposed_device_add(const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
         _cleanup_(sd_device_unrefp) sd_device *allocated_device = NULL;
         _cleanup_close_ int fd = consumed_fd; /* always take possession of the fd */
         int r;
@@ -428,13 +428,13 @@ static int nvme_subsystem_add(const char *node, int consumed_fd, sd_device *devi
         if (r < 0)
                 return log_error_errno(r, "Failed to write 'enable' attribute: %m");
 
-        _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *subsys = NULL;
+        _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
 
-        subsys = new(NvmeSubsystem, 1);
-        if (!subsys)
+        d = new(ExposedDevice, 1);
+        if (!d)
                 return log_oom();
 
-        *subsys = (NvmeSubsystem) {
+        *d = (ExposedDevice) {
                 .name = TAKE_PTR(j),
                 .device_fd = TAKE_FD(fd),
                 .nvme_all_subsystems_fd = TAKE_FD(subsystems_fd),
@@ -442,11 +442,11 @@ static int nvme_subsystem_add(const char *node, int consumed_fd, sd_device *devi
                 .device_stat = st,
         };
 
-        subsys->device = strdup(node);
-        if (!subsys->device)
+        d->device = strdup(node);
+        if (!d->device)
                 return log_oom();
 
-        *ret = TAKE_PTR(subsys);
+        *ret = TAKE_PTR(d);
         return 0;
 }
 
@@ -647,53 +647,55 @@ static int nvme_port_add(const char *name, int ip_family, NvmePort **ret) {
         return 0;
 }
 
-static int nvme_port_link_subsystem(NvmePort *port, NvmeSubsystem *subsys) {
+static int nvme_port_link_subsystem(NvmePort *port, ExposedDevice *d) {
         assert(port);
-        assert(subsys);
+        assert(d);
 
         _cleanup_free_ char *target = NULL, *linkname = NULL;
-        target = path_join("/sys/kernel/config/nvmet/subsystems", subsys->name);
+        target = path_join("/sys/kernel/config/nvmet/subsystems", d->name);
         if (!target)
                 return log_oom();
 
-        linkname = path_join("subsystems", subsys->name);
+        linkname = path_join("subsystems", d->name);
         if (!linkname)
                 return log_oom();
 
         if (symlinkat(target, port->nvme_port_fd, linkname) < 0)
-                return log_error_errno(errno, "Failed to link subsystem '%s' to port %" PRIu16 ": %m", subsys->name, port->portnr);
+                return log_error_errno(errno, "Failed to link subsystem '%s' to port %" PRIu16 ": %m", d->name, port->portnr);
 
         return 0;
 }
 
-static int nvme_port_unlink_subsystem(NvmePort *port, NvmeSubsystem *subsys) {
+static int nvme_port_unlink_subsystem(NvmePort *port, ExposedDevice *d) {
         assert(port);
-        assert(subsys);
+        assert(d);
 
         _cleanup_free_ char *linkname = NULL;
-        linkname = path_join("subsystems", subsys->name);
+        linkname = path_join("subsystems", d->name);
         if (!linkname)
                 return log_oom();
 
         if (unlinkat(port->nvme_port_fd, linkname, 0) < 0 && errno != ENOENT)
-                return log_error_errno(errno, "Failed to unlink subsystem '%s' to port %" PRIu16 ": %m", subsys->name, port->portnr);
+                return log_error_errno(errno, "Failed to unlink subsystem '%s' to port %" PRIu16 ": %m", d->name, port->portnr);
 
         return 0;
 }
 
-static int nvme_subsystem_report(NvmeSubsystem *subsystem, NvmePort *ipv4, NvmePort *ipv6) {
-        assert(subsystem);
+static void exposed_device_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ipv6) {
+        assert(d);
 
         _cleanup_free_ struct local_address *addresses = NULL;
         int n_addresses;
         n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_UNSPEC, &addresses);
-        if (n_addresses < 0)
-                return log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
+        if (n_addresses < 0) {
+                log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
+                return;
+        }
 
         log_notice("NVMe-TCP: %s %s%s%s (%s)",
                    glyph(GLYPH_ARROW_RIGHT),
                    emoji_enabled() ? glyph(GLYPH_COMPUTER_DISK) : "", emoji_enabled() ? " " : "",
-                   subsystem->name, subsystem->device);
+                   d->name, d->device);
 
         FOREACH_ARRAY(a, addresses, n_addresses) {
                 NvmePort *port = a->family == AF_INET ? ipv4 : ipv6;
@@ -703,12 +705,10 @@ static int nvme_subsystem_report(NvmeSubsystem *subsystem, NvmePort *ipv4, NvmeP
 
                 log_info("          %s Try for specific device: nvme connect -t tcp -n '%s' -a %s -s %" PRIu16,
                          glyph(a >= addresses + (n_addresses - 1) ? GLYPH_TREE_RIGHT : GLYPH_TREE_BRANCH),
-                         subsystem->name,
+                         d->name,
                          IN_ADDR_TO_STRING(a->family, &a->address),
                          port->portnr);
         }
-
-        return 0;
 }
 
 static int plymouth_notify_port(NvmePort *port, struct local_address *a) {
@@ -756,7 +756,7 @@ static int nvme_port_report(NvmePort *port, bool *plymouth_done) {
 }
 
 typedef struct Context {
-        Hashmap *subsystems;
+        Hashmap *exposed_devices;
         NvmePort *ipv4_port, *ipv6_port;
 
         bool display_refresh_scheduled;
@@ -802,12 +802,12 @@ static int device_compare_func(const struct stat *a, const struct stat *b) {
 }
 
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
-                nvme_subsystem_hash_ops,
+                exposed_device_hash_ops,
                 struct stat,
                 device_hash_func,
                 device_compare_func,
-                NvmeSubsystem,
-                nvme_subsystem_destroy);
+                ExposedDevice,
+                exposed_device_destroy);
 
 static void context_done(Context *c) {
         assert(c);
@@ -815,7 +815,7 @@ static void context_done(Context *c) {
         c->ipv4_port = nvme_port_destroy(c->ipv4_port);
         c->ipv6_port = nvme_port_destroy(c->ipv6_port);
 
-        c->subsystems = hashmap_free(c->subsystems);
+        c->exposed_devices = hashmap_free(c->exposed_devices);
 }
 
 static void device_track_back(sd_device *d, sd_device **ret) {
@@ -936,7 +936,7 @@ static int device_added(Context *c, sd_device *device) {
                 return log_device_error_errno(device, r, "Failed to get major/minor from device: %m");
         lookup_key.st_rdev = devnum;
 
-        if (hashmap_contains(c->subsystems, &lookup_key)) {
+        if (hashmap_contains(c->exposed_devices, &lookup_key)) {
                 log_debug("Device '%s' already seen.", devname);
                 return 0;
         }
@@ -952,30 +952,30 @@ static int device_added(Context *c, sd_device *device) {
                 return 0;
         }
 
-        _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *s = NULL;
-        r = nvme_subsystem_add(devname, TAKE_FD(fd), device, &s);
+        _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
+        r = exposed_device_add(devname, TAKE_FD(fd), device, &d);
         if (r < 0)
                 return r;
 
         if (c->ipv4_port) {
-                r = nvme_port_link_subsystem(c->ipv4_port, s);
+                r = nvme_port_link_subsystem(c->ipv4_port, d);
                 if (r < 0)
                         return r;
         }
 
         if (c->ipv6_port) {
-                r = nvme_port_link_subsystem(c->ipv6_port, s);
+                r = nvme_port_link_subsystem(c->ipv6_port, d);
                 if (r < 0)
                         return r;
         }
 
-        r = hashmap_ensure_put(&c->subsystems, &nvme_subsystem_hash_ops, &s->device_stat, s);
+        r = hashmap_ensure_put(&c->exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
         if (r < 0)
                 return log_error_errno(r, "Failed to add subsystem to hash table: %m");
 
-        (void) nvme_subsystem_report(s, c->ipv4_port, c->ipv6_port);
+        exposed_device_report(d, c->ipv4_port, c->ipv6_port);
 
-        TAKE_PTR(s);
+        TAKE_PTR(d);
         return 1;
 }
 
@@ -997,18 +997,18 @@ static int device_removed(Context *c, sd_device *device) {
                 return log_device_error_errno(device, r, "Failed to get major/minor from device: %m");
         lookup_key.st_rdev = devnum;
 
-        NvmeSubsystem *s = hashmap_remove(c->subsystems, &lookup_key);
-        if (!s)
+        ExposedDevice *d = hashmap_remove(c->exposed_devices, &lookup_key);
+        if (!d)
                 return 0;
 
-        log_device_debug(device, "removed block device '%s'", s->name);
+        log_device_debug(device, "removed block device '%s'", d->name);
 
         if (c->ipv4_port)
-                (void) nvme_port_unlink_subsystem(c->ipv4_port, s);
+                (void) nvme_port_unlink_subsystem(c->ipv4_port, d);
         if (c->ipv6_port)
-                (void) nvme_port_unlink_subsystem(c->ipv6_port, s);
+                (void) nvme_port_unlink_subsystem(c->ipv6_port, d);
 
-        s = nvme_subsystem_destroy(s);
+        d = exposed_device_destroy(d);
         return 1;
 }
 
@@ -1043,9 +1043,9 @@ static int on_display_refresh(sd_event_source *s, uint64_t usec, void *userdata)
         if (!plymouth_done)
                 (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
 
-        NvmeSubsystem *i;
-        HASHMAP_FOREACH(i, c->subsystems)
-                (void) nvme_subsystem_report(i, c->ipv4_port, c->ipv6_port);
+        ExposedDevice *i;
+        HASHMAP_FOREACH(i, c->exposed_devices)
+                exposed_device_report(i, c->ipv4_port, c->ipv6_port);
 
         return 0;
 }
@@ -1110,13 +1110,13 @@ static int run(int argc, char* argv[]) {
                 return log_error_errno(r, "Failed to install exit signal handlers: %m");
 
         STRV_FOREACH(i, arg_devices) {
-                _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *subsys = NULL;
+                _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
 
-                r = nvme_subsystem_add(*i, -EBADF, /* device= */ NULL, &subsys);
+                r = exposed_device_add(*i, -EBADF, /* device= */ NULL, &d);
                 if (r < 0)
                         return r;
 
-                r = hashmap_ensure_put(&context.subsystems, &nvme_subsystem_hash_ops, &subsys->device_stat, subsys);
+                r = hashmap_ensure_put(&context.exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
                 if (r == -EEXIST) {
                         log_warning_errno(r, "Duplicate device '%s' specified, skipping: %m", *i);
                         continue;
@@ -1124,7 +1124,7 @@ static int run(int argc, char* argv[]) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to add subsystem to hash table: %m");
 
-                TAKE_PTR(subsys);
+                TAKE_PTR(d);
         }
 
         r = nvme_port_add(arg_nqn, AF_INET, &context.ipv4_port);
@@ -1145,8 +1145,8 @@ static int run(int argc, char* argv[]) {
         if (!plymouth_done)
                 (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
 
-        NvmeSubsystem *i;
-        HASHMAP_FOREACH(i, context.subsystems) {
+        ExposedDevice *i;
+        HASHMAP_FOREACH(i, context.exposed_devices) {
                 if (context.ipv4_port) {
                         r = nvme_port_link_subsystem(context.ipv4_port, i);
                         if (r < 0)
@@ -1159,7 +1159,7 @@ static int run(int argc, char* argv[]) {
                                 return r;
                 }
 
-                (void) nvme_subsystem_report(i, context.ipv4_port, context.ipv6_port);
+                exposed_device_report(i, context.ipv4_port, context.ipv6_port);
         }
 
         if (arg_all > 0) {
