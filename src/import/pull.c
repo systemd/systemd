@@ -642,6 +642,9 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                 OPTION_LONG("source-offset", "BYTES", "Offset of the range of the decoded data to write"): {
                         uint64_t u;
 
+                        /* Unlike --source-size= this is deliberately parsed as plain number, without
+                         * suffixes like "K": it is a position, not a size, and we use parse_size() for sizes
+                         * only. */
                         r = safe_atou64(opts.arg, &u);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --source-offset= argument: %s", opts.arg);
@@ -655,7 +658,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                 OPTION_LONG("source-size", "BYTES", "Size of the range of the decoded data to write"): {
                         uint64_t u;
 
-                        r = safe_atou64(opts.arg, &u);
+                        r = parse_size(opts.arg, 1024, &u);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --source-size= argument: %s", opts.arg);
                         if (!FILE_SIZE_VALID(u))
