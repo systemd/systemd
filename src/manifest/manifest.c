@@ -15,6 +15,7 @@
 #include "fs-util.h"
 #include "log.h"
 #include "main-func.h"
+#include "manifest-acquire.h"
 #include "manifest-util.h"
 #include "pager.h"
 #include "parse-argument.h"
@@ -498,6 +499,44 @@ static int verb_verify(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 log_info("%" PRIu64 " fields listed in the manifest not verified, as they do not apply to the file system.", c.n_not_applicable);
 
         return r;
+}
+
+VERB(verb_acquire, "acquire", "MANIFEST [DIRECTORY]\0", 2, 3, 0, "Acquire the files listed in a manifest into a directory");
+static int verb_acquire(int argc, char *argv[], uintptr_t _data, void *userdata) {
+        int r;
+
+        const char *manifest = argv[1];
+        const char *directory = argc > 2 ? argv[2] : ".";
+
+        if (arg_format >= 0 && arg_format != MANIFEST_FORMAT_UAPI16)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Only UAPI.16 manifests can be acquired from.");
+
+        bool verify = arg_verify_signature != 0;
+        if (!verify && arg_certificate)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--certificate= has no effect with --verify-signature=no.");
+        if (arg_certificate && arg_voa_context)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--certificate= and --voa-context= are mutually exclusive.");
+
+        X509 **certificates = NULL;
+        size_t n_certificates = 0;
+        CLEANUP_ARRAY(certificates, n_certificates, uapi16_certificates_free);
+
+        if (verify) {
+                r = load_verification_certificates(&certificates, &n_certificates);
+                if (r < 0)
+                        return r;
+        }
+
+        uint64_t n_metadata_incomplete;
+        r = manifest_acquire(manifest, directory, certificates, n_certificates, arg_fields, &n_metadata_incomplete);
+        if (r < 0)
+                return r;
+
+        /* The summary has been shown already */
+        if (n_metadata_incomplete > 0 && !arg_graceful)
+                return log_error_errno(SYNTHETIC_ERRNO(EUCLEAN), "Metadata could not be applied fully, refusing (use --graceful to ignore).");
+
+        return 0;
 }
 
 static int run(int argc, char *argv[]) {
