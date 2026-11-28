@@ -29,3 +29,6 @@ int http_headers_format(char * const *headers, char **ret);
 int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, uint64_t *ret_total);
 /* Server side: parses the "Range:" header of a request */
 int parse_http_range(const char *s, uint64_t size, uint64_t *ret_start, uint64_t *ret_length);
+
+/* Writes the string to the stream, escaped for use in HTML text and in quoted HTML attribute values */
+void fputs_html_escaped(const char *s, FILE *f);
