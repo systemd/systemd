@@ -155,10 +155,12 @@ static void test_drop_privileges_fail(void) {
 static void test_drop_privileges(void) {
         fork_test(test_drop_privileges_fail);
 
-        if (have_effective_cap(CAP_NET_RAW) <= 0) /* The remaining two tests only work if we have CAP_NET_RAW
-                                                   * in the first place. If we are run in some restricted
-                                                   * container environment we might not. */
-                return;
+        /* The remaining two tests only work if we can actually create raw sockets. Note that checking for
+         * CAP_NET_RAW is not enough, as we may be running in a user namespace. */
+        int sock = RET_NERRNO(socket(AF_INET, SOCK_RAW, IPPROTO_UDP));
+        if (ERRNO_IS_NEG_PRIVILEGE(sock))
+                return (void) log_tests_skipped_errno(sock, "Failed to create raw socket");
+        sock = safe_close(ASSERT_OK(sock));
 
         fork_test(test_drop_privileges_keep_net_raw);
         fork_test(test_drop_privileges_dontkeep_net_raw);
