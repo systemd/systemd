@@ -131,10 +131,12 @@ TEST(drop_privileges) {
                 _exit(EXIT_SUCCESS);
         }
 
-        if (have_effective_cap(CAP_NET_RAW) <= 0) /* The remaining two tests only work if we have CAP_NET_RAW
-                                                   * in the first place. If we are run in some restricted
-                                                   * container environment we might not. */
-                return;
+        /* The remaining two tests only work if we can actually create raw sockets. Note that checking for
+         * CAP_NET_RAW is not enough, as we may be running in a user namespace. */
+        int sock = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+        if (sock < 0)
+                return (void) log_tests_skipped_errno(errno, "Failed to create raw socket");
+        safe_close(sock);
 
         r = ASSERT_OK(pidref_safe_fork("test-cap", FORK_WAIT|FORK_DEATHSIG_SIGKILL|FORK_LOG, /* ret= */ NULL));
         if (r == 0) {
