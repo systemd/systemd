@@ -65,6 +65,43 @@ TEST(set_type) {
         ASSERT_STREQ(type, "tty");
 }
 
+static char* get_display_of_user(sd_bus *bus) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *user_reply = NULL, *display_reply = NULL;
+        const char *user_path, *id, *display_path;
+        uint32_t uid;
+        char *ret;
+
+        ASSERT_OK(sd_bus_get_property(bus, session.destination, session.path, session.interface, "User",
+                                      /* reterr_error= */ NULL, &user_reply, "(uo)"));
+        ASSERT_OK(sd_bus_message_read(user_reply, "(uo)", &uid, &user_path));
+
+        ASSERT_OK(sd_bus_get_property(bus, session.destination, user_path, "org.freedesktop.login1.User", "Display",
+                                      /* reterr_error= */ NULL, &display_reply, "(so)"));
+        ASSERT_OK(sd_bus_message_read(display_reply, "(so)", &id, &display_path));
+
+        ret = strdup(id);
+        ASSERT_NOT_NULL(ret);
+        return ret;
+}
+
+/* Tests that SetType elects the user's display again */
+TEST(set_type_display) {
+        _cleanup_(sd_bus_flush_close_unrefp) sd_bus* bus = NULL;
+        _cleanup_free_ char *id = NULL, *display = NULL;
+
+        ASSERT_OK(sd_bus_open_system(&bus));
+        ASSERT_OK(bus_get_property_string(bus, &session, "Id", /* reterr_error= */ NULL, &id));
+
+        ASSERT_OK(bus_call_method(bus, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", true));
+
+        /* A session made graphical is preferred over the user's text sessions as the display */
+        ASSERT_OK(bus_call_method(bus, &session, "SetType", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "s", "wayland"));
+        display = get_display_of_user(bus);
+        ASSERT_STREQ(display, id);
+
+        ASSERT_OK(bus_call_method(bus, &session, "ReleaseControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, /* types= */ NULL));
+}
+
 /* Tests org.freedesktop.logind.Session SetDisplay */
 TEST(set_display) {
         _cleanup_(sd_bus_flush_close_unrefp) sd_bus* bus = NULL;
