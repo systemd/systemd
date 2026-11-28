@@ -794,6 +794,14 @@ int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n) {
         return 0;
 }
 
+const Uapi16Xattr* uapi16_xattr_array_find(const Uapi16Xattr *x, size_t n, const char *name) {
+        assert(x || n == 0);
+        assert(name);
+
+        const Uapi16Xattr key = { .name = (char*) name };
+        return typesafe_bsearch(&key, x, n, xattr_compare);
+}
+
 static int json_dispatch_xattr_value(sd_json_variant *variant, sd_json_dispatch_flags_t flags, const char *name, struct iovec *ret) {
         int r;
 

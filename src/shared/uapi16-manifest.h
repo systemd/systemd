@@ -249,6 +249,9 @@ void uapi16_xattr_array_free(Uapi16Xattr *x, size_t n);
 /* Sorts the array by name, and refuses duplicates with -ENOTUNIQ */
 int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n);
 
+/* Looks up an attribute by name (without the "user." prefix) in an array sorted with the above */
+const Uapi16Xattr* uapi16_xattr_array_find(const Uapi16Xattr *x, size_t n, const char *name);
+
 /* Builds the "extendedAttributes" field from a list of "user" namespace xattrs */
 int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **ret);
 

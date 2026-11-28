@@ -1082,6 +1082,12 @@ TEST(uapi16_dispatch) {
         ASSERT_EQ(o.user_xattrs[2].value.iov_len, 0U);
         ASSERT_STREQ(o.user_xattrs[3].name, "u");
         ASSERT_IOVEC_EQ(&o.user_xattrs[3].value, &IOVEC_MAKE("\xfb\xff", 2));
+        ASSERT_PTR_EQ(uapi16_xattr_array_find(o.user_xattrs, o.n_user_xattrs, "a"), o.user_xattrs + 0);
+        ASSERT_PTR_EQ(uapi16_xattr_array_find(o.user_xattrs, o.n_user_xattrs, "e"), o.user_xattrs + 2);
+        ASSERT_PTR_EQ(uapi16_xattr_array_find(o.user_xattrs, o.n_user_xattrs, "u"), o.user_xattrs + 3);
+        ASSERT_NULL(uapi16_xattr_array_find(o.user_xattrs, o.n_user_xattrs, "c"));
+        ASSERT_NULL(uapi16_xattr_array_find(o.user_xattrs, o.n_user_xattrs, "z"));
+        ASSERT_NULL(uapi16_xattr_array_find(NULL, 0, "a"));
 
         /* … and they round-trip */
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *x = NULL;
