@@ -544,3 +544,28 @@ void fputs_html_escaped(const char *s, FILE *f) {
                         fputc(*p, f);
                 }
 }
+
+char* urlescape(const char *s) {
+        POINTER_MAY_BE_NULL(s);
+
+        /* Percent-encodes everything but the unreserved characters of RFC 3986 (section 2.3), i.e. escapes
+         * the string for use as a single URL path component or query parameter. Uses uppercase hex digits,
+         * as recommended by RFC 3986, section 2.1. */
+
+        _cleanup_free_ char *t = new(char, strlen_ptr(s) * 3 + 1);
+        if (!t)
+                return NULL;
+
+        char *p = t;
+        for (; s && *s; s++)
+                if (strchr(URI_UNRESERVED, *s))
+                        *(p++) = *s;
+                else {
+                        *(p++) = '%';
+                        *(p++) = UPPERCASE_HEXDIGITS[(uint8_t) *s >> 4];
+                        *(p++) = UPPERCASE_HEXDIGITS[(uint8_t) *s & 15];
+                }
+
+        *p = 0;
+        return TAKE_PTR(t);
+}
