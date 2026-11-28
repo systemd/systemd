@@ -391,4 +391,39 @@ TEST(fputs_html_escaped) {
         test_html_escaped_one("äöü/\\", "äöü/\\");
 }
 
+static void test_urlescape_one(const char *s, const char *expected) {
+        _cleanup_free_ char *t = ASSERT_PTR(urlescape(s));
+        ASSERT_STREQ(t, expected);
+}
+
+TEST(urlescape) {
+        test_urlescape_one(NULL, "");
+        test_urlescape_one("", "");
+        test_urlescape_one("a", "a");
+        test_urlescape_one(" ", "%20");
+        test_urlescape_one("     ", "%20%20%20%20%20");
+        test_urlescape_one("foo\tfoo\aqux", "foo%09foo%07qux");
+        test_urlescape_one("müffel", "m%C3%BCffel");
+        test_urlescape_one("AZaz09-._~", "AZaz09-._~");
+        test_urlescape_one("a b", "a%20b");
+        test_urlescape_one("a/b?c#d%e", "a%2Fb%3Fc%23d%25e");
+        test_urlescape_one("disk\\x2fby-id", "disk%5Cx2fby-id");
+        test_urlescape_one("ä", "%C3%A4");
+}
+
+static void test_urlescape_full_one(const char *s, UrlEscapeFlags flags, const char *expected) {
+        _cleanup_free_ char *t = ASSERT_PTR(urlescape_full(s, flags));
+        ASSERT_STREQ(t, expected);
+}
+
+TEST(urlescape_full) {
+        test_urlescape_full_one("a~b:c", /* flags= */ 0, "a~b%3Ac");
+        test_urlescape_full_one("a~b:c", URL_ESCAPE_TILDE, "a%7Eb%3Ac");
+        test_urlescape_full_one("a~b:c", URL_ESCAPE_LOWERCASE, "a~b%3ac");
+        test_urlescape_full_one("a~b:c", URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE, "a%7eb%3ac");
+        /* The scheme oci_ref_normalize() uses for drop-in names, matching what it always generated */
+        test_urlescape_full_one("localhost:5000", URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE, "localhost%3a5000");
+        test_urlescape_full_one(NULL, URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE, "");
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);

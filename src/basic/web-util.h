@@ -32,3 +32,15 @@ int parse_http_range(const char *s, uint64_t size, uint64_t *ret_start, uint64_t
 
 /* Writes the string to the stream, escaped for use in HTML text and in quoted HTML attribute values */
 void fputs_html_escaped(const char *s, FILE *f);
+
+typedef enum UrlEscapeFlags {
+        URL_ESCAPE_TILDE     = 1 << 0, /* Escape "~" too, even though RFC 3986 lists it as unreserved */
+        URL_ESCAPE_LOWERCASE = 1 << 1, /* Use lowercase hex digits instead of the uppercase ones RFC 3986 recommends */
+} UrlEscapeFlags;
+
+/* Percent-encodes everything except for the unreserved characters of RFC 3986, i.e. escapes the string for
+ * use as a single URL path component or query parameter. NULL is treated like the empty string. */
+char* urlescape_full(const char *s, UrlEscapeFlags flags);
+static inline char* urlescape(const char *s) {
+        return urlescape_full(s, /* flags= */ 0);
+}
