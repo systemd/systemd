@@ -384,6 +384,51 @@ static int guess_format(const char *path) {
         return _MANIFEST_FORMAT_INVALID;
 }
 
+static int load_verification_certificates(X509 ***ret, size_t *ret_n) {
+        X509 **certificates = NULL;
+        size_t n_certificates = 0;
+        int r;
+
+        assert(ret);
+        assert(ret_n);
+
+        CLEANUP_ARRAY(certificates, n_certificates, uapi16_certificates_free);
+
+        /* Loads the certificates to verify UAPI.16 manifest signatures against: either the one specified
+         * explicitly, or the ones found in the VOA hierarchy. */
+
+        if (arg_certificate) {
+#if HAVE_OPENSSL
+                _cleanup_(X509_freep) X509 *certificate = NULL;
+                r = load_certificate(&certificate);
+                if (r < 0)
+                        return r;
+
+                certificates = new(X509*, 1);
+                if (!certificates)
+                        return log_oom();
+
+                certificates[n_certificates++] = TAKE_PTR(certificate);
+#else
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Signature verification not supported, OpenSSL support disabled.");
+#endif
+        } else {
+                const char *context = arg_voa_context ?: "default";
+
+                r = uapi16_load_voa_certificates(XAT_FDROOT, context, &certificates, &n_certificates);
+                if (r < 0)
+                        return r;
+                if (n_certificates == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOKEY),
+                                               "No certificates for verifying UAPI.16 manifests found in the VOA hierarchy (role '%s', context '%s'), refusing. Use --certificate= or --verify-signature=no.",
+                                               UAPI16_VOA_ROLE, context);
+        }
+
+        *ret = TAKE_PTR(certificates);
+        *ret_n = TAKE_GENERIC(n_certificates, size_t, 0);
+        return 0;
+}
+
 VERB(verb_verify, "verify", "[DIRECTORY [MANIFEST]]\0", 1, 3, 0, "Verify a directory tree against a manifest");
 static int verb_verify(int argc, char *argv[], uintptr_t _data, void *userdata) {
         int r;
@@ -427,32 +472,9 @@ static int verb_verify(int argc, char *argv[], uintptr_t _data, void *userdata) 
         CLEANUP_ARRAY(certificates, n_certificates, uapi16_certificates_free);
 
         if (verify) {
-                if (arg_certificate) {
-#if HAVE_OPENSSL
-                        _cleanup_(X509_freep) X509 *certificate = NULL;
-                        r = load_certificate(&certificate);
-                        if (r < 0)
-                                return r;
-
-                        certificates = new(X509*, 1);
-                        if (!certificates)
-                                return log_oom();
-
-                        certificates[n_certificates++] = TAKE_PTR(certificate);
-#else
-                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Signature verification not supported, OpenSSL support disabled.");
-#endif
-                } else {
-                        const char *context = arg_voa_context ?: "default";
-
-                        r = uapi16_load_voa_certificates(XAT_FDROOT, context, &certificates, &n_certificates);
-                        if (r < 0)
-                                return r;
-                        if (n_certificates == 0)
-                                return log_error_errno(SYNTHETIC_ERRNO(ENOKEY),
-                                                       "No certificates for verifying UAPI.16 manifests found in the VOA hierarchy (role '%s', context '%s'), refusing. Use --certificate= or --verify-signature=no.",
-                                                       UAPI16_VOA_ROLE, context);
-                }
+                r = load_verification_certificates(&certificates, &n_certificates);
+                if (r < 0)
+                        return r;
 
                 c.certificates = certificates;
                 c.n_certificates = n_certificates;
