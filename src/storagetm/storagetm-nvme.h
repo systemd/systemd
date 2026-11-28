@@ -35,6 +35,5 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(NvmePort*, nvme_port_destroy);
 int nvme_port_link_subsystem(NvmePort *port, ExposedDevice *d);
 int nvme_port_unlink_subsystem(NvmePort *port, ExposedDevice *d);
 
-/* Shows how to connect to all subsystems via the specified port, on the console and (unless already done
- * for another port) via Plymouth */
-int nvme_port_report(NvmePort *port, bool *plymouth_done);
+/* Shows how to connect to all subsystems via the specified port */
+int nvme_port_report(NvmePort *port);

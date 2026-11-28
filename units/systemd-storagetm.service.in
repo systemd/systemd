@@ -8,7 +8,7 @@
 #  (at your option) any later version.
 
 [Unit]
-Description=Storage Target Mode (NVMe-TCP)
+Description=Storage Target Mode
 Documentation=man:systemd-storagetm.service(8)
 ConditionVirtualization=!container
 DefaultDependencies=no
@@ -26,3 +26,5 @@ StandardInput=tty
 StandardOutput=tty
 TTYReset=yes
 ExecStart={{LIBEXECDIR}}/systemd-storagetm --all
+# Optionally, the PIN to use instead of a generated one
+ImportCredential=storagetm.pin

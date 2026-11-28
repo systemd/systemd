@@ -12,22 +12,31 @@
 #include "blockdev-list.h"
 #include "blockdev-util.h"
 #include "build.h"
+#include "creds-util.h"
 #include "daemon-util.h"
 #include "device-private.h"
 #include "device-util.h"
+#include "dlopen-note.h"
 #include "fd-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
+#include "in-addr-util.h"
+#include "local-addresses.h"
 #include "lock-util.h"
 #include "main-func.h"
 #include "mountpoint-util.h"
+#include "parse-util.h"
 #include "path-util.h"
 #include "plymouth-util.h"
+#include "proc-cmdline.h"
 #include "siphash24.h"
 #include "socket-util.h"
 #include "stat-util.h"
 #include "storagetm.h"
+#include "storagetm-http.h"
 #include "storagetm-nvme.h"
+#include "storagetm-pin.h"
+#include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
@@ -35,22 +44,46 @@
 #include "udev-util.h"
 #include "verbs.h"
 
+static const char* const http_mode_table[_HTTP_MODE_MAX] = {
+        [HTTP_NO]       = "no",
+        [HTTP_YES]      = "yes",
+        [HTTP_INSECURE] = "insecure",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING_WITH_BOOLEAN(http_mode, HttpMode, HTTP_YES);
+
 static char **arg_devices = NULL;
 static char *arg_nqn = NULL;
 static int arg_all = 0;
+static HttpMode arg_http = HTTP_YES;
+static uint16_t arg_http_port = 0; /* 0 → default port of the mode */
 
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_nqn, freep);
 
 COMMAND(
         "systemd-storagetm\0",
-        "Expose a block device or regular file as NVMe-TCP volume.",
+        "Expose a block device or regular file as NVMe-TCP volume and via HTTPS.",
         .argspec =
                 "DEVICE…\0"
                 "--all\0"
                 "--list-devices\0",
         .man_page = "systemd-storagetm(8)",
 );
+
+static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
+        assert(key);
+
+        if (proc_cmdline_key_streq(key, "systemd.storagetm.http")) {
+                HttpMode m = value ? http_mode_from_string(value) : HTTP_YES;
+                if (m < 0)
+                        log_warning_errno(m, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
+                else
+                        arg_http = m;
+        }
+
+        return 0;
+}
 
 static int parse_argv(int argc, char *argv[]) {
         assert(argc >= 0);
@@ -80,6 +113,20 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION('a', "all", NULL, "Expose all devices"):
                         arg_all++;
+                        break;
+
+                OPTION_LONG("http", "BOOL|insecure",
+                            "Expose devices read-only via HTTPS (default), or unencrypted HTTP"):
+                        arg_http = http_mode_from_string(opts.arg);
+                        if (arg_http < 0)
+                                return log_error_errno(arg_http, "Failed to parse --http= argument: %s", opts.arg);
+                        break;
+
+                OPTION_LONG("http-port", "PORT",
+                            "Select TCP port for HTTP(S) (default: 443, or 80 if insecure)"):
+                        r = parse_ip_port(opts.arg, &arg_http_port);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse --http-port= argument: %s", opts.arg);
                         break;
 
                 OPTION_LONG("list-devices", NULL,
@@ -112,6 +159,12 @@ static int parse_argv(int argc, char *argv[]) {
                         return log_oom();
         }
 
+        if (arg_http_port != 0 && arg_http == HTTP_NO)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--http-port= specified, but HTTP is not enabled, refusing.");
+
+        if (arg_http_port == 0)
+                arg_http_port = http_mode_default_port(arg_http);
+
         if (!arg_nqn) {
                 sd_id128_t id;
 
@@ -133,6 +186,7 @@ static ExposedDevice* exposed_device_destroy(ExposedDevice *d) {
 
         /* Remove the NVMe subsystem first, as it references the device fd */
         nvme_subsystem_done(d);
+        http_device_done(d);
 
         safe_close(d->device_fd);
         free(d->device);
@@ -142,11 +196,12 @@ static ExposedDevice* exposed_device_destroy(ExposedDevice *d) {
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(ExposedDevice*, exposed_device_destroy);
 
-static int exposed_device_add(const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
+static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
         _cleanup_(sd_device_unrefp) sd_device *allocated_device = NULL;
         _cleanup_close_ int fd = consumed_fd; /* always take possession of the fd */
         int r;
 
+        assert(c);
         assert(node);
         assert(ret);
 
@@ -183,6 +238,7 @@ static int exposed_device_add(const char *node, int consumed_fd, sd_device *devi
                 return log_oom();
 
         *d = (ExposedDevice) {
+                .context = c,
                 .device_fd = TAKE_FD(fd),
                 .device_stat = st,
                 .nvme_all_subsystems_fd = -EBADF,
@@ -205,14 +261,8 @@ static void exposed_device_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ip
         assert(d);
 
         (void) nvme_subsystem_report(d, ipv4, ipv6);
+        (void) http_device_report(d);
 }
-
-typedef struct Context {
-        Hashmap *exposed_devices;
-        NvmePort *ipv4_port, *ipv6_port;
-
-        bool display_refresh_scheduled;
-} Context;
 
 static void device_hash_func(const struct stat *q, struct siphash *state) {
         assert(q);
@@ -268,6 +318,115 @@ static void context_done(Context *c) {
         c->ipv6_port = nvme_port_destroy(c->ipv6_port);
 
         c->exposed_devices = hashmap_free(c->exposed_devices);
+
+        /* Free this after the exposed devices, as they are registered with it */
+        http_server_done(c);
+
+        c->access_pin = erase_and_free(c->access_pin);
+}
+
+static int context_expose_http(Context *c, ExposedDevice *d) {
+        assert(c);
+        assert(d);
+
+        if (!c->http_daemon)
+                return 0;
+
+        return http_server_add_device(c, d);
+}
+
+static void context_unlink_nvme_ports(Context *c, ExposedDevice *d) {
+        assert(c);
+        assert(d);
+
+        if (c->ipv4_port)
+                (void) nvme_port_unlink_subsystem(c->ipv4_port, d);
+        if (c->ipv6_port)
+                (void) nvme_port_unlink_subsystem(c->ipv6_port, d);
+}
+
+static int context_link_nvme_ports(Context *c, ExposedDevice *d) {
+        int r;
+
+        assert(c);
+        assert(d);
+
+        /* Links the NVMe subsystem of the device to the ports, either to all of them or to none */
+
+        if (c->ipv4_port) {
+                r = nvme_port_link_subsystem(c->ipv4_port, d);
+                if (r < 0)
+                        return r;
+        }
+
+        if (c->ipv6_port) {
+                r = nvme_port_link_subsystem(c->ipv6_port, d);
+                if (r < 0) {
+                        context_unlink_nvme_ports(c, d);
+                        return r;
+                }
+        }
+
+        return 0;
+}
+
+static int context_plymouth_report(Context *c) {
+        int r;
+
+        assert(c);
+
+        /* Plymouth doesn't have much space, and shows only a single message at a time, hence show how to
+         * connect via a single address only. Prefer IPv4, since it is shorter (and easy to type off
+         * screen). */
+
+        _cleanup_free_ struct local_address *addresses = NULL;
+        int n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_INET, &addresses);
+        if (n_addresses == 0 && socket_ipv6_is_enabled()) {
+                addresses = mfree(addresses);
+                n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_INET6, &addresses);
+        }
+        if (n_addresses < 0)
+                return log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
+        if (n_addresses == 0)
+                return plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
+
+        const struct local_address *a = addresses;
+
+        _cleanup_free_ char *nvme = NULL;
+        NvmePort *port = a->family == AF_INET ? c->ipv4_port : c->ipv6_port;
+        if (port &&
+            asprintf(&nvme, "nvme connect-all -t tcp -a %s -s %" PRIu16, IN_ADDR_TO_STRING(a->family, &a->address), port->portnr) < 0)
+                return log_oom();
+
+        _cleanup_free_ char *http = NULL;
+        if (c->http_daemon) {
+                r = http_server_format_url(c, a, &http);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0)
+                        log_debug_errno(r, "Failed to format HTTP URL for Plymouth, ignoring: %m");
+                else if (c->http_mode == HTTP_YES) {
+                        /* Show the PIN needed for HTTP basic authentication */
+                        if (!strextend(&http, " (PIN: ", c->access_pin, ")"))
+                                return log_oom();
+                }
+        }
+
+        _cleanup_free_ char *both = NULL;
+        if (nvme && http) {
+                both = strjoin(nvme, " | ", http);
+                if (!both)
+                        return log_oom();
+        }
+
+        /* Plymouth messages are limited in size, hence fall back to less information if they are too long */
+        const char *candidates[] = { both, nvme, http };
+        FOREACH_ELEMENT(m, candidates)
+                if (*m && strlen(*m) < UCHAR_MAX)
+                        return plymouth_send_msg(*m, /* pause_spinner= */ true);
+
+        log_debug("Connection information too long for Plymouth, not showing it there.");
+        return 0;
 }
 
 static void device_track_back(sd_device *d, sd_device **ret) {
@@ -405,25 +564,25 @@ static int device_added(Context *c, sd_device *device) {
         }
 
         _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
-        r = exposed_device_add(devname, TAKE_FD(fd), device, &d);
+        r = exposed_device_add(c, devname, TAKE_FD(fd), device, &d);
         if (r < 0)
                 return r;
 
-        if (c->ipv4_port) {
-                r = nvme_port_link_subsystem(c->ipv4_port, d);
-                if (r < 0)
-                        return r;
-        }
+        r = context_expose_http(c, d);
+        if (r < 0)
+                return r;
 
-        if (c->ipv6_port) {
-                r = nvme_port_link_subsystem(c->ipv6_port, d);
-                if (r < 0)
-                        return r;
-        }
+        /* Link the subsystem to the ports last, as it is visible to clients then, and has to be unlinked
+         * again explicitly if anything fails after that */
+        r = context_link_nvme_ports(c, d);
+        if (r < 0)
+                return r;
 
         r = hashmap_ensure_put(&c->exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
-        if (r < 0)
+        if (r < 0) {
+                context_unlink_nvme_ports(c, d);
                 return log_error_errno(r, "Failed to add subsystem to hash table: %m");
+        }
 
         exposed_device_report(d, c->ipv4_port, c->ipv6_port);
 
@@ -455,10 +614,7 @@ static int device_removed(Context *c, sd_device *device) {
 
         log_device_debug(device, "removed block device '%s'", d->device);
 
-        if (c->ipv4_port)
-                (void) nvme_port_unlink_subsystem(c->ipv4_port, d);
-        if (c->ipv6_port)
-                (void) nvme_port_unlink_subsystem(c->ipv6_port, d);
+        context_unlink_nvme_ports(c, d);
 
         d = exposed_device_destroy(d);
         return 1;
@@ -485,15 +641,10 @@ static int on_display_refresh(sd_event_source *s, uint64_t usec, void *userdata)
         if (isatty_safe(STDERR_FILENO))
                 fputs(ANSI_HOME_CLEAR, stderr);
 
-        /* If we have both IPv4 and IPv6, we display IPv4 info via Plymouth, since it doesn't have much
-         * space, and IPv4 is simply shorter (and easy to type off screen) */
-
-        bool plymouth_done = false;
-        (void) nvme_port_report(c->ipv4_port, &plymouth_done);
-        (void) nvme_port_report(c->ipv6_port, &plymouth_done);
-
-        if (!plymouth_done)
-                (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
+        (void) nvme_port_report(c->ipv4_port);
+        (void) nvme_port_report(c->ipv6_port);
+        (void) http_server_report(c);
+        (void) context_plymouth_report(c);
 
         ExposedDevice *i;
         HASHMAP_FOREACH(i, c->exposed_devices)
@@ -533,17 +684,61 @@ static int on_address_change(sd_netlink *rtnl, sd_netlink_message *mm, void *use
         return 0;
 }
 
+static int context_setup_access_pin(Context *c) {
+        int r;
+
+        assert(c);
+        assert(!c->access_pin);
+
+        _cleanup_(erase_and_freep) char *pin = NULL;
+        /* Without a size return parameter, embedded NUL bytes are refused */
+        r = read_credential("storagetm.pin", (void**) &pin, /* ret_size= */ NULL);
+        if (r >= 0) {
+                /* Be nice to credentials written with "echo" */
+                delete_trailing_chars(pin, NEWLINE);
+
+                if (!access_pin_is_valid(pin))
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "PIN passed via credential 'storagetm.pin' is not valid (it must consist of %u…%u ASCII letters and digits), refusing.",
+                                               ACCESS_PIN_MIN, ACCESS_PIN_MAX);
+
+                log_debug("Using PIN passed via credential.");
+        } else {
+                if (!IN_SET(r, -ENXIO, -ENOENT))
+                        return log_error_errno(r, "Failed to read credential 'storagetm.pin': %m");
+
+                r = access_pin_generate(&pin);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to generate PIN: %m");
+        }
+
+        c->access_pin = TAKE_PTR(pin);
+        return 0;
+}
+
 static int run(int argc, char* argv[]) {
          _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
         _cleanup_(sd_event_unrefp) sd_event *event = NULL;
-        _cleanup_(context_done) Context context = {};
         int r;
 
+        LIBMICROHTTPD_NOTE(suggested);
+        LIBCRYPTO_NOTE(suggested);
+
         log_setup();
+
+        /* The kernel command line provides defaults, the command line overrides them */
+        r = proc_cmdline_parse(parse_proc_cmdline_item, /* userdata= */ NULL, PROC_CMDLINE_STRIP_RD_PREFIX);
+        if (r < 0)
+                log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
 
         r = parse_argv(argc, argv);
         if (r <= 0)
                 return r;
+
+        _cleanup_(context_done) Context context = {
+                .http_mode = arg_http,
+                .http_port = arg_http_port,
+        };
 
         /* If systemd-storagetm is invoked outside of it's unit /sys/kernel/config/ might not be mounted yet,
          * so let's check explicitly whether it is mounted or not. */
@@ -553,6 +748,12 @@ static int run(int argc, char* argv[]) {
         if (r == 0)
                 return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to use systemd-storagetm");
 
+        if (context.http_mode == HTTP_YES) {
+                r = context_setup_access_pin(&context);
+                if (r < 0)
+                        return r;
+        }
+
         r = sd_event_new(&event);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate event loop: %m");
@@ -561,18 +762,34 @@ static int run(int argc, char* argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to install exit signal handlers: %m");
 
+        if (context.http_mode != HTTP_NO) {
+                r = http_server_setup(&context, event);
+                if (r == -EOPNOTSUPP) {
+                        http_server_done(&context);
+                        context.http_mode = HTTP_NO;
+
+                        log_notice_errno(r, "HTTP support not available, not exposing devices via HTTP: %m");
+                } else if (r < 0)
+                        return r;
+        }
+
         STRV_FOREACH(i, arg_devices) {
                 _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
 
-                r = exposed_device_add(*i, -EBADF, /* device= */ NULL, &d);
+                r = exposed_device_add(&context, *i, -EBADF, /* device= */ NULL, &d);
+                if (r < 0)
+                        return r;
+
+                if (hashmap_contains(context.exposed_devices, &d->device_stat)) {
+                        log_warning("Duplicate device '%s' specified, skipping.", *i);
+                        continue;
+                }
+
+                r = context_expose_http(&context, d);
                 if (r < 0)
                         return r;
 
                 r = hashmap_ensure_put(&context.exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
-                if (r == -EEXIST) {
-                        log_warning_errno(r, "Duplicate device '%s' specified, skipping: %m", *i);
-                        continue;
-                }
                 if (r < 0)
                         return log_error_errno(r, "Failed to add subsystem to hash table: %m");
 
@@ -583,33 +800,24 @@ static int run(int argc, char* argv[]) {
         if (r < 0)
                 return r;
 
-        bool plymouth_done = false;
-        nvme_port_report(context.ipv4_port, &plymouth_done);
+        (void) nvme_port_report(context.ipv4_port);
 
         if (socket_ipv6_is_enabled()) {
                 r = nvme_port_add(arg_nqn, AF_INET6, &context.ipv6_port);
                 if (r < 0)
                         return r;
 
-                nvme_port_report(context.ipv6_port, &plymouth_done);
+                (void) nvme_port_report(context.ipv6_port);
         }
 
-        if (!plymouth_done)
-                (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
+        (void) http_server_report(&context);
+        (void) context_plymouth_report(&context);
 
         ExposedDevice *i;
         HASHMAP_FOREACH(i, context.exposed_devices) {
-                if (context.ipv4_port) {
-                        r = nvme_port_link_subsystem(context.ipv4_port, i);
-                        if (r < 0)
-                                return r;
-                }
-
-                if (context.ipv6_port) {
-                        r = nvme_port_link_subsystem(context.ipv6_port, i);
-                        if (r < 0)
-                                return r;
-                }
+                r = context_link_nvme_ports(&context, i);
+                if (r < 0)
+                        return r;
 
                 exposed_device_report(i, context.ipv4_port, context.ipv6_port);
         }
