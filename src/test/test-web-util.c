@@ -3,6 +3,7 @@
 #include "alloc-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "memstream-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -369,6 +370,25 @@ TEST(http_headers_format) {
 
         ASSERT_ERROR(http_headers_format(STRV_MAKE("X Foo", "bar"), &s), EINVAL);
         ASSERT_ERROR(http_headers_format(STRV_MAKE("X-Foo", "a\r\nX-Injected: b"), &s), EINVAL);
+}
+
+static void test_html_escaped_one(const char *s, const char *expected) {
+        _cleanup_(memstream_done) MemStream m = {};
+        _cleanup_free_ char *buf = NULL;
+
+        FILE *f = ASSERT_NOT_NULL(memstream_init(&m));
+        fputs_html_escaped(s, f);
+        ASSERT_OK(memstream_finalize(&m, &buf, /* ret_size= */ NULL));
+        ASSERT_STREQ(buf, expected);
+}
+
+TEST(fputs_html_escaped) {
+        test_html_escaped_one("", "");
+        test_html_escaped_one("foo", "foo");
+        test_html_escaped_one("a&b", "a&amp;b");
+        test_html_escaped_one("<script>", "&lt;script&gt;");
+        test_html_escaped_one("\"quoted\" 'single'", "&quot;quoted&quot; &#39;single&#39;");
+        test_html_escaped_one("äöü/\\", "äöü/\\");
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
