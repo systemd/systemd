@@ -749,7 +749,7 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pn*[sS][pP][eE][cC][tT][rR][eE]*x360Convert
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPSpectrex360Convertible13*:*
 # ENVY x360 13
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPENVYx360Convertible13*:*
- KEYBOARD_KEY_82=micmute                                # Microphone mute button
+ KEYBOARD_KEY_82=unknown                                # Mic mute, handled by hp-wmi
  KEYBOARD_KEY_d7=unknown                                # EC emits e057 on every lid open
 
 # Spectre x360 16 2022
