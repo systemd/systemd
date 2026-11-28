@@ -228,6 +228,7 @@ static void service_init(Unit *u) {
 static void service_unwatch_control_pid(Service *s) {
         assert(s);
         unit_unwatch_pidref_done(UNIT(s), &s->control_pid);
+        s->control_pid_sent_signal = false;
 }
 
 static void service_unwatch_main_pid(Service *s) {
@@ -2688,6 +2689,12 @@ static void service_enter_signal(Service *s, ServiceState state, ServiceResult f
                 s->result = f;
 
         kill_operation = state_to_kill_operation(s, state);
+
+        /* Remember that we may have sent a signal to the control process, so that
+         * service_sigchld_event() does not blame it for the death caused by ourselves. */
+        if (pidref_is_set(&s->control_pid))
+                s->control_pid_sent_signal = true;
+
         r = unit_kill_context(UNIT(s), kill_operation);
         if (r < 0) {
                 log_unit_warning_errno(UNIT(s), r, "Failed to kill processes: %m");
@@ -2909,6 +2916,10 @@ static void service_kill_control_process(Service *s) {
 
         if (!pidref_is_set(&s->control_pid))
                 return;
+
+        /* Remember that we have sent a signal to the control process, so that
+         * service_sigchld_event() does not blame it for the death caused by ourselves. */
+        s->control_pid_sent_signal = true;
 
         r = pidref_kill_and_sigcont(&s->control_pid, SIGKILL);
         if (r < 0) {
@@ -4963,6 +4974,7 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
         } else if (s->control_pid.pid == pid) {
                 const char *kind;
                 bool success;
+                bool killed_by_stop_signal = false;
 
                 pidref_done(&s->control_pid);
 
@@ -4972,6 +4984,16 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
                         if (s->control_command->flags & EXEC_COMMAND_IGNORE_FAILURE)
                                 f = SERVICE_SUCCESS;
                 }
+
+                /* A control process may still be running when the service gets stopped, e.g. an
+                 * ExecReload= command that was interrupted by a stop job. In that case we
+                 * terminate it with a signal ourselves, hence its death must not be considered
+                 * a failure of the service. */
+                killed_by_stop_signal = s->control_pid_sent_signal &&
+                        IN_SET(f, SERVICE_FAILURE_SIGNAL, SERVICE_FAILURE_CORE_DUMP);
+                s->control_pid_sent_signal = false;
+                if (killed_by_stop_signal)
+                        f = SERVICE_SUCCESS;
 
                 /* ExecCondition= calls that exit with (0, 254] should invoke skip-like behavior instead of failing */
                 if (s->state == SERVICE_CONDITION) {
@@ -5004,7 +5026,8 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
 
                 if (s->control_command &&
                     s->control_command->command_next &&
-                    f == SERVICE_SUCCESS) {
+                    f == SERVICE_SUCCESS &&
+                    !killed_by_stop_signal) {
 
                         /* There is another command to execute, so let's do that. */
 
