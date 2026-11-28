@@ -24,7 +24,7 @@ TEST(location) {
         test_one(BUILD_ID, "src/foo.c", "47", "https://example.com/buildid/" BUILD_ID "/source/src/foo.c#line=47");
         test_one(BUILD_ID, "/src/foo.c", "47", "https://example.com/buildid/" BUILD_ID "/source/src/foo.c#line=47");
         test_one(BUILD_ID, ".//src/./foo.c", "47", "https://example.com/buildid/" BUILD_ID "/source/src/foo.c#line=47");
-        test_one(BUILD_ID, "/src/a b#\xc3\xbc?.c", "1", "https://example.com/buildid/" BUILD_ID "/source/src/a%20b%23%c3%bc%3f.c#line=1");
+        test_one(BUILD_ID, "/src/a b#\xc3\xbc?.c", "1", "https://example.com/buildid/" BUILD_ID "/source/src/a%20b%23%C3%BC%3F.c#line=1");
 
         test_one(/* build_id= */ NULL, "src/foo.c", "47", /* expected= */ NULL);
         test_one("", "src/foo.c", "47", /* expected= */ NULL);
