@@ -25,4 +25,7 @@ int http_url_get_origin(const char *url, char **ret);
 int http_headers_parse(FILE *f, char ***ret);
 int http_headers_format(char * const *headers, char **ret);
 
+/* Client side: parses the "Content-Range:" header of a 206 response */
 int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, uint64_t *ret_total);
+/* Server side: parses the "Range:" header of a request */
+int parse_http_range(const char *s, uint64_t size, uint64_t *ret_start, uint64_t *ret_length);
