@@ -497,6 +497,9 @@ int nvme_port_unlink_subsystem(NvmePort *port, ExposedDevice *d) {
 int nvme_subsystem_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ipv6) {
         assert(d);
 
+        if (!d->nvme_nqn) /* Not exposed via NVMe-TCP */
+                return 0;
+
         _cleanup_free_ struct local_address *addresses = NULL;
         int n_addresses;
         n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_UNSPEC, &addresses);

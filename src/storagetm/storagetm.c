@@ -25,6 +25,7 @@
 #include "lock-util.h"
 #include "main-func.h"
 #include "mountpoint-util.h"
+#include "parse-argument.h"
 #include "parse-util.h"
 #include "path-util.h"
 #include "plymouth-util.h"
@@ -57,6 +58,7 @@ static char *arg_nqn = NULL;
 static int arg_all = 0;
 static HttpMode arg_http = HTTP_YES;
 static uint16_t arg_http_port = 0; /* 0 → default port of the mode */
+static bool arg_nvme = true;
 
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_nqn, freep);
@@ -80,6 +82,13 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                         log_warning_errno(m, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
                 else
                         arg_http = m;
+
+        } else if (proc_cmdline_key_streq(key, "systemd.storagetm.nvme")) {
+                int b = value ? parse_boolean(value) : true;
+                if (b < 0)
+                        log_warning_errno(b, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
+                else
+                        arg_nvme = b;
         }
 
         return 0;
@@ -129,6 +138,13 @@ static int parse_argv(int argc, char *argv[]) {
                                 return log_error_errno(r, "Failed to parse --http-port= argument: %s", opts.arg);
                         break;
 
+                OPTION_LONG("nvme", "BOOL",
+                            "Expose devices via NVMe-TCP (default: yes)"):
+                        r = parse_boolean_argument("--nvme=", opts.arg, &arg_nvme);
+                        if (r < 0)
+                                return r;
+                        break;
+
                 OPTION_LONG("list-devices", NULL,
                             "List candidate block devices to operate on"):
                         r = blockdev_list(BLOCKDEV_LIST_SHOW_SYMLINKS|BLOCKDEV_LIST_IGNORE_RAMDISK,
@@ -165,6 +181,9 @@ static int parse_argv(int argc, char *argv[]) {
         if (arg_http_port == 0)
                 arg_http_port = http_mode_default_port(arg_http);
 
+        if (!arg_nvme && arg_http == HTTP_NO)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Neither NVMe-TCP nor HTTP enabled, refusing.");
+
         if (!arg_nqn) {
                 sd_id128_t id;
 
@@ -196,6 +215,14 @@ static ExposedDevice* exposed_device_destroy(ExposedDevice *d) {
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(ExposedDevice*, exposed_device_destroy);
 
+static int context_open_flags(Context *c) {
+        assert(c);
+
+        /* Only NVMe-TCP permits writing, HTTP access is read-only. Hence open the devices read-only if
+         * NVMe-TCP is off, so that write-protected media can be exposed too. */
+        return (arg_nvme ? O_RDWR : O_RDONLY)|O_NONBLOCK;
+}
+
 static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
         _cleanup_(sd_device_unrefp) sd_device *allocated_device = NULL;
         _cleanup_close_ int fd = consumed_fd; /* always take possession of the fd */
@@ -206,7 +233,7 @@ static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_
         assert(ret);
 
         if (fd < 0) {
-                fd = xopenat(AT_FDCWD, node, O_RDWR|O_NONBLOCK);
+                fd = xopenat(AT_FDCWD, node, context_open_flags(c));
                 if (fd < 0)
                         return log_error_errno(fd, "Failed to open '%s': %m", node);
         }
@@ -249,9 +276,11 @@ static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_
         if (!d->device)
                 return log_oom();
 
-        r = nvme_subsystem_add(d, arg_nqn, device);
-        if (r < 0)
-                return r;
+        if (arg_nvme) {
+                r = nvme_subsystem_add(d, arg_nqn, device);
+                if (r < 0)
+                        return r;
+        }
 
         *ret = TAKE_PTR(d);
         return 0;
@@ -557,7 +586,7 @@ static int device_added(Context *c, sd_device *device) {
                 return 0;
         }
 
-        int fd = device_open(device, O_RDWR|O_NONBLOCK);
+        int fd = device_open(device, context_open_flags(c));
         if (fd < 0) {
                 log_device_warning_errno(device, fd, "Failed to open newly acquired device '%s', ignoring device: %m", devname);
                 return 0;
@@ -742,11 +771,13 @@ static int run(int argc, char* argv[]) {
 
         /* If systemd-storagetm is invoked outside of it's unit /sys/kernel/config/ might not be mounted yet,
          * so let's check explicitly whether it is mounted or not. */
-        r = path_is_mount_point("/sys/kernel/config");
-        if (r < 0)
-                return log_error_errno(r, "Failed to check if the configfs filesystem is mounted at /sys/kernel/config/: %m");
-        if (r == 0)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to use systemd-storagetm");
+        if (arg_nvme) {
+                r = path_is_mount_point("/sys/kernel/config");
+                if (r < 0)
+                        return log_error_errno(r, "Failed to check if the configfs filesystem is mounted at /sys/kernel/config/: %m");
+                if (r == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to expose devices via NVMe-TCP.");
+        }
 
         if (context.http_mode == HTTP_YES) {
                 r = context_setup_access_pin(&context);
@@ -767,6 +798,9 @@ static int run(int argc, char* argv[]) {
                 if (r == -EOPNOTSUPP) {
                         http_server_done(&context);
                         context.http_mode = HTTP_NO;
+
+                        if (!arg_nvme)
+                                return log_error_errno(r, "HTTP support not available, and NVMe-TCP disabled, refusing.");
 
                         log_notice_errno(r, "HTTP support not available, not exposing devices via HTTP: %m");
                 } else if (r < 0)
@@ -796,18 +830,20 @@ static int run(int argc, char* argv[]) {
                 TAKE_PTR(d);
         }
 
-        r = nvme_port_add(arg_nqn, AF_INET, &context.ipv4_port);
-        if (r < 0)
-                return r;
-
-        (void) nvme_port_report(context.ipv4_port);
-
-        if (socket_ipv6_is_enabled()) {
-                r = nvme_port_add(arg_nqn, AF_INET6, &context.ipv6_port);
+        if (arg_nvme) {
+                r = nvme_port_add(arg_nqn, AF_INET, &context.ipv4_port);
                 if (r < 0)
                         return r;
 
-                (void) nvme_port_report(context.ipv6_port);
+                (void) nvme_port_report(context.ipv4_port);
+
+                if (socket_ipv6_is_enabled()) {
+                        r = nvme_port_add(arg_nqn, AF_INET6, &context.ipv6_port);
+                        if (r < 0)
+                                return r;
+
+                        (void) nvme_port_report(context.ipv6_port);
+                }
         }
 
         (void) http_server_report(&context);
