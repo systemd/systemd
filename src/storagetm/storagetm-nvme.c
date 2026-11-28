@@ -17,7 +17,6 @@
 #include "log.h"
 #include "os-util.h"
 #include "path-util.h"
-#include "plymouth-util.h"
 #include "random-util.h"
 #include "recurse-dir.h"
 #include "siphash24.h"
@@ -525,21 +524,7 @@ int nvme_subsystem_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ipv6) {
         return 0;
 }
 
-static int plymouth_notify_port(NvmePort *port, struct local_address *a) {
-        _cleanup_free_ char *m = NULL;
-
-        if (!port || !a)
-                return 0;
-
-        if (asprintf(&m, "nvme connect-all -t tcp -a %s -s %" PRIu16, IN_ADDR_TO_STRING(a->family, &a->address), port->portnr) < 0)
-                return log_oom();
-
-        return plymouth_send_msg(m, /* pause_spinner= */ true);
-}
-
-int nvme_port_report(NvmePort *port, bool *plymouth_done) {
-        POINTER_MAY_BE_NULL(plymouth_done);
-
+int nvme_port_report(NvmePort *port) {
         if (!port)
                 return 0;
 
@@ -560,11 +545,6 @@ int nvme_port_report(NvmePort *port, bool *plymouth_done) {
                          glyph(a >= addresses + (n_addresses - 1) ? GLYPH_TREE_RIGHT : GLYPH_TREE_BRANCH),
                          IN_ADDR_TO_STRING(a->family, &a->address),
                          port->portnr);
-
-        if (plymouth_done && !*plymouth_done) {
-                (void) plymouth_notify_port(port, n_addresses > 0 ? addresses : NULL);
-                *plymouth_done = n_addresses > 0;
-        }
 
         return 0;
 }
