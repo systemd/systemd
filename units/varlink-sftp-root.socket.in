@@ -10,7 +10,6 @@
 [Unit]
 Description=Varlink SFTP Server Socket (root, read-write)
 Documentation=man:varlinkctl(1)
-ConditionPathExists={{SFTP_SERVER}}
 
 [Socket]
 ListenStream=/run/systemd/io.systemd.Sftp.Root
