@@ -38,6 +38,7 @@
 #include "string-util.h"
 #include "strv.h"
 #include "tmpfile-util.h"
+#include "web-util.h"
 
 #define LAYER_MAX 4096U
 #define ACTIVE_LAYERS_MAX 5U

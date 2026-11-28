@@ -391,4 +391,24 @@ TEST(fputs_html_escaped) {
         test_html_escaped_one("äöü/\\", "äöü/\\");
 }
 
+static void test_urlescape_one(const char *s, const char *expected) {
+        _cleanup_free_ char *t = ASSERT_PTR(urlescape(s));
+        ASSERT_STREQ(t, expected);
+}
+
+TEST(urlescape) {
+        test_urlescape_one(NULL, "");
+        test_urlescape_one("", "");
+        test_urlescape_one("a", "a");
+        test_urlescape_one(" ", "%20");
+        test_urlescape_one("     ", "%20%20%20%20%20");
+        test_urlescape_one("foo\tfoo\aqux", "foo%09foo%07qux");
+        test_urlescape_one("müffel", "m%C3%BCffel");
+        test_urlescape_one("AZaz09-._~", "AZaz09-._~");
+        test_urlescape_one("a b", "a%20b");
+        test_urlescape_one("a/b?c#d%e", "a%2Fb%3Fc%23d%25e");
+        test_urlescape_one("disk\\x2fby-id", "disk%5Cx2fby-id");
+        test_urlescape_one("ä", "%C3%A4");
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);
