@@ -1462,6 +1462,44 @@ testcase_restart() {
     done
 }
 
+testcase_display_set_class() {
+    local uid light incomplete path
+
+    uid=$(id -u logind-test-user)
+
+    trap 'systemctl stop user-display-light.service user-display-incomplete.service; cleanup_session' RETURN
+    cleanup_session
+
+    # Start the user's service manager first: if SetClass started it, the session of the service manager
+    # would elect the display as well.
+    systemctl start "user@$uid.service"
+
+    # A "user-light" session may be the user's display, but a "user" session is preferred over it. A
+    # "user-incomplete" session is never the display, until it is upgraded to "user".
+    systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS=user-light -u logind-test-user \
+                --unit=user-display-light.service sleep infinity
+    systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS=user-incomplete -u logind-test-user \
+                --unit=user-display-incomplete.service sleep infinity
+
+    light=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "user-light" { print $1 }')
+    incomplete=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "user-incomplete" { print $1 }')
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$light"
+
+    path=$(busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+                  GetSession s "$incomplete" | jq -r '.data[0]')
+    busctl call org.freedesktop.login1 "$path" org.freedesktop.login1.Session SetClass s user
+
+    # The upgraded session is now the display, and the state files say so, so that it stays the display
+    # when logind is restarted.
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$incomplete"
+    grep -x "DISPLAY=$incomplete" "/run/systemd/users/$uid" >/dev/null
+    grep -x "IS_DISPLAY=1" "/run/systemd/sessions/$incomplete" >/dev/null
+    grep -x "IS_DISPLAY=0" "/run/systemd/sessions/$light" >/dev/null
+
+    systemctl restart systemd-logind.service
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$incomplete"
+}
+
 testcase_inhibit_default() {
     local mode what inhibitor_out
     local -a args
