@@ -3907,19 +3907,27 @@ static int verity_partition(
                         return log_debug_errno(r, "Failed to activate verity device %s: %m", node);
 
         check:
-                /* To avoid races, disable automatic removal on umount while setting up the new device. Restore it on failure. */
+                /* To avoid races, disable automatic removal on umount while setting up the new device.
+                 * Restore it on failure. */
                 r = dm_deferred_remove_cancel(name);
-                /* -EBUSY and -ENXIO: the device has already been removed or being removed. We cannot
-                 * use the device, try to open again. See target_message() in drivers/md/dm-ioctl.c
-                 * and dm_cancel_deferred_remove() in drivers/md/dm.c */
-                if (IN_SET(r, -EBUSY, -ENXIO))
+                if (r == -ENXIO)
+                        /* The device has already been removed or is being removed. We cannot use the device,
+                         * try to open again. See target_message() in drivers/md/dm-ioctl.c and
+                         * dm_cancel_deferred_remove() in drivers/md/dm.c */
                         goto try_again;
-                if (r < 0)
+                if (r == -EBUSY)
+                        /* The device is either being removed right now, or it is in a transitional state
+                         * because another process is setting it up, in which case it may still be reusable.
+                         * Check if the device can be reused anyway; if it is really going away,
+                         * crypt_init_by_name() in verity_can_reuse() below reports that and we try again. */
+                        log_debug_errno(r, "Failed to disable automated deferred removal for verity device %s, ignoring: %m", node);
+                else if (r < 0)
                         return log_debug_errno(r, "Failed to disable automated deferred removal for verity device %s: %m", node);
-
-                restore_deferred_remove = strdup(name);
-                if (!restore_deferred_remove)
-                        return log_oom_debug();
+                else {
+                        restore_deferred_remove = strdup(name);
+                        if (!restore_deferred_remove)
+                                return log_oom_debug();
+                }
 
                 r = verity_can_reuse(di->loop, verity, name, flags, policy_flags, reuse_unvalidated, &existing_cd);
                 if (r == -ENOKEY && !reuse_unvalidated) {
