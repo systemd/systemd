@@ -343,7 +343,10 @@ int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, u
 
         assert(s);
 
-        /* Parses the value of a "Content-Range:" header of a 206 response, i.e. "bytes START-END/TOTAL"
+        /* Client side: parses the response header a server sends us, see parse_http_range() for the
+         * server side counterpart that parses the request header a client sends.
+         *
+         * Parses the value of a "Content-Range:" header of a 206 response, i.e. "bytes START-END/TOTAL"
          * (RFC 9110, section 14.4). Only the "bytes" unit is supported. TOTAL may be "*" if the server
          * doesn't know it, in which case UINT64_MAX is returned for it. The unsatisfied-range form of 416
          * responses (where the range is replaced by an asterisk) is refused. All return parameters are
@@ -406,3 +409,107 @@ int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, u
                 *ret_total = total;
         return 0;
 }
+
+int parse_http_range(const char *s, uint64_t size, uint64_t *ret_start, uint64_t *ret_length) {
+        _cleanup_free_ char *a = NULL, *b = NULL;
+        uint64_t first, last = UINT64_MAX;
+        size_t n;
+        int r;
+
+        assert(s);
+        assert(ret_start);
+        assert(ret_length);
+
+        /* Server side: parses the request header a client sends us, see parse_content_range() for the
+         * client side counterpart that parses the response header a server sends.
+         *
+         * Parses the value of a "Range:" request header (RFC 9110, section 14.2) against a representation
+         * of the specified size. Only a single range in the "bytes" unit is supported: anything else
+         * (including multiple ranges and malformed values) shall be ignored by the server, as RFC 9110
+         * permits, and the full representation be returned, which is indicated by returning 0 (and a start
+         * of 0 and a length of UINT64_MAX, i.e. everything). Returns > 0 and the range if a satisfiable
+         * range was requested, and -ERANGE if the range is not satisfiable, which the server shall answer
+         * with 416. A suffix range on an empty representation is ignored too. */
+
+        const char *p = startswith_no_case(s, "bytes=");
+        if (!p)
+                goto nope;
+
+        p = skip_leading_chars(p, " \t");
+        n = strspn(p, DIGITS);
+        a = strndup(p, n);
+        if (!a)
+                return -ENOMEM;
+
+        p += n;
+        if (*p != '-')
+                goto nope;
+        p++;
+
+        n = strspn(p, DIGITS);
+        b = strndup(p, n);
+        if (!b)
+                return -ENOMEM;
+
+        p += n;
+        p = skip_leading_chars(p, " \t");
+        if (*p != 0) /* Trailing garbage, or multiple ranges */
+                goto nope;
+
+        if (isempty(a)) {
+                /* A suffix range, i.e. "-N", for the last N bytes */
+                if (isempty(b))
+                        goto nope;
+
+                r = safe_atou64_full(b, 10, &last);
+                if (r == -ERANGE) /* Larger than anything we could have, i.e. everything */
+                        last = UINT64_MAX;
+                else if (r < 0)
+                        goto nope;
+
+                if (last == 0)
+                        return -ERANGE;
+
+                /* RFC 9110, section 14.1.1 considers a non-zero suffix range satisfiable for an empty
+                 * representation, but it cannot be expressed in a "Content-Range:" header, hence ignore
+                 * the range, and return the (empty) representation as a whole */
+                if (size == 0)
+                        goto nope;
+
+                last = MIN(last, size);
+                *ret_start = size - last;
+                *ret_length = last;
+                return 1;
+        }
+
+        r = safe_atou64_full(a, 10, &first);
+        if (r == -ERANGE) /* Beyond anything we could have */
+                return -ERANGE;
+        if (r < 0)
+                goto nope;
+
+        if (!isempty(b)) {
+                r = safe_atou64_full(b, 10, &last);
+                if (r == -ERANGE)
+                        last = UINT64_MAX;
+                else if (r < 0)
+                        goto nope;
+
+                if (last < first) /* Invalid, hence to be ignored */
+                        goto nope;
+        }
+
+        if (first >= size)
+                return -ERANGE;
+
+        last = MIN(last, size - 1);
+        *ret_start = first;
+        *ret_length = last - first + 1;
+        return 1;
+
+nope:
+        *ret_start = 0;
+        *ret_length = UINT64_MAX;
+        return 0;
+}
+

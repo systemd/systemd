@@ -128,6 +128,103 @@ TEST(parse_content_range) {
         ASSERT_ERROR(parse_content_range("bytes 0-1/18446744073709551616", &start, &end, &total), ERANGE);
 }
 
+TEST(parse_http_range) {
+        uint64_t start, length;
+
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, 10U);
+
+        /* Open ended, and clamped to the size */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=90-", 100, &start, &length));
+        ASSERT_EQ(start, 90U);
+        ASSERT_EQ(length, 10U);
+        ASSERT_OK_POSITIVE(parse_http_range("Bytes=50-1000", 100, &start, &length));
+        ASSERT_EQ(start, 50U);
+        ASSERT_EQ(length, 50U);
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=99-18446744073709551616", 100, &start, &length));
+        ASSERT_EQ(start, 99U);
+        ASSERT_EQ(length, 1U);
+
+        /* Suffix ranges */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=-10", 100, &start, &length));
+        ASSERT_EQ(start, 90U);
+        ASSERT_EQ(length, 10U);
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=-1000", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, 100U);
+
+        /* Optional whitespace, leading zeros (always decimal) */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes= 010-019 ", 100, &start, &length));
+        ASSERT_EQ(start, 10U);
+        ASSERT_EQ(length, 10U);
+
+        /* Not satisfiable, the return parameters must be left untouched */
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=100-", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=100-200", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=-0", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=0-0", 0, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=18446744073709551616-", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+
+        /* To be ignored: other units, multiple ranges, malformed values, suffix ranges on empty
+         * representations. Everything is returned then. */
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=-5", 0, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("items=0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0-9,20-29", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=9-0", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=-", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=+0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0-9x", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes 0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+}
+
 TEST(http_field_name_is_valid) {
         ASSERT_TRUE(http_field_name_is_valid("Authorization"));
         ASSERT_TRUE(http_field_name_is_valid("X-Foo-Bar"));
