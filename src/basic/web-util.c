@@ -515,6 +515,38 @@ nope:
         return 0;
 }
 
+void fputs_html_escaped(const char *s, FILE *f) {
+        assert(s);
+        assert(f);
+
+        for (const char *p = s; *p; p++)
+                switch (*p) {
+
+                case '&':
+                        fputs("&amp;", f);
+                        break;
+
+                case '<':
+                        fputs("&lt;", f);
+                        break;
+
+                case '>':
+                        fputs("&gt;", f);
+                        break;
+
+                case '"':
+                        fputs("&quot;", f);
+                        break;
+
+                case '\'':
+                        fputs("&#39;", f);
+                        break;
+
+                default:
+                        fputc(*p, f);
+                }
+}
+
 char* urlescape(const char *s) {
         POINTER_MAY_BE_NULL(s);
         size_t l = strlen_ptr(s);
