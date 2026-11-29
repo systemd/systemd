@@ -10,13 +10,29 @@ executables += [
                         'storagetm.c',
                         'storagetm-http.c',
                         'storagetm-nvme.c',
+                        'storagetm-nvme-tls.c',
                         'storagetm-pin.c',
                 ),
-                'export' : files('storagetm-pin.c'),
+                'export' : files(
+                        'storagetm-nvme.c',
+                        'storagetm-nvme-tls.c',
+                        'storagetm-pin.c',
+                ),
                 'dependencies' : [
                         libmicrohttpd_cflags,
                         libopenssl_cflags,
                 ],
+        },
+        test_template + {
+                'sources' : files('test-storagetm-nvme-tls.c'),
+                'import' : ['systemd-storagetm'],
+                'conditions' : ['ENABLE_STORAGETM'],
+                'dependencies' : libopenssl_cflags,
+        },
+        test_template + {
+                'sources' : files('test-storagetm-nvme.c'),
+                'import' : ['systemd-storagetm'],
+                'conditions' : ['ENABLE_STORAGETM'],
         },
         test_template + {
                 'sources' : files('test-storagetm-pin.c'),
