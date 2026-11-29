@@ -915,6 +915,57 @@ static int write_zeroes(int fd, uint64_t offset, uint64_t size) {
         return 0;
 }
 
+int get_inode_size_stat(int fd, const struct stat *st, uint64_t *ret) {
+        int r;
+
+        assert(fd >= 0);
+        assert(st);
+        assert(ret);
+
+        /* Returns the size of a regular file or block device, or the length of the target of a symlink
+         * (which requires an O_PATH|O_NOFOLLOW fd), without changing the file offset. Returns -ENOTTY for
+         * other inode types. Expects that 'st' has been filled in by fstat() on 'fd' already. */
+
+        switch (st->st_mode & S_IFMT) {
+
+        case S_IFREG:
+                if (st->st_size < 0)
+                        return -EINVAL;
+
+                *ret = (uint64_t) st->st_size;
+                return 0;
+
+        case S_IFBLK:
+                return blockdev_get_device_size(fd, ret);
+
+        case S_IFLNK: {
+                /* Don't trust st_size here, some file systems (e.g. procfs) report zero for symlinks */
+                _cleanup_free_ char *target = NULL;
+                r = readlinkat_malloc(fd, /* p= */ NULL, &target);
+                if (r < 0)
+                        return r;
+
+                *ret = strlen(target);
+                return 0;
+        }
+
+        default:
+                return -ENOTTY;
+        }
+}
+
+int get_inode_size(int fd, uint64_t *ret) {
+        struct stat st;
+
+        assert(fd >= 0);
+        assert(ret);
+
+        if (fstat(fd, &st) < 0)
+                return -errno;
+
+        return get_inode_size_stat(fd, &st, ret);
+}
+
 int blockdev_zero_out(int fd, uint64_t offset, uint64_t size) {
         struct stat st;
         uint32_t ssz;
