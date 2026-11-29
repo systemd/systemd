@@ -575,6 +575,20 @@ is suppressed by default.
   definitions (e.g. `systemd-sysupdate --definitions=…`), or for testing.
   Has no effect when signature verification is disabled.
 
+* `$SYSTEMD_PULL_PINNED_PUBLIC_KEY` — takes one or more public key pins,
+  separated by `;`, each in the format `sha256//` followed by the Base64
+  encoded SHA256 digest of the DER encoded SubjectPublicKeyInfo of the
+  server's key (i.e. the format curl's `--pinnedpubkey` switch accepts). If
+  set, HTTPS servers are authenticated by their public key instead of via
+  the usual certificate validation: the certificate chain and the host name
+  it is issued for are not validated. Downloads from anything but HTTPS URLs
+  are refused while this is set, as they cannot be authenticated that way.
+  This is useful for downloading from servers with ephemeral self-signed
+  certificates, such as `systemd-storagetm` with `--http=yes`, which shows
+  the pin of its key on screen. Since this is also used by every tool that
+  downloads via `systemd-pull` (such as `systemd-manifest acquire`), it
+  applies to these too.
+
 `systemd-dissect`, `systemd-nspawn` and all other tools that may operate on
 disk images with `--image=` or similar:
 
