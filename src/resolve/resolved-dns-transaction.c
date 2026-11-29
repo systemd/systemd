@@ -3245,6 +3245,23 @@ static int dns_transaction_validate_dnskey_by_ds(DnsTransaction *t) {
         return 0;
 }
 
+static int dns_transaction_ds_requires_rrsig(DnsTransaction *dt) {
+        int r;
+
+        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
+                return false;
+
+        r = dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+        if (r != 0)
+                return r;
+
+        r = dnssec_nsec_proves_insecure_delegation(dt->answer, dns_transaction_key(dt));
+        if (r < 0)
+                return r;
+
+        return r == 0;
+}
+
 static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *rr) {
         int r;
 
@@ -3290,14 +3307,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        /* We found a DS transactions for the SOA/NS
-                         * RRs we are looking at. If it discovered signed DS
-                         * RRs, then we need to be signed, too. */
-
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 /* We found nothing that proves this is safe to leave
@@ -3346,12 +3356,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        /* We expect this to be signed when the DS record exists, and don't expect it to be
-                         * signed when the DS record is proven not to exist. */
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 return true;
@@ -3374,12 +3379,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        /* We expect this to be signed when the DS record exists, and don't expect it to be
-                         * signed when the DS record is proven not to exist. */
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 return true;
@@ -3498,12 +3498,7 @@ static int dns_transaction_requires_nsec(DnsTransaction *t) {
                 if (r == 0)
                         continue;
 
-                if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                        return false;
-
-                /* We expect this to be signed when the DS record exists, and don't expect it to be signed
-                 * when the DS record is proven not to exist. */
-                return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                return dns_transaction_ds_requires_rrsig(dt);
         }
 
         /* If in doubt, require NSEC/NSEC3 */
@@ -3564,12 +3559,12 @@ static int dns_transaction_dnskey_authenticated(DnsTransaction *t, DnsResourceRe
                                         continue;
 
                                 /* OK, we found an auxiliary DS lookup. If that lookup is authenticated and
-                                 * non-zero, we won! */
+                                 * has a DS RR, we won! An authenticated lookup that has none only lets us
+                                 * conclude that the key is not expected if it proves an insecure delegation.
+                                 * The mere lack of a DS RR also holds for names that aren't delegations, and
+                                 * an RRSIG can name any such name as its signer. */
 
-                                if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                        return false;
-
-                                return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                                return dns_transaction_ds_requires_rrsig(dt);
                         }
                 }
         }
