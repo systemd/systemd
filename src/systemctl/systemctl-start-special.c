@@ -176,14 +176,16 @@ static int load_kexec_kernel(void) {
                 }
         }
 
-        log_debug_errno(saved_errno, "kexec_file_load() failed, falling back to " KEXEC " binary: %m");
+        log_debug_errno(saved_errno, "kexec_file_load() failed, falling back to kexec binary: %m");
 #endif
 
         /* Fall back to kexec binary for architectures without kexec_file_load() or when the
          * syscall fails (e.g. the kernel's kexec handler doesn't support this image format
          * but kexec-tools might via the older kexec_load() code path). */
-        if (access(KEXEC, X_OK) < 0)
-                return log_error_errno(errno, KEXEC " is not available: %m");
+        _cleanup_free_ char *kexec = NULL;
+        r = find_executable("kexec", &kexec);
+        if (r < 0)
+                return log_error_errno(r, "kexec binary is not available: %m");
 
         r = pidref_safe_fork(
                         "(kexec)",
@@ -193,7 +195,7 @@ static int load_kexec_kernel(void) {
                 return r;
         if (r == 0) {
                 const char* const args[] = {
-                        KEXEC,
+                        kexec,
                         "--load", kernel,
                         "--append", options,
                         initrd ? "--initrd" : NULL, initrd,
