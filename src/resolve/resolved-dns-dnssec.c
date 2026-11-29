@@ -2034,6 +2034,145 @@ int dnssec_nsec_test(DnsAnswer *answer, DnsResourceKey *key, DnssecNsecResult *r
         return 0;
 }
 
+/* Checks whether the answer to the DS query @key contains an authenticated proof that the name is an
+ * insecure delegation, i.e. that it is a delegation without a DS RRset, see RFC 4035, Section 5.2 and
+ * RFC 6840, Section 4.4.
+ *
+ * Specifically, we must validate either:
+ * - an NSEC or NSEC3 RR that matches the name, has the NS bit set, and has the DS and SOA bits clear.
+ * - an NSEC3 Opt-Out proof, see RFC 5155, Section 8.6.
+ *
+ * Simply lacking a DS RR is not sufficient, as that also holds for names that are not delegations.
+ * Thus, we cannot use that to conclude that data below such a name is allowed to be unsigned.
+ *
+ * Returns > 0 if the delegation is proven to be insecure, and 0 if not. */
+int dnssec_nsec_proves_insecure_delegation(DnsAnswer *answer, DnsResourceKey *key) {
+        _cleanup_free_ char *hashed_domain = NULL;
+        DnsResourceRecord *rr, *zone_rr = NULL;
+        DnssecNsecResult result;
+        DnsAnswerFlags flags;
+        bool authenticated = false;
+        const char *name, *zone;
+        int hashed_size, r;
+
+        assert(key);
+
+        if (key->type != DNS_TYPE_DS)
+                return 0;
+
+        /* First, let the generic NSEC/NSEC3 logic judge this. It makes sure the proof comes from the parent
+         * side of the zone cut, and tells us whether it is authenticated. */
+        r = dnssec_nsec_test(answer, key, &result, &authenticated, /* ttl= */ NULL);
+        if (r < 0)
+                return r;
+        if (!authenticated)
+                return 0;
+
+        switch (result) {
+
+        case DNSSEC_NSEC_OPTOUT:
+                return 1;
+
+        case DNSSEC_NSEC_NODATA:
+                break;
+
+        default:
+                return 0;
+        }
+
+        /* So there is an authenticated NODATA proof. Now check that it is for a delegation. */
+        name = dns_resource_key_name(key);
+
+        DNS_ANSWER_FOREACH_FLAGS(rr, flags, answer) {
+                if (rr->key->class != key->class || rr->key->type != DNS_TYPE_NSEC)
+                        continue;
+
+                /* Skip the same NSEC RRs dnssec_nsec_test() skips when it looks for a direct match, so that
+                 * we judge the RR it based its verdict on: those expanded from a wildcard, or whose
+                 * signature we have not seen. */
+                r = dns_resource_record_is_synthetic(rr);
+                if (r == -ENODATA)
+                        continue;
+                if (r < 0)
+                        return r;
+                if (r > 0)
+                        continue;
+
+                r = dns_name_equal(dns_resource_key_name(rr->key), name);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        continue;
+
+                /* We want the NSEC RR from the parent. If the server sent us the one of the child zone, it
+                 * is not for us, and the one from the parent may still follow. */
+                if (bitmap_isset(rr->nsec.types, DNS_TYPE_SOA))
+                        continue;
+
+                if (!FLAGS_SET(flags, DNS_ANSWER_AUTHENTICATED))
+                        continue;
+
+                return bitmap_isset(rr->nsec.types, DNS_TYPE_NS) && !bitmap_isset(rr->nsec.types, DNS_TYPE_DS);
+        }
+
+        /* No matching NSEC, let's see if there is a matching NSEC3. First, find the zone name and the NSEC3
+         * parameters, as dnssec_test_nsec3() does. */
+        zone = name;
+        for (;;) {
+                DNS_ANSWER_FOREACH_FLAGS(rr, flags, answer) {
+                        r = nsec3_is_good(rr, /* nsec3= */ NULL);
+                        if (r < 0)
+                                return r;
+                        if (r == 0)
+                                continue;
+
+                        r = dns_name_equal_skip(dns_resource_key_name(rr->key), 1, zone);
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                zone_rr = rr;
+                                goto found_zone;
+                        }
+                }
+
+                r = dns_name_parent(&zone);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return 0;
+        }
+
+found_zone:
+        hashed_size = nsec3_hashed_domain_make(zone_rr, name, zone, &hashed_domain);
+        if (hashed_size < 0)
+                return hashed_size;
+
+        DNS_ANSWER_FOREACH_FLAGS(rr, flags, answer) {
+                r = nsec3_is_good(rr, zone_rr);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        continue;
+
+                if (!FLAGS_SET(flags, DNS_ANSWER_AUTHENTICATED))
+                        continue;
+                if (rr->nsec3.next_hashed_name_size != (size_t) hashed_size)
+                        continue;
+
+                r = dns_name_equal(dns_resource_key_name(rr->key), hashed_domain);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        continue;
+
+                return bitmap_isset(rr->nsec3.types, DNS_TYPE_NS) &&
+                                !bitmap_isset(rr->nsec3.types, DNS_TYPE_DS) &&
+                                !bitmap_isset(rr->nsec3.types, DNS_TYPE_SOA);
+        }
+
+        return 0;
+}
+
 static int dnssec_nsec_test_enclosed(DnsAnswer *answer, uint16_t type, const char *name, const char *zone, bool *authenticated) {
         DnsResourceRecord *rr;
         DnsAnswerFlags flags;
@@ -2320,6 +2459,11 @@ int dnssec_nsec3_hash(DnsResourceRecord *nsec3, const char *name, void *ret) {
 }
 
 int dnssec_nsec_test(DnsAnswer *answer, DnsResourceKey *key, DnssecNsecResult *result, bool *authenticated, uint32_t *ttl) {
+
+        return -EOPNOTSUPP;
+}
+
+int dnssec_nsec_proves_insecure_delegation(DnsAnswer *answer, DnsResourceKey *key) {
 
         return -EOPNOTSUPP;
 }
