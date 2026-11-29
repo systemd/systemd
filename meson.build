@@ -783,18 +783,11 @@ ln_s = ln.full_path() + ' -frsT -- "${DESTDIR:-}@0@" "${DESTDIR:-}@1@"'
 # If -Dxxx-path option is found, use that. Otherwise, use the default from the
 # middle column; a full path is used directly, a relative path is converted to
 # /usr/bin/foo or /usr/sbin/foo, depending on whether split-bin is enabled.
-progs = [['quotaon',     'quotaon'                           ],
-         ['quotacheck',  'quotacheck'                        ],
-         ['kmod',        '/usr/bin/kmod'                     ],
-         ['kexec',       'kexec'                             ],
-         ['sulogin',     'sulogin'                           ],
+progs = [['sulogin',     'sulogin'                           ],
          ['swapon',      'swapon'                            ],
          ['swapoff',     'swapoff'                           ],
-         ['agetty',      'agetty'                            ],
          ['mount',       '/usr/bin/mount',                   'MOUNT_PATH'],
          ['umount',      '/usr/bin/umount',                  'UMOUNT_PATH'],
-         ['loadkeys',    '/usr/bin/loadkeys',                'KBD_LOADKEYS'],
-         ['setfont',     '/usr/bin/setfont',                 'KBD_SETFONT'],
          ['nologin',     'nologin'                           ],
          ['sftp-server', '/usr/libexec/openssh/sftp-server', 'SFTP_SERVER'],
         ]

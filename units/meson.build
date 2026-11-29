@@ -18,8 +18,8 @@ units = [
           'conditions' : ['ENABLE_CLONESETUP'],
           'symlinks' : ['sysinit.target.wants/'],
         },
-        { 'file' : 'console-getty.service.in' },
-        { 'file' : 'container-getty@.service.in' },
+        { 'file' : 'console-getty.service' },
+        { 'file' : 'container-getty@.service' },
         {
           'file' : 'cryptsetup-pre.target',
           'conditions' : ['HAVE_LIBCRYPTSETUP'],
@@ -50,7 +50,7 @@ units = [
           'file' : 'getty.target',
           'symlinks' : ['multi-user.target.wants/'],
         },
-        { 'file' : 'getty@.service.in' },
+        { 'file' : 'getty@.service' },
         {
           'file' : 'graphical.target',
           'symlinks' : ['default.target'] + (runlevels ? ['runlevel5.target'] : []),
@@ -126,7 +126,7 @@ units = [
         },
         { 'file' : 'kexec.target' },
         {
-          'file' : 'kmod-static-nodes.service.in',
+          'file' : 'kmod-static-nodes.service',
           'conditions' : ['HAVE_KMOD', 'ENABLE_TMPFILES'],
           'symlinks' : ['sysinit.target.wants/'],
         },
@@ -180,11 +180,11 @@ units = [
           'conditions' : ['ENABLE_BINFMT'],
         },
         {
-          'file' : 'quotaon@.service.in',
+          'file' : 'quotaon@.service',
           'conditions' : ['ENABLE_QUOTACHECK'],
         },
         {
-          'file' : 'quotaon-root.service.in',
+          'file' : 'quotaon-root.service',
           'conditions' : ['ENABLE_QUOTACHECK'],
         },
         {
@@ -214,7 +214,7 @@ units = [
           'symlinks' : runlevels ? ['runlevel1.target'] : [],
         },
         { 'file' : 'rpcbind.target' },
-        { 'file' : 'serial-getty@.service.in' },
+        { 'file' : 'serial-getty@.service' },
         { 'file' : 'shutdown.target' },
         { 'file' : 'sigpwr.target' },
         {
