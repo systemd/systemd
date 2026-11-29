@@ -52,7 +52,6 @@ option('build-static', type : 'boolean', value : false,
        description : 'build static versions of supported binaries')
 
 # Paths to programs
-option('agetty-path', type : 'string', description : 'path to agetty')
 option('localegen-path', type : 'string', value : '',
        description : 'absolute path to the locale-gen binary in case the system is using locale-gen')
 option('mount-path', type : 'string', description : 'path to mount')
