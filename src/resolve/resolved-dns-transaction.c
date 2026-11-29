@@ -3100,6 +3100,23 @@ static int dns_transaction_validate_dnskey_by_ds(DnsTransaction *t) {
         return 0;
 }
 
+static int dns_transaction_ds_requires_rrsig(DnsTransaction *dt) {
+        int r;
+
+        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
+                return false;
+
+        r = dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+        if (r != 0)
+                return r;
+
+        r = dnssec_nsec_proves_insecure_delegation(dt->answer, dns_transaction_key(dt));
+        if (r < 0)
+                return r;
+
+        return r == 0;
+}
+
 static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *rr) {
         int r;
 
@@ -3145,14 +3162,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        /* We found a DS transactions for the SOA/NS
-                         * RRs we are looking at. If it discovered signed DS
-                         * RRs, then we need to be signed, too. */
-
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 /* We found nothing that proves this is safe to leave
@@ -3201,12 +3211,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        /* We expect this to be signed when the DS record exists, and don't expect it to be
-                         * signed when the DS record is proven not to exist. */
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 return true;
@@ -3229,12 +3234,7 @@ static int dns_transaction_requires_rrsig(DnsTransaction *t, DnsResourceRecord *
                         if (r == 0)
                                 continue;
 
-                        if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                                return false;
-
-                        /* We expect this to be signed when the DS record exists, and don't expect it to be
-                         * signed when the DS record is proven not to exist. */
-                        return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                        return dns_transaction_ds_requires_rrsig(dt);
                 }
 
                 return true;
@@ -3353,12 +3353,7 @@ static int dns_transaction_requires_nsec(DnsTransaction *t) {
                 if (r == 0)
                         continue;
 
-                if (!FLAGS_SET(dt->answer_query_flags, SD_RESOLVED_AUTHENTICATED))
-                        return false;
-
-                /* We expect this to be signed when the DS record exists, and don't expect it to be signed
-                 * when the DS record is proven not to exist. */
-                return dns_answer_match_key(dt->answer, dns_transaction_key(dt), /* ret_flags= */ NULL);
+                return dns_transaction_ds_requires_rrsig(dt);
         }
 
         /* If in doubt, require NSEC/NSEC3 */
