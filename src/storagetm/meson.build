@@ -6,6 +6,9 @@ executables += [
                 'conditions' : [
                         'ENABLE_STORAGETM',
                 ],
-                'sources' : files('storagetm.c'),
+                'sources' : files(
+                        'storagetm.c',
+                        'storagetm-nvme.c',
+                ),
         },
 ]
