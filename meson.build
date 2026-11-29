@@ -785,7 +785,6 @@ ln_s = ln.full_path() + ' -frsT -- "${DESTDIR:-}@0@" "${DESTDIR:-}@1@"'
 # /usr/bin/foo or /usr/sbin/foo, depending on whether split-bin is enabled.
 progs = [['quotaon',     'quotaon'                           ],
          ['quotacheck',  'quotacheck'                        ],
-         ['kmod',        '/usr/bin/kmod'                     ],
          ['kexec',       'kexec'                             ],
          ['sulogin',     'sulogin'                           ],
          ['swapon',      'swapon'                            ],
