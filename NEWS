@@ -373,6 +373,13 @@ CHANGES WITH 263 in spe:
           RestrictNamespaces=mnt to their unit file. systemd-importd.service is
           one such service and has been updated accordingly.
 
+        * The meson options -Dagetty-path=, -Dkexec-path=, -Dkmod-path=,
+          -Dloadkeys-path=, -Dquotacheck-path=, -Dquotaon-path= and
+          -Dsetfont-path= have been deprecated and are ignored. They will be
+          removed in a future release. The respective binaries are now looked
+          up at runtime from the exec search path instead of being
+          hardcoded at build time.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels

@@ -8,15 +8,17 @@
 #  (at your option) any later version.
 
 [Unit]
-Description=Create List of Static Device Nodes
-Documentation=man:kmod(8)
+Description=Enable Root File System Quotas
+Documentation=man:quotaon(8)
+
+ConditionPathExists=!/etc/initrd-release
+
 DefaultDependencies=no
-Before=sysinit.target systemd-tmpfiles-setup-dev-early.service
-ConditionCapability=CAP_SYS_MODULE
-ConditionFileNotEmpty=/lib/modules/%v/modules.devname
-ConditionPathExists={{KMOD}}
+After=systemd-quotacheck-root.service
+Before=local-fs.target shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart={{KMOD}} static-nodes --format=tmpfiles --output=/run/tmpfiles.d/static-nodes.conf
+ExecStart=quotaon -ug /
