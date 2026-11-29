@@ -870,7 +870,104 @@ static bool dns_transaction_dnssec_is_live(DnsTransaction *t) {
         return false;
 }
 
+static int dns_transaction_request_dnssec_rr_full(DnsTransaction *t, DnsResourceKey *key, DnsTransaction **ret);
+
+typedef enum FailedDsVerdict {
+        FAILED_DS_FATAL,         /* Nothing proves that the failed DS lookup is irrelevant */
+        FAILED_DS_IRRELEVANT,    /* An ancestor delegation is proven to be insecure */
+        FAILED_DS_PENDING,       /* An ancestor DS lookup we need for the verdict is still running */
+        FAILED_DS_NEED_ANCESTOR, /* The ancestor DS lookup returned in ret_ancestor still has to be started */
+} FailedDsVerdict;
+
+static int dns_transaction_judge_failed_ds(
+                DnsTransaction *t, DnsTransaction *failed, DnsResourceKey **ret_ancestor) {
+        char key_str[DNS_RESOURCE_KEY_STRING_MAX];
+        const char *name;
+        int r;
+
+        assert(t);
+        assert(failed);
+        assert(dns_transaction_key(failed)->type == DNS_TYPE_DS);
+        assert(ret_ancestor);
+        *ret_ancestor = NULL;
+
+        /* The lookup of a DS RR failed in a way we can't ignore. That is only fatal if the DS RR might
+         * actually matter. If, somewhere above the name in question, an authenticated proof shows that a
+         * delegation has no DS RR (RFC 4035, Section 5.2, RFC 6840, Section 4.4), then everything below that
+         * delegation is insecure, and whether the lookup further down works is irrelevant.
+         *
+         * We walk up the names, nearest first, and look at the DS lookups for them. Anything we can't
+         * conclusively establish is fatal, i.e. the failure is only ignored given a positive proof. This
+         * function has no side effects, if a lookup is missing, it is returned in ret_ancestor and
+         * the caller has to start it. */
+
+        name = dns_resource_key_name(dns_transaction_key(failed));
+
+        for (;;) {
+                _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+                DnsTransaction *aux = NULL, *dt;
+
+                r = dns_name_parent(&name);
+                if (r < 0)
+                        return r;
+                if (r == 0 || dns_name_is_root(name))
+                        /* We reached the root, whose DS is the trust anchor, hence nothing proved the chain
+                         * to be insecure. */
+                        return FAILED_DS_FATAL;
+
+                key = dns_resource_key_new(dns_transaction_key(failed)->class, DNS_TYPE_DS, name);
+                if (!key)
+                        return -ENOMEM;
+
+                SET_FOREACH(dt, t->dnssec_transactions) {
+                        r = dns_resource_key_equal(dns_transaction_key(dt), key);
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                aux = dt;
+                                break;
+                        }
+                }
+
+                if (!aux) {
+                        *ret_ancestor = TAKE_PTR(key);
+                        return FAILED_DS_NEED_ANCESTOR;
+                }
+
+                if (DNS_TRANSACTION_IS_LIVE(aux->state))
+                        return FAILED_DS_PENDING;
+
+                if (aux->state != DNS_TRANSACTION_SUCCESS)
+                        continue;
+
+                /* If there is a DS RR, the delegation is not insecure (or at least not proven to be). */
+                DnsAnswerFlags flags;
+                r = dns_answer_match_key(aux->answer, key, &flags);
+                if (r < 0)
+                        return r;
+                if (r > 0 && FLAGS_SET(flags, DNS_ANSWER_AUTHENTICATED))
+                        return FAILED_DS_FATAL;
+
+                r = dnssec_nsec_proves_insecure_delegation(aux->answer, key);
+                if (IN_SET(r, -EBADMSG, -EOPNOTSUPP))
+                        return FAILED_DS_FATAL;
+                if (r < 0)
+                        return r;
+                if (r > 0) {
+                        log_debug("Ignoring failed auxiliary lookup %s, as the DS lookup %s proves an insecure delegation.",
+                                  dns_resource_key_to_string(
+                                                  dns_transaction_key(failed), key_str, sizeof(key_str)),
+                                  strna(dns_resource_key_name(key)));
+                        return FAILED_DS_IRRELEVANT;
+                }
+
+                /* There is no DS RR here, but this isn't a delegation (an empty non-terminal, or a name
+                 * within a zone). That says nothing about the delegations further up, so keep going. */
+        }
+}
+
 static int dns_transaction_dnssec_ready(DnsTransaction *t) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ancestor = NULL;
         DnsTransaction *dt;
         int r;
 
@@ -892,7 +989,7 @@ static int dns_transaction_dnssec_ready(DnsTransaction *t) {
                 case DNS_TRANSACTION_RCODE_FAILURE:
                         if (!IN_SET(dt->answer_rcode, DNS_RCODE_NXDOMAIN, DNS_RCODE_SERVFAIL)) {
                                 log_debug("Auxiliary DNSSEC RR query failed with rcode=%s.", FORMAT_DNS_RCODE(dt->answer_rcode));
-                                goto fail;
+                                goto aux_failed;
                         }
 
                         /* Fall-through: NXDOMAIN/SERVFAIL is good enough for us. This is because some DNS servers
@@ -932,12 +1029,74 @@ static int dns_transaction_dnssec_ready(DnsTransaction *t) {
 
                 default:
                         log_debug("Auxiliary DNSSEC RR query failed with %s", dns_transaction_state_to_string(dt->state));
+                        goto aux_failed;
+                }
+
+                continue;
+
+        aux_failed:
+                /* A failed DS lookup is not fatal if an ancestor delegation is proven to be insecure. */
+                if (dt->state == DNS_TRANSACTION_ABORTED || dns_transaction_key(dt)->type != DNS_TYPE_DS)
+                        goto fail;
+
+                r = dns_transaction_judge_failed_ds(t, dt, &ancestor);
+                if (r < 0)
+                        return r;
+
+                switch (r) {
+
+                case FAILED_DS_IRRELEVANT:
+                        continue;
+
+                case FAILED_DS_PENDING:
+                        return 0;
+
+                case FAILED_DS_NEED_ANCESTOR:
+                        goto request_ancestor;
+
+                default:
                         goto fail;
                 }
         }
 
         /* All is ready, we can go and validate */
         return 1;
+
+request_ancestor: {
+        DnsTransactionState saved_state = t->state;
+        DnsTransaction *aux = NULL;
+
+        /* Start the DS lookup for the next ancestor. Like when we add the initial auxiliary transactions,
+         * pretend to still be pending while doing so, as dns_transaction_notify() ignores transactions in
+         * that state, and we don't want to be re-entered if the new transaction completes immediately. */
+        t->state = DNS_TRANSACTION_PENDING;
+        t->block_gc++;
+        r = dns_transaction_request_dnssec_rr_full(t, ancestor, &aux);
+        t->block_gc--;
+        t->state = saved_state;
+        if (r < 0)
+                return r;
+
+        if (!aux)
+                /* Either a trust anchor provides a DS RR for the ancestor (so this is a secure entry
+                 * point), or the lookup would be cyclic. Either way nothing excuses the failure. */
+                goto fail;
+
+        if (DNS_TRANSACTION_IS_LIVE(aux->state)) {
+                if (t->state == DNS_TRANSACTION_PENDING) {
+                        /* Same as dns_transaction_process_reply() does when it adds auxiliary transactions */
+                        t->state = DNS_TRANSACTION_VALIDATING;
+                        dns_transaction_close_connection(t, /* use_graveyard= */ true);
+                        dns_transaction_stop_timeout(t);
+                }
+
+                return 0;
+        }
+
+        /* The ancestor lookup already completed, evaluate again. Each round adds one more name, hence this
+         * terminates. */
+        return dns_transaction_dnssec_ready(t);
+}
 
 fail:
         /* Some auxiliary DNSSEC transaction failed for some reason. Maybe we learned something about the
