@@ -1130,4 +1130,166 @@ TEST(dns_transaction_failed_ds_parent_unauthenticated_ds_grandparent_unauthentic
                         /* expect_insecure= */ false);
 }
 
+TEST(dns_transaction_ds_nodata_not_a_delegation) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t, *ds;
+
+        /* www.example.com has no DS record, but the authenticated NSEC
+         * proof shows that it is not a delegation (NS is absent).
+         * Consequently, the unsigned A RRset must still require an RRSIG. */
+        transaction_env_setup(&env, DNSSEC_YES);
+        env.server->verified_feature_level = level_do;
+        env.server->possible_feature_level = level_do;
+
+        answer = make_nsec_answer(
+                        "www.example.com",
+                        (const uint16_t[]){
+                                        DNS_TYPE_A,
+                                        DNS_TYPE_RRSIG,
+                                        DNS_TYPE_NSEC,
+                        },
+                        3,
+                        /* authenticated= */ true);
+
+        ds = make_cached_ds_lookup(
+                        &env,
+                        "www.example.com",
+                        answer,
+                        /* authenticated= */ true);
+
+        transaction_setup_sent(&env, level_do, /* bypass_do= */ -1, &t, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        /* The NSEC proof establishes DS NODATA, but not an insecure
+         * delegation. The unsigned A RRset must therefore be rejected. */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_NO_SIGNATURE);
+
+        ASSERT_TRUE(set_contains(t->dnssec_transactions, ds));
+
+        release_transactions(t, ds);
+}
+
+TEST(dns_transaction_negative_ds_nodata_not_a_delegation) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *ds_answer = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *empty_answer = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t, *ds;
+
+        transaction_env_setup(&env, DNSSEC_YES);
+        env.server->verified_feature_level = level_do;
+        env.server->possible_feature_level = level_do;
+
+        /*
+         * www.example.com is an ordinary name, not a delegation.
+         * The authenticated NSEC proof establishes that it has no DS,
+         * but its bitmap contains A and does not contain NS.
+         */
+        ds_answer = make_nsec_answer(
+                        "www.example.com",
+                        (const uint16_t[]){
+                                        DNS_TYPE_A,
+                                        DNS_TYPE_RRSIG,
+                                        DNS_TYPE_NSEC,
+                        },
+                        3,
+                        /* authenticated= */ true);
+
+        ds = make_cached_ds_lookup(
+                        &env,
+                        "www.example.com",
+                        ds_answer,
+                        /* authenticated= */ true);
+
+        /*
+         * Create an AAAA transaction for www.example.com.
+         * The server returns NODATA without an NSEC/NSEC3 proof.
+         */
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_AAAA, "www.example.com");
+        ASSERT_NOT_NULL(key);
+
+        ASSERT_OK(dns_transaction_new(
+                        &t,
+                        env.scope,
+                        key,
+                        /* bypass= */ NULL,
+                        SD_RESOLVED_NO_NETWORK));
+        ASSERT_NOT_NULL(t);
+
+        /* Keep the transaction around for inspection. */
+        t->block_gc++;
+
+        t->server = dns_server_ref(env.server);
+        t->n_picked_servers = 1;
+        t->current_feature_level = level_do;
+        t->state = DNS_TRANSACTION_PENDING;
+        t->n_attempts = 1;
+
+        ASSERT_OK(dns_packet_new_query(
+                        &t->sent,
+                        DNS_PROTOCOL_DNS,
+                        /* min_alloc_dsize= */ 0,
+                        /* dnssec_checking_disabled= */ true));
+        ASSERT_OK(dns_packet_append_key(
+                        t->sent,
+                        key,
+                        /* flags= */ 0,
+                        /* start= */ NULL));
+        DNS_PACKET_HEADER(t->sent)->qdcount = htobe16(1);
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, level_do));
+        DNS_PACKET_HEADER(t->sent)->id = t->id;
+
+        /*
+         * Construct an empty successful response (NODATA).
+         * There are deliberately no NSEC/NSEC3 records in it.
+         */
+        question = dns_question_new(1);
+        ASSERT_NOT_NULL(question);
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+
+        empty_answer = dns_answer_new(0);
+        ASSERT_NOT_NULL(empty_answer);
+
+        ASSERT_OK(dns_scope_make_reply_packet(
+                        env.scope,
+                        t->id,
+                        DNS_RCODE_SUCCESS,
+                        question,
+                        empty_answer,
+                        /* soa= */ NULL,
+                        /* tentative= */ false,
+                        &reply));
+
+        ASSERT_OK(dns_packet_append_opt(
+                        reply,
+                        DNS_PACKET_UNICAST_SIZE_MAX,
+                        /* edns0_do= */ true,
+                        /* include_rfc6975= */ false,
+                        /* nsid= */ NULL,
+                        DNS_RCODE_SUCCESS,
+                        /* ret_start= */ NULL));
+
+        reply->ipproto = IPPROTO_UDP;
+        reply->family = env.server->family;
+        reply->sender = env.server->address;
+
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        /*
+         * The authenticated DS NODATA response does not prove an
+         * insecure delegation. Therefore the negative AAAA response
+         * must contain authenticated NSEC/NSEC3 proof.
+         */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_NO_SIGNATURE);
+        ASSERT_TRUE(set_contains(t->dnssec_transactions, ds));
+
+        release_transactions(t, ds);
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
