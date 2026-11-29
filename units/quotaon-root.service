@@ -21,4 +21,4 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart={{QUOTAON}} -ug /
+ExecStart=quotaon -ug /
