@@ -53,7 +53,7 @@ option('build-static', type : 'boolean', value : false,
 
 # Paths to programs
 option('agetty-path', type : 'string', description : 'path to agetty')
-option('kexec-path', type : 'string', description : 'path to kexec')
+option('kexec-path', type : 'string', deprecated : true, description : 'unused, kexec is looked up at runtime')
 option('kmod-path', type : 'string', deprecated : true, description : 'unused, kmod is looked up at runtime')
 option('loadkeys-path', type : 'string', description : 'path to loadkeys')
 option('localegen-path', type : 'string', value : '',
