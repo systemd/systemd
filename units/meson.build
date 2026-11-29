@@ -18,8 +18,8 @@ units = [
           'conditions' : ['ENABLE_CLONESETUP'],
           'symlinks' : ['sysinit.target.wants/'],
         },
-        { 'file' : 'console-getty.service.in' },
-        { 'file' : 'container-getty@.service.in' },
+        { 'file' : 'console-getty.service' },
+        { 'file' : 'container-getty@.service' },
         {
           'file' : 'cryptsetup-pre.target',
           'conditions' : ['HAVE_LIBCRYPTSETUP'],
@@ -50,7 +50,7 @@ units = [
           'file' : 'getty.target',
           'symlinks' : ['multi-user.target.wants/'],
         },
-        { 'file' : 'getty@.service.in' },
+        { 'file' : 'getty@.service' },
         {
           'file' : 'graphical.target',
           'symlinks' : ['default.target'] + (runlevels ? ['runlevel5.target'] : []),
@@ -214,7 +214,7 @@ units = [
           'symlinks' : runlevels ? ['runlevel1.target'] : [],
         },
         { 'file' : 'rpcbind.target' },
-        { 'file' : 'serial-getty@.service.in' },
+        { 'file' : 'serial-getty@.service' },
         { 'file' : 'shutdown.target' },
         { 'file' : 'sigpwr.target' },
         {
