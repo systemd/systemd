@@ -29,6 +29,7 @@
 
 static bool arg_quiet = false;
 static bool arg_ask_password = true;
+static bool arg_native_console = false;
 static RuntimeScope arg_runtime_scope = RUNTIME_SCOPE_SYSTEM;
 static char *arg_background = NULL;
 static char *arg_title = NULL;
@@ -236,6 +237,7 @@ static int verb_monitor(int argc, char *argv[], uintptr_t data, void *userdata) 
         _cleanup_close_ int monitor_fd = -EBADF;
         _cleanup_(pty_forward_freep) PTYForward *forward = NULL;
         int r;
+        PTYForwardFlags ptyfwd_flags = 0;
 
         _cleanup_(strv_freep) char **track_buffer = NULL;
         r = monitor_broker_pty(argv[1], &monitor_fd, &track_buffer);
@@ -246,14 +248,17 @@ static int verb_monitor(int argc, char *argv[], uintptr_t data, void *userdata) 
         if (r < 0)
                 return log_error_errno(r, "Failed to get event loop: %m");
 
-        if (!arg_quiet)
+        if (!arg_quiet && !arg_native_console)
                 log_info("Press ^] three times within 1s to disconnect TTY.");
+
+        if (arg_native_console)
+                ptyfwd_flags |= PTY_FORWARD_TRANSPARENT;
 
         STRV_FOREACH(i, track_buffer)
                 printf("%s%s%s\n", ansi_grey(), *i, ansi_normal());
         fflush(stdout);
 
-        r = pty_forward_new(event, monitor_fd, /* flags= */ 0, &forward);
+        r = pty_forward_new(event, monitor_fd, ptyfwd_flags, &forward);
         if (r < 0)
                 return log_error_errno(r, "Failed to create PTY forwarder: %m");
 
@@ -400,6 +405,10 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
                 OPTION_COMMON_NO_ASK_PASSWORD:
                         arg_ask_password = false;
+                        break;
+
+                OPTION('n', "native", NULL, "Disable the quit hotkey sequence, take over the current terminal"):
+                        arg_native_console = true;
                         break;
 
                 OPTION_LONG("system", NULL, "Talk to system PTY broker"):
