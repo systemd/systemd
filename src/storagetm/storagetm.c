@@ -20,12 +20,10 @@
 #include "fd-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
-#include "in-addr-util.h"
 #include "local-addresses.h"
 #include "lock-util.h"
 #include "main-func.h"
 #include "mountpoint-util.h"
-#include "parse-argument.h"
 #include "parse-util.h"
 #include "path-util.h"
 #include "plymouth-util.h"
@@ -36,6 +34,7 @@
 #include "storagetm.h"
 #include "storagetm-http.h"
 #include "storagetm-nvme.h"
+#include "storagetm-nvme-tls.h"
 #include "storagetm-pin.h"
 #include "string-table.h"
 #include "string-util.h"
@@ -44,6 +43,14 @@
 #include "time-util.h"
 #include "udev-util.h"
 #include "verbs.h"
+
+static const char* const nvme_mode_table[_NVME_MODE_MAX] = {
+        [NVME_NO]       = "no",
+        [NVME_YES]      = "yes",
+        [NVME_INSECURE] = "insecure",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING_WITH_BOOLEAN(nvme_mode, NvmeMode, NVME_YES);
 
 static const char* const http_mode_table[_HTTP_MODE_MAX] = {
         [HTTP_NO]       = "no",
@@ -58,7 +65,7 @@ static char *arg_nqn = NULL;
 static int arg_all = 0;
 static HttpMode arg_http = HTTP_YES;
 static uint16_t arg_http_port = 0; /* 0 → default port of the mode */
-static bool arg_nvme = true;
+static NvmeMode arg_nvme = NVME_YES;
 
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_nqn, freep);
@@ -84,11 +91,11 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                         arg_http = m;
 
         } else if (proc_cmdline_key_streq(key, "systemd.storagetm.nvme")) {
-                int b = value ? parse_boolean(value) : true;
-                if (b < 0)
-                        log_warning_errno(b, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
+                NvmeMode m = value ? nvme_mode_from_string(value) : NVME_YES;
+                if (m < 0)
+                        log_warning_errno(m, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
                 else
-                        arg_nvme = b;
+                        arg_nvme = m;
         }
 
         return 0;
@@ -138,11 +145,11 @@ static int parse_argv(int argc, char *argv[]) {
                                 return log_error_errno(r, "Failed to parse --http-port= argument: %s", opts.arg);
                         break;
 
-                OPTION_LONG("nvme", "BOOL",
-                            "Expose devices via NVMe-TCP (default: yes)"):
-                        r = parse_boolean_argument("--nvme=", opts.arg, &arg_nvme);
-                        if (r < 0)
-                                return r;
+                OPTION_LONG("nvme", "BOOL|insecure",
+                            "Expose devices via NVMe-TCP with TLS (default), or unencrypted NVMe-TCP"):
+                        arg_nvme = nvme_mode_from_string(opts.arg);
+                        if (arg_nvme < 0)
+                                return log_error_errno(arg_nvme, "Failed to parse --nvme= argument: %s", opts.arg);
                         break;
 
                 OPTION_LONG("list-devices", NULL,
@@ -181,7 +188,7 @@ static int parse_argv(int argc, char *argv[]) {
         if (arg_http_port == 0)
                 arg_http_port = http_mode_default_port(arg_http);
 
-        if (!arg_nvme && arg_http == HTTP_NO)
+        if (arg_nvme == NVME_NO && arg_http == HTTP_NO)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Neither NVMe-TCP nor HTTP enabled, refusing.");
 
         if (!arg_nqn) {
@@ -220,7 +227,7 @@ static int context_open_flags(Context *c) {
 
         /* Only NVMe-TCP permits writing, HTTP access is read-only. Hence open the devices read-only if
          * NVMe-TCP is off, so that write-protected media can be exposed too. */
-        return (arg_nvme ? O_RDWR : O_RDONLY)|O_NONBLOCK;
+        return (c->nvme == NVME_NO ? O_RDONLY : O_RDWR)|O_NONBLOCK;
 }
 
 static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
@@ -270,14 +277,15 @@ static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_
                 .device_stat = st,
                 .nvme_all_subsystems_fd = -EBADF,
                 .nvme_our_subsystem_fd = -EBADF,
+                .nvme_tls_key = -1,
         };
 
         d->device = strdup(node);
         if (!d->device)
                 return log_oom();
 
-        if (arg_nvme) {
-                r = nvme_subsystem_add(d, arg_nqn, device);
+        if (c->nvme != NVME_NO) {
+                r = nvme_subsystem_add(d, arg_nqn, device, c->nvme_tls_hostnqn ? c->access_pin : NULL, c->nvme_tls_hostnqn);
                 if (r < 0)
                         return r;
         }
@@ -351,6 +359,8 @@ static void context_done(Context *c) {
         /* Free this after the exposed devices, as they are registered with it */
         http_server_done(c);
 
+        nvme_tls_psk_removep(&c->nvme_tls_discovery_key);
+        c->nvme_tls_hostnqn = mfree(c->nvme_tls_hostnqn);
         c->access_pin = erase_and_free(c->access_pin);
 }
 
@@ -423,9 +433,18 @@ static int context_plymouth_report(Context *c) {
 
         _cleanup_free_ char *nvme = NULL;
         NvmePort *port = a->family == AF_INET ? c->ipv4_port : c->ipv6_port;
-        if (port &&
-            asprintf(&nvme, "nvme connect-all -t tcp -a %s -s %" PRIu16, IN_ADDR_TO_STRING(a->family, &a->address), port->portnr) < 0)
-                return log_oom();
+        if (port) {
+                r = nvme_cli_connect_command(
+                                /* subnqn= */ NULL,
+                                a->family,
+                                &a->address,
+                                port->portnr,
+                                port->tls_pin,
+                                port->tls_hostnqn,
+                                &nvme);
+                if (r < 0)
+                        return log_oom();
+        }
 
         _cleanup_free_ char *http = NULL;
         if (c->http_daemon) {
@@ -434,8 +453,8 @@ static int context_plymouth_report(Context *c) {
                         return log_oom();
                 if (r < 0)
                         log_debug_errno(r, "Failed to format HTTP URL for Plymouth, ignoring: %m");
-                else if (c->http_mode == HTTP_YES) {
-                        /* Show the PIN needed for HTTP basic authentication */
+                else if (c->http_mode == HTTP_YES && !(port && port->tls_pin)) {
+                        /* Show the PIN needed for HTTP basic authentication, unless already shown above */
                         if (!strextend(&http, " (PIN: ", c->access_pin, ")"))
                                 return log_oom();
                 }
@@ -610,7 +629,7 @@ static int device_added(Context *c, sd_device *device) {
         r = hashmap_ensure_put(&c->exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
         if (r < 0) {
                 context_unlink_nvme_ports(c, d);
-                return log_error_errno(r, "Failed to add subsystem to hash table: %m");
+                return log_error_errno(r, "Failed to add exposed device to hash table: %m");
         }
 
         exposed_device_report(d, c->ipv4_port, c->ipv6_port);
@@ -745,6 +764,51 @@ static int context_setup_access_pin(Context *c) {
         return 0;
 }
 
+static int context_turn_off_nvme(Context *c, int error, bool http_available) {
+        assert(c);
+        assert(error < 0);
+
+        if (!http_available)
+                return log_error_errno(error, "TLS support for NVMe-TCP not available, and HTTP not available either, refusing.");
+
+        /* Never fall back to unencrypted NVMe-TCP, but turn it off */
+        log_notice_errno(error, "TLS support for NVMe-TCP not available (the kernel lacks it, or tlshd from ktls-utils is not installed), not exposing devices via NVMe-TCP: %m");
+
+        c->ipv4_port = nvme_port_destroy(c->ipv4_port);
+        c->ipv6_port = nvme_port_destroy(c->ipv6_port);
+        nvme_tls_psk_removep(&c->nvme_tls_discovery_key);
+        c->nvme_tls_hostnqn = mfree(c->nvme_tls_hostnqn);
+
+        c->nvme = NVME_NO;
+        return 0;
+}
+
+static int context_add_nvme_ports(Context *c) {
+        int r;
+
+        assert(c);
+
+        if (c->nvme == NVME_NO)
+                return 0;
+
+        /* The ports are set up before any device is exposed, so that we can still turn off NVMe-TCP if the
+         * kernel turns out to lack TLS support for NVMe target mode (which nvme_port_add() reports as
+         * -EOPNOTSUPP) */
+        const char *tls_pin = c->nvme_tls_hostnqn ? c->access_pin : NULL;
+        r = nvme_port_add(arg_nqn, AF_INET, tls_pin, c->nvme_tls_hostnqn, &c->ipv4_port);
+        if (r >= 0 && socket_ipv6_is_enabled())
+                r = nvme_port_add(arg_nqn, AF_INET6, tls_pin, c->nvme_tls_hostnqn, &c->ipv6_port);
+        if (r == -EOPNOTSUPP)
+                return context_turn_off_nvme(c, r, /* http_available= */ !!c->http_daemon);
+        if (r < 0)
+                return r;
+
+        (void) nvme_port_report(c->ipv4_port);
+        (void) nvme_port_report(c->ipv6_port);
+
+        return 0;
+}
+
 static int run(int argc, char* argv[]) {
          _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
         _cleanup_(sd_event_unrefp) sd_event *event = NULL;
@@ -765,13 +829,16 @@ static int run(int argc, char* argv[]) {
                 return r;
 
         _cleanup_(context_done) Context context = {
+                .nvme = arg_nvme,
+                .nvme_tls_discovery_key = -1,
                 .http_mode = arg_http,
                 .http_port = arg_http_port,
+                .http_ip_family = AF_UNSPEC,
         };
 
         /* If systemd-storagetm is invoked outside of it's unit /sys/kernel/config/ might not be mounted yet,
          * so let's check explicitly whether it is mounted or not. */
-        if (arg_nvme) {
+        if (context.nvme != NVME_NO) {
                 r = path_is_mount_point("/sys/kernel/config");
                 if (r < 0)
                         return log_error_errno(r, "Failed to check if the configfs filesystem is mounted at /sys/kernel/config/: %m");
@@ -779,9 +846,19 @@ static int run(int argc, char* argv[]) {
                         return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to expose devices via NVMe-TCP.");
         }
 
-        if (context.http_mode == HTTP_YES) {
+        if (context.nvme == NVME_YES || context.http_mode == HTTP_YES) {
                 r = context_setup_access_pin(&context);
                 if (r < 0)
+                        return r;
+        }
+
+        if (context.nvme == NVME_YES) {
+                r = nvme_tls_setup(context.access_pin, &context.nvme_tls_hostnqn, &context.nvme_tls_discovery_key);
+                if (r == -EOPNOTSUPP) {
+                        r = context_turn_off_nvme(&context, r, /* http_available= */ context.http_mode != HTTP_NO);
+                        if (r < 0)
+                                return r;
+                } else if (r < 0)
                         return r;
         }
 
@@ -799,13 +876,17 @@ static int run(int argc, char* argv[]) {
                         http_server_done(&context);
                         context.http_mode = HTTP_NO;
 
-                        if (!arg_nvme)
+                        if (context.nvme == NVME_NO)
                                 return log_error_errno(r, "HTTP support not available, and NVMe-TCP disabled, refusing.");
 
                         log_notice_errno(r, "HTTP support not available, not exposing devices via HTTP: %m");
                 } else if (r < 0)
                         return r;
         }
+
+        r = context_add_nvme_ports(&context);
+        if (r < 0)
+                return r;
 
         STRV_FOREACH(i, arg_devices) {
                 _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
@@ -825,25 +906,9 @@ static int run(int argc, char* argv[]) {
 
                 r = hashmap_ensure_put(&context.exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to add subsystem to hash table: %m");
+                        return log_error_errno(r, "Failed to add exposed device to hash table: %m");
 
                 TAKE_PTR(d);
-        }
-
-        if (arg_nvme) {
-                r = nvme_port_add(arg_nqn, AF_INET, &context.ipv4_port);
-                if (r < 0)
-                        return r;
-
-                (void) nvme_port_report(context.ipv4_port);
-
-                if (socket_ipv6_is_enabled()) {
-                        r = nvme_port_add(arg_nqn, AF_INET6, &context.ipv6_port);
-                        if (r < 0)
-                                return r;
-
-                        (void) nvme_port_report(context.ipv6_port);
-                }
         }
 
         (void) http_server_report(&context);

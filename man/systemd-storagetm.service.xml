@@ -49,17 +49,21 @@
     NVMe-TCP mass storage devices, and read-only via HTTPS. Its primary use-case is to be invoked by the
     <filename>storage-target-mode.target</filename> unit that can be booted into.</para>
 
-    <para>HTTPS uses an ephemeral self-signed certificate whose public key pin is shown on the console.
-    Access to the devices requires HTTP basic authentication with a short PIN that is generated on each
-    invocation and shown on the console too. An index page listing the devices and how to acquire them
-    (with a placeholder in place of the PIN), and a UAPI.16 manifest describing them, are served without
-    authentication.</para>
+    <para>By default NVMe-TCP is encrypted via TLS, with a pre-shared key derived from a short PIN that is
+    generated on each invocation and shown on the console, together with the precise
+    <command>nvme connect</command> command lines to use. This requires <command>tlshd</command> (from
+    ktls-utils) to be running, and on the client <command>nvme-cli</command> 3.3 or newer. HTTPS uses an
+    ephemeral self-signed certificate whose public key pin is shown on the console, and access to the devices
+    via HTTPS requires HTTP basic authentication with the same PIN. An index page listing the devices and how
+    to acquire them (with a placeholder in place of the PIN), and a UAPI.16 manifest describing them, are
+    served without authentication.</para>
 
     <warning>
-      <para>The NVMe disks are currently exposed without authentication or encryption, in read/write
-      mode. This means network peers may read from and write to the device without any restrictions. With
-      <option>--http=insecure</option> the devices are served via unencrypted HTTP without authentication,
-      too. This functionality should hence only be used in a local setup.</para>
+      <para>The PIN only provides limited protection: anyone who recorded a TLS handshake may find it by
+      brute force. Moreover, with <option>--nvme=insecure</option> the NVMe disks are exposed without
+      authentication or encryption, in read/write mode, and with <option>--http=insecure</option> the
+      devices are served via unencrypted HTTP without authentication. This functionality should hence only
+      be used in a local setup.</para>
     </warning>
 
     <para>Note that to function properly networking must be configured too. The recommended mechanism to boot
@@ -111,8 +115,14 @@
       <varlistentry>
         <term><option>--nvme=</option></term>
 
-        <listitem><para>Takes a boolean. Controls whether to expose the devices via NVMe-TCP. Defaults to
-        true.</para>
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>. Controls whether
+        to expose the devices via NVMe-TCP. If true (the default), NVMe-TCP is encrypted via TLS with a
+        pre-shared key derived from the PIN. Clients need <command>nvme-cli</command> 3.3 or newer for that,
+        as older versions do not support the <option>--tls-key=pin:…</option> syntax used in the command lines
+        shown. If TLS support is not available, the devices are not exposed via NVMe-TCP at all, but only via
+        HTTP (see <option>--http=</option>), and if that is turned off too, the service fails. If
+        <literal>insecure</literal>, NVMe-TCP is unencrypted and
+        unauthenticated. If false, the devices are not exposed via NVMe-TCP.</para>
 
         <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
@@ -164,7 +174,8 @@
         <term><varname>systemd.storagetm.nvme=</varname></term>
         <term><varname>rd.systemd.storagetm.nvme=</varname></term>
 
-        <listitem><para>Takes a boolean, see <option>--nvme=</option> above.</para>
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>, see
+        <option>--nvme=</option> above.</para>
 
         <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
@@ -194,9 +205,9 @@
       <varlistentry>
         <term><varname>storagetm.pin</varname></term>
 
-        <listitem><para>The PIN to use for HTTP basic authentication, instead of a generated one. Must
-        consist of 8…255 ASCII letters and digits, otherwise the service fails to start. A trailing newline
-        is removed. <filename>systemd-storagetm.service</filename> imports this credential from the system
+        <listitem><para>The PIN to use for NVMe-TCP TLS and HTTP basic authentication, instead of a
+        generated one. Must consist of 8…255 ASCII letters and digits, otherwise the service fails to
+        start. A trailing newline is removed. <filename>systemd-storagetm.service</filename> imports this credential from the system
         credentials, hence it may for example be passed via
         <varname>systemd.set_credential=</varname> on the kernel command line.</para>
 

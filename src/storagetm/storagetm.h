@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include <sys/keyctl.h>
 #include <sys/stat.h>
 
 #include "forward.h"
@@ -9,13 +10,31 @@
 typedef struct NvmePort NvmePort;
 struct MHD_Daemon;
 
+/* Deliberately separate from HttpMode, even if the user-visible values are the same */
+typedef enum NvmeMode {
+        NVME_NO,       /* no NVMe-TCP at all */
+        NVME_YES,      /* NVMe-TCP with TLS, with a PSK derived from an ephemeral PIN */
+        NVME_INSECURE, /* unencrypted NVMe-TCP */
+        _NVME_MODE_MAX,
+        _NVME_MODE_INVALID = -EINVAL,
+} NvmeMode;
+
 typedef struct Context {
+        /* Initialized from arg_nvme, but turned off if TLS turns out not to be available */
+        NvmeMode nvme;
+
         Hashmap *exposed_devices;
         NvmePort *ipv4_port, *ipv6_port;
 
         /* The PIN, from the "storagetm.pin" credential or generated on each invocation (and then never
-         * stored anywhere). In HTTP_YES mode it is used for HTTP basic authentication. */
+         * stored anywhere). In NVME_YES mode the TLS PSKs are derived from it, in HTTP_YES mode it is used
+         * for HTTP basic authentication. */
         char *access_pin;
+
+        /* In NVME_YES mode: the host NQN clients have to use (as it is part of the PSK derivation),
+         * generated on each invocation, and the PSK for the discovery subsystem. */
+        char *nvme_tls_hostnqn;
+        key_serial_t nvme_tls_discovery_key;
 
         /* The HTTP(S) server, see storagetm-http.c. Initialized from arg_http, but turned off if HTTP turns
          * out not to be available. */
@@ -54,6 +73,7 @@ typedef struct ExposedDevice {
         char *nvme_nqn;             /* The NQN of the subsystem, NULL if not exposed via NVMe-TCP */
         int nvme_all_subsystems_fd; /* The /sys/kernel/config/nvmet/subsystems/ dir, that contains all subsystems */
         int nvme_our_subsystem_fd;  /* Our private subsystem dir below it. */
+        key_serial_t nvme_tls_key;  /* The TLS PSK for this subsystem, in TLS mode */
 
         /* The following fields are only relevant if HTTP is enabled */
         char *http_name;          /* The file name below /by-name/, NULL if not exposed via HTTP */

@@ -39,7 +39,7 @@ testcase_nvme() {
     local verbose nvme_uuid nvme_device
 
     if nvme_cli_is_broken; then
-        return 0
+        skip_testcase "nvme-cli is broken"
     fi
 
     verbose="$(nvme_verbose)"
@@ -52,7 +52,7 @@ testcase_nvme() {
     dd if=/dev/urandom of=/var/tmp/storagetm.test bs=1024 count=10240
 
     nvme_uuid="$(cat /proc/sys/kernel/random/uuid)"
-    systemd-run -u teststoragetm.service -p Type=notify -p "Environment=SYSTEMD_NVME_UUID=${nvme_uuid:?}" /usr/lib/systemd/systemd-storagetm --http=no /var/tmp/storagetm.test --nqn=quux
+    systemd-run -u teststoragetm.service -p Type=notify -p "Environment=SYSTEMD_NVME_UUID=${nvme_uuid:?}" /usr/lib/systemd/systemd-storagetm --nvme=insecure --http=no /var/tmp/storagetm.test --nqn=quux
     nvme_device="/dev/disk/by-id/nvme-uuid.${nvme_uuid:?}"
 
     nvme connect-all "${verbose}" -t tcp -a 127.0.0.1 -s 16858 --hostnqn="$(nvme gen-hostnqn)"
@@ -122,6 +122,164 @@ fake_plymouth_stop() {
         wait "$FAKE_PLYMOUTH_PID" || :
         FAKE_PLYMOUTH_PID=""
     fi
+}
+
+nvme_tls_cleanup() {
+    set +e
+
+    fake_plymouth_stop
+    nvme disconnect-all
+    systemctl stop teststoragetm-tls.service
+    systemctl reset-failed teststoragetm-tls.service
+    if [[ -n "${NVME_TLS_KEYRING:-}" ]]; then
+        keyctl unlink "$NVME_TLS_KEYRING" @s
+    fi
+    rm -rf "${NVME_TLS_DIR:?}"
+}
+
+# Converts a PIN into the TLS key nvme-cli's "--tls-key=pin:…" (nvme-cli >= 3.3) uses internally, i.e. a
+# configured PSK in the NVMe TLS PSK interchange format, which older nvme-cli versions accept too
+nvme_tls_key_from_pin() {
+    python3 -c '
+import base64, hashlib, sys, zlib
+k = hashlib.sha256(sys.argv[1].encode() + b"\0\0\0\0").digest()
+print("NVMeTLSkey-1:01:" + base64.b64encode(k + zlib.crc32(k).to_bytes(4, "little")).decode() + ":")
+' "$1"
+}
+
+# Lets nvme-cli derive the TLS PSK from the configured PSK in interchange format, and returns its identity
+nvme_cli_tls_identity() {
+    local serial
+
+    keyctl clear "$NVME_TLS_KEYRING"
+    nvme check-tls-key --keyring=test84 --hostnqn="$2" --subsysnqn="$3" --keydata="$1" --identity=1 --insert >/dev/null
+    serial="$(keyctl rlist "$NVME_TLS_KEYRING")"
+    keyctl rdescribe "$serial" | sed -E 's/^([^;]*;){4}//'
+    keyctl clear "$NVME_TLS_KEYRING"
+}
+
+testcase_nvme_tls() {
+    local verbose log pin hostnqn port subnqn nvme_uuid nvme_device key
+
+    if nvme_cli_is_broken; then
+        skip_testcase "nvme-cli is broken"
+    fi
+    if ! command -v tlshd >/dev/null && [[ ! -x /usr/sbin/tlshd ]]; then
+        skip_testcase "tlshd (ktls-utils) is not available"
+    fi
+    # The help texts differ between versions, hence go by the version: TLS keys in the PSK interchange
+    # format and keyrings by name are supported since nvme-cli 2.11, "pin:" keys since 3.3.
+    local nvme_version
+    nvme_version="$(nvme version | sed -nE 's/^nvme version ([0-9]+\.[0-9]+).*/\1/p')"
+    echo "nvme-cli version: ${nvme_version:-unknown}"
+    if [[ -z "$nvme_version" ]] || ! printf '2.11\n%s\n' "$nvme_version" | sort -V -C; then
+        skip_testcase "nvme-cli lacks TLS support"
+    fi
+
+    verbose="$(nvme_verbose)"
+
+    NVME_TLS_DIR="$(mktemp -d /var/tmp/test-84-tls.XXXXXXXXXX)"
+    NVME_TLS_KEYRING=""
+    trap nvme_tls_cleanup EXIT
+
+    modprobe -v nvmet-tcp
+    modprobe -v nvme-tcp
+    systemctl start sys-kernel-config.mount
+    systemctl start tlshd.service
+
+    if ! grep -E '^[0-9a-f]+ .* keyring +\.nvme: ' /proc/keys >/dev/null; then
+        skip_testcase "Kernel lacks the .nvme keyring, i.e. TLS support for NVMe"
+    fi
+
+    dd if=/dev/urandom of="$NVME_TLS_DIR/storagetm.test" bs=1024 count=10240
+
+    local plymouth=0
+    if fake_plymouth_start "$NVME_TLS_DIR/plymouth"; then
+        plymouth=1
+    fi
+
+    nvme_uuid="$(cat /proc/sys/kernel/random/uuid)"
+    systemd-run -u teststoragetm-tls.service -p Type=notify -p "Environment=SYSTEMD_NVME_UUID=${nvme_uuid:?}" \
+                /usr/lib/systemd/systemd-storagetm --nvme=yes --http=yes --http-port=18444 --nqn=quuxtls "$NVME_TLS_DIR/storagetm.test"
+    nvme_device="/dev/disk/by-id/nvme-uuid.${nvme_uuid:?}"
+    subnqn="quuxtls.storagetm.test"
+
+    # The PIN, the host NQN and the port are shown on screen, as are the nvme-cli command lines
+    journalctl --sync
+    log="$NVME_TLS_DIR/storagetm.log"
+    journalctl -b -u teststoragetm-tls.service -o cat >"$log"
+    # The .nvme keyring exists if the kernel supports TLS for the NVMe host side, which does not imply
+    # support for the target side, in which case NVMe-TCP is turned off (but HTTPS still works)
+    if grep -F "TLS support for NVMe-TCP not available" "$log" >/dev/null; then
+        systemctl stop teststoragetm-tls.service
+        skip_testcase "Kernel lacks TLS support for NVMe target mode"
+    fi
+    pin="$(sed -n -E 's/^.*PIN: ([A-Z2-7]+), host NQN: .*$/\1/p' "$log" | head -n1)"
+    hostnqn="$(sed -n -E 's/^.*PIN: [A-Z2-7]+, host NQN: (.*)$/\1/p' "$log" | head -n1)"
+    port="$(sed -n -E 's/^.*Listening on ipv4 \(port ([0-9]+), TLS with PIN\).*$/\1/p' "$log" | head -n1)"
+    [[ "$pin" =~ ^[A-Z2-7]{8}$ ]]
+    [[ "$hostnqn" == nqn.2014-08.org.nvmexpress:uuid:* ]]
+    [[ -n "$port" ]]
+    grep "nvme connect -t tcp -n $subnqn -a $TEST_ADDRESS -s $port --tls --tls-key=pin:$pin --hostnqn=$hostnqn" "$log" >/dev/null
+    grep "nvme connect-all -t tcp -a $TEST_ADDRESS -s $port --tls --tls-key=pin:$pin --hostnqn=$hostnqn" "$log" >/dev/null
+
+    # Plymouth shows how to connect via both NVMe-TCP and HTTPS, for the same IPv4 address
+    if [[ "$plymouth" -ne 0 ]]; then
+        fake_plymouth_wait "^nvme connect-all -t tcp -a ([0-9.]+) -s $port --tls --tls-key=pin:$pin --hostnqn=$hostnqn \| https://\1:18444/\$"
+    fi
+
+    # TLS is required on the port, and the PSKs for the subsystem and the discovery subsystem are in the
+    # .nvme keyring
+    grep "^tls1.3" "/sys/kernel/config/nvmet/ports/$port/addr_tsas" >/dev/null
+    grep "^required" "/sys/kernel/config/nvmet/ports/$port/addr_treq" >/dev/null
+    grep -F " psk       NVMe1R01 $hostnqn $subnqn " /proc/keys >/dev/null
+    grep -F " psk       NVMe1R01 $hostnqn nqn.2014-08.org.nvmexpress.discovery " /proc/keys >/dev/null
+
+    # The client derives its own PSK from the same configured key, which we keep in a keyring of its own, so
+    # that it doesn't replace the target's PSK (which has the same identity) in the .nvme keyring. tlshd does
+    # not possess the keyring, but has to be able to link it, and to search it for the key.
+    NVME_TLS_KEYRING="$(keyctl newring test84 @s)"
+    keyctl setperm "$NVME_TLS_KEYRING" 0x3f3f0000
+
+    # Client and target share the kernel keyrings and tlshd here, hence the target also finds the PSKs the
+    # client derived, and a handshake with a wrong PIN would succeed too. Hence check the derivation by
+    # comparing identities instead: they carry a digest keyed with the retained PSK, from which the TLS PSK
+    # is derived, i.e. are only the same if the PSKs are.
+    local storagetm_identity good_identity wrong_identity wrong_pin
+    storagetm_identity="$(sed -n -E "s/^.* psk +(NVMe1R01 $hostnqn $subnqn [^ ]+): [0-9]+\$/\1/p" /proc/keys)"
+    [[ -n "$storagetm_identity" ]]
+    if [[ "${pin: -1}" == A ]]; then
+        wrong_pin="${pin:0:7}B"
+    else
+        wrong_pin="${pin:0:7}A"
+    fi
+    good_identity="$(nvme_cli_tls_identity "$(nvme_tls_key_from_pin "$pin")" "$hostnqn" "$subnqn")"
+    wrong_identity="$(nvme_cli_tls_identity "$(nvme_tls_key_from_pin "$wrong_pin")" "$hostnqn" "$subnqn")"
+    assert_eq "$good_identity" "$storagetm_identity"
+    assert_neq "$wrong_identity" "$storagetm_identity"
+
+    if printf '3.3\n%s\n' "$nvme_version" | sort -V -C; then
+        # Exactly what we tell users to do
+        key="pin:$pin"
+    else
+        # Older nvme-cli derives the PSKs the same way from the configured PSK in interchange format
+        key="$(nvme_tls_key_from_pin "$pin")"
+    fi
+
+    # Without TLS we get nowhere
+    (! nvme connect "${verbose}" -t tcp -a 127.0.0.1 -s "$port" -n "$subnqn" --hostnqn="$hostnqn")
+    test ! -e "$nvme_device"
+
+    nvme connect "${verbose}" -t tcp -a 127.0.0.1 -s "$port" -n "$subnqn" --hostnqn="$hostnqn" --tls --tls-key="$key" --keyring=test84
+    udevadm wait --settle --timeout=30 "$nvme_device"
+    dd if="$nvme_device" bs=1024 | cmp "$NVME_TLS_DIR/storagetm.test" -
+    nvme disconnect-all
+
+    # The PSKs are removed when we exit. The client's copies carry the same identities, hence drop them first.
+    keyctl clear "$NVME_TLS_KEYRING"
+    systemctl stop teststoragetm-tls.service
+    (! grep -F " psk       NVMe1R01 $hostnqn $subnqn " /proc/keys >/dev/null)
+    (! grep -F " psk       NVMe1R01 $hostnqn nqn.2014-08.org.nvmexpress.discovery " /proc/keys >/dev/null)
 }
 
 http_cleanup() {
@@ -309,6 +467,9 @@ EOF
     cmp "$HTTP_DIR/part1" "${HTTP_LOOP}p1"
     systemd-manifest acquire --verify-signature=no "http://127.0.0.1:18080/Uapi16Manifest" "$HTTP_DIR/replica-insecure"
     cmp "$HTTP_DIR/replica-insecure/$loop_name" "$HTTP_LOOP"
+    # A pinned public key cannot authenticate unencrypted HTTP servers, hence downloads are refused then
+    (! SYSTEMD_PULL_PINNED_PUBLIC_KEY="$pin" systemd-manifest acquire --verify-signature=no "http://127.0.0.1:18080/Uapi16Manifest" "$HTTP_DIR/replica-insecure-pinned")
+    test ! -e "$HTTP_DIR/replica-insecure-pinned/$loop_name"
     systemctl stop teststoragetm-http.service
 
     # A PIN passed via credential that is not valid is refused, as is one that is too short
