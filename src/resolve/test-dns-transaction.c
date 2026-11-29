@@ -2,6 +2,8 @@
 
 #include "sd-event.h"
 
+#include "alloc-util.h"
+#include "bitmap.h"
 #include "dns-answer.h"
 #include "dns-packet.h"
 #include "dns-question.h"
@@ -383,6 +385,248 @@ TEST(dns_transaction_process_reply_do_cached_auxiliary) {
         ASSERT_NULL(dns_transaction_gc(t));
         aux->block_gc--;
         ASSERT_NULL(dns_transaction_gc(aux));
+}
+
+/* Builds an answer with a single NSEC RR for the specified name, whose type bitmap has the specified types. */
+static DnsAnswer *make_nsec_answer(const char *name, const uint16_t *types, size_t n_types, bool authenticated) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *nsec = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        assert(name);
+
+        nsec = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_NSEC, name));
+        nsec->ttl = 3600;
+
+        nsec->nsec.next_domain_name = strdup("zzz.example.com");
+        ASSERT_NOT_NULL(nsec->nsec.next_domain_name);
+
+        nsec->nsec.types = bitmap_new();
+        ASSERT_NOT_NULL(nsec->nsec.types);
+        for (size_t i = 0; i < n_types; i++)
+                ASSERT_OK(bitmap_set(nsec->nsec.types, types[i]));
+
+        /* What validating the RRSIG of the NSEC RR leaves behind, and what the NSEC logic relies on: not
+         * expanded from a wildcard, and signed by the parent zone, unless it is the NSEC of the apex. */
+        nsec->n_skip_labels_source = 0;
+        nsec->n_skip_labels_signer = bitmap_isset(nsec->nsec.types, DNS_TYPE_SOA) ? 0 : 1;
+
+        answer = ASSERT_NOT_NULL(dns_answer_new(1));
+        ASSERT_OK(
+                        dns_answer_add(answer,
+                                       nsec,
+                                       /* ifindex= */ 0,
+                                       authenticated ? DNS_ANSWER_AUTHENTICATED : 0,
+                                       /* rrsig= */ NULL));
+
+        return TAKE_PTR(answer);
+}
+
+/* Pre-creates the DS lookup for the specified name, in the state it is in if the specified answer came from
+ * the cache. A transaction that needs this DS lookup picks this one, instead of starting a lookup of its
+ * own, which would fail at once with network-down. */
+static DnsTransaction *make_cached_ds_lookup(
+                TransactionEnv *env, const char *name, DnsAnswer *answer, bool authenticated) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        DnsTransaction *aux = NULL;
+
+        assert(env);
+        assert(name);
+        assert(answer);
+
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, name);
+        ASSERT_NOT_NULL(key);
+        ASSERT_OK(dns_transaction_new(&aux, env->scope, key, /* bypass= */ NULL, SD_RESOLVED_NO_NETWORK));
+        ASSERT_NOT_NULL(aux);
+
+        aux->block_gc++;
+        aux->answer = dns_answer_ref(answer);
+        aux->answer_source = DNS_TRANSACTION_CACHE;
+        aux->answer_rcode = DNS_RCODE_SUCCESS;
+        aux->answer_query_flags = authenticated ? SD_RESOLVED_AUTHENTICATED : 0;
+        aux->state = DNS_TRANSACTION_SUCCESS;
+
+        return aux;
+}
+
+/* Feeds an unsigned reply for www.example.com to a transaction in strict DNSSEC mode. The DS lookup for
+ * www.example.com that this needs fails (network-down). The DS lookup for the parent example.com is
+ * provided with the specified answer, if there is one, and fails in the same way otherwise. */
+static DnsTransaction *process_unsigned_reply_with_parent_ds(
+                TransactionEnv *env,
+                DnsAnswer *parent_ds_answer,
+                bool parent_ds_authenticated,
+                DnsTransaction **ret_parent_ds) {
+
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t, *parent_ds = NULL;
+
+        assert(env);
+        assert(ret_parent_ds);
+
+        transaction_env_setup(env, DNSSEC_YES);
+        env->server->verified_feature_level = level_do;
+        env->server->possible_feature_level = level_do;
+
+        if (parent_ds_answer)
+                parent_ds = make_cached_ds_lookup(
+                                env, "example.com", parent_ds_answer, parent_ds_authenticated);
+
+        transaction_setup_sent(env, level_do, /* bypass_do= */ -1, &t, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        *ret_parent_ds = parent_ds;
+        return t;
+}
+
+static void release_transactions(DnsTransaction *t, DnsTransaction *aux) {
+        assert(t);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        if (aux) {
+                aux->block_gc--;
+                ASSERT_NULL(dns_transaction_gc(aux));
+        }
+}
+
+TEST(dns_transaction_failed_ds_insecure_parent) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsTransaction *t, *parent_ds;
+
+        /* example.com is proven to be a delegation without a DS RR: an authenticated NSEC for it, with NS
+         * set, and DS and SOA clear (RFC 4035, Section 5.2, RFC 6840, Section 4.4). Whether the DS lookup
+         * for www.example.com below it works, is thus irrelevant, as there is no chain of trust to it. */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+
+        t = process_unsigned_reply_with_parent_ds(
+                        &env, answer, /* parent_ds_authenticated= */ true, &parent_ds);
+
+        /* The reply is rightfully unsigned, hence accepted as such */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_UNSIGNED);
+        ASSERT_FALSE(FLAGS_SET(t->answer_query_flags, SD_RESOLVED_AUTHENTICATED));
+        ASSERT_TRUE(set_contains(t->dnssec_transactions, parent_ds));
+
+        release_transactions(t, parent_ds);
+}
+
+TEST(dns_transaction_failed_ds_parent_not_a_delegation) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsTransaction *t, *parent_ds;
+
+        /* There is no DS RR for example.com either, but its NSEC has no NS bit, so it is not a delegation,
+         * and that proves nothing about the delegations above it. Such lookups must fail. */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_A, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+
+        t = process_unsigned_reply_with_parent_ds(
+                        &env, answer, /* parent_ds_authenticated= */ true, &parent_ds);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_FAILED_AUXILIARY);
+
+        release_transactions(t, parent_ds);
+}
+
+TEST(dns_transaction_failed_ds_parent_child_side_nsec) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsTransaction *t, *parent_ds;
+
+        /* An NSEC with NS and SOA set is from the apex of the zone, i.e. from the child side of a
+         * delegation. It says nothing about whether the delegation has a DS RR. */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_SOA, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        4,
+                        /* authenticated= */ true);
+
+        t = process_unsigned_reply_with_parent_ds(
+                        &env, answer, /* parent_ds_authenticated= */ true, &parent_ds);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_FAILED_AUXILIARY);
+
+        release_transactions(t, parent_ds);
+}
+
+TEST(dns_transaction_failed_ds_parent_unauthenticated) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsTransaction *t, *parent_ds;
+
+        /* Same as the first case, but the NSEC is not authenticated, so it proves nothing. */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ false);
+
+        t = process_unsigned_reply_with_parent_ds(
+                        &env, answer, /* parent_ds_authenticated= */ false, &parent_ds);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_FAILED_AUXILIARY);
+
+        release_transactions(t, parent_ds);
+}
+
+TEST(dns_transaction_failed_ds_parent_has_ds) {
+        static const uint8_t digest[32] = {};
+
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsTransaction *t, *parent_ds;
+
+        /* example.com has a DS RR, so it is a secure delegation, and the failed DS lookup for the name below
+         * it must remain fatal. */
+        ds = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+        ds->ttl = 3600;
+        ds->ds.key_tag = 4711;
+        ds->ds.algorithm = DNSSEC_ALGORITHM_RSASHA256;
+        ds->ds.digest_type = DNSSEC_DIGEST_SHA256;
+        ds->ds.digest_size = sizeof(digest);
+        ds->ds.digest = memdup(digest, sizeof(digest));
+        ASSERT_NOT_NULL(ds->ds.digest);
+
+        answer = ASSERT_NOT_NULL(dns_answer_new(1));
+        ASSERT_OK(dns_answer_add(answer, ds, /* ifindex= */ 0, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL));
+
+        t = process_unsigned_reply_with_parent_ds(
+                        &env, answer, /* parent_ds_authenticated= */ true, &parent_ds);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_FAILED_AUXILIARY);
+
+        release_transactions(t, parent_ds);
+}
+
+TEST(dns_transaction_failed_ds_parent_lookup_fails) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        DnsTransaction *t, *parent_ds;
+
+        /* The DS lookup for example.com fails too, so nothing proves anything. */
+        t = process_unsigned_reply_with_parent_ds(
+                        &env,
+                        /* parent_ds_answer= */ NULL,
+                        /* parent_ds_authenticated= */ false,
+                        &parent_ds);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_FAILED_AUXILIARY);
+
+        release_transactions(t, parent_ds);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
