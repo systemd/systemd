@@ -52,7 +52,7 @@ option('build-static', type : 'boolean', value : false,
        description : 'build static versions of supported binaries')
 
 # Paths to programs
-option('agetty-path', type : 'string', description : 'path to agetty')
+option('agetty-path', type : 'string', deprecated : true, description : 'unused, agetty is looked up at runtime')
 option('kexec-path', type : 'string', deprecated : true, description : 'unused, kexec is looked up at runtime')
 option('kmod-path', type : 'string', deprecated : true, description : 'unused, kmod is looked up at runtime')
 option('loadkeys-path', type : 'string', deprecated : true, description : 'unused, loadkeys is looked up at runtime')

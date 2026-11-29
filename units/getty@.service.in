@@ -31,7 +31,7 @@ Before=rescue.service
 ConditionPathExists=/dev/tty0
 
 [Service]
-ExecStart=-{{AGETTY}} --noreset --noclear - ${TERM}
+ExecStart=-agetty --noreset --noclear - ${TERM}
 Type=idle
 Restart=always
 RestartSec=0
