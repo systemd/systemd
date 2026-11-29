@@ -791,4 +791,92 @@ TEST(dnssec_nsec3_hash) {
         ASSERT_EQ(strcasecmp(b, "PJ8S08RR45VIQDAQGE7EN3VHKNROTBMM"), 0);
 }
 
+static DnsAnswer *make_nsec_answer(const char *name, const uint16_t *types, size_t n_types, bool authenticated) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *nsec = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        nsec = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_NSEC, name));
+        nsec->ttl = 3600;
+
+        nsec->nsec.next_domain_name = strdup("zzz.example.com");
+        ASSERT_NOT_NULL(nsec->nsec.next_domain_name);
+
+        nsec->nsec.types = bitmap_new();
+        ASSERT_NOT_NULL(nsec->nsec.types);
+        for (size_t i = 0; i < n_types; i++)
+                ASSERT_OK(bitmap_set(nsec->nsec.types, types[i]));
+
+        /* What validating the RRSIG of the NSEC RR leaves behind, and what the NSEC logic relies on: not
+         * expanded from a wildcard, and signed by the parent zone, unless it is the NSEC of the apex. */
+        nsec->n_skip_labels_source = 0;
+        nsec->n_skip_labels_signer = bitmap_isset(nsec->nsec.types, DNS_TYPE_SOA) ? 0 : 1;
+
+        answer = ASSERT_NOT_NULL(dns_answer_new(1));
+        ASSERT_OK(
+                        dns_answer_add(answer,
+                                       nsec,
+                                       /* ifindex= */ 0,
+                                       authenticated ? DNS_ANSWER_AUTHENTICATED : 0,
+                                       /* rrsig= */ NULL));
+
+        return TAKE_PTR(answer);
+}
+
+TEST(dnssec_nsec_proves_insecure_delegation) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ds = NULL, *a = NULL, *other_ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+        a = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "example.com"));
+        other_ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "www.example.com"));
+
+        /* NS set, DS and SOA clear, authenticated: an insecure delegation */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
+
+        /* Only DS keys are about delegations, and the NSEC has to be for the name */
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, a), 0);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, other_ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* Not authenticated */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ false);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* No NS: not a delegation, just a name without a DS RR */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_A, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* NS and SOA: the NSEC of the apex of the child zone, which says nothing about the DS RR */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_SOA, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        4,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* A DS RR does exist: not an insecure delegation */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_DS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        4,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);
