@@ -2466,10 +2466,10 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
         if (FLAGS_SET(c->fields, MANIFEST_FIELD_MODE) && o->mode != MODE_INVALID && (sx.stx_mode & 07777) != o->mode)
                 manifest_verify_error(c, o->name, "Expected access mode 0%04o, but found 0%04o.", (unsigned) o->mode, (unsigned) (sx.stx_mode & 07777));
 
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_UID) && uid_is_valid(o->uid) && sx.stx_uid != o->uid)
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_UID) && o->uid_set && uid_is_valid(o->uid) && sx.stx_uid != o->uid)
                 manifest_verify_error(c, o->name, "Expected UID " UID_FMT ", but found " UID_FMT ".", o->uid, sx.stx_uid);
 
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_GID) && gid_is_valid(o->gid) && sx.stx_gid != o->gid)
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_GID) && o->gid_set && gid_is_valid(o->gid) && sx.stx_gid != o->gid)
                 manifest_verify_error(c, o->name, "Expected GID " GID_FMT ", but found " GID_FMT ".", o->gid, sx.stx_gid);
 
         if (FLAGS_SET(c->fields, MANIFEST_FIELD_USER_NAME) && o->user_name) {
@@ -2490,7 +2490,7 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
                         manifest_verify_error(c, o->name, "Expected group name '%s', but found %s%s%s.", o->group_name, n ? "'" : "", n ?: "unresolvable GID", n ? "'" : "");
         }
 
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_MTIME) && o->mtime_nsec != NSEC_INFINITY) {
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_MTIME) && o->mtime_nsec_set) {
                 nsec_t d = ABS_DIFF(statx_timestamp_load_nsec(&sx.stx_mtime), o->mtime_nsec);
 
                 if (d > c->timestamp_accuracy_nsec)
@@ -2517,21 +2517,21 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
                 return r;
 
         if (FLAGS_SET(c->fields, MANIFEST_FIELD_DEVICE) && (S_ISBLK(o->type) || S_ISCHR(o->type))) {
-                if (o->major != UINT64_MAX && sx.stx_rdev_major != o->major)
+                if (o->major_set && sx.stx_rdev_major != o->major)
                         manifest_verify_error(c, o->name, "Expected device major %" PRIu64 ", but found %" PRIu32 ".", o->major, sx.stx_rdev_major);
-                if (o->minor != UINT64_MAX && sx.stx_rdev_minor != o->minor)
+                if (o->minor_set && sx.stx_rdev_minor != o->minor)
                         manifest_verify_error(c, o->name, "Expected device minor %" PRIu64 ", but found %" PRIu32 ".", o->minor, sx.stx_rdev_minor);
         }
 
         /* Inode tokens are only assigned to non-directory inodes, the dispatcher refuses them otherwise */
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HARDLINK) && !IN_SET(o->inode_token, 0, UINT64_MAX)) {
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HARDLINK) && o->inode_token_set && o->inode_token != 0) {
                 r = hardlink_db_verify(c, o->name, fd, o->inode_token);
                 if (r < 0)
                         return r;
         }
 
         if (S_ISREG(o->type)) {
-                if (FLAGS_SET(c->fields, MANIFEST_FIELD_SIZE) && o->size != UINT64_MAX && sx.stx_size != o->size)
+                if (FLAGS_SET(c->fields, MANIFEST_FIELD_SIZE) && o->size_set && sx.stx_size != o->size)
                         manifest_verify_error(c, o->name, "Expected size %" PRIu64 ", but found %" PRIu64 ".", o->size, (uint64_t) sx.stx_size);
                 else if (FLAGS_SET(c->fields, MANIFEST_FIELD_HASH) && iovec_is_set(&o->sha256)) {
                         r = manifest_verify_hash(c, o->name, fd, &o->sha256);
