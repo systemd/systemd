@@ -54,7 +54,6 @@ option('build-static', type : 'boolean', value : false,
 # Paths to programs
 option('agetty-path', type : 'string', description : 'path to agetty')
 option('kexec-path', type : 'string', description : 'path to kexec')
-option('kmod-path', type : 'string', description : 'path to kmod')
 option('loadkeys-path', type : 'string', description : 'path to loadkeys')
 option('localegen-path', type : 'string', value : '',
        description : 'absolute path to the locale-gen binary in case the system is using locale-gen')

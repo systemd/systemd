@@ -126,7 +126,7 @@ units = [
         },
         { 'file' : 'kexec.target' },
         {
-          'file' : 'kmod-static-nodes.service.in',
+          'file' : 'kmod-static-nodes.service',
           'conditions' : ['HAVE_KMOD', 'ENABLE_TMPFILES'],
           'symlinks' : ['sysinit.target.wants/'],
         },
