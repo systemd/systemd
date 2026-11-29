@@ -52,17 +52,10 @@ option('build-static', type : 'boolean', value : false,
        description : 'build static versions of supported binaries')
 
 # Paths to programs
-option('agetty-path', type : 'string', description : 'path to agetty')
-option('kexec-path', type : 'string', description : 'path to kexec')
-option('kmod-path', type : 'string', description : 'path to kmod')
-option('loadkeys-path', type : 'string', description : 'path to loadkeys')
 option('localegen-path', type : 'string', value : '',
        description : 'absolute path to the locale-gen binary in case the system is using locale-gen')
 option('mount-path', type : 'string', description : 'path to mount')
 option('nologin-path', type : 'string', description : 'path to nologin')
-option('quotacheck-path', type : 'string', description : 'path to quotacheck')
-option('quotaon-path', type : 'string', description : 'path to quotaon')
-option('setfont-path', type : 'string', description : 'path to setfont')
 option('sftp-server-path', type : 'string', description : 'path to the SFTP server binary')
 option('sulogin-path', type : 'string', description : 'path to sulogin')
 option('swapoff-path', type : 'string', description : 'path to swapoff')

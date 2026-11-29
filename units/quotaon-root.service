@@ -8,19 +8,17 @@
 #  (at your option) any later version.
 
 [Unit]
-Description=Enable File System Quotas
+Description=Enable Root File System Quotas
 Documentation=man:quotaon(8)
 
-ConditionPathExists={{QUOTAON}}
 ConditionPathExists=!/etc/initrd-release
 
 DefaultDependencies=no
-BindsTo=%i.mount
-After=systemd-quotacheck@%i.service %i.mount
-Before=shutdown.target
+After=systemd-quotacheck-root.service
+Before=local-fs.target shutdown.target
 Conflicts=shutdown.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart={{QUOTAON}} -ug %f
+ExecStart=quotaon -ug /
