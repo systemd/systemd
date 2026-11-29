@@ -228,6 +228,22 @@ testcase_nvme_tls() {
         fake_plymouth_wait "^nvme connect-all -t tcp -a ([0-9.]+) -s $port --tls --tls-key=pin:$pin --hostnqn=$hostnqn \| https://\1:18444/\$"
     fi
 
+    # The index page shows the same command lines, for the address it was reached on
+    curl --fail -sS -k "https://$TEST_ADDRESS:18444/" | python3 -c 'import html, sys; print(html.unescape(sys.stdin.read()))' >"$NVME_TLS_DIR/index.html"
+    # … but never the PIN, only a placeholder for it
+    (! grep -F "$pin" "$NVME_TLS_DIR/index.html" >/dev/null)
+    # The file carries no GPT partition table, hence the GPT columns are hidden
+    grep -F "<th class=\"num\">Partition</th></tr>" "$NVME_TLS_DIR/index.html" >/dev/null
+    grep ">storagetm.test</a></td>.*<td>disk</td><td class=\"num\">-</td></tr>" "$NVME_TLS_DIR/index.html" >/dev/null
+    (! grep -F "<th>Label</th>" "$NVME_TLS_DIR/index.html" >/dev/null)
+    grep -F "Replace <code><PIN></code> by the PIN shown on the console" "$NVME_TLS_DIR/index.html" >/dev/null
+    grep -F "NVMe host NQN: <code>$hostnqn</code>" "$NVME_TLS_DIR/index.html" >/dev/null
+    grep -F "<pre>nvme connect -t tcp -n $subnqn -a $TEST_ADDRESS -s $port --tls --tls-key=pin:<PIN> --hostnqn=$hostnqn</pre>" "$NVME_TLS_DIR/index.html" >/dev/null
+    grep -F "<pre>nvme connect-all -t tcp -a $TEST_ADDRESS -s $port --tls --tls-key=pin:<PIN> --hostnqn=$hostnqn</pre>" "$NVME_TLS_DIR/index.html" >/dev/null
+    # The public key pin is not served either, as it authenticates the very connection the page is served over
+    grep -F "<pre>curl -k --pinnedpubkey \"<KEY-PIN>\" " "$NVME_TLS_DIR/index.html" >/dev/null
+    (! grep -F "sha256//" "$NVME_TLS_DIR/index.html" >/dev/null)
+
     # TLS is required on the port, and the PSKs for the subsystem and the discovery subsystem are in the
     # .nvme keyring
     grep "^tls1.3" "/sys/kernel/config/nvmet/ports/$port/addr_tsas" >/dev/null
@@ -396,6 +412,9 @@ EOF
     grep -F "<pre>curl -k --pinnedpubkey &quot;&lt;KEY-PIN&gt;&quot; -u &quot;storagetm:&lt;PIN&gt;&quot; -o $loop_name $url/by-diskseq/$diskseq</pre>" "$HTTP_DIR/index.html" >/dev/null
     (! grep -F "$access_pin" "$HTTP_DIR/index.html" >/dev/null)
     (! grep -F "$pin" "$HTTP_DIR/index.html" >/dev/null)
+    # NVMe-TCP is off, hence the index doesn't show how to connect via it
+    (! grep -F "NVMe-TCP" "$HTTP_DIR/index.html" >/dev/null)
+    (! grep -F "nvme connect" "$HTTP_DIR/index.html" >/dev/null)
 
     # The devices require the PIN, the index and the manifest do not
     test "$(curl -sS -k --pinnedpubkey "$pin" -o /dev/null -w '%{http_code}' "$url/by-name/$loop_name")" = 401

@@ -41,6 +41,7 @@
 #include "stdio-util.h"
 #include "storagetm.h"
 #include "storagetm-http.h"
+#include "storagetm-nvme.h"
 #include "storagetm-pin.h"
 #include "string-util.h"
 #include "strv.h"
@@ -849,6 +850,13 @@ static const char* http_access_pin(const Context *c) {
         return c->http_mode == HTTP_YES ? c->access_pin : NULL;
 }
 
+static uint16_t http_nvme_port(const Context *c, int family) {
+        assert(c);
+
+        NvmePort *p = family == AF_INET ? c->ipv4_port : c->ipv6_port;
+        return p ? p->portnr : 0;
+}
+
 static int http_format_curl_command(const ExposedDevice *d, const struct local_address *a, bool show_secrets, char **ret) {
         int r;
 
@@ -984,11 +992,13 @@ static int http_index_write_access(Context *c, const struct local_address *a, co
         /* Shows the same command lines as we show on the console, but only for the address we have been
          * reached on */
 
+        uint16_t nvme_port = http_nvme_port(c, a->family);
+
         fputs("<h2>Access</h2>\n", f);
 
         /* Whoever can see the page can see the commands, hence the PIN is only shown on the console of the
          * storage target, and never served */
-        if (http_access_pin(c)) {
+        if (http_access_pin(c) || (nvme_port > 0 && c->nvme_tls_hostnqn)) {
                 fputs("<p>Replace <code>", f);
                 fputs_html_escaped(ACCESS_PIN_PLACEHOLDER, f);
                 fputs("</code> by the PIN shown on the console of the storage target.</p>\n", f);
@@ -1005,8 +1015,26 @@ static int http_index_write_access(Context *c, const struct local_address *a, co
         if (http_access_pin(c))
                 fputs("<p>HTTPS basic authentication: user name <code>" STORAGETM_HTTP_USER "</code>, with the PIN</p>\n", f);
 
-        /* Partitions are better acquired via the whole device (or the manifest), hence only show the
-         * commands for the devices themselves */
+        if (nvme_port > 0) {
+                fprintf(f, "<p>NVMe-TCP: port %" PRIu16 " (%s)</p>\n", nvme_port, c->nvme_tls_hostnqn ? "TLS with PIN" : "unencrypted");
+
+                if (c->nvme_tls_hostnqn) {
+                        fputs("<p>NVMe host NQN: <code>", f);
+                        fputs_html_escaped(c->nvme_tls_hostnqn, f);
+                        fputs("</code></p>\n", f);
+                }
+
+                _cleanup_free_ char *command = NULL;
+                r = nvme_cli_connect_command(/* subnqn= */ NULL, a->family, &a->address, nvme_port,
+                                             c->nvme_tls_hostnqn ? ACCESS_PIN_PLACEHOLDER : NULL, c->nvme_tls_hostnqn, &command);
+                if (r < 0)
+                        return r;
+
+                http_index_write_command("All devices via NVMe-TCP", command, f);
+        }
+
+        /* Partitions are not exposed via NVMe-TCP, and are better acquired via the whole device (or the
+         * manifest) via HTTP, hence only show the commands for the devices themselves */
         FOREACH_ARRAY(e, entries, n_entries) {
                 if (e->partition)
                         continue;
@@ -1023,6 +1051,16 @@ static int http_index_write_access(Context *c, const struct local_address *a, co
                         return r;
 
                 http_index_write_command(c->http_mode == HTTP_YES ? "Via HTTPS" : "Via HTTP", curl, f);
+
+                if (nvme_port > 0 && d->nvme_nqn) {
+                        _cleanup_free_ char *command = NULL;
+                        r = nvme_cli_connect_command(d->nvme_nqn, a->family, &a->address, nvme_port,
+                                                     c->nvme_tls_hostnqn ? ACCESS_PIN_PLACEHOLDER : NULL, c->nvme_tls_hostnqn, &command);
+                        if (r < 0)
+                                return r;
+
+                        http_index_write_command("Via NVMe-TCP", command, f);
+                }
         }
 
         return 0;
