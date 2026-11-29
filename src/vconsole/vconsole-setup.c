@@ -24,6 +24,7 @@
 #include "log.h"
 #include "main-func.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "percent-util.h"
 #include "pidref.h"
 #include "proc-cmdline.h"
@@ -376,15 +377,16 @@ static int keyboard_load_and_wait(const char *vc, Context *c, bool utf8) {
         if (streq(keymap, "@kernel"))
                 return 0;
 
-        if (access(KBD_LOADKEYS, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_LOADKEYS "' is available: %m");
-
-                log_notice("'" KBD_LOADKEYS "' is not available, skipping keyboard mapping setup.");
+        _cleanup_free_ char *loadkeys = NULL;
+        r = find_executable("loadkeys", &loadkeys);
+        if (r == -ENOENT) {
+                log_notice("'loadkeys' is not available, skipping keyboard mapping setup.");
                 return 0; /* Report that we skipped this */
         }
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if 'loadkeys' is available: %m");
 
-        args[i++] = KBD_LOADKEYS;
+        args[i++] = loadkeys;
         args[i++] = "-q";
         args[i++] = "-C";
         args[i++] = vc;
@@ -411,7 +413,7 @@ static int keyboard_load_and_wait(const char *vc, Context *c, bool utf8) {
                 _exit(EXIT_FAILURE);
         }
 
-        r = pidref_wait_for_terminate_and_check(KBD_LOADKEYS, &pidref, WAIT_LOG);
+        r = pidref_wait_for_terminate_and_check("loadkeys", &pidref, WAIT_LOG);
         if (r < 0)
                 return r;
         if (r != EXIT_SUCCESS)
@@ -445,13 +447,14 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
         if (!font && !font_map && !font_unimap && font_scale != 200)
                 return 0;
 
-        if (access(KBD_SETFONT, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_SETFONT "' is available: %m");
-
-                log_notice("'" KBD_SETFONT "' is not available, skipping console font setup.");
+        _cleanup_free_ char *setfont = NULL;
+        r = find_executable("setfont", &setfont);
+        if (r == -ENOENT) {
+                log_notice("'setfont' is not available, skipping console font setup.");
                 return 0; /* Report that we skipped this */
         }
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if 'setfont' is available: %m");
 
         /* The kernel refuses to operate on the font of a vc in KD_GRAPHICS (e.g. an explicitly specified vc
          * running a splash screen), hence skip the font setup like setup_remaining_vcs() does.
@@ -474,7 +477,7 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
                 return 0; /* Report that we skipped this */
         }
 
-        args[i++] = KBD_SETFONT;
+        args[i++] = setfont;
         args[i++] = "-C";
         args[i++] = vc;
         if (font_scale == 200)
@@ -509,15 +512,15 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
 
         /* setfont returns EX_OSERR when ioctl(KDFONTOP/PIO_FONTX/PIO_FONTX) fails. Let's be generous and not
          * treat this as an error. */
-        r = pidref_wait_for_terminate_and_check(KBD_SETFONT, &pidref, WAIT_LOG_ABNORMAL);
+        r = pidref_wait_for_terminate_and_check("setfont", &pidref, WAIT_LOG_ABNORMAL);
         if (r < 0)
                 return r; /* WAIT_LOG_ABNORMAL means we already have logged about these kinds of errors */
         if (r == EX_OSERR) {
-                log_notice(KBD_SETFONT " failed with a \"system error\" (EX_OSERR), ignoring.");
+                log_notice("setfont failed with a \"system error\" (EX_OSERR), ignoring.");
                 return 0; /* Report that we skipped this */
         }
         if (r != EXIT_SUCCESS)
-                return log_error_errno(SYNTHETIC_ERRNO(EPROTO), KBD_SETFONT " failed with exit status %i.", r);
+                return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "setfont failed with exit status %i.", r);
 
         return 1; /* Report that we did something */
 }
