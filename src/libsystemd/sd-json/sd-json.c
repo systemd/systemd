@@ -2848,6 +2848,11 @@ static int json_parse_number(const char **p, JsonValue *ret) {
                 } while (strchr(DIGITS, *c) && *c != 0);
         }
 
+        /* Keep negative zero distinguishable from positive zero. Otherwise "-0" would become the same
+         * integer zero as "0", even though it is not an unsigned JSON number. */
+        if (negative && i == 0)
+                is_real = true;
+
         *p = c;
 
         if (is_real) {

@@ -506,9 +506,15 @@ static int json_dispatch_gpt_disk_uuid(const char *name, sd_json_variant *varian
         return 0;
 }
 
+static int json_verify_uapi16_unsigned(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags);
+
 static int json_dispatch_gpt_flags(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
         Uapi16Object *o = ASSERT_PTR(userdata);
         int r;
+
+        r = json_verify_uapi16_unsigned(name, variant, flags);
+        if (r < 0)
+                return r;
 
         if (sd_json_variant_is_null(variant)) {
                 o->gpt_flags_set = false;
@@ -791,21 +797,70 @@ static bool sha256_is_empty(const struct iovec *sha256) {
         return iovec_memcmp(sha256, &IOVEC_MAKE(SHA256_EMPTY, SHA256_DIGEST_SIZE)) == 0;
 }
 
+static bool uapi16_json_field_is_set(sd_json_variant *object, const char *name) {
+        sd_json_variant *field = sd_json_variant_by_key(object, name);
+
+        return field && !sd_json_variant_is_null(field);
+}
+
+static int json_verify_uapi16_unsigned(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags) {
+        if (sd_json_variant_is_null(variant))
+                return 0;
+
+        if (sd_json_variant_type(variant) != SD_JSON_VARIANT_UNSIGNED)
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not an unsigned integer.", strna(name));
+
+        return 0;
+}
+
+static int json_dispatch_uapi16_uint64(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        int r;
+
+        r = json_verify_uapi16_unsigned(name, variant, flags);
+        if (r < 0)
+                return r;
+
+        return sd_json_dispatch_uint64(name, variant, flags, userdata);
+}
+
+static int json_dispatch_uapi16_uid_gid(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        int r;
+
+        r = json_verify_uapi16_unsigned(name, variant, flags);
+        if (r < 0)
+                return r;
+
+        return sd_json_dispatch_uid_gid(name, variant, flags, userdata);
+}
+
+static int json_dispatch_uapi16_access_mode(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        int r;
+
+        r = json_verify_uapi16_unsigned(name, variant, flags);
+        if (r < 0)
+                return r;
+
+        return json_dispatch_access_mode(name, variant, flags, userdata);
+}
+
 static int process_sha256_and_size(
                 sd_json_variant *v,
                 sd_json_dispatch_flags_t flags,
                 const char *name,
                 struct iovec *sha256,
-                uint64_t *size) {
+                uint64_t *size,
+                bool *size_set) {
 
         assert(v);
         assert(sha256);
         assert(size);
+        assert(size_set);
 
         if (sha256_is_empty(sha256)) {
-                if (*size == UINT64_MAX)
+                if (!*size_set) {
                         *size = 0;
-                else if (*size != 0)
+                        *size_set = true;
+                } else if (*size != 0)
                         return json_log(v, flags, SYNTHETIC_ERRNO(EINVAL), "Length of file with zero hash is non-zero: %s", strna(name));
 
                 return 1;
@@ -896,11 +951,11 @@ static int json_dispatch_contents(const char *name, sd_json_variant *variant, sd
                         { "httpHeaders",    SD_JSON_VARIANT_OBJECT,        json_dispatch_http_headers,    offsetof(Uapi16Contents, http_headers),    SD_JSON_NULLABLE },
                         { "literal",        SD_JSON_VARIANT_STRING,        json_dispatch_unbase64_iovec,  offsetof(Uapi16Contents, literal),         SD_JSON_NULLABLE },
                         { "encoding",       SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,       offsetof(Uapi16Contents, encoding),        SD_JSON_NULLABLE },
-                        { "encodedSize",    _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,       offsetof(Uapi16Contents, encoded_size),    0                },
+                        { "encodedSize",    SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,    offsetof(Uapi16Contents, encoded_size),    SD_JSON_NULLABLE },
                         { "encodedSha256",  SD_JSON_VARIANT_STRING,        json_dispatch_unhex_iovec32,   offsetof(Uapi16Contents, encoded_sha256),  SD_JSON_NULLABLE },
-                        { "originalSize",   _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,       offsetof(Uapi16Contents, original_size),   0                },
+                        { "originalSize",   SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,    offsetof(Uapi16Contents, original_size),   SD_JSON_NULLABLE },
                         { "originalSha256", SD_JSON_VARIANT_STRING,        json_dispatch_unhex_iovec32,   offsetof(Uapi16Contents, original_sha256), SD_JSON_NULLABLE },
-                        { "offset",         _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,       offsetof(Uapi16Contents, offset),          0                },
+                        { "offset",         SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,    offsetof(Uapi16Contents, offset),          SD_JSON_NULLABLE },
                         {}
                 };
 
@@ -910,6 +965,10 @@ static int json_dispatch_contents(const char *name, sd_json_variant *variant, sd
                 r = sd_json_dispatch(s, dispatch_table, (flags & ~(SD_JSON_MANDATORY|SD_JSON_NULLABLE|SD_JSON_REFUSE_NULL)) | SD_JSON_ALLOW_EXTENSIONS, &c);
                 if (r < 0)
                         return r;
+
+                c.encoded_size_set = uapi16_json_field_is_set(s, "encodedSize");
+                c.original_size_set = uapi16_json_field_is_set(s, "originalSize");
+                c.offset_set = uapi16_json_field_is_set(s, "offset");
 
                 if (!!c.file + !!c.url + uapi16_contents_has_literal(&c) > 1)
                         return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Only one of 'file', 'url', 'literal' may be set for '%s'.", strna(name));
@@ -929,10 +988,10 @@ static int json_dispatch_contents(const char *name, sd_json_variant *variant, sd
                                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Encoding 'identity' of contents for '%s' is not permitted, leave the field unset instead.", strna(name));
                 }
 
-                r = process_sha256_and_size(s, flags, name, &c.encoded_sha256, &c.encoded_size);
+                r = process_sha256_and_size(s, flags, name, &c.encoded_sha256, &c.encoded_size, &c.encoded_size_set);
                 if (r < 0)
                         return r;
-                r = process_sha256_and_size(s, flags, name, &c.original_sha256, &c.original_size);
+                r = process_sha256_and_size(s, flags, name, &c.original_sha256, &c.original_size, &c.original_size_set);
                 if (r < 0)
                         return r;
 
@@ -940,11 +999,13 @@ static int json_dispatch_contents(const char *name, sd_json_variant *variant, sd
                         /* If there's no encoding then the original and the encoded size and hash are the
                          * same, hence let's fill in one from the other, or refuse if both are set and don't
                          * match. */
-                        if (c.encoded_size == UINT64_MAX && c.original_size != UINT64_MAX)
+                        if (!c.encoded_size_set && c.original_size_set) {
                                 c.encoded_size = c.original_size;
-                        else if (c.encoded_size != UINT64_MAX && c.original_size == UINT64_MAX)
+                                c.encoded_size_set = true;
+                        } else if (c.encoded_size_set && !c.original_size_set) {
                                 c.original_size = c.encoded_size;
-                        else if (c.encoded_size != c.original_size)
+                                c.original_size_set = true;
+                        } else if (c.encoded_size_set && c.original_size_set && c.encoded_size != c.original_size)
                                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Encoded and original size of contents without encoding do not match for '%s'.", strna(name));
 
                         if (!iovec_is_set(&c.encoded_sha256) && iovec_is_set(&c.original_sha256)) {
@@ -957,9 +1018,9 @@ static int json_dispatch_contents(const char *name, sd_json_variant *variant, sd
                                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Encoded and original hash of contents without encoding do not match for '%s'.", strna(name));
                 }
 
-                if (c.offset == UINT64_MAX)
+                if (!c.offset_set)
                         c.offset = 0;
-                else if (c.original_size != UINT64_MAX && c.offset > c.original_size)
+                else if (c.original_size_set && c.offset > c.original_size)
                         return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Offset of contents entry is beyond file size for '%s'.", strna(name));
 
                 if (o->n_contents >= CONTENTS_MAX)
@@ -983,16 +1044,16 @@ static int uapi16_object_validate(sd_json_variant *v, sd_json_dispatch_flags_t f
 
         const char *t = strna(inode_type_to_string(o->type));
 
-        if (o->size != UINT64_MAX && !IN_SET(o->type, S_IFREG, S_IFLNK, S_IFDIR))
+        if (o->size_set && !IN_SET(o->type, S_IFREG, S_IFLNK, S_IFDIR))
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'size' is not permitted on inode type '%s', refusing.", t);
 
-        if ((o->major != UINT64_MAX || o->minor != UINT64_MAX) && !IN_SET(o->type, S_IFBLK, S_IFCHR))
+        if ((o->major_set || o->minor_set) && !IN_SET(o->type, S_IFBLK, S_IFCHR))
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Fields 'major' and 'minor' are not permitted on inode type '%s', refusing.", t);
 
         if (o->mode != MODE_INVALID && o->type == S_IFLNK)
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'mode' is not permitted on symlinks, refusing.");
 
-        if (!IN_SET(o->inode_token, 0, UINT64_MAX) && o->type == S_IFDIR)
+        if (o->inode_token_set && o->inode_token != 0 && o->type == S_IFDIR)
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'inodeToken' is not permitted on directories, refusing.");
 
         if ((o->n_contents > 0 || iovec_is_set(&o->sha256)) && !IN_SET(o->type, S_IFREG, S_IFLNK, S_IFDIR))
@@ -1055,16 +1116,16 @@ static int uapi16_object_apply_features(sd_json_variant *v, sd_json_dispatch_fla
 
         ManifestField carried =
                 (o->mode != MODE_INVALID ? MANIFEST_FIELD_MODE : 0) |
-                (o->uid != UID_INVALID ? MANIFEST_FIELD_UID : 0) |
-                (o->gid != GID_INVALID ? MANIFEST_FIELD_GID : 0) |
+                (o->uid_set ? MANIFEST_FIELD_UID : 0) |
+                (o->gid_set ? MANIFEST_FIELD_GID : 0) |
                 (o->user_name ? MANIFEST_FIELD_USER_NAME : 0) |
                 (o->group_name ? MANIFEST_FIELD_GROUP_NAME : 0) |
-                (o->size != UINT64_MAX ? MANIFEST_FIELD_SIZE : 0) |
+                (o->size_set ? MANIFEST_FIELD_SIZE : 0) |
                 (iovec_is_set(&o->sha256) ? MANIFEST_FIELD_HASH : 0) |
                 (o->type == S_IFLNK && o->n_contents > 0 ? MANIFEST_FIELD_SYMLINK : 0) |
-                (o->major != UINT64_MAX || o->minor != UINT64_MAX ? MANIFEST_FIELD_DEVICE : 0) |
-                (o->inode_token != UINT64_MAX ? MANIFEST_FIELD_HARDLINK : 0) |
-                (o->mtime_nsec != NSEC_INFINITY ? MANIFEST_FIELD_MTIME : 0) |
+                (o->major_set || o->minor_set ? MANIFEST_FIELD_DEVICE : 0) |
+                (o->inode_token_set ? MANIFEST_FIELD_HARDLINK : 0) |
+                (o->mtime_nsec_set ? MANIFEST_FIELD_MTIME : 0) |
                 (o->user_xattrs_set ? MANIFEST_FIELD_USER_XATTR : 0) |
                 (o->read_only >= 0 ? MANIFEST_FIELD_READ_ONLY : 0) |
                 (o->fs_uuid_set ? MANIFEST_FIELD_FS_UUID : 0) |
@@ -1103,7 +1164,7 @@ static int uapi16_object_apply_features(sd_json_variant *v, sd_json_dispatch_fla
         }
 
         /* If the feature is listed, an absent "inodeToken" means the file is not subject to hardlinks */
-        if (FLAGS_SET(o->features, MANIFEST_FIELD_HARDLINK) && o->inode_token == UINT64_MAX)
+        if (FLAGS_SET(o->features, MANIFEST_FIELD_HARDLINK) && !o->inode_token_set)
                 o->inode_token = 0;
 
         /* If the feature is listed, an absent "user" namespace object means there are no such attributes */
@@ -1167,23 +1228,23 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
                 { "features",              SD_JSON_VARIANT_ARRAY,         json_dispatch_features,            offsetof(Uapi16Object, features),         SD_JSON_NULLABLE },
                 { "order",                 SD_JSON_VARIANT_STRING,        json_dispatch_order,               offsetof(Uapi16Object, order),            SD_JSON_NULLABLE },
                 { "type",                  SD_JSON_VARIANT_STRING,        json_dispatch_inode_type,          offsetof(Uapi16Object, type),             SD_JSON_NULLABLE },
-                { "size",                  _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, size),             0                },
-                { "mode",                  _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_access_mode,         offsetof(Uapi16Object, mode),             0                },
-                { "uid",                   _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,          offsetof(Uapi16Object, uid),              0                },
-                { "gid",                   _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,          offsetof(Uapi16Object, gid),              0                },
+                { "size",                  SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,       offsetof(Uapi16Object, size),             SD_JSON_NULLABLE },
+                { "mode",                  SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_access_mode,   offsetof(Uapi16Object, mode),             SD_JSON_NULLABLE },
+                { "uid",                   SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uid_gid,       offsetof(Uapi16Object, uid),              SD_JSON_NULLABLE },
+                { "gid",                   SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uid_gid,       offsetof(Uapi16Object, gid),              SD_JSON_NULLABLE },
                 /* The specification recommends accepting user/group names liberally, hence SD_JSON_RELAX */
                 { "userName",              SD_JSON_VARIANT_STRING,        json_dispatch_user_group_name,     offsetof(Uapi16Object, user_name),        SD_JSON_NULLABLE|SD_JSON_RELAX },
                 { "groupName",             SD_JSON_VARIANT_STRING,        json_dispatch_user_group_name,     offsetof(Uapi16Object, group_name),       SD_JSON_NULLABLE|SD_JSON_RELAX },
-                { "major",                 _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, major),            0                },
-                { "minor",                 _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, minor),            0                },
-                { "mTimeNSec",             _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, mtime_nsec),       0                },
-                { "inodeToken",            _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, inode_token),      0                },
+                { "major",                 SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, major),            SD_JSON_NULLABLE },
+                { "minor",                 SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, minor),            SD_JSON_NULLABLE },
+                { "mTimeNSec",             SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, mtime_nsec),       SD_JSON_NULLABLE },
+                { "inodeToken",            SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, inode_token),      SD_JSON_NULLABLE },
                 { "extendedAttributes",    SD_JSON_VARIANT_OBJECT,        json_dispatch_extended_attributes, 0,                                        SD_JSON_NULLABLE },
                 { "gptLabel",              SD_JSON_VARIANT_STRING,        json_dispatch_gpt_label,           offsetof(Uapi16Object, gpt_label),        SD_JSON_NULLABLE },
                 { "gptUuid",               SD_JSON_VARIANT_STRING,        json_dispatch_gpt_uuid,            0,                                        SD_JSON_NULLABLE },
                 { "gptTypeUuid",           SD_JSON_VARIANT_STRING,        json_dispatch_gpt_type_uuid,       0,                                        SD_JSON_NULLABLE },
                 { "gptDiskUuid",           SD_JSON_VARIANT_STRING,        json_dispatch_gpt_disk_uuid,       0,                                        SD_JSON_NULLABLE },
-                { "gptFlags",              _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_gpt_flags,           0,                                        0                },
+                { "gptFlags",              SD_JSON_VARIANT_UNSIGNED,      json_dispatch_gpt_flags,           0,                                        SD_JSON_NULLABLE },
                 { "gptFlagNoAuto",         SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate,         offsetof(Uapi16Object, gpt_no_auto),      SD_JSON_NULLABLE },
                 { "gptFlagGrowFileSystem", SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate,         offsetof(Uapi16Object, gpt_growfs),       SD_JSON_NULLABLE },
                 { "readOnly",              SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate,         offsetof(Uapi16Object, read_only),        SD_JSON_NULLABLE },
@@ -1200,8 +1261,8 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
                 { "flagNoDump",            SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate,         offsetof(Uapi16Object, flag_no_dump),     SD_JSON_NULLABLE },
                 { "contents",              SD_JSON_VARIANT_ARRAY,         json_dispatch_contents,            0,                                        SD_JSON_NULLABLE },
                 { "sha256",                SD_JSON_VARIANT_STRING,        json_dispatch_unhex_iovec32,       offsetof(Uapi16Object, sha256),           SD_JSON_NULLABLE },
-                { "validSinceUSec",        _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, valid_since_usec), 0                },
-                { "validUntilUSec",        _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, valid_until_usec), 0                },
+                { "validSinceUSec",        SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, valid_since_usec), SD_JSON_NULLABLE },
+                { "validUntilUSec",        SD_JSON_VARIANT_UNSIGNED,      json_dispatch_uapi16_uint64,        offsetof(Uapi16Object, valid_until_usec), SD_JSON_NULLABLE },
                 { "validity",              SD_JSON_VARIANT_STRING,        json_dispatch_validity,            offsetof(Uapi16Object, validity),         SD_JSON_NULLABLE },
                 {}
         };
@@ -1213,9 +1274,18 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
         if (r < 0)
                 return r;
 
-        /* sd_json_dispatch_uint64() turns null into UINT64_MAX, but an unset start of the validity window
-         * means 0 */
-        if (object.valid_since_usec == USEC_INFINITY)
+        object.size_set = uapi16_json_field_is_set(v, "size");
+        object.uid_set = uapi16_json_field_is_set(v, "uid");
+        object.gid_set = uapi16_json_field_is_set(v, "gid");
+        object.major_set = uapi16_json_field_is_set(v, "major");
+        object.minor_set = uapi16_json_field_is_set(v, "minor");
+        object.mtime_nsec_set = uapi16_json_field_is_set(v, "mTimeNSec");
+        object.inode_token_set = uapi16_json_field_is_set(v, "inodeToken");
+        object.valid_since_set = uapi16_json_field_is_set(v, "validSinceUSec");
+        object.valid_until_set = uapi16_json_field_is_set(v, "validUntilUSec");
+
+        /* An unset start of the validity window means 0. */
+        if (!object.valid_since_set)
                 object.valid_since_usec = 0;
 
         if (object.media_type && !streq(object.media_type, UAPI16_MANIFEST_MEDIA_TYPE))
@@ -1261,31 +1331,31 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
         if (r < 0)
                 return r;
 
-        r = process_sha256_and_size(v, flags, /* name= */ NULL, &object.sha256, &object.size);
+        r = process_sha256_and_size(v, flags, /* name= */ NULL, &object.sha256, &object.size, &object.size_set);
         if (r < 0)
                 return r;
 
         /* Validate size/hash of object against contents */
         FOREACH_ARRAY(c, object.contents, object.n_contents) {
-                assert(c->offset != UINT64_MAX);
-
-                if (object.size != UINT64_MAX) {
+                if (object.size_set) {
                         /* Make sure offset + object size fit into the source size */
 
                         if (c->offset > UINT64_MAX - object.size ||
-                            (c->original_size != UINT64_MAX && c->offset + object.size > c->original_size))
+                            (c->original_size_set && c->offset + object.size > c->original_size))
                                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Offset is beyond file size.");
 
-                } else if (c->original_size != UINT64_MAX) {
+                } else if (c->original_size_set) {
                         /* Propagate contents size into object */
 
                         assert(c->offset <= c->original_size);
                         object.size = c->original_size - c->offset;
+                        object.size_set = true;
                 }
 
                 if (iovec_is_set(&object.sha256)) {
                         if (c->offset == 0 &&
-                            object.size != UINT64_MAX &&
+                            object.size_set &&
+                            c->original_size_set &&
                             c->original_size == object.size) {
                                 /* The object has the same size as the contents. In that case the SHA256 sums must match too */
 
@@ -1302,7 +1372,8 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
 
                         if (iovec_is_set(&c->original_sha256) &&
                             c->offset == 0 &&
-                            object.size != UINT64_MAX &&
+                            object.size_set &&
+                            c->original_size_set &&
                             c->original_size == object.size)
                                 if (!iovec_memdup(&c->original_sha256, &object.sha256))
                                         return json_log_oom(v, flags);
