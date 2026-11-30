@@ -192,6 +192,14 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch ]; then
 
     test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 1
 
+    # The EFI boot count variable still describes the previous physical boot. Blessing must succeed without
+    # looking for that entry, even when the boot loader entry has already been renamed.
+    if [[ -d /sys/firmware/efi ]]; then
+        for verb in good bad indeterminate; do
+            /usr/lib/systemd/systemd-bless-boot --path=/nonexistent "$verb"
+        done
+    fi
+
     # Clean up what we created earlier
     rm /run/TEST-82-SOFTREBOOT.touch
 
