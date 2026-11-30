@@ -20,6 +20,19 @@
     <generic-icon name="user-home"/>
     <glob pattern="*.home"/>
   </mime-type>
+  <mime-type type="application/vnd.uapi.16.manifest">
+    <comment>UAPI.16 File Manifest</comment>
+    <!-- Named "Uapi16Manifest" (possibly followed by a compression suffix) when placed in the directory it
+         covers, and with a ".Uapi16Manifest" suffix otherwise. The compressed in-tree names are listed
+         explicitly, since only literal names take precedence over the content-based detection of the
+         compression formats. -->
+    <glob pattern="Uapi16Manifest" case-sensitive="true"/>
+    <glob pattern="Uapi16Manifest.gz" case-sensitive="true"/>
+    <glob pattern="Uapi16Manifest.zstd" case-sensitive="true"/>
+    <glob pattern="*.Uapi16Manifest" case-sensitive="true"/>
+    <glob pattern="*.Uapi16Manifest.gz" case-sensitive="true"/>
+    <glob pattern="*.Uapi16Manifest.zstd" case-sensitive="true"/>
+  </mime-type>
   <mime-type type="application/x.systemd-journal">
     <comment>Journal Log File</comment>
     <magic>
