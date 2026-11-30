@@ -192,7 +192,7 @@ static int extension_images_build_json(sd_json_variant **ret, const char *name, 
         return 0;
 }
 
-static int capability_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+static int capability_bounding_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
         uint64_t capability_set = PTR_TO_INT64(userdata);
         _cleanup_strv_free_ char **l = NULL;
         int r;
@@ -200,16 +200,29 @@ static int capability_set_build_json(sd_json_variant **ret, const char *name, vo
         assert(ret);
         assert(name);
 
+        /* The bounding set defaults to all capabilities, hence an empty set is a setting of its own. Report
+         * it as an empty array rather than as null, which stands for the default. */
+
         r = capability_set_to_strv(capability_set, &l);
         if (r < 0)
                 return log_debug_errno(r, "Failed to convert capability set to strv: %m");
 
-        if (strv_isempty(l)) {
-                *ret = NULL;
-                return 0;
-        }
-
         return sd_json_variant_new_array_strv(ret, l);
+}
+
+static int capability_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        int r;
+
+        assert(ret);
+
+        r = capability_bounding_set_build_json(&v, name, userdata);
+        if (r < 0)
+                return r;
+
+        /* The other sets default to empty, hence report an empty set as null. */
+        *ret = sd_json_variant_is_blank_array(v) ? NULL : TAKE_PTR(v);
+        return 0;
 }
 
 static int secure_bits_build_json(sd_json_variant **ret, const char *name, void *userdata) {
@@ -872,7 +885,7 @@ int unit_exec_context_build_json(sd_json_variant **ret, const char *name, void *
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("PAMName", c->pam_name),
 
                         /* Capabilities */
-                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("CapabilityBoundingSet", capability_set_build_json, INT64_TO_PTR(c->capability_bounding_set)),
+                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("CapabilityBoundingSet", capability_bounding_set_build_json, INT64_TO_PTR(c->capability_bounding_set)),
                         JSON_BUILD_PAIR_CALLBACK_NON_NULL("AmbientCapabilities", capability_set_build_json, INT64_TO_PTR(c->capability_ambient_set)),
 
                         /* Security */
