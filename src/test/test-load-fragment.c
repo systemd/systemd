@@ -744,6 +744,39 @@ TEST(config_parse_io_uring_filter) {
         c.io_uring_filter = set_free(c.io_uring_filter);
 }
 
+#if HAVE_SECCOMP
+TEST(transient_syscall_filter) {
+        _cleanup_(exec_context_done) ExecContext c = {};
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "foobar.service", &u));
+
+        /* The unit file parser would read these back as something else. */
+        FOREACH_STRING(s,
+                       "~vhangup", "vhangup sethostname", "vhangup,sethostname", "vhangup\\",
+                       "vhangup\nsethostname")
+                ASSERT_ERROR(exec_context_apply_syscall_filter(
+                                             u, &c, /* allow_list= */ false, STRV_MAKE(s), /* flags= */ 0), EINVAL);
+
+        /* An errno makes no sense on an allow list entry. */
+        ASSERT_ERROR(exec_context_apply_syscall_filter(
+                                     u, &c, /* allow_list= */ true, STRV_MAKE("vhangup:EPERM"), /* flags= */ 0), EINVAL);
+        ASSERT_OK(exec_context_apply_syscall_filter(
+                                  u, &c, /* allow_list= */ false, STRV_MAKE("vhangup:EPERM", "@system-service"),
+                                  /* flags= */ 0));
+        ASSERT_OK(exec_context_apply_syscall_filter(
+                                  u, &c, /* allow_list= */ true, STRV_MAKE("@system-service"), /* flags= */ 0));
+}
+#endif
+
 TEST(config_parse_rlimit) {
         struct rlimit * rl[_RLIMIT_MAX] = {};
 

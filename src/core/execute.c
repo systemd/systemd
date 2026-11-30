@@ -879,6 +879,23 @@ int exec_context_apply_syscall_filter(
         assert(u);
         assert(c);
 
+        /* The entries go into the unit file as they are. Accept only the characters of a name, a group and
+         * an errno, so that no entry reads back as a separator, the "~" marker or a line continuation. An
+         * allow list entry cannot carry an errno. */
+        STRV_FOREACH(s, syscalls) {
+                _cleanup_free_ char *n = NULL;
+                int e;
+
+                if (!in_charset(*s, ALPHANUMERICAL "@:_-"))
+                        return -EINVAL;
+
+                r = parse_syscall_and_errno(*s, &n, &e);
+                if (r == -ENOMEM)
+                        return r;
+                if (r < 0 || (allow_list && e >= 0))
+                        return -EINVAL;
+        }
+
         if (UNIT_WRITE_FLAGS_NOOP(flags))
                 return 0;
 
@@ -917,9 +934,6 @@ int exec_context_apply_syscall_filter(
                 r = parse_syscall_and_errno(*s, &n, &e);
                 if (r < 0)
                         return r;
-
-                if (allow_list && e >= 0)
-                        return -EINVAL;
 
                 r = seccomp_parse_syscall_filter(
                                 n,
