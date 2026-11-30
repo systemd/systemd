@@ -235,6 +235,30 @@ Sun 2017-02-26 20:57:49 EST  2h 3min left  Sun 2017-02-26 11:56:36 EST  6h ago  
         </varlistentry>
 
         <varlistentry>
+          <term><command>health-check <replaceable>UNIT</replaceable>…</command></term>
+
+          <listitem>
+            <para>Request a health check of the specified units and wait for the result. The service manager
+            asks all health check backends of each unit, see <varname>HealthCheckSec=</varname> in
+            <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+            for details. Any type of unit may be specified. The root slice <filename>-.slice</filename>
+            stands for the health of the system as a whole (use <command>systemctl health-check -- -.slice</command>).
+            Unless <option>--quiet</option> is specified, the result of each unit is printed to standard
+            output: one of <literal>good</literal>, <literal>bad</literal> or <literal>dont-know</literal>.
+            Returns an exit code <constant>3</constant> if at least one unit has the result
+            <literal>bad</literal>. Otherwise returns <constant>1</constant> if the health check of a unit
+            could not be requested, and <constant>0</constant> if not. A unit without health check backends
+            has the result <literal>dont-know</literal>, which is not a failure.</para>
+
+            <para>The result is also recorded as the most recent health check result of the unit that
+            <command>status</command> shows. It does not count towards
+            <varname>HealthCheckFailureThreshold=</varname> and never stops a unit.</para>
+
+            <xi:include href="version-info.xml" xpointer="v264"/>
+          </listitem>
+        </varlistentry>
+
+        <varlistentry>
           <term><command>status</command> <optional><replaceable>PATTERN</replaceable>…|<replaceable>PID</replaceable>…]</optional></term>
 
           <listitem>

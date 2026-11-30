@@ -25,6 +25,7 @@ _alias_(verb_noop)
         verb_edit,
         verb_enable,
         verb_get_default,
+        verb_health_check,
         verb_import_environment,
         verb_is_active,
         verb_is_enabled,
