@@ -9357,6 +9357,13 @@ int tpm2_find_device_auto(char **ret) {
         if (r < 0)
                 return r;
 
+        /* $SYSTEMD_TPM2_DEVICE takes precedence, as in tpm2_context_new(). It may also select a TPM2 that
+         * is not a device node, such as a software TPM via the "swtpm" TCTI. If it is empty, no device is
+         * returned, and tpm2_context_new() lets tpm2-tss pick one. */
+        const char *e = secure_getenv("SYSTEMD_TPM2_DEVICE");
+        if (e)
+                return strdup_to(ret, empty_to_null(e));
+
         d = opendir("/sys/class/tpmrm");
         if (!d) {
                 log_debug_errno(errno, "Failed to open %s: %m", "/sys/class/tpmrm");
