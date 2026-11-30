@@ -1198,10 +1198,12 @@ static int fd_copy_directory(
                         flags |= XO_NOCOW;
         }
 
+        /* Create the directory writable for us, so that we can copy read-only directories without
+         * CAP_DAC_OVERRIDE. The source mode is applied once the contents have been copied. */
         fdt = xopenat_lock_full(dt, to,
                                 O_RDONLY|O_DIRECTORY|O_NOCTTY|O_NOFOLLOW|(exists ? 0 : O_CREAT|O_EXCL),
                                 flags|XO_EMPTY_PATH, /* to may be NULL */
-                                st->st_mode & 07777,
+                                (st->st_mode & 07777) | 0700,
                                 copy_flags & COPY_LOCK_BSD ? LOCK_BSD : LOCK_NONE,
                                 LOCK_EX);
         if (fdt < 0)
@@ -1304,6 +1306,11 @@ static int fd_copy_directory(
 
 finish:
         if (FLAGS_SET(copy_flags, COPY_MERGE_APPLY_STAT) || !exists) {
+                /* Run hardlink context cleanup now because it potentially changes timestamps. Do it before
+                 * the fchmod() as well, since we can't remove the hardlink store without CAP_DAC_OVERRIDE
+                 * once the directory is read-only. */
+                hardlink_context_destroy(&our_hardlink_context);
+
                 if (fchown(fdt,
                            uid_is_valid(override_uid) ? override_uid : st->st_uid,
                            gid_is_valid(override_gid) ? override_gid : st->st_gid) < 0)
@@ -1312,8 +1319,6 @@ finish:
                 if (fchmod(fdt, st->st_mode & 07777) < 0)
                         RET_GATHER(ret, -errno);
 
-                /* Run hardlink context cleanup now because it potentially changes timestamps */
-                hardlink_context_destroy(&our_hardlink_context);
                 (void) copy_xattr(dirfd(d), /* from= */ NULL, fdt, /* to= */ NULL, copy_flags);
 
                 (void) clamp_futimens(fdt, st, ts_clamp);
