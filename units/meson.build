@@ -566,7 +566,6 @@ units = [
         {
           'file' : 'systemd-keyring-setup.service.in',
           'conditions' : ['HAVE_OPENSSL', 'HAVE_RUST'],
-          'symlinks' : ['sysinit.target.wants/'],
         },
         {
           'file' : 'systemd-localed.service.in',

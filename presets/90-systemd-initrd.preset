@@ -12,6 +12,7 @@
 enable systemd-confext-sysroot.service
 enable systemd-efivars-clear.service
 enable systemd-journald-audit.socket
+enable systemd-keyring-setup.service
 enable systemd-network-generator.service
 enable systemd-networkd.service
 enable systemd-networkd-wait-online.service
