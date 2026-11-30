@@ -970,10 +970,42 @@ int exec_context_apply_bind_mount(
         assert(c);
         assert(item);
 
+        _cleanup_free_ char *source = strdup(item->source);
+        if (!source)
+                return -ENOMEM;
+
+        _cleanup_free_ char *destination = strdup(item->destination);
+        if (!destination)
+                return -ENOMEM;
+
+        r = bind_mount_path_normalize(source);
+        if (r < 0)
+                return r;
+
+        r = bind_mount_path_normalize(destination);
+        if (r < 0)
+                return r;
+
         if (UNIT_WRITE_FLAGS_NOOP(flags))
                 return 0;
 
-        r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts, item);
+        /* Escape tuple separators, quotes and whitespace so the unit file parser preserves each path when
+         * it splits the assignment into words and fields. */
+        const char *const escape_chars = ":\"' ";
+
+        _cleanup_free_ char *source_escaped = xescape(source, escape_chars);
+        if (!source_escaped)
+                return -ENOMEM;
+
+        _cleanup_free_ char *destination_escaped = xescape(destination, escape_chars);
+        if (!destination_escaped)
+                return -ENOMEM;
+
+        BindMount normalized = *item;
+        normalized.source = source;
+        normalized.destination = destination;
+
+        r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts, &normalized);
         if (r < 0)
                 return r;
 
@@ -983,8 +1015,8 @@ int exec_context_apply_bind_mount(
                         "%s=%s%s:%s:%s",
                         name,
                         item->ignore_enoent ? "-" : "",
-                        item->source,
-                        item->destination,
+                        source_escaped,
+                        destination_escaped,
                         item->recursive ? "rbind" : "norbind");
         return 0;
 }

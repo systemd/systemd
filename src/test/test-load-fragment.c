@@ -507,6 +507,124 @@ TEST(config_parse_bind_paths) {
         exec_context_done(&c);
 }
 
+static void test_transient_bind_mount_one(Manager *m, const BindMount *item) {
+        _cleanup_(exec_context_done) ExecContext c = {}, parsed = {};
+        _cleanup_free_ char *text = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        const char *name = item->read_only ? "BindReadOnlyPaths" : "BindPaths";
+        size_t size = 0;
+        FILE *f;
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "foobar.service", &u));
+        u->last_section_private = 1;
+        ASSERT_NOT_NULL(f = open_memstream_unlocked(&text, &size));
+        u->transient_file = f;
+
+        ASSERT_OK(exec_context_apply_bind_mount(u, &c, item, UNIT_RUNTIME|UNIT_PRIVATE));
+        ASSERT_OK_ERRNO(fflush(f));
+
+        /* What the fragment parser reads back has to be what was applied. */
+        char *value = ASSERT_NOT_NULL(startswith(text, name));
+        ASSERT_EQ(*value++, '=');
+        delete_trailing_chars(value, "\n");
+        ASSERT_OK(config_parse_bind_paths("foobar.service", "fake", 1, "Service", 1, name, /* ltype= */ 0, value, &parsed, u));
+
+        FOREACH_ELEMENT(i, ((const ExecContext*[]) { &c, &parsed })) {
+                ASSERT_EQ((*i)->n_bind_mounts, 1U);
+                ASSERT_STREQ((*i)->bind_mounts[0].source, item->source);
+                ASSERT_STREQ((*i)->bind_mounts[0].destination, item->destination);
+                ASSERT_EQ((*i)->bind_mounts[0].read_only, item->read_only);
+                ASSERT_EQ((*i)->bind_mounts[0].recursive, item->recursive);
+                ASSERT_EQ((*i)->bind_mounts[0].ignore_enoent, item->ignore_enoent);
+        }
+}
+
+TEST(transient_bind_mount_roundtrip) {
+        _cleanup_(manager_freep) Manager *m = NULL;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+
+        FOREACH_STRING(path,
+                       "/plain", "/with space", "/with'quote", "/with\"quote", "/with:colon",
+                       "/with\\backslash", "/with\ttab", "/with\nnewline", "/with%specifier") {
+                test_transient_bind_mount_one(m, &(BindMount) {
+                                .source = (char*) path,
+                                .destination = (char*) "/destination",
+                                .recursive = true,
+                });
+                test_transient_bind_mount_one(m, &(BindMount) {
+                                .source = (char*) "/source",
+                                .destination = (char*) path,
+                                .read_only = true,
+                                .ignore_enoent = true,
+                });
+        }
+}
+
+TEST(transient_bind_mount_normalize) {
+        _cleanup_(exec_context_done) ExecContext c = {};
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_free_ char *text = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        size_t size = 0;
+        FILE *f;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "foobar.service", &u));
+        u->last_section_private = 1;
+        ASSERT_NOT_NULL(f = open_memstream_unlocked(&text, &size));
+        u->transient_file = f;
+
+        /* Paths are simplified, as the unit file parser does. */
+        ASSERT_OK(exec_context_apply_bind_mount(
+                                  u, &c,
+                                  &(BindMount) {
+                                          .source = (char*) "/a//b/",
+                                          .destination = (char*) "/c/./d",
+                                          .recursive = true,
+                                  },
+                                  UNIT_RUNTIME|UNIT_PRIVATE));
+        ASSERT_OK_ERRNO(fflush(f));
+        ASSERT_EQ(c.n_bind_mounts, 1U);
+        ASSERT_STREQ(c.bind_mounts[0].source, "/a/b");
+        ASSERT_STREQ(c.bind_mounts[0].destination, "/c/d");
+        ASSERT_STREQ(text, "BindPaths=/a/b:/c/d:rbind\n");
+
+        /* The unit file parser would drop these entries. They are refused, in the check-only mode too. */
+        FOREACH_STRING(path, "/a/../b", "a/b", "..") {
+                FOREACH_ELEMENT(flags, ((const UnitWriteFlags[]) { 0, UNIT_RUNTIME|UNIT_PRIVATE })) {
+                        ASSERT_ERROR(exec_context_apply_bind_mount(
+                                                     u, &c,
+                                                     &(BindMount) {
+                                                             .source = (char*) path,
+                                                             .destination = (char*) "/destination",
+                                                     },
+                                                     *flags), EINVAL);
+                        ASSERT_ERROR(exec_context_apply_bind_mount(
+                                                     u, &c,
+                                                     &(BindMount) {
+                                                             .source = (char*) "/source",
+                                                             .destination = (char*) path,
+                                                     },
+                                                     *flags), EINVAL);
+                }
+        }
+        ASSERT_EQ(c.n_bind_mounts, 1U);
+}
+
 TEST(config_parse_log_extra_fields) {
         /* int config_parse_log_extra_fields(
                 const char *unit,

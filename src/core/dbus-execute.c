@@ -3902,6 +3902,9 @@ int bus_exec_context_set_transient_property(
                                                 .ignore_enoent = ignore_enoent,
                                         },
                                         flags);
+                        if (r == -EINVAL)
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "Path %s or %s is not normalized.", source, destination);
                         if (r < 0)
                                 return r;
 
