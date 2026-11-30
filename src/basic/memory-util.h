@@ -89,6 +89,10 @@ static inline void* mempmem_safe(const void *haystack, size_t haystacklen, const
         return (uint8_t*) p + needlelen;
 }
 
+/* Like memcmp(…) == 0, but takes the same time regardless of where the first difference is, for comparing
+ * secrets */
+bool memeq_constant_time(const void *a, const void *b, size_t n);
+
 void* erase_and_free(void *p);
 
 static inline void erase_and_freep(void *p) {
