@@ -1151,6 +1151,9 @@ static void destroy_bus(Manager *m, sd_bus **bus) {
                 /* Get rid of pending freezer messages on this bus */
                 if (u->pending_freezer_invocation && sd_bus_message_get_bus(u->pending_freezer_invocation) == *bus)
                         u->pending_freezer_invocation = sd_bus_message_unref(u->pending_freezer_invocation);
+
+                /* Get rid of pending health check requests on this bus */
+                bus_unit_drop_health_check_requests(u, *bus);
         }
 
         /* Get rid of queued message on this bus */
