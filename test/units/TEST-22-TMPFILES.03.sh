@@ -219,6 +219,25 @@ test ! -e /tmp/C-copy-failure-dst/file
 chmod 755 /tmp/C-copy-failure-dst
 rm -rf /tmp/C-copy-failure-src /tmp/C-copy-failure-dst
 
+# Copying a read-only tree should work without CAP_DAC_OVERRIDE, and the copy should have the same
+# entries, modes and hardlinks as the source
+rm -rf /tmp/C-copy-ro-src /tmp/C-copy-ro
+mkdir -p /tmp/C-copy-ro-src/subdir /tmp/C-copy-ro
+printf payload >/tmp/C-copy-ro-src/subdir/file
+ln /tmp/C-copy-ro-src/subdir/file /tmp/C-copy-ro-src/subdir/link
+chown -R nobody: /tmp/C-copy-ro-src /tmp/C-copy-ro
+chmod 555 /tmp/C-copy-ro-src/subdir /tmp/C-copy-ro-src
+
+runas nobody systemd-tmpfiles --create - <<EOF
+C     /tmp/C-copy-ro/dst    - - - - /tmp/C-copy-ro-src
+EOF
+test "$(ls -A /tmp/C-copy-ro/dst)" = "subdir"
+test "$(cat /tmp/C-copy-ro/dst/subdir/file)" = "payload"
+test /tmp/C-copy-ro/dst/subdir/file -ef /tmp/C-copy-ro/dst/subdir/link
+test "$(stat -c %a /tmp/C-copy-ro/dst)" = "555"
+test "$(stat -c %a /tmp/C-copy-ro/dst/subdir)" = "555"
+rm -rf /tmp/C-copy-ro-src /tmp/C-copy-ro
+
 rm -f /tmp/C-copy-link-src /tmp/C-copy-link-dst
 ln -s missing-target /tmp/C-copy-link-src
 systemd-tmpfiles --create - <<EOF
