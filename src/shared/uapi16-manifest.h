@@ -18,10 +18,13 @@ typedef struct Uapi16Contents {
         struct iovec literal;
         char *encoding;
         uint64_t encoded_size;
+        bool encoded_size_set;
         struct iovec encoded_sha256;
         uint64_t original_size;
+        bool original_size_set;
         struct iovec original_sha256;
         uint64_t offset;
+        bool offset_set;
 } Uapi16Contents;
 
 #define UAPI16_CONTENTS_NULL (const Uapi16Contents) { \
@@ -77,14 +80,21 @@ typedef struct Uapi16Object {
         Uapi16Order order;
         mode_t type;  /* the inode type, i.e. S_IFREG, S_IFDIR, … – but no access mode bits */
         uint64_t size;
+        bool size_set;
         mode_t mode;  /* the access bits, without inode type */
         uid_t uid;
+        bool uid_set;
         gid_t gid;
+        bool gid_set;
         char *user_name;
         char *group_name;
         uint64_t major, minor;
+        bool major_set;
+        bool minor_set;
         nsec_t mtime_nsec;
+        bool mtime_nsec_set;
         uint64_t inode_token;
+        bool inode_token_set;
         Uapi16Xattr *user_xattrs;  /* sorted by name */
         size_t n_user_xattrs;
         bool user_xattrs_set;      /* if false, the object conveys no information about "user" xattrs */
@@ -121,6 +131,8 @@ typedef struct Uapi16Object {
         size_t n_contents;
         struct iovec sha256;
         usec_t valid_since_usec, valid_until_usec;
+        bool valid_since_set;
+        bool valid_until_set;
         Uapi16Validity validity;
 
         /* NB: we omit a bunch of UAPI.16 specified fields we currently don't intend to consume.  */

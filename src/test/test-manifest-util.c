@@ -882,6 +882,20 @@ TEST(uapi16_dispatch) {
         ASSERT_OK(uapi16_object_check_validity(&o));
         uapi16_object_done(&o);
 
+        /* Integer fields must be unsigned JSON numbers, not strings or real numbers. */
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"size\":\"1000\"}", 1, &o), EINVAL);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"size\":1000.0}", 1, &o), EINVAL);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"size\":1e3}", 1, &o), EINVAL);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"size\":-0}", 1, &o), EINVAL);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"mode\":\"420\"}", 1, &o), EINVAL);
+        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"mode\":420.0}", 1, &o), EINVAL);
+
+        /* UINT64_MAX is a valid unsigned integer, and not an unset sentinel. */
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"size\":18446744073709551615}", 1, &o));
+        ASSERT_TRUE(o.size_set);
+        ASSERT_EQ(o.size, UINT64_MAX);
+        uapi16_object_done(&o);
+
         /* Validity window and enum */
         ASSERT_OK(dispatch_one("{\"name\":\"a\",\"validity\":\"frobnicated\"}", 1, &o));
         ASSERT_EQ(o.validity, UAPI16_GOOD); /* Unknown values are treated like "good" */

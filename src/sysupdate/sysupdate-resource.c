@@ -787,7 +787,7 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                 }
 
                 /* Whether the decoded source consists of the file and nothing else */
-                bool whole = c->offset == 0 && (c->original_size == UINT64_MAX || c->original_size == o->size);
+                bool whole = c->offset == 0 && (!c->original_size_set || (o->size_set && c->original_size == o->size));
 
                 if (usable && !whole) {
                         if (!c->url && c->encoding) {
