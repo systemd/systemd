@@ -47,6 +47,13 @@
     file descriptors must be passed with the names <literal>kvm</literal> and <literal>vhost-vsock</literal>
     respectively.</para>
 
+    <para>Where SMBIOS is available, <command>systemd-vmspawn</command> sets the family field of the SMBIOS
+    Type #1 (System Information) structure to <literal>systemd-vmspawn</literal>, so that the VM payload can
+    recognize that it has been invoked by <command>systemd-vmspawn</command>. On Linux guests the field is
+    exposed in <filename>/sys/class/dmi/id/product_family</filename>. The manufacturer and product name
+    fields are left at QEMU's defaults, so that the payload continues to recognize the VM as QEMU (or
+    KVM).</para>
+
     <para>Note: on Ubuntu/Debian derivatives <command>systemd-vmspawn</command> requires the user to be in the
     <literal>kvm</literal> group to use the VSOCK options.</para>
   </refsect1>

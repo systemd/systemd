@@ -1605,6 +1605,24 @@ static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *
         return 0;
 }
 
+static int cmdline_add_smbios1(char ***cmdline) {
+        assert(cmdline);
+
+        if (!smbios_supported())
+                return 0;
+
+        /* Make ourselves identifiable to the VM payload via the SMBIOS Type #1 "System Information"
+         * structure, similar to what OpenStack Nova or RHV do. We leave the manufacturer ("QEMU") and
+         * the product name (e.g. "Standard PC (Q35 + ICH9, 2009)" or "KVM Virtual Machine") at QEMU's
+         * defaults though, since payloads (including systemd-detect-virt) look at these to recognize QEMU
+         * and KVM. Instead, we only set the family field, which QEMU leaves empty by default, and which
+         * the guest kernel exposes in /sys/class/dmi/id/product_family. */
+        if (strv_extend_many(cmdline, "-smbios", "type=1,family=systemd-vmspawn") < 0)
+                return log_oom();
+
+        return 0;
+}
+
 static int start_tpm(
                 const char *swtpm,
                 const char *runtime_dir,
@@ -3719,6 +3737,10 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_close_ int smbios_dir_fd = mkdtemp_open("/var/tmp/vmspawn-smbios-XXXXXX", /* flags= */ 0, &smbios_dir);
         if (smbios_dir_fd < 0)
                 return log_error_errno(smbios_dir_fd, "Failed to create temporary directory: %m");
+
+        r = cmdline_add_smbios1(&cmdline);
+        if (r < 0)
+                return r;
 
         r = cmdline_add_smbios11(&cmdline, smbios_dir_fd, smbios_dir);
         if (r < 0)
