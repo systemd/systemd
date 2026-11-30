@@ -349,7 +349,9 @@ L     /tmp/foobar -    -    -     -   /dev/null</programlisting>
           suffixed with <varname>+</varname>. Instead, the entire copy operation is skipped. If the argument
           is omitted, files from the source directory <filename>/usr/share/factory/</filename> with the same
           name are copied. Does not follow symlinks. Contents of the directories are subject to time-based
-          cleanup if the age argument is specified.
+          cleanup if the age argument is specified. If user or group is omitted, ownership is preserved from
+          the source if <command>systemd-tmpfiles</command> runs with <constant>CAP_CHOWN</constant>; otherwise,
+          the copied files are owned by the invoking user (for example, when run with <option>--user</option>).
           </para>
 
           <xi:include href="version-info.xml" xpointer="v214"/></listitem>
