@@ -2,6 +2,8 @@
 
 #include "selinux-access.h"
 
+#include "alloc-util.h"
+
 #if HAVE_SELINUX
 
 #include <unistd.h>
@@ -9,7 +11,6 @@
 #include "sd-bus.h"
 #include "sd-varlink.h"
 
-#include "alloc-util.h"
 #include "audit-fd.h"
 #include "errno-util.h"
 #include "format-util.h"
@@ -21,6 +22,25 @@
 #include "strv.h"
 #include "unit.h"
 
+#endif
+
+typedef enum MacSelinuxAccessState {
+        MAC_SELINUX_ACCESS_DISABLED,
+        MAC_SELINUX_ACCESS_READY,
+        _MAC_SELINUX_ACCESS_STATE_MAX,
+        _MAC_SELINUX_ACCESS_STATE_INVALID = -EINVAL,
+} MacSelinuxAccessState;
+
+struct MacSelinuxAccessCheckContext {
+        MacSelinuxAccessState state;
+        sd_bus_creds *creds;
+        sd_varlink *link;
+        char *selinux_context;
+        char *cmdline;
+};
+
+#if HAVE_SELINUX
+
 static bool initialized = false;
 
 struct audit_info {
@@ -30,6 +50,20 @@ struct audit_info {
         const char *cmdline;
         const char *function;
 };
+
+MacSelinuxAccessCheckContext* mac_selinux_access_check_context_free(MacSelinuxAccessCheckContext *context) {
+        if (!context)
+                return NULL;
+
+        context->creds = sd_bus_creds_unref(context->creds);
+        context->link = sd_varlink_unref(context->link);
+        if (context->selinux_context) {
+                sym_freecon(context->selinux_context);
+                context->selinux_context = NULL;
+        }
+        context->cmdline = mfree(context->cmdline);
+        return mfree(context);
+}
 
 /*
    Any time an access gets denied this callback will be called
@@ -207,24 +241,25 @@ static int get_our_contexts(const Unit *unit, const char **ret_acon, const char 
 }
 
 static int check_access(
-                const char *scon,
+                const MacSelinuxAccessCheckContext *context,
                 const char *tcon,
                 const char *tclass,
                 const char *permission,
                 struct audit_info *audit_info,
                 sd_bus_error *reterr_error) {
-
         bool enforce = mac_selinux_enforcing();
         int r;
 
-        assert(scon);
+        assert(context);
+        assert(context->state == MAC_SELINUX_ACCESS_READY);
+        assert(context->selinux_context);
         assert(tcon);
         assert(tclass);
         assert(permission);
         assert(audit_info);
         assert(audit_info->function);
 
-        r = sym_selinux_check_access(scon, tcon, tclass, permission, audit_info);
+        r = sym_selinux_check_access(context->selinux_context, tcon, tclass, permission, audit_info);
         if (r < 0) {
                 errno = -(r = errno_or_else(EPERM));
 
@@ -235,7 +270,7 @@ static int check_access(
         return log_selinux_enforcing_errno(
                               r,
                               "SELinux access check scon=%s tcon=%s tclass=%s perm=%s state=%s function=%s path=%s cmdline=%s: %m",
-                              scon,
+                              context->selinux_context,
                               tcon,
                               tclass,
                               permission,
@@ -245,37 +280,35 @@ static int check_access(
                               empty_to_na(audit_info->cmdline));
 }
 
-/*
-   This function communicates with the kernel to check whether or not it should
-   allow the access.
-   If the machine is in permissive mode it will return ok.  Audit messages will
-   still be generated if the access would be denied in enforcing mode.
-*/
-int mac_selinux_access_check_bus_internal(
+int mac_selinux_access_check_context_init(
                 sd_bus_message *message,
-                const Unit *unit,
-                const char *permission,
-                const char *function,
+                MacSelinuxAccessCheckContext **ret_context,
                 sd_bus_error *reterr_error) {
 
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *context = NULL;
         _cleanup_(sd_bus_creds_unrefp) sd_bus_creds *creds = NULL;
-        const char *tclass, *scon, *acon;
-        _cleanup_free_ char *cl = NULL;
-        _cleanup_freecon_ char *fcon = NULL;
+        _cleanup_freecon_ char *selinux_context = NULL;
+        _cleanup_free_ char *cmdline_string = NULL;
         char **cmdline = NULL;
-        bool enforce;
-        int r = 0;
+        const char *scon;
+        int r;
 
         assert(message);
-        assert(permission);
-        assert(function);
+        assert(ret_context);
 
         r = access_init(reterr_error);
-        if (r <= 0)
+        if (r < 0)
                 return r;
 
-        /* delay call until we checked in `access_init()` if SELinux is actually enabled */
-        enforce = mac_selinux_enforcing();
+        context = new0(MacSelinuxAccessCheckContext, 1);
+        if (!context)
+                return -ENOMEM;
+
+        if (r == 0) {
+                context->state = MAC_SELINUX_ACCESS_DISABLED;
+                *ret_context = TAKE_PTR(context);
+                return 0;
+        }
 
         r = sd_bus_query_sender_creds(
                         message,
@@ -291,14 +324,63 @@ int mac_selinux_access_check_bus_internal(
          * and not be an augmented field. If it was augmented we cannot use it for authorization, since this
          * is racy and vulnerable. Let's add an extra check, just in case, even though this really shouldn't
          * be possible. */
-        assert_return((sd_bus_creds_get_augmented_mask(creds) & SD_BUS_CREDS_SELINUX_CONTEXT) == 0, -EPERM);
+        if (sd_bus_creds_get_augmented_mask(creds) & SD_BUS_CREDS_SELINUX_CONTEXT)
+                return -EPERM;
 
         r = sd_bus_creds_get_selinux_context(creds, &scon);
         if (r < 0)
                 return r;
 
+        selinux_context = strdup(scon);
+        if (!selinux_context)
+                return -ENOMEM;
+
+        (void) sd_bus_creds_get_cmdline(creds, &cmdline);
+        cmdline_string = strv_join(cmdline, " ");
+        if (!cmdline_string)
+                return -ENOMEM;
+
+        *context = (MacSelinuxAccessCheckContext) {
+                .state = MAC_SELINUX_ACCESS_READY,
+                .creds = TAKE_PTR(creds),
+                .selinux_context = TAKE_PTR(selinux_context),
+                .cmdline = TAKE_PTR(cmdline_string),
+        };
+        *ret_context = TAKE_PTR(context);
+        return 0;
+}
+
+/*
+   This function communicates with the kernel to check whether or not it should
+   allow the access.
+   If the machine is in permissive mode it will return ok.  Audit messages will
+   still be generated if the access would be denied in enforcing mode.
+*/
+int mac_selinux_access_check_bus_internal_full(
+                const MacSelinuxAccessCheckContext *context,
+                const Unit *unit,
+                const char *permission,
+                const char *function,
+                sd_bus_error *reterr_error) {
+
+        const char *tclass, *acon;
+        _cleanup_freecon_ char *fcon = NULL;
+        int r = 0;
+
+        assert(context);
+        assert(permission);
+        assert(function);
+        assert(IN_SET(context->state, MAC_SELINUX_ACCESS_DISABLED, MAC_SELINUX_ACCESS_READY));
+
+        if (context->state == MAC_SELINUX_ACCESS_DISABLED)
+                return 0;
+
+        assert(context->creds);
+
         r = get_our_contexts(unit, &acon, &tclass, &fcon);
         if (r < 0) {
+                bool enforce = mac_selinux_enforcing();
+
                 log_selinux_enforcing_errno(
                                 r,
                                 "Failed to retrieves SELinux context of current process (perm=%s)%s: %m",
@@ -314,17 +396,36 @@ int mac_selinux_access_check_bus_internal(
                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_ACCESS_DENIED, "Failed to get current context: %s", STRERROR(r));
         }
 
-        (void) sd_bus_creds_get_cmdline(creds, &cmdline);
-        cl = strv_join(cmdline, " ");
-
         struct audit_info audit_info = {
-                .creds = creds,
+                .creds = context->creds,
                 .path = unit ? unit->fragment_path : NULL,
-                .cmdline = cl,
+                .cmdline = context->cmdline,
                 .function = function,
         };
 
-        return check_access(scon, acon, tclass, permission, &audit_info, reterr_error);
+        return check_access(context, acon, tclass, permission, &audit_info, reterr_error);
+}
+
+int mac_selinux_access_check_bus_internal(
+                sd_bus_message *message,
+                const Unit *unit,
+                const char *permission,
+                const char *function,
+                sd_bus_error *reterr_error) {
+
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *context = NULL;
+        int r;
+
+        r = mac_selinux_access_check_context_init(message, &context, reterr_error);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to initialize SELinux context: %m");
+
+        return mac_selinux_access_check_bus_internal_full(
+                        context,
+                        unit,
+                        permission,
+                        function,
+                        reterr_error);
 }
 
 int mac_selinux_access_check_varlink_internal(
@@ -333,60 +434,140 @@ int mac_selinux_access_check_varlink_internal(
                 const char *permission,
                 const char *function) {
 
-        _cleanup_freecon_ char *fcon = NULL, *scon = NULL;
-        const char *tclass, *acon;
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *context = NULL;
+        int r;
+
+        r = mac_selinux_access_check_varlink_context_init(link, &context);
+        if (r < 0)
+                return log_selinux_enforcing_errno(r, "Failed to initialize SELinux context: %m");
+
+        return mac_selinux_access_check_varlink_internal_full(
+                        context,
+                        unit,
+                        permission,
+                        function);
+}
+
+int mac_selinux_access_check_varlink_context_init(
+                sd_varlink *link,
+                MacSelinuxAccessCheckContext **ret_context) {
+
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *context = NULL;
+        _cleanup_freecon_ char *scon = NULL;
         int r;
 
         assert(link);
-        assert(permission);
-        assert(function);
+        assert(ret_context);
 
         r = access_init(/* reterr_error= */ NULL);
-        if (r <= 0)
-                /* access_init() does log_selinux_enforcing_errno() */
+        if (r < 0)
                 return r;
 
-        /* delay call until we checked in `access_init()` if SELinux is actually enabled */
-        bool enforce = mac_selinux_enforcing();
+        context = new0(MacSelinuxAccessCheckContext, 1);
+        if (!context)
+                return -ENOMEM;
+
+        if (r == 0) {
+                context->state = MAC_SELINUX_ACCESS_DISABLED;
+                *ret_context = TAKE_PTR(context);
+                return 0;
+        }
 
         int fd = sd_varlink_get_fd(link);
         if (fd < 0)
-                return log_selinux_enforcing_errno(fd, "Failed to get varlink peer fd: %m");
+                return fd;
 
         /* We should call mac_selinux_get_peer_label() here similarly to get_our_contexts().
          * See the explanation there why not. */
         if (sym_getpeercon_raw(fd, &scon) < 0)
-                return log_selinux_enforcing_errno(
-                                errno,
-                                "Failed to get peer SELinux context%s: %m",
-                                enforce ? "" : ", ignoring");
+                return -errno;
 
         if (!scon)
-                return log_selinux_enforcing_errno(
-                                SYNTHETIC_ERRNO(EOPNOTSUPP),
-                                "Peer does not have SELinux context");
+                return -EOPNOTSUPP;
+
+        *context = (MacSelinuxAccessCheckContext) {
+                .state = MAC_SELINUX_ACCESS_READY,
+                .selinux_context = TAKE_PTR(scon),
+                .link = sd_varlink_ref(link),
+        };
+        *ret_context = TAKE_PTR(context);
+        return 0;
+}
+
+int mac_selinux_access_check_varlink_internal_full(
+                const MacSelinuxAccessCheckContext *context,
+                const Unit *unit,
+                const char *permission,
+                const char *function) {
+
+        _cleanup_freecon_ char *fcon = NULL;
+        const char *tclass, *acon;
+        int r;
+
+        assert(context);
+        assert(permission);
+        assert(function);
+        assert(IN_SET(context->state, MAC_SELINUX_ACCESS_DISABLED, MAC_SELINUX_ACCESS_READY));
+
+        if (context->state == MAC_SELINUX_ACCESS_DISABLED)
+                return 0;
+
+        assert(context->link);
 
         r = get_our_contexts(unit, &acon, &tclass, &fcon);
-        if (r < 0)
+        if (r < 0) {
                 return log_selinux_enforcing_errno(
                                 r,
                                 "Failed to retrieves SELinux context of current process (perm=%s)%s: %m",
                                 permission,
-                                enforce ? "" : ", ignoring");
+                                mac_selinux_enforcing() ? "" : ", ignoring");
+        }
 
         struct audit_info audit_info = {
-                .link = link,
+                .link = context->link,
                 .path = unit ? unit->fragment_path : NULL,
                 .function = function,
         };
 
-        return check_access(scon, acon, tclass, permission, &audit_info, /* reterr_error= */ NULL);
+        return check_access(context, acon, tclass, permission, &audit_info, /* reterr_error= */ NULL);
 }
 
 #else /* HAVE_SELINUX */
 
+MacSelinuxAccessCheckContext* mac_selinux_access_check_context_free(MacSelinuxAccessCheckContext *context) {
+        return mfree(context);
+}
+
+int mac_selinux_access_check_context_init(
+                sd_bus_message *message,
+                MacSelinuxAccessCheckContext **ret_context,
+                sd_bus_error *reterr_error) {
+
+        MacSelinuxAccessCheckContext *context;
+
+        assert(ret_context);
+
+        context = new0(MacSelinuxAccessCheckContext, 1);
+        if (!context)
+                return -ENOMEM;
+
+        context->state = MAC_SELINUX_ACCESS_DISABLED;
+        *ret_context = context;
+        return 0;
+}
+
 int mac_selinux_access_check_bus_internal(
                 sd_bus_message *message,
+                const Unit *unit,
+                const char *permission,
+                const char *function,
+                sd_bus_error *reterr_error) {
+
+        return 0;
+}
+
+int mac_selinux_access_check_bus_internal_full(
+                const MacSelinuxAccessCheckContext *context,
                 const Unit *unit,
                 const char *permission,
                 const char *function,
@@ -400,6 +581,32 @@ int mac_selinux_access_check_varlink_internal(
                 const Unit *unit,
                 const char *permission,
                 const char *function) {
+        return 0;
+}
+
+int mac_selinux_access_check_varlink_context_init(
+                sd_varlink *link,
+                MacSelinuxAccessCheckContext **ret_context) {
+
+        MacSelinuxAccessCheckContext *context;
+
+        assert(ret_context);
+
+        context = new0(MacSelinuxAccessCheckContext, 1);
+        if (!context)
+                return -ENOMEM;
+
+        context->state = MAC_SELINUX_ACCESS_DISABLED;
+        *ret_context = context;
+        return 0;
+}
+
+int mac_selinux_access_check_varlink_internal_full(
+                const MacSelinuxAccessCheckContext *context,
+                const Unit *unit,
+                const char *permission,
+                const char *function) {
+
         return 0;
 }
 
