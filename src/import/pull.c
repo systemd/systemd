@@ -398,9 +398,9 @@ static int set_http_headers_from_stream(FILE *f, const char *name) {
         if (r < 0)
                 return log_error_errno(r, "Failed to parse HTTP header fields from %s: %m", name);
 
-        STRV_FOREACH_PAIR(a, b, l)
-                if (http_field_name_is_client_owned(*a))
-                        return log_error_errno(SYNTHETIC_ERRNO(EPERM), "HTTP header field '%s' is managed by systemd-pull itself, refusing.", *a);
+        const char *owned = http_headers_find_client_owned(l);
+        if (owned)
+                return log_error_errno(SYNTHETIC_ERRNO(EPERM), "HTTP header field '%s' is managed by systemd-pull itself, refusing.", owned);
 
         arg_http_headers = TAKE_PTR(l);
         return 0;
