@@ -431,7 +431,10 @@
 
         <listitem><para>Generates/removes a <filename>.pcrlock</filename> file based on
         <filename>/proc/cmdline</filename> (or the specified file if given). This is useful for predicting
-        measurements the Linux kernel makes to PCR 9 ("kernel-initrd").</para>
+        measurements the Linux kernel makes to PCR 9 ("kernel-initrd"). With <option>--pcr=</option>, the
+        record is for the specified PCRs instead, for example PCR 12 ("kernel-config"), where the boot loader
+        and <citerefentry><refentrytitle>systemd-stub</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+        measure the kernel command line in the same encoding.</para>
 
         <para>This writes/removes the file
         <filename>/var/lib/pcrlock.d/710-kernel-cmdline.pcrlock/generated.pcrlock</filename>.</para>
@@ -503,8 +506,8 @@
         <listitem><para>Specifies the PCR number to use. May be specified more than once to select multiple
         PCRs.</para>
 
-        <para>This is used by <command>lock-raw</command> and <command>lock-pe</command> to select the
-        PCR to lock against.</para>
+        <para>This is used by <command>lock-raw</command>, <command>lock-pe</command> and
+        <command>lock-kernel-cmdline</command> to select the PCR to lock against.</para>
 
         <para>If used with <command>predict</command> and <command>make-policy</command> this will override
         which PCRs to include in the prediction and policy. If unspecified this defaults to PCRs 0-5, 7,
