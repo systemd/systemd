@@ -81,7 +81,9 @@ TEST(cg_create) {
         ASSERT_ERROR(cg_trim(test_b, /* delete_root= */ true), EBUSY);
 
         ASSERT_OK_ZERO(cg_attach(here, /* pid= */ 0));
-        ASSERT_OK(cg_trim(test_b, /* delete_root= */ true));
+        ASSERT_OK_EQ(cg_create(test_c), 1);
+        ASSERT_ERROR(cg_trim_with_budget(test_b, /* delete_root= */ true, /* budget= */ 1), E2BIG);
+        ASSERT_OK(cg_trim_with_budget(test_b, /* delete_root= */ true, /* budget= */ 1));
 }
 
 TEST(cg_pin_attribute) {

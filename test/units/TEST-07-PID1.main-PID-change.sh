@@ -120,6 +120,10 @@ systemd-run --unit=test-mainpidsh2.service \
             /tmp/test-mainpid2.sh
 test "$(systemctl show -P MainPID test-mainpidsh2.service)" -eq "$(cat /run/mainpidsh2/pid)"
 
+# Reject a non-regular PID file
+(! systemd-run --unit=test-mainpid-dir.service -p Type=forking -p RuntimeDirectory=mainpid-dir \
+               -p PIDFile=/run/mainpid-dir/pid -p TimeoutStartSec=2s mkdir /run/mainpid-dir/pid)
+
 cat >/dev/shm/test-mainpid3.sh <<EOF
 #!/usr/bin/env bash
 
