@@ -17,6 +17,12 @@ simple_fuzzers += files(
 
 executables += [
         fuzz_template + {
+                'sources' : files(
+                        '../libsystemd/sd-journal/fuzz-journal-file.c',
+                        'fuzz-network.c',
+                ),
+        },
+        fuzz_template + {
                 'sources' : files('fuzz-pe-binary.c'),
                 'dependencies' : libopenssl_cflags,
         },
