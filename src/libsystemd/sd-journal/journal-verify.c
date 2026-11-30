@@ -92,12 +92,12 @@ static void flush_progress(void) {
 
 #define debug(_offset, _fmt, ...) do {                                  \
                 flush_progress();                                       \
-                log_debug(OFSfmt": " _fmt, _offset, ##__VA_ARGS__);     \
+                log_debug(OFSfmt": " _fmt, (uint64_t)_offset, ##__VA_ARGS__); \
         } while (0)
 
 #define warning(_offset, _fmt, ...) do {                                \
                 flush_progress();                                       \
-                log_warning(OFSfmt": " _fmt, _offset, ##__VA_ARGS__);   \
+                log_warning(OFSfmt": " _fmt, (uint64_t)_offset, ##__VA_ARGS__); \
         } while (0)
 
 #define error(_offset, _fmt, ...) do {                                  \
@@ -521,11 +521,33 @@ static int offset_array_contains(const OffsetArray *a, uint64_t p) {
         return false;
 }
 
+static bool journal_file_appended_to(JournalFile *f, uint64_t max_offset) {
+        /* journal_file_append_object() publishes tail_object_offset before the caller fills in the
+         * object, and before any of the other header values that depend on it (n_objects, n_entries,
+         * n_data, tail_entry_seqnum, …) are advanced. Hence, if the live tail pointer moved beyond the
+         * offset we snapshotted, the file was appended to while we verify it. This is checked freshly
+         * whenever needed, as the file may be appended to at any point during verification. The
+         * header state is a poor signal for this: the active file is set OFFLINE on every sync and
+         * back ONLINE on the next append, and files left behind by a crash keep whatever state they
+         * had forever. */
+        return le64toh(READ_NOW(f->header->tail_object_offset)) > max_offset;
+}
+
+static bool verify_mismatch(JournalFile *f, uint64_t max_offset, uint64_t verified_value, uint64_t live_value) {
+        /* The counters and tail pointers in the journal file header only ever move forward. If the
+         * file was appended to while we verify it, the live values may have moved beyond the values
+         * we verified, which is not an error. Only values that go backwards indicate corruption, and
+         * so do forward differences if the tail pointer never moved. */
+        return verified_value > live_value ||
+               (verified_value != live_value && !journal_file_appended_to(f, max_offset));
+}
+
 static int verify_data(
                 JournalFile *f,
                 Object *o, uint64_t p,
                 const OffsetArray *entries,
-                const OffsetArray *entry_arrays) {
+                const OffsetArray *entry_arrays,
+                uint64_t max_offset) {
 
         uint64_t i, n, a, last, q;
         int r;
@@ -551,6 +573,16 @@ static int verify_data(
         assert(o->data.entry_offset);
 
         last = q = le64toh(o->data.entry_offset);
+
+        /* If the file is being appended to while we verify it, this data object may have been updated in
+         * place to reference entries that were appended after we took our snapshot. Such references are
+         * beyond our verification horizon and cannot be validated right now, hence skip them instead of
+         * reporting bogus corruption. */
+        if (journal_file_appended_to(f, max_offset) && q > max_offset) {
+                debug(p, "Data object references entry beyond verification horizon "OFSfmt", skipping", q);
+                return 0;
+        }
+
         r = offset_array_contains(entries, q);
         if (r < 0)
                 return r;
@@ -571,6 +603,13 @@ static int verify_data(
                 if (a == 0) {
                         error(p, "Array chain too short");
                         return -EBADMSG;
+                }
+
+                /* The data object's entry array chain may have been extended with arrays that were
+                 * appended after we took our snapshot. See above. */
+                if (journal_file_appended_to(f, max_offset) && a > max_offset) {
+                        debug(p, "Data object references entry array beyond verification horizon "OFSfmt", skipping", a);
+                        return 0;
                 }
 
                 r = offset_array_contains(entry_arrays, a);
@@ -595,6 +634,14 @@ static int verify_data(
                 for (j = 0; i < n && j < m; i++, j++) {
 
                         q = journal_file_entry_array_item(f, o, j);
+
+                        /* Entries referenced by a data object are strictly ordered, hence entries
+                         * beyond the verification horizon are at the end of the array. See above. */
+                        if (journal_file_appended_to(f, max_offset) && q > max_offset) {
+                                debug(p, "Data object references entry beyond verification horizon "OFSfmt", skipping", q);
+                                return 0;
+                        }
+
                         if (q <= last) {
                                 error(p, "Data object's entry array not sorted (%"PRIu64" <= %"PRIu64")", q, last);
                                 return -EBADMSG;
@@ -623,6 +670,7 @@ static int verify_data_hash_table(
                 const OffsetArray *data,
                 const OffsetArray *entries,
                 const OffsetArray *entry_arrays,
+                uint64_t max_offset,
                 usec_t *last_usec,
                 bool show_progress) {
 
@@ -654,6 +702,15 @@ static int verify_data_hash_table(
                         Object *o;
                         uint64_t next;
 
+                        /* Data objects are always appended at the end of the hash chain, and the chain is
+                         * strictly ordered. Hence, as soon as we reach an object that was appended after
+                         * our snapshot was taken, everything that follows is new as well, and cannot be
+                         * validated right now. */
+                        if (journal_file_appended_to(f, max_offset) && p > max_offset) {
+                                debug(p, "Data object beyond verification horizon, skipping the rest of the hash chain");
+                                break;
+                        }
+
                         r = offset_array_contains(data, p);
                         if (r < 0)
                                 return r;
@@ -677,7 +734,7 @@ static int verify_data_hash_table(
                                 return -EBADMSG;
                         }
 
-                        r = verify_data(f, o, p, entries, entry_arrays);
+                        r = verify_data(f, o, p, entries, entry_arrays, max_offset);
                         if (r < 0)
                                 return r;
 
@@ -686,11 +743,19 @@ static int verify_data_hash_table(
                 }
 
                 if (last != le64toh(f->data_hash_table[i].tail_hash_offset)) {
-                        error(last,
-                              "Tail hash pointer mismatch in hash table (%"PRIu64" != %"PRIu64")",
-                              last,
-                              le64toh(f->data_hash_table[i].tail_hash_offset));
-                        return -EBADMSG;
+                        /* If the file is being appended to while we verify it, new data objects may have
+                         * been appended to the chain, in which case the tail pointer legitimately points
+                         * beyond our verification horizon. Anything else is a genuine inconsistency. */
+                        if (journal_file_appended_to(f, max_offset) &&
+                            le64toh(f->data_hash_table[i].tail_hash_offset) > max_offset)
+                                debug(last, "Tail hash pointer moved forward while verifying (file is being appended to)");
+                        else {
+                                error(last,
+                                      "Tail hash pointer mismatch in hash table (%"PRIu64" != %"PRIu64")",
+                                      last,
+                                      le64toh(f->data_hash_table[i].tail_hash_offset));
+                                return -EBADMSG;
+                        }
                 }
         }
 
@@ -795,6 +860,7 @@ static int verify_entry_array(
                 const OffsetArray *data,
                 const OffsetArray *entries,
                 const OffsetArray *entry_arrays,
+                uint64_t max_offset,
                 usec_t *last_usec,
                 bool show_progress) {
 
@@ -807,7 +873,13 @@ static int verify_entry_array(
         assert(entry_arrays);
         assert(last_usec);
 
-        n = le64toh(f->header->n_entries);
+        /* Use the number of entries counted in the first pass, but never more than the live header
+         * counter says are linked: if the snapshot falls between appending an entry and
+         * link_entry_into_array() linking it, the last counted entry is not in the entry arrays yet,
+         * and the items behind it are not written. link_entry_into_array() writes the array item
+         * before advancing the header counter, so the first n items are always written, and all of
+         * them are inside our verification horizon. */
+        n = MIN(entries->n, le64toh(READ_NOW(f->header->n_entries)));
         a = le64toh(f->header->entry_array_offset);
         while (i < n) {
                 uint64_t next, m, j;
@@ -815,6 +887,14 @@ static int verify_entry_array(
 
                 if (show_progress)
                         draw_progress(0x8000 + scale_progress(0x3FFF, i, n), last_usec);
+
+                /* If the entry that closed the gap above was linked into a new array, that array is
+                 * beyond our verification horizon. The chain is strictly ordered, so we can stop at
+                 * the first such array. */
+                if (journal_file_appended_to(f, max_offset) && a > max_offset) {
+                        debug(a, "Entry array beyond verification horizon, skipping the rest of the array chain");
+                        break;
+                }
 
                 if (a == 0) {
                         error(a, "Array chain too short at %"PRIu64" of %"PRIu64, i, n);
@@ -1096,6 +1176,7 @@ int journal_file_verify(
         OffsetArray *a;
         unsigned i;
         bool found_last = false;
+        uint64_t max_offset;
 
         assert(f);
 
@@ -1109,6 +1190,12 @@ int journal_file_verify(
         r = journal_file_verify_header(f);
         if (r < 0)
                 return log_error_errno(r, "Journal file header is broken: %m");
+
+        /* Snapshot the current tail of the file. If journald keeps appending to the file while we
+         * verify it, we limit both passes to this snapshot, and must not consider references to
+         * objects beyond it as corruption. Whether the file is actually being appended to is not
+         * decided here, but freshly checked via journal_file_appended_to() whenever needed. */
+        max_offset = le64toh(f->header->tail_object_offset);
 
         if (key) {
                 r = journal_file_auth_load_key(f, key);
@@ -1163,11 +1250,11 @@ int journal_file_verify(
         p = tag.last_tag_end = le64toh(f->header->header_size);
         for (;;) {
                 /* Early exit if there are no objects in the file, at all */
-                if (le64toh(f->header->tail_object_offset) == 0)
+                if (max_offset == 0)
                         break;
 
                 if (show_progress)
-                        draw_progress(scale_progress(0x7FFF, p, le64toh(f->header->tail_object_offset)), &last_usec);
+                        draw_progress(scale_progress(0x7FFF, p, max_offset), &last_usec);
 
                 r = journal_file_move_to_object(f, OBJECT_UNUSED, p, &o);
                 if (r < 0) {
@@ -1175,11 +1262,11 @@ int journal_file_verify(
                         goto fail;
                 }
 
-                if (p > le64toh(f->header->tail_object_offset)) {
+                if (p > max_offset) {
                         error(offsetof(Header, tail_object_offset),
                               "Invalid tail object pointer (%"PRIu64" > %"PRIu64")",
                               p,
-                              le64toh(f->header->tail_object_offset));
+                              max_offset);
                         r = -EBADMSG;
                         goto fail;
                 }
@@ -1187,6 +1274,20 @@ int journal_file_verify(
                 n_objects++;
 
                 r = journal_file_object_verify(f, p, o);
+                if (r < 0 && p == max_offset && f->header->state == STATE_ONLINE &&
+                    !journal_file_appended_to(f, max_offset)) {
+                        /* journal_file_append_object() publishes tail_object_offset before the caller
+                         * fills in the object, so if our snapshot was taken in that window, the object
+                         * at the verification horizon may currently be half-written. A writer halfway
+                         * through an append has set the file online and not moved the tail beyond the
+                         * object it is filling in yet, so give it a short, bounded chance to finish,
+                         * and then revalidate. */
+                        usleep_safe(10 * USEC_PER_MSEC);
+
+                        /* The mmap window may have been repointed in the meantime. */
+                        if (journal_file_move_to_object(f, OBJECT_UNUSED, p, &o) >= 0)
+                                r = journal_file_object_verify(f, p, o);
+                }
                 if (r < 0) {
                         error_errno(p, r, "Invalid object contents: %m");
                         goto fail;
@@ -1315,7 +1416,7 @@ int journal_file_verify(
                         break;
                 }
 
-                if (p == le64toh(f->header->tail_object_offset)) {
+                if (p == max_offset) {
                         found_last = true;
                         break;
                 }
@@ -1323,15 +1424,15 @@ int journal_file_verify(
                 p = p + ALIGN64(le64toh(o->object.size));
         };
 
-        if (!found_last && le64toh(f->header->tail_object_offset) != 0) {
-                error(le64toh(f->header->tail_object_offset),
+        if (!found_last && max_offset != 0) {
+                error(max_offset,
                       "Tail object pointer dead (%"PRIu64" != 0)",
-                      le64toh(f->header->tail_object_offset));
+                      max_offset);
                 r = -EBADMSG;
                 goto fail;
         }
 
-        if (n_objects != le64toh(f->header->n_objects)) {
+        if (verify_mismatch(f, max_offset, n_objects, le64toh(f->header->n_objects))) {
                 error(offsetof(Header, n_objects),
                       "Object number mismatch (%"PRIu64" != %"PRIu64")",
                       n_objects,
@@ -1340,7 +1441,7 @@ int journal_file_verify(
                 goto fail;
         }
 
-        if (n_entries != le64toh(f->header->n_entries)) {
+        if (verify_mismatch(f, max_offset, n_entries, le64toh(f->header->n_entries))) {
                 error(offsetof(Header, n_entries),
                       "Entry number mismatch (%"PRIu64" != %"PRIu64")",
                       n_entries,
@@ -1350,7 +1451,7 @@ int journal_file_verify(
         }
 
         if (JOURNAL_HEADER_CONTAINS(f->header, n_data) &&
-            n_data != le64toh(f->header->n_data)) {
+            verify_mismatch(f, max_offset, n_data, le64toh(f->header->n_data))) {
                 error(offsetof(Header, n_data),
                       "Data number mismatch (%"PRIu64" != %"PRIu64")",
                       n_data,
@@ -1360,7 +1461,7 @@ int journal_file_verify(
         }
 
         if (JOURNAL_HEADER_CONTAINS(f->header, n_fields) &&
-            n_fields != le64toh(f->header->n_fields)) {
+            verify_mismatch(f, max_offset, n_fields, le64toh(f->header->n_fields))) {
                 error(offsetof(Header, n_fields),
                       "Field number mismatch (%"PRIu64" != %"PRIu64")",
                       n_fields,
@@ -1370,7 +1471,7 @@ int journal_file_verify(
         }
 
         if (JOURNAL_HEADER_CONTAINS(f->header, n_tags) &&
-            tag.n_tags != le64toh(f->header->n_tags)) {
+            verify_mismatch(f, max_offset, tag.n_tags, le64toh(f->header->n_tags))) {
                 error(offsetof(Header, n_tags),
                       "Tag number mismatch (%"PRIu64" != %"PRIu64")",
                       tag.n_tags,
@@ -1380,7 +1481,7 @@ int journal_file_verify(
         }
 
         if (JOURNAL_HEADER_CONTAINS(f->header, n_entry_arrays) &&
-            n_entry_arrays != le64toh(f->header->n_entry_arrays)) {
+            verify_mismatch(f, max_offset, n_entry_arrays, le64toh(f->header->n_entry_arrays))) {
                 error(offsetof(Header, n_entry_arrays),
                       "Entry array number mismatch (%"PRIu64" != %"PRIu64")",
                       n_entry_arrays,
@@ -1390,13 +1491,21 @@ int journal_file_verify(
         }
 
         if (!found_main_entry_array && le64toh(f->header->entry_array_offset) != 0) {
-                error(0, "Missing main entry array");
-                r = -EBADMSG;
-                goto fail;
+                /* The main entry array may have been created after we took our snapshot, if the file
+                 * was appended to while we verify it. In that case it is beyond our verification
+                 * horizon. Anything else is a genuine inconsistency. */
+                if (journal_file_appended_to(f, max_offset) && le64toh(f->header->entry_array_offset) > max_offset)
+                        debug(offsetof(Header, entry_array_offset),
+                              "Main entry array beyond verification horizon (file was appended to while being verified)");
+                else {
+                        error(0, "Missing main entry array");
+                        r = -EBADMSG;
+                        goto fail;
+                }
         }
 
         if (entry_seqnum_set &&
-            entry_seqnum != le64toh(f->header->tail_entry_seqnum)) {
+            verify_mismatch(f, max_offset, entry_seqnum, le64toh(f->header->tail_entry_seqnum))) {
                 error(offsetof(Header, tail_entry_seqnum),
                       "Tail entry sequence number incorrect (%"PRIu64" != %"PRIu64")",
                       entry_seqnum,
@@ -1406,9 +1515,9 @@ int journal_file_verify(
         }
 
         if (entry_monotonic_set &&
-            (sd_id128_equal(entry_boot_id, f->header->tail_entry_boot_id) &&
-             JOURNAL_HEADER_TAIL_ENTRY_BOOT_ID(f->header) &&
-             entry_monotonic != le64toh(f->header->tail_entry_monotonic))) {
+            sd_id128_equal(entry_boot_id, f->header->tail_entry_boot_id) &&
+            JOURNAL_HEADER_TAIL_ENTRY_BOOT_ID(f->header) &&
+            verify_mismatch(f, max_offset, entry_monotonic, le64toh(f->header->tail_entry_monotonic))) {
                 error(0,
                       "Invalid tail monotonic timestamp (%"PRIu64" != %"PRIu64")",
                       entry_monotonic,
@@ -1417,7 +1526,8 @@ int journal_file_verify(
                 goto fail;
         }
 
-        if (entry_realtime_set && tag.last_entry_realtime != le64toh(f->header->tail_entry_realtime)) {
+        if (entry_realtime_set &&
+            verify_mismatch(f, max_offset, tag.last_entry_realtime, le64toh(f->header->tail_entry_realtime))) {
                 error(0,
                       "Invalid tail realtime timestamp (%"PRIu64" != %"PRIu64")",
                       tag.last_entry_realtime,
@@ -1444,6 +1554,7 @@ int journal_file_verify(
                                &data,
                                &entries,
                                &entry_arrays,
+                               max_offset,
                                &last_usec,
                                show_progress);
         if (r < 0)
@@ -1453,6 +1564,7 @@ int journal_file_verify(
                                    &data,
                                    &entries,
                                    &entry_arrays,
+                                   max_offset,
                                    &last_usec,
                                    show_progress);
         if (r < 0)
@@ -1460,6 +1572,10 @@ int journal_file_verify(
 
         if (show_progress)
                 flush_progress();
+
+        if (journal_file_appended_to(f, max_offset))
+                log_notice("Journal file was appended to while being verified, objects beyond offset %"PRIu64" were not validated.",
+                           max_offset);
 
         if (ret_first_contained)
                 *ret_first_contained = le64toh(f->header->head_entry_realtime);
