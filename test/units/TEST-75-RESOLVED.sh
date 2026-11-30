@@ -1017,6 +1017,7 @@ testcase_10_resolvectl_json() {
         rm -f /run/test-monitor-client.pid /run/systemd/resolved.conf.d/{90-fallback,90-monitor}.conf
         systemctl reload systemd-resolved.service
         resolvectl revert dns0
+        ip link del uri0 2>/dev/null || :
     }
 
     trap cleanup RETURN ERR
@@ -1174,6 +1175,39 @@ testcase_10_resolvectl_json() {
 
     assert_eq "$(resolvectl --json=short dns dns0 | jq -rc '.[0].servers | .[0].addressString')" '1.2.3.4'
     assert_eq "$(jq -rc '.[0].servers | .[0].addressString' "$status_json")" '1.2.3.4'
+
+    # Servers given as URI keep their transports, servers without a scheme are listed as before.
+    if systemctl --version | grep -F -- "+OPENSSL" >/dev/null; then
+        resolvectl dns dns0 'dnss://1.2.3.4#name=dns.example.com&downgrade=5353' '5.6.7.8'
+        assert_in 'dnss://1.2.3.4#name=dns.example.com&downgrade=5353' "$(resolvectl dns dns0)"
+        assert_in '5.6.7.8' "$(resolvectl dns dns0)"
+        dns_json="$(resolvectl --json=short dns dns0)"
+        assert_eq "$(jq -rc '.[0].servers | .[0].scheme' <<<"$dns_json")" 'dnss'
+        assert_eq "$(jq -rc '.[0].servers | .[0].port' <<<"$dns_json")" '853'
+        assert_eq "$(jq -rc '.[0].servers | .[0].name' <<<"$dns_json")" 'dns.example.com'
+        assert_eq "$(jq -rc '.[0].servers | .[0].parameters.downgrade' <<<"$dns_json")" '5353'
+        assert_eq "$(jq -rc '.[0].servers | .[0].uri' <<<"$dns_json")" 'dnss://1.2.3.4#name=dns.example.com&downgrade=5353'
+        assert_eq "$(jq -rc '.[0].servers | .[0].addressString' <<<"$dns_json")" '1.2.3.4'
+        assert_eq "$(jq -rc '.[0].servers | .[1].scheme' <<<"$dns_json")" 'null'
+        assert_eq "$(jq -rc '.[0].servers | .[1].uri' <<<"$dns_json")" 'null'
+        assert_in 'dnss://1.2.3.4' "$(busctl get-property org.freedesktop.resolve1 /org/freedesktop/resolve1/link/_3"$(ip -o link show dns0 | cut -d: -f1)" org.freedesktop.resolve1.Link DNSURI)"
+
+        # The URI as a whole is accepted too, by networkd for the links it manages
+        varlinkctl call /run/systemd/netif/io.systemd.Network io.systemd.Resolve.Link.SetDNS \
+            "{\"ifindex\": $(ip -o link show dns0 | cut -d: -f1), \"servers\": [{\"uri\": \"dns://1.2.3.4:5353\"}]}"
+        assert_in 'dns://1.2.3.4:5353' "$(resolvectl dns dns0)"
+    fi
+    resolvectl dns dns0 '1.2.3.4'
+
+    # networkd leaves the schemes to resolved, so use a link networkd doesn't manage to reach resolved directly
+    ip link add uri0 type dummy
+    varlinkctl call /run/systemd/resolve/io.systemd.Resolve io.systemd.Resolve.Link.SetDNS \
+        "{\"ifindex\": $(ip -o link show uri0 | cut -d: -f1), \"servers\": [{\"uri\": \"dns://1.2.3.4:5353\"}]}"
+    assert_in 'dns://1.2.3.4:5353' "$(resolvectl dns uri0)"
+    # Schemes of transports resolved lacks are refused by resolved, not by resolvectl
+    (! resolvectl dns uri0 'dnz://1.2.3.4')
+    assert_in 'dns://1.2.3.4:5353' "$(resolvectl dns uri0)"
+    ip link del uri0
 
     assert_eq "$(resolvectl --json=short domain dns0 | jq -rc '.[0].searchDomains| .[0].name')" 'foo'
     assert_eq "$(jq -rc '.[0].searchDomains | .[0].name' "$status_json")" 'foo'
@@ -1844,6 +1878,57 @@ testcase_dot_strict_per_link_verify() {
     journalctl --sync
     journalctl -u systemd-resolved.service --cursor-file="$journal_cursor" \
         --grep "Failed to invoke SSL_do_handshake.*(certificate verify failed|self[- ]signed certificate|unable to get local issuer)"
+}
+
+testcase_link_dns_unsupported_scheme() {
+    local journal_cursor
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        rm -f /run/systemd/network/10-dns4-scheme.netdev
+        rm -f /run/systemd/network/10-dns4-scheme.network
+        networkctl reload || :
+        ip link del dns4-scheme 2>/dev/null || :
+        rm -f "$journal_cursor"
+    }
+
+    trap cleanup RETURN ERR
+
+    # networkd only checks the syntax of a URI, so it passes on a scheme resolved doesn't know. resolved
+    # must skip that one entry and keep the other servers of the link.
+    {
+        echo "[NetDev]"
+        echo "Name=dns4-scheme"
+        echo "Kind=dummy"
+    } >/run/systemd/network/10-dns4-scheme.netdev
+    {
+        echo "[Match]"
+        echo "Name=dns4-scheme"
+        echo ""
+        echo "[Network]"
+        echo "IPv6AcceptRA=no"
+        echo "Address=10.123.98.1/24"
+        echo "DNS=10.123.98.2 dnz://10.123.98.3 dns://10.123.98.4"
+    } >/run/systemd/network/10-dns4-scheme.network
+
+    journal_cursor="$(mktemp)"
+    journalctl -n0 -q --cursor-file="$journal_cursor"
+
+    networkctl reload
+    networkctl reconfigure dns4-scheme
+    /usr/lib/systemd/systemd-networkd-wait-online --timeout=30 --interface=dns4-scheme --dns
+
+    # networkd hands all three entries on, including the one with the unknown scheme
+    assert_in 'dnz://10.123.98.3' "$(networkctl status dns4-scheme)"
+
+    timeout 10s bash -c "until resolvectl dns dns4-scheme | grep -F 10.123.98.4 >/dev/null; do sleep 0.2; done"
+    assert_in '10.123.98.2' "$(resolvectl dns dns4-scheme)"
+    assert_in '10.123.98.4' "$(resolvectl dns dns4-scheme)"
+    assert_not_in '10.123.98.3' "$(resolvectl dns dns4-scheme)"
+
+    journalctl --sync
+    journalctl -u systemd-resolved.service --cursor-file="$journal_cursor" \
+        --grep "Ignoring DNS server 'dnz://10.123.98.3' configured by networkd"
 }
 
 testcase_cd_bypass_not_cached() {
