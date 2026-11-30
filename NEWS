@@ -73,12 +73,6 @@ CHANGES WITH 263 in spe:
           as the root, but the settings derived from "a root is configured"
           (MountAPIVFS=, BindLogSockets=, …) suppressed it.
 
-        * The service manager now sets $LISTEN_PID, $LISTEN_PIDFDID,
-          $WATCHDOG_PID and $SYSTEMD_EXEC_PID after setting up the service's
-          PID namespace. This makes socket activation work with
-          PrivatePIDs=yes on systems that check the pidfd ID. PAM modules
-          invoked during service startup no longer receive these variables.
-
         * Empty transient assignments to RuntimeDirectory=, StateDirectory=,
           CacheDirectory= and LogsDirectory= now reset the corresponding
           directory list instead of being ignored. ConfigurationDirectory=
@@ -120,13 +114,12 @@ CHANGES WITH 263 in spe:
           between mounts of the same backing image file.
 
         * dm-verity signatures of disk images are now only required if the
-          image policy allows "signed" but not "verity" for the partition,
-          such as RootImagePolicy=root=signed or the built-in policies for
-          untrusted images, for example in systemd-mountfsd. With the other
-          default policies, an image whose signature is missing, malformed or
-          can't be validated is set up with Verity alone. A signature is
-          valid if the kernel or a certificate in /etc/verity.d/ validates
-          it.
+          image policy allows "signed" but not "verity" for the partition, such
+          as RootImagePolicy=root=signed or the built-in policies for untrusted
+          images, for example in systemd-mountfsd. With the other default
+          policies, an image whose signature is missing, malformed or can't be
+          validated is set up with Verity alone. A signature is valid if the
+          kernel or a certificate in /etc/verity.d/ validates it.
 
         * systemd-portabled now asks polkit before it inspects extension
           images that are specified by path.
@@ -171,12 +164,6 @@ CHANGES WITH 263 in spe:
         * portablectl attach and reattach now fail if the requested profile
           does not exist. Previously the image was attached without the
           profile's settings.
-
-        * systemd-networkd and networkctl have been merged into a single
-          multi-call binary, with the former becoming a symlink to the latter.
-          This should generally be invisible to users, but some packaging and
-          MAC policy adjustments might be necessary. In particular, it is
-          expected that the SELinux policy needs to be updated.
 
         * systemd-networkd now updates the hostname sent by the DHCPv4 and
           DHCPv6 clients when the system hostname is changed. Previously, the
@@ -320,10 +307,6 @@ CHANGES WITH 263 in spe:
           simplified away; such values are now refused, and no symlink is
           created for them.
 
-        * The io.systemd.MountFileSystem.MakeDirectory() Varlink method has
-          been removed. Clients can create directories owned by foreign UIDs
-          in a user namespace allocated by systemd-nsresourced instead.
-
         * RestrictRealtime=yes now also denies sched_setattr(). This applies
           even when the call would only change non-realtime parameters, such
           as the nice level or utilization clamps.
@@ -337,10 +320,6 @@ CHANGES WITH 263 in spe:
 
         * "varlinkctl call" now prints an empty JSON object ({}) instead of
           no output for a reply with no parameters.
-
-        * "varlinkctl introspect --json=short" now returns the interface
-          definition as structured JSON, including methods, types, errors
-          and their fields.
 
         * sd-json now refuses JSON objects that contain the same key more
           than once. sd_json_variant_new_object() — and thus also
@@ -389,15 +368,31 @@ CHANGES WITH 263 in spe:
           flags set by an earlier clause. Multiple actions on the same
           capabilities, such as "cap_net_bind_service+p-i", are now accepted.
 
+        * systemd-nsresourced will no longer process file system types that are
+          not in its allowlist btrfs, erofs, ext4, f2fs, vfat, squashfs, tmpfs,
+          xfs, and refuse operation. This is a safety precaution since various
+          other file systems, are known to execute relevant file system
+          operations without going through the necessary LSM hooks.
+
+        * DeviceTrees referenced directly by the "devicetree" field of Boot
+          Loader Specification Type #1 entries (i.e. not DeviceTree addons)
+          are now measured into PCR 12 as tagged events. Such DeviceTrees are
+          only loaded when Secure Boot is disabled, as they are not
+          authenticated, and they use an event tag separate from the one used
+          for DeviceTree addons. If the measurement fails, the entry is not
+          booted. Existing PCR 12 policies for such entries need to be updated
+          to include the new measurement.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
-          such as "example.role=worker" or "example.batch". Tags may also be
-          set on transient units. "systemctl status" shows them, and the
+          such as "example.role=worker" or "example.batch". Unit tags are
+          modelled after the pre-existing machine tags concept. Tags may also
+          be set on transient units. "systemctl status" shows them, and the
           unit's cgroup carries them in the user.tags extended attribute.
           Polkit rules for manage-units can now match tags of existing units:
-          the examples above set the "tag.example.role" detail to "worker"
-          and "btag.example.batch" to "1".
+          the examples above set the "tag.example.role" detail to "worker" and
+          "btag.example.batch" to "1".
 
         * The user service manager now sets the user.invocation_id and
           user.delegate extended attributes on the cgroups it manages, like
@@ -410,10 +405,6 @@ CHANGES WITH 263 in spe:
           "firstboot.*,ssh.authorized_keys.root". With no filter all names
           are accepted, as before. Credentials set directly on the kernel
           command line are not filtered.
-
-        * systemd-inhibit gained a new --signal= option. Used together with
-          --mode=delay it sends the specified signal to the invoked command
-          when the system is about to go to sleep or shut down.
 
         * LockPersonality= no longer refuses querying the personality with
           personality(0xffffffff).
@@ -460,18 +451,20 @@ CHANGES WITH 263 in spe:
           --fdstore-wipe= for this purpose. Clearing a store also removes
           copies of the descriptors forwarded to an enclosing manager.
 
-        * io.systemd.Unit.StartTransient() can now start scope units as well
-          as service units. It accepts unit dependencies, resource controls
-          such as MemoryMax= and CPUWeight=, execution sandbox settings, and
-          the full set of service Exec*= commands, including command flags.
-          The new EnqueueJob() method queues jobs for one or more existing
-          units in a single transaction and can stream job state changes for
-          a single unit.
+        * io.systemd.Unit.StartTransient() can now start scope units as well as
+          service units. It accepts unit dependencies, resource controls such
+          as MemoryMax= and CPUWeight=, process kill settings, execution
+          sandbox settings, PAMName=, LogExtraFields=, and the full set of
+          service Exec*= commands, including command flags.  The new
+          EnqueueJob() method queues jobs for one or more existing units in a
+          single transaction and can stream job state changes for a single
+          unit.
 
         * The service manager now preserves Varlink job subscriptions across
-          daemon-reload and daemon-reexec. io.systemd.Manager.Reexecute() now
-          replies when the new manager is ready, rather than disconnecting
-          the caller.
+          daemon-reload and daemon-reexec.
+
+        * io.systemd.Manager.Reexecute() now replies when the new manager is
+          ready, rather than disconnecting the caller.
 
         * The user service manager now places units following the XDG app
           naming convention in app-<AppID>.slice by default. A resource limit
@@ -485,11 +478,9 @@ CHANGES WITH 263 in spe:
           unit if the corresponding mount fails, just as OnFailure= does in
           a mount unit.
 
-        * SocketProtocol= in socket units now accepts "mptcp-auto", which
-          uses MPTCP if the kernel supports it and it is enabled, and falls
-          back to TCP otherwise. SocketProtocol= is now only applied to
-          AF_INET/AF_INET6 sockets, and ignored for AF_UNIX, AF_VSOCK, …
-          sockets of the same unit.
+        * SocketProtocol= in socket units now accepts "mptcp-auto", which uses
+          Multipath TCP if the kernel supports it and it is enabled, and falls
+          back to classic TCP otherwise.
 
         * New StandardInput=tty-graceful mode, which works like
           StandardInput=tty if there is a usable console or TTYPath= is set
@@ -497,6 +488,12 @@ CHANGES WITH 263 in spe:
           /dev/null and standard output/error to the journal. This is useful
           for programs that interact with the user if possible, but have a
           non-interactive fallback.
+
+        * The service manager now sets $LISTEN_PID, $LISTEN_PIDFDID,
+          $WATCHDOG_PID and $SYSTEMD_EXEC_PID after setting up the service's
+          PID namespace. This makes socket activation work with
+          PrivatePIDs=yes on systems that check the pidfd ID. PAM modules
+          invoked during service startup no longer receive these variables.
 
         New pseudo TTY broker:
 
@@ -540,6 +537,10 @@ CHANGES WITH 263 in spe:
           Attaching a device to a seat supplies both the seat name and the
           device's canonical sysfs path.
 
+        * systemd-inhibit gained a new --signal= option. Used together with
+          --mode=delay it sends the specified signal to the invoked command
+          when the system is about to go to sleep or shut down.
+
         Changes in systemd-udevd:
 
         * systemd-udevd now uses fanotify rather than inotify to watch device
@@ -566,7 +567,7 @@ CHANGES WITH 263 in spe:
           entry and how long the driver may delay it.
 
         * The hwdb now accepts \# for a literal "#" in a match or property
-          value. The new ID_BLOCK_IO_TIMEOUT_MS property sets the I/O timeout
+          value. The new ID_BLOCK_IO_TIMEOUT_MS= property sets the I/O timeout
           of a whole disk.
 
         * udev now automatically authorizes newly connected Thunderbolt and
@@ -646,6 +647,10 @@ CHANGES WITH 263 in spe:
 
         * systemd-resolved now answers queries for .onion names locally with
           NXDOMAIN rather than sending them to an upstream DNS server.
+
+        * systemd-resolved's query monitoring logic will now report detailed
+          information about the client issuing the queries, such as PID, UID,
+          control group and more.
 
         Changes in systemd-hostnamed:
 
@@ -753,12 +758,13 @@ CHANGES WITH 263 in spe:
           "application/vnd.uapi.16.manifest".
 
         * systemd-repart --manifest=yes writes a manifest of the file system
-          tree populated in each partition. --manifest-gpt=yes
-          describes the whole disk image and the location, size, type and
-          digest of each partition, in a form systemd-sysupdate can consume.
-          Both kinds of manifest may be signed. systemd-dissect gained
-          --uapi16 and --sha256sums to list the contents of an existing
-          image in either format.
+          tree populated in each partition. --manifest-gpt=yes describes the
+          whole disk image and the location, size, type and digest of each
+          partition, in a form systemd-sysupdate can consume.  Both kinds of
+          manifest may be signed. systemd-dissect gained --uapi16 and
+          --sha256sums to list the contents of an existing image in either
+          format (i.e. UAPI.16 manifest and coreutils compatible SHA256SUMS
+          file).
 
         * systemd-repart's new --match-xattr-*= switches restrict an image
           to particular hostnames, machine IDs, machine tags, image or OS
@@ -778,10 +784,10 @@ CHANGES WITH 263 in spe:
           when provisioning an encrypted partition. Token-specific JSON
           metadata can be read from a file or supplied inline.
 
-        * TPM2PublicKeyPolicyRef= in repart.d can now be set per partition, for
+        * TPM2PublicKeyPolicyRef= in repart.d/ can now be set per partition, for
           example to restrict unlocking to the "initrd" signed PCR policy.
 
-        * The new MakeMountNodes= in repart.d files creates empty directories
+        * The new MakeMountNodes= in repart.d/ files creates empty directories
           meant to be over-mounted, for example MakeMountNodes=/home /srv.
           They normally have mode 0000 and are marked immutable when populating
           a mounted file system that supports it. This helps avoid writing
@@ -803,14 +809,19 @@ CHANGES WITH 263 in spe:
           this. Mounts made on behalf of unprivileged users by
           systemd-mountfsd do not use the TPM.
 
-        * "systemd-dissect --attach --relax" attaches an image to a loop
-          device even if it is not a Discoverable Disk Image.
+        * "systemd-dissect --attach --relax" attaches an image to a loop device
+          even if it does not qualify as a Discoverable Disk Image (DDI).
 
         * importctl pull-raw and pull-tar now look for a UAPI.16 manifest
           before falling back to OpenPGP-signed checksum files. For signed
           manifests they use the VOA certificates for the "import" context.
           The OCI image puller now also accepts Docker Image Manifest V2,
           Schema 2.
+
+        * repart.d/ files now support a new setting FixedOffsetBytes= for
+          forcing a specific partition to be placed at a given offset. This is
+          useful to generate disk images compatible with certain
+          device-specific boot protocols.
 
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
@@ -862,22 +873,22 @@ CHANGES WITH 263 in spe:
           neither the boot loader nor the stub was run on that boot.
 
         * ukify --policy-digest now accepts --phases= and --policyref= when
-          preparing PCR policies for offline signing. "ukify completion"
-          generates completion scripts for bash and zsh.
+          preparing PCR policies for offline signing.
 
         * systemd-stub now reserves space in its PE header for 512 additional
           sections by default, up from 120. This lets a single UKI carry
           device trees for more arm64 systems without rebuilding the stub
           with a larger -Defi-stub-extra-sections= value.
 
-        * DeviceTrees referenced directly by the "devicetree" field of Boot
-          Loader Specification Type #1 entries (i.e. not DeviceTree addons)
-          are now measured into PCR 12 as tagged events. Such DeviceTrees are
-          only loaded when Secure Boot is disabled, as they are not
-          authenticated, and they use an event tag separate from the one used
-          for DeviceTree addons. If the measurement fails, the entry is not
-          booted. Existing PCR 12 policies for such entries need to be updated
-          to include the new measurement.
+        * BLS type #1 files now support a new switch "efi-next-boot" which
+          allows configuring a PE binary that is invoked via BootNext EFI
+          variables (i.e. written to NVRAM and then invoked on next boot by the
+          firmware directly, once only). This is very similar to the
+          pre-existing "efi" stanza which chainloads the specified EFI
+          variable, but ensures that the TPM event log is reset and thus does
+          not show systemd-boot's own measurements. Previusly this mechanism
+          has been available specifically to invoke Windows installations, but
+          has been generalized now.
 
         Changes in systemd-firstboot, systemd-creds and systemd-sysinstall:
 
@@ -939,32 +950,46 @@ CHANGES WITH 263 in spe:
           leaves an existing policy unchanged if it would otherwise drop a
           PCR, unless --force is specified.
 
+        * A new document https://systemd.io/TPM2_NVINDEX_ASSIGNMENTS now
+          documents the TPM2 NV Indexes that systemd makes use of.
+
+        * A new hwdb database has been added that sets the TPM2_EK_TEMPLATES
+          udev property on AWS cloud instances, indicating which EK types the
+          endorsement certificates provided by the cloud vendor expect. This
+          allows systemd-tpm2-setup to generate and persist the appropriate EKs
+          in the TPM, for later use by systemd-report's signing logic. The
+          concept is generic and can cover other clouds too that require
+          similar out-of-band knowledge, but for now only this single entry is
+          carried.
+
         Changes in systemd-report:
 
         * New metric providers report hardware temperatures, free space on
           writable disk-backed file systems, ATA SMART and NVMe disk health,
-          power supply status, and per-interface network statistics. An
+          power supply/battery status, and per-interface network statistics. An
           optional GeoIP provider queries a web service for the approximate
           location of the public IP address. It is off by default, and the
           endpoint and refresh interval are configurable in report-geoip.conf.
 
-        * systemd-journald can report message counts by priority and
-          transport, including messages filtered before storage.
-          systemd-logind reports session counts and suspend cycles. The
-          service manager now reports unit sub-states and per-unit pressure
-          stall information. Basic reports gained uptime and the deployment
-          timestamp derived from the birth time of /var/.
+        * systemd-journald can report message counts by priority and transport,
+          including messages filtered before storage.  systemd-logind reports
+          session counts and suspend cycles. The service manager now reports
+          unit sub-states and per-unit pressure stall information. Basic
+          reports gained uptime, clock and the deployment timestamp derived
+          from the birth time of /var/.
 
-        * Each report now has a random reportID. The new --nonce= option
-          includes a caller-supplied Base64 nonce in a generated or uploaded
-          report, so that a verifier can check that a signed report was
-          generated in response to its request.
+        * Each report now has a random 128bit "reportID".
+
+        * The new --nonce= to systemd-report option includes a caller-supplied
+          Base64 nonce in a generated or uploaded report, so that a verifier
+          can check that a signed report was generated in response to its
+          request.
 
         * The TPM2 report signer can sign with multiple attestation keys and
-          include a voucher alongside each key. Reports now include PCR
-          values, attested TPM properties and, when available, certification
-          of the storage root key, so a verifier can check that it belongs
-          to the same TPM as the attestation key.
+          include a voucher alongside each key. Reports now include PCR values,
+          attested TPM properties and, when available, certification of the
+          storage root key, so a verifier can check that it belongs to the same
+          TPM as the attestation key.
 
         Changes in systemd-nspawn, systemd-vmspawn and systemd-machined:
 
@@ -1028,17 +1053,14 @@ CHANGES WITH 263 in spe:
           lets coredumpctl extract large core dumps without first keeping
           the entire uncompressed field in memory.
 
-        * sd_device_new_from_device_node_fd() looks up a device given an
-          open device node. sd_device_trigger_with_args() accepts additional
-          key/value arguments when triggering a synthetic uevent.
+        * Thew new function sd_device_new_from_device_node_fd() looks up a
+          device given an open device node. sd_device_trigger_with_args()
+          accepts additional key/value arguments when triggering a synthetic
+          uevent.
 
         * sd-json gained SD_JSON_FORMAT_EMPTY_OBJECT to format an absent
           value as "{}" and SD_JSON_NULL_TO_ZERO to accept JSON null as zero
           in integer dispatchers.
-
-        * sd-event gained an optional io_uring backend for fiber I/O. It
-          is not enabled by default; $SYSTEMD_EVENT_IO_URING= can be used
-          to turn it on or off for testing.
 
         * sd_pid_get_unit_cgroup() and sd_pid_get_user_unit_cgroup() return
           the cgroup path of the system or user unit containing a process,
@@ -1105,6 +1127,9 @@ CHANGES WITH 263 in spe:
           not recognize that a FIDO2 token is required, and will fail to
           unlock them without saying why.
 
+        * systemd-cryptenroll's Varlink API is now available to unprivileged
+          users, but with access controlled via polkit.
+
         Changes in varlinkctl:
 
         * The new "varlinkctl monitor" command shows live Varlink traffic,
@@ -1124,6 +1149,10 @@ CHANGES WITH 263 in spe:
           -Dvarlink-sftp=true, and are disabled by default. Note that both
           run as root so allowing access is equivalent to r/w root access or
           r/o /etc/shadow access.
+
+        * "varlinkctl introspect --json=short" now returns the interface
+          definition as structured JSON, including methods, types, errors
+          and their fields.
 
         Other changes:
 
@@ -1166,11 +1195,12 @@ CHANGES WITH 263 in spe:
           existing logged in graphical user session, to avoid the prompt
           going to the GUI instead.
 
-        * systemd-update-helper, used by package scripts to preset, disable
-          and restart units, now accepts unit names on standard input and
-          supports --dry-run. With --global it operates on all running user
-          managers; marking a template now applies to its active instances.
-          See systemd-update-helper(8).
+        * systemd-update-helper, used by package scripts to preset, disable and
+          restart units, now accepts unit names on standard input and supports
+          --dry-run. With --global it operates on all running user managers;
+          marking a template now applies to its active instances.  See
+          systemd-update-helper(8). It also has been rewritten as native binary
+          instead of being a shell script.
 
         * The new -Dextra-exec-search-path= build option adds directories
           to the default executable search path.
@@ -1234,6 +1264,18 @@ CHANGES WITH 263 in spe:
         * "systemd-analyze cpu-features" lists the names understood by
           ConditionCPUFeature= on x86 and arm64 and shows which features the
           local CPU supports.
+
+        * Components and functionality of systemd that are considered
+          experimental are now marked as that at various suitable places: in
+          the --help texts of commands, in the man pages, and in the Varlink
+          IPC introspection data (for the latter see above).
+
+        * The new boolean $SYSTEMD_LOG_EXECUTABLE environment variable may now
+          be used to enable inclusion of the executable name in generated logs.
+
+        * importctl pull-oci now also supports Docker's "Image Manifest V2,
+          Schema 2" container format, which is similar to OCI, but has various
+          minor deviations.
 
         Contributions from: 9Lukas5, Achill Gilgenast, Adrian Reber,
         Adrian Vovk, Alberto Planas, Alexandru N. Onea, Alexey Stupnikov,
