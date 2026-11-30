@@ -957,6 +957,57 @@ int exec_context_apply_syscall_filter(
 }
 #endif
 
+int exec_context_apply_bind_mount(
+                Unit *u,
+                ExecContext *c,
+                const BindMount *item,
+                UnitWriteFlags flags) {
+
+        int r;
+
+        assert(u);
+        assert(c);
+        assert(item);
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return 0;
+
+        r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts, item);
+        if (r < 0)
+                return r;
+
+        const char *name = item->read_only ? "BindReadOnlyPaths" : "BindPaths";
+        unit_write_settingf(
+                        u, flags|UNIT_ESCAPE_SPECIFIERS, name,
+                        "%s=%s%s:%s:%s",
+                        name,
+                        item->ignore_enoent ? "-" : "",
+                        item->source,
+                        item->destination,
+                        item->recursive ? "rbind" : "norbind");
+        return 0;
+}
+
+void exec_context_reset_bind_mounts(
+                Unit *u,
+                ExecContext *c,
+                const char *name,
+                UnitWriteFlags flags) {
+
+        assert(u);
+        assert(c);
+        assert(name);
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return;
+
+        bind_mount_free_many(c->bind_mounts, c->n_bind_mounts);
+        c->bind_mounts = NULL;
+        c->n_bind_mounts = 0;
+
+        unit_write_settingf(u, flags, name, "%s=", name);
+}
+
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix) {
         assert(c);
 

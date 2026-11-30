@@ -3888,27 +3888,18 @@ int bus_exec_context_set_transient_property(
                         if (!IN_SET(mount_flags, 0, MS_REC))
                                 return sd_bus_error_set(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Unknown mount flags.");
 
-                        if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
-                                r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts,
-                                                   &(BindMount) {
-                                                           .source = source,
-                                                           .destination = destination,
-                                                           .read_only = !!strstr(name, "ReadOnly"),
-                                                           .recursive = !!(mount_flags & MS_REC),
-                                                           .ignore_enoent = ignore_enoent,
-                                                   });
-                                if (r < 0)
-                                        return r;
-
-                                unit_write_settingf(
-                                                u, flags|UNIT_ESCAPE_SPECIFIERS, name,
-                                                "%s=%s%s:%s:%s",
-                                                name,
-                                                ignore_enoent ? "-" : "",
-                                                source,
-                                                destination,
-                                                (mount_flags & MS_REC) ? "rbind" : "norbind");
-                        }
+                        r = exec_context_apply_bind_mount(
+                                        u, c,
+                                        &(BindMount) {
+                                                .source = source,
+                                                .destination = destination,
+                                                .read_only = !!strstr(name, "ReadOnly"),
+                                                .recursive = !!(mount_flags & MS_REC),
+                                                .ignore_enoent = ignore_enoent,
+                                        },
+                                        flags);
+                        if (r < 0)
+                                return r;
 
                         empty = false;
                 }
@@ -3919,13 +3910,8 @@ int bus_exec_context_set_transient_property(
                 if (r < 0)
                         return r;
 
-                if (!UNIT_WRITE_FLAGS_NOOP(flags) && empty) {
-                        bind_mount_free_many(c->bind_mounts, c->n_bind_mounts);
-                        c->bind_mounts = NULL;
-                        c->n_bind_mounts = 0;
-
-                        unit_write_settingf(u, flags, name, "%s=", name);
-                }
+                if (empty)
+                        exec_context_reset_bind_mounts(u, c, name, flags);
 
                 return 1;
 
