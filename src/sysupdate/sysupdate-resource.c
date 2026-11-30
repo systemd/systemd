@@ -8,7 +8,6 @@
 #include "blockdev-util.h"
 #include "build-path.h"
 #include "chase.h"
-#include "compress.h"
 #include "device-util.h"
 #include "dirent-util.h"
 #include "env-util.h"
@@ -711,13 +710,6 @@ static int instance_copy_uapi16(Instance *instance, const Uapi16Object *object) 
                 instance->metadata.read_only = object->read_only;
 
         return 0;
-}
-
-static bool uapi16_encoding_is_supported(const char *encoding) {
-        /* The compression algorithms systemd-pull and systemd-import can decode, by their canonical names,
-         * which is what we pass on to them via --compression= */
-        Compression c = compression_from_string(encoding);
-        return c >= 0 && c != COMPRESSION_NONE && compression_supported(c);
 }
 
 static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
