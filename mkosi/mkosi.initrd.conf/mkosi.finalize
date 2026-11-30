@@ -13,3 +13,10 @@ if [ -f "$BUILDROOT/usr/lib/verity.d/mkosi.crt" ]; then
     install -D -m 0644 "$SRCDIR/mkosi/keyring-setup-test-ca.crt" \
         "$BUILDROOT/usr/share/voa/$id/trust-anchor-kernel-keyring/dm-verity/x509/ca-certificate.pem"
 fi
+
+# Enable systemd-keyring-setup.service for tests, some downstream packaging does not do that
+if [ -f "$BUILDROOT/usr/lib/systemd/system/systemd-keyring-setup.service" ]; then
+    mkdir -p "$BUILDROOT/etc/systemd/system/sysinit.target.wants"
+    ln -sf /usr/lib/systemd/system/systemd-keyring-setup.service \
+        "$BUILDROOT/etc/systemd/system/sysinit.target.wants/systemd-keyring-setup.service"
+fi
