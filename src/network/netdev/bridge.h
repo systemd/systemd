@@ -11,6 +11,7 @@ typedef struct Bridge {
 
         int mcast_querier;
         int mcast_snooping;
+        int mcast_query_use_src_ifaddr;
         int vlan_filtering;
         int vlan_protocol;
         int stp;
@@ -18,6 +19,7 @@ typedef struct Bridge {
         uint16_t group_fwd_mask;
         uint16_t default_pvid;
         uint8_t igmp_version;
+        int mcast_query_use_src_ifaddr;
         uint32_t fdb_max_learned;
         bool fdb_max_learned_set;
         int linklocal_learn;
