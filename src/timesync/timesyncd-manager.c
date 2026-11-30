@@ -463,13 +463,13 @@ static int manager_receive_response(sd_event_source *source, int fd, uint32_t re
                 return 0;
         }
 
-        m->missed_replies = 0;
-
         /* check the transmit request nonce was properly returned in the origin_time field */
         if (ntpmsg.origin_time.sec != m->request_nonce.sec || ntpmsg.origin_time.frac != m->request_nonce.frac) {
                 log_debug("Invalid reply; not our transmit time. Ignoring.");
                 return 0;
         }
+
+        m->missed_replies = 0;
 
         m->event_timeout = sd_event_source_unref(m->event_timeout);
 
