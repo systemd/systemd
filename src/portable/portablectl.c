@@ -14,6 +14,7 @@
 #include "bus-wait-for-jobs.h"
 #include "chase.h"
 #include "env-file.h"
+#include "errno-util.h"
 #include "format-table.h"
 #include "fs-util.h"
 #include "glyph-util.h"
@@ -890,8 +891,9 @@ static int maybe_start_stop_restart_units(
                 return 0;
 
         /* Prefer the new EnqueueUnitJobMany() method which submits all units in a single transaction.
-         * Falls back to per-unit calls on older managers (UnknownMethod) or when the new method rejects
-         * something about the request (InvalidArgs), or a unit refuses manual start/stop (OnlyByDependency). */
+         * Falls back to per-unit calls if the manager refuses it, e.g. on older managers (UnknownMethod), or
+         * if one unit refuses manual start/stop or can't be loaded. One unit must not prevent the others
+         * from being started or stopped. */
         r = bus_message_new_method_call(bus, &m, bus_systemd_mgr, "EnqueueUnitJobMany");
         if (r < 0)
                 return bus_log_create_error(r);
@@ -938,10 +940,12 @@ static int maybe_start_stop_restart_units(
                 return 0;
         }
 
-        if (!sd_bus_error_has_names(&error,
-                                    SD_BUS_ERROR_UNKNOWN_METHOD,
-                                    SD_BUS_ERROR_INVALID_ARGS,
-                                    BUS_ERROR_ONLY_BY_DEPENDENCY))
+        /* Don't fall back on timeouts, disconnects or access errors: they hit every unit alike, and after a
+         * timeout the jobs may have been queued already. */
+        if (ERRNO_IS_NEG_DISCONNECT(r) ||
+            sd_bus_error_has_names(&error,
+                                   SD_BUS_ERROR_ACCESS_DENIED,
+                                   SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED))
                 return log_error_errno(r, "Failed to enqueue jobs for portable services: %s",
                                        bus_error_message(&error, r));
 

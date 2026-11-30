@@ -79,6 +79,18 @@ portablectl detach --now --enable --runtime /tmp/minimal_1 minimal-app0
 portablectl list | grep -F "No images." >/dev/null
 busctl tree org.freedesktop.portable1 --no-pager | grep -F '/org/freedesktop/portable1/image/minimal_5f1' && exit 1 >/dev/null
 
+# A unit that fails to load, here because it has no ExecStart=, must not prevent the other units from
+# being restarted
+rm -rf /tmp/minimal_badsetting
+cp -a /tmp/minimal_0 /tmp/minimal_badsetting
+printf '[Service]\nType=simple\n' >/tmp/minimal_badsetting/usr/lib/systemd/system/minimal-app0.service
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0
+systemctl stop minimal-app0-foo.service
+portablectl "${ARGS[@]}" reattach --now --runtime /tmp/minimal_badsetting minimal-app0 |& grep -F "Unit minimal-app0.service has a bad unit file setting." >/dev/null
+systemctl is-active minimal-app0-foo.service
+portablectl detach --now --runtime /tmp/minimal_badsetting minimal-app0
+rm -rf /tmp/minimal_badsetting
+
 # A failed --now job must fail attach and reattach, and be logged, but the other units must still be
 # (re)started. Reattach replaces the attached image whose name matches up to the first "_", so
 # minimal_failing replaces minimal_0.
