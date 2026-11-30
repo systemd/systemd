@@ -598,6 +598,9 @@ int exec_context_apply_environment(Unit *u, ExecContext *c, char **env, UnitWrit
 int exec_context_apply_unset_environment(Unit *u, ExecContext *c, char **l, UnitWriteFlags flags);
 int exec_context_apply_set_credential(Unit *u, ExecContext *c, const char *id, const void *data, size_t size, bool encrypted, UnitWriteFlags flags, const char **reterr_message);
 int exec_context_apply_namespace_paths(Unit *u, ExecContext *c, const char *name, char **l, UnitWriteFlags flags);
+#if HAVE_SECCOMP
+int exec_context_apply_syscall_filter(Unit *u, ExecContext *c, bool allow_list, char **syscalls, UnitWriteFlags flags);
+#endif
 
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix);
 int exec_context_destroy_mount_ns_dir(Unit *u);
