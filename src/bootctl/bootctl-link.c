@@ -76,6 +76,7 @@ typedef struct LinkContext {
 
         char *entry_title;
         char *entry_version;
+        char *entry_sort_key;
         uint64_t entry_commit;
 
         BootEntrySource dollar_boot_source;
@@ -203,6 +204,7 @@ static void link_context_done(LinkContext *c) {
         c->entry_token = mfree(c->entry_token);
         c->entry_title = mfree(c->entry_title);
         c->entry_version = mfree(c->entry_version);
+        c->entry_sort_key = mfree(c->entry_sort_key);
 
         c->dollar_boot_path = mfree(c->dollar_boot_path);
         c->dollar_boot_fd = safe_close(c->dollar_boot_fd);
@@ -284,7 +286,8 @@ static int link_context_from_cmdline_common(LinkContext *b) {
 
         if (strdup_to(&b->entry_token, arg_entry_token) < 0 ||
             strdup_to(&b->entry_title, arg_entry_title) < 0 ||
-            strdup_to(&b->entry_version, arg_entry_version) < 0)
+            strdup_to(&b->entry_version, arg_entry_version) < 0 ||
+            strdup_to(&b->entry_sort_key, arg_entry_sort_key) < 0)
                 return log_oom();
 
         if (arg_root) {
@@ -683,7 +686,8 @@ static int begin_write_entry_file(
                      c->entry_commit, isempty(version) ? "" : ".", strempty(version)) < 0)
                 return log_oom();
 
-        if (good_sort_key && strextendf(&text, "sort-key %s\n", good_sort_key) < 0)
+        const char *sort_key = c->entry_sort_key ?: good_sort_key;
+        if (sort_key && strextendf(&text, "sort-key %s\n", sort_key) < 0)
                 return log_oom();
 
         if (profile_nr > 0 && strextendf(&text, "profile %u\n", profile_nr) < 0)
