@@ -2897,67 +2897,9 @@ int bus_exec_context_set_transient_property(
                 if (r < 0)
                         return r;
 
-                if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
-                        _cleanup_free_ char *joined = NULL;
-                        SeccompParseFlags invert_flag = allow_list ? 0 : SECCOMP_PARSE_INVERT;
-
-                        if (strv_isempty(l)) {
-                                c->syscall_allow_list = false;
-                                c->syscall_filter = hashmap_free(c->syscall_filter);
-
-                                unit_write_settingf(u, flags, name, "SystemCallFilter=");
-                                return 1;
-                        }
-
-                        if (!c->syscall_filter) {
-                                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
-                                if (!c->syscall_filter)
-                                        return log_oom();
-
-                                c->syscall_allow_list = allow_list;
-
-                                if (c->syscall_allow_list) {
-                                        r = seccomp_parse_syscall_filter("@default",
-                                                                         -1,
-                                                                         c->syscall_filter,
-                                                                         SECCOMP_PARSE_PERMISSIVE |
-                                                                         SECCOMP_PARSE_ALLOW_LIST,
-                                                                         u->id,
-                                                                         /* filename= */ NULL, /* line= */ 0);
-                                        if (r < 0)
-                                                return r;
-                                }
-                        }
-
-                        STRV_FOREACH(s, l) {
-                                _cleanup_free_ char *n = NULL;
-                                int e;
-
-                                r = parse_syscall_and_errno(*s, &n, &e);
-                                if (r < 0)
-                                        return r;
-
-                                if (allow_list && e >= 0)
-                                        return -EINVAL;
-
-                                r = seccomp_parse_syscall_filter(n,
-                                                                 e,
-                                                                 c->syscall_filter,
-                                                                 SECCOMP_PARSE_LOG | SECCOMP_PARSE_PERMISSIVE |
-                                                                 invert_flag |
-                                                                 (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
-                                                                 u->id,
-                                                                 /* filename= */ NULL, /* line= */ 0);
-                                if (r < 0)
-                                        return r;
-                        }
-
-                        joined = strv_join(l, " ");
-                        if (!joined)
-                                return -ENOMEM;
-
-                        unit_write_settingf(u, flags, name, "SystemCallFilter=%s%s", allow_list ? "" : "~", joined);
-                }
+                r = exec_context_apply_syscall_filter(u, c, allow_list, l, flags);
+                if (r < 0)
+                        return r;
 
                 return 1;
 

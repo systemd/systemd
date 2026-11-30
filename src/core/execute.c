@@ -866,6 +866,83 @@ int exec_context_apply_set_credential(
         return 0;
 }
 
+#if HAVE_SECCOMP
+int exec_context_apply_syscall_filter(
+                Unit *u,
+                ExecContext *c,
+                bool allow_list,
+                char **syscalls,
+                UnitWriteFlags flags) {
+
+        int r;
+
+        assert(u);
+        assert(c);
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return 0;
+
+        if (strv_isempty(syscalls)) {
+                c->syscall_allow_list = false;
+                c->syscall_filter = hashmap_free(c->syscall_filter);
+
+                unit_write_setting(u, flags, "SystemCallFilter", "SystemCallFilter=");
+                return 0;
+        }
+
+        if (!c->syscall_filter) {
+                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
+                if (!c->syscall_filter)
+                        return -ENOMEM;
+
+                c->syscall_allow_list = allow_list;
+
+                if (c->syscall_allow_list) {
+                        r = seccomp_parse_syscall_filter(
+                                        "@default",
+                                        /* errno_num= */ -1,
+                                        c->syscall_filter,
+                                        SECCOMP_PARSE_PERMISSIVE|SECCOMP_PARSE_ALLOW_LIST,
+                                        u->id,
+                                        /* filename= */ NULL, /* line= */ 0);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        STRV_FOREACH(s, syscalls) {
+                _cleanup_free_ char *n = NULL;
+                int e;
+
+                r = parse_syscall_and_errno(*s, &n, &e);
+                if (r < 0)
+                        return r;
+
+                if (allow_list && e >= 0)
+                        return -EINVAL;
+
+                r = seccomp_parse_syscall_filter(
+                                n,
+                                e,
+                                c->syscall_filter,
+                                SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
+                                (allow_list ? 0 : SECCOMP_PARSE_INVERT)|
+                                (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                u->id,
+                                /* filename= */ NULL, /* line= */ 0);
+                if (r < 0)
+                        return r;
+        }
+
+        _cleanup_free_ char *joined = strv_join(syscalls, " ");
+        if (!joined)
+                return -ENOMEM;
+
+        unit_write_settingf(u, flags, "SystemCallFilter", "SystemCallFilter=%s%s", allow_list ? "" : "~", joined);
+        return 0;
+}
+#endif
+
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix) {
         assert(c);
 
