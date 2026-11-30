@@ -25,6 +25,7 @@
         "wait:Wait for a unit to terminate"
         "kill:Send signal to processes of a unit"
         "is-active:Check whether units are active"
+        "health-check:Check the health of units"
         "is-failed:Check whether units are failed"
         "status:Show runtime status of one or more units"
         "show:Show properties of one or more units/jobs or the manager"
@@ -276,7 +277,7 @@ done
 }
 
 # Completion functions for NONTEMPLATE_UNITS
-for fun in is-active is-failed is-enabled status preset help list-dependencies edit revert add-wants add-requires set-property; do
+for fun in is-active is-failed is-enabled health-check status preset help list-dependencies edit revert add-wants add-requires set-property; do
     (( $+functions[_systemctl_$fun] )) || _systemctl_$fun() { _systemctl_non_template_units "$@" }
 done
 
