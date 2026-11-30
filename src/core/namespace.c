@@ -3194,6 +3194,20 @@ int bind_mount_add(BindMount **b, size_t *n, const BindMount *item) {
         return 0;
 }
 
+int bind_mount_path_normalize(char *path) {
+        assert(path);
+
+        /* The unit file parser simplifies a path, and ignores the entry if the result is not normalized.
+         * Do the same for a path that comes in at runtime. */
+
+        if (!path_is_absolute(path))
+                return -EINVAL;
+
+        path_simplify(path);
+
+        return path_is_normalized(path) ? 0 : -EINVAL;
+}
+
 static void mount_image_done(MountImage *m) {
         assert(m);
         m->source = mfree(m->source);

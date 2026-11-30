@@ -192,24 +192,37 @@ static int extension_images_build_json(sd_json_variant **ret, const char *name, 
         return 0;
 }
 
-static int capability_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
-        uint64_t capability_set = PTR_TO_INT64(userdata);
+static int capability_bounding_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+        const uint64_t *capability_set = ASSERT_PTR(userdata);
         _cleanup_strv_free_ char **l = NULL;
         int r;
 
         assert(ret);
         assert(name);
 
-        r = capability_set_to_strv(capability_set, &l);
+        /* The bounding set defaults to all capabilities, hence an empty set is a setting of its own. Report
+         * it as an empty array rather than as null, which stands for the default. */
+
+        r = capability_set_to_strv(*capability_set, &l);
         if (r < 0)
                 return log_debug_errno(r, "Failed to convert capability set to strv: %m");
 
-        if (strv_isempty(l)) {
-                *ret = NULL;
-                return 0;
-        }
-
         return sd_json_variant_new_array_strv(ret, l);
+}
+
+static int capability_set_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        int r;
+
+        assert(ret);
+
+        r = capability_bounding_set_build_json(&v, name, userdata);
+        if (r < 0)
+                return r;
+
+        /* The other sets default to empty, hence report an empty set as null. */
+        *ret = sd_json_variant_is_blank_array(v) ? NULL : TAKE_PTR(v);
+        return 0;
 }
 
 static int secure_bits_build_json(sd_json_variant **ret, const char *name, void *userdata) {
@@ -872,8 +885,8 @@ int unit_exec_context_build_json(sd_json_variant **ret, const char *name, void *
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("PAMName", c->pam_name),
 
                         /* Capabilities */
-                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("CapabilityBoundingSet", capability_set_build_json, INT64_TO_PTR(c->capability_bounding_set)),
-                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("AmbientCapabilities", capability_set_build_json, INT64_TO_PTR(c->capability_ambient_set)),
+                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("CapabilityBoundingSet", capability_bounding_set_build_json, &c->capability_bounding_set),
+                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("AmbientCapabilities", capability_set_build_json, &c->capability_ambient_set),
 
                         /* Security */
                         SD_JSON_BUILD_PAIR_BOOLEAN("NoNewPrivileges", c->no_new_privileges),
@@ -1042,10 +1055,23 @@ struct TransientExecContextParameters {
         TransientSetCredential *set_credentials_encrypted;
         size_t n_set_credentials_encrypted;
 
+        bool bind_paths_set;
+        BindMount *bind_paths;
+        size_t n_bind_paths;
+
+        bool bind_read_only_paths_set;
+        BindMount *bind_read_only_paths;
+        size_t n_bind_read_only_paths;
+
         const char *user;
         const char *group;
         char **supplementary_groups;
+        bool capability_bounding_set_set;
+        uint64_t capability_bounding_set;
         char **log_extra_fields;
+        bool syscall_filter_set;
+        bool syscall_filter_allow_list;
+        char **syscall_filter;
         bool io_uring_filter_set;
         bool io_uring_filter_allow_list;
         char **io_uring_filter;
@@ -1126,7 +1152,10 @@ TransientExecContextParameters* transient_exec_context_parameters_free(Transient
         strv_free(p->environment);
         strv_free(p->supplementary_groups);
         strv_free(p->log_extra_fields);
+        strv_free(p->syscall_filter);
         strv_free(p->io_uring_filter);
+        bind_mount_free_many(p->bind_paths, p->n_bind_paths);
+        bind_mount_free_many(p->bind_read_only_paths, p->n_bind_read_only_paths);
         transient_set_credential_array_free(p->set_credentials, p->n_set_credentials);
         transient_set_credential_array_free(p->set_credentials_encrypted, p->n_set_credentials_encrypted);
         free(p->bad_field);
@@ -1272,6 +1301,154 @@ static int dispatch_transient_set_credential_array(
         return 0;
 }
 
+/* An array of { source, destination, ignoreEnoent, options }, the shape the runtime context emits. The only
+ * options are "rbind" and "norbind". As in the unit file syntax, the default is "rbind", and the destination
+ * defaults to the source. */
+static int dispatch_transient_bind_path_array(
+                const char *name,
+                sd_json_variant *variant,
+                sd_json_dispatch_flags_t flags,
+                BindMount **ret_items,
+                size_t *ret_n,
+                bool read_only,
+                char **reterr_bad_field) {
+
+        typedef struct BindPathParameters {
+                const char *source;
+                const char *destination;
+                bool ignore_enoent;
+                char **options;
+        } BindPathParameters;
+
+        static const sd_json_dispatch_field item_dispatch[] = {
+                { "source",       SD_JSON_VARIANT_STRING,  sd_json_dispatch_const_string, offsetof(BindPathParameters, source),        SD_JSON_MANDATORY },
+                { "destination",  SD_JSON_VARIANT_STRING,  sd_json_dispatch_const_string, offsetof(BindPathParameters, destination),   SD_JSON_NULLABLE  },
+                { "ignoreEnoent", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool,      offsetof(BindPathParameters, ignore_enoent), SD_JSON_NULLABLE  },
+                { "options",      SD_JSON_VARIANT_ARRAY,   sd_json_dispatch_strv,         offsetof(BindPathParameters, options),       SD_JSON_NULLABLE  },
+                {}
+        };
+
+        BindMount *items = NULL;
+        size_t n_items = 0;
+        sd_json_variant *e;
+        int r;
+
+        CLEANUP_ARRAY(items, n_items, bind_mount_free_many);
+
+        assert(ret_items);
+        assert(ret_n);
+
+        JSON_VARIANT_ARRAY_FOREACH(e, variant) {
+                _cleanup_strv_free_ char **options = NULL;
+                BindPathParameters q = {};
+                const char *bad_field = NULL;
+                int recursive = -1;
+
+                r = sd_json_dispatch_full(e, item_dispatch, /* bad= */ NULL, /* flags= */ 0, &q, &bad_field);
+                options = q.options; /* Take ownership first, a failed dispatch might have set it already */
+                if (r < 0) {
+                        if (bad_field)
+                                varlink_propagate_bad_field(bad_field, /* child_bad_field= */ NULL, reterr_bad_field);
+                        return r;
+                }
+
+                STRV_FOREACH(o, options) {
+                        int b = streq(*o, "rbind") ? true : streq(*o, "norbind") ? false : -1;
+
+                        if (b < 0 || (recursive >= 0 && recursive != b)) {
+                                varlink_propagate_bad_field("options", /* child_bad_field= */ NULL, reterr_bad_field);
+                                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                       "%s: bad or conflicting bind mount option: %s", name, *o);
+                        }
+
+                        recursive = b;
+                }
+
+                r = bind_mount_add(&items, &n_items,
+                                   &(BindMount) {
+                                           .source = (char*) q.source,
+                                           .destination = (char*) (q.destination ?: q.source),
+                                           .read_only = read_only,
+                                           .recursive = recursive != 0,
+                                           .ignore_enoent = q.ignore_enoent,
+                                   });
+                if (r < 0)
+                        return r;
+
+                /* exec_context_apply_bind_mount() does this too. Both properties are applied under the
+                 * "BindPaths" row, hence only an error from here names the right property and field. */
+                r = bind_mount_path_normalize(items[n_items - 1].source);
+                if (r < 0) {
+                        varlink_propagate_bad_field("source", /* child_bad_field= */ NULL, reterr_bad_field);
+                        return log_debug_errno(r, "%s: source path is not normalized: %s", name, q.source);
+                }
+
+                r = bind_mount_path_normalize(items[n_items - 1].destination);
+                if (r < 0) {
+                        varlink_propagate_bad_field("destination", /* child_bad_field= */ NULL, reterr_bad_field);
+                        return log_debug_errno(r, "%s: destination path is not normalized: %s", name, q.destination);
+                }
+        }
+
+        *ret_items = TAKE_PTR(items);
+        *ret_n = TAKE_GENERIC(n_items, size_t, 0);
+        return 0;
+}
+
+/* An array of capability names, the shape the runtime context emits. Each element is parsed on its own, so
+ * that one element cannot carry a whitespace-separated list. */
+static int dispatch_transient_capability_set(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        uint64_t *ret = ASSERT_PTR(userdata), set = 0;
+        sd_json_variant *e;
+
+        JSON_VARIANT_ARRAY_FOREACH(e, variant) {
+                int cap;
+
+                if (!sd_json_variant_is_string(e))
+                        return json_log(e, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not an array of strings.", strna(name));
+
+                cap = capability_from_name(sd_json_variant_string(e));
+                if (cap < 0)
+                        return json_log(e, flags, SYNTHETIC_ERRNO(EINVAL),
+                                        "JSON field '%s' contains an unknown capability: %s", strna(name), sd_json_variant_string(e));
+
+                set |= UINT64_C(1) << cap;
+        }
+
+        *ret = set;
+        return 0;
+}
+
+static int dispatch_transient_syscall_filter(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        if (sd_json_variant_is_null(variant))
+                return 0;
+
+#if HAVE_SECCOMP
+        static const sd_json_dispatch_field dispatch[] = {
+                { "isAllowList", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(TransientExecContextParameters, syscall_filter_allow_list), SD_JSON_MANDATORY },
+                { "systemCalls", SD_JSON_VARIANT_ARRAY,   sd_json_dispatch_strv,    offsetof(TransientExecContextParameters, syscall_filter),            SD_JSON_MANDATORY },
+                {}
+        };
+
+        TransientExecContextParameters *p = ASSERT_PTR(userdata);
+        const char *bad_field = NULL;
+        int r;
+
+        r = sd_json_dispatch_full(variant, dispatch, /* bad= */ NULL, /* flags= */ 0, p, &bad_field);
+        if (r < 0) {
+                if (bad_field)
+                        varlink_propagate_bad_field(bad_field, /* child_bad_field= */ NULL, &p->bad_field);
+                return r;
+        }
+
+        p->syscall_filter_set = true;
+        return 0;
+#else
+        /* Without seccomp there is nothing to set. Report a value like an unknown property. */
+        return -EADDRNOTAVAIL;
+#endif
+}
+
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_exec_output,    ExecOutput,    exec_output_from_string_harder);
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_exec_input,     ExecInput,     exec_input_from_string);
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_protect_system, ProtectSystem, protect_system_from_string);
@@ -1288,6 +1465,9 @@ static DEFINE_DISPATCH_EXEC_SETTABLE(oom_score_adjust,          sd_json_dispatch
 static DEFINE_DISPATCH_EXEC_SETTABLE(umask,                     sd_json_dispatch_uint32);
 static DEFINE_DISPATCH_EXEC_SETTABLE(set_credentials,           dispatch_transient_set_credential_array, &p->n_set_credentials, &p->bad_field);
 static DEFINE_DISPATCH_EXEC_SETTABLE(set_credentials_encrypted, dispatch_transient_set_credential_array, &p->n_set_credentials_encrypted, &p->bad_field);
+static DEFINE_DISPATCH_EXEC_SETTABLE(bind_paths,                dispatch_transient_bind_path_array, &p->n_bind_paths, /* read_only= */ false, &p->bad_field);
+static DEFINE_DISPATCH_EXEC_SETTABLE(bind_read_only_paths,      dispatch_transient_bind_path_array, &p->n_bind_read_only_paths, /* read_only= */ true, &p->bad_field);
+static DEFINE_DISPATCH_EXEC_SETTABLE(capability_bounding_set,   dispatch_transient_capability_set);
 
 static int transient_apply_set_credentials(
                 Unit *u,
@@ -1479,6 +1659,82 @@ static int apply_exec_io_uring_filter(Unit *u, ExecContext *c, TransientExecCont
 
         unit_write_settingf(u, UNIT_RUNTIME|UNIT_PRIVATE, "IOUringFilter", "IOUringFilter=\nIOUringFilter=%s%s",
                             p->io_uring_filter_allow_list ? "" : "~", joined);
+        return 0;
+}
+
+static int apply_exec_syscall_filter(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+#if HAVE_SECCOMP
+        int r;
+
+        assert(p);
+
+        if (!p->syscall_filter_set)
+                return 0;
+
+        const char *bad = NULL;
+        r = exec_context_apply_syscall_filter(u, c, p->syscall_filter_allow_list, p->syscall_filter,
+                                              UNIT_RUNTIME|UNIT_PRIVATE, &bad);
+        if (r == -EINVAL) {
+                varlink_propagate_bad_field("systemCalls", /* child_bad_field= */ NULL, &p->bad_field);
+                return log_debug_errno(r, "Invalid system call filter entry: %s", strna(bad));
+        }
+        return r;
+#else
+        return 0;
+#endif
+}
+
+/* Like in unit files and on D-Bus, an empty list of either property resets the bind mounts of both kinds.
+ * Hence both are applied here, the reset first, whatever the order of the two rows in exec_properties[]. */
+static int apply_exec_bind_paths(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        int r;
+
+        assert(u);
+        assert(c);
+        assert(p);
+
+        if ((p->bind_paths_set && p->n_bind_paths == 0) ||
+            (p->bind_read_only_paths_set && p->n_bind_read_only_paths == 0))
+                exec_context_reset_bind_mounts(u, c, "BindPaths", UNIT_RUNTIME|UNIT_PRIVATE);
+
+        FOREACH_ARRAY(item, p->bind_paths, p->n_bind_paths) {
+                r = exec_context_apply_bind_mount(u, c, item, UNIT_RUNTIME|UNIT_PRIVATE, /* reterr_path= */ NULL);
+                if (r < 0)
+                        return r;
+        }
+
+        FOREACH_ARRAY(item, p->bind_read_only_paths, p->n_bind_read_only_paths) {
+                r = exec_context_apply_bind_mount(u, c, item, UNIT_RUNTIME|UNIT_PRIVATE, /* reterr_path= */ NULL);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int apply_exec_bind_read_only_paths(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        /* Applied together with BindPaths, see apply_exec_bind_paths(). */
+        return 0;
+}
+
+static int apply_exec_capability_bounding_set(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        _cleanup_free_ char *s = NULL;
+        int r;
+
+        assert(u);
+        assert(c);
+        assert(p);
+
+        if (!p->capability_bounding_set_set)
+                return 0;
+
+        r = capability_set_to_string(p->capability_bounding_set, &s);
+        if (r < 0)
+                return r;
+
+        c->capability_bounding_set = p->capability_bounding_set;
+
+        unit_write_settingf(u, UNIT_RUNTIME|UNIT_PRIVATE, "CapabilityBoundingSet", "CapabilityBoundingSet=%s", s);
         return 0;
 }
 
@@ -1675,11 +1931,14 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_STRING       ("RootHashPath",           root_hash_path),
         EXEC_PROPERTY_STRING       ("RootHashSignaturePath",  root_hash_sig_path),
         EXEC_PROPERTY_STRING       ("RootVerity",             root_verity),
+        EXEC_PROPERTY_SETTABLE     ("BindPaths",              bind_paths,                SD_JSON_VARIANT_ARRAY),
+        EXEC_PROPERTY_SETTABLE     ("BindReadOnlyPaths",      bind_read_only_paths,      SD_JSON_VARIANT_ARRAY),
         EXEC_PROPERTY_USER_GROUP   ("User",                   user),
         EXEC_PROPERTY_USER_GROUP   ("Group",                  group),
         EXEC_PROPERTY_TRISTATE_BOOL("DynamicUser",            dynamic_user),
         EXEC_PROPERTY_STRV         ("SupplementaryGroups",    supplementary_groups),
         EXEC_PROPERTY_FILENAME     ("PAMName",                pam_name),
+        EXEC_PROPERTY_SETTABLE     ("CapabilityBoundingSet",  capability_bounding_set,   SD_JSON_VARIANT_ARRAY),
         EXEC_PROPERTY_TRISTATE_BOOL("NoNewPrivileges",        no_new_privileges),
         EXEC_PROPERTY_SETTABLE     ("UMask",                  umask,                     SD_JSON_VARIANT_INTEGER),
         EXEC_PROPERTY_SETTABLE     ("OOMScoreAdjust",         oom_score_adjust,          SD_JSON_VARIANT_INTEGER),
@@ -1698,6 +1957,7 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_TRISTATE_BOOL("RestrictRealtime",       restrict_realtime),
         EXEC_PROPERTY_TRISTATE_BOOL("RestrictSUIDSGID",       restrict_suid_sgid),
         EXEC_PROPERTY_TRISTATE_BOOL("RemoveIPC",              remove_ipc),
+        EXEC_PROPERTY              ("SystemCallFilter",       syscall_filter,            SD_JSON_VARIANT_OBJECT),
         EXEC_PROPERTY              ("IOUringFilter",          io_uring_filter,           SD_JSON_VARIANT_OBJECT),
         EXEC_PROPERTY_SETTABLE     ("Environment",            environment,               SD_JSON_VARIANT_ARRAY),
         EXEC_PROPERTY_ENUM         ("StandardInput",          std_input,  dispatch_exec_input),
