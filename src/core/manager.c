@@ -966,6 +966,9 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
                 .test_run_flags = test_run_flags,
 
                 .dump_ratelimit = (const RateLimit) { .interval = 10 * USEC_PER_MINUTE, .burst = 10 },
+                /* Every check starts one instance of each socket-activated backend. The limit is below the
+                 * default TriggerLimitBurst= of 200 activations per 2s. */
+                .health_check_ratelimit = (const RateLimit) { .interval = 10 * USEC_PER_SEC, .burst = 100 },
 
                 .executor_fd = -EBADF,
 
