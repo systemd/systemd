@@ -11,6 +11,7 @@
 #include "manager.h"
 #include "mkdir.h"
 #include "rm-rf.h"
+#include "serialize.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -375,6 +376,35 @@ static void test_path_makedirectory_directorymode(Manager *m) {
         (void) rm_rf(test_path, REMOVE_ROOT|REMOVE_PHYSICAL);
 }
 
+static void test_path_activation_details_serialization(Manager *m) {
+        char filename[] = "/tmp/two\nlines\\and spaces\r ";
+        ActivationDetailsPath input = {
+                .meta.trigger_unit_type = UNIT_PATH,
+                .trigger_path_filename = filename,
+        };
+        _cleanup_(activation_details_unrefp) ActivationDetails *restored = NULL;
+        _cleanup_fclose_ FILE *f = NULL;
+
+        ASSERT_OK(open_serialization_file("test-path", &f));
+        activation_details_serialize(&input.meta, f);
+        rewind(f);
+
+        for (;;) {
+                _cleanup_free_ char *line = NULL;
+                int r = ASSERT_OK(deserialize_read_line(f, &line));
+                if (r == 0)
+                        break;
+
+                char *value = ASSERT_NOT_NULL(strchr(line, '='));
+                *value++ = 0;
+                ASSERT_OK_ZERO(activation_details_deserialize(line, value, &restored));
+        }
+
+        ASSERT_STREQ(ASSERT_NOT_NULL(ACTIVATION_DETAILS_PATH(restored))->trigger_path_filename, input.trigger_path_filename);
+        ASSERT_OK_ZERO(activation_details_deserialize("activation-details-path-filename", "/tmp/literal\\t", &restored));
+        ASSERT_STREQ(ACTIVATION_DETAILS_PATH(restored)->trigger_path_filename, "/tmp/literal\\t");
+}
+
 int main(int argc, char *argv[]) {
         static const test_function_t tests[] = {
                 test_path_exists,
@@ -384,6 +414,7 @@ int main(int argc, char *argv[]) {
                 test_path_unit,
                 test_path_directorynotempty,
                 test_path_makedirectory_directorymode,
+                test_path_activation_details_serialization,
                 NULL,
         };
 
