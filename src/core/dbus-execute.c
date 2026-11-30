@@ -2897,7 +2897,11 @@ int bus_exec_context_set_transient_property(
                 if (r < 0)
                         return r;
 
-                r = exec_context_apply_syscall_filter(u, c, allow_list, l, flags);
+                const char *bad = NULL;
+                r = exec_context_apply_syscall_filter(u, c, allow_list, l, flags, &bad);
+                if (r == -EINVAL && bad)
+                        return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS,
+                                                 "Invalid system call filter entry: %s", bad);
                 if (r < 0)
                         return r;
 
