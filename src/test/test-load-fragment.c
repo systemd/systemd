@@ -23,6 +23,7 @@
 #include "open-file.h"
 #include "pcre2-util.h"
 #include "rm-rf.h"
+#include "seccomp-util.h"
 #include "service.h"
 #include "set.h"
 #include "specifier.h"
@@ -743,6 +744,87 @@ TEST(config_parse_io_uring_filter) {
 
         c.io_uring_filter = set_free(c.io_uring_filter);
 }
+
+#if HAVE_SECCOMP
+static void test_transient_syscall_filter_one(Manager *m, bool allow_list, char **syscalls) {
+        _cleanup_(exec_context_done) ExecContext c = {}, parsed = {};
+        _cleanup_free_ char *text = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        size_t size = 0;
+        void *id, *num;
+        FILE *f;
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "foobar.service", &u));
+        u->last_section_private = 1;
+        ASSERT_NOT_NULL(f = open_memstream_unlocked(&text, &size));
+        u->transient_file = f;
+
+        ASSERT_OK(exec_context_apply_syscall_filter(
+                                  u, &c, allow_list, syscalls, UNIT_RUNTIME|UNIT_PRIVATE,
+                                  /* reterr_entry= */ NULL));
+        ASSERT_OK_ERRNO(fflush(f));
+
+        /* What the fragment parser reads back has to be what was applied. */
+        char *value = ASSERT_NOT_NULL(startswith(text, "SystemCallFilter="));
+        delete_trailing_chars(value, "\n");
+        ASSERT_OK(config_parse_syscall_filter("foobar.service", "fake", 1, "Service", 1, "SystemCallFilter",
+                                              /* ltype= */ 0, value, &parsed, u));
+
+        ASSERT_EQ((bool) c.syscall_allow_list, allow_list);
+        ASSERT_EQ((bool) parsed.syscall_allow_list, allow_list);
+        ASSERT_FALSE(hashmap_isempty(c.syscall_filter));
+        ASSERT_EQ(hashmap_size(parsed.syscall_filter), hashmap_size(c.syscall_filter));
+        HASHMAP_FOREACH_KEY(num, id, c.syscall_filter) {
+                ASSERT_TRUE(hashmap_contains(parsed.syscall_filter, id));
+                ASSERT_PTR_EQ(hashmap_get(parsed.syscall_filter, id), num);
+        }
+}
+
+TEST(transient_syscall_filter) {
+        _cleanup_(exec_context_done) ExecContext c = {};
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        const char *bad;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "foobar.service", &u));
+
+        /* The unit file parser would read these back as something else. */
+        FOREACH_STRING(s,
+                       "~vhangup", "vhangup sethostname", "vhangup,sethostname", "vhangup\\",
+                       "vhangup\nsethostname") {
+                bad = NULL;
+                ASSERT_ERROR(exec_context_apply_syscall_filter(
+                                             u, &c, /* allow_list= */ false, STRV_MAKE("uname", s),
+                                             /* flags= */ 0, &bad), EINVAL);
+                ASSERT_STREQ(bad, s);
+        }
+
+        /* An errno makes no sense on an allow list entry. */
+        bad = NULL;
+        ASSERT_ERROR(exec_context_apply_syscall_filter(
+                                     u, &c, /* allow_list= */ true, STRV_MAKE("vhangup:EPERM"),
+                                     /* flags= */ 0, &bad), EINVAL);
+        ASSERT_STREQ(bad, "vhangup:EPERM");
+
+        u = unit_free(u);
+
+        if (dlopen_libseccomp(LOG_DEBUG) < 0)
+                return (void) log_tests_skipped("libseccomp is not available");
+
+        test_transient_syscall_filter_one(
+                        m, /* allow_list= */ false, STRV_MAKE("vhangup", "sethostname:EPERM", "@clock:42"));
+        test_transient_syscall_filter_one(
+                        m, /* allow_list= */ true, STRV_MAKE("@system-service", "vhangup"));
+}
+#endif
 
 TEST(config_parse_rlimit) {
         struct rlimit * rl[_RLIMIT_MAX] = {};
