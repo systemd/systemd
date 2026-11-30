@@ -11,6 +11,7 @@ typedef struct Bridge {
 
         int mcast_querier;
         int mcast_snooping;
+        int mcast_query_use_src_ifaddr;
         int vlan_filtering;
         int vlan_protocol;
         int stp;
