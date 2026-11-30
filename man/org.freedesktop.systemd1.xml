@@ -3098,6 +3098,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly s OOMPolicy = '...';
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly t HealthCheckUSec = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly s HealthCheckPolicy = '...';
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly u HealthCheckFailureThreshold = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly a(sst) OpenFile = [...];
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly as ExtraFileDescriptorNames = ['...', ...];
@@ -4486,6 +4492,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <variablelist class="dbus-property" generated="True" extra-ref="OOMPolicy"/>
 
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckUSec"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckPolicy"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckFailureThreshold"/>
+
     <variablelist class="dbus-property" generated="True" extra-ref="OpenFile"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="ExtraFileDescriptorNames"/>
@@ -5177,6 +5189,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       high-level (string-based) concepts and thus support more user friendly time specifications which
       default to second time units but allow other units too, if specified.</para>
 
+      <para><varname>HealthCheckUSec</varname>, <varname>HealthCheckPolicy</varname> and
+      <varname>HealthCheckFailureThreshold</varname> contain the values of the unit file settings
+      <varname>HealthCheckSec=</varname>, <varname>HealthCheckPolicy=</varname> and
+      <varname>HealthCheckFailureThreshold=</varname>. <varname>HealthCheckUSec</varname> is in
+      microseconds.</para>
+
       <para><varname>WatchdogTimestamp</varname> and <varname>WatchdogTimestampMonotonic</varname> contain
       <constant>CLOCK_REALTIME</constant>/<constant>CLOCK_MONOTONIC</constant> microsecond timestamps of the
       last watchdog ping received from the service, or 0 if none was ever received.</para>
@@ -5249,7 +5267,9 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       often enough. <literal>start-limit-hit</literal> indicates that a service has been started too
       frequently in a specific time frame (as configured in <varname>StartLimitInterval</varname>,
       <varname>StartLimitBurst</varname>). <literal>oom-kill</literal> indicates that a service was
-      terminated due to an out-of-memory (OOM) situation.</para>
+      terminated due to an out-of-memory (OOM) situation. <literal>health-check</literal> indicates that
+      a service was stopped because its health checks reported bad health (see
+      <varname>HealthCheckPolicy</varname>).</para>
 
       <para><varname>ControlGroup</varname> indicates the control group path the processes of this service
       unit are placed in.</para>
@@ -13147,6 +13167,9 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <para><varname>RestartRandomizedDelayUSec</varname> was added in version 262.</para>
       <para><varname>ConfigurationDirectorySymlink</varname> was added in version 263.</para>
       <para><varname>IOUringFilter</varname> was added in version 263.</para>
+      <para><varname>HealthCheckUSec</varname>,
+      <varname>HealthCheckPolicy</varname>, and
+      <varname>HealthCheckFailureThreshold</varname> were added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Socket Unit Objects</title>
