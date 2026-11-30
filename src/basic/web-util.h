@@ -16,6 +16,7 @@ bool http_etag_is_valid(const char *etag) _pure_;
 bool http_field_name_is_valid(const char *name) _pure_;
 bool http_field_value_is_valid(const char *value) _pure_;
 bool http_field_name_is_client_owned(const char *name) _pure_;
+const char* http_headers_find_client_owned(char * const *headers) _pure_;
 
 int http_url_get_origin(const char *url, char **ret);
 
