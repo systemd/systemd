@@ -6,6 +6,7 @@ systemctl_sources = files(
         'systemctl-clean-or-freeze.c',
         'systemctl-edit.c',
         'systemctl-enable.c',
+        'systemctl-health-check.c',
         'systemctl-is-active.c',
         'systemctl-is-enabled.c',
         'systemctl-is-system-running.c',
