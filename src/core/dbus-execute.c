@@ -3884,6 +3884,7 @@ int bus_exec_context_set_transient_property(
                         return r;
 
                 while ((r = sd_bus_message_read(message, "(ssbt)", &source, &destination, &ignore_enoent, &mount_flags)) > 0) {
+                        const char *bad = NULL;
 
                         if (!path_is_absolute(source))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Source path %s is not absolute.", source);
@@ -3901,7 +3902,11 @@ int bus_exec_context_set_transient_property(
                                                 .recursive = !!(mount_flags & MS_REC),
                                                 .ignore_enoent = ignore_enoent,
                                         },
-                                        flags);
+                                        flags,
+                                        &bad);
+                        if (r == -EINVAL && bad)
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "Path %s is not normalized.", bad);
                         if (r < 0)
                                 return r;
 

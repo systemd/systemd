@@ -589,7 +589,7 @@ int exec_context_apply_set_credential(Unit *u, ExecContext *c, const char *id, c
 #if HAVE_SECCOMP
 int exec_context_apply_syscall_filter(Unit *u, ExecContext *c, bool allow_list, char **syscalls, UnitWriteFlags flags, const char **reterr_entry);
 #endif
-int exec_context_apply_bind_mount(Unit *u, ExecContext *c, const BindMount *item, UnitWriteFlags flags);
+int exec_context_apply_bind_mount(Unit *u, ExecContext *c, const BindMount *item, UnitWriteFlags flags, const char **reterr_path);
 void exec_context_reset_bind_mounts(Unit *u, ExecContext *c, const char *name, UnitWriteFlags flags);
 
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix);
