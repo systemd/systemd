@@ -5657,7 +5657,7 @@ static int verb_unlock_file_system(int argc, char *argv[], uintptr_t _data, void
 VERB(verb_lock_kernel_cmdline, "lock-kernel-cmdline", "[FILE]\0", VERB_ANY, 2, 0,
      "Generate a .pcrlock file from kernel command line");
 static int verb_lock_kernel_cmdline(int argc, char *argv[], uintptr_t _data, void *userdata) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *record = NULL, *array = NULL;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *array = NULL;
         _cleanup_free_ char *cmdline = NULL;
         int r;
 
@@ -5678,13 +5678,25 @@ static int verb_lock_kernel_cmdline(int argc, char *argv[], uintptr_t _data, voi
         if (!u)
                 return log_oom();
 
-        r = make_pcrlock_record(TPM2_PCR_KERNEL_INITRD /* = 9 */, u, char16_strlen(u)*2+2, &record);
-        if (r < 0)
-                return r;
+        /* The kernel measures its command line into PCR 9. The boot loader and systemd-stub measure the
+         * command line of a boot entry or of an addon into PCR 12, in the same encoding. */
+        if (arg_pcr_mask == 0)
+                arg_pcr_mask = UINT32_C(1) << TPM2_PCR_KERNEL_INITRD;
 
-        r = sd_json_variant_new_array(&array, &record, 1);
-        if (r < 0)
-                return log_error_errno(r, "Failed to create record array: %m");
+        for (uint32_t i = 0; i < TPM2_PCRS_MAX; i++) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *record = NULL;
+
+                if (!BIT_SET(arg_pcr_mask, i))
+                        continue;
+
+                r = make_pcrlock_record(i, u, char16_strlen(u)*2+2, &record);
+                if (r < 0)
+                        return r;
+
+                r = sd_json_variant_append_array(&array, record);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to append record object: %m");
+        }
 
         r = write_pcrlock(array, PCRLOCK_KERNEL_CMDLINE_PATH);
         if (r < 0)
