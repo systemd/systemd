@@ -1562,14 +1562,14 @@ static int service_load_pid_file(Service *s, bool may_warn) {
         if (!s->pid_file)
                 return -ENOENT;
 
-        r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, CHASE_SAFE, "re", /* ret_path= */ NULL, &f);
+        r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, CHASE_SAFE|CHASE_MUST_BE_REGULAR, "re", /* ret_path= */ NULL, &f);
         if (r == -ENOLINK) {
                 log_unit_debug_errno(UNIT(s), r,
                                      "Potentially unsafe symlink chain, will now retry with relaxed checks: %s", s->pid_file);
 
                 questionable_pid_file = true;
 
-                r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, /* chase_flags= */ 0, "re", /* ret_path= */ NULL, &f);
+                r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, CHASE_MUST_BE_REGULAR, "re", /* ret_path= */ NULL, &f);
         }
         if (r < 0)
                 return log_unit_full_errno(UNIT(s), prio, r,
