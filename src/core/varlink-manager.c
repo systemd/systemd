@@ -18,6 +18,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "selinux-access.h"
+#include "selinux-util.h"
 #include "set.h"
 #include "strv.h"
 #include "syslog-util.h"
@@ -346,6 +347,8 @@ int vl_method_reexecute_manager(sd_varlink *link, sd_json_variant *parameters, s
 
 int vl_method_enqueue_marked_jobs_manager(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
+        _cleanup_(mac_selinux_access_check_context_done) MacSelinuxAccessCheckContext selinux_context = {};
+        bool selinux_context_initialized;
         int r;
 
         assert(link);
@@ -355,9 +358,19 @@ int vl_method_enqueue_marked_jobs_manager(sd_varlink *link, sd_json_variant *par
         if (r != 0)
                 return r;
 
-        r = mac_selinux_access_check_varlink(link, "start");
-        if (r < 0)
-                return r;
+        r = mac_selinux_access_check_varlink_context_init(link, &selinux_context);
+        selinux_context_initialized = r >= 0;
+        if (r < 0) {
+                r = log_selinux_enforcing_errno(r, "Failed to initialize SELinux context: %m");
+                if (r < 0)
+                        return r;
+        }
+
+        if (selinux_context_initialized) {
+                r = mac_selinux_access_check_varlink_full(&selinux_context, "start");
+                if (r < 0)
+                        return r;
+        }
 
         r = varlink_verify_manage_units_async(link, manager, /* details= */ NULL);
         if (r <= 0)
@@ -391,7 +404,9 @@ int vl_method_enqueue_marked_jobs_manager(sd_varlink *link, sd_json_variant *par
                 else
                         job = JOB_TRY_RESTART;
 
-                r = mac_selinux_unit_access_check_varlink(u, link, job_type_to_access_method(job));
+                r = selinux_context_initialized
+                        ? mac_selinux_unit_access_check_varlink_full(&selinux_context, u, job_type_to_access_method(job))
+                        : 0;
                 if (r < 0)
                         error_id = SD_VARLINK_ERROR_PERMISSION_DENIED;
                 else
