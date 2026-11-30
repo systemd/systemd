@@ -20,6 +20,7 @@
 #include "pidref.h"
 #include "set.h"
 #include "string-table.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 
@@ -1632,6 +1633,31 @@ TEST(json_variant_compare) {
         test_json_variant_compare_one("{\"a\":\"b\"}", "{\"b\":\"c\"}", 1);
         test_json_variant_compare_one("{\"a\":\"b\",\"b\":\"c\"}", "{\"b\":\"c\",\"a\":\"b\"}", 0);
         test_json_variant_compare_one("{\"a\":\"b\",\"b\":\"c\"}", "{\"a\":\"b\"}", 1);
+}
+
+TEST(by_key_full) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        sd_json_variant *inner, *e, *k;
+
+        /* An object embedded in another one is stored as a reference to the original, check that the key
+         * is returned for those too, for both the sorted and the unsorted lookup */
+        FOREACH_STRING(s, "{\"outer\":{\"a\":1,\"b\":2}}", "{\"outer\":{\"b\":2,\"a\":1}}") {
+                v = sd_json_variant_unref(v);
+                ASSERT_OK(sd_json_parse(s, /* flags= */ 0, &v,
+                                        /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+
+                inner = ASSERT_NOT_NULL(sd_json_variant_by_key(v, "outer"));
+
+                k = NULL;
+                e = ASSERT_NOT_NULL(sd_json_variant_by_key_full(inner, "a", &k));
+                ASSERT_EQ(sd_json_variant_unsigned(e), 1U);
+                ASSERT_NOT_NULL(k);
+                ASSERT_STREQ(sd_json_variant_string(k), "a");
+
+                k = inner;
+                ASSERT_NULL(sd_json_variant_by_key_full(inner, "c", &k));
+                ASSERT_NULL(k);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
