@@ -12,6 +12,7 @@ Priority=9
 #GroupForwardMask=9 # This interferes with other settings
 DefaultPVID=9
 MulticastQuerier=yes
+MulticastQueryUseInterfaceAddress=yes
 MulticastSnooping=yes
 VLANFiltering=yes
 VLANProtocol=802.1ad
