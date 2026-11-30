@@ -1,0 +1,7 @@
+[buckconfig.cells]
+root = "."
+tine = "tine/tine"
+settings = "tine/settings"
+
+[buckconfig.tine]
+distribution = "fedora"
