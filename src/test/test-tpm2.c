@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <stdlib.h>
+
+#include "alloc-util.h"
 #include "architecture.h"
 #include "hexdecoct.h"
 #include "tests.h"
@@ -937,6 +940,38 @@ TEST(calculate_policy_auth_value) {
         assert_se(digest_check(&d, "8fcd2169ab92694e0c633f1ab772842b8241bbc20288981fc7ac1eddc1fddb0e"));
         assert_se(tpm2_calculate_policy_auth_value(&d) == 0);
         assert_se(digest_check(&d, "759ebd5ed65100e0b4aa2d04b4b789c2672d92ecc9cdda4b5fa16a303132e008"));
+}
+
+TEST(tpm2_find_device_auto_env) {
+        _cleanup_free_ char *device = NULL;
+
+        if (dlopen_tpm2() < 0)
+                return (void) log_tests_skipped("libtss2 not available");
+
+        /* A TCTI specification is returned unchanged */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "swtpm:path=/x", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_STREQ(device, "swtpm:path=/x");
+        device = mfree(device);
+
+        /* An existing device node is returned unchanged */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "/dev/null", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_STREQ(device, "/dev/null");
+        device = mfree(device);
+
+        /* An empty value returns no device, so that tpm2-tss picks one */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_NULL(device);
+
+        /* A device node that did not show up yet is reported like a missing TPM2 */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "/dev/tpmrm-test-missing", /* overwrite= */ true));
+        ASSERT_ERROR(tpm2_find_device_auto(&device), ENODEV);
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "device:/dev/tpmrm-test-missing", /* overwrite= */ true));
+        ASSERT_ERROR(tpm2_find_device_auto(&device), ENODEV);
+
+        ASSERT_OK_ERRNO(unsetenv("SYSTEMD_TPM2_DEVICE"));
 }
 
 TEST(calculate_policy_authorize) {
