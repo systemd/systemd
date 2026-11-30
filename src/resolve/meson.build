@@ -233,6 +233,20 @@ executables += [
                         '-Wl,--wrap=conf_files_list_nulstr',
                 ],
         },
+        resolve_network_fuzz_template + {
+                'sources' : files(
+                        'fuzz-resolved-mdns.c',
+                        'resolved-fuzz-util.c',
+                        '../fuzz/fuzz-network.c',
+                ),
+                # resolved's mDNS sockets are AF_UNIX socketpairs, see fuzz-resolved-mdns.c
+                'link_args' : resolve_network_fuzz_template['link_args'] + [
+                        '-Wl,--wrap=socket',
+                        '-Wl,--wrap=bind',
+                        '-Wl,--wrap=setsockopt',
+                        '-Wl,--wrap=__setsockopt64',
+                ],
+        },
 ]
 
 install_data('org.freedesktop.resolve1.conf',
