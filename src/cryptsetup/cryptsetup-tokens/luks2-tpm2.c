@@ -135,7 +135,10 @@ int acquire_luks2_key(
         assert(iovec_is_valid(salt));
         assert(ret_decrypted_key);
 
-        if (!device) {
+        /* With $SYSTEMD_TPM2_DEVICE set, the device is left unset, and tpm2_context_new() picks it from the
+         * variable, as in the other tools. This also works with a TPM2 that is not a device node, such as
+         * the "swtpm" TCTI of a software TPM. */
+        if (!device && !secure_getenv("SYSTEMD_TPM2_DEVICE")) {
                 r = tpm2_find_device_auto(&auto_device);
                 if (r == -ENODEV)
                         return -EAGAIN; /* Tell the caller to wait for a TPM2 device to show up */
