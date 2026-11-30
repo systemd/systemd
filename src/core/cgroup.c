@@ -2360,7 +2360,7 @@ int unit_remove_subcgroup(Unit *u, const char *suffix_path) {
 
         log_unit_debug(u, "Removing subcgroup '%s'...", d);
 
-        r = cg_trim(d, delete_root);
+        r = cg_trim_with_budget(d, delete_root, CGROUP_BUS_WALK_MAX);
         if (r < 0)
                 return log_unit_debug_errno(u, r, "Failed to fully %s cgroup '%s': %m", delete_root ? "remove" : "trim", d);
 

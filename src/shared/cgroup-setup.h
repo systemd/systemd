@@ -6,6 +6,11 @@
 int cg_weight_parse(const char *s, uint64_t *ret);
 int cg_cpu_weight_parse(const char *s, uint64_t *ret);
 
+/* Limit synchronous cgroup walks requested over the bus, across the whole subtree. */
+#define CGROUP_BUS_WALK_MAX 4096U
+#define CGROUP_WALK_DEPTH_MAX 512U
+
+int cg_trim_with_budget(const char *path, bool delete_root, unsigned budget);
 int cg_trim(const char *path, bool delete_root);
 
 int cg_create(const char *path);

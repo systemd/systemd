@@ -5,6 +5,7 @@
 
 #include "cgroup-setup.h"
 #include "cgroup-util.h"
+#include "dirent-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -55,26 +56,44 @@ int cg_cpu_weight_parse(const char *s, uint64_t *ret) {
         return cg_weight_parse(s, ret);
 }
 
-static int trim_cb(
-                RecurseDirEvent event,
-                const char *path,
-                int dir_fd,
-                int inode_fd,
-                const struct dirent *de,
-                const struct statx *sx,
-                void *userdata) {
+static int trim_subgroups(DIR *dir, unsigned depth_left, unsigned *budget) {
+        assert(dir);
 
-        /* Failures to delete inner cgroup we ignore (but debug log in case error code is unexpected) */
-        if (event == RECURSE_DIR_LEAVE &&
-            de->d_type == DT_DIR &&
-            unlinkat(dir_fd, de->d_name, AT_REMOVEDIR) < 0 &&
-            !IN_SET(errno, ENOENT, ENOTEMPTY, EBUSY))
-                log_debug_errno(errno, "Failed to trim inner cgroup %s, ignoring: %m", path);
+        /* Stream the entries: collecting even one directory in memory before applying the budget would
+         * let a wide, shallow tree defeat the limit. */
+        FOREACH_DIRENT_ALL(de, dir, return -errno) {
+                if (de->d_type != DT_DIR || dot_or_dot_dot(de->d_name))
+                        continue;
+                if (depth_left <= 1) {
+                        if (budget)
+                                return -E2BIG;
+                        continue;
+                }
+                if (budget) {
+                        if (*budget == 0)
+                                return -E2BIG;
+                        (*budget)--;
+                }
 
-        return RECURSE_DIR_CONTINUE;
+                _cleanup_closedir_ DIR *subdir = xopendirat(dirfd(dir), de->d_name, O_NOFOLLOW);
+                if (!subdir) {
+                        if (errno != ENOENT)
+                                log_debug_errno(errno, "Failed to open subcgroup '%s', ignoring: %m", de->d_name);
+                        continue;
+                }
+
+                int r = trim_subgroups(subdir, depth_left - 1, budget);
+                if (r < 0)
+                        return r;
+
+                if (unlinkat(dirfd(dir), de->d_name, AT_REMOVEDIR) < 0 && !IN_SET(errno, ENOENT, ENOTEMPTY, EBUSY))
+                        log_debug_errno(errno, "Failed to trim inner cgroup '%s', ignoring: %m", de->d_name);
+        }
+
+        return 0;
 }
 
-int cg_trim(const char *path, bool delete_root) {
+int cg_trim_with_budget(const char *path, bool delete_root, unsigned budget) {
         _cleanup_free_ char *fs = NULL;
         int r;
 
@@ -82,16 +101,12 @@ int cg_trim(const char *path, bool delete_root) {
         if (r < 0)
                 return r;
 
-        r = recurse_dir_at(
-                        AT_FDCWD,
-                        fs,
-                        /* statx_mask= */ 0,
-                        /* n_depth_max= */ UINT_MAX,
-                        RECURSE_DIR_ENSURE_TYPE,
-                        trim_cb,
-                        /* userdata= */ NULL);
+        _cleanup_closedir_ DIR *dir = xopendirat(AT_FDCWD, fs, O_NOFOLLOW);
+        r = dir ? trim_subgroups(dir, CGROUP_WALK_DEPTH_MAX, budget == UINT_MAX ? NULL : &budget) : -errno;
         if (r == -ENOENT) /* non-existing is the ultimate trimming, hence no error */
                 r = 0;
+        else if (r == -E2BIG)
+                return r;
         else if (r < 0)
                 log_debug_errno(r, "Failed to trim subcgroups of '%s': %m", path);
 
@@ -106,6 +121,10 @@ int cg_trim(const char *path, bool delete_root) {
         }
 
         return r;
+}
+
+int cg_trim(const char *path, bool delete_root) {
+        return cg_trim_with_budget(path, delete_root, UINT_MAX);
 }
 
 /* Create a cgroup in the hierarchy of controller.

@@ -9,6 +9,7 @@
 #include "bus-common-errors.h"
 #include "bus-get-properties.h"
 #include "bus-util.h"
+#include "cgroup-setup.h"
 #include "cgroup-util.h"
 #include "condition.h"
 #include "dbus.h"
@@ -1395,13 +1396,18 @@ static int append_process(sd_bus_message *reply, const char *p, PidRef *pid, Set
                                      cmdline);
 }
 
-static int append_cgroup(sd_bus_message *reply, const char *p, Set *pids) {
+static int append_cgroup(sd_bus_message *reply, const char *p, Set *pids, unsigned depth_left, unsigned *budget) {
         _cleanup_closedir_ DIR *d = NULL;
         _cleanup_fclose_ FILE *f = NULL;
         int r;
 
         assert(reply);
         assert(p);
+        assert(budget);
+
+        if (depth_left == 0 || *budget == 0)
+                return -E2BIG;
+        (*budget)--;
 
         r = cg_enumerate_processes(p, &f);
         if (r == -ENOENT)
@@ -1425,6 +1431,10 @@ static int append_cgroup(sd_bus_message *reply, const char *p, Set *pids) {
                         break;
                 if (r < 0)
                         return r;
+
+                if (*budget == 0)
+                        return -E2BIG;
+                (*budget)--;
 
                 r = pidref_is_kernel_thread(&pidref);
                 if (r == -ESRCH) /* gone by now */
@@ -1458,7 +1468,7 @@ static int append_cgroup(sd_bus_message *reply, const char *p, Set *pids) {
                 if (!j)
                         return -ENOMEM;
 
-                r = append_cgroup(reply, j, pids);
+                r = append_cgroup(reply, j, pids, depth_left - 1, budget);
                 if (r < 0)
                         return r;
         }
@@ -1492,7 +1502,10 @@ int bus_unit_method_get_processes(sd_bus_message *message, void *userdata, sd_bu
 
         CGroupRuntime *crt = unit_get_cgroup_runtime(u);
         if (crt && crt->cgroup_path) {
-                r = append_cgroup(reply, crt->cgroup_path, pids);
+                unsigned budget = CGROUP_BUS_WALK_MAX;
+                r = append_cgroup(reply, crt->cgroup_path, pids, CGROUP_WALK_DEPTH_MAX, &budget);
+                if (r == -E2BIG)
+                        return sd_bus_error_set(reterr_error, SD_BUS_ERROR_LIMITS_EXCEEDED, "Cgroup process enumeration exceeds the per-request limit.");
                 if (r < 0)
                         return r;
         }
@@ -1752,6 +1765,8 @@ int bus_unit_method_remove_subgroup(sd_bus_message *message, void *userdata, sd_
                 return sd_bus_error_set(reterr_error, SD_BUS_ERROR_ACCESS_DENIED, "Client is not permitted to alter cgroup.");
 
         r = unit_remove_subcgroup(u, path);
+        if (r == -E2BIG)
+                return sd_bus_error_set(reterr_error, SD_BUS_ERROR_LIMITS_EXCEEDED, "Subgroup removal exceeds the per-request limit.");
         if (r < 0)
                 return sd_bus_error_set_errnof(reterr_error, r, "Failed to remove subgroup %s: %m", path);
 
