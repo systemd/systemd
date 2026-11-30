@@ -165,4 +165,13 @@ TEST(memcpy_suffix0) {
         ASSERT_EQ(buf[2], 'x');
 }
 
+TEST(memeq_constant_time) {
+        ASSERT_TRUE(memeq_constant_time(NULL, NULL, 0));
+        ASSERT_TRUE(memeq_constant_time("foo", "bar", 0));
+        ASSERT_TRUE(memeq_constant_time("foo", "foo", 3));
+        ASSERT_TRUE(memeq_constant_time("foox", "fooy", 3));
+        ASSERT_FALSE(memeq_constant_time("foo", "fob", 3));
+        ASSERT_FALSE(memeq_constant_time("foo", "goo", 3));
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);
