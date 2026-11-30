@@ -70,6 +70,13 @@
 
     <variablelist>
       <varlistentry>
+        <term><literal>mediaType</literal></term>
+        <listitem><para>Always the string <literal>application/vnd.uapi.20.interface</literal>, which
+        identifies the object as a Varlink interface definition. Always present, and always the first
+        key.</para></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><literal>name</literal></term>
         <listitem><para>The interface name. Always present.</para></listitem>
       </varlistentry>

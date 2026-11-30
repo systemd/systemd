@@ -12,6 +12,10 @@
 #include "string-util.h"
 #include "strv.h"
 
+/* Identifies the JSON object as a Varlink interface definition, in the style of the UAPI.16 manifest's
+ * "application/vnd.uapi.16.manifest". */
+#define VARLINK_IDL_JSON_MEDIA_TYPE "application/vnd.uapi.20.interface"
+
 /* The array order is the canonical order in which method flags are emitted. */
 static const struct {
         sd_varlink_symbol_flags_t flag;
@@ -496,6 +500,7 @@ _public_ int sd_varlink_idl_format_json(const sd_varlink_interface *interface, s
 
         r = sd_json_variant_merge_objectbo(
                         &v,
+                        SD_JSON_BUILD_PAIR_STRING("mediaType", VARLINK_IDL_JSON_MEDIA_TYPE),
                         SD_JSON_BUILD_PAIR_STRING("name", interface->name),
                         JSON_BUILD_PAIR_CONDITION_BOOLEAN(
                                         FLAGS_SET(interface->interface_flags, SD_VARLINK_EXPERIMENTAL),

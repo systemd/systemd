@@ -348,7 +348,8 @@ TEST(format_json) {
         ASSERT_OK(sd_varlink_idl_format_json(iface, &v));
         ASSERT_OK(sd_json_variant_format(v, /* flags= */ 0, &text));
         static const char expected[] =
-                "{\"name\":\"org.example.Format\",\"experimental\":true,"
+                "{\"mediaType\":\"application/vnd.uapi.20.interface\","
+                "\"name\":\"org.example.Format\",\"experimental\":true,"
                 "\"comment\":\"A comment on the interface\",\"symbols\":[{\"kind\":\"type\",\"name\":\"Color\","
                 "\"typeKind\":\"enum\",\"values\":[{\"name\":\"red\"},{\"name\":\"green\"}]},{\"kind\":\"type\","
                 "\"name\":\"Reply\",\"typeKind\":\"struct\",\"fields\":[{\"name\":\"count\",\"type\":\"int\"},"
