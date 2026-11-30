@@ -269,6 +269,12 @@ TEST(http_field_name_is_client_owned) {
         ASSERT_FALSE(http_field_name_is_client_owned("X-Foo"));
 }
 
+TEST(http_headers_find_client_owned) {
+        ASSERT_NULL(http_headers_find_client_owned(/* headers= */ NULL));
+        ASSERT_NULL(http_headers_find_client_owned(STRV_MAKE("Authorization", "Bearer foo", "X-Foo", "range")));
+        ASSERT_STREQ(http_headers_find_client_owned(STRV_MAKE("X-Foo", "bar", "range", "bytes=0-1", "Host", "foo")), "range");
+}
+
 static void test_http_url_get_origin_one(const char *url, const char *expected) {
         _cleanup_free_ char *origin = NULL;
 
