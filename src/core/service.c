@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <linux/liveupdate.h>
+#include <linux/magic.h>
 #include <math.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -32,6 +34,7 @@
 #include "fd-util.h"
 #include "fdset.h"
 #include "fileio.h"
+#include "filesystems.h"
 #include "format-util.h"
 #include "glyph-util.h"
 #include "id128-util.h"
@@ -1552,6 +1555,7 @@ static int service_is_suitable_main_pid(Service *s, PidRef *pid, int prio) {
 
 static int service_load_pid_file(Service *s, bool may_warn) {
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_ int path_fd = -EBADF, fd = -EBADF;
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_free_ char *k = NULL;
         bool questionable_pid_file = false;
@@ -1562,18 +1566,46 @@ static int service_load_pid_file(Service *s, bool may_warn) {
         if (!s->pid_file)
                 return -ENOENT;
 
-        r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, CHASE_SAFE, "re", /* ret_path= */ NULL, &f);
+        /* Pin the target as an O_PATH fd first so we can verify both file type and filesystem before
+         * invoking f_op->open() / read() on a potentially blocking or side-effecting kernel API file. */
+        r = chase(s->pid_file, /* root= */ NULL, CHASE_SAFE|CHASE_MUST_BE_REGULAR, /* ret_path= */ NULL, &path_fd);
         if (r == -ENOLINK) {
                 log_unit_debug_errno(UNIT(s), r,
                                      "Potentially unsafe symlink chain, will now retry with relaxed checks: %s", s->pid_file);
 
                 questionable_pid_file = true;
 
-                r = chase_and_fopen_unlocked(s->pid_file, /* root= */ NULL, /* chase_flags= */ 0, "re", /* ret_path= */ NULL, &f);
+                r = chase(s->pid_file, /* root= */ NULL, CHASE_MUST_BE_REGULAR, /* ret_path= */ NULL, &path_fd);
         }
         if (r < 0)
                 return log_unit_full_errno(UNIT(s), prio, r,
                                            "Can't open PID file '%s' (yet?) after %s: %m", s->pid_file, service_state_to_string(s->state));
+
+        struct statfs sfs;
+        r = xstatfsat(path_fd, /* path= */ NULL, &sfs);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to statfs() PID file '%s': %m", s->pid_file);
+
+        /* Refuse kernel API filesystems. Note that @basic-api includes devtmpfs which shares TMPFS_MAGIC
+         * with /run, so check procfs/sysfs/cgroupfs explicitly instead of FILESYSTEM_SET_BASIC_API. */
+        if (fs_in_group(&sfs, FILESYSTEM_SET_AUXILIARY_API) ||
+            fs_in_group(&sfs, FILESYSTEM_SET_PRIVILEGED_API) ||
+            fs_in_group(&sfs, FILESYSTEM_SET_SECURITY) ||
+            is_fs_type(&sfs, PROC_SUPER_MAGIC) ||
+            is_fs_type(&sfs, SYSFS_MAGIC) ||
+            is_fs_type(&sfs, CGROUP_SUPER_MAGIC) ||
+            is_fs_type(&sfs, CGROUP2_SUPER_MAGIC))
+                return log_unit_error_errno(UNIT(s), SYNTHETIC_ERRNO(EPERM),
+                                            "Refusing to read PID file '%s' from kernel API filesystem.", s->pid_file);
+
+        fd = fd_reopen(path_fd, O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+        if (fd < 0)
+                return log_unit_full_errno(UNIT(s), prio, fd,
+                                           "Can't open PID file '%s' (yet?) after %s: %m", s->pid_file, service_state_to_string(s->state));
+
+        r = take_fdopen_unlocked(&fd, "r", &f);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to open PID file '%s': %m", s->pid_file);
 
         /* Let's read the PID file now that we chased it down. */
         r = read_line(f, LINE_MAX, &k);

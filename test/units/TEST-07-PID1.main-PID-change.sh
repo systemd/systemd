@@ -120,6 +120,34 @@ systemd-run --unit=test-mainpidsh2.service \
             /tmp/test-mainpid2.sh
 test "$(systemctl show -P MainPID test-mainpidsh2.service)" -eq "$(cat /run/mainpidsh2/pid)"
 
+# Reject a non-regular PID file
+(! systemd-run \
+    --unit=test-mainpid-fifo.service \
+    -p Type=forking \
+    -p RuntimeDirectory=mainpid-fifo \
+    -p PIDFile=/run/mainpid-fifo/pid \
+    -p TimeoutStartSec=2s \
+    mkfifo /run/mainpid-fifo/pid)
+
+# Refuse S_IFREG virtual files on kernel API filesystems (e.g. /proc/kmsg, /proc/version, trace_pipe)
+for api_file in /proc/kmsg /proc/version /sys/kernel/tracing/trace_pipe; do
+    if [[ -f "$api_file" ]]; then
+        unit="test-mainpid-$(basename "$api_file").service"
+        dir="mainpid-$(basename "$api_file")"
+        (! systemd-run \
+            --unit="$unit" \
+            -p Type=forking \
+            -p DynamicUser=1 \
+            -p EnvironmentFile=-/usr/lib/systemd/systemd-asan-env \
+            -p RuntimeDirectory="$dir" \
+            -p PIDFile="/run/$dir/pid" \
+            -p TimeoutStartSec=2s \
+            ln -s "$api_file" "/run/$dir/pid")
+        journalctl --sync
+        journalctl -b -u "$unit" --grep="Refusing to read PID file '/run/$dir/pid' from kernel API filesystem"
+    fi
+done
+
 cat >/dev/shm/test-mainpid3.sh <<EOF
 #!/usr/bin/env bash
 
