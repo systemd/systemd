@@ -1361,7 +1361,7 @@ _public_ sd_json_variant *sd_json_variant_by_key_full(sd_json_variant *v, const 
         if (v->type != SD_JSON_VARIANT_OBJECT)
                 goto mismatch;
         if (v->is_reference)
-                return sd_json_variant_by_key(v->reference, key);
+                return sd_json_variant_by_key_full(v->reference, key, ret_key);
 
         if (v->sorted) {
                 size_t a = 0, b = v->n_elements/2;
