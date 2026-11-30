@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <linux/audit.h>        /* IWYU pragma: keep */
 #include <math.h>
 #include <sys/stat.h>
@@ -1209,6 +1210,7 @@ static int service_is_suitable_main_pid(Service *s, PidRef *pid, int prio) {
 
 static int service_load_pid_file(Service *s, bool may_warn) {
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_ int fd = -EBADF;
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_free_ char *k = NULL;
         bool questionable_pid_file = false;
@@ -1219,18 +1221,32 @@ static int service_load_pid_file(Service *s, bool may_warn) {
         if (!s->pid_file)
                 return -ENOENT;
 
-        r = chase_and_fopen_unlocked(s->pid_file, NULL, CHASE_SAFE, "re", NULL, &f);
-        if (r == -ENOLINK) {
-                log_unit_debug_errno(UNIT(s), r,
+        fd = chase_and_open(
+                        s->pid_file,
+                        /* root= */ NULL,
+                        CHASE_SAFE|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS,
+                        O_RDONLY|O_NONBLOCK|O_CLOEXEC,
+                        /* ret_path= */ NULL);
+        if (fd == -ENOLINK) {
+                log_unit_debug_errno(UNIT(s), fd,
                                      "Potentially unsafe symlink chain, will now retry with relaxed checks: %s", s->pid_file);
 
                 questionable_pid_file = true;
 
-                r = chase_and_fopen_unlocked(s->pid_file, NULL, 0, "re", NULL, &f);
+                fd = chase_and_open(
+                                s->pid_file,
+                                /* root= */ NULL,
+                                CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS,
+                                O_RDONLY|O_NONBLOCK|O_CLOEXEC,
+                                /* ret_path= */ NULL);
         }
-        if (r < 0)
-                return log_unit_full_errno(UNIT(s), prio, r,
+        if (fd < 0)
+                return log_unit_full_errno(UNIT(s), prio, fd,
                                            "Can't open PID file '%s' (yet?) after %s: %m", s->pid_file, service_state_to_string(s->state));
+
+        r = take_fdopen_unlocked(&fd, "r", &f);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to open PID file '%s': %m", s->pid_file);
 
         /* Let's read the PID file now that we chased it down. */
         r = read_line(f, LINE_MAX, &k);
