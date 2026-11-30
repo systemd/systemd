@@ -178,6 +178,17 @@ bool http_field_name_is_client_owned(const char *name) {
                                       "Upgrade");
 }
 
+const char* http_headers_find_client_owned(char * const *headers) {
+        /* Takes a list of name/value pairs of HTTP request header fields, and returns the name of the first
+         * one that is managed by us (see above), or NULL if there is none */
+
+        STRV_FOREACH_PAIR(name, value, headers)
+                if (http_field_name_is_client_owned(*name))
+                        return *name;
+
+        return NULL;
+}
+
 int http_url_get_origin(const char *url, char **ret) {
         const char *p, *scheme;
         uint16_t port;
