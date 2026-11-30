@@ -2233,6 +2233,8 @@ static int truncate_file(
 static int copy_files(Context *c, Item *i) {
         _cleanup_close_ int dfd = -EBADF, fd = -EBADF;
         _cleanup_free_ char *bn = NULL;
+        uid_t uid = i->uid_set ? i->uid : UID_INVALID;
+        gid_t gid = i->gid_set ? i->gid : GID_INVALID;
         struct stat st, a;
         int r;
 
@@ -2250,10 +2252,21 @@ static int copy_files(Context *c, Item *i) {
         if (dfd < 0)
                 return dfd;
 
+        /* Without CAP_CHOWN we can't keep the source's ownership, so make the copy ours. */
+        r = have_effective_cap(CAP_CHOWN);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to check if we have enough privileges: %m");
+        if (r == 0) {
+                if (!uid_is_valid(uid))
+                        uid = getuid();
+                if (!gid_is_valid(gid))
+                        gid = getgid();
+        }
+
         r = copy_tree_at(AT_FDCWD, i->argument,
                          dfd, bn,
-                         i->uid_set ? i->uid : UID_INVALID,
-                         i->gid_set ? i->gid : GID_INVALID,
+                         uid,
+                         gid,
                          ((i->append_or_force) ? COPY_MERGE : COPY_MERGE_EMPTY) | COPY_MAC_CREATE | COPY_HARDLINKS,
                          /* denylist= */ NULL, /* subvolumes= */ NULL);
 
