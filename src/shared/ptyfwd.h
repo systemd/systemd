@@ -25,6 +25,9 @@ typedef enum PTYForwardFlags {
          * Useful if the output does not go to a terminal that could answer them, or if its answers could
          * not reach the pty, as in read-only mode. Ignored if PTY_FORWARD_TRANSPARENT is set. */
         PTY_FORWARD_ANSWER_QUERIES         = 1 << 5,
+
+        /* Only disable hotkeys. */
+        PTY_FORWARD_NO_DISCONNECT          = 1 << 6,
 } PTYForwardFlags;
 
 typedef int (*PTYForwardHangupHandler)(PTYForward *f, int rcode, void *userdata);
