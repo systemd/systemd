@@ -1712,6 +1712,16 @@ static int dispatch_sigterm(sd_event_source *es, const struct signalfd_siginfo *
 
         log_received_signal(LOG_INFO, si);
 
+        /* In the initrd, PID 1 sends SIGTERM right before switching root, without waiting for us to exit.
+         * If we continued to process pending messages, PID 1 would refuse to start the new instance in the
+         * host until we exit, and messages from the host would be processed by us. This is especially
+         * problematic on old kernels that do not support pivot_root() from the initrd, as we would stay in
+         * the old root, which is being destroyed, and the messages would be lost. Hence, exit immediately
+         * without reading anything more. The messages that are still queued in the sockets will be
+         * processed by the new instance. */
+        if (in_initrd())
+                return sd_event_exit(m->event, /* code= */ 0);
+
         (void) sd_event_source_set_enabled(es, SD_EVENT_OFF); /* Make sure this handler is called at most once */
 
         /* So on one hand we want to ensure that SIGTERMs are definitely handled in appropriate, bounded
