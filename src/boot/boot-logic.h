@@ -17,3 +17,11 @@ static inline size_t boot_entry_file_info_size(
 static inline bool boot_console_mode_is_valid(uint64_t mode) {
         return mode <= INT32_MAX;
 }
+
+static inline bool boot_entry_should_reboot_on_error(
+                bool reboot_yes,
+                bool reboot_auto,
+                bool read_only,
+                int64_t tries_left) {
+        return reboot_yes || (reboot_auto && tries_left > 0 && !read_only);
+}

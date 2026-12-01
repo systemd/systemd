@@ -1327,7 +1327,7 @@ static void boot_entry_parse_tries(
                         suffix);
 }
 
-static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
+static EFI_STATUS boot_entry_bump_counters(BootEntry *entry, bool *ret_read_only) {
         _cleanup_free_ char16_t* old_path = NULL, *new_path = NULL;
         _cleanup_file_close_ EFI_FILE *handle = NULL;
         _cleanup_free_ EFI_FILE_INFO *file_info = NULL;
@@ -1335,6 +1335,9 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
         EFI_STATUS err;
 
         assert(entry);
+        assert(ret_read_only);
+
+        *ret_read_only = false;
 
         if (!LOADER_TYPE_BUMP_COUNTERS(entry->type))
                 return EFI_SUCCESS;
@@ -1404,6 +1407,7 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
 
 read_only:
         log_debug("Boot entry '%ls' is read-only, skipping boot counter logic.", old_path);
+        *ret_read_only = true;
         return EFI_SUCCESS;
 }
 
@@ -3756,7 +3760,8 @@ static EFI_STATUS run(EFI_HANDLE image) {
                         continue;
                 }
 
-                (void) boot_entry_bump_counters(entry);
+                bool read_only;
+                (void) boot_entry_bump_counters(entry, &read_only);
                 save_selected_entry(&config, entry);
 
                 /* Optionally, read a random seed off the ESP and pass it to the OS */
@@ -3765,7 +3770,11 @@ static EFI_STATUS run(EFI_HANDLE image) {
 
                 err = ASSERT_PTR(entry->call)(entry, root_dir, image);
                 if (err != EFI_SUCCESS) {
-                        if (config.reboot_on_error == REBOOT_YES || (config.reboot_on_error == REBOOT_AUTO && entry->tries_left > 0)) {
+                        if (boot_entry_should_reboot_on_error(
+                                    config.reboot_on_error == REBOOT_YES,
+                                    config.reboot_on_error == REBOOT_AUTO,
+                                    read_only,
+                                    entry->tries_left)) {
                                 printf("Failed to start boot entry. Rebooting in 5s.\n");
                                 BS->Stall(5 * 1000 * 1000);
                                 (void) call_reboot_system(/* entry= */ NULL, /* root_dir= */ NULL, /* parent_image= */ NULL);
