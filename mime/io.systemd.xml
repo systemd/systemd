@@ -28,10 +28,10 @@
          compression formats. -->
     <glob pattern="Uapi16Manifest" case-sensitive="true"/>
     <glob pattern="Uapi16Manifest.gz" case-sensitive="true"/>
-    <glob pattern="Uapi16Manifest.zstd" case-sensitive="true"/>
+    <glob pattern="Uapi16Manifest.zst" case-sensitive="true"/>
     <glob pattern="*.Uapi16Manifest" case-sensitive="true"/>
     <glob pattern="*.Uapi16Manifest.gz" case-sensitive="true"/>
-    <glob pattern="*.Uapi16Manifest.zstd" case-sensitive="true"/>
+    <glob pattern="*.Uapi16Manifest.zst" case-sensitive="true"/>
   </mime-type>
   <mime-type type="application/x.systemd-journal">
     <comment>Journal Log File</comment>
