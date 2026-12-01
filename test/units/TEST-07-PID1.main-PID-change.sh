@@ -120,6 +120,28 @@ systemd-run --unit=test-mainpidsh2.service \
             /tmp/test-mainpid2.sh
 test "$(systemctl show -P MainPID test-mainpidsh2.service)" -eq "$(cat /run/mainpidsh2/pid)"
 
+# Reject a non-regular PID file
+(! systemd-run \
+    --unit=test-mainpid-fifo.service \
+    -p Type=forking \
+    -p RuntimeDirectory=mainpid-fifo \
+    -p PIDFile=/run/mainpid-fifo/pid \
+    -p TimeoutStartSec=2s \
+    mkfifo /run/mainpid-fifo/pid)
+
+# A blocking S_IFREG virtual file reached via an unprivileged symlink must not block PID 1
+if [[ -e /sys/kernel/tracing/trace_pipe ]]; then
+    (! systemd-run \
+        --unit=test-mainpid-tracepipe.service \
+        -p Type=forking \
+        -p DynamicUser=1 \
+        -p EnvironmentFile=-/usr/lib/systemd/systemd-asan-env \
+        -p RuntimeDirectory=mainpid-tracepipe \
+        -p PIDFile=/run/mainpid-tracepipe/pid \
+        -p TimeoutStartSec=2s \
+        ln -s /sys/kernel/tracing/trace_pipe /run/mainpid-tracepipe/pid)
+fi
+
 cat >/dev/shm/test-mainpid3.sh <<EOF
 #!/usr/bin/env bash
 
