@@ -79,6 +79,57 @@ portablectl detach --now --enable --runtime /tmp/minimal_1 minimal-app0
 portablectl list | grep -F "No images." >/dev/null
 busctl tree org.freedesktop.portable1 --no-pager | grep -F '/org/freedesktop/portable1/image/minimal_5f1' && exit 1 >/dev/null
 
+# A unit that fails to load, here because it has no ExecStart=, must fail reattach, but must not prevent
+# the other units from being restarted
+rm -rf /tmp/minimal_badsetting
+cp -a /tmp/minimal_0 /tmp/minimal_badsetting
+printf '[Service]\nType=simple\n' >/tmp/minimal_badsetting/usr/lib/systemd/system/minimal-app0.service
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0
+systemctl stop minimal-app0-foo.service
+(! portablectl "${ARGS[@]}" reattach --now --runtime /tmp/minimal_badsetting minimal-app0) |& grep -F "Unit minimal-app0.service has a bad unit file setting." >/dev/null
+systemctl is-active minimal-app0-foo.service
+portablectl detach --now --runtime /tmp/minimal_badsetting minimal-app0
+rm -rf /tmp/minimal_badsetting
+
+# A template with WantedBy= and no DefaultInstance= can't be enabled. That's logged, but must not fail attach.
+rm -rf /tmp/minimal_template
+cp -a /tmp/minimal_0 /tmp/minimal_template
+printf '[Service]\nExecStart=true\n[Install]\nWantedBy=multi-user.target\n' >/tmp/minimal_template/usr/lib/systemd/system/minimal-app0-template@.service
+portablectl "${ARGS[@]}" attach --copy=symlink --enable --now --runtime /tmp/minimal_template minimal-app0 |& grep -F "Refusing to operate on template unit" >/dev/null
+systemctl is-active minimal-app0.service minimal-app0-foo.service
+portablectl detach --now --enable --runtime /tmp/minimal_template minimal-app0
+rm -rf /tmp/minimal_template
+
+# A failed --now job must fail attach and reattach, and be logged, but the other units must still be
+# (re)started. Reattach replaces the attached image whose name matches up to the first "_", so
+# minimal_failing replaces minimal_0.
+rm -rf /tmp/minimal_failing
+cp -a /tmp/minimal_0 /tmp/minimal_failing
+printf '[Service]\nType=oneshot\nExecStart=false\n' >/tmp/minimal_failing/usr/lib/systemd/system/minimal-app0.service
+(! portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_failing minimal-app0) |& grep -F "Job for minimal-app0.service failed" >/dev/null
+systemctl is-active minimal-app0-foo.service
+portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0
+systemctl stop minimal-app0-foo.service
+(! portablectl "${ARGS[@]}" reattach --now --runtime /tmp/minimal_failing minimal-app0) |& grep -F "Job for minimal-app0.service failed" >/dev/null
+systemctl is-active minimal-app0-foo.service
+portablectl detach --now --runtime /tmp/minimal_failing minimal-app0
+rm -rf /tmp/minimal_failing
+
+# A failed reload must fail attach, but the units must still be started. Make the reload fail by using up
+# a reload rate limit, like TEST-59-RELOADING-RESTART does. NOTE: this sleeps for 10 seconds, see below.
+mkdir -p /run/systemd/system.conf.d/
+printf '[Manager]\nReloadLimitIntervalSec=9\nReloadLimitBurst=1\n' >/run/systemd/system.conf.d/50-test-29-reload.conf
+systemctl daemon-reload
+timeout 15 bash -c 'while systemctl daemon-reload --no-block; do true; done'
+(! portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_0 minimal-app0) |& grep -F "rejected due to rate limit" >/dev/null
+systemctl is-active minimal-app0.service minimal-app0-foo.service
+rm /run/systemd/system.conf.d/50-test-29-reload.conf
+# The big sleep: the reload dropping the rate limit is rate limited too, until the 9s window is over
+sleep 10
+systemctl daemon-reload
+portablectl detach --now --runtime /tmp/minimal_0 minimal-app0
+
 mkdir /tmp/rootdir /tmp/app0 /tmp/app1 /tmp/overlay /tmp/os-release-fix /tmp/os-release-fix/etc
 mount /tmp/app0.raw /tmp/app0
 mount /tmp/app1.raw /tmp/app1
