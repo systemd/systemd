@@ -197,6 +197,9 @@ test -f /run/systemd/stub/profile
 # shellcheck source=/dev/null
 . /run/systemd/stub/profile
 
+# Check the kernel-config (PCR 12) measurements of this boot, whatever the profile.
+/usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/pcr12-check.py "$ID"
+
 if [[ "$ID" == "tofu" ]]; then
     grep testprofiletofu=1 /proc/cmdline
     # The state variable is absent when the firmware update stages boot this entry without the TOFU
