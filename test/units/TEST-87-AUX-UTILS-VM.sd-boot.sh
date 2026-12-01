@@ -111,7 +111,7 @@ start_vm() {
 
     systemd-vmspawn \
         --machine="$MACHINE" \
-        --ram=256M \
+        --ram="${VM_RAM:-256M}" \
         --image="$image" \
         --tpm=no \
         --console=native \
@@ -364,7 +364,7 @@ EOF
     # Boot once: systemd-boot auto-enrolls the test Secure Boot keys, reboots into enforcing Secure Boot,
     # and autoboots our entry without showing the menu. Use serial console transport so kernels that build
     # CONFIG_VIRTIO_CONSOLE=m as a module (such as CentOS Stream 9/10) can still log without an initrd.
-    VM_IMAGE="$sbdir/disk.raw" start_vm \
+    VM_IMAGE="$sbdir/disk.raw" VM_RAM=1G start_vm \
         --console-transport=serial \
         --firmware-features="$features" \
         --efi-nvram-state="$sbdir/nvram" \
