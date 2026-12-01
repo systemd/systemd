@@ -988,6 +988,7 @@ int raw_pull_start(
 
                 j->on_progress = raw_pull_job_on_progress;
                 j->sync = FLAGS_SET(flags, IMPORT_SYNC);
+                j->source_xattrs = FLAGS_SET(flags, IMPORT_PULL_SOURCE_XATTRS);
 
                 /* The header fields are bound to the origin of the image URL, also for auxiliary files */
                 r = pull_job_set_http_headers(j, http_headers, url);
