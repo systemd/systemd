@@ -12,12 +12,17 @@ BACKEND="$PREFIX-backend"
 RESULT="/run/$PREFIX.result"
 SOCKET="/run/$PREFIX.sock"
 SCRIPT="/run/$PREFIX-backend.sh"
+EXEC_BACKEND="$PREFIX-execbackend"
+EXEC_MODE="/run/$PREFIX.exec-mode"
+EXEC_SCRIPT="/run/$PREFIX-exec.sh"
 
 cleanup() {
-    systemctl stop "$PREFIX-*.service" "$BACKEND.socket" "$BACKEND@*.service" || :
+    systemctl stop "$PREFIX-*.service" "$BACKEND.socket" "$BACKEND@*.service" "$EXEC_BACKEND.socket" || :
     systemctl reset-failed "$PREFIX-*.service" || :
     rm -f "/run/systemd/system/$BACKEND.socket" "/run/systemd/system/$BACKEND@.service" "$RESULT" "$SOCKET" "$SCRIPT"
     rm -f "/run/$PREFIX.stopped" "/run/systemd/system/$PREFIX-inactive.service"
+    rm -f "/run/systemd/system/$EXEC_BACKEND.socket" "/run/systemd/system/$EXEC_BACKEND@.service"
+    rm -f "$EXEC_MODE" "$EXEC_SCRIPT" "$RESULT.delay" "/run/$PREFIX.stderr"
     rm -rf /run/systemd/health/"$PREFIX"-*.service
     unlink_root_slice_backend
     systemctl daemon-reload
@@ -38,6 +43,10 @@ wait_for_property() {
     local unit="${1:?}" property="${2:?}" value="${3:?}"
 
     timeout 60 bash -c "until [[ \$(systemctl show -P '$property' '$unit') == '$value' ]]; do sleep .5; done"
+}
+
+wait_for_exec_backends_gone() {
+    timeout 30 bash -c "until [[ -z \"\$(systemctl list-units --no-legend --state=active,activating,deactivating '$EXEC_BACKEND@*.service')\" ]]; do sleep .5; done"
 }
 
 # A Varlink message is a JSON object that ends with a NUL byte. The backend reads one request and sends one
@@ -135,6 +144,93 @@ systemctl daemon-reload
 link_backend "$PREFIX-inactive.service"
 [[ "$(systemctl health-check "$PREFIX-inactive.service")" == "good" ]]
 (! systemctl health-check "$PREFIX-does-not-exist-*.service")
+
+# systemd-health-check-exec reports the exit status of a command, and passes the unit name to the command.
+cat >"$EXEC_SCRIPT" <<'EOF'
+#!/usr/bin/env bash
+[[ "$HEALTH_CHECK_UNIT" == "$1" ]] || exit 3
+case "$(<"$2")" in
+    good)
+        exit 0
+        ;;
+    signal)
+        kill -TERM $$
+        ;;
+    hang)
+        sleep infinity
+        ;;
+    *)
+        exit 1
+        ;;
+esac
+EOF
+chmod +x "$EXEC_SCRIPT"
+
+cat >"/run/systemd/system/$EXEC_BACKEND.socket" <<EOF
+[Socket]
+ListenStream=/run/systemd/health/$PREFIX-exec.service/exec
+FileDescriptorName=varlink
+SocketMode=0666
+Accept=yes
+RemoveOnStop=yes
+EOF
+cat >"/run/systemd/system/$EXEC_BACKEND@.service" <<EOF
+[Service]
+ExecStart=/usr/lib/systemd/systemd-health-check-exec $EXEC_SCRIPT $PREFIX-exec.service $EXEC_MODE
+EOF
+systemctl daemon-reload
+systemctl start "$EXEC_BACKEND.socket"
+systemd-run --unit="$PREFIX-exec.service" sleep infinity
+
+echo bad >"$EXEC_MODE"
+[[ "$(systemctl health-check "$PREFIX-exec.service" || :)" == "bad" ]]
+[[ "$(systemctl show -P HealthState "$PREFIX-exec.service")" == "bad" ]]
+echo good >"$EXEC_MODE"
+[[ "$(systemctl health-check "$PREFIX-exec.service")" == "good" ]]
+echo signal >"$EXEC_MODE"
+[[ "$(systemctl health-check "$PREFIX-exec.service" || :)" == "bad" ]]
+
+# A command that does not finish within 5s counts as "bad".
+echo hang >"$EXEC_MODE"
+[[ "$(systemctl health-check "$PREFIX-exec.service" || :)" == "bad" ]]
+
+# A reload and a reexecution of the service manager unload the unit while a check runs. The client gets an
+# error that is different from the error for a unit that does not exist. The backend instance of the previous
+# check must be gone before the test waits for the instance of the new check.
+for command in daemon-reload daemon-reexec; do
+    wait_for_exec_backends_gone
+    systemctl health-check "$PREFIX-exec.service" 2>"/run/$PREFIX.stderr" &
+    pid=$!
+    timeout 30 bash -c "until [[ -n \"\$(systemctl list-units --no-legend --state=active '$EXEC_BACKEND@*.service')\" ]]; do sleep .2; done"
+    systemctl "$command"
+    rc=0
+    wait "$pid" || rc=$?
+    [[ "$rc" -ne 0 ]]
+    grep "service manager was reloaded" "/run/$PREFIX.stderr" >/dev/null
+done
+wait_for_exec_backends_gone
+
+# A command that cannot be executed is not a "bad" result, and does not leave failed backend units.
+echo good >"$EXEC_MODE"
+chmod -x "$EXEC_SCRIPT"
+[[ "$(systemctl health-check "$PREFIX-exec.service")" == "dont-know" ]]
+chmod +x "$EXEC_SCRIPT"
+[[ "$(systemctl health-check "$PREFIX-exec.service")" == "good" ]]
+
+# The socket is world accessible in this test, but the backend only accepts root and its own user. A refused
+# client does not leave a failed backend unit either.
+output="$(setpriv --reuid=testuser --regid=testuser --clear-groups \
+                varlinkctl call "/run/systemd/health/$PREFIX-exec.service/exec" \
+                        io.systemd.HealthCheck.CheckHealth "{\"unit\":\"$PREFIX-exec.service\"}" 2>&1 || :)"
+[[ "$output" == *"Connection reset by peer"* ]]
+wait_for_exec_backends_gone
+[[ -z "$(systemctl list-units --failed --no-legend "$EXEC_BACKEND@*.service")" ]]
+
+# Stopping the socket unit removes the socket, so that the backend is no longer contacted.
+systemctl stop "$EXEC_BACKEND.socket"
+test ! -e "/run/systemd/health/$PREFIX-exec.service/exec"
+[[ "$(systemctl health-check "$PREFIX-exec.service")" == "dont-know" ]]
+systemctl stop "$PREFIX-exec.service"
 
 # A frozen service is not checked.
 link_backend "$PREFIX-frozen.service"
