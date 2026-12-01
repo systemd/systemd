@@ -848,6 +848,20 @@ EOF
                     "{\"id\":\"$vid\"}"
     test ! -e "$ESP/loader/entries/$vid"
 
+    # Explicit nulls are the same as leaving the fields out
+    vreply="$(varlinkctl call --json=short \
+                  --push-fd="$LINK_WORKDIR/testuki.efi" \
+                  "$BOOTCTL_BIN" io.systemd.BootControl.Link \
+                  '{"kernelFilename":"vluki5.efi","kernelFileDescriptor":0,"rootFileDescriptor":null,"rootDirectory":null,"espPath":null,"xbootldrPath":null,"bootEntryTokenType":null,"entryTitle":null,"entryVersion":null,"entryCommit":null,"extraFiles":null,"triesLeft":null,"keepFree":null}')"
+    vid="$(echo "$vreply" | jq -r '.ids[0]')"
+    test "$vid" != "null"
+    test -f "$ESP/loader/entries/$vid"
+    test -f "$ESP/$vtoken/vluki5.efi"
+    varlinkctl call --quiet "$BOOTCTL_BIN" io.systemd.BootControl.Unlink \
+                    "{\"id\":\"$vid\"}"
+    test ! -e "$ESP/loader/entries/$vid"
+    test ! -e "$ESP/$vtoken/vluki5.efi"
+
     # --- Test 12: Unlink oldest via varlink ---
     local c
     for c in 210 220 230; do
