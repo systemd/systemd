@@ -20,7 +20,12 @@ struct Manager {
         LIST_HEAD(PseudoTTY, ptys_free_queue);
         sd_event_source *ptys_free_queue_event_source;
 
+        /* Monitors whose pty is gone, but which still have output to flush to their connection */
+        LIST_HEAD(PseudoTTYMonitor, draining_monitors);
+
         sd_event_source *exit_on_idle_event_source;
 };
 
 #define BUFFER_MAX (4U * U64_MB)
+
+void manager_schedule_idle_check(Manager *m);
