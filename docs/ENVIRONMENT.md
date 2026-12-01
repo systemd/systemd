@@ -657,6 +657,16 @@ disk images with `--image=` or similar:
   environment variable to the build directory and you are set. This variable
   is only supported when systemd is compiled in developer mode.
 
+Tools that use a TPM2, such as `systemd-cryptsetup`, `systemd-cryptenroll`,
+`systemd-pcrlock` and the libcryptsetup TPM2 token plugin:
+
+* `$SYSTEMD_TPM2_DEVICE` – selects the TPM2 to use when none is given
+  explicitly, in place of the auto-detected TPM2 device node. Takes either a
+  device node path such as `/dev/tpmrm1`, or a TCTI driver name and its
+  configuration separated by a colon, for example `swtpm:path=/run/swtpm/sock`
+  for a software TPM. If set to the empty string, the TCTI selection logic of
+  tpm2-tss is used.
+
 Various tools that read passwords from the TTY, such as `systemd-cryptenroll`,
 `systemd-dissect` and `homectl`:
 
