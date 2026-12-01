@@ -596,6 +596,11 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix);
 
 int exec_context_apply_environment(Unit *u, ExecContext *c, char **env, UnitWriteFlags flags);
 int exec_context_apply_set_credential(Unit *u, ExecContext *c, const char *id, const void *data, size_t size, bool encrypted, UnitWriteFlags flags, const char **reterr_message);
+#if HAVE_SECCOMP
+int exec_context_apply_syscall_filter(Unit *u, ExecContext *c, bool allow_list, char **syscalls, UnitWriteFlags flags, const char **reterr_entry);
+#endif
+int exec_context_apply_bind_mount(Unit *u, ExecContext *c, const BindMount *item, UnitWriteFlags flags, const char **reterr_path);
+void exec_context_reset_bind_mounts(Unit *u, ExecContext *c, const char *name, UnitWriteFlags flags);
 
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix);
 int exec_context_destroy_mount_ns_dir(Unit *u);
