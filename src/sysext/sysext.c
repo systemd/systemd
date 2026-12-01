@@ -2334,8 +2334,7 @@ static int merge_hierarchies(const Context *c, Hashmap *images) {
         _cleanup_free_ char *host_os_release_id = NULL, *host_os_release_id_like = NULL,
                         *host_os_release_version_id = NULL, *host_os_release_api_level = NULL,
                         *host_os_release_image_id = NULL, *host_os_release_image_version = NULL,
-                        *filename = NULL, *old_origin_content = NULL,
-                        *extensions_origin_content = NULL;
+                        *old_origin_content = NULL, *extensions_origin_content = NULL;
         _cleanup_strv_free_ char **extensions = NULL, **extensions_v = NULL;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *extensions_origin_entries = NULL,
                         *extensions_origin_json = NULL, *mutable_dir_entries = NULL;
@@ -2376,7 +2375,7 @@ static int merge_hierarchies(const Context *c, Hashmap *images) {
         /* Let's now mount all images, as detached mounts */
         HASHMAP_FOREACH(img, images) {
                 _cleanup_(extension_mount_done) ExtensionMount em = EXTENSION_MOUNT_NULL;
-                _cleanup_free_ char *path_without_root = NULL;
+                _cleanup_free_ char *path_without_root = NULL, *filename = NULL;
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *verity_hash = NULL;
 
                 if (!image_type_supported(img->type)) {
