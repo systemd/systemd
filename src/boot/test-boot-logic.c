@@ -30,4 +30,12 @@ TEST(boot_console_mode_is_valid) {
         ASSERT_FALSE(boot_console_mode_is_valid(UINT64_MAX));
 }
 
-DEFINE_TEST_MAIN();
+TEST(boot_entry_should_reboot_on_error) {
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(false, true, true, 3));
+        ASSERT_TRUE(boot_entry_should_reboot_on_error(false, true, false, 3));
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(false, true, false, 0));
+        ASSERT_TRUE(boot_entry_should_reboot_on_error(true, false, true, 3));
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(false, false, false, 3));
+}
+
+DEFINE_TEST_MAIN(LOG_INFO);
