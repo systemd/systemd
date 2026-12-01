@@ -990,7 +990,7 @@ int manager_open_stdout_socket(Manager *m, const char *stdout_socket) {
         return 0;
 }
 
-void stdout_stream_send_notify(StdoutStream *s) {
+int stdout_stream_send_notify(StdoutStream *s) {
         struct iovec iovec = {
                 .iov_base = (char*) "FDSTORE=1",
                 .iov_len = STRLEN("FDSTORE=1"),
@@ -1008,8 +1008,9 @@ void stdout_stream_send_notify(StdoutStream *s) {
         assert(s->manager);
         assert(s->manager->notify_fd >= 0);
 
-        /* Store the connection fd in PID 1, so that we get it passed
-         * in again on next start */
+        /* Store the connection fd in PID 1, so that we get it passed in again on next start. Returns -EAGAIN
+         * if the socket is not writable (the stream is kept in the queue), 1 on success, 0 on other
+         * failures. */
 
         msghdr.msg_controllen = CMSG_SPACE(sizeof(int));
         msghdr.msg_control = alloca0(msghdr.msg_controllen);
@@ -1024,7 +1025,7 @@ void stdout_stream_send_notify(StdoutStream *s) {
         l = sendmsg(s->manager->notify_fd, &msghdr, MSG_DONTWAIT|MSG_NOSIGNAL);
         if (l < 0) {
                 if (errno == EAGAIN)
-                        return;
+                        return -EAGAIN;
 
                 log_error_errno(errno, "Failed to send stream file descriptor to service manager: %m");
         } else {
@@ -1034,4 +1035,26 @@ void stdout_stream_send_notify(StdoutStream *s) {
 
         LIST_REMOVE(stdout_stream_notify_queue, s->manager->stdout_streams_notify_queue, s);
         s->in_notify_queue = false;
+
+        return s->fdstore;
+}
+
+int manager_flush_stream_notify_queue(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Pass the fds of all queued streams to PID 1 now, without waiting for the notification socket
+         * to become writable. This is best effort: give up when the socket is not writable. */
+
+        if (m->notify_fd < 0)
+                return -ENOTCONN;
+
+        while (m->stdout_streams_notify_queue) {
+                r = stdout_stream_send_notify(m->stdout_streams_notify_queue);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
 }
