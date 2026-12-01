@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   release:
-    if: github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable'
+    if: github.repository == 'systemd/systemd'
     runs-on: ubuntu-24.04
 
     permissions:
@@ -23,4 +23,4 @@ jobs:
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
         with:
           prerelease: ${{ contains(github.ref_name, '-rc') }}
-          draft: ${{ github.repository == 'systemd/systemd' }}
+          draft: true
