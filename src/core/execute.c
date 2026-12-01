@@ -1318,7 +1318,7 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                 _cleanup_free_ char *encoded = NULL;
                 ssize_t len;
                 len = base64mem(c->root_hash_sig.iov_base, c->root_hash_sig.iov_len, &encoded);
-                if (len)
+                if (len >= 0)
                         fprintf(f, "%sRootHashSignature: base64:%s\n", prefix, encoded);
         }
 
