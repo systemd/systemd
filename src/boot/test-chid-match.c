@@ -59,6 +59,60 @@ static struct {
                 },
                 .device_type = DEVICE_TYPE_UEFI_FW,
         },
+        /* Multi-SoC chassis: SoC+EDID (ext4) beats SoC-only (ext6) and EDID-only (ext2). */
+        {
+                .smbios_info = {
+                        .manufacturer           = "MultiSoC Vendor",
+                        .product_name           = "Model X",
+                        .product_sku            = "SKU100",
+                        .family                 = "Shared Chassis",
+                        .baseboard_product      = "BOARD1",
+                        .baseboard_manufacturer = "Shared ODM",
+                        .processor_part_number  = "46E",
+                },
+                .panel_id = u"TST01",
+                .device_type = DEVICE_TYPE_DEVICETREE,
+        },
+        /* Multi-SoC chassis: same SoC with unknown panel falls back to SoC-only (ext6). */
+        {
+                .smbios_info = {
+                        .manufacturer           = "MultiSoC Vendor",
+                        .product_name           = "Model X",
+                        .product_sku            = "SKU100",
+                        .family                 = "Shared Chassis",
+                        .baseboard_product      = "BOARD1",
+                        .baseboard_manufacturer = "Shared ODM",
+                        .processor_part_number  = " 046E ",
+                },
+                .panel_id = u"OTHER",
+                .device_type = DEVICE_TYPE_DEVICETREE,
+        },
+        /* Multi-SoC chassis: different SoC with same panel TST01 picks SoC-only (ext6), NOT Device 5's EDID-only (ext2). */
+        {
+                .smbios_info = {
+                        .manufacturer           = "MultiSoC Vendor",
+                        .product_name           = "Model X",
+                        .product_sku            = "SKU100",
+                        .family                 = "Shared Chassis",
+                        .baseboard_product      = "BOARD1",
+                        .baseboard_manufacturer = "Shared ODM",
+                        .processor_part_number  = "47A",
+                },
+                .panel_id = u"TST01",
+                .device_type = DEVICE_TYPE_DEVICETREE,
+        },
+        /* Multi-SoC chassis without ProductSku matches Baseboard + Processor (ext7). */
+        {
+                .smbios_info = {
+                        .manufacturer           = "MultiSoC Vendor",
+                        .product_name           = "Model X",
+                        .family                 = "Shared Chassis",
+                        .baseboard_product      = "BOARD1",
+                        .baseboard_manufacturer = "Shared ODM",
+                        .processor_part_number  = "446",
+                },
+                .device_type = DEVICE_TYPE_DEVICETREE,
+        },
 };
 
 static struct {
@@ -70,6 +124,10 @@ static struct {
         { "Device 2", "test,device-2", NULL },
         { "Device 3", "test,device-3", NULL },
         { "Device 4", NULL, "test,vmware" },
+        { "Device 5", "test,device-5-soc-a-oled", NULL },
+        { "Device 8", "test,device-8-soc-a-generic", NULL },
+        { "Device 6", "test,device-6-soc-b", NULL },
+        { "Device 7", "test,device-7-soc-c", NULL },
 };
 
 static RawSmbiosInfo current_info = {};
