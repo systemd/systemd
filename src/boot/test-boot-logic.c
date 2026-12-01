@@ -24,10 +24,23 @@ TEST(boot_entry_file_info_size) {
 }
 
 TEST(boot_console_mode_is_valid) {
-        ASSERT_TRUE(boot_console_mode_is_valid(0));
+        ASSERT_TRUE(boot_console_mode_is_valid(/* mode= */ 0));
         ASSERT_TRUE(boot_console_mode_is_valid(INT32_MAX));
         ASSERT_FALSE(boot_console_mode_is_valid((uint64_t) INT32_MAX + 1));
         ASSERT_FALSE(boot_console_mode_is_valid(UINT64_MAX));
 }
 
-DEFINE_TEST_MAIN();
+TEST(boot_entry_should_reboot_on_error) {
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(
+                             /* reboot_yes= */ false, /* reboot_auto= */ true, /* read_only= */ true, 3));
+        ASSERT_TRUE(boot_entry_should_reboot_on_error(
+                            /* reboot_yes= */ false, /* reboot_auto= */ true, /* read_only= */ false, 3));
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(
+                             /* reboot_yes= */ false, /* reboot_auto= */ true, /* read_only= */ false, /* tries_left= */ 0));
+        ASSERT_TRUE(boot_entry_should_reboot_on_error(
+                           /* reboot_yes= */ true, /* reboot_auto= */ false, /* read_only= */ true, 3));
+        ASSERT_FALSE(boot_entry_should_reboot_on_error(
+                             /* reboot_yes= */ false, /* reboot_auto= */ false, /* read_only= */ false, 3));
+}
+
+DEFINE_TEST_MAIN(LOG_INFO);
