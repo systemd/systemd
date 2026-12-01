@@ -1181,6 +1181,38 @@ TEST(tpm2_pcr_prediction_from_json_invalid) {
         }
 }
 
+TEST(tpm2_find_device_auto_env) {
+        _cleanup_free_ char *device = NULL;
+
+        if (dlopen_tpm2(LOG_DEBUG) < 0)
+                return (void) log_tests_skipped("libtss2 not available");
+
+        /* A TCTI specification is returned unchanged */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "swtpm:path=/x", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_STREQ(device, "swtpm:path=/x");
+        device = mfree(device);
+
+        /* An existing device node is returned unchanged */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "/dev/null", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_STREQ(device, "/dev/null");
+        device = mfree(device);
+
+        /* An empty value returns no device, so that tpm2-tss picks one */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "", /* overwrite= */ true));
+        ASSERT_OK(tpm2_find_device_auto(&device));
+        ASSERT_NULL(device);
+
+        /* A device node that did not show up yet is reported like a missing TPM2 */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "/dev/tpmrm-test-missing", /* overwrite= */ true));
+        ASSERT_ERROR(tpm2_find_device_auto(&device), ENODEV);
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_TPM2_DEVICE", "device:/dev/tpmrm-test-missing", /* overwrite= */ true));
+        ASSERT_ERROR(tpm2_find_device_auto(&device), ENODEV);
+
+        ASSERT_OK_ERRNO(unsetenv("SYSTEMD_TPM2_DEVICE"));
+}
+
 TEST(tpm2_fido2_salt_and_public_key_tag) {
         _cleanup_(iovec_done) struct iovec salt = {}, tag = {}, tag2 = {};
         _cleanup_free_ char *h = NULL;
