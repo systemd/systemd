@@ -1462,7 +1462,11 @@ StartLimitBurst=5</programlisting>
         replies <literal>good</literal> the result is <literal>good</literal>; otherwise the result is
         <literal>dont-know</literal>. A backend that cannot be contacted, returns an error or does not
         reply within 15s is logged and counts as <literal>dont-know</literal>. A unit without backends has
-        the result <literal>dont-know</literal>.</para>
+        the result <literal>dont-know</literal>.
+        <citerefentry><refentrytitle>systemd-health-check-exec</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        is a backend that runs a command and reports its exit status. The
+        <constant>io.systemd.HealthCheck</constant> interface is experimental and may change
+        incompatibly.</para>
 
         <para>Periodic health checks are only done while the service is in the <literal>running</literal>
         state, i.e. not while it starts, reloads or stops. The first check is done after the service has
