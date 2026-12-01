@@ -1316,10 +1316,13 @@ finish:
                            gid_is_valid(override_gid) ? override_gid : st->st_gid) < 0)
                         RET_GATHER(ret, -errno);
 
+                /* Copy xattrs before the fchmod(), since setting user.* xattrs needs write access to the
+                 * directory, which we won't have without CAP_DAC_OVERRIDE once the source mode makes it
+                 * read-only. */
+                (void) copy_xattr(dirfd(d), /* from= */ NULL, fdt, /* to= */ NULL, copy_flags);
+
                 if (fchmod(fdt, st->st_mode & 07777) < 0)
                         RET_GATHER(ret, -errno);
-
-                (void) copy_xattr(dirfd(d), /* from= */ NULL, fdt, /* to= */ NULL, copy_flags);
 
                 (void) clamp_futimens(fdt, st, ts_clamp);
         } else if (FLAGS_SET(copy_flags, COPY_RESTORE_DIRECTORY_TIMESTAMPS)) {
