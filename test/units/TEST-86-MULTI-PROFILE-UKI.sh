@@ -201,6 +201,9 @@ mok_addon() {
 # and boot the mok profile.
 mok_start() {
     mok_addon moktest moktest=1 "$MOK_KEY" "$MOK_CRT"
+    # The addon must reach the disk before the immediate reboot: it is read from the ESP during
+    # the EFI stage of the next boot, where unsynchronized vfat writeback would be lost.
+    sync -f /boot
     echo pos >"$MOK_STAGE"
     bootctl set-default "multi-profile.efi@mok"
     reboot
@@ -226,6 +229,9 @@ esp_mount() {
 # Queue the capsule fixtures and enter the firmware update stages.
 fwupdate_start() {
     python3 "$FWUPDATE_HELPER" setup "$(esp_mount)"
+    # Like the MOK addon above, the capsule fixture is read from the ESP during the EFI stage of
+    # the next boot, hence make sure it reached the disk before the immediate reboot.
+    sync -f /boot
     echo fwupdate >"$TOFU_STAGE"
     bootctl set-default "multi-profile.efi@tofu"
     reboot
