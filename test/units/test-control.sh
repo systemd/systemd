@@ -222,7 +222,15 @@ run_subtests_with_signals_and_exit() {
     _finalize_subtests
 }
 
-# Run all test cases (i.e. functions prefixed with testcase_ in the current namespace)
+# Skips the calling test case, with the specified reason. Note that test cases run in a subshell of their
+# own, hence this only leaves the test case, not the whole test.
+skip_testcase() {
+    echo "${FUNCNAME[1]}: $*, skipping."
+    exit "$_SUBTEST_SKIP_RC"
+}
+
+# Run all test cases (i.e. functions prefixed with testcase_ in the current namespace). Like a subtest, a test
+# case may exit with $_SUBTEST_SKIP_RC to report that it skipped itself, see skip_testcase().
 run_testcases() {
     local testcase testcases rc
 
@@ -256,10 +264,16 @@ run_testcases() {
         (set -e; "$testcase")
         rc=$?
         set -e
-        if [[ "$rc" -ne 0 ]]; then
+        if [[ "$rc" -eq $_SUBTEST_SKIP_RC ]]; then
+            echo "+++ $testcase SKIPPED +++"
+            _log_subtest_result "$testcase" skip
+            continue
+        elif [[ "$rc" -ne 0 ]]; then
             echo "+++ $testcase FAILED +++"
+            _log_subtest_result "$testcase" fail
             exit 1
         fi
+        _log_subtest_result "$testcase" pass
         : "+++ $testcase END +++"
     done
 }
