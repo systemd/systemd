@@ -87,6 +87,7 @@ bool arg_oldest = false;
 uint64_t arg_keep_free = KEEP_FREE_BYTES_DEFAULT;
 char *arg_entry_title = NULL;
 char *arg_entry_version = NULL;
+char *arg_entry_sort_key = NULL;
 uint64_t arg_entry_commit = 0;
 char **arg_extras = NULL;
 unsigned arg_tries_left = UINT_MAX;
@@ -105,6 +106,7 @@ STATIC_DESTRUCTOR_REGISTER(arg_private_key, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_private_key_source, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_entry_title, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_entry_version, freep);
+STATIC_DESTRUCTOR_REGISTER(arg_entry_sort_key, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_extras, strv_freep);
 
 COMMAND(
@@ -633,6 +635,21 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Not a valid boot menu entry version: %s", opts.arg);
 
                         r = free_and_strdup_warn(&arg_entry_version, opts.arg);
+                        if (r < 0)
+                                return r;
+                        break;
+
+                OPTION_LONG("entry-sort-key", "KEY",
+                            "Selects the sort key for the new boot menu entry"):
+                        if (isempty(opts.arg)) {
+                                arg_entry_sort_key = mfree(arg_entry_sort_key);
+                                break;
+                        }
+
+                        if (!efi_loader_entry_sort_key_valid(opts.arg))
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Not a valid boot menu entry sort key: %s", opts.arg);
+
+                        r = free_and_strdup_warn(&arg_entry_sort_key, opts.arg);
                         if (r < 0)
                                 return r;
                         break;
