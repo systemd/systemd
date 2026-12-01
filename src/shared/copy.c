@@ -948,10 +948,12 @@ static int fd_copy_regular(
         if (fdf < 0)
                 return fdf;
 
+        /* Create the file writable for us, so that we can still set its xattrs below if the source is
+         * read-only. The fchmod() at the end applies the source mode. */
         fdt = xopenat_full(dt, to,
                            O_WRONLY|O_CREAT|O_EXCL|O_NOCTTY|O_NOFOLLOW,
                            copy_flags & COPY_MAC_CREATE ? XO_LABEL : 0,
-                           st->st_mode & 07777);
+                           (st->st_mode & 07777) | 0200);
         if (fdt < 0)
                 return fdt;
 
@@ -978,11 +980,14 @@ static int fd_copy_regular(
                    gid_is_valid(override_gid) ? override_gid : st->st_gid) < 0)
                 r = -errno;
 
+        /* Copy xattrs before the fchmod(), since setting user.* xattrs needs write access to the file,
+         * which we won't have without CAP_DAC_OVERRIDE once the source mode makes it read-only. */
+        (void) copy_xattr(fdf, /* from= */ NULL, fdt, /* to= */ NULL, copy_flags);
+
         if (fchmod(fdt, st->st_mode & 07777) < 0)
                 r = -errno;
 
         (void) clamp_futimens(fdt, st, ts_clamp);
-        (void) copy_xattr(fdf, /* from= */ NULL, fdt, /* to= */ NULL, copy_flags);
 
         if (FLAGS_SET(copy_flags, COPY_VERIFY_LINKED)) {
                 r = fd_verify_linked(fdf);
