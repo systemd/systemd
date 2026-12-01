@@ -1650,6 +1650,7 @@ typedef struct RunContext {
         char *start_job;
         bool ptyfwd_pending;
         int pty_fd;
+        bool with_ptybroker;
 
         /* Bus objects */
         sd_bus *bus;
@@ -1831,6 +1832,12 @@ static void run_context_check_done(RunContext *c) {
 
         if (!c->forward)
                 return (void) sd_event_exit(c->event, EXIT_SUCCESS);
+
+        /* The unit being dead doesn't mean that ptybrokerd already forwarded the final output of the pty to
+         * us. It closes the monitor connection only after draining the pty, hence wait for EOF, upon which
+         * the forwarder flushes its buffers and calls our hangup handler. */
+        if (c->with_ptybroker)
+                return;
 
         /* If the service is gone, it's time to drain the output */
         r = pty_forward_drain(c->forward);
@@ -2522,6 +2529,7 @@ static int start_via_ptybroker(sd_varlink *vl) {
                 return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Input/output file descriptor of monitor connection do not match.");
 
         c.pty_fd = TAKE_FD(input_fd); /* The monitor fd is a socket, not a pty master, but close enough */
+        c.with_ptybroker = true;
         output_fd = safe_close(output_fd);
 
         /* If the broker told us which unit runs the shell, watch it via the bus, just like we watch the
