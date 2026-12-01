@@ -1366,6 +1366,14 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
         if (FLAGS_SET(file_info->Attribute, EFI_FILE_READ_ONLY))
                 goto read_only;
 
+        size_t next_file_info_size = MAX(file_info_size,
+                                         offsetof(EFI_FILE_INFO, FileName) + strsize16(entry->next_name));
+        if (file_info_size < next_file_info_size) {
+                file_info = xrealloc(file_info, file_info_size, next_file_info_size);
+                file_info_size = next_file_info_size;
+        }
+        file_info->Size = file_info_size;
+
         /* And rename the file */
         strcpy16(file_info->FileName, entry->next_name);
         err = handle->SetInfo(handle, MAKE_GUID_PTR(EFI_FILE_INFO), file_info_size, file_info);
