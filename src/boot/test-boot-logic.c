@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "boot-logic.h"
 #include "efi-string.h"
@@ -20,6 +21,13 @@ TEST(boot_entry_file_info_size) {
         ASSERT_EQ(boot_entry_file_info_size(required_size - 1, file_name_offset, file_name_size), required_size);
         ASSERT_EQ(boot_entry_file_info_size(required_size, file_name_offset, file_name_size), required_size);
         ASSERT_EQ(boot_entry_file_info_size(required_size + 1, file_name_offset, file_name_size), required_size + 1);
+}
+
+TEST(boot_console_mode_is_valid) {
+        ASSERT_TRUE(boot_console_mode_is_valid(0));
+        ASSERT_TRUE(boot_console_mode_is_valid(INT32_MAX));
+        ASSERT_FALSE(boot_console_mode_is_valid((uint64_t) INT32_MAX + 1));
+        ASSERT_FALSE(boot_console_mode_is_valid(UINT64_MAX));
 }
 
 DEFINE_TEST_MAIN();
