@@ -800,6 +800,9 @@ static int maybe_enable_disable(sd_bus *bus, const char *path, bool enable) {
                 return bus_log_create_error(r);
 
         r = sd_bus_call(bus, m, /* usec= */ 0, &error, &reply);
+        if (!enable && sd_bus_error_has_name(&error, BUS_ERROR_NO_SUCH_UNIT))
+                /* The unit file is gone already, so there's nothing to disable. */
+                return 0;
         if (r < 0)
                 return log_error_errno(r, "Failed to %s the portable service %s: %s",
                         enable_disable(enable), path, bus_error_message(&error, r));
@@ -1168,7 +1171,7 @@ static int maybe_stop_disable_clean(sd_bus *bus, char *image, char *argv[]) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *reply = NULL;
         _cleanup_strv_free_ char **matches = NULL, **units = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now && !arg_clean)
                 return 0;
@@ -1231,21 +1234,21 @@ static int maybe_stop_disable_clean(sd_bus *bus, char *image, char *argv[]) {
         if (r < 0)
                 return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, units, "stop", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, units, "stop", wait));
 
         /* Disable after stopping to match the idiomatic stop-then-disable lifecycle order. */
         STRV_FOREACH(name, units)
-                (void) maybe_enable_disable(bus, *name, /* enable= */ false);
+                RET_GATHER(ret, maybe_enable_disable(bus, *name, /* enable= */ false));
 
         /* Stopping must always block or the detach will fail if the unit is still running */
         r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
         if (r < 0)
-                return r;
+                return RET_GATHER(ret, r);
 
         /* Need to ensure all units are stopped before calling CleanUnit, as files might be in use. */
         (void) maybe_clean_units(bus, units);
 
-        return 0;
+        return ret;
 }
 
 static int attach_reattach_image(int argc, char *argv[], const char *method) {
@@ -1353,7 +1356,8 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
 
         (void) polkit_agent_open_if_enabled(arg_transport, arg_ask_password);
 
-        (void) maybe_stop_disable_clean(bus, image, argv);
+        /* Carry on even if stopping or disabling fails, so that the image is still detached, but report it. */
+        int ret = maybe_stop_disable_clean(bus, image, argv);
 
         method = strv_isempty(arg_extension_images) && !arg_force ? "DetachImage" : "DetachImageWithExtensions";
 
@@ -1383,10 +1387,10 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        r = maybe_reload(&bus);
+        RET_GATHER(ret, maybe_reload(&bus));
 
         print_changes(reply);
-        return r;
+        return ret;
 }
 
 VERB(verb_reattach_image, "reattach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
