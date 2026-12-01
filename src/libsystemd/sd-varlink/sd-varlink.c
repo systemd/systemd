@@ -117,9 +117,9 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
+        /* Server side. Client has initiated, but still waiting for data. Deadline applies. */
         if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+                return JSON_STREAM_PHASE_AWAITING_REPLY;
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -1638,6 +1638,11 @@ _public_ int sd_varlink_process(sd_varlink *v) {
                 return varlink_log_errno(v, SYNTHETIC_ERRNO(ENOTCONN), "Not connected.");
 
         sd_varlink_ref(v);
+
+        /* If activity has not been marked yet, consider this the first activity. We need
+         * at least one activity for the deadline to be enforced. */
+        if (v->stream.last_activity == USEC_INFINITY)
+                json_stream_mark_activity(&v->stream);
 
         r = varlink_write(v);
         if (r < 0)
