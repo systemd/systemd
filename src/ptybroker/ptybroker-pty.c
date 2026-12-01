@@ -119,7 +119,7 @@ PseudoTTY* pseudo_tty_free(PseudoTTY *pty) {
                 log_debug_errno(r, "Failed to issue hangup method call replies, ignoring: %m");
 
         while (pty->monitors)
-                pseudo_tty_monitor_free(pty->monitors);
+                pseudo_tty_monitor_drain_and_free(pty->monitors);
 
         if (pty->in_free_queue) {
                 assert(pty->manager);
