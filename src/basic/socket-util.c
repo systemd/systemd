@@ -1787,7 +1787,13 @@ int socket_address_equal_unix(const char *a, const char *b) {
         if (r < 0)
                 return r;
 
-        return sockaddr_equal(&socket_a.sockaddr, &socket_b.sockaddr);
+        /* Abstract names are not NUL terminated, hence the sizes have to match too. */
+        if (socket_a.size != socket_b.size)
+                return false;
+
+        return memcmp(socket_a.sockaddr.un.sun_path,
+                      socket_b.sockaddr.un.sun_path,
+                      socket_a.size - offsetof(struct sockaddr_un, sun_path)) == 0;
 }
 
 int vsock_parse_port(const char *s, unsigned *ret) {
