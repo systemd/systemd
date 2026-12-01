@@ -39,6 +39,7 @@ typedef struct RawSmbiosInfo {
         const char *family;
         const char *baseboard_product;
         const char *baseboard_manufacturer;
+        const char *processor_part_number;
 } RawSmbiosInfo;
 
 void smbios_raw_info_populate(RawSmbiosInfo *ret_info);
