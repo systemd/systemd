@@ -12,6 +12,9 @@ disable kea-dhcp6-server.service
 # Make sure dbus-broker is started by default on Debian/Ubuntu.
 enable dbus-broker.service
 
+# Make sure systemd-keyring-setup is started on OpenSUSE
+enable systemd-keyring-setup.service
+
 # systemd-networkd is disabled by default on Fedora so make sure it is enabled.
 enable systemd-networkd.service
 enable systemd-networkd-wait-online.service
