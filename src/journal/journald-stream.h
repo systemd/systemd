@@ -62,3 +62,4 @@ StdoutStream* stdout_stream_free(StdoutStream *s);
 int stdout_stream_install(Manager *m, int fd, StdoutStream **ret);
 void stdout_stream_terminate(StdoutStream *s);
 void stdout_stream_send_notify(StdoutStream *s);
+void manager_flush_stream_notify_queue(Manager *m);
