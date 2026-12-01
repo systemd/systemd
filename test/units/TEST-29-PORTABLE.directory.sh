@@ -112,6 +112,17 @@ systemctl is-active minimal-app0.service
 portablectl detach --now --runtime /tmp/minimal_nofoo minimal-app0
 rm -rf /tmp/minimal_nofoo
 
+# A failed stop job must fail detach, but the image must still be detached. Make the stop job time out, and
+# detach with --force, as the unit is still running then.
+rm -rf /tmp/minimal_slowstop
+cp -a /tmp/minimal_0 /tmp/minimal_slowstop
+printf '[Unit]\nJobTimeoutSec=1\n[Service]\nExecStart=sleep 120\nExecStop=sleep 3\n' >/tmp/minimal_slowstop/usr/lib/systemd/system/minimal-app0.service
+portablectl "${ARGS[@]}" attach --copy=symlink --now --runtime /tmp/minimal_slowstop minimal-app0
+(! portablectl detach --force --now --runtime /tmp/minimal_slowstop minimal-app0) |& grep -F "Job for minimal-app0.service timed out." >/dev/null
+portablectl list | grep -F "No images." >/dev/null
+timeout 10 bash -c 'until systemctl show -P ActiveState minimal-app0.service | grep -Fx -e inactive -e failed >/dev/null; do sleep .5; done'
+rm -rf /tmp/minimal_slowstop
+
 # A failed --now job must fail attach and reattach, and be logged, but the other units must still be
 # (re)started. Reattach replaces the attached image whose name matches up to the first "_", so
 # minimal_failing replaces minimal_0.
