@@ -1,0 +1,15 @@
+{
+    "type": "devicetree",
+    "name": "ASUS Ascent QN10",
+    "compatible": "asus,ascent-qn10",
+    "hwids": [
+        "22a0366d-6b67-58f3-845b-d43d65c8471d",
+        "908b2e9f-2751-5274-89d9-fe71a6d1c29c",
+        "101b1b43-2930-5284-9a8d-4dbe3ee5a13d",
+        "466788af-381a-52e3-868b-db638cbbd334",
+        "571f8442-4bdc-57a7-b87c-a2a80a361091",
+        "cc9ad3f7-c9d8-51c2-85c9-5f50a61bdfba",
+        "f6189706-7dd6-5524-a5e8-3ab0f23d82ae",
+        "0bb11154-a369-56ae-8cac-20a65f39ece7"
+    ]
+}
