@@ -1702,7 +1702,7 @@ static void config_load_defaults(Config *config, EFI_FILE *root_dir) {
 
         uint64_t value;
         err = efivar_get_uint64_str16(MAKE_GUID_PTR(LOADER), u"LoaderConfigConsoleMode", &value);
-        if (err == EFI_SUCCESS && value <= INT64_MAX)
+        if (err == EFI_SUCCESS && value <= CONSOLE_MODE_RANGE_MAX)
                 config->console_mode_efivar = value;
 
         err = efivar_get_str16(MAKE_GUID_PTR(LOADER), u"LoaderEntryOneShot", &config->entry_oneshot);
