@@ -1744,7 +1744,8 @@ static int transfer_acquire_source(
                                 &cmdline,
                                 SYSTEMD_PULL_PATH,
                                 tar ? "tar" : "raw",
-                                "--direct");         /* just download the specified URL, don't download anything else */
+                                "--direct",          /* just download the specified URL, don't download anything else */
+                                "--source-xattrs=no"); /* the source is not a property of the installed file */
                 if (r < 0)
                         return log_oom();
 
