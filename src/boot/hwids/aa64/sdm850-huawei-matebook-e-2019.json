@@ -1,0 +1,13 @@
+{
+    "type": "devicetree",
+    "name": "HUAWEI MateBook E (2019), PAK-AL09",
+    "compatible": "huawei,planck",
+    "hwids": [
+        "b6566119-02f8-59ec-b14c-711ddf5f5fcc",
+        "71389a98-6ffd-57a0-9c54-f908a5dac8a1",
+        "e3b915e6-1cfa-5a6a-a97f-3e69c7792a60",
+        "f8f9e5cb-16e4-5d28-a099-b28ec87a6b00",
+        "df5020fa-24d6-55a4-852f-485906936352",
+        "47783037-4c5c-527c-9d47-af0efb5edbfa"
+    ]
+}
