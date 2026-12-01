@@ -138,6 +138,31 @@ tofu_keys_check() {
     [[ -n "$enrolled" && -n "$switched" && "$enrolled" -lt "$switched" ]]
 }
 
+FWUPDATE_HELPER=/usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/fwupdate-helper.py
+
+esp_mount() {
+    # The ESP is (vfat) automounted over an autofs placeholder, hence filter to a /dev/ source.
+    # Report the mount point, not the block device: the fwupdate helper operates on paths below
+    # it and determines the device itself.
+    local target source
+    while read -r target source; do
+        if [[ $source == /dev/* ]]; then
+            echo "$target"
+            return 0
+        fi
+    done < <(findmnt -no TARGET,SOURCE /boot)
+    return 1
+}
+
+# Queue the capsule fixtures and enter the firmware update stages.
+fwupdate_start() {
+    python3 "$FWUPDATE_HELPER" setup "$(esp_mount)"
+    echo fwupdate >"$TOFU_STAGE"
+    bootctl set-default "multi-profile.efi@tofu"
+    reboot
+    exit 0
+}
+
 # This function checks which addons the stub trusted on first use on a boot where the modified addon is
 # not on the ESP yet.
 tofu_addons_check() {
@@ -153,14 +178,6 @@ tofu_addons_check() {
 tofu_cleanup() {
     rm -f "$(bootctl --print-esp-path)"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
         "$TOFU_CRT" "$TOFU_PLANTED_CRT"
-}
-
-tofu_done() {
-    tofu_cleanup
-    touch "$TOFU_TESTED"
-    bootctl set-default ""
-    touch /testok
-    exit 0
 }
 
 echo "CURRENT UKI ($CURRENT_UKI):"
@@ -190,7 +207,9 @@ test -f /run/systemd/stub/profile
 
 if [[ "$ID" == "tofu" ]]; then
     grep testprofiletofu=1 /proc/cmdline
-    stub_variable StubTofuState
+    # The state variable is absent when the firmware update stages boot this entry without the TOFU
+    # chain having run (i.e. when the TOFU scenarios were not supported on this system).
+    stub_variable StubTofuState || :
     stub_variable StubTofuAddons || :
 
     case "$(cat "$TOFU_STAGE")" in
@@ -240,7 +259,9 @@ if [[ "$ID" == "tofu" ]]; then
             fi
 
             (! stub_variable StubTofuAddons)
-            tofu_done
+            tofu_cleanup
+            touch "$TOFU_TESTED"
+            fwupdate_start
             ;;
         planted)
             [[ "$(stub_variable StubTofuState)" == verified ]]
@@ -256,7 +277,32 @@ if [[ "$ID" == "tofu" ]]; then
             (! grep tofu- /tmp/tofu-keyring.list)
             rm -f /tmp/tofu-keyring.list
 
-            tofu_done
+            tofu_cleanup
+            touch "$TOFU_TESTED"
+            fwupdate_start
+            ;;
+        fwupdate)
+            # The capsule was processed on this boot, before the OS started: the variable must be
+            # marked as attempted and carry the attempt time, whether the firmware accepted or
+            # rejected the capsule.
+            python3 "$FWUPDATE_HELPER" assert-attempted "$(esp_mount)"
+            # Freeze the processed variable; the next boot must find it byte-identical, i.e. the
+            # capsule was not retried.
+            python3 "$FWUPDATE_HELPER" snapshot "$(esp_mount)"
+            # The boot manager must have found the boot disk, i.e. the capsule services are available.
+            [[ -f /sys/firmware/efi/efivars/BootloaderSupportsFwupd-0abba7dc-e516-4167-bbf5-4d9d1c739416 ]]
+            echo fwupdate-neg >"$TOFU_STAGE"
+            bootctl set-default "multi-profile.efi@tofu"
+            reboot
+            exit 0
+            ;;
+        fwupdate-neg)
+            # The variable without the ATTEMPT_UPDATE flag must be left completely untouched.
+            python3 "$FWUPDATE_HELPER" assert-untouched "$(esp_mount)"
+            python3 "$FWUPDATE_HELPER" cleanup "$(esp_mount)"
+            bootctl set-default ""
+            touch /testok
+            exit 0
             ;;
         *)
             exit 1
@@ -398,6 +444,14 @@ elif [[ "$ID" == "Profile2" ]]; then
         test ! -e "${PCRLOCK_UKI%.pcrlock}@2.pcrlock"
     fi
 
+    # The test image is built with secure boot auto-enrollment, hence when this test runs under UEFI
+    # firmware, the boot manager already enrolled the keys on a previous boot. If the firmware exposes
+    # the SecureBoot variable but secure boot is not active, the enrollment did not work and the TOFU
+    # scenarios below would silently skip - fail loudly instead.
+    if [[ -f /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c ]]; then
+        [[ "$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d ' ')" == 1 ]]
+    fi
+
     if [[ -e "$TOFU_TESTED" ]]; then
         echo "Trusting addons on first use was tested on a previous run already, its record persists, skipping it"
     elif tofu_supported; then
@@ -423,11 +477,9 @@ elif [[ "$ID" == "Profile2" ]]; then
         echo "Trusting addons on first use cannot be tested here, skipping it"
     fi
 
-    # Reset the default boot entry so a subsequent re-run of the test does not
-    # boot straight back into @profile2 (where encrypted.raw is now gone) and fail.
-    bootctl set-default ""
+    # Firmware update scenario: queue a capsule for the next boot and let the boot manager process it.
+    # (Runs also when the TOFU scenarios were skipped, so that it is not gated on Secure Boot.)
+    fwupdate_start
 else
     exit 1
 fi
-
-touch /testok
