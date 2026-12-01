@@ -29,6 +29,7 @@
 #include "main-func.h"
 #include "memory-util.h"
 #include "mount-util.h"
+#include "mountpoint-util.h"
 #include "namespace-util.h"
 #include "nsresource.h"
 #include "nulstr-util.h"
@@ -1051,6 +1052,11 @@ static int vl_method_make_directory(
         if (r < 0)
                 return r;
 
+        int parent_mnt_id;
+        r = path_get_mnt_id_at(parent_fd, /* path= */ NULL, &parent_mnt_id);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to get mount ID of parent directory fd: %m");
+
         int fl = fd_verify_safe_flags_full(parent_fd, O_DIRECTORY);
         if (fl < 0)
                 return log_debug_errno(fl, "Directory file descriptor has unsafe flags set: %m");
@@ -1095,6 +1101,17 @@ static int vl_method_make_directory(
         _cleanup_close_ int fd = open_mkdir_at(parent_fd, t, O_CLOEXEC, 0700);
         if (fd < 0)
                 return fd;
+
+        int new_mnt_id;
+        r = path_get_mnt_id_at(fd, /* path= */ NULL, &new_mnt_id);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to get mount ID of new directory fd: %m");
+                goto fail;
+        }
+        if (parent_mnt_id != new_mnt_id) {
+                r = log_debug_errno(SYNTHETIC_ERRNO(EXDEV), "Child is on different mount than parent, refusing.");
+                goto fail;
+        }
 
         r = RET_NERRNO(fchmod(fd, 0700)); /* Set mode explicitly, as paranoia regarding umask games */
         if (r < 0)
