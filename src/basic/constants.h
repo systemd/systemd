@@ -25,8 +25,13 @@
  * the watchdog pings will keep the loop busy. */
 #define DEFAULT_EXIT_USEC (30*USEC_PER_SEC)
 
-/* The default value for the net.unix.max_dgram_qlen sysctl */
-#define DEFAULT_UNIX_MAX_DGRAM_QLEN 512
+/* The default value for the net.unix.max_dgram_qlen sysctl. We came to this value by dividing 8M by 1514
+ * (ETH_FRAME_LEN), i.e. it's the number of datagrams of the size of a full Ethernet frame that fit into an
+ * 8M socket buffer. We picked the Ethernet frame size just because we needed some datagram size, there's
+ * nothing particularly special about it for AF_UNIX. And we picked 8M because that's the socket buffer size
+ * we configure for journald's sockets (ReceiveBuffer=8M, e.g. on /dev/log), which are pretty important
+ * ones. */
+#define DEFAULT_UNIX_MAX_DGRAM_QLEN 5540
 
 #define SIGNALS_CRASH_HANDLER SIGSEGV,SIGILL,SIGFPE,SIGBUS,SIGQUIT,SIGABRT
 #define SIGNALS_IGNORE SIGPIPE
