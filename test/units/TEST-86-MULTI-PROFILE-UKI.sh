@@ -13,6 +13,9 @@ fi
 bootctl
 
 STUB_PATH=$(bootctl --print-stub-path)
+# The ESP path is stable for the life of the disk image, hence capture it once; every stage below
+# operates on the ESP, so a failure here is fatal for the whole test.
+ESP_PATH=$(bootctl --print-esp-path)
 CURRENT_UKI=$STUB_PATH
 # With boot counting, systemd-bless-boot may already have renamed the UKI.
 if [[ ! -f "$CURRENT_UKI" ]]; then
@@ -71,7 +74,7 @@ tofu_addon() {
     ukify build \
         --stub="/usr/lib/systemd/boot/efi/addon$(bootctl --print-efi-architecture).efi.stub" \
         --cmdline="$cmdline" \
-        --output="$(bootctl --print-esp-path)/loader/addons/$name.addon.efi" \
+        --output="$ESP_PATH/loader/addons/$name.addon.efi" \
         "$@"
 }
 
@@ -111,7 +114,7 @@ EOF
 
     start="$(sfdisk --json "$wrk/image.raw" | jq -r '.partitiontable.partitions[0].start')"
     mcopy -n -i "$wrk/image.raw@@$((start * 512))" ::/loader/addons/tofu-keys.addon.efi \
-        "$(bootctl --print-esp-path)/loader/addons/tofu-keys.addon.efi"
+        "$ESP_PATH/loader/addons/tofu-keys.addon.efi"
     rm -rf "$wrk"
 }
 
@@ -138,6 +141,20 @@ tofu_keys_check() {
     [[ -n "$enrolled" && -n "$switched" && "$enrolled" -lt "$switched" ]]
 }
 
+FWUPDATE_HELPER=/usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/fwupdate-helper.py
+
+# Queue the capsule fixtures and enter the firmware update stages.
+fwupdate_start() {
+    "$FWUPDATE_HELPER" setup "$ESP_PATH"
+    # The capsule fixture is read from the ESP during the EFI stage of the next boot, hence make
+    # sure it reached the disk before the immediate reboot.
+    sync -f "$ESP_PATH"
+    echo fwupdate >"$TOFU_STAGE"
+    bootctl set-default "multi-profile.efi@tofu"
+    reboot
+    exit 0
+}
+
 # This function checks which addons the stub trusted on first use on a boot where the modified addon is
 # not on the ESP yet.
 tofu_addons_check() {
@@ -151,16 +168,8 @@ tofu_addons_check() {
 }
 
 tofu_cleanup() {
-    rm -f "$(bootctl --print-esp-path)"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
+    rm -f "$ESP_PATH"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
         "$TOFU_CRT" "$TOFU_PLANTED_CRT"
-}
-
-tofu_done() {
-    tofu_cleanup
-    touch "$TOFU_TESTED"
-    bootctl set-default ""
-    touch /testok
-    exit 0
 }
 
 echo "CURRENT UKI ($CURRENT_UKI):"
@@ -190,7 +199,9 @@ test -f /run/systemd/stub/profile
 
 if [[ "$ID" == "tofu" ]]; then
     grep testprofiletofu=1 /proc/cmdline
-    stub_variable StubTofuState
+    # The state variable is absent when the firmware update stages boot this entry without the TOFU
+    # chain having run (i.e. when the TOFU scenarios were not supported on this system).
+    stub_variable StubTofuState || :
     stub_variable StubTofuAddons || :
 
     case "$(cat "$TOFU_STAGE")" in
@@ -232,7 +243,7 @@ if [[ "$ID" == "tofu" ]]; then
                 # access to the ESP would. Nothing of it may reach the OS on the next boot.
                 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
                     -subj /CN=tofu-planted-key -days 2 -keyout /dev/null -out "$TOFU_PLANTED_CRT"
-                rm -f "$(bootctl --print-esp-path)/loader/addons/tofu-keys.addon.efi"
+                rm -f "$ESP_PATH/loader/addons/tofu-keys.addon.efi"
                 tofu_key_addon "$TOFU_PLANTED_CRT"
                 echo planted >"$TOFU_STAGE"
                 reboot
@@ -240,7 +251,9 @@ if [[ "$ID" == "tofu" ]]; then
             fi
 
             (! stub_variable StubTofuAddons)
-            tofu_done
+            tofu_cleanup
+            touch "$TOFU_TESTED"
+            fwupdate_start
             ;;
         planted)
             [[ "$(stub_variable StubTofuState)" == verified ]]
@@ -256,7 +269,32 @@ if [[ "$ID" == "tofu" ]]; then
             (! grep tofu- /tmp/tofu-keyring.list)
             rm -f /tmp/tofu-keyring.list
 
-            tofu_done
+            tofu_cleanup
+            touch "$TOFU_TESTED"
+            fwupdate_start
+            ;;
+        fwupdate)
+            # The capsule was processed on this boot, before the OS started: the variable must be
+            # marked as attempted and carry the attempt time, whether the firmware accepted or
+            # rejected the capsule.
+            "$FWUPDATE_HELPER" assert-attempted "$ESP_PATH"
+            # Freeze the processed variable; the next boot must find it byte-identical, i.e. the
+            # capsule was not retried.
+            "$FWUPDATE_HELPER" snapshot "$ESP_PATH"
+            # The boot manager must have found the boot disk, i.e. the capsule services are available.
+            [[ -f /sys/firmware/efi/efivars/BootloaderSupportsFwupd-0abba7dc-e516-4167-bbf5-4d9d1c739416 ]]
+            echo fwupdate-neg >"$TOFU_STAGE"
+            bootctl set-default "multi-profile.efi@tofu"
+            reboot
+            exit 0
+            ;;
+        fwupdate-neg)
+            # The variable without the ATTEMPT_UPDATE flag must be left completely untouched.
+            "$FWUPDATE_HELPER" assert-untouched "$ESP_PATH"
+            "$FWUPDATE_HELPER" cleanup "$ESP_PATH"
+            bootctl set-default ""
+            touch /testok
+            exit 0
             ;;
         *)
             exit 1
@@ -308,15 +346,14 @@ if [[ "$ID" == "main" ]]; then
 
         # The firmware measures the boot loader, the UKI and the global addon into PCR 4, and the result is
         # the same for every profile of the UKI.
-        esp=$(bootctl --print-esp-path)
         loader=$(bootctl --print-loader-path)
         # With shim, mkosi installs systemd-boot as grub*.efi and the firmware measures shim first.
         if [[ "${loader,,}" == */efi/boot/grub*.efi ]]; then
             arch=$(bootctl --print-efi-architecture)
-            "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_SHIM" "$esp/EFI/BOOT/BOOT${arch^^}.EFI"
+            "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_SHIM" "$ESP_PATH/EFI/BOOT/BOOT${arch^^}.EFI"
         fi
         "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_LOADER" "$loader"
-        "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_ADDON" "$esp/loader/addons/test.addon.efi"
+        "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_ADDON" "$ESP_PATH/loader/addons/test.addon.efi"
         "$SD_PCRLOCK" lock-secureboot-policy
         "$SD_PCRLOCK" lock-secureboot-authority
         "$SD_PCRLOCK" log --pcr=4+7
@@ -398,6 +435,14 @@ elif [[ "$ID" == "Profile2" ]]; then
         test ! -e "${PCRLOCK_UKI%.pcrlock}@2.pcrlock"
     fi
 
+    # The test image is built with secure boot auto-enrollment, hence when this test runs under UEFI
+    # firmware, the boot manager already enrolled the keys on a previous boot. If the firmware exposes
+    # the SecureBoot variable but secure boot is not active, the enrollment did not work and the TOFU
+    # scenarios below would silently skip - fail loudly instead.
+    if [[ -f /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c ]]; then
+        [[ "$(od -An -tu1 -j4 -N1 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c | tr -d ' ')" == 1 ]]
+    fi
+
     if [[ -e "$TOFU_TESTED" ]]; then
         echo "Trusting addons on first use was tested on a previous run already, its record persists, skipping it"
     elif tofu_supported; then
@@ -423,11 +468,9 @@ elif [[ "$ID" == "Profile2" ]]; then
         echo "Trusting addons on first use cannot be tested here, skipping it"
     fi
 
-    # Reset the default boot entry so a subsequent re-run of the test does not
-    # boot straight back into @profile2 (where encrypted.raw is now gone) and fail.
-    bootctl set-default ""
+    # Firmware update scenario: queue a capsule for the next boot and let the boot manager process it.
+    # (Runs also when the TOFU scenarios were skipped, so that it is not gated on Secure Boot.)
+    fwupdate_start
 else
     exit 1
 fi
-
-touch /testok
