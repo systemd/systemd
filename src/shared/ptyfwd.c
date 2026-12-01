@@ -1205,7 +1205,7 @@ static int do_shovel(PTYForward *f) {
 
                                 f->stdin_event_source = sd_event_source_unref(f->stdin_event_source);
                         } else {
-                                if (!FLAGS_SET(f->flags, PTY_FORWARD_TRANSPARENT)) {
+                                if (!FLAGS_SET(f->flags, PTY_FORWARD_TRANSPARENT) && !!FLAGS_SET(f->flags, PTY_FORWARD_NO_DISCONNECT)) {
                                         /* Keep the input ANSI sequence tracker up-to-date, so that we know
                                          * where generated replies may be inserted safely */
                                         for (ssize_t j = 0; j < k; j++)
