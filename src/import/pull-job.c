@@ -539,10 +539,12 @@ static int pull_job_complete(PullJob *j, bool early) {
                                                 return pull_job_finish(j, log_error_errno(errno, "Failed to truncate file: %m"));
                                 }
 
-                                if (j->etag)
-                                        (void) fsetxattr(j->disk_fd, "user.source_etag", j->etag, strlen(j->etag), 0);
-                                if (j->url)
-                                        (void) fsetxattr(j->disk_fd, "user.source_url", j->url, strlen(j->url), 0);
+                                if (j->source_xattrs) {
+                                        if (j->etag)
+                                                (void) fsetxattr(j->disk_fd, "user.source_etag", j->etag, strlen(j->etag), 0);
+                                        if (j->url)
+                                                (void) fsetxattr(j->disk_fd, "user.source_url", j->url, strlen(j->url), 0);
+                                }
 
                                 if (j->mtime != 0) {
                                         struct timespec ut;
@@ -1060,6 +1062,7 @@ int pull_job_new(
                 .offset = UINT64_MAX,
                 .source_size = UINT64_MAX,
                 .sync = true,
+                .source_xattrs = true,
                 .expected_content_length = UINT64_MAX,
         };
 
