@@ -18,6 +18,7 @@ typedef struct Bridge {
         uint16_t group_fwd_mask;
         uint16_t default_pvid;
         uint8_t igmp_version;
+        uint8_t mcast_query_use_src_ifaddr;
         uint32_t fdb_max_learned;
         bool fdb_max_learned_set;
         int linklocal_learn;
