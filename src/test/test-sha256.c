@@ -4,10 +4,6 @@
 #include "sha256.h"
 #include "tests.h"
 
-static void sha256_process_string(const char *key, struct sha256_ctx *ctx) {
-        sha256_process_bytes(key, strlen(key), ctx);
-}
-
 static void test_sha256_one(const char *key, const char *expect) {
         uint8_t result[SHA256_DIGEST_SIZE + 3];
 
@@ -46,6 +42,11 @@ TEST(sha256) {
 
         ASSERT_MEMEQ(SHA256_EMPTY, SHA256_DIRECT("", 0), SHA256_DIGEST_SIZE);
         ASSERT_MEMEQ(SHA256_EMPTY, SHA256_DIRECT(NULL, 0), SHA256_DIGEST_SIZE);
+
+        /* SIZE_MAX means the input is a NUL-terminated string */
+        ASSERT_MEMEQ(SHA256_EMPTY, SHA256_DIRECT("", SIZE_MAX), SHA256_DIGEST_SIZE);
+        ASSERT_MEMEQ(SHA256_DIRECT("foobar", SIZE_MAX), SHA256_DIRECT("foobar", 6), SHA256_DIGEST_SIZE);
+        ASSERT_MEMEQ(sha256_direct_string("foobar", (uint8_t[SHA256_DIGEST_SIZE]) {}), SHA256_DIRECT("foobar", 6), SHA256_DIGEST_SIZE);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
