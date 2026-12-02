@@ -84,10 +84,40 @@ static int chase_statx_is_root(const struct statx *stx, const struct statx *root
         return statx_mount_same(stx, root_stx);
 }
 
+static bool chase_trailing_slash(const char *path) {
+        return !isempty(path) && ENDSWITH_SET(path, "/", "/.");
+}
+
 static bool chase_nofollow_trailing_slash(const char *path, ChaseFlags flags) {
         /* The kernel follows a symlink that is the last component of a path ending in a slash, even with
          * O_NOFOLLOW or AT_SYMLINK_NOFOLLOW. We don't, hence such lookups can't take the shortcuts. */
-        return FLAGS_SET(flags, CHASE_NOFOLLOW) && !isempty(path) && ENDSWITH_SET(path, "/", "/.");
+        return FLAGS_SET(flags, CHASE_NOFOLLOW) && chase_trailing_slash(path);
+}
+
+static int chase_open_check_directory(ChaseFlags chase_flags, int open_flags, int conflict_error) {
+        /* Like open(), a trailing slash requires a directory, which can't be created as a regular file. */
+        if (chase_flags & (CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET))
+                return conflict_error;
+        if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(open_flags, O_DIRECTORY))
+                return -EISDIR;
+
+        return 0;
+}
+
+static bool chase_strip_trailing_slash(char *p) {
+        char *e;
+
+        assert(p);
+
+        /* chase_and_open*() pass CHASE_TRAIL_SLASH with CHASE_PARENT, which leaves the last component to
+         * them, to learn whether it has to be a directory: because the path ends in a slash, or the target
+         * of a symlink it ends in does. */
+        e = endswith(p, "/");
+        if (!e || e == p)
+                return false;
+
+        *e = 0;
+        return true;
 }
 
 static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags) {
@@ -672,7 +702,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 dir_fd = root_fd;
 
         bool append_trail_slash = false;
-        if (!isempty(path) && ENDSWITH_SET(path, "/", "/.")) {
+        if (chase_trailing_slash(path)) {
                 flags |= CHASE_MUST_BE_DIRECTORY;
                 if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
                         append_trail_slash = true;
@@ -1465,15 +1495,24 @@ int chase_and_open(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
+        /* Same as chaseat(): a trailing slash asks for a directory. Check before creating anything. */
+        if (chase_trailing_slash(path)) {
+                r = chase_open_check_directory(chase_flags, open_flags, -EBADSLT);
+                if (r < 0)
+                        return r;
+        }
+
         if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
             !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
+        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
+
+        bool directory = chase_strip_trailing_slash(p);
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
@@ -1486,16 +1525,29 @@ int chase_and_open(
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
                 }
+
+                if (directory && open_name) {
+                        /* A slash in the path was checked above, this one is from a symlink target */
+                        r = chase_open_check_directory(chase_flags, open_flags, -ENOTDIR);
+                        if (r < 0)
+                                return r;
+
+                        chase_flags |= CHASE_MUST_BE_DIRECTORY;
+                }
         }
 
-        r = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        if (fd < 0)
+                return fd;
 
-        if (ret_path)
+        if (ret_path) {
+                if (directory && FLAGS_SET(chase_flags, CHASE_TRAIL_SLASH) && !strextend(&p, "/"))
+                        return -ENOMEM;
+
                 *ret_path = TAKE_PTR(p);
+        }
 
-        return r;
+        return TAKE_FD(fd);
 }
 
 int chase_and_opendir(const char *path, const char *root, ChaseFlags chase_flags, char **ret_path, DIR **ret_dir) {
@@ -1685,17 +1737,26 @@ int chase_and_openat(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
+        /* Same as chaseat(): a trailing slash asks for a directory. Check before creating anything. */
+        if (chase_trailing_slash(path)) {
+                r = chase_open_check_directory(chase_flags, open_flags, -EBADSLT);
+                if (r < 0)
+                        return r;
+        }
+
         if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
             !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        ChaseFlags flags = chase_flags;
+        ChaseFlags flags = chase_flags|CHASE_TRAIL_SLASH;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
         r = chaseat(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
+
+        bool directory = chase_strip_trailing_slash(p);
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
@@ -1708,16 +1769,29 @@ int chase_and_openat(
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
                 }
+
+                if (directory && open_name) {
+                        /* A slash in the path was checked above, this one is from a symlink target */
+                        r = chase_open_check_directory(chase_flags, open_flags, -ENOTDIR);
+                        if (r < 0)
+                                return r;
+
+                        chase_flags |= CHASE_MUST_BE_DIRECTORY;
+                }
         }
 
-        r = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        if (fd < 0)
+                return fd;
 
-        if (ret_path)
+        if (ret_path) {
+                if (directory && FLAGS_SET(chase_flags, CHASE_TRAIL_SLASH) && !strextend(&p, "/"))
+                        return -ENOMEM;
+
                 *ret_path = TAKE_PTR(p);
+        }
 
-        return r;
+        return TAKE_FD(fd);
 }
 
 int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags, char **ret_path, DIR **ret_dir) {
