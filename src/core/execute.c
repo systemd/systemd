@@ -16,6 +16,7 @@
 #include "capability-list.h"
 #include "capability-util.h"
 #include "cgroup-setup.h"
+#include "chase.h"
 #include "coredump-util.h"
 #include "cpu-set-util.h"
 #include "creds-util.h"
@@ -3127,6 +3128,36 @@ void exec_directory_sort(ExecDirectory *d) {
                                 d->items[i].flags |= EXEC_DIRECTORY_ONLY_CREATE;
                                 break;
                         }
+}
+
+int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, bool *ret_existing) {
+        _cleanup_free_ char *name = NULL;
+        _cleanup_close_ int pfd = -EBADF;
+        int r;
+
+        assert(parent_fd >= 0);
+        assert(path);
+        assert(ret_existing);
+
+        if (!path_is_safe(path))
+                return -EINVAL;
+
+        /* Pin the parent without following service-controlled links. Create the final directory
+         * separately: it has its own mode and the caller needs to know whether it already existed. */
+        pfd = chase_and_open_parent_at(parent_fd, parent_fd, path, CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755_LABEL, &name);
+        if (pfd < 0)
+                return pfd;
+
+        r = mkdirat_label(pfd, name, mode, /* label_context= */ NULL);
+        if (r < 0 && r != -EEXIST)
+                return r;
+
+        int fd = xopenat(pfd, name, O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd < 0)
+                return fd;
+
+        *ret_existing = r == -EEXIST;
+        return fd;
 }
 
 ExecCleanMask exec_clean_mask_from_string(const char *s) {
