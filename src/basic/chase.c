@@ -1020,6 +1020,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 if (child < 0)
                                         return child;
                         } else if (FLAGS_SET(flags, CHASE_PARENT) && last) {
+                                if (FLAGS_SET(flags, CHASE_REFUSE_DANGLING) && chase_frames_in_symlink(&frames))
+                                        return -ELOOP;
+
                                 if (!path_extend(&done, first))
                                         return -ENOMEM;
 
@@ -1524,8 +1527,14 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        /* The type of the last component is checked when opening it */
-        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
+        /* The type of the last component is checked when opening it. Like open(), O_CREAT|O_EXCL doesn't
+         * follow a symlink there, and O_CREAT through a dangling one is refused in the walk itself. */
+        ChaseFlags extra = 0;
+        if (FLAGS_SET(open_flags, O_CREAT|O_EXCL))
+                extra = CHASE_NOFOLLOW;
+        else if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags, CHASE_PARENT))
+                extra = CHASE_REFUSE_DANGLING;
+        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|extra|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1768,9 +1777,15 @@ int chase_and_openat(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
+        /* Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end, and O_CREAT through a dangling
+         * one is refused in the walk itself */
         ChaseFlags flags = chase_flags|CHASE_TRAIL_SLASH;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
+        if (FLAGS_SET(open_flags, O_CREAT|O_EXCL))
+                flags |= CHASE_NOFOLLOW;
+        else if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags, CHASE_PARENT))
+                flags |= CHASE_REFUSE_DANGLING;
         r = chaseat(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;

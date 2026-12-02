@@ -44,6 +44,8 @@ typedef enum ChaseFlags {
         CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
         CHASE_MKDIR_DANGLING     = 1 << 21, /* With CHASE_MKDIR_0755, also create missing directories in the
                                              * target of a dangling symlink. */
+        CHASE_REFUSE_DANGLING    = 1 << 22, /* With CHASE_PARENT, fail with -ELOOP if the path ends in a dangling
+                                             * symlink, i.e. the missing last component is part of its target. */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);
