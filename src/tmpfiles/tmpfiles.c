@@ -3054,6 +3054,61 @@ static int create_symlink(Context *c, Item *i) {
 typedef int (*action_t)(Context *c, Item *i, const char *path, CreationMode creation);
 typedef int (*fdaction_t)(Context *c, Item *i, int fd, const char *path, const struct stat *st, CreationMode creation);
 
+/* Every level holds a DIR and the depth of a tree is up to whoever owns it, hence don't go deeper than a tree
+ * can be whose paths fit into PATH_MAX */
+#define ITEM_DO_DEPTH_MAX 2048U
+
+typedef struct ItemDoDir {
+        DIR *dir;
+        size_t path_len;        /* length of the directory's path in the path buffer */
+        int r;
+        bool done;              /* no more entries are read from it */
+} ItemDoDir;
+
+static void item_do_dir_array_free(ItemDoDir *dirs, size_t n) {
+        FOREACH_ARRAY(d, dirs, n)
+                safe_closedir(d->dir);
+
+        free(dirs);
+}
+
+static void item_do_one(
+                ItemDoDir *d,
+                Context *c,
+                Item *i,
+                int fd,
+                const char *path,
+                CreationMode creation,
+                fdaction_t action) {
+
+        _unused_ _cleanup_close_ int fd_close = fd; /* take possession */
+        struct stat st;
+
+        assert(d);
+        assert(fd >= 0);
+
+        /* Applies the action and stores the result in the stack entry, together with the directory opened for
+         * reading its entries if this is one */
+
+        d->dir = NULL;
+
+        if (fstat(fd, &st) < 0) {
+                d->r = log_error_errno(errno, "fstat() on file failed: %m");
+                return;
+        }
+
+        /* This returns the first error we run into, but nevertheless tries to go on */
+        d->r = action(c, i, fd, path, &st, creation);
+
+        if (S_ISDIR(st.st_mode)) {
+                /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
+                 * reading the directory content. */
+                d->dir = opendir(FORMAT_PROC_FD_PATH(fd));
+                if (!d->dir)
+                        RET_GATHER(d->r, log_error_errno(errno, "Failed to opendir() '%s': %m", FORMAT_PROC_FD_PATH(fd)));
+        }
+}
+
 static int item_do(
                 Context *c,
                 Item *i,
@@ -3062,8 +3117,11 @@ static int item_do(
                 CreationMode creation,
                 fdaction_t action) {
 
-        struct stat st;
+        ItemDoDir *dirs = NULL;
+        size_t n_dirs = 0;
         int r;
+
+        CLEANUP_ARRAY(dirs, n_dirs, item_do_dir_array_free);
 
         assert(c);
         assert(i);
@@ -3071,53 +3129,88 @@ static int item_do(
         assert(path);
         assert(action);
 
-        if (fstat(fd, &st) < 0) {
-                r = log_error_errno(errno, "fstat() on file failed: %m");
-                goto finish;
+        /* Takes ownership of fd. Walks the tree with a stack of directories and a single path buffer, and
+         * merges the results like a recursion would. */
+
+        _cleanup_free_ char *p = strdup(path);
+        if (!p) {
+                safe_close(fd);
+                return log_oom();
+        }
+        size_t n = strlen(p);
+
+        ItemDoDir d = { .path_len = n };
+        item_do_one(&d, c, i, fd, p, creation, action);
+        if (!d.dir)
+                return d.r;
+
+        if (!GREEDY_REALLOC(dirs, 1)) {
+                safe_closedir(d.dir);
+                return log_oom();
         }
 
-        /* This returns the first error we run into, but nevertheless tries to go on */
-        r = action(c, i, fd, path, &st, creation);
+        dirs[n_dirs++] = d;
 
-        if (S_ISDIR(st.st_mode)) {
-                _cleanup_closedir_ DIR *d = NULL;
+        for (;;) {
+                ItemDoDir *top = dirs + n_dirs - 1;
+                struct dirent *de;
 
-                /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
-                 * reading the directory content. */
-                d = opendir(FORMAT_PROC_FD_PATH(fd));
-                if (!d) {
-                        RET_GATHER(r, log_error_errno(errno, "Failed to opendir() '%s': %m", FORMAT_PROC_FD_PATH(fd)));
-                        goto finish;
+                /* Drop the name of the previous entry */
+                n = top->path_len;
+                p[n] = 0;
+
+                de = top->done ? NULL : readdir_ensure_type(top->dir);
+                if (!de) {
+                        if (!top->done && errno > 0)
+                                RET_GATHER(top->r, -errno);
+
+                        r = top->r;
+                        safe_closedir(top->dir);
+                        n_dirs--;
+
+                        if (n_dirs == 0)
+                                return r;
+
+                        RET_GATHER(dirs[n_dirs - 1].r, r);
+                        continue;
                 }
 
-                FOREACH_DIRENT_ALL(de, d, RET_GATHER(r, -errno); goto finish) {
-                        _cleanup_close_ int de_fd = -EBADF;
-                        _cleanup_free_ char *de_path = NULL;
+                if (dot_or_dot_dot(de->d_name))
+                        continue;
 
-                        if (dot_or_dot_dot(de->d_name))
-                                continue;
-
-                        de_fd = xopenat(fd, de->d_name, O_NOFOLLOW|O_PATH);
-                        if (de_fd < 0) {
-                                if (de_fd != -ENOENT)
-                                        RET_GATHER(r, log_error_errno(de_fd, "Failed to open file '%s': %m", de->d_name));
-                                continue;
-                        }
-
-                        de_path = path_join(path, de->d_name);
-                        if (!de_path) {
-                                r = log_oom();
-                                goto finish;
-                        }
-
-                        /* Pass ownership of dirent fd over */
-                        RET_GATHER(r, item_do(c, i, TAKE_FD(de_fd), de_path, CREATION_EXISTING, action));
+                _cleanup_close_ int de_fd = xopenat(dirfd(top->dir), de->d_name, O_NOFOLLOW|O_PATH);
+                if (de_fd < 0) {
+                        if (de_fd != -ENOENT)
+                                RET_GATHER(top->r, log_error_errno(de_fd, "Failed to open file '%s': %m", de->d_name));
+                        continue;
                 }
+
+                if (path_buffer_append(&p, &n, de->d_name) < 0 || !GREEDY_REALLOC(dirs, n_dirs + 1)) {
+                        top = dirs + n_dirs - 1;
+                        top->r = log_oom();
+                        top->done = true;
+                        continue;
+                }
+
+                /* Pass ownership of dirent fd over */
+                ItemDoDir child = { .path_len = n };
+                item_do_one(&child, c, i, TAKE_FD(de_fd), p, CREATION_EXISTING, action);
+                if (!child.dir) {
+                        RET_GATHER(dirs[n_dirs - 1].r, child.r);
+                        continue;
+                }
+
+                if (n_dirs >= ITEM_DO_DEPTH_MAX) {
+                        safe_closedir(child.dir);
+                        RET_GATHER(child.r, log_error_errno(SYNTHETIC_ERRNO(E2BIG),
+                                                            "Not descending into '%s', it is already %u levels below '%s'.",
+                                                            p, ITEM_DO_DEPTH_MAX, path));
+                        RET_GATHER(dirs[n_dirs - 1].r, child.r);
+                        continue;
+                }
+
+                dirs[n_dirs++] = child;
         }
-
-finish:
-        safe_close(fd);
-        return r;
 }
 
 static int glob_item(Context *c, Item *i, action_t action) {
