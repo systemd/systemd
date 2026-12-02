@@ -6,7 +6,6 @@ shared_sources = files(
         'apparmor-util.c',
         'ask-password-agent.c',
         'ask-password-api.c',
-        'async.c',
         'barrier.c',
         'base-filesystem.c',
         'battery-util.c',
