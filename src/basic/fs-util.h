@@ -17,6 +17,7 @@ int rmdir_parents(const char *path, const char *stop);
 
 int rename_noreplace(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
 
+int readlinkat_append(int fd, const char *p, char **buf, size_t *len);
 int readlinkat_malloc(int fd, const char *p, char **ret);
 static inline int readlink_malloc(const char *p, char **ret) {
         return readlinkat_malloc(AT_FDCWD, p, ret);
