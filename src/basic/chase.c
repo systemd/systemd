@@ -1509,7 +1509,8 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|chase_flags)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        /* The type of the last component is checked when opening it */
+        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
