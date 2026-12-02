@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Match format: fingerprint:usb:<idVendor>:<idProduct>:<DMI modalias>
+#
+# Set ID_FINGERPRINT_READER_COVERED_BY_LID to 1 if the closed lid covers
+# the reader or 0 if it remains accessible. Omit it if the location is unknown.
+
+# Lenovo ThinkPad T14 Gen 5, type 21MC: reader in the power button
+fingerprint:usb:06cb:00f9:dmi:*:svnLENOVO:pn21MC*:pvrThinkPadT14Gen5:*
+ ID_FINGERPRINT_READER_COVERED_BY_LID=1

@@ -28,6 +28,7 @@ rules = [
                '61-block-hwdb.rules',
                '65-integration.rules',
                '70-camera.rules',
+               '70-fingerprint-reader.rules',
                '70-joystick.rules',
                '70-mouse.rules',
                '70-touchpad.rules',

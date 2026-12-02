@@ -24,6 +24,7 @@ hwdb_files_test = files(
         '60-autosuspend-fingerprint-reader.hwdb',
         '60-block.hwdb',
         '60-evdev.hwdb',
+        '60-fingerprint-reader.hwdb',
         '60-input-id.hwdb',
         '60-keyboard.hwdb',
         '60-seat.hwdb',
