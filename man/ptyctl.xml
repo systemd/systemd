@@ -143,6 +143,15 @@
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
 
+      <varlistentry>
+        <term><option>--kiosk</option></term>
+        <term><option>-k</option></term>
+
+        <listitem><para>Do not allow the disconnect sequence, take over the current terminal.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
+      </varlistentry>
+
       <xi:include href="standard-options.xml" xpointer="no-ask-password"/>
       <xi:include href="standard-options.xml" xpointer="help"/>
       <xi:include href="standard-options.xml" xpointer="version"/>
