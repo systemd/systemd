@@ -476,6 +476,53 @@ TEST(cg_kill_recursive_deep) {
         ASSERT_ERROR(cg_path_open(top), ENOENT);
 }
 
+TEST(cg_kill_threaded) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef pid = PIDREF_NULL;
+        _cleanup_fclose_ FILE *f = NULL;
+        siginfo_t si;
+        pid_t p;
+        int r;
+
+        _cleanup_free_ char *here = NULL;
+        ASSERT_OK(cg_pid_get_path_shifted(/* pid= */ 0, /* cached_root= */ NULL, &here));
+
+        _cleanup_free_ char *top = ASSERT_NOT_NULL(path_simplify(path_join(here, "/test-kill-threaded"))),
+                            *threaded = ASSERT_NOT_NULL(path_join(top, "threaded"));
+
+        (void) cg_trim(top, /* delete_root= */ true);
+
+        r = cg_create(threaded);
+        if (ERRNO_IS_NEG_FS_WRITE_REFUSED(r) || r == -ENOENT)
+                return (void) log_tests_skipped_errno(r, "%s: Failed to create cgroup %s", __func__, threaded);
+        ASSERT_OK_EQ(r, 1);
+
+        r = cg_set_attribute(threaded, "cgroup.type", "threaded");
+        if (r == -EOPNOTSUPP) {
+                (void) cg_trim(top, /* delete_root= */ true);
+                return (void) log_tests_skipped_errno(r, "%s: Cannot make cgroup %s threaded", __func__, threaded);
+        }
+        ASSERT_OK(r);
+
+        /* The process is listed in top, the threaded domain. Reading cgroup.procs of the threaded cgroup
+         * fails, which counts as the threaded cgroup not having processes of its own. */
+        fork_frozen_into(threaded, &pid);
+
+        ASSERT_OK(cg_enumerate_processes(threaded, &f));
+        ASSERT_ERROR(cg_read_pid(f, &p, /* flags= */ 0), EOPNOTSUPP);
+
+        ASSERT_OK_ZERO(cg_kill(threaded, /* sig= */ 0, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL));
+        ASSERT_OK_EQ(cg_kill(top, /* sig= */ 0, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL), 1);
+        ASSERT_OK_EQ(cg_kill_recursive(top, /* sig= */ 0, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL), 1);
+
+        ASSERT_OK_EQ(cg_kill_recursive(top, SIGKILL, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL), 1);
+        ASSERT_OK(pidref_wait_for_terminate(&pid, &si));
+        ASSERT_EQ(si.si_code, CLD_KILLED);
+        ASSERT_EQ(si.si_status, SIGKILL);
+        pidref_done(&pid);
+
+        ASSERT_OK(cg_trim(top, /* delete_root= */ true));
+}
+
 TEST(cg_pin_attribute) {
         if (running_in_chroot() > 0)
                 return (void) log_tests_skipped("running in chroot");
