@@ -9,8 +9,10 @@
 #include "mkdir.h"
 #include "path-util.h"
 #include "process-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
+#include "string-util.h"
 #include "strv.h"
 #include "tests.h"
 #include "time-util.h"
@@ -382,6 +384,32 @@ TEST(mkdirat_parents_label_path) {
         /* Paths that aren't normalized are passed on as they are */
         ASSERT_OK(mkdirat_parents_internal(tfd, "k//l/./m/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
         assert_created(tp, STRV_MAKE("k", "k//l", "k//l/./m"));
+}
+
+TEST(mkdir_p_deep) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *p = NULL, *q = NULL, *e = NULL, *cwd = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        /* rm_rf() keeps an fd per level open */
+        (void) rlimit_nofile_bump(-1);
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* As deep as PATH_MAX allows for a relative path */
+        ASSERT_NOT_NULL(p = strrep("d/", 2000));
+        ASSERT_NOT_NULL(q = strrep("d/", 1999));
+        ASSERT_NOT_NULL(e = strrep("e/", 2000));
+
+        ASSERT_OK_ZERO(mkdirat_parents(tfd, p, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, q, /* follow= */ false));
+        ASSERT_ERROR(is_dir_at(tfd, p, /* follow= */ false), ENOENT);
+
+        ASSERT_OK(safe_getcwd(&cwd));
+        ASSERT_OK_ERRNO(fchdir(tfd));
+        ASSERT_OK(mkdir_p(e, 0755));
+        ASSERT_OK_ERRNO(chdir(cwd));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, e, /* follow= */ false));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
