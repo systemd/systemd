@@ -3103,9 +3103,11 @@ static void item_do_one(
         if (S_ISDIR(st.st_mode)) {
                 /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
                  * reading the directory content. */
-                d->dir = opendir(FORMAT_PROC_FD_PATH(fd));
+                _cleanup_close_ int dfd = fd_reopen(fd, O_RDONLY|O_DIRECTORY);
+                if (dfd >= 0)
+                        d->dir = take_fdopendir(&dfd);
                 if (!d->dir)
-                        RET_GATHER(d->r, log_error_errno(errno, "Failed to opendir() '%s': %m", FORMAT_PROC_FD_PATH(fd)));
+                        RET_GATHER(d->r, log_error_errno(dfd < 0 ? dfd : -errno, "Failed to open directory '%s': %m", path));
         }
 }
 
