@@ -24,7 +24,7 @@
  * CHASE_NO_SYNC is included here because the shortcut paths use fstat(). Since fstat() cannot pass
  * AT_STATX_DONT_SYNC, it would still synchronize with the server and potentially block. By forcing the
  * slow path, we guarantee that chase_statx() is used, where the flag is honored.
- * 
+ *
  * Notably, the following are *not* listed here:
  *   - CHASE_TRIGGER_AUTOFS: plain open() already triggers automounts, and O_PATH shortcuts can use
  *     XO_TRIGGER_AUTOMOUNT to tell xopenat_full() to use open_tree() instead.
