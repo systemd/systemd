@@ -45,6 +45,9 @@
 #define CHASE_MUST_BE_ANY \
         (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)
 
+/* How many fds to the directories we came from to keep at most, see ChaseLevel */
+#define CHASE_LEVEL_FDS_MAX 64U
+
 static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
         int statx_flags = 0;
 
@@ -382,6 +385,95 @@ static int chase_frames_rest(const ChaseFrames *f, char **ret) {
         return 0;
 }
 
+/* The directories we descended from, to return to on "..". Under a root boundary we keep fds to the first
+ * CHASE_LEVEL_FDS_MAX of them, and check that ".." still leads to the others. */
+typedef struct ChaseLevel {
+        int fd;
+        struct statx stx;
+        size_t done_len;        /* length of "done" while we were in the directory */
+} ChaseLevel;
+
+typedef struct ChaseLevels {
+        ChaseLevel *levels;
+        size_t n;
+} ChaseLevels;
+
+static void chase_levels_clear(ChaseLevels *l) {
+        assert(l);
+
+        FOREACH_ARRAY(i, l->levels, l->n)
+                safe_close(i->fd);
+        l->n = 0;
+}
+
+static void chase_levels_done(ChaseLevels *l) {
+        assert(l);
+
+        chase_levels_clear(l);
+        l->levels = mfree(l->levels);
+}
+
+static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, size_t done_len) {
+        assert(l);
+        assert(stx);
+
+        /* Takes ownership of fd, also on failure */
+        if (!GREEDY_REALLOC(l->levels, l->n + 1)) {
+                safe_close(fd);
+                return -ENOMEM;
+        }
+
+        l->levels[l->n++] = (ChaseLevel) {
+                .fd = fd,
+                .stx = *stx,
+                .done_len = done_len,
+        };
+
+        return 0;
+}
+
+static void chase_done_truncate(char **done, size_t len) {
+        assert(done);
+
+        if (len == 0)
+                *done = mfree(*done);
+        else {
+                assert(*done);
+                assert(len <= strlen(*done));
+                (*done)[len] = 0;
+        }
+}
+
+static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags flags, struct statx *ret_stx) {
+        _cleanup_close_ int fd_parent = -EBADF;
+        bool held = up && up->fd >= 0;
+        int r;
+
+        assert(fd >= 0);
+        assert(ret_stx);
+
+        /* Under a root boundary we go back to the directory we came from, rather than to what ".." refers to now:
+         * the latter is outside of the root if a directory we walked through was moved out of it meanwhile. That
+         * is only possible below the directory we started from, above it we can only use what ".." is now. */
+        if (held)
+                fd_parent = TAKE_FD(up->fd);
+        else {
+                fd_parent = xopenat(fd, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                if (fd_parent < 0)
+                        return fd_parent;
+        }
+
+        r = chase_statx(fd_parent, flags, ret_stx);
+        if (r < 0)
+                return r;
+
+        if (boundary && up && !held && !(statx_inode_same(ret_stx, &up->stx) && statx_mount_same(ret_stx, &up->stx)))
+                return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
+                                       "\"..\" doesn't lead back to the directory we came from, refusing.");
+
+        return TAKE_FD(fd_parent);
+}
+
 int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **ret_path, int *ret_fd) {
         int r;
 
@@ -610,6 +702,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 .frames[0].next = path,
                 .n = 1,
         };
+        _cleanup_(chase_levels_done) ChaseLevels levels = {};
 
         bool exists = true;
         for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
@@ -636,9 +729,12 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                 /* Two dots? Then chop off the last bit of what we already found out. */
                 if (streq(first, "..")) {
-                        _cleanup_free_ char *parent = NULL;
                         _cleanup_close_ int fd_parent = -EBADF;
                         struct statx stx_parent;
+
+                        /* Like any other component ".." can only be looked up in a directory */
+                        if (!S_ISDIR(stx.stx_mode))
+                                return -ENOTDIR;
 
                         /* If we already are at the top, then going up will not change anything. This is
                          * in-line with how the kernel handles this. We check this both by path and by
@@ -649,8 +745,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                          *
                          * The path-based fast path is only valid when the caller started at the root fd:
                          * otherwise 'done' being empty just means we haven't descended past the starting
-                         * dir_fd, not that we're at the chroot boundary. */
-                        if (root_fd != XAT_FDROOT) {
+                         * dir_fd, not that we're at the chroot boundary. Once we descended from the
+                         * starting directory we can't be at the top, see below. */
+                        if (levels.n == 0 && root_fd != XAT_FDROOT) {
                                 bool is_root = root_fd == dir_fd && empty_or_root(done);
                                 if (!is_root) {
                                         r = chase_statx_is_root(&stx, &root_stx);
@@ -666,18 +763,17 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        fd_parent = xopenat(fd, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                        ChaseLevel *up = levels.n > 0 ? levels.levels + levels.n - 1 : NULL;
+                        bool held = up && up->fd >= 0;
+
+                        fd_parent = chase_open_dotdot(fd, up, root_fd != XAT_FDROOT, flags, &stx_parent);
                         if (fd_parent < 0)
                                 return fd_parent;
-
-                        r = chase_statx(fd_parent, flags, &stx_parent);
-                        if (r < 0)
-                                return r;
 
                         /* If we opened the same directory, that _may_ indicate that we're at the host root
                          * directory. Let's confirm that in more detail with dir_fd_is_root(). And if so,
                          * going up won't change anything. */
-                        if (statx_inode_same(&stx_parent, &stx)) {
+                        if (!held && statx_inode_same(&stx_parent, &stx)) {
                                 r = dir_fd_is_root(fd);
                                 if (r < 0)
                                         return r;
@@ -688,21 +784,11 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        r = path_extract_directory(done, &parent);
-                        if (r >= 0) {
-                                assert(!need_absolute || path_is_absolute(parent));
-                                free_and_replace(done, parent);
-                        } else if (r == -EDESTADDRREQ) {
-                                /* 'done' contains filename only (i.e. no slash). */
-                                assert(!need_absolute);
-                                done = mfree(done);
-                        } else if (r == -EADDRNOTAVAIL) {
-                                /* 'done' is "/". This branch should already be handled above via the
-                                 * is_root check. */
-                                assert_not_reached();
-                        } else if (r == -EINVAL) {
-                                /* 'done' is empty (we haven't descended past the starting dir_fd yet), or
-                                 * ends with '..'. In both cases we're traversing above the starting point
+                        if (levels.n > 0) {
+                                levels.n--;
+                                chase_done_truncate(&done, levels.levels[levels.n].done_len);
+                        } else {
+                                /* We haven't descended past the starting dir_fd yet, or already went above it
                                  * (valid when root_fd is XAT_FDROOT, or when dir_fd was below root_fd to
                                  * start with), so record another '..' in 'done'. */
                                 assert(!need_absolute);
@@ -712,8 +798,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                                 if (!path_extend(&done, ".."))
                                         return -ENOMEM;
-                        } else
-                                return r;
+                        }
 
                         if (FLAGS_SET(flags, CHASE_STEP))
                                 goto chased_one;
@@ -753,13 +838,13 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         break;
                                 }
 
-                                fd_grandparent = xopenat(fd_parent, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                                fd_grandparent = chase_open_dotdot(fd_parent,
+                                                                   levels.n > 0 ? levels.levels + levels.n - 1 : NULL,
+                                                                   root_fd != XAT_FDROOT,
+                                                                   flags,
+                                                                   &stx_grandparent);
                                 if (fd_grandparent < 0)
                                         return fd_grandparent;
-
-                                r = chase_statx(fd_grandparent, flags, &stx_grandparent);
-                                if (r < 0)
-                                        return r;
 
                                 if (FLAGS_SET(flags, CHASE_SAFE)) {
                                         r = statx_unsafe_transition(&stx_parent, &stx_grandparent);
@@ -886,6 +971,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 r = free_and_strdup(&done, need_absolute ? "/" : NULL);
                                 if (r < 0)
                                         return r;
+
+                                chase_levels_clear(&levels);
                         }
 
                         /* Walk the target next, but remain in the current directory */
@@ -902,6 +989,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return r;
 
                 /* If this is not a symlink, then let's just add the name we read to what we already verified. */
+                size_t done_len = strlen_ptr(done);
                 if (!path_extend(&done, first))
                         return -ENOMEM;
 
@@ -909,6 +997,11 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         break;
 
                 /* And iterate again, but go one directory further down. */
+                bool hold = root_fd != XAT_FDROOT && levels.n < CHASE_LEVEL_FDS_MAX;
+                r = chase_levels_push(&levels, hold ? TAKE_FD(fd) : -EBADF, &stx, done_len);
+                if (r < 0)
+                        return r;
+
                 stx = stx_child;
                 close_and_replace(fd, child);
         }
