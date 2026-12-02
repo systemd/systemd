@@ -9,6 +9,7 @@
 #include "capability-util.h"
 #include "chase.h"
 #include "dirent-util.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
@@ -2563,6 +2564,131 @@ TEST(chase_and_unlink_trailing_slash) {
         ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/./", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
         ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/.//", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
         ASSERT_OK_ERRNO(fstatat(tfd, "dir", &st, AT_SYMLINK_NOFOLLOW));
+}
+
+static uint64_t test_rand(uint64_t *state) {
+        /* xorshift64, so that a failing seed reproduces */
+        uint64_t x = *state;
+
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+
+        return (*state = x);
+}
+
+static char* random_path(uint64_t *state, bool absolute) {
+        static const char *const tokens[] = { "a", "b", "c", "..", ".", "" };
+        _cleanup_free_ char *s = NULL;
+
+        if (absolute)
+                ASSERT_NOT_NULL(s = strdup("/"));
+
+        for (unsigned n = 1 + test_rand(state) % 5; n > 0; n--)
+                ASSERT_NOT_NULL(strextend_with_separator(&s, "/", tokens[test_rand(state) % ELEMENTSOF(tokens)]));
+
+        if (test_rand(state) % 4 == 0)
+                ASSERT_NOT_NULL(strextend(&s, "/"));
+
+        if (isempty(s))
+                ASSERT_OK(free_and_strdup(&s, "."));
+
+        return TAKE_PTR(s);
+}
+
+static void make_random_tree(int dir_fd, unsigned depth, uint64_t *state) {
+        FOREACH_STRING(name, "a", "b", "c") {
+                uint64_t k = test_rand(state) % 5;
+
+                if (k == 1)
+                        ASSERT_OK(write_string_file_at(dir_fd, name, "x", WRITE_STRING_FILE_CREATE));
+                else if (k == 2) {
+                        _cleanup_close_ int fd = -EBADF;
+
+                        ASSERT_OK_ERRNO(mkdirat(dir_fd, name, 0755));
+                        if (depth < 3) {
+                                fd = ASSERT_OK(xopenat(dir_fd, name, O_PATH|O_DIRECTORY));
+                                make_random_tree(fd, depth + 1, state);
+                        }
+                } else if (k >= 3) {
+                        _cleanup_free_ char *target = random_path(state, /* absolute= */ k == 4);
+
+                        ASSERT_OK_ERRNO(symlinkat(target, dir_fd, name));
+                }
+        }
+}
+
+static void test_chaseat_matches_openat2_one(int root_fd, const char *path, ChaseFlags flags, uint64_t seed) {
+        _cleanup_close_ int fd = -EBADF, fd2 = -EBADF;
+        _cleanup_free_ char *p = NULL;
+        struct open_how how = {
+                .flags = O_PATH|O_CLOEXEC|(FLAGS_SET(flags, CHASE_NOFOLLOW) ? O_NOFOLLOW : 0),
+                .resolve = RESOLVE_IN_ROOT|RESOLVE_NO_MAGICLINKS,
+        };
+        int r, r2;
+
+        log_debug("/* %s(seed=%" PRIu64 ", path=%s, flags=%x) */", __func__, seed, path, (unsigned) flags);
+
+        /* Asking for the path forces the userspace walk */
+        r = chaseat(root_fd, root_fd, path, flags, &p, &fd);
+
+        /* EAGAIN: something was renamed or mounted meanwhile. ELOOP where the loop succeeded: the kernel counts
+         * the links of a lookup it has to restart again, so try once more. */
+        for (unsigned n_tries = 1;; n_tries++) {
+                fd2 = openat2(root_fd, path, &how, sizeof(how));
+                if (fd2 >= 0)
+                        break;
+                if (errno == EAGAIN)
+                        continue;
+                if (errno == ELOOP && r >= 0 && n_tries < 10)
+                        continue;
+                break;
+        }
+        r2 = fd2 < 0 ? -errno : 0;
+
+        if (r < 0 || r2 < 0) {
+                if (r != r2)
+                        log_error("seed=%" PRIu64 " path=%s flags=%x: chaseat() %i, openat2() %i",
+                                  seed, path, (unsigned) flags, r, r2);
+                ASSERT_EQ(r, r2);
+                return;
+        }
+
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, fd2));
+}
+
+TEST(chaseat_matches_openat2) {
+        /* Resolve random paths in random trees of files, directories and symlinks (relative, absolute,
+         * dangling, looping, with "..") with the userspace walk and with openat2(RESOLVE_IN_ROOT). Both must
+         * end up at the same inode or fail the same way. */
+        struct open_how how = {
+                .flags = O_PATH|O_CLOEXEC,
+                .resolve = RESOLVE_IN_ROOT,
+        };
+        _cleanup_close_ int probe_fd = openat2(AT_FDCWD, ".", &how, sizeof(how));
+        if (probe_fd < 0 && (ERRNO_IS_NOT_SUPPORTED(errno) || ERRNO_IS_PRIVILEGE(errno)))
+                return (void) log_tests_skipped_errno(errno, "openat2() not available");
+        ASSERT_OK_ERRNO(probe_fd);
+
+        for (uint64_t seed = 1; seed <= 25; seed++) {
+                _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+                _cleanup_close_ int tfd = -EBADF;
+                uint64_t state = seed;
+
+                tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+                make_random_tree(tfd, /* depth= */ 0, &state);
+
+                for (unsigned i = 0; i < 500; i++) {
+                        _cleanup_free_ char *p = random_path(&state, /* absolute= */ test_rand(&state) % 2);
+
+                        test_chaseat_matches_openat2_one(tfd, p, /* flags= */ 0, seed);
+
+                        /* The kernel follows a final symlink before a trailing slash even with O_NOFOLLOW, we
+                         * don't */
+                        if (!ENDSWITH_SET(p, "/", "/."))
+                                test_chaseat_matches_openat2_one(tfd, p, CHASE_NOFOLLOW, seed);
+                }
+        }
 }
 
 static int intro(void) {
