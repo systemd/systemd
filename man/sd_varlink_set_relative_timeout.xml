@@ -18,7 +18,7 @@
   <refnamediv>
     <refname>sd_varlink_set_relative_timeout</refname>
 
-    <refpurpose>Set method call time-out</refpurpose>
+    <refpurpose>Set method call and connection time-out</refpurpose>
   </refnamediv>
 
   <refsynopsisdiv>
@@ -38,14 +38,28 @@
     <title>Description</title>
 
     <para><function>sd_varlink_set_relative_timeout()</function> sets the relative timeout in µs to enforce
-    on Varlink method calls. A default time-out of 45s (currently) applies, which may be changed with this
-    call. Set to <constant>UINT64_MAX</constant> to disable the time-out, and to 0 to revert to revert back
-    to the default time-out. The time-out begins whenever a method call is started, and if no response is
-    received by the time the time-out elapses a synthetic <constant>io.systemd.TimedOut</constant> error is
-    raised as client-generated reply to the method call.</para>
+    on a Varlink connection. A default time-out of 45s (currently) applies, which may be changed with this
+    call. Set to <constant>UINT64_MAX</constant> to disable the time-out, and to 0 to revert back to the
+    default time-out.</para>
+
+    <para>On client connections, the time-out applies to method calls. The time-out begins whenever a method
+    call is started, and if no response is received by the time the time-out elapses a synthetic
+    <constant>io.systemd.TimedOut</constant> error is raised as client-generated reply to the method call.
+    Replies that do not complete the method call (see
+    <function>sd_varlink_observe()</function>) do not extend the time-out.</para>
 
     <para>This call is particularly useful for method calls issued via
     <function>sd_varlink_observe()</function> that shall remain open continuously for a long time.</para>
+
+    <para>On server connections, the time-out applies while no method call is in progress. If the client
+    does not send its next method call before the time-out elapses, the connection is closed. The time-out
+    begins when the connection is established, when the server sends a reply, and when the client starts
+    sending a method call. A method call that the client started sending has to be received completely
+    before the time-out elapses. The time-out does not apply while the server processes a method call,
+    i.e. until it sent the final reply. If the server was created with
+    <constant>SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS</constant> (see
+    <citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry>),
+    idle connections are not closed, but incomplete method calls are still subject to the time-out.</para>
   </refsect1>
 
   <refsect1>
@@ -73,7 +87,8 @@
 
   <refsect1>
     <title>History</title>
-    <para><function>sd_varlink_set_relative_timeout()</function> was added in version 257.</para>
+    <para><function>sd_varlink_set_relative_timeout()</function> was added in version 257. The time-out
+    applies to server connections since version 263.</para>
   </refsect1>
 
   <refsect1>
@@ -82,6 +97,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 
