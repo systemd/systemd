@@ -374,6 +374,8 @@ static int relabel_cb(
                 const struct statx *sx,
                 void *userdata) {
 
+        assert(de); /* We don't use RECURSE_DIR_TOPLEVEL */
+
         switch (event) {
 
         case RECURSE_DIR_LEAVE:
@@ -392,7 +394,7 @@ static int relabel_cb(
 
         default:
                 /* Otherwise, label it, even if we had trouble stat()ing it and similar. SELinux can figure this out */
-                (void) label_fix(path, /* flags= */ 0);
+                (void) label_fix_full(dir_fd, de->d_name, path, /* flags= */ 0, /* label_context= */ NULL);
                 return RECURSE_DIR_CONTINUE;
         }
 }
