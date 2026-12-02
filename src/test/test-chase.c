@@ -2450,6 +2450,62 @@ TEST(chase_symlink_target_trailing_slash) {
         test_chaseat_one(tfd, tfd, "lfile", CHASE_NOFOLLOW, "lfile", lfile_fd);
 }
 
+TEST(chase_mkdir_dangling_symlink) {
+        /* CHASE_MKDIR_0755 only creates what the path names and never the target of a dangling symlink, wherever
+         * it points to. Below a symlink whose target exists directories are still created. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK_ERRNO(symlinkat("missing/sub", tfd, "dangling"));
+        ASSERT_OK_ERRNO(symlinkat("/amissing/sub", tfd, "adangling"));
+        ASSERT_OK_ERRNO(symlinkat("single", tfd, "dsingle"));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+
+        FOREACH_STRING(p, "dangling", "dangling/x", "adangling", "adangling/x", "dsingle", "dsingle/x", "link/../dangling/x") {
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_MKDIR_0755|CHASE_WARN, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+                ASSERT_ERROR(chase(p, t, CHASE_PREFIX_ROOT|CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+        }
+
+        /* Without a root boundary too, only with relative targets though, absolute ones point to the host */
+        FOREACH_STRING(p, "dangling", "dangling/x", "dsingle", "dsingle/x", "link/../dangling/x")
+                ASSERT_ERROR(chaseat(XAT_FDROOT, tfd, p, CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "missing", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "amissing", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "single", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* With CHASE_PARENT the last component is left to the caller, also when it is part of a symlink target */
+        _cleanup_free_ char *q = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        test_chaseat_one(tfd, tfd, "dsingle", CHASE_MKDIR_0755|CHASE_PARENT, "single", tfd);
+        ASSERT_ERROR(chaseat(tfd, tfd, "dangling", CHASE_MKDIR_0755|CHASE_PARENT, &q, &fd), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "single", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* Below a symlink whose target exists missing directories are created */
+        ASSERT_OK(chaseat(tfd, tfd, "link/x/y", CHASE_MKDIR_0755, &q, &fd));
+        ASSERT_STREQ(q, "dir/x/y");
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "dir/x/y", /* follow= */ false));
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, tfd, "dir/x/y", AT_EMPTY_PATH));
+
+        /* With CHASE_MKDIR_DANGLING the targets of dangling symlinks are created too */
+        _cleanup_free_ char *dq = NULL, *aq = NULL, *aexpected = NULL;
+        _cleanup_close_ int dfd = -EBADF;
+        ASSERT_OK(chaseat(tfd, tfd, "dangling/x", CHASE_MKDIR_0755|CHASE_MKDIR_DANGLING, &dq, &dfd));
+        ASSERT_STREQ(dq, "missing/sub/x");
+        ASSERT_OK_POSITIVE(inode_same_at(dfd, /* filea= */ NULL, tfd, "missing/sub/x", AT_EMPTY_PATH));
+
+        ASSERT_OK(chase("adangling", t, CHASE_PREFIX_ROOT|CHASE_MKDIR_0755|CHASE_MKDIR_DANGLING, &aq, /* ret_fd= */ NULL));
+        ASSERT_NOT_NULL(aexpected = path_join(t, "amissing/sub"));
+        ASSERT_STREQ(aq, aexpected);
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "amissing/sub", /* follow= */ false));
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
