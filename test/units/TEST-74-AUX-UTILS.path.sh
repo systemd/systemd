@@ -22,7 +22,7 @@ trap at_exit EXIT
 # Create a custom user-dirs.dir file to exercise the xdg-user-dirs part
 # of sd-path/from_user_dir()
 mkdir -p "/root/.config"
-cat >"${USER_DIRS_CONF:?}" <<\EOF
+cat >"${USER_DIRS_CONF:?}" <<EOF
 XDG_DESKTOP_DIR="$HOME/my-fancy-desktop"
 XDG_INVALID
 

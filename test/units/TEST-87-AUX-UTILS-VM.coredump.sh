@@ -60,7 +60,7 @@ cp -vf /usr/lib/systemd/tests/unit-tests/manual/test-sleep "${CORE_TEST_BIN:?}"
 cp -vf /usr/lib/systemd/tests/unit-tests/manual/test-sleep "${CORE_TEST_UNPRIV_BIN:?}"
 # Simple script that spawns given "fake" binary and then kills it with
 # given signal
-cat >"${MAKE_DUMP_SCRIPT:?}" <<\EOF
+cat >"${MAKE_DUMP_SCRIPT:?}" <<EOF
 #!/usr/bin/env bash
 set -ex
 
@@ -359,7 +359,7 @@ if pkgconf --atleast-version 0.192 libdw &&
     # combination with `unshare --mount` ensures the "outside" systemd-coredump process won't be able to
     # access the crashed binary (and hence won't be able to symbolize its stacktrace) unless
     # EnterNamespace=yes is used
-    cat >"$MAKE_STACKTRACE_DUMP" <<\EOF
+    cat >"$MAKE_STACKTRACE_DUMP" <<EOF
 #!/usr/bin/bash -eux
 
 TARGET="/tmp/${1:?}"
