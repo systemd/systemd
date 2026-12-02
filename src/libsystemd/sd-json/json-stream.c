@@ -1254,6 +1254,8 @@ int json_stream_read(JsonStream *s) {
 
         assert(s->input_fd >= 0);
 
+        s->flags |= JSON_STREAM_READING;
+
         if (MALLOC_SIZEOF_SAFE(s->input_buffer) <= s->input_buffer_index + s->input_buffer_size) {
                 size_t add;
 
@@ -1453,6 +1455,7 @@ int json_stream_parse(JsonStream *s, sd_json_variant **ret) {
                 s->input_buffer_index += sz;
 
         s->input_buffer_unscanned = s->input_buffer_size;
+        s->flags &= ~JSON_STREAM_READING;
         return 1;
 }
 
