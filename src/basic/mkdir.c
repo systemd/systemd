@@ -120,8 +120,23 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
         if (r == 0)
                 return -ENOTDIR;
 
+        assert(mode != MODE_INVALID);
+
+        _cleanup_close_ int fd = -EBADF;
+        if (path_is_absolute(path)) {
+                fd = xopenat(AT_FDCWD, "/", O_PATH|O_DIRECTORY);
+                if (fd < 0)
+                        return fd;
+        }
+
+        /* Labels are looked up for the path passed to _mkdirat(), pass the full one where the fd's would differ.
+         * Pass absolute paths as they are to the label variants too, so that they don't need /proc/self/fd/. */
+        bool by_path = !path_is_normalized(path) || (path_is_absolute(path) && _mkdirat != mkdirat_errno_wrapper);
+
         /* create every parent directory in the path, except the last component */
         for (const char *p = path;;) {
+                _cleanup_close_ int child = -EBADF;
+                int parent = fd >= 0 ? fd : dir_fd;
                 char *s;
                 int n;
 
@@ -135,11 +150,40 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
 
                 s[n] = '\0';
 
-                r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING, _mkdirat, label_context);
-                if (r < 0 && r != -EEXIST)
-                        return r;
+                child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                if (child == -ENOENT) {
+                        if (by_path) /* The full prefix is looked up again, O(depth) like before */
+                                r = _mkdirat(dir_fd, path, mode, label_context);
+                        else
+                                r = _mkdirat(parent, s, mode, label_context);
+                        if (r < 0 && r != -EEXIST)
+                                return r;
+
+                        child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                        if (child >= 0 && r >= 0) {
+                                r = fchmod_and_chown(child, mode, uid, gid);
+                                if (r < 0)
+                                        return r;
+                        }
+                }
+                if (child == -ENOTDIR) {
+                        /* A symlink or not a directory: deal with it on the full path, then follow it like the kernel */
+                        r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING,
+                                                  _mkdirat, label_context);
+                        if (r < 0 && r != -EEXIST)
+                                return r;
+
+                        if (isempty(p))
+                                return 0;
+
+                        by_path = true;
+                        child = xopenat(parent, s, O_PATH|O_DIRECTORY);
+                }
+                if (child < 0)
+                        return child;
 
                 s[n] = *p == '\0' ? '\0' : '/';
+                close_and_replace(fd, child);
         }
 }
 
@@ -204,71 +248,113 @@ int mkdir_p_safe(const char *prefix, const char *path, mode_t mode, uid_t uid, g
         return mkdir_p_internal(prefix, path, mode, uid, gid, flags, mkdirat_errno_wrapper, /* label_context= */ NULL);
 }
 
-int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mode_t m, usec_t ts, Hashmap *subvolumes) {
-        _cleanup_free_ char *pp = NULL, *bn = NULL;
-        _cleanup_close_ int dfd = -EBADF;
-        int r;
-
-        assert(p);
-
-        r = path_extract_directory(p, &pp);
-        if (r == -EDESTADDRREQ) {
-                /* only fname is passed, no prefix to operate on */
-                dfd = fd_reopen(AT_FDCWD, O_RDONLY|O_DIRECTORY);
-                if (dfd < 0)
-                        return dfd;
-        } else if (r == -EADDRNOTAVAIL)
-                /* only root dir or "." was passed, i.e. there is no parent to extract, in that case there's nothing to do. */
-                return 0;
-        else if (r < 0)
-                return r;
-        else {
-                /* Extracting the parent dir worked, hence we aren't top-level? Recurse up first. */
-                r = mkdir_p_root_full(root, pp, uid, gid, m, ts, subvolumes);
-                if (r < 0)
-                        return r;
-
-                dfd = chase_and_open(pp, root, CHASE_PREFIX_ROOT, O_DIRECTORY, /* ret_path= */ NULL);
-                if (dfd < 0)
-                        return dfd;
-        }
-
-        r = path_extract_filename(p, &bn);
-        if (r == -EADDRNOTAVAIL) /* Already top-level */
-                return 0;
-        if (r < 0)
-                return r;
+static int mkdir_p_root_one(
+                int dir_fd,
+                const char *name,
+                const char *path,
+                uid_t uid,
+                gid_t gid,
+                mode_t m,
+                usec_t ts,
+                Hashmap *subvolumes) {
 
         XOpenFlags flags = 0;
-        if (hashmap_contains(subvolumes, p)) {
+        if (hashmap_contains(subvolumes, path)) {
                 flags = XO_SUBVOLUME;
-                if ((PTR_TO_INT(hashmap_get(subvolumes, p)) & BTRFS_SUBVOL_NODATACOW))
+                if ((PTR_TO_INT(hashmap_get(subvolumes, path)) & BTRFS_SUBVOL_NODATACOW))
                         flags |= XO_NOCOW;
         }
 
-        _cleanup_close_ int nfd = xopenat_full(
-                                dfd, bn,
+        _cleanup_close_ int fd = xopenat_full(
+                                dir_fd, name,
                                 O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW,
                                 flags,
                                 m);
-        if (nfd == -EEXIST)
-                return 0;
-        if (nfd < 0)
-                return nfd;
+        if (fd < 0)
+                return fd;
 
-        if ((uid_is_valid(uid) || gid_is_valid(gid)) && fchown(nfd, uid, gid) < 0)
+        if ((uid_is_valid(uid) || gid_is_valid(gid)) && fchown(fd, uid, gid) < 0)
                 return -errno;
 
         if (ts != USEC_INFINITY) {
                 struct timespec tspec;
                 timespec_store(&tspec, ts);
 
-                if (futimens(dfd, (const struct timespec[2]) { TIMESPEC_OMIT, tspec }) < 0)
+                if (futimens(dir_fd, (const struct timespec[2]) { TIMESPEC_OMIT, tspec }) < 0)
                         return -errno;
 
-                if (futimens(nfd, (const struct timespec[2]) { tspec, tspec }) < 0)
+                if (futimens(fd, (const struct timespec[2]) { tspec, tspec }) < 0)
                         return -errno;
         }
+
+        return TAKE_FD(fd);
+}
+
+int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mode_t m, usec_t ts, Hashmap *subvolumes) {
+        _cleanup_free_ char *pp = NULL, *bn = NULL;
+        _cleanup_close_ int root_fd = XAT_FDROOT, dfd = -EBADF, fd = -EBADF;
+        int r;
+
+        assert(p);
+
+        r = path_extract_directory(p, &pp);
+        if (r == -EADDRNOTAVAIL)
+                /* only root dir or "." was passed, i.e. there is no parent to extract, in that case there's nothing to do. */
+                return 0;
+        if (r < 0 && r != -EDESTADDRREQ) /* -EDESTADDRREQ: only fname is passed, its parent is "." */
+                return r;
+
+        /* Refuse ".." in the parents before creating anything, like in the last component */
+        if (pp && !path_is_safe(pp))
+                return -EINVAL;
+
+        r = empty_or_root_harder_to_null(&root);
+        if (r < 0)
+                return r;
+        if (root) {
+                root_fd = xopenat(AT_FDCWD, root, O_PATH|O_DIRECTORY);
+                if (root_fd < 0)
+                        return root_fd;
+        }
+
+        /* Relative paths are below root too, without root they are below the working directory */
+        dfd = fd_reopen((root || path_is_absolute(p)) ? root_fd : AT_FDCWD, O_DIRECTORY);
+        if (dfd < 0)
+                return dfd;
+
+        /* Walk down the parents with one fd, creating them or opening them under root */
+        for (const char *q = pp;;) {
+                char *s;
+                int n;
+
+                n = path_find_first_component(&q, /* accept_dot_dot= */ false, (const char **) &s);
+                if (n < 0)
+                        return n;
+                if (n == 0)
+                        break;
+
+                /* The subvolumes are looked up by pp up to this component */
+                s[n] = '\0';
+
+                fd = mkdir_p_root_one(dfd, s, pp, uid, gid, m, ts, subvolumes);
+                if (fd == -EEXIST)
+                        fd = chase_and_openat(root_fd, dfd, s, /* chase_flags= */ 0, O_DIRECTORY, /* ret_path= */ NULL);
+                if (fd < 0)
+                        return fd;
+
+                s[n] = *q == '\0' ? '\0' : '/';
+                close_and_replace(dfd, fd);
+        }
+
+        r = path_extract_filename(p, &bn);
+        if (r < 0)
+                return r;
+
+        fd = mkdir_p_root_one(dfd, bn, p, uid, gid, m, ts, subvolumes);
+        if (fd == -EEXIST)
+                return 0;
+        if (fd < 0)
+                return fd;
 
         return 1;
 }

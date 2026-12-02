@@ -29,8 +29,111 @@
 #include "tmpfile-util.h"
 #include "umask-util.h"
 
+static int rmdir_parents_walk(char *path, const char *stop) {
+        _cleanup_free_ struct stat *parents = NULL;
+        _cleanup_free_ char **ends = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        const char *e = NULL;
+        size_t n = 0, i;
+
+        assert(path);
+        assert(stop);
+
+        /* Find the end of the leading components path shares with stop, nothing up to there is removed */
+        if (path_is_absolute(path) == path_is_absolute(stop))
+                for (const char *a = path, *b = stop;;) {
+                        const char *x, *y;
+                        int k, l;
+
+                        k = path_find_first_component(&a, /* accept_dot_dot= */ false, &x);
+                        l = path_find_first_component(&b, /* accept_dot_dot= */ false, &y);
+                        if (k <= 0 || k != l || !strneq(x, y, k))
+                                break;
+
+                        e = x + k;
+                }
+
+        /* All components below that are removed if empty, except for the last one */
+        for (const char *q = e ?: path; path_find_first_component(&q, /* accept_dot_dot= */ false, /* ret= */ NULL) > 0;)
+                n++;
+        if (n <= 1)
+                return 0;
+        n--;
+
+        parents = new(struct stat, n);
+        ends = new(char*, n);
+        if (!parents || !ends)
+                return -ENOMEM;
+
+        const char *top = e ? strndupa_safe(path, e - path) : path_is_absolute(path) ? "/" : ".";
+        fd = xopenat(AT_FDCWD, top, O_PATH|O_DIRECTORY);
+        if (fd == -ENOENT)
+                return 0;
+        if (fd < 0)
+                return fd;
+
+        /* Walk down once, following symlinks like rmdir() of each prefix does. Instead of keeping an fd for
+         * each directory, remember which directory each one is in, and go back up with ".." later. */
+        const char *q = e ?: path;
+        for (i = 0;; i++) {
+                _cleanup_close_ int child = -EBADF;
+                const char *s;
+                int k;
+
+                k = path_find_first_component(&q, /* accept_dot_dot= */ false, &s);
+                assert(k > 0);
+                ends[i] = (char*) s + k;
+
+                if (fstat(fd, &parents[i]) < 0)
+                        return -errno;
+
+                if (i == n - 1)
+                        break;
+
+                char saved = *ends[i];
+                *ends[i] = '\0';
+                child = xopenat(fd, s, O_PATH|O_DIRECTORY);
+                *ends[i] = saved;
+                if (child == -ENOENT) /* nothing below exists, start removing here */
+                        break;
+                if (child < 0)
+                        return child;
+
+                close_and_replace(fd, child);
+        }
+
+        /* Then remove upwards until something is in the way */
+        for (;; i--) {
+                /* Cut the path after this directory */
+                *ends[i] = '\0';
+
+                if (fd >= 0) {
+                        const char *slash = memrchr(path, '/', ends[i] - path);
+
+                        if (unlinkat(fd, slash ? slash + 1 : path, AT_REMOVEDIR) < 0 && errno != ENOENT)
+                                return -errno;
+                } else if (rmdir(path) < 0 && errno != ENOENT)
+                        return -errno;
+
+                if (i == 0)
+                        return 0;
+
+                if (fd < 0)
+                        continue;
+
+                /* ".." doesn't lead to the directory the path names if there is a symlink in the way, or if
+                 * something was moved. Then continue by path, like before. */
+                _cleanup_close_ int parent = xopenat(fd, "..", O_PATH|O_DIRECTORY);
+                struct stat st;
+                if (parent >= 0 && fstat(parent, &st) >= 0 && stat_inode_same(&st, &parents[i - 1]))
+                        close_and_replace(fd, parent);
+                else
+                        fd = safe_close(fd);
+        }
+}
+
 int rmdir_parents(const char *path, const char *stop) {
-        char *p;
+        char *p, *slash = NULL;
         int r;
 
         assert(path);
@@ -44,25 +147,24 @@ int rmdir_parents(const char *path, const char *stop) {
 
         p = strdupa_safe(path);
 
-        for (;;) {
-                char *slash = NULL;
+        /* The deepest parent is usually not empty, so try it by path first, that's a single rmdir() */
+        r = path_find_last_component(p, /* accept_dot_dot= */ false, (const char **) &slash, /* ret= */ NULL);
+        if (r <= 0)
+                return r;
+        if (slash == p)
+                return 0;
 
-                /* skip the last component. */
-                r = path_find_last_component(p, /* accept_dot_dot= */ false, (const char **) &slash, /* ret= */ NULL);
-                if (r <= 0)
-                        return r;
-                if (slash == p)
-                        return 0;
+        assert(*slash == '/');
+        *slash = '\0';
 
-                assert(*slash == '/');
-                *slash = '\0';
+        if (path_startswith_full(stop, p, PATH_STARTSWITH_REFUSE_DOT_DOT))
+                return 0;
 
-                if (path_startswith_full(stop, p, PATH_STARTSWITH_REFUSE_DOT_DOT))
-                        return 0;
+        if (rmdir(p) < 0 && errno != ENOENT)
+                return -errno;
 
-                if (rmdir(p) < 0 && errno != ENOENT)
-                        return -errno;
-        }
+        /* Then its parents, in one walk */
+        return rmdir_parents_walk(p, stop);
 }
 
 int rename_noreplace(int olddirfd, const char *oldpath, int newdirfd, const char *newpath) {
@@ -110,33 +212,28 @@ int rename_noreplace(int olddirfd, const char *oldpath, int newdirfd, const char
         return RET_NERRNO(renameat(olddirfd, oldpath, newdirfd, newpath));
 }
 
-int readlinkat_malloc(int fd, const char *p, char **ret) {
-        size_t l = PATH_MAX;
+int readlinkat_append(int fd, const char *p, char **buf, size_t *len) {
+        assert(fd >= 0 || (fd == AT_FDCWD && !isempty(p)));
+        assert(buf);
+        assert(len);
+        assert(*buf || *len == 0);
 
-        assert(fd >= 0 || fd == AT_FDCWD);
+        /* Reads the target of a symlink into *buf at *len, NUL-terminated, and adds its length to *len. So callers
+         * can keep several targets in one buffer. */
 
-        if (fd < 0 && isempty(p))
-                return -EISDIR; /* In this case, the fd points to the current working directory, and is
-                                 * definitely not a symlink. Let's return earlier. */
-
-        for (;;) {
-                _cleanup_free_ char *c = NULL;
+        for (size_t l = PATH_MAX;; l *= 2) {
                 ssize_t n;
 
-                c = new(char, l+1);
-                if (!c)
+                if (!GREEDY_REALLOC(*buf, *len + l + 1))
                         return -ENOMEM;
 
-                n = readlinkat(fd, strempty(p), c, l);
+                n = readlinkat(fd, strempty(p), *buf + *len, l);
                 if (n < 0)
                         return -errno;
 
                 if ((size_t) n < l) {
-                        c[n] = 0;
-
-                        if (ret)
-                                *ret = TAKE_PTR(c);
-
+                        (*buf)[*len + n] = 0;
+                        *len += n;
                         return 0;
                 }
 
@@ -144,9 +241,33 @@ int readlinkat_malloc(int fd, const char *p, char **ret) {
                                           * trailing NUL, hence do an overflow check relative to SSIZE_MAX-1
                                           * here */
                         return -EFBIG;
-
-                l *= 2;
         }
+}
+
+int readlinkat_malloc(int fd, const char *p, char **ret) {
+        _cleanup_free_ char *c = NULL;
+        size_t n = 0;
+        int r;
+
+        assert(fd >= 0 || fd == AT_FDCWD);
+
+        if (fd < 0 && isempty(p))
+                return -EISDIR; /* In this case, the fd points to the current working directory, and is
+                                 * definitely not a symlink. Let's return earlier. */
+
+        /* Exactly what readlinkat_append() needs for targets shorter than PATH_MAX, rather than twice that */
+        c = new(char, PATH_MAX + 1);
+        if (!c)
+                return -ENOMEM;
+
+        r = readlinkat_append(fd, p, &c, &n);
+        if (r < 0)
+                return r;
+
+        if (ret)
+                *ret = TAKE_PTR(c);
+
+        return 0;
 }
 
 int readlink_value(const char *p, char **ret) {
