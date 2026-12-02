@@ -2328,6 +2328,46 @@ TEST(chase_nofollow_trailing_slash) {
         ASSERT_OK(chase_and_opendir(link, /* root= */ NULL, /* chase_flags= */ 0, /* ret_path= */ NULL, &d));
 }
 
+TEST(chase_symlink_target_trailing_slash) {
+        /* Like a trailing slash in the path, a trailing slash in the target of a symlink the path ends in
+         * requires a directory, in the loop and in openat2(). */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF, file_fd = -EBADF, lfile_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+        file_fd = ASSERT_OK(xopenat(tfd, "file", O_PATH));
+        ASSERT_OK_ERRNO(symlinkat("dir/", tfd, "ldir"));
+        ASSERT_OK_ERRNO(symlinkat("ldir", tfd, "lldir"));
+        ASSERT_OK_ERRNO(symlinkat("file/", tfd, "lfile"));
+        ASSERT_OK_ERRNO(symlinkat("file/.", tfd, "lfiledot"));
+        ASSERT_OK_ERRNO(symlinkat("/file/", tfd, "afile"));
+        ASSERT_OK_ERRNO(symlinkat("lfile", tfd, "llfile"));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "lfileok"));
+        lfile_fd = ASSERT_OK(xopenat(tfd, "lfile", O_PATH|O_NOFOLLOW));
+
+        FOREACH_STRING(p, "ldir", "lldir", "/ldir")
+                test_chaseat_one(tfd, tfd, p, /* flags= */ 0, "dir", dir_fd);
+
+        FOREACH_STRING(p, "lfile", "lfiledot", "afile", "llfile") {
+                test_chaseat_error_one(tfd, tfd, p, /* flags= */ 0, ENOTDIR);
+                test_chaseat_error_one(tfd, tfd, p, CHASE_MUST_BE_REGULAR, ENOTDIR);
+        }
+
+        /* Without the slash a file is fine */
+        test_chaseat_one(tfd, tfd, "lfileok", CHASE_MUST_BE_REGULAR, "file", file_fd);
+
+        /* Within a path the target has to be a directory anyway */
+        test_chaseat_error_one(tfd, tfd, "lfile/x", /* flags= */ 0, ENOTDIR);
+        test_chaseat_error_one(tfd, tfd, "lfile/..", /* flags= */ 0, ENOTDIR);
+
+        /* CHASE_PARENT doesn't look at the last component, and CHASE_NOFOLLOW doesn't follow the symlink */
+        test_chaseat_one(tfd, tfd, "lfile", CHASE_PARENT, "file", tfd);
+        test_chaseat_one(tfd, tfd, "lfile", CHASE_NOFOLLOW, "lfile", lfile_fd);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
