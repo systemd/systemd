@@ -35,6 +35,7 @@ typedef enum ChaseFlags {
                                              * and CHASE_MAX_MODE check. Doesn't apply to the final fstat*() of
                                              * chase_and_stat*(). Keep this in mind */
         CHASE_EXTRACT_FILENAME_HARDER = CHASE_EXTRACT_FILENAME | (1 << 18), /* Return "." if there is no filename. */
+        CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);

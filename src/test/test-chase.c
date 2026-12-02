@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -8,6 +9,7 @@
 #include "chase.h"
 #include "dirent-util.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "fs-util.h"
 #include "id128-util.h"
 #include "mkdir.h"
@@ -1362,6 +1364,82 @@ TEST(use_chase_as_mkdir_p) {
         ASSERT_OK(path_extract_directory(ff, &fff));
 
         ASSERT_OK(rm_rf(fff, REMOVE_PHYSICAL));
+}
+
+TEST(chase_must_be_regular_fs) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+        _cleanup_free_ char *file = NULL, *dir = NULL, *fifo = NULL, *link_file = NULL, *link_proc = NULL,
+                *new_excl = NULL, *new_creat = NULL, *resolved = NULL;
+        _cleanup_fclose_ FILE *f = NULL;
+        _cleanup_closedir_ DIR *d = NULL;
+        struct stat st;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_NOT_NULL(file = path_join(t, "file"));
+        ASSERT_NOT_NULL(dir = path_join(t, "dir"));
+        ASSERT_NOT_NULL(fifo = path_join(t, "fifo"));
+        ASSERT_NOT_NULL(link_file = path_join(t, "link_file"));
+        ASSERT_NOT_NULL(link_proc = path_join(t, "link_proc"));
+        ASSERT_NOT_NULL(new_excl = path_join(t, "new_excl"));
+        ASSERT_NOT_NULL(new_creat = path_join(t, "new_creat"));
+
+        ASSERT_OK(write_string_file(file, "1234\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK_ERRNO(mkfifoat(tfd, "fifo", 0600));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "link_file"));
+        ASSERT_OK_ERRNO(symlinkat("/proc/version", tfd, "link_proc"));
+
+        /* Regular files, directories, and symlinks on a regular filesystem pass across all helpers. */
+        ASSERT_OK(chase(file, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &fd));
+        fd = safe_close(fd);
+        ASSERT_OK(chase(file, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, &resolved, &fd));
+        resolved = mfree(resolved);
+        fd = safe_close(fd);
+
+        ASSERT_OK(fd = chase_and_open(link_file, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_RDONLY|O_NONBLOCK|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_OK(chase_and_fopen_unlocked(link_file, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, "re", /* ret_path= */ NULL, &f));
+        f = safe_fclose(f);
+        ASSERT_OK(chase_and_opendir(dir, /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &d));
+        d = safe_closedir(d);
+        ASSERT_OK(chase_and_stat(file, /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &st));
+        ASSERT_OK(chase_and_access(file, /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, F_OK, /* ret_path= */ NULL));
+
+        /* Creating new files on a regular filesystem works with and without O_EXCL. */
+        ASSERT_OK(fd = chase_and_open(new_excl, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_CREAT|O_EXCL|O_RDWR|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_OK(fd = chase_and_open(new_creat, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_CREAT|O_RDWR|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+
+        /* Non-regular file on a regular filesystem still fails with -EBADFD, not blocking. */
+        ASSERT_ERROR(chase_and_open(fifo, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_RDONLY|O_NONBLOCK, /* ret_path= */ NULL), EBADFD);
+
+        if (path_is_fs_type("/proc", PROC_SUPER_MAGIC) > 0) {
+                /* Both openat2 (ret_path == NULL) and the chase loop (ret_path != NULL) reject procfs. */
+                ASSERT_ERROR(chase("/proc/version", /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &fd), EMEDIUMTYPE);
+                ASSERT_ERROR(chase("/proc/version", /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, &resolved, &fd), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_open("/proc/version", /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_RDONLY|O_NONBLOCK, /* ret_path= */ NULL), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_open(link_proc, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, O_RDONLY|O_NONBLOCK, /* ret_path= */ NULL), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_fopen_unlocked(link_proc, /* root= */ NULL, CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS, "re", /* ret_path= */ NULL, &f), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_opendir("/proc", /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &d), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_stat("/proc/version", /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &st), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_access("/proc/version", /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, F_OK, /* ret_path= */ NULL), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_open("/proc/nonexistent", /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, O_CREAT|O_WRONLY, /* ret_path= */ NULL), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_open("/proc/nonexistent", /* root= */ NULL, CHASE_MUST_BE_REGULAR_FS, O_CREAT|O_EXCL|O_WRONLY, /* ret_path= */ NULL), EMEDIUMTYPE);
+
+                /* The symlink itself lives on a regular filesystem, so CHASE_NOFOLLOW succeeds. */
+                ASSERT_OK(chase(link_proc, /* root= */ NULL, CHASE_NOFOLLOW|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, &fd));
+                fd = safe_close(fd);
+
+                /* Empty-path operations against an already-pinned procfs fd also reject it. */
+                _cleanup_close_ int pfd = ASSERT_OK(xopenat(AT_FDCWD, "/proc", O_PATH|O_DIRECTORY|O_CLOEXEC));
+                ASSERT_ERROR(chaseat(XAT_FDROOT, pfd, "", CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, /* ret_fd= */ NULL), EMEDIUMTYPE);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, pfd, "", CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR_FS, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EMEDIUMTYPE);
+        }
+
+        if (path_is_fs_type("/sys", SYSFS_MAGIC) > 0)
+                ASSERT_ERROR(chase("/sys", /* root= */ NULL, CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, /* ret_fd= */ NULL), EMEDIUMTYPE);
 }
 
 static int intro(void) {
