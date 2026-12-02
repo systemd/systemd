@@ -699,6 +699,39 @@ static void varlink_clear_current(sd_varlink *v) {
                 v->sentinel = NULL;
 }
 
+static void varlink_exec_pidref_done(sd_varlink *v) {
+        const char *e;
+        int r;
+
+        assert(v);
+
+        if (!pidref_is_set(&v->exec_pidref))
+                return;
+
+        /* The child sees the connection closed, but might need a while to exit on its own (e.g. when
+         * writing out coverage data), and would be killed in the middle of that by SIGTERM. Hence,
+         * optionally give it some time before terminating it. */
+        e = secure_getenv("SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC");
+        if (e) {
+                usec_t timeout;
+
+                r = parse_sec(e, &timeout);
+                if (r < 0)
+                        varlink_log_errno(v, r, "Failed to parse $SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC, ignoring: %m");
+                else if (timeout > 0) {
+                        r = pidref_wait_for_terminate_full(&v->exec_pidref, timeout, /* ret_si= */ NULL);
+                        if (r >= 0) {
+                                pidref_done(&v->exec_pidref);
+                                return;
+                        }
+                        if (r != -ETIMEDOUT)
+                                varlink_log_errno(v, r, "Failed to wait for child process to exit, ignoring: %m");
+                }
+        }
+
+        pidref_done_sigterm_wait(&v->exec_pidref);
+}
+
 static void varlink_clear(sd_varlink *v) {
         assert(v);
 
@@ -715,7 +748,7 @@ static void varlink_clear(sd_varlink *v) {
         v->pushed_fds = mfree(v->pushed_fds);
         v->n_pushed_fds = 0;
 
-        pidref_done_sigterm_wait(&v->exec_pidref);
+        varlink_exec_pidref_done(v);
 
         v->connection_id = mfree(v->connection_id);
 }
