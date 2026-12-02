@@ -993,6 +993,14 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 chase_levels_clear(&levels);
                         }
 
+                        /* Like the kernel, require a directory if the target the path ends in ends in a slash,
+                         * and keep the slash like one at the end of the path itself */
+                        if (last && ENDSWITH_SET(destination, "/", "/.")) {
+                                flags |= CHASE_MUST_BE_DIRECTORY;
+                                if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
+                                        append_trail_slash = true;
+                        }
+
                         /* Walk the target next, but remain in the current directory */
                         chase_frames_push(&frames, TAKE_PTR(destination));
 
