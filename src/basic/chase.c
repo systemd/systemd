@@ -535,15 +535,14 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
         const char *todo = buffer;
         bool exists = true;
-        for (unsigned n_steps = 0;; n_steps++) {
+        for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
                 _cleanup_free_ char *first = NULL;
                 _cleanup_close_ int child = -EBADF;
                 struct statx stx_child;
                 const char *e;
 
-                /* If people change our tree behind our back, they might send us in circles. Put a limit on
-                 * things */
-                if (n_steps > CHASE_MAX)
+                /* Loops are caught by CHASE_LINKS_MAX, this bounds the total work */
+                if (n_steps > CHASE_STEPS_MAX)
                         return -ELOOP;
 
                 r = path_find_first_component(&todo, /* accept_dot_dot= */ true, &e);
@@ -760,6 +759,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         if (FLAGS_SET(flags, CHASE_PROHIBIT_SYMLINKS))
                                 return log_prohibited_symlink(child, flags);
+
+                        if (++n_links > CHASE_LINKS_MAX)
+                                return -ELOOP;
 
                         r = readlinkat_malloc(fd, first, &destination);
                         if (r < 0)
