@@ -216,7 +216,7 @@ testcase_sanity() {
     # --uid=
     # "Fake" getent passwd's bare minimum, so we don't have to pull it in
     # with all the DSO shenanigans
-    cat >"$root/bin/getent" <<\EOF
+    cat >"$root/bin/getent" <<EOF
 #!/usr/bin/env bash
 
 if [[ $# -eq 0 ]]; then
@@ -588,7 +588,7 @@ Port=81:8181
 Port=tcp:60
 Port=udp:60:61
 EOF
-    cat >"$root/entrypoint.sh" <<\EOF
+    cat >"$root/entrypoint.sh" <<EOF
 #!/usr/bin/env bash
 set -ex
 
@@ -635,7 +635,7 @@ ip link | grep iv-sd-ipvlan1@
 ip link | grep my-ipvlan2@
 EOF
     if [[ -n "${wlan_names:-}" ]]; then
-        cat >>"$root/entrypoint.sh" <<\EOF
+        cat >>"$root/entrypoint.sh" <<EOF
 ip link | grep wlan0
 ip link | grep wl-renamed1
 EOF
@@ -711,7 +711,7 @@ LoadCredential=cred.unnormalized:/tmp/../tmp/cred.path
 [Files]
 ${COVERAGE_BUILD_DIR:+"Bind=$COVERAGE_BUILD_DIR"}
 EOF
-    cat >"$root/creds.sh" <<\EOF
+    cat >"$root/creds.sh" <<EOF
 #!/usr/bin/env bash
 set -ex
 
@@ -1089,7 +1089,7 @@ testcase_owneridmap() {
     # --uid=
     # "Fake" getent passwd's bare minimum, so we don't have to pull it in
     # with all the DSO shenanigans
-    cat >"$root/bin/getent" <<\EOF
+    cat >"$root/bin/getent" <<EOF
 #!/usr/bin/env bash
 
 if [[ $# -eq 0 ]]; then
@@ -1233,7 +1233,7 @@ testcase_socket_activation() {
     socket2="/run/TEST-13-NSPAWN-socket-activation-2.sock"
     rm -f "$socket1" "$socket2"
 
-    cat >"$entrypoint" <<\EOF
+    cat >"$entrypoint" <<EOF
 #!/usr/bin/env bash
 set -ex
 
@@ -1334,7 +1334,7 @@ testcase_os_release() {
     root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.os-release.XXX)"
     create_dummy_container "$root"
     entrypoint="$root/entrypoint.sh"
-    cat >"$entrypoint" <<\EOF
+    cat >"$entrypoint" <<EOF
 #!/usr/bin/env bash
 set -ex
 

@@ -40,6 +40,7 @@ typedef enum ChaseFlags {
                                              * chase_and_stat*(). Keep this in mind */
         CHASE_EXTRACT_FILENAME_HARDER = CHASE_EXTRACT_FILENAME | (1 << 18), /* Return "." if there is no filename. */
         CHASE_EMPTY_PATH         = 1 << 19, /* An empty path refers to the inode of dir_fd itself. */
+        CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);
@@ -55,8 +56,8 @@ int chaseat_make_absolute(const char *path, const char *base, char **ret);
 int chase_split_prefix_filename(const char *path, const char *root, char **ret_dir, char **ret_filename);
 
 /* chase_xopenat() wraps xopenat_full() and translates CHASE_NOFOLLOW, CHASE_MUST_BE_*, and
- * CHASE_TRIGGER_AUTOFS into open and xopen flags. Callers must validate other chase flags while
- * resolving the path. */
+ * CHASE_TRIGGER_AUTOFS into open and xopen flags (and enforces CHASE_MUST_BE_REGULAR_FS before opening).
+ * Callers must validate other chase flags while resolving the path. */
 int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, int open_flags, XOpenFlags xopen_flags);
 
 int chase_and_open(const char *path, const char *root, ChaseFlags chase_flags, int open_flags, char **ret_path);

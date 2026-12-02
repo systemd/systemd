@@ -33,7 +33,7 @@ Persistent=true
 RandomizedDelaySec=12h
 EOF
 
-cat >"/run/systemd/system/$UNIT_NAME.service" <<\EOF
+cat >"/run/systemd/system/$UNIT_NAME.service" <<EOF
 [Service]
 ExecStart=echo "Service ran at $(date)"
 EOF
