@@ -33,6 +33,7 @@ extern DLSYM_PROTOTYPE(crypt_deactivate);
 extern DLSYM_PROTOTYPE(crypt_deactivate_by_name);
 extern DLSYM_PROTOTYPE(crypt_format);
 extern DLSYM_PROTOTYPE(crypt_free);
+extern DLSYM_PROTOTYPE(crypt_get_active_device);
 extern DLSYM_PROTOTYPE(crypt_get_cipher);
 extern DLSYM_PROTOTYPE(crypt_get_cipher_mode);
 extern DLSYM_PROTOTYPE(crypt_get_data_offset);

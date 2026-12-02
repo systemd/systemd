@@ -39,6 +39,7 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         _cleanup_free_ char *devpath = NULL, *main_devpath = NULL;
         _cleanup_(crypt_freep) struct crypt_device *cd = NULL;
         _cleanup_close_ int main_devfd = -EBADF, devfd = -EBADF;
+        struct crypt_active_device cad;
         uint64_t size, backing_size, data_offset, new_size;
         int r;
 
@@ -87,8 +88,32 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         new_size = backing_size / 512 - data_offset;
         new_size -= new_size % (sym_crypt_get_sector_size(cd) / 512);
 
+        /* Common case on most boots: avoid loading the volume key if there is nothing to grow. */
+        if (size / 512 >= new_size) {
+                log_debug("%s already has the maximum size for %s, not resizing it.", main_devpath, devpath);
+                return 0;
+        }
+
         if (arg_dry_run)
                 return 0;
+
+        r = sym_crypt_get_active_device(cd, main_devpath, &cad);
+        if (r < 0)
+                return log_error_errno(r, "Failed to query active LUKS device %s: %m", main_devpath);
+
+        /* crypt_resize() fails with EPERM for a volume key that is in the kernel keyring, unless this
+         * context put the key into the keyring itself. This needs an unlock, so get a token. */
+        if (FLAGS_SET(cad.flags, CRYPT_ACTIVATE_KEYRING_KEY)) {
+                r = sym_crypt_activate_by_token_pin(cd, /* name= */ NULL, /* type= */ NULL, CRYPT_ANY_TOKEN,
+                                                    /* pin= */ NULL, /* pin_size= */ 0, /* usrptr= */ NULL,
+                                                    CRYPT_ACTIVATE_KEYRING_KEY);
+                if (r == -ENOENT)
+                        return log_error_errno(r, "Failed to grow %s, its volume key is only in the kernel keyring and it has no usable LUKS2 token.",
+                                               devpath);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to grow %s, its volume key is only in the kernel keyring and no LUKS2 token unlocks it: %m",
+                                               devpath);
+        }
 
         r = sym_crypt_resize(cd, main_devpath, new_size);
         if (r < 0)

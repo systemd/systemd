@@ -92,3 +92,37 @@ OLD_SIZE="$(blockdev --getsize64 "/dev/mapper/$VOLUME")"
 growfs_without_warnings
 [[ "$(blockdev --getsize64 "/dev/mapper/$VOLUME")" -eq "$OLD_SIZE" ]]
 remove_volume
+
+# A volume whose dm-crypt table references the volume key in the kernel keyring (the default since
+# cryptsetup 2.0). libcryptsetup refuses crypt_resize() of it with EPERM, unless growfs loads the key again
+# through a token. This needs the TPM2 token.
+create_volume
+systemd-cryptenroll --unlock-key-file="$PASSPHRASE" --tpm2-device=auto --tpm2-public-key= --tpm2-pcrs= "$LOOP"
+
+# growfs can only load the volume key through libcryptsetup's token plugin
+if ! cryptsetup open --test-passphrase --token-only "$LOOP"; then
+    echo "cryptsetup cannot unlock via the systemd-tpm2 token plugin, skipping"
+    exit 0
+fi
+
+open_volume
+cryptsetup status "$VOLUME" | grep 'key location: keyring' >/dev/null
+
+# Nothing to grow
+growfs_without_warnings
+
+# Growing needs the volume key
+OLD_FS_SIZE="$(findmnt -bno SIZE "$MNT")"
+grow_backing_device 128M
+growfs_without_warnings
+mapping_has_largest_size
+[[ "$(findmnt -bno SIZE "$MNT")" -gt "$OLD_FS_SIZE" ]]
+
+# Without a token, growfs can't load the volume key: it must say so, and still succeed with resizing the
+# file system to the old mapping size
+systemd-cryptenroll --wipe-slot=tpm2 "$LOOP"
+OLD_SIZE="$(blockdev --getsize64 "/dev/mapper/$VOLUME")"
+grow_backing_device 192M
+run_growfs
+grep -F "Failed to grow $LOOP, its volume key is only in the kernel keyring" /tmp/growfstest.log >/dev/null
+[[ "$(blockdev --getsize64 "/dev/mapper/$VOLUME")" -eq "$OLD_SIZE" ]]

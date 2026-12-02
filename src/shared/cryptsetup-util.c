@@ -25,6 +25,7 @@ DLSYM_PROTOTYPE(crypt_deactivate) = NULL;
 DLSYM_PROTOTYPE(crypt_deactivate_by_name) = NULL;
 DLSYM_PROTOTYPE(crypt_format) = NULL;
 DLSYM_PROTOTYPE(crypt_free) = NULL;
+DLSYM_PROTOTYPE(crypt_get_active_device) = NULL;
 DLSYM_PROTOTYPE(crypt_get_cipher) = NULL;
 DLSYM_PROTOTYPE(crypt_get_cipher_mode) = NULL;
 DLSYM_PROTOTYPE(crypt_get_data_offset) = NULL;
@@ -300,6 +301,7 @@ int dlopen_cryptsetup(int log_level) {
                         DLSYM_ARG(crypt_deactivate_by_name),
                         DLSYM_ARG(crypt_format),
                         DLSYM_ARG(crypt_free),
+                        DLSYM_ARG(crypt_get_active_device),
                         DLSYM_ARG(crypt_get_cipher),
                         DLSYM_ARG(crypt_get_cipher_mode),
                         DLSYM_ARG(crypt_get_data_offset),
