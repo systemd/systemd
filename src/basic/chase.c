@@ -26,7 +26,8 @@
          CHASE_STEP |                                   \
          CHASE_PROHIBIT_SYMLINKS |                      \
          CHASE_PARENT |                                 \
-         CHASE_MKDIR_0755)
+         CHASE_MKDIR_0755 |                             \
+         CHASE_MUST_BE_REGULAR_FS)
 
 bool unsafe_transition(const struct stat *a, const struct stat *b) {
         /* Returns true if the transition from a to b is safe, i.e. that we never transition from unprivileged to
@@ -526,6 +527,12 @@ int chaseat(int dir_fd, const char *path, ChaseFlags flags, char **ret_path, int
                         if (r < 0)
                                 return r;
                 }
+
+                if (FLAGS_SET(flags, CHASE_MUST_BE_REGULAR_FS)) {
+                        r = fd_verify_regular_fs(fd);
+                        if (r < 0)
+                                return r;
+                }
         }
 
         if (ret_path) {
@@ -857,6 +864,8 @@ int chase_and_open(
                 open_flags |= O_DIRECTORY;
         if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR))
                 xopen_flags |= XO_REGULAR;
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS))
+                xopen_flags |= XO_REGULAR_FS;
 
         if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
                 /* Shortcut this call if none of the special features of this call are requested */
@@ -865,7 +874,7 @@ int chase_and_open(
                                     xopen_flags,
                                     MODE_INVALID);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1068,6 +1077,8 @@ int chase_and_openat(
                 open_flags |= O_DIRECTORY;
         if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR))
                 xopen_flags |= XO_REGULAR;
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS))
+                xopen_flags |= XO_REGULAR_FS;
 
         if (dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
                 /* Shortcut this call if none of the special features of this call are requested */
@@ -1076,7 +1087,7 @@ int chase_and_openat(
                                     xopen_flags,
                                     MODE_INVALID);
 
-        r = chaseat(dir_fd, path, (chase_flags|CHASE_PARENT)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chaseat(dir_fd, path, (chase_flags|CHASE_PARENT)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
 
