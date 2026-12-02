@@ -2837,6 +2837,68 @@ TEST(chase_and_open_socket) {
         ASSERT_ERROR(chase_and_open("file", t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTSOCK);
 }
 
+TEST(chase_and_open_dangling) {
+        /* Like xopenat_full() on the shortcuts, the full chase doesn't create the last component through a
+         * dangling symlink. Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end at all. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *flink = NULL;
+        _cleanup_close_ int tfd = -EBADF, file_fd = -EBADF, fd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        file_fd = ASSERT_OK(xopenat(tfd, "file", O_PATH));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "flink"));
+        ASSERT_OK_ERRNO(symlinkat("missing", tfd, "dangling"));
+        ASSERT_OK_ERRNO(symlinkat("missing2/", tfd, "dangling-slash"));
+        ASSERT_NOT_NULL(flink = path_join(t, "flink"));
+
+        FOREACH_STRING(p, "dangling", "dangling-slash") {
+                _cleanup_free_ char *abs = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+        }
+
+        FOREACH_STRING(p, "missing", "missing2")
+                ASSERT_ERROR_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* A symlink to an existing file is followed with O_CREAT, but not with O_CREAT|O_EXCL */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "flink", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, file_fd));
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_open(flink, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, file_fd));
+        fd = safe_close(fd);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "flink", /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+        ASSERT_ERROR(chase_and_open(flink, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+
+        /* Creating a new file works of course */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "new", /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_OK(verify_regular_at(tfd, "new", /* follow= */ false));
+
+        /* chaseat() refuses the dangling ones itself with CHASE_REFUSE_DANGLING, and still leaves a missing
+         * last component the path names to the caller */
+        FOREACH_STRING(p, "dangling", "dangling-slash")
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_PARENT|CHASE_REFUSE_DANGLING, /* ret_path= */ NULL, /* ret_fd= */ NULL), ELOOP);
+        test_chaseat_one(tfd, tfd, "missing", CHASE_PARENT|CHASE_REFUSE_DANGLING, "missing", tfd);
+        test_chaseat_one(tfd, tfd, "flink", CHASE_PARENT|CHASE_REFUSE_DANGLING, "file", tfd);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
