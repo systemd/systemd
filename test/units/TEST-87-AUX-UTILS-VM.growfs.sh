@@ -97,3 +97,12 @@ OLD_SIZE="$(blockdev --getsize64 "/dev/mapper/$VOLUME")"
 growfs_without_warnings
 [[ "$(blockdev --getsize64 "/dev/mapper/$VOLUME")" -eq "$OLD_SIZE" ]]
 remove_volume
+
+# growfs must not try to grow if there is nothing to grow. This avoids a noisy EPERM error, see
+# https://github.com/systemd/systemd/issues/30270.
+create_volume
+open_volume
+cryptsetup status "$VOLUME" | grep 'key location: keyring' >/dev/null
+OLD_SIZE="$(blockdev --getsize64 "/dev/mapper/$VOLUME")"
+growfs_without_warnings
+[[ "$(blockdev --getsize64 "/dev/mapper/$VOLUME")" -eq "$OLD_SIZE" ]]
