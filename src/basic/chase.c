@@ -395,13 +395,21 @@ static int log_dangling_symlink(int fd, const char *name, const char *path, Chas
 /* The path still to walk is kept as a stack of frames, like the kernel's link_path_walk() does: the bottom
  * frame is the path we were called with, every frame above it is the target of a symlink we are following.
  * Only the top frame is consumed. A symlink that is the last component of its frame replaces that frame
- * instead of being pushed on top of it, hence every frame below the top still has components left. */
+ * instead of being pushed on top of it, hence every frame below the top still has components left.
+ *
+ * The symlink targets are kept one after the other in a single buffer, the topmost one last. That works because
+ * the frames are only ever added and dropped at the top. As the buffer moves when it grows, the frames refer to it
+ * by offset. */
 typedef struct ChaseFrame {
-        char *body;             /* symlink target, NULL for the path we were called with */
-        const char *next;       /* the part of the path or target that is still to walk */
+        bool link;              /* a symlink target in ChaseFrames.buf, otherwise the path we were called with */
+        size_t body;            /* where the target starts */
+        size_t next;            /* where the part that is still to walk starts */
 } ChaseFrame;
 
 typedef struct ChaseFrames {
+        const char *path;
+        char *buf;
+        size_t buf_len;         /* how much of buf the frames use */
         ChaseFrame frames[CHASE_LINKS_MAX + 1];
         size_t n;
 } ChaseFrames;
@@ -409,8 +417,14 @@ typedef struct ChaseFrames {
 static void chase_frames_done(ChaseFrames *f) {
         assert(f);
 
-        FOREACH_ARRAY(i, f->frames, f->n)
-                free(i->body);
+        f->buf = mfree(f->buf);
+}
+
+static const char* chase_frame_base(const ChaseFrames *f, const ChaseFrame *i) {
+        assert(f);
+        assert(i);
+
+        return i->link ? f->buf : f->path;
 }
 
 static int chase_frames_next(ChaseFrames *f, const char **ret) {
@@ -421,14 +435,21 @@ static int chase_frames_next(ChaseFrames *f, const char **ret) {
          * targets we are done with. */
 
         while (f->n > 0) {
+                ChaseFrame *i = f->frames + f->n - 1;
+                const char *base = chase_frame_base(f, i), *q = base + i->next;
                 int r;
 
-                r = path_find_first_component(&f->frames[f->n - 1].next, /* accept_dot_dot= */ true, ret);
-                if (r != 0)
+                r = path_find_first_component(&q, /* accept_dot_dot= */ true, ret);
+                if (r < 0)
                         return r;
 
+                i->next = q - base;
+                if (r > 0)
+                        return r;
+
+                if (i->link)
+                        f->buf_len = i->body;
                 f->n--;
-                f->frames[f->n].body = mfree(f->frames[f->n].body);
         }
 
         *ret = NULL;
@@ -440,34 +461,53 @@ static bool chase_frames_in_symlink(const ChaseFrames *f) {
         assert(f->n > 0);
 
         /* Whether the component chase_frames_next() returned last is part of a symlink target */
-        return f->frames[f->n - 1].body;
+        return f->frames[f->n - 1].link;
 }
 
 static bool chase_frames_last(const ChaseFrames *f) {
         assert(f);
 
         /* Whether the component chase_frames_next() returned last is the last one of the whole path */
-        return f->n == 1 && isempty(f->frames[0].next);
+        return f->n == 1 && isempty(chase_frame_base(f, f->frames) + f->frames[0].next);
 }
 
-static void chase_frames_push(ChaseFrames *f, char *body) {
+static int chase_frames_push(ChaseFrames *f, int fd, const char **ret) {
+        size_t off, end;
+        bool replace;
+        int r;
+
         assert(f);
         assert(f->n > 0);
-        assert(body);
+        assert(fd >= 0);
+        assert(ret);
 
-        /* A symlink in tail position replaces its frame, as nothing is left of it */
-        if (isempty(f->frames[f->n - 1].next))
-                free(f->frames[f->n - 1].body);
-        else {
+        /* Reads the target of the symlink fd refers to into the buffer and walks it next. A symlink in tail
+         * position replaces its frame, as nothing is left of it. */
+
+        ChaseFrame *top = f->frames + f->n - 1;
+        replace = isempty(chase_frame_base(f, top) + top->next);
+        end = off = replace && top->link ? top->body : f->buf_len;
+
+        r = readlinkat_append(fd, "", &f->buf, &end);
+        if (r < 0)
+                return r;
+
+        f->buf_len = end + 1;
+
+        if (!replace) {
                 /* Every frame but the first one is a symlink counted against CHASE_LINKS_MAX */
                 assert(f->n < ELEMENTSOF(f->frames));
-                f->n++;
+                top = f->frames + f->n++;
         }
 
-        f->frames[f->n - 1] = (ChaseFrame) {
-                .body = body,
-                .next = body,
+        *top = (ChaseFrame) {
+                .link = true,
+                .body = off,
+                .next = off,
         };
+
+        *ret = f->buf + off;
+        return 0;
 }
 
 static int chase_frames_rest(const ChaseFrames *f, char **ret) {
@@ -478,7 +518,7 @@ static int chase_frames_rest(const ChaseFrames *f, char **ret) {
 
         /* Concatenates what is left of all frames, top to bottom */
         for (size_t i = f->n; i > 0; i--)
-                if (!path_extend(&s, f->frames[i - 1].next))
+                if (!path_extend(&s, chase_frame_base(f, f->frames + i - 1) + f->frames[i - 1].next))
                         return -ENOMEM;
 
         *ret = TAKE_PTR(s);
@@ -885,7 +925,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         }
 
         _cleanup_(chase_frames_done) ChaseFrames frames = {
-                .frames[0].next = path,
+                .path = path,
                 .n = 1,
         };
         _cleanup_(chase_levels_done) ChaseLevels levels = {
@@ -1142,7 +1182,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return log_autofs_mount_point(child, path, flags);
 
                 if (S_ISLNK(stx_child.stx_mode) && !(FLAGS_SET(flags, CHASE_NOFOLLOW) && last)) {
-                        _cleanup_free_ char *destination = NULL;
+                        const char *destination;
 
                         if (FLAGS_SET(flags, CHASE_PROHIBIT_SYMLINKS))
                                 return log_prohibited_symlink(child, flags);
@@ -1150,7 +1190,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (++n_links > CHASE_LINKS_MAX)
                                 return -ELOOP;
 
-                        r = readlinkat_malloc(child, "", &destination);
+                        /* Walk the target next, but remain in the current directory */
+                        r = chase_frames_push(&frames, child, &destination);
                         if (r < 0)
                                 return r;
                         if (isempty(destination))
@@ -1200,9 +1241,6 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
                                         append_trail_slash = true;
                         }
-
-                        /* Walk the target next, but remain in the current directory */
-                        chase_frames_push(&frames, TAKE_PTR(destination));
 
                         if (FLAGS_SET(flags, CHASE_STEP))
                                 goto chased_one;
