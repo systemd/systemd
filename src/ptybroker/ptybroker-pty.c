@@ -119,7 +119,7 @@ PseudoTTY* pseudo_tty_free(PseudoTTY *pty) {
                 log_debug_errno(r, "Failed to issue hangup method call replies, ignoring: %m");
 
         while (pty->monitors)
-                pseudo_tty_monitor_free(pty->monitors);
+                pseudo_tty_monitor_drain_and_free(pty->monitors);
 
         if (pty->in_free_queue) {
                 assert(pty->manager);
@@ -820,6 +820,13 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
 
         if (pty->pin_fd < 0)
                 return -ENOTTY;
+
+        /* We close the frontend below, hence first read whatever output is still queued in the kernel, just
+         * like we do when the backend hung up by itself. */
+        if (pty->frontend_fd >= 0) {
+                (void) pseudo_tty_read_queued(pty, PSEUDO_TTY_HANGUP_DRAIN_MIN);
+                (void) pseudo_tty_process_line(pty, /* force_flush= */ true);
+        }
 
         int pin_fd = pty->pin_fd;
 

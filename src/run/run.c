@@ -1650,6 +1650,8 @@ typedef struct RunContext {
         char *start_job;
         bool ptyfwd_pending;
         int pty_fd;
+        bool with_ptybroker;
+        char *pty_name;
 
         /* Bus objects */
         sd_bus *bus;
@@ -1692,6 +1694,7 @@ static void run_context_done(RunContext *c) {
         free(c->start_job);
 
         safe_close(c->pty_fd);
+        free(c->pty_name);
 }
 
 static int on_retry_timer(sd_event_source *s, uint64_t usec, void *userdata) {
@@ -1818,6 +1821,34 @@ static int run_context_check_started(RunContext *c) {
         return 0;
 }
 
+static int ptybroker_hang_up_pty(const char *name) {
+        _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
+        const char *error_id = NULL;
+        int r;
+
+        assert(name);
+
+        r = pty_broker_connect_full(arg_runtime_scope, LOG_WARNING, &vl);
+        if (r < 0)
+                return r;
+
+        r = sd_varlink_callbo(
+                        vl,
+                        "io.systemd.PTYBroker.HangUpPty",
+                        /* ret_parameters= */ NULL,
+                        &error_id,
+                        SD_JSON_BUILD_PAIR_STRING("name", name));
+        if (r < 0)
+                return log_warning_errno(r, "Failed to call HangUpPty(): %m");
+        if (streq_ptr(error_id, "io.systemd.PTYBroker.NoSuchPty"))
+                return 0; /* Already gone */
+        if (error_id)
+                return log_warning_errno(sd_varlink_error_to_errno(error_id, /* parameters= */ NULL),
+                                         "Failed to hang up PTY '%s': %s", name, error_id);
+
+        return 0;
+}
+
 static void run_context_check_done(RunContext *c) {
         int r;
 
@@ -1831,6 +1862,19 @@ static void run_context_check_done(RunContext *c) {
 
         if (!c->forward)
                 return (void) sd_event_exit(c->event, EXIT_SUCCESS);
+
+        /* The unit being dead doesn't mean that ptybrokerd already forwarded the final output of the pty to
+         * us. It closes the monitor connection only after draining the pty, hence wait for EOF, upon which
+         * the forwarder flushes its buffers and calls our hangup handler. As processes outside of the unit
+         * might keep the pty open, ask ptybrokerd to hang it up first. If that fails, drain what we got. */
+        if (c->with_ptybroker && c->pty_name) {
+                r = ptybroker_hang_up_pty(c->pty_name);
+                if (r < 0)
+                        c->with_ptybroker = false;
+                c->pty_name = mfree(c->pty_name);
+        }
+        if (c->with_ptybroker)
+                return;
 
         /* If the service is gone, it's time to drain the output */
         r = pty_forward_drain(c->forward);
@@ -2503,11 +2547,13 @@ static int start_via_ptybroker(sd_varlink *vl) {
                                        "Failed to acquire PTY from ptybrokerd: %s", error_id);
 
         struct {
+                const char *name;
                 const char *unit;
         } p = {};
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "unit", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, voffsetof(p, unit), 0 },
+                { "name", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, voffsetof(p, name), SD_JSON_MANDATORY },
+                { "unit", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, voffsetof(p, unit), 0                 },
                 {}
         };
 
@@ -2522,6 +2568,10 @@ static int start_via_ptybroker(sd_varlink *vl) {
                 return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Input/output file descriptor of monitor connection do not match.");
 
         c.pty_fd = TAKE_FD(input_fd); /* The monitor fd is a socket, not a pty master, but close enough */
+        c.with_ptybroker = true;
+        c.pty_name = strdup(p.name);
+        if (!c.pty_name)
+                return log_oom();
         output_fd = safe_close(output_fd);
 
         /* If the broker told us which unit runs the shell, watch it via the bus, just like we watch the
