@@ -97,6 +97,14 @@ int fd_is_dev_null(int fd);
 typedef typeof_field(struct statfs, f_type) statfs_f_type_t;
 
 bool is_fs_type(const struct statfs *s, statfs_f_type_t magic_value) _pure_;
+bool _is_fs_types(const struct statfs *s, const statfs_f_type_t magic_values[], size_t n_magic_values) _pure_;
+/* Checks whether the file system matches any of the listed magic values. The values are converted to
+ * statfs_f_type_t at the call site, the same way they are when passed to is_fs_type(). */
+#define is_fs_types(s, ...)                                             \
+        _is_fs_types(                                                   \
+                        (s),                                            \
+                        (const statfs_f_type_t[]) { __VA_ARGS__ },      \
+                        ELEMENTSOF(((const statfs_f_type_t[]) { __VA_ARGS__ })))
 int is_fs_type_at(int dir_fd, const char *path, statfs_f_type_t magic_value);
 static inline int fd_is_fs_type(int fd, statfs_f_type_t magic_value) {
         return is_fs_type_at(fd, /* path= */ NULL, magic_value);
