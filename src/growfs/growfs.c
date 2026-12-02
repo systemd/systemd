@@ -44,6 +44,7 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         _cleanup_close_ int main_devfd = -EBADF;
         uint64_t size, backing_size, data_offset, new_size;
         const char *devpath;
+        int sector_size;
         int r;
 
         r = dlopen_cryptsetup(LOG_WARNING);
@@ -92,8 +93,19 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         data_offset = sym_crypt_get_data_offset(cd);
         if (backing_size <= data_offset)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "%s is smaller than its LUKS data offset.", devpath);
+        sector_size = sym_crypt_get_sector_size(cd);
+        if (sector_size < 512 || sector_size % 512 != 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "%s has invalid encryption sector size %i.", devpath, sector_size);
         new_size = backing_size - data_offset;
-        new_size -= new_size % (sym_crypt_get_sector_size(cd) / 512);
+        new_size -= new_size % (sector_size / 512);
+
+        /* Common case on most boots: crypt_resize() fails with EPERM if the volume key is
+         * in the kernel keyring (default for LUKS2), as in our context we did not load the key. Avoid
+         * that noise; see https://github.com/systemd/systemd/issues/30270 */
+        if (size / 512 >= new_size) {
+                log_debug("%s already has the maximum size for %s, not resizing it.", main_devpath, devpath);
+                return 0;
+        }
 
         if (arg_dry_run)
                 return 0;
