@@ -117,6 +117,31 @@ static bool chase_strip_trailing_slash(char *p) {
         return true;
 }
 
+static int chase_unlinkat(int dir_fd, const char *name, int unlink_flags, const char *path) {
+        assert(name);
+
+        /* With CHASE_PARENT chaseat() leaves the last component to us. Like unlink() and rmdir(), refuse to
+         * remove anything named with a trailing slash that isn't a directory, and refuse "." */
+        if (chase_trailing_slash(path)) {
+                if (FLAGS_SET(unlink_flags, AT_REMOVEDIR)) {
+                        /* rmdir() refuses "." as the last component, also when followed by slashes */
+                        const char *e = path + strlen(path);
+                        while (e > path && e[-1] == '/')
+                                e--;
+                        if (e - path >= 2 && e[-1] == '.' && e[-2] == '/')
+                                return -EINVAL;
+                } else {
+                        int r = is_dir_at(dir_fd, name, /* follow= */ false);
+                        if (r < 0)
+                                return r;
+
+                        return r > 0 ? -EISDIR : -ENOTDIR;
+                }
+        }
+
+        return RET_NERRNO(unlinkat(dir_fd, name, unlink_flags));
+}
+
 static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags) {
         /* Open the target of a chase operation via openat2(), translating the relevant ChaseFlags into
          * RESOLVE_* and O_* flags and verifying MUST_BE_REGULAR/SOCKET via fstat after the open. Returns
@@ -1674,8 +1699,9 @@ int chase_and_unlink(const char *path, const char *root, ChaseFlags chase_flags,
         if (r < 0)
                 return r;
 
-        if (unlinkat(fd, fname, unlink_flags) < 0)
-                return -errno;
+        r = chase_unlinkat(fd, fname, unlink_flags, path);
+        if (r < 0)
+                return r;
 
         if (ret_path)
                 *ret_path = TAKE_PTR(p);
@@ -1919,8 +1945,9 @@ int chase_and_unlinkat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         if (r < 0)
                 return r;
 
-        if (unlinkat(fd, fname, unlink_flags) < 0)
-                return -errno;
+        r = chase_unlinkat(fd, fname, unlink_flags, path);
+        if (r < 0)
+                return r;
 
         if (ret_path)
                 *ret_path = TAKE_PTR(p);
