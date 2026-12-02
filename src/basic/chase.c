@@ -648,7 +648,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          *
          * 3. With CHASE_STEP: in this case only a single step of the normalization is executed, i.e. only
          *    the first symlink or ".." component of the path is resolved, and the resulting path is
-         *    returned. This is useful if a caller wants to trace the path through the file system verbosely.
+         *    returned. A ".." leading above the starting directory is kept as it is and is not a step. This
+         *    is useful if a caller wants to trace the path through the file system verbosely.
          *    Returns < 0 on error, > 0 if the path is fully normalized, and == 0 for each normalization
          *    step. This may be combined with CHASE_NONEXISTENT, in which case 1 is returned when a component
          *    is not found.
@@ -881,7 +882,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        if (levels.n > 0) {
+                        bool above_start = levels.n == 0;
+                        if (!above_start) {
                                 levels.n--;
                                 chase_done_truncate(&done, levels.levels[levels.n].done_len);
                         } else {
@@ -897,7 +899,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         return -ENOMEM;
                         }
 
-                        if (FLAGS_SET(flags, CHASE_STEP))
+                        /* A ".." above the starting directory stays in the path as it is. That's no step, or
+                         * CHASE_STEP would return the same path over and over again. */
+                        if (FLAGS_SET(flags, CHASE_STEP) && !above_start)
                                 goto chased_one;
 
                         if (FLAGS_SET(flags, CHASE_SAFE)) {
