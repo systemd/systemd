@@ -59,7 +59,7 @@ test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$INTERNALPID"
 systemd-notify --uid=1000 MAINPID="$MAINPID"
 test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$MAINPID"
 
-cat >/tmp/test-mainpid.sh <<\EOF
+cat >/tmp/test-mainpid.sh <<EOF
 #!/usr/bin/env bash
 
 set -eux
@@ -89,7 +89,7 @@ systemd-run --unit=test-mainpidsh.service \
             /tmp/test-mainpid.sh
 test "$(systemctl show -P MainPID test-mainpidsh.service)" -eq "$(cat /run/mainpidsh/pid)"
 
-cat >/tmp/test-mainpid2.sh <<\EOF
+cat >/tmp/test-mainpid2.sh <<EOF
 #!/usr/bin/env bash
 
 set -eux

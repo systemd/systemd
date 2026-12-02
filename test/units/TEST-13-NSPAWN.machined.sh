@@ -37,7 +37,7 @@ for i in {0..4}; do
 done
 # Create one "long running" container with some basic signal handling
 create_dummy_container /var/lib/machines/long-running
-cat >/var/lib/machines/long-running/sbin/init <<\EOF
+cat >/var/lib/machines/long-running/sbin/init <<EOF
 #!/usr/bin/env bash
 
 set -x
@@ -367,7 +367,7 @@ varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Unreg
 
 # test io.systemd.Machine.List with addresses, OSRelease, and UIDShift fields
 create_dummy_container "/var/lib/machines/container-without-os-release"
-cat >>/var/lib/machines/container-without-os-release/sbin/init <<\EOF
+cat >>/var/lib/machines/container-without-os-release/sbin/init <<EOF
 #!/usr/bin/env bash
 
 set -x
