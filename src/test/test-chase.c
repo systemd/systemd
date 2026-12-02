@@ -2351,6 +2351,65 @@ TEST(chaseat_dotdot_stays_below_root) {
         log_debug("Resolved %u of 5000 deep lookups.", n_found);
 }
 
+TEST(chase_nofollow_trailing_slash) {
+        /* CHASE_NOFOLLOW wins over a trailing slash: the symlink is not followed, and a symlink where a directory
+         * is required fails with ELOOP. The kernel follows it even with O_NOFOLLOW and AT_SYMLINK_NOFOLLOW, hence
+         * no shortcut may be taken. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+
+        FOREACH_STRING(p, "link/", "link/.", "/link/") {
+                _cleanup_free_ char *abs = NULL, *q = NULL;
+                _cleanup_close_ int fd = -EBADF;
+                struct stat st;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_NOFOLLOW, &q, /* ret_fd= */ NULL), ELOOP);
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd), ELOOP);
+                ASSERT_ERROR(chase(abs, /* root= */ NULL, CHASE_NOFOLLOW, &q, /* ret_fd= */ NULL), ELOOP);
+                ASSERT_ERROR(chase(abs, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd), ELOOP);
+                ASSERT_ERROR(chase_and_stat(abs, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &st), ELOOP);
+                ASSERT_ERROR(chase_and_access(abs, /* root= */ NULL, CHASE_NOFOLLOW, F_OK, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_statat(XAT_FDROOT, AT_FDCWD, abs, CHASE_NOFOLLOW, /* ret_path= */ NULL, &st), ELOOP);
+                ASSERT_ERROR(chase_and_accessat(XAT_FDROOT, AT_FDCWD, abs, CHASE_NOFOLLOW, F_OK, /* ret_path= */ NULL), ELOOP);
+
+                /* Without CHASE_NOFOLLOW the trailing slash follows the symlink */
+                ASSERT_OK(chaseat(tfd, tfd, p, /* flags= */ 0, /* ret_path= */ NULL, &fd));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                ASSERT_OK(chase(abs, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, &fd));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        }
+
+        /* Without a trailing slash CHASE_NOFOLLOW returns the symlink itself */
+        _cleanup_free_ char *link = NULL;
+        _cleanup_close_ int fd = -EBADF;
+
+        ASSERT_NOT_NULL(link = path_join(t, "link"));
+        ASSERT_OK(chase(link, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd));
+        ASSERT_OK_POSITIVE(is_symlink_at(fd, /* path= */ NULL));
+        fd = safe_close(fd);
+
+        /* An explicit CHASE_MUST_BE_DIRECTORY fails the same way, with and without the shortcuts */
+        ASSERT_ERROR(chaseat(tfd, tfd, "link", CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chaseat(tfd, tfd, "link", CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &fd), ELOOP);
+        ASSERT_ERROR(chase(link, /* root= */ NULL, CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &fd), ELOOP);
+
+        /* opendir() always follows symlinks, so CHASE_NOFOLLOW never takes the opendir() shortcut */
+        _cleanup_closedir_ DIR *d = NULL;
+        ASSERT_ERROR(chase_and_opendir(link, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &d), ELOOP);
+        ASSERT_ERROR(chase_and_opendirat(XAT_FDROOT, AT_FDCWD, link, CHASE_NOFOLLOW, /* ret_path= */ NULL, &d), ELOOP);
+        ASSERT_OK(chase_and_opendir(link, /* root= */ NULL, /* chase_flags= */ 0, /* ret_path= */ NULL, &d));
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
