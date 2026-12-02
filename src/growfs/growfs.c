@@ -38,8 +38,8 @@ COMMAND(
 static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_devno) {
         _cleanup_free_ char *devpath = NULL, *main_devpath = NULL;
         _cleanup_(crypt_freep) struct crypt_device *cd = NULL;
-        _cleanup_close_ int main_devfd = -EBADF;
-        uint64_t size;
+        _cleanup_close_ int main_devfd = -EBADF, devfd = -EBADF;
+        uint64_t size, backing_size, data_offset, new_size;
         int r;
 
         r = dlopen_cryptsetup(LOG_WARNING);
@@ -58,10 +58,15 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
 
         log_debug("%s is %"PRIu64" bytes", main_devpath, size);
 
-        r = devname_from_devnum(S_IFBLK, devno, &devpath);
+        devfd = r = device_open_from_devnum(S_IFBLK, devno, O_RDONLY, &devpath);
         if (r < 0)
-                return log_error_errno(r, "Failed to get devpath of " DEVNUM_FORMAT_STR ": %m",
+                return log_error_errno(r, "Failed to open block device " DEVNUM_FORMAT_STR ": %m",
                                        DEVNUM_FORMAT_VAL(devno));
+
+        r = blockdev_get_device_size(devfd, &backing_size);
+        if (r < 0)
+                return log_error_errno(r, "Failed to query size of \"%s\": %m", devpath);
+        devfd = safe_close(devfd);
 
         r = sym_crypt_init(&cd, devpath);
         if (r < 0)
@@ -73,10 +78,19 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         if (r < 0)
                 return log_debug_errno(r, "Failed to load LUKS metadata for %s: %m", devpath);
 
+        /* With a size of 0, crypt_resize() uses all of the backing device, and refuses if that isn't a
+         * multiple of the encryption sector size. So round down ourselves. All sizes are in 512 byte
+         * sectors here. */
+        data_offset = sym_crypt_get_data_offset(cd);
+        if (backing_size / 512 <= data_offset)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "%s is smaller than its LUKS data offset.", devpath);
+        new_size = backing_size / 512 - data_offset;
+        new_size -= new_size % (sym_crypt_get_sector_size(cd) / 512);
+
         if (arg_dry_run)
                 return 0;
 
-        r = sym_crypt_resize(cd, main_devpath, /* new_size= */ 0);
+        r = sym_crypt_resize(cd, main_devpath, new_size);
         if (r < 0)
                 return log_error_errno(r, "crypt_resize() of %s failed: %m", devpath);
 
