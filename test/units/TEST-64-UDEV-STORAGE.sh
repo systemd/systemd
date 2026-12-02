@@ -392,7 +392,7 @@ testcase_multipath_basic_failover() {
     fi
 
     # Configure multipath
-    cat >/etc/multipath.conf <<\EOF
+    cat >/etc/multipath.conf <<'EOF'
 defaults {
     # Use /dev/mapper/$WWN paths instead of /dev/mapper/mpathX
     user_friendly_names no
