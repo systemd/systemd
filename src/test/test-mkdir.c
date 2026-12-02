@@ -374,6 +374,23 @@ TEST(mkdir_p_root_full_subvolumes) {
         hashed = strv_free(hashed);
 }
 
+TEST(mkdir_p_root_full_deep) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *p = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        /* rm_rf() keeps an fd per level open */
+        (void) rlimit_nofile_bump(-1);
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* As deep as PATH_MAX allows */
+        ASSERT_NOT_NULL(p = strrep("/d", 2000));
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 2 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        ASSERT_OK_ZERO(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 3 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        assert_times(tfd, p + 1, 2, 2);
+}
+
 TEST(mkdirat_parents) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
