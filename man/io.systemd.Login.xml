@@ -1,0 +1,328 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Login"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Login</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Login</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Login</refname>
+    <refpurpose>APIs for managing login sessions</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Login</interfacename> is served by
+    <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/io.systemd.Login</filename> socket.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Login">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Login
+
+<emphasis role="varlink-keyword">type</emphasis> SessionType(
+	unspecified,
+	tty,
+	x11,
+	wayland,
+	mir,
+	web
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SessionClass(
+	user,
+	user_early,
+	user_incomplete,
+	user_light,
+	user_early_light,
+	greeter,
+	lock_screen,
+	background,
+	background_light,
+	manager,
+	manager_early
+)
+
+<emphasis role="varlink-keyword">type</emphasis> InhibitMode(
+	block,
+	block_weak,
+	delay
+)
+
+<emphasis role="varlink-keyword">type</emphasis> InhibitWhat(
+	shutdown,
+	sleep,
+	idle,
+	handle_power_key,
+	handle_suspend_key,
+	handle_hibernate_key,
+	handle_lid_switch,
+	handle_reboot_key
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcessId(
+	pid: int,
+	pidfdId: ?int,
+	bootId: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Timestamp(
+	realtime: ?int,
+	monotonic: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SessionContext(
+	UID: int,
+	PID: ?ProcessId,
+	Type: SessionType,
+	Class: SessionClass,
+	Service: ?string,
+	Desktop: ?string,
+	Seat: ?string,
+	VTNr: ?int,
+	TTY: ?string,
+	Display: ?string,
+	Remote: ?bool,
+	RemoteHost: ?string,
+	RemoteUser: ?string,
+	ExtraDeviceAccess: ?[]string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SessionRuntime(
+	Id: string,
+	Scope: ?string,
+	Audit: ?int,
+	Timestamp: ?Timestamp,
+	State: string,
+	Active: bool,
+	IdleHint: bool,
+	IdleSinceHint: ?Timestamp,
+	LockedHint: bool,
+	CanIdle: bool,
+	CanLock: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> UserContext(
+	UID: int,
+	GID: int,
+	Name: string,
+	Linger: bool,
+	Service: ?string,
+	Slice: ?string,
+	RuntimePath: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> UserRuntime(
+	Display: ?string,
+	State: ?string,
+	Sessions: ?[]string,
+	Timestamp: ?Timestamp,
+	IdleHint: bool,
+	IdleSinceHint: ?Timestamp
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SeatContext(
+	Id: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SeatRuntime(
+	ActiveSession: ?string,
+	Sessions: ?[]string,
+	CanTTY: bool,
+	CanGraphical: bool,
+	IdleHint: bool,
+	IdleSinceHint: ?Timestamp
+)
+
+<emphasis role="varlink-keyword">type</emphasis> InhibitorContext(
+	Id: string,
+	What: []InhibitWhat,
+	Who: ?string,
+	Why: ?string,
+	Mode: InhibitMode,
+	UID: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> InhibitorRuntime(
+	PID: ?ProcessId,
+	Since: ?Timestamp
+)
+
+<emphasis role="varlink-keyword">method</emphasis> CreateSession(
+	UID: int,
+	PID: ?ProcessId,
+	Type: SessionType,
+	Class: SessionClass,
+	Service: ?string,
+	Desktop: ?string,
+	Seat: ?string,
+	VTNr: ?int,
+	TTY: ?string,
+	Display: ?string,
+	Remote: ?bool,
+	RemoteHost: ?string,
+	RemoteUser: ?string,
+	ExtraDeviceAccess: ?[]string
+) -&gt; (
+	Id: string,
+	RuntimePath: string,
+	UID: int,
+	Seat: ?string,
+	VTNr: ?int,
+	Type: SessionType,
+	Class: SessionClass
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ReleaseSession(
+	Id: ?string
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> ListSessions(
+	Id: ?string,
+	PID: ?ProcessId
+) -&gt; (
+	context: SessionContext,
+	runtime: SessionRuntime
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListUsers(
+	UID: ?int,
+	PID: ?ProcessId
+) -&gt; (
+	context: UserContext,
+	runtime: UserRuntime
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListSeats(
+	Id: ?string
+) -&gt; (
+	context: SeatContext,
+	runtime: SeatRuntime
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListInhibitors() -&gt; (
+	context: InhibitorContext,
+	runtime: InhibitorRuntime
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchSession()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchSeat()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchUser()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchInhibitor()
+
+<emphasis role="varlink-keyword">error</emphasis> AlreadySessionMember()
+
+<emphasis role="varlink-keyword">error</emphasis> VirtualTerminalAlreadyTaken()
+
+<emphasis role="varlink-keyword">error</emphasis> TooManySessions()
+
+<emphasis role="varlink-keyword">error</emphasis> UnitAllocationFailed()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSessionPIDFD()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Login"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SessionType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SessionClass"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="InhibitMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="InhibitWhat"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcessId"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Timestamp"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SessionContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SessionRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="UserContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="UserRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SeatContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SeatRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="InhibitorContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="InhibitorRuntime"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="CreateSession()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ReleaseSession()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListSessions()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListUsers()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListSeats()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListInhibitors()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchSession"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchSeat"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchUser"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchInhibitor"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="AlreadySessionMember"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="VirtualTerminalAlreadyTaken"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="TooManySessions"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UnitAllocationFailed"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSessionPIDFD"/>
+
+    <variablelist generated="True"><title>Symbols and fields</title><varlistentry><term><literal>SessionType</literal></term><listitem><para>Various types of sessions</para></listitem></varlistentry><varlistentry><term><literal>SessionClass</literal></term><listitem><para>Various classes of sessions</para></listitem></varlistentry><varlistentry><term><literal>user</literal></term><listitem><para>Regular user sessions</para></listitem></varlistentry><varlistentry><term><literal>user_early</literal></term><listitem><para>Session of the root user that shall be open for login from earliest moment on, and not be delayed for /run/nologin</para></listitem></varlistentry><varlistentry><term><literal>user_incomplete</literal></term><listitem><para>Regular user session whose home directory is not available right now, but will be later, at which point the session class can be upgraded to 'user'</para></listitem></varlistentry><varlistentry><term><literal>user_light</literal></term><listitem><para>A user session that doesn't pull in the per-user service manager</para></listitem></varlistentry><varlistentry><term><literal>user_early_light</literal></term><listitem><para>The combination of user_early and user_light</para></listitem></varlistentry><varlistentry><term><literal>greeter</literal></term><listitem><para>Display manager greeter screen used for login</para></listitem></varlistentry><varlistentry><term><literal>lock_screen</literal></term><listitem><para>Similar, but a lock screen</para></listitem></varlistentry><varlistentry><term><literal>background</literal></term><listitem><para>Background session (that has no TTY, VT, Seat)</para></listitem></varlistentry><varlistentry><term><literal>background_light</literal></term><listitem><para>Similar, but for which no service manager is invoked</para></listitem></varlistentry><varlistentry><term><literal>manager</literal></term><listitem><para>The special session of the service manager</para></listitem></varlistentry><varlistentry><term><literal>manager_early</literal></term><listitem><para>The special session of the service manager for the root user</para></listitem></varlistentry><varlistentry><term><literal>InhibitMode</literal></term><listitem><para>Inhibition mode</para></listitem></varlistentry><varlistentry><term><literal>block</literal></term><listitem><para>Hard inhibition; blocks the operation entirely</para></listitem></varlistentry><varlistentry><term><literal>block_weak</literal></term><listitem><para>Weak hard inhibition; like block, but the user who set it can override it without polkit authorization</para></listitem></varlistentry><varlistentry><term><literal>delay</literal></term><listitem><para>Soft inhibition; delays the operation but ultimately permits it</para></listitem></varlistentry><varlistentry><term><literal>InhibitWhat</literal></term><listitem><para>Operations that can be inhibited</para></listitem></varlistentry><varlistentry><term><literal>ProcessId</literal></term><listitem><para>Process identifier</para></listitem></varlistentry><varlistentry><term><literal>pid</literal></term><listitem><para>Numeric UNIX PID value</para></listitem></varlistentry><varlistentry><term><literal>pidfdId</literal></term><listitem><para>64bit inode number of pidfd if known</para></listitem></varlistentry><varlistentry><term><literal>bootId</literal></term><listitem><para>Boot ID of the system the inode number belongs to</para></listitem></varlistentry><varlistentry><term><literal>Timestamp</literal></term><listitem><para>Dual timestamp</para></listitem></varlistentry><varlistentry><term><literal>realtime</literal></term><listitem><para>Timestamp in µs in the CLOCK_REALTIME clock (wallclock)</para></listitem></varlistentry><varlistentry><term><literal>monotonic</literal></term><listitem><para>Timestamp in µs in the CLOCK_MONOTONIC clock</para></listitem></varlistentry><varlistentry><term><literal>SessionContext</literal></term><listitem><para>Configuration aspects of a session (suitable for reuse as creation input)</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>Numeric UNIX UID of the user owning this session</para></listitem></varlistentry><varlistentry><term><literal>PID</literal></term><listitem><para>PID of the session leader</para></listitem></varlistentry><varlistentry><term><literal>Type</literal></term><listitem><para>The type of the session</para></listitem></varlistentry><varlistentry><term><literal>Class</literal></term><listitem><para>The class of the session</para></listitem></varlistentry><varlistentry><term><literal>Service</literal></term><listitem><para>PAM service name</para></listitem></varlistentry><varlistentry><term><literal>Desktop</literal></term><listitem><para>Desktop identifier</para></listitem></varlistentry><varlistentry><term><literal>Seat</literal></term><listitem><para>Seat this session is assigned to</para></listitem></varlistentry><varlistentry><term><literal>VTNr</literal></term><listitem><para>Virtual terminal number of the session, if applicable</para></listitem></varlistentry><varlistentry><term><literal>TTY</literal></term><listitem><para>TTY device of the session</para></listitem></varlistentry><varlistentry><term><literal>Display</literal></term><listitem><para>X11 display of the session</para></listitem></varlistentry><varlistentry><term><literal>Remote</literal></term><listitem><para>Whether this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>RemoteHost</literal></term><listitem><para>Remote host, if this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>RemoteUser</literal></term><listitem><para>Remote user, if this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>ExtraDeviceAccess</literal></term><listitem><para>Device paths this session has special access to</para></listitem></varlistentry><varlistentry><term><literal>SessionRuntime</literal></term><listitem><para>Runtime state and dynamic information of a session</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>The session identifier</para></listitem></varlistentry><varlistentry><term><literal>Scope</literal></term><listitem><para>systemd scope unit name</para></listitem></varlistentry><varlistentry><term><literal>Audit</literal></term><listitem><para>Audit session ID</para></listitem></varlistentry><varlistentry><term><literal>Timestamp</literal></term><listitem><para>The session timestamps</para></listitem></varlistentry><varlistentry><term><literal>State</literal></term><listitem><para>Current state of the session</para></listitem></varlistentry><varlistentry><term><literal>Active</literal></term><listitem><para>Whether the session is active (i.e. in the foreground)</para></listitem></varlistentry><varlistentry><term><literal>IdleHint</literal></term><listitem><para>Whether the session is idle</para></listitem></varlistentry><varlistentry><term><literal>IdleSinceHint</literal></term><listitem><para>Timestamp when the session went idle, only present when IdleHint is true</para></listitem></varlistentry><varlistentry><term><literal>LockedHint</literal></term><listitem><para>Whether the session is currently locked</para></listitem></varlistentry><varlistentry><term><literal>CanIdle</literal></term><listitem><para>Whether this session class supports idle tracking</para></listitem></varlistentry><varlistentry><term><literal>CanLock</literal></term><listitem><para>Whether this session class supports locking</para></listitem></varlistentry><varlistentry><term><literal>UserContext</literal></term><listitem><para>Configuration aspects of a user</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>Numeric UNIX UID</para></listitem></varlistentry><varlistentry><term><literal>GID</literal></term><listitem><para>Numeric UNIX GID</para></listitem></varlistentry><varlistentry><term><literal>Name</literal></term><listitem><para>User name</para></listitem></varlistentry><varlistentry><term><literal>Linger</literal></term><listitem><para>Whether lingering is enabled for this user</para></listitem></varlistentry><varlistentry><term><literal>Service</literal></term><listitem><para>Service manager unit name</para></listitem></varlistentry><varlistentry><term><literal>Slice</literal></term><listitem><para>User slice unit name</para></listitem></varlistentry><varlistentry><term><literal>RuntimePath</literal></term><listitem><para>Path to the user's runtime directory</para></listitem></varlistentry><varlistentry><term><literal>UserRuntime</literal></term><listitem><para>Runtime state and dynamic information of a user</para></listitem></varlistentry><varlistentry><term><literal>Display</literal></term><listitem><para>Display session identifier</para></listitem></varlistentry><varlistentry><term><literal>State</literal></term><listitem><para>Current state of the user</para></listitem></varlistentry><varlistentry><term><literal>Sessions</literal></term><listitem><para>Identifiers of sessions belonging to this user</para></listitem></varlistentry><varlistentry><term><literal>Timestamp</literal></term><listitem><para>Timestamp when the user was 'started' for the first time</para></listitem></varlistentry><varlistentry><term><literal>IdleHint</literal></term><listitem><para>Whether the user is idle</para></listitem></varlistentry><varlistentry><term><literal>IdleSinceHint</literal></term><listitem><para>Timestamp when the user went idle, only present when IdleHint is true</para></listitem></varlistentry><varlistentry><term><literal>SeatContext</literal></term><listitem><para>Configuration aspects of a seat</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>The seat identifier</para></listitem></varlistentry><varlistentry><term><literal>SeatRuntime</literal></term><listitem><para>Runtime state and dynamic information of a seat</para></listitem></varlistentry><varlistentry><term><literal>ActiveSession</literal></term><listitem><para>The currently active session on this seat, if any</para></listitem></varlistentry><varlistentry><term><literal>Sessions</literal></term><listitem><para>Identifiers of sessions assigned to this seat</para></listitem></varlistentry><varlistentry><term><literal>CanTTY</literal></term><listitem><para>Whether this seat supports text terminal sessions</para></listitem></varlistentry><varlistentry><term><literal>CanGraphical</literal></term><listitem><para>Whether this seat supports graphical sessions</para></listitem></varlistentry><varlistentry><term><literal>IdleHint</literal></term><listitem><para>Whether the seat is idle</para></listitem></varlistentry><varlistentry><term><literal>IdleSinceHint</literal></term><listitem><para>Timestamp when the seat went idle, only present when IdleHint is true</para></listitem></varlistentry><varlistentry><term><literal>InhibitorContext</literal></term><listitem><para>Configuration aspects of an inhibitor</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>The inhibitor identifier</para></listitem></varlistentry><varlistentry><term><literal>What</literal></term><listitem><para>What is being inhibited</para></listitem></varlistentry><varlistentry><term><literal>Who</literal></term><listitem><para>A human-readable descriptive string of who is taking the inhibition</para></listitem></varlistentry><varlistentry><term><literal>Why</literal></term><listitem><para>A human-readable descriptive string of why the inhibition is taken</para></listitem></varlistentry><varlistentry><term><literal>Mode</literal></term><listitem><para>The inhibition mode</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>The UID of the user taking the inhibition</para></listitem></varlistentry><varlistentry><term><literal>InhibitorRuntime</literal></term><listitem><para>Runtime state and dynamic information of an inhibitor</para></listitem></varlistentry><varlistentry><term><literal>PID</literal></term><listitem><para>The PID of the process taking the inhibition</para></listitem></varlistentry><varlistentry><term><literal>Since</literal></term><listitem><para>The inhibitor timestamps</para></listitem></varlistentry><varlistentry><term><literal>CreateSession()</literal></term><listitem><para>Allocates a new session.</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>Numeric UNIX UID of the user owning this session</para></listitem></varlistentry><varlistentry><term><literal>PID</literal></term><listitem><para>PID of the session leader</para></listitem></varlistentry><varlistentry><term><literal>Type</literal></term><listitem><para>The type of the session</para></listitem></varlistentry><varlistentry><term><literal>Class</literal></term><listitem><para>The class of the session</para></listitem></varlistentry><varlistentry><term><literal>Service</literal></term><listitem><para>PAM service name</para></listitem></varlistentry><varlistentry><term><literal>Desktop</literal></term><listitem><para>Desktop identifier</para></listitem></varlistentry><varlistentry><term><literal>Seat</literal></term><listitem><para>Seat this session is assigned to</para></listitem></varlistentry><varlistentry><term><literal>VTNr</literal></term><listitem><para>Virtual terminal number of the session, if applicable</para></listitem></varlistentry><varlistentry><term><literal>TTY</literal></term><listitem><para>TTY device of the session</para></listitem></varlistentry><varlistentry><term><literal>Display</literal></term><listitem><para>X11 display of the session</para></listitem></varlistentry><varlistentry><term><literal>Remote</literal></term><listitem><para>Whether this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>RemoteHost</literal></term><listitem><para>Remote host, if this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>RemoteUser</literal></term><listitem><para>Remote user, if this is a remote session</para></listitem></varlistentry><varlistentry><term><literal>ExtraDeviceAccess</literal></term><listitem><para>Device paths this session has special access to</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>The identifier string of the session of the user.</para></listitem></varlistentry><varlistentry><term><literal>RuntimePath</literal></term><listitem><para>The runtime path ($XDG_RUNTIME_DIR) of the user.</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>The original UID of this session.</para></listitem></varlistentry><varlistentry><term><literal>Seat</literal></term><listitem><para>The seat this session has been assigned to</para></listitem></varlistentry><varlistentry><term><literal>VTNr</literal></term><listitem><para>The virtual terminal number the session has been assigned to</para></listitem></varlistentry><varlistentry><term><literal>Type</literal></term><listitem><para>The assigned session type</para></listitem></varlistentry><varlistentry><term><literal>Class</literal></term><listitem><para>The assigned session class</para></listitem></varlistentry><varlistentry><term><literal>ReleaseSession()</literal></term><listitem><para>Releases an existing session. Currently, will be refused unless originating from the session to release itself.</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>The identifier string of the session to release. If unspecified or 'self', will return the callers session.</para></listitem></varlistentry><varlistentry><term><literal>ListSessions()</literal></term><listitem><para>Lists current sessions. If an Id or PID filter is provided, returns the single matching session; otherwise streams all current sessions (requires the 'more' flag).</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>If non-null, the identifier string of a session to look up. Supports the special names 'self' and 'auto' which resolve to the caller's session.</para></listitem></varlistentry><varlistentry><term><literal>PID</literal></term><listitem><para>If non-null, return the session containing the process with this PID. If both Id and PID are specified they must reference the same session, otherwise NoSuchSession is returned.</para></listitem></varlistentry><varlistentry><term><literal>context</literal></term><listitem><para>Configuration of the session</para></listitem></varlistentry><varlistentry><term><literal>runtime</literal></term><listitem><para>Runtime information of the session</para></listitem></varlistentry><varlistentry><term><literal>ListUsers()</literal></term><listitem><para>Lists current users. If a UID or PID filter is provided, returns the single matching user; otherwise streams all current users (requires the 'more' flag).</para></listitem></varlistentry><varlistentry><term><literal>UID</literal></term><listitem><para>If non-null, the UNIX UID of a user to look up.</para></listitem></varlistentry><varlistentry><term><literal>PID</literal></term><listitem><para>If non-null, return the user owning the cgroup containing the process with this PID. If both UID and PID are specified they must reference the same user, otherwise NoSuchUser is returned.</para></listitem></varlistentry><varlistentry><term><literal>context</literal></term><listitem><para>Configuration of the user</para></listitem></varlistentry><varlistentry><term><literal>runtime</literal></term><listitem><para>Runtime information of the user</para></listitem></varlistentry><varlistentry><term><literal>ListSeats()</literal></term><listitem><para>Lists current seats. If an Id filter is provided, returns the single matching seat; otherwise streams all current seats (requires the 'more' flag).</para></listitem></varlistentry><varlistentry><term><literal>Id</literal></term><listitem><para>If non-null, the identifier string of a seat to look up.</para></listitem></varlistentry><varlistentry><term><literal>context</literal></term><listitem><para>Configuration of the seat</para></listitem></varlistentry><varlistentry><term><literal>runtime</literal></term><listitem><para>Runtime information of the seat</para></listitem></varlistentry><varlistentry><term><literal>ListInhibitors()</literal></term><listitem><para>Lists all current inhibitors.</para></listitem></varlistentry><varlistentry><term><literal>context</literal></term><listitem><para>Configuration of the inhibitor</para></listitem></varlistentry><varlistentry><term><literal>runtime</literal></term><listitem><para>Runtime information of the inhibitor</para></listitem></varlistentry><varlistentry><term><literal>NoSuchSession</literal></term><listitem><para>No session by this name found</para></listitem></varlistentry><varlistentry><term><literal>NoSuchSeat</literal></term><listitem><para>No seat by this name found</para></listitem></varlistentry><varlistentry><term><literal>NoSuchUser</literal></term><listitem><para>No user by this UID found</para></listitem></varlistentry><varlistentry><term><literal>NoSuchInhibitor</literal></term><listitem><para>No inhibitor found</para></listitem></varlistentry><varlistentry><term><literal>AlreadySessionMember</literal></term><listitem><para>Process already member of a session</para></listitem></varlistentry><varlistentry><term><literal>VirtualTerminalAlreadyTaken</literal></term><listitem><para>The specified virtual terminal (VT) is already taken by another session</para></listitem></varlistentry><varlistentry><term><literal>TooManySessions</literal></term><listitem><para>Maximum number of sessions reached</para></listitem></varlistentry><varlistentry><term><literal>UnitAllocationFailed</literal></term><listitem><para>Failed to allocate a unit for the session</para></listitem></varlistentry><varlistentry><term><literal>NoSessionPIDFD</literal></term><listitem><para>The session leader process does not have a pidfd</para></listitem></varlistentry></variablelist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Login</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Login.CreateSession '{}'</screen>
+    invokes its <function>CreateSession()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Login interface was added in version 258.</para><para><varname>AlreadySessionMember</varname>, <function>CreateSession()</function>, <varname>InhibitMode</varname>, <varname>InhibitWhat</varname>, <varname>InhibitorContext</varname>, <varname>InhibitorRuntime</varname>, <function>ListInhibitors()</function>, <function>ListSeats()</function>, <function>ListSessions()</function>, <function>ListUsers()</function>, <varname>NoSessionPIDFD</varname>, <varname>NoSuchInhibitor</varname>, <varname>NoSuchSeat</varname>, <varname>NoSuchSession</varname>, <varname>NoSuchUser</varname>, <varname>ProcessId</varname>, <function>ReleaseSession()</function>, <varname>SeatContext</varname>, <varname>SeatRuntime</varname>, <varname>SessionClass</varname>, <varname>SessionContext</varname>, <varname>SessionRuntime</varname>, <varname>SessionType</varname>, <varname>Timestamp</varname>, <varname>TooManySessions</varname>, <varname>UnitAllocationFailed</varname>, <varname>UserContext</varname>, <varname>UserRuntime</varname>, and <varname>VirtualTerminalAlreadyTaken</varname> were added in version 258.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>

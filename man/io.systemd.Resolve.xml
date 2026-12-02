@@ -1,0 +1,449 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Resolve"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Resolve</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Resolve</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Resolve</refname>
+    <refpurpose>Resolve hostnames, addresses, services and records</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Resolve</interfacename> is served by
+    <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/resolve/io.systemd.Resolve</filename> socket.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Resolve">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Resolve
+
+<emphasis role="varlink-keyword">type</emphasis> DNSProtocol(
+	dns,
+	mdns,
+	llmnr
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSOverTLSMode(
+	no,
+	yes,
+	opportunistic
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolveSupport(
+	no,
+	yes,
+	resolve
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvConfMode(
+	uplink,
+	stub,
+	static,
+	missing,
+	foreign
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BrowseServiceUpdateFlag(
+	added,
+	removed
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvedAddress(
+	ifindex: ?int,
+	family: int,
+	address: []int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvedName(
+	ifindex: ?int,
+	name: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvedService(
+	priority: int,
+	weight: int,
+	port: int,
+	hostname: string,
+	canonicalName: ?string,
+	addresses: ?[]ResolvedAddress
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvedCanonical(
+	name: ?string,
+	type: string,
+	domain: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceKey(
+	class: ?int,
+	type: int,
+	name: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceRecord(
+	key: ResourceKey,
+	priority: ?int,
+	weight: ?int,
+	port: ?int,
+	name: ?string,
+	cpu: ?string,
+	os: ?string,
+	items: ?[]string,
+	address: ?[]int,
+	mname: ?string,
+	rname: ?string,
+	serial: ?int,
+	refresh: ?int,
+	retry: ?int,
+	expire: ?int,
+	minimum: ?int,
+	exchange: ?string,
+	version: ?int,
+	size: ?int,
+	horiz_pre: ?int,
+	vert_pre: ?int,
+	latitude: ?int,
+	longitude: ?int,
+	altitude: ?int,
+	keyTag: ?int,
+	algorithm: ?int,
+	digestType: ?int,
+	digest: ?string,
+	fptype: ?int,
+	fingerprint: ?string,
+	flags: ?int,
+	protocol: ?int,
+	dnskey: ?string,
+	signer: ?string,
+	typeCovered: ?int,
+	labels: ?int,
+	originalTtl: ?int,
+	expiration: ?int,
+	inception: ?int,
+	signature: ?string,
+	nextDomain: ?string,
+	types: ?[]int,
+	iterations: ?int,
+	salt: ?string,
+	hash: ?string,
+	certUsage: ?int,
+	selector: ?int,
+	matchingType: ?int,
+	data: ?string,
+	tag: ?string,
+	value: ?string,
+	target: ?string,
+	svcparams: ?object,
+	order: ?int,
+	preference: ?int,
+	naptrFlags: ?string,
+	services: ?string,
+	regexp: ?string,
+	replacement: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResolvedRecord(
+	ifindex: ?int,
+	rr: ?ResourceRecord,
+	raw: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceData(
+	updateFlag: BrowseServiceUpdateFlag,
+	family: int,
+	name: ?string,
+	type: string,
+	domain: string,
+	ifindex: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSServer(
+	address: []int,
+	addressString: ?string,
+	family: int,
+	port: int,
+	ifindex: ?int,
+	name: ?string,
+	accessible: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SearchDomain(
+	name: string,
+	routeOnly: bool,
+	ifindex: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSConfiguration(
+	ifname: ?string,
+	ifindex: ?int,
+	delegate: ?string,
+	defaultRoute: ?bool,
+	currentServer: ?DNSServer,
+	servers: ?[]DNSServer,
+	fallbackServers: ?[]DNSServer,
+	searchDomains: ?[]SearchDomain,
+	negativeTrustAnchors: ?[]string,
+	dnssec: ?string,
+	dnssecSupported: ?bool,
+	dnsOverTLS: ?DNSOverTLSMode,
+	llmnr: ?string,
+	mDNS: ?ResolveSupport,
+	resolvConfMode: ?ResolvConfMode,
+	scopes: ?[]DNSScope
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSScope(
+	protocol: DNSProtocol,
+	family: ?int,
+	ifindex: ?int,
+	ifname: ?string,
+	dnssec: ?string,
+	dnsOverTLS: ?DNSOverTLSMode
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ResolveHostname(
+	ifindex: ?int,
+	name: string,
+	family: ?int,
+	flags: ?int
+) -&gt; (
+	addresses: []ResolvedAddress,
+	name: string,
+	flags: int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ResolveAddress(
+	ifindex: ?int,
+	family: int,
+	address: []int,
+	flags: ?int
+) -&gt; (
+	names: []ResolvedName,
+	flags: int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ResolveService(
+	name: ?string,
+	type: ?string,
+	domain: string,
+	ifindex: ?int,
+	family: ?int,
+	flags: ?int
+) -&gt; (
+	services: []ResolvedService,
+	txt: ?[]string,
+	canonical: ResolvedCanonical,
+	flags: int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ResolveRecord(
+	ifindex: ?int,
+	name: string,
+	class: ?int,
+	type: int,
+	flags: ?int
+) -&gt; (
+	rrs: []ResolvedRecord,
+	flags: int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> BrowseServices(
+	domain: ?string,
+	type: ?string,
+	ifindex: ?int,
+	flags: ?int
+) -&gt; (
+	browserServiceData: []ServiceData
+)
+
+<emphasis role="varlink-keyword">method</emphasis> DumpDNSConfiguration() -&gt; (
+	configuration: []DNSConfiguration
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoNameServers()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchResourceRecord()
+
+<emphasis role="varlink-keyword">error</emphasis> QueryTimedOut()
+
+<emphasis role="varlink-keyword">error</emphasis> MaxAttemptsReached()
+
+<emphasis role="varlink-keyword">error</emphasis> InvalidReply()
+
+<emphasis role="varlink-keyword">error</emphasis> QueryAborted()
+
+<emphasis role="varlink-keyword">error</emphasis> QueryRefused()
+
+<emphasis role="varlink-keyword">error</emphasis> DNSSECValidationFailed(
+	result: string,
+	extendedDNSErrorCode: ?int,
+	extendedDNSErrorMessage: ?string
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoTrustAnchor()
+
+<emphasis role="varlink-keyword">error</emphasis> ResourceRecordTypeUnsupported()
+
+<emphasis role="varlink-keyword">error</emphasis> NetworkDown()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSource()
+
+<emphasis role="varlink-keyword">error</emphasis> StubLoop()
+
+<emphasis role="varlink-keyword">error</emphasis> DNSError(
+	rcode: int,
+	queryString: string,
+	extendedDNSErrorCode: ?int,
+	extendedDNSErrorMessage: ?string
+)
+
+<emphasis role="varlink-keyword">error</emphasis> CNAMELoop()
+
+<emphasis role="varlink-keyword">error</emphasis> BadAddressSize()
+
+<emphasis role="varlink-keyword">error</emphasis> ResourceRecordTypeInvalidForQuery()
+
+<emphasis role="varlink-keyword">error</emphasis> ZoneTransfersNotPermitted()
+
+<emphasis role="varlink-keyword">error</emphasis> ResourceRecordTypeObsolete()
+
+<emphasis role="varlink-keyword">error</emphasis> InconsistentServiceRecords()
+
+<emphasis role="varlink-keyword">error</emphasis> ServiceNotProvided()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Resolve"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSProtocol"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSOverTLSMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolveSupport"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvConfMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BrowseServiceUpdateFlag"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvedAddress"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvedName"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvedService"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvedCanonical"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceKey"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceRecord"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolvedRecord"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceData"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSServer"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SearchDomain"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSConfiguration"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSScope"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResolveHostname()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResolveAddress()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResolveService()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ResolveRecord()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="BrowseServices()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="DumpDNSConfiguration()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoNameServers"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchResourceRecord"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="QueryTimedOut"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="MaxAttemptsReached"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="InvalidReply"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="QueryAborted"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="QueryRefused"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="DNSSECValidationFailed"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoTrustAnchor"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ResourceRecordTypeUnsupported"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NetworkDown"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSource"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="StubLoop"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="DNSError"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="CNAMELoop"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="BadAddressSize"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ResourceRecordTypeInvalidForQuery"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ZoneTransfersNotPermitted"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ResourceRecordTypeObsolete"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="InconsistentServiceRecords"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ServiceNotProvided"/>
+
+    <variablelist generated="True"><title>Symbols and fields</title><varlistentry><term><literal>DNSProtocol</literal></term><listitem><para>The type of protocol.</para></listitem></varlistentry><varlistentry><term><literal>dns</literal></term><listitem><para>DNS</para></listitem></varlistentry><varlistentry><term><literal>mdns</literal></term><listitem><para>Multicast DNS</para></listitem></varlistentry><varlistentry><term><literal>llmnr</literal></term><listitem><para>LLMNR</para></listitem></varlistentry><varlistentry><term><literal>DNSOverTLSMode</literal></term><listitem><para>The mode of DNSOverTLS.</para></listitem></varlistentry><varlistentry><term><literal>no</literal></term><listitem><para>DNSOverTLS is disabled.</para></listitem></varlistentry><varlistentry><term><literal>yes</literal></term><listitem><para>DNSOverTLS is enabled.</para></listitem></varlistentry><varlistentry><term><literal>opportunistic</literal></term><listitem><para>Try to use DNSOverTLS, but disabled when the server does not support it.</para></listitem></varlistentry><varlistentry><term><literal>ResolveSupport</literal></term><listitem><para>Whether the protocol is enabled.</para></listitem></varlistentry><varlistentry><term><literal>no</literal></term><listitem><para>The protocol is disabled.</para></listitem></varlistentry><varlistentry><term><literal>yes</literal></term><listitem><para>The protocol is enabled.</para></listitem></varlistentry><varlistentry><term><literal>resolve</literal></term><listitem><para>The protocol is used only for resolving.</para></listitem></varlistentry><varlistentry><term><literal>ResolvConfMode</literal></term><listitem><para>The management mode of /etc/resolve.conf file.</para></listitem></varlistentry><varlistentry><term><literal>uplink</literal></term><listitem><para>/etc/resolv.conf is a symbolic link to /run/systemd/resolve/resolv.conf.</para></listitem></varlistentry><varlistentry><term><literal>stub</literal></term><listitem><para>/etc/resolv.conf is a symbolic link to /run/systemd/resolve/stub-resolv.conf.</para></listitem></varlistentry><varlistentry><term><literal>static</literal></term><listitem><para>/etc/resolv.conf is a symbolic link to /usr/lib/systemd/resolv.conf.</para></listitem></varlistentry><varlistentry><term><literal>missing</literal></term><listitem><para>/etc/resolv.conf does not exist.</para></listitem></varlistentry><varlistentry><term><literal>foreign</literal></term><listitem><para>/etc/resolv.conf is not managed by systemd-resolved.</para></listitem></varlistentry><varlistentry><term><literal>BrowseServiceUpdateFlag</literal></term><listitem><para>Describes the update flag for browsing services, indicating whether a service was added or removed during browsing.</para></listitem></varlistentry><varlistentry><term><literal>added</literal></term><listitem><para>Indicates that the service was added.</para></listitem></varlistentry><varlistentry><term><literal>removed</literal></term><listitem><para>Indicates that the service was removed.</para></listitem></varlistentry><varlistentry><term><literal>ResolvedAddress</literal></term><listitem><para>Encapsulates a resolved address.</para></listitem></varlistentry><varlistentry><term><literal>ResolvedName</literal></term><listitem><para>Encapsulates a resolved host name.</para></listitem></varlistentry><varlistentry><term><literal>ResolvedService</literal></term><listitem><para>Encapsulates resolved service information.</para></listitem></varlistentry><varlistentry><term><literal>ResolvedCanonical</literal></term><listitem><para>Encapsulates the canonical name, type and domain of a DNS-SD or simple SRV service. Note that due to CNAME redirections and similar, a named DNS-SD service might resolve to a canonical service that is an unnamed simple SRV service. Or in other words: resolving a named service might return an unnamed canonical service.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>The DNS-SD name of the service. For simple SRV services this field is absent or null.</para></listitem></varlistentry><varlistentry><term><literal>ResourceKey</literal></term><listitem><para>The 'key' part of a DNS resource record.</para></listitem></varlistentry><varlistentry><term><literal>class</literal></term><listitem><para>The RR class, almost always IN, i.e 0x01. If unspecified defaults to IN.</para></listitem></varlistentry><varlistentry><term><literal>type</literal></term><listitem><para>The RR types, one of A, AAAA, PTR, …</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>The domain name.</para></listitem></varlistentry><varlistentry><term><literal>ResourceRecord</literal></term><listitem><para>A full DNS resource record..</para></listitem></varlistentry><varlistentry><term><literal>ResolvedRecord</literal></term><listitem><para>Encapsulates information about a resolved DNS resource record</para></listitem></varlistentry><varlistentry><term><literal>ServiceData</literal></term><listitem><para>Encapsulates the service data obtained from browsing.</para></listitem></varlistentry><varlistentry><term><literal>family</literal></term><listitem><para>The address family of the service, one of AF_INET or AF_INET6.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>The name of the service, e.g., 'My Service'. May be null if not specified.</para></listitem></varlistentry><varlistentry><term><literal>type</literal></term><listitem><para>The type of service, e.g., '_http._tcp'.</para></listitem></varlistentry><varlistentry><term><literal>domain</literal></term><listitem><para>The domain in which the service resides, e.g., 'local'.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>The Linux interface index for the network interface associated with this service.</para></listitem></varlistentry><varlistentry><term><literal>DNSServer</literal></term><listitem><para>Encapsulates a DNS server address specification.</para></listitem></varlistentry><varlistentry><term><literal>address</literal></term><listitem><para>IPv4 or IPv6 address of the server.</para></listitem></varlistentry><varlistentry><term><literal>addressString</literal></term><listitem><para>IPv4 or IPv6 address of the server, formatted as a human-readable string.</para></listitem></varlistentry><varlistentry><term><literal>family</literal></term><listitem><para>Address family of the server, one of AF_INET or AF_INET6.</para></listitem></varlistentry><varlistentry><term><literal>port</literal></term><listitem><para>Port number of the server.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>Interface index for which this server is configured.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>Server Name Indication (SNI) of the server.</para></listitem></varlistentry><varlistentry><term><literal>accessible</literal></term><listitem><para>Indicates if the DNS server is accessible or not.</para></listitem></varlistentry><varlistentry><term><literal>SearchDomain</literal></term><listitem><para>Encapsulates a search domain specification.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>Domain name.</para></listitem></varlistentry><varlistentry><term><literal>routeOnly</literal></term><listitem><para>Indicates whether or not this is a routing-only domain.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>Interface index for which this search domain is configured.</para></listitem></varlistentry><varlistentry><term><literal>DNSConfiguration</literal></term><listitem><para>Encapsulates a global or per-link DNS configuration, including configured DNS servers, search domains, and more.</para></listitem></varlistentry><varlistentry><term><literal>ifname</literal></term><listitem><para>Interface name, if any, associated with this configuration. Empty for global configuration.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>Interface index, if any, associated with this configuration. Empty for global configuration.</para></listitem></varlistentry><varlistentry><term><literal>delegate</literal></term><listitem><para>Delegate name, if any, associated with this configuration. Empty for global or link configurations.</para></listitem></varlistentry><varlistentry><term><literal>defaultRoute</literal></term><listitem><para>Indicates whether or not this link's DNS servers will be used for resolving domain names that do not match any link's configured domains.</para></listitem></varlistentry><varlistentry><term><literal>currentServer</literal></term><listitem><para>DNS server currently selected to use for lookups.</para></listitem></varlistentry><varlistentry><term><literal>servers</literal></term><listitem><para>Array of configured DNS servers.</para></listitem></varlistentry><varlistentry><term><literal>fallbackServers</literal></term><listitem><para>Array of configured fallback DNS servers, set for global configuration only.</para></listitem></varlistentry><varlistentry><term><literal>searchDomains</literal></term><listitem><para>Array of configured search domains.</para></listitem></varlistentry><varlistentry><term><literal>negativeTrustAnchors</literal></term><listitem><para>Array of configured DNSSEC negative trust anchors.</para></listitem></varlistentry><varlistentry><term><literal>dnssec</literal></term><listitem><para>DNSSEC mode.</para></listitem></varlistentry><varlistentry><term><literal>dnssecSupported</literal></term><listitem><para>Indicates if the current DNS server supports DNSSEC. Always false if DNSSEC mode is "no".</para></listitem></varlistentry><varlistentry><term><literal>dnsOverTLS</literal></term><listitem><para>DNSOverTLS mode.</para></listitem></varlistentry><varlistentry><term><literal>llmnr</literal></term><listitem><para>LLMNR support.</para></listitem></varlistentry><varlistentry><term><literal>mDNS</literal></term><listitem><para>mDNS support.</para></listitem></varlistentry><varlistentry><term><literal>resolvConfMode</literal></term><listitem><para>resolv.conf mode, set for global configuration only.</para></listitem></varlistentry><varlistentry><term><literal>scopes</literal></term><listitem><para>Array of current DNS scopes.</para></listitem></varlistentry><varlistentry><term><literal>DNSScope</literal></term><listitem><para>Encapsulates a DNS scope specification.</para></listitem></varlistentry><varlistentry><term><literal>protocol</literal></term><listitem><para>Protocol associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>family</literal></term><listitem><para>Address family associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>Interface index associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>ifname</literal></term><listitem><para>Interface name associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>dnssec</literal></term><listitem><para>DNSSEC mode associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>dnsOverTLS</literal></term><listitem><para>DNSOverTLS mode associated with this scope.</para></listitem></varlistentry><varlistentry><term><literal>ResolveHostname()</literal></term><listitem><para>Resolves a hostname to one or more IP addresses.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>The Linux interface index for the network interface to search on. Typically left unspecified, in order to search on all interfaces.</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>The host name to resolve.</para></listitem></varlistentry><varlistentry><term><literal>family</literal></term><listitem><para>The address family to search for, one of AF_INET or AF_INET6.</para></listitem></varlistentry><varlistentry><term><literal>flags</literal></term><listitem><para>Various search flags.</para></listitem></varlistentry><varlistentry><term><literal>addresses</literal></term><listitem><para>Array of resolved IP addresses</para></listitem></varlistentry><varlistentry><term><literal>name</literal></term><listitem><para>Canonical name of the host.</para></listitem></varlistentry><varlistentry><term><literal>flags</literal></term><listitem><para>Various flags indicating details on discovered data.</para></listitem></varlistentry><varlistentry><term><literal>ResolveAddress()</literal></term><listitem><para>Resolves an IP address to a hostname.</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>The Linux interface index for the network interface to search on. Typically left unspecified, in order to search on all interfaces.</para></listitem></varlistentry><varlistentry><term><literal>family</literal></term><listitem><para>The address family of the specified address, one of AF_INET or AF_INET6.</para></listitem></varlistentry><varlistentry><term><literal>address</literal></term><listitem><para>The IP address to look up, either 4 or 16 integers (depending if an AF_INET or AF_INET6 address shall be resolved).</para></listitem></varlistentry><varlistentry><term><literal>ResolveService()</literal></term><listitem><para>Resolves a named DNS-SD or unnamed simple SRV service.</para></listitem></varlistentry><varlistentry><term><literal>ResolveRecord()</literal></term><listitem><para>Resolves a domain name to one or more DNS resource records.</para></listitem></varlistentry><varlistentry><term><literal>BrowseServices()</literal></term><listitem><para>Starts browsing for DNS-SD services of specified type.</para></listitem></varlistentry><varlistentry><term><literal>domain</literal></term><listitem><para>The domain to browse for services. If null, the default browsing domain local is used.</para></listitem></varlistentry><varlistentry><term><literal>type</literal></term><listitem><para>The service type to browse for (e.g., '_http._tcp').</para></listitem></varlistentry><varlistentry><term><literal>ifindex</literal></term><listitem><para>The Linux interface index for the network interface to search on.</para></listitem></varlistentry><varlistentry><term><literal>flags</literal></term><listitem><para>Various browsing flags to modify the operation.</para></listitem></varlistentry><varlistentry><term><literal>browserServiceData</literal></term><listitem><para>An array of service data containing information about discovered services.</para></listitem></varlistentry><varlistentry><term><literal>DumpDNSConfiguration()</literal></term><listitem><para>Current global and per-link DNS configurations.</para></listitem></varlistentry><varlistentry><term><literal>configuration</literal></term><listitem><para>The current global and per-interface DNS configurations</para></listitem></varlistentry><varlistentry><term><literal>InconsistentServiceRecords</literal></term><listitem><para>The DNS resource records of the specified service are not consistent (e.g. lacks a DNS-SD service type when resolved).</para></listitem></varlistentry><varlistentry><term><literal>ServiceNotProvided</literal></term><listitem><para>The service is explicitly not provided on the queried domain (RFC 2782 root domain SRV record).</para></listitem></varlistentry></variablelist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Resolve</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Resolve.ResolveHostname '{}'</screen>
+    invokes its <function>ResolveHostname()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Resolve interface was added in version 246.</para><para><varname>BadAddressSize</varname>, <varname>BrowseServiceUpdateFlag</varname>, <function>BrowseServices()</function>, <varname>CNAMELoop</varname>, <varname>DNSConfiguration</varname>, <varname>DNSError</varname>, <varname>DNSOverTLSMode</varname>, <varname>DNSProtocol</varname>, <varname>DNSSECValidationFailed</varname>, <varname>DNSScope</varname>, <varname>DNSServer</varname>, <function>DumpDNSConfiguration()</function>, <varname>InconsistentServiceRecords</varname>, <varname>InvalidReply</varname>, <varname>MaxAttemptsReached</varname>, <varname>NetworkDown</varname>, <varname>NoNameServers</varname>, <varname>NoSource</varname>, <varname>NoSuchResourceRecord</varname>, <varname>NoTrustAnchor</varname>, <varname>QueryAborted</varname>, <varname>QueryRefused</varname>, <varname>QueryTimedOut</varname>, <varname>ResolvConfMode</varname>, <function>ResolveAddress()</function>, <function>ResolveHostname()</function>, <function>ResolveRecord()</function>, <function>ResolveService()</function>, <varname>ResolveSupport</varname>, <varname>ResolvedAddress</varname>, <varname>ResolvedCanonical</varname>, <varname>ResolvedName</varname>, <varname>ResolvedRecord</varname>, <varname>ResolvedService</varname>, <varname>ResourceKey</varname>, <varname>ResourceRecord</varname>, <varname>ResourceRecordTypeInvalidForQuery</varname>, <varname>ResourceRecordTypeObsolete</varname>, <varname>ResourceRecordTypeUnsupported</varname>, <varname>SearchDomain</varname>, <varname>ServiceData</varname>, <varname>ServiceNotProvided</varname>, <varname>StubLoop</varname>, and <varname>ZoneTransfersNotPermitted</varname> were added in version 246.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
