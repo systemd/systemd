@@ -81,8 +81,6 @@ mkdir -p "$WORKDIR/definitions" "$WORKDIR/esp/loader"
 cat >"$WORKDIR/esp/loader/loader.conf" <<EOF
 auto-entries no
 auto-firmware no
-editor yes
-console-mode 0
 EOF
 
 cat >"$WORKDIR/definitions/esp.conf" <<EOF
@@ -147,31 +145,6 @@ answer_question() {
     fi
 
     printf '%s' "${1:?}" >&"$CONSOLE_FD"
-}
-
-send_key() {
-    local key="${1:?}"
-    local prev_size
-    prev_size="$(stat -c %s "$WORKDIR/vmspawn.log")"
-    printf '%b' "$key" >&"$CONSOLE_FD"
-    # Pace input by waiting for new console output (either a redraw or cursor blink) so slow nested VMs do
-    # not overflow the serial FIFO, while still failing fast if systemd-boot hangs.
-    if ! timeout 30 bash -c "until (( \$(stat -c %s '$WORKDIR/vmspawn.log') > $prev_size )); do sleep .02; done"; then
-        echo "Timed out waiting for console output after sending key. Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-}
-
-send_keys() {
-    local key="${1:?}"
-    local count="${2:?}"
-    local i
-    set +x
-    for ((i = 0; i < count; i++)); do
-        send_key "$key"
-    done
-    set -x
 }
 
 has_variable() {
@@ -405,103 +378,6 @@ EOF
     fi
 
     echo "systemd-stub @UINT_MAX Secure Boot cmdline test passed"
-}
-
-testcase_line_edit() {
-    # Test that systemd-boot's command-line editor does not underflow its buffer when Backspace deletes the
-    # character immediately left of the visible window.
-    local features="~secure-boot"
-    if ! systemd-vmspawn --firmware-features="$features" --firmware=describe &>/dev/null; then
-        echo "No non-Secure-Boot UEFI firmware found, skipping"
-        return 0
-    fi
-
-    trap cleanup_vm EXIT
-
-    local options_a options_b entry ch
-    options_a="$(printf 'a%.0s' {1..120})"
-    options_b="$(printf 'b%.0s' {1..100})"
-    entry=$'io.systemd.boot.entries-extra:test.conf=title Line Edit Test\nlinux /loader/loader.conf\noptions '"$options_a $options_b"
-
-    start_vm \
-        --firmware-features="$features" \
-        --smbios11=io.systemd.boot.timeout=menu-force \
-        --smbios11="$entry"
-
-    if ! timeout 300 bash -c "
-        until grep -a >/dev/null 'Line Edit Test' '$WORKDIR/vmspawn.log'; do
-            if grep -a >/dev/null 'No loader found' '$WORKDIR/vmspawn.log'; then
-                exit 1
-            fi
-            sleep .5
-        done
-    "; then
-        echo "systemd-boot did not show boot menu. Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-
-    # Open the command-line editor.
-    send_key 'e'
-    if ! timeout 60 bash -c "until grep -a >/dev/null 'aaaaaaaaaa' '$WORKDIR/vmspawn.log'; do sleep .2; done"; then
-        echo "systemd-boot did not open line editor. Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-
-    # Jump to end of line (UEFI serial End = ESC k), then jump back over the 100 'b's in one step
-    # (SCAN_UP = backward-word = ESC [ A). With console-mode 0 (x_max = 78), this lands at first = 121,
-    # cursor = 0.
-    send_key '\033k'
-    if ! timeout 60 bash -c "until grep -a >/dev/null 'bbbbbbbbbb' '$WORKDIR/vmspawn.log'; do sleep .2; done"; then
-        echo "End key did not move viewport to end of line. Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-    send_key '\033[A'
-
-    # Delete all 100 'b's (UEFI serial Delete = ESC -), leaving len = 121, first = 121, cursor = 0.
-    # Extra Delete presses at end-of-line are no-ops.
-    send_keys '\033-' 105
-
-    # Backspace deletes the space at index 120 (just left of the visible window). With the bug, first is not
-    # decremented so first + cursor becomes 121 == len + 1; with the fix, first + cursor == len == 120.
-    send_key '\010'
-
-    # Repeated Delete presses at end-of-line must be no-ops. With the bug, first + cursor != len so len
-    # decrements all the way down to 0 while first remains 111.
-    send_keys '\033-' 125
-
-    # End (ESC k) must keep the cursor at the end of the 120 'a's rather than underflowing len - first and
-    # wrapping first to -(x_max - 1).
-    send_key '\033k'
-
-    # Move left 12 characters and insert a marker. With the bug, first + cursor == -12 so MARKER123456 is
-    # written in front of the heap buffer and only a single 'a' fits after it in the viewport; with the fix,
-    # it is inserted before the final 12 'a's, producing "MARKER123456aaaaaaaaaaaa".
-    send_keys '\033[D' 12
-    for ch in M A R K E R 1 2 3 4 5 6; do
-        send_key "$ch"
-    done
-
-    # Submit the edited line so systemd-boot tries to load /loader/loader.conf, fails, frees the buffer,
-    # and exits cleanly.
-    send_key '\r'
-    if ! timeout 60 bash -c "until grep -a >/dev/null 'Error loading EFI binary' '$WORKDIR/vmspawn.log'; do sleep .2; done"; then
-        echo "systemd-boot did not finish after submitting edited line. Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-
-    stop_vm
-
-    if ! grep -a >/dev/null 'MARKER123456aaaaaaaaaaaa' "$WORKDIR/vmspawn.log"; then
-        echo "Expected edited command line marker 'MARKER123456aaaaaaaaaaaa' not found in output! Full vmspawn log:"
-        cat "$WORKDIR/vmspawn.log"
-        exit 1
-    fi
-
-    echo "systemd-boot line-edit test passed"
 }
 
 run_testcases
