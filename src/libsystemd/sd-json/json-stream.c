@@ -329,10 +329,13 @@ static JsonStreamPhase json_stream_current_phase(const JsonStream *s) {
         return s->phase_cb(s->userdata);
 }
 
-/* Both READING and AWAITING_REPLY mean "we want POLLIN and would lose if the read side
- * died" — they only differ in whether the idle timeout is in force. */
+/* READING, AWAITING_REPLY, and IDLE_SERVER mean "we want POLLIN and would lose if the read side
+ * died". */
 static bool phase_is_reading(JsonStreamPhase p) {
-        return IN_SET(p, JSON_STREAM_PHASE_READING, JSON_STREAM_PHASE_AWAITING_REPLY);
+        return IN_SET(p,
+                      JSON_STREAM_PHASE_READING,
+                      JSON_STREAM_PHASE_AWAITING_REPLY,
+                      JSON_STREAM_PHASE_IDLE_SERVER);
 }
 
 bool json_stream_should_disconnect(const JsonStream *s) {
@@ -489,7 +492,7 @@ usec_t json_stream_get_timeout(const JsonStream *s) {
         /* The deadline is in force only when the consumer is in PHASE_AWAITING_REPLY. In
          * other phases (idle server, between operations) we ignore the cached deadline even
          * if it's still set from a previous operation. */
-        if (json_stream_current_phase(s) != JSON_STREAM_PHASE_AWAITING_REPLY)
+        if (!IN_SET(json_stream_current_phase(s), JSON_STREAM_PHASE_AWAITING_REPLY, JSON_STREAM_PHASE_IDLE_SERVER))
                 return USEC_INFINITY;
 
         return json_stream_get_deadline(s);
