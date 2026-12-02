@@ -269,6 +269,35 @@ TEST(mkdir_p_root_paths) {
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
 }
 
+TEST(mkdir_p_root_relative) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL, *c = NULL;
+        _cleanup_close_ int tfd = -EBADF, cfd = -EBADF;
+        int r;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK(cfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &c));
+
+        r = ASSERT_OK(pidref_safe_fork("(test-mkdir-relative)", FORK_DEATHSIG_SIGTERM|FORK_WAIT|FORK_LOG, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK_ERRNO(fchdir(cfd));
+
+                /* Relative paths are below root if there is one, and below the working directory otherwise */
+                ASSERT_OK_POSITIVE(mkdir_p_root(t, "a", UID_INVALID, GID_INVALID, 0755));
+                ASSERT_OK_POSITIVE(mkdir_p_root(t, "b/c", UID_INVALID, GID_INVALID, 0755));
+                ASSERT_OK_POSITIVE(mkdir_p_root(/* root= */ NULL, "d", UID_INVALID, GID_INVALID, 0755));
+                ASSERT_OK_POSITIVE(mkdir_p_root(/* root= */ NULL, "e/f", UID_INVALID, GID_INVALID, 0755));
+
+                ASSERT_OK_POSITIVE(is_dir_at(tfd, "a", /* follow= */ false));
+                ASSERT_OK_POSITIVE(is_dir_at(tfd, "b/c", /* follow= */ false));
+                ASSERT_OK_POSITIVE(is_dir_at(cfd, "d", /* follow= */ false));
+                ASSERT_OK_POSITIVE(is_dir_at(cfd, "e/f", /* follow= */ false));
+                ASSERT_ERROR(is_dir_at(cfd, "a", /* follow= */ false), ENOENT);
+                ASSERT_ERROR(is_dir_at(cfd, "b", /* follow= */ false), ENOENT);
+
+                _exit(EXIT_SUCCESS);
+        }
+}
+
 TEST(mkdir_p_root_full_mode_and_times) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
