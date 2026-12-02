@@ -46,6 +46,8 @@ typedef enum ChaseFlags {
         CHASE_MKDIR_0755_LABEL   = CHASE_MKDIR_0755 | (1 << 21), /* Apply MAC labels to the directories we create. */
         CHASE_MKDIR_DANGLING     = 1 << 22, /* With CHASE_MKDIR_0755, also create missing directories in the
                                              * target of a dangling symlink. */
+        CHASE_REFUSE_DANGLING    = 1 << 23, /* With CHASE_PARENT, fail with -ELOOP if the path ends in a dangling
+                                             * symlink, i.e. the missing last component is part of its target. */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);
