@@ -11,6 +11,7 @@ import grp
 import os
 import pwd
 import re
+import resource
 import socket
 import stat
 import subprocess
@@ -334,7 +335,7 @@ def test_negative_permissions():
     assert 'neg\nline' not in c.stderr, c
 
 
-def run_tmpfiles(config, *args, returncode=0):
+def run_tmpfiles(config, *args, returncode=0, log_level='debug'):
     print('Running {} {} on {!r}'.format(' '.join(exe_with_args), ' '.join(args), config))
     c = subprocess.run(
         exe_with_args + list(args) + ['-'],
@@ -342,7 +343,7 @@ def run_tmpfiles(config, *args, returncode=0):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        env=os.environ | {'SYSTEMD_LOG_LEVEL': 'debug'},
+        env=os.environ | {'SYSTEMD_LOG_LEVEL': log_level},
     )
     print(c.stdout, end='')
     assert c.returncode == returncode, c
@@ -537,6 +538,73 @@ def test_recursive_mode():
     assert (root / 'a/link').is_symlink()
 
 
+def descend(fd, name):
+    nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+    os.close(fd)
+    return nfd
+
+
+def remove_chain(fd, depth):
+    # Removes the file 'f' in fd and the depth directories 'x' above it, closes fd
+    os.unlink('f', dir_fd=fd)
+    for _ in range(depth):
+        parent = os.open('..', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        os.rmdir('x', dir_fd=parent)
+        fd = parent
+    os.close(fd)
+
+
+def test_recursive_mode_deep():
+    # One level more than the 2048 that systemd-tmpfiles goes down, with a directory kept open for each
+    depth = 2049
+    if resource.getrlimit(resource.RLIMIT_NOFILE)[1] < depth + 100:
+        print('RLIMIT_NOFILE too low for a deep tree, skipping test_recursive_mode_deep()')
+        return
+
+    root = Path(tempfile.mkdtemp(prefix='test-recursive-mode-deep.', dir=temp_dir.name)) / 'root'
+    root.mkdir(mode=0o700)
+
+    # The path of the innermost directory is longer than PATH_MAX, so create, check and remove it by fd
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        os.mkdir('x', 0o700, dir_fd=fd)
+        fd = descend(fd, 'x')
+    os.close(os.open('f', os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd))
+    os.close(fd)
+
+    out = run_tmpfiles(f'Z {root} 0750', '--create', returncode=73, log_level='info')
+    assert 'Not descending into' in out
+
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for level in range(1, depth + 1):
+        assert stat.S_IMODE(os.stat('x', dir_fd=fd).st_mode) == (0o750 if level < depth else 0o700), level
+        fd = descend(fd, 'x')
+    assert stat.S_IMODE(os.stat('f', dir_fd=fd).st_mode) == 0o600
+
+    remove_chain(fd, depth)
+
+
+def test_clean_deep():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-deep.', dir=temp_dir.name)) / 'root'
+    # A chain of directories with a file each, and entries deep down that a glob and an item exclude
+    chain = ['x/' * n + 'f' for n in range(250)]
+    make_tree(root, chain + ['x/' * 200 + 'keep/f', 'x/' * 240 + 'item/f', 'x/' * 241 + 'other/f'])
+
+    config = f'''\
+d {root} - - - amAM:1h
+x {root}/{'*/' * 200}keep
+f {root}/{'x/' * 240}item
+'''
+    run_tmpfiles(config, '--clean', log_level='info')
+
+    for e in chain:
+        assert not (root / e).exists(), e
+    assert (root / ('x/' * 200 + 'keep/f')).exists()
+    assert (root / ('x/' * 240 + 'item/f')).exists()
+    assert not (root / ('x/' * 241 + 'other')).exists()
+
+
 if __name__ == '__main__':
     test_invalids(user=False)
     test_invalids(user=True)
@@ -561,3 +629,5 @@ if __name__ == '__main__':
     test_clean_root()
     test_remove_recursive()
     test_recursive_mode()
+    test_recursive_mode_deep()
+    test_clean_deep()
