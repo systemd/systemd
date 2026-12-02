@@ -2525,6 +2525,46 @@ TEST(chase_and_open_trailing_slash) {
         ASSERT_ERROR(chase_and_openat(tfd, tfd, "link/", CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH|CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, &q), ENOTDIR);
 }
 
+TEST(chase_and_unlink_trailing_slash) {
+        /* Like unlink() and rmdir(): a trailing slash never removes anything but a directory, and "dir/." can't
+         * be removed. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "file/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "file/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "link/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "link/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/.", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "missing/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOENT);
+        ASSERT_ERROR(chase_and_unlink("file/", t, CHASE_PREFIX_ROOT, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlink("dir/.", t, CHASE_PREFIX_ROOT, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+
+        FOREACH_STRING(p, "dir", "file", "link")
+                ASSERT_OK_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW));
+
+        /* Without the slash, or removing a directory, things work as before */
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "link", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL));
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "file", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL));
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "dir/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL));
+
+        FOREACH_STRING(p, "dir", "file", "link")
+                ASSERT_ERROR_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* "." is the last component also when more slashes follow */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/./", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/.//", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_OK_ERRNO(fstatat(tfd, "dir", &st, AT_SYMLINK_NOFOLLOW));
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
