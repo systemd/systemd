@@ -132,7 +132,6 @@ Worker* worker_free(Worker *worker) {
         return mfree(worker);
 }
 
-DEFINE_TRIVIAL_CLEANUP_FUNC(Worker*, worker_free);
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
                 worker_hash_op,
                 PidRef,
@@ -747,7 +746,7 @@ static int on_requeue_locked_events(sd_event_source *s, uint64_t usec, void *use
         return 1;
 }
 
-static int manager_requeue_locked_events(Manager *manager) {
+int manager_requeue_locked_events(Manager *manager) {
         usec_t now_usec = 0;
         int r;
 
@@ -1136,7 +1135,7 @@ static int manager_start_device_monitor(Manager *manager) {
         return 0;
 }
 
-static int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
+int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         int r;
 
