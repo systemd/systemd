@@ -2736,6 +2736,25 @@ TEST(chase_step_above_start) {
         ASSERT_STREQ(q, "./c/target");
 }
 
+TEST(chase_and_open_socket) {
+        /* CHASE_MUST_BE_SOCKET works on the full chase, which opens the last component itself, as it does on
+         * the shortcut */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *sock = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mknodat(tfd, "sock", S_IFSOCK|0600, 0));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_NOT_NULL(sock = path_join(t, "sock"));
+
+        fd = ASSERT_OK(chase_and_open("sock", t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_open(sock, /* root= */ NULL, CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_ERROR(chase_and_open("file", t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTSOCK);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
