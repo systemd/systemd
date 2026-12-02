@@ -411,6 +411,22 @@ bool is_network_fs(const struct statfs *s) {
         return fs_in_group(s, FILESYSTEM_SET_NETWORK);
 }
 
+bool is_regular_fs(const struct statfs *s) {
+        assert(s);
+
+        /* Temporary filesystems (tmpfs, ramfs) are regular storage filesystems, so check them first because
+         * devtmpfs shares TMPFS_MAGIC in FILESYSTEM_SET_BASIC_API. */
+        if (is_temporary_fs(s))
+                return true;
+
+        return !(fs_in_group(s, FILESYSTEM_SET_BASIC_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_ANONYMOUS) ||
+                 fs_in_group(s, FILESYSTEM_SET_AUXILIARY_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_PRIVILEGED_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_SECURITY) ||
+                 is_fs_types(s, NSFS_MAGIC, PID_FS_MAGIC));
+}
+
 int fd_is_temporary_fs(int fd) {
         struct statfs s;
 
@@ -427,6 +443,27 @@ int fd_is_network_fs(int fd) {
                 return -errno;
 
         return is_network_fs(&s);
+}
+
+int fd_is_regular_fs(int fd) {
+        struct statfs s;
+
+        if ((fd == AT_FDCWD ? statfs(".", &s) : fstatfs(fd, &s)) < 0)
+                return -errno;
+
+        return is_regular_fs(&s);
+}
+
+int fd_verify_regular_fs(int fd) {
+        int r;
+
+        r = fd_is_regular_fs(fd);
+        if (r < 0)
+                return r;
+        if (r == 0)
+                return -EMEDIUMTYPE;
+
+        return 0;
 }
 
 int path_is_temporary_fs(const char *path) {
