@@ -30,6 +30,7 @@ typedef enum ChaseFlags {
         CHASE_MUST_BE_DIRECTORY  = 1 << 14, /* Fail if returned inode fd is not a dir */
         CHASE_MUST_BE_REGULAR    = 1 << 15, /* Fail if returned inode fd is not a regular file */
         CHASE_MUST_BE_SOCKET     = 1 << 16, /* Fail if returned inode fd is not a socket */
+        CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);
