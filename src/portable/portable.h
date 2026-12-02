@@ -5,6 +5,16 @@
 #include "runtime-scope.h"
 #include "string-util.h"
 
+/* The first line of the 20-portable.conf drop-in of each attached unit names the image the unit was attached
+ * from, followed by the extension images, separated by colons. */
+#define PORTABLE_DROPIN_MARKER_BEGIN "# Drop-in created for image '"
+#define PORTABLE_DROPIN_MARKER_END "', do not edit."
+
+/* The second line of the drop-in is a JSON object with the parameters of the attach operation: "matches",
+ * "profile", "copyMode", "forceAttach", "forceExtension" and "pinProtection". portablectl uses it to reattach
+ * an image with the same parameters. */
+#define PORTABLE_DROPIN_PARAMETERS_PREFIX "# Attached with parameters: "
+
 typedef struct PortableMetadata {
         int fd;
         char *source;
