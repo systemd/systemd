@@ -1,0 +1,9 @@
+{
+    "type": "devicetree",
+    "name": "Device 9",
+    "compatible": "test,device-9-soc-b-oled",
+    "hwids": [
+        "b8c93b73-4629-5e6f-b9db-77e1ef3aa10e",
+        "80b8daea-799a-568c-b7d0-37d2781362b9"
+    ]
+}
