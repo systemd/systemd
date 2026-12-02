@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "device.h"
+#include "fd-util.h"
+#include "fdset.h"
 #include "manager.h"
 #include "rm-rf.h"
+#include "serialize.h"
 #include "service.h"
 #include "tests.h"
+#include "unit-serialize.h"
 
 static char *runtime_dir = NULL;
 
@@ -49,6 +54,35 @@ TEST(deserialize_exec_command) {
         test_deserialize_exec_command_one(m, "control-command", "ExecStart s /bad/id x y z", -EINVAL);
         test_deserialize_exec_command_one(m, "control-command", "ExecStart 11", -EINVAL);
         test_deserialize_exec_command_one(m, "control-command", "ExecWhat 11 /a/b c d e", -EINVAL);
+}
+
+TEST(device_path) {
+        static const char path[] = "/dev/test\r\nname\\x20 ";
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        _cleanup_fdset_free_ FDSet *fds = NULL;
+        _cleanup_fclose_ FILE *f = NULL;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+        ASSERT_OK(r);
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Device), "dev-test.device", &u));
+        ASSERT_NOT_NULL(fds = fdset_new());
+        ASSERT_OK(open_serialization_file("device-path", &f));
+
+        ASSERT_NOT_NULL(DEVICE(u)->path = strdup(path));
+        ASSERT_OK(device_vtable.serialize(u, f, fds));
+        rewind(f);
+        DEVICE(u)->path = mfree(DEVICE(u)->path);
+        ASSERT_OK(unit_deserialize_state(u, f, fds));
+        ASSERT_STREQ(DEVICE(u)->path, path);
+
+        DEVICE(u)->path = mfree(DEVICE(u)->path);
+        ASSERT_OK(device_vtable.deserialize_item(u, "path", "/dev/literal\\x20", fds));
+        ASSERT_STREQ(DEVICE(u)->path, "/dev/literal\\x20");
 }
 
 static int intro(void) {
