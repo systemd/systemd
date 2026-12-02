@@ -3293,7 +3293,9 @@ static int rm_if_wrong_type_safe(
 
         r = fstatat_harder(parent_fd, name, &st, flags, REMOVE_CHMOD | REMOVE_CHMOD_RESTORE);
         if (r < 0) {
-                (void) fd_get_path(parent_fd, &parent_name);
+                /* ENOENT is expected for every parent that is created, only resolve the path if it's logged */
+                if (r != -ENOENT || DEBUG_LOGGING)
+                        (void) fd_get_path(parent_fd, &parent_name);
                 return log_full_errno(r == -ENOENT ? LOG_DEBUG : LOG_ERR, r,
                                       "Failed to stat \"%s/%s\": %m", parent_name ?: "...", name);
         }
