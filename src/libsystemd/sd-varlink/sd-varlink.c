@@ -3484,7 +3484,8 @@ _public_ int sd_varlink_server_new(sd_varlink_server **ret, sd_varlink_server_fl
                                  SD_VARLINK_SERVER_FD_PASSING_INPUT_STRICT|
                                  SD_VARLINK_SERVER_HANDLE_SIGINT|
                                  SD_VARLINK_SERVER_HANDLE_SIGTERM|
-                                 SD_VARLINK_SERVER_UPGRADABLE)) == 0, -EINVAL);
+                                 SD_VARLINK_SERVER_UPGRADABLE|
+                                 SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS)) == 0, -EINVAL);
 
         s = new(sd_varlink_server, 1);
         if (!s)
