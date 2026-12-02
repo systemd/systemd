@@ -626,8 +626,6 @@ node /org/freedesktop/systemd1 {
 
     <!--method UnrefUnit is not documented!-->
 
-    <!--method GetUnitProcesses is not documented!-->
-
     <!--method AttachProcessesToUnit is not documented!-->
 
     <!--method AbandonScope is not documented!-->
@@ -1761,7 +1759,13 @@ node /org/freedesktop/systemd1 {
       (which must start start with a slash <literal>/</literal>), which is taken relative to the unit's
       cgroup, and a flags argument (which must be zero for now). This is primarily useful for unprivileged
       service managers to ask the system service manager for removal of subcgroups it manages, in case one
-      was delegated to other UIDs.</para>
+      was delegated to other UIDs. Removal is bounded: if too many subgroups would have to be visited, the
+      call returns <constant>org.freedesktop.DBus.Error.LimitsExceeded</constant>. Some empty subgroups may
+      already have been removed. Callers may request removal of smaller subtrees individually.</para>
+
+      <para><function>GetUnitProcesses()</function> lists a unit's processes, including those in its
+      subgroups. If the enumeration exceeds the per-request limit on cgroups and process entries, the call
+      returns <constant>org.freedesktop.DBus.Error.LimitsExceeded</constant> instead of a partial list.</para>
     </refsect2>
 
     <refsect2>
