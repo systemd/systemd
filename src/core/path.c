@@ -922,8 +922,7 @@ static void activation_details_path_serialize(const ActivationDetails *details, 
 
         assert(f);
 
-        if (p->trigger_path_filename)
-                (void) serialize_item(f, "activation-details-path-filename", p->trigger_path_filename);
+        (void) serialize_item_escaped(f, "activation-details-path-filename-escaped", p->trigger_path_filename);
 }
 
 static int activation_details_path_deserialize(const char *key, const char *value, ActivationDetails **details) {
@@ -940,14 +939,24 @@ static int activation_details_path_deserialize(const char *key, const char *valu
         if (!p)
                 return -EINVAL;
 
-        if (!streq(key, "activation-details-path-filename"))
+        /* Older managers wrote the filename literally, including any backslashes. */
+        if (streq(key, "activation-details-path-filename")) {
+                r = free_and_strdup(&p->trigger_path_filename, value);
+                if (r < 0)
+                        return r;
+
+                return 0;
+        }
+
+        if (!streq(key, "activation-details-path-filename-escaped"))
                 return -EINVAL;
 
-        r = free_and_strdup(&p->trigger_path_filename, value);
-        if (r < 0)
-                return r;
+        _cleanup_free_ char *filename = NULL;
+        ssize_t l = cunescape(value, /* flags= */ 0, &filename);
+        if (l < 0)
+                return l;
 
-        return 0;
+        return free_and_replace(p->trigger_path_filename, filename);
 }
 
 static int activation_details_path_append_env(const ActivationDetails *details, char ***strv) {

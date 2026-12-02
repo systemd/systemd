@@ -649,13 +649,13 @@ testcase_userdbctl() {
     # Create a couple of user/group records to test io.systemd.DropIn
     # See docs/USER_RECORD.md and docs/GROUP_RECORD.md
     mkdir -p /run/userdb/
-    cat >"/run/userdb/dropingroup.group" <<\EOF
+    cat >"/run/userdb/dropingroup.group" <<'EOF'
 {
     "groupName" : "dropingroup",
     "gid"       : 1000000
 }
 EOF
-    cat >"/run/userdb/dropinuser.user" <<\EOF
+    cat >"/run/userdb/dropinuser.user" <<'EOF'
 {
     "userName" : "dropinuser",
     "uid"      : 2000000,
@@ -665,7 +665,7 @@ EOF
     ]
 }
 EOF
-    cat >"/run/userdb/dropinuser.user-privileged" <<\EOF
+    cat >"/run/userdb/dropinuser.user-privileged" <<'EOF'
 {
     "privileged" : {
         "hashedPassword" : [
@@ -1099,7 +1099,7 @@ testcase_sign() {
     fi
 
     print_identity() {
-        cat <<\EOF
+        cat <<'EOF'
 {
     "userName" : "signtest",
     "storage" : "directory",

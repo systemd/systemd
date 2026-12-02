@@ -24,7 +24,7 @@
  * CHASE_NO_SYNC is included here because the shortcut paths use fstat(). Since fstat() cannot pass
  * AT_STATX_DONT_SYNC, it would still synchronize with the server and potentially block. By forcing the
  * slow path, we guarantee that chase_statx() is used, where the flag is honored.
- * 
+ *
  * Notably, the following are *not* listed here:
  *   - CHASE_TRIGGER_AUTOFS: plain open() already triggers automounts, and O_PATH shortcuts can use
  *     XO_TRIGGER_AUTOMOUNT to tell xopenat_full() to use open_tree() instead.
@@ -40,10 +40,11 @@
          CHASE_PARENT |                                 \
          CHASE_MKDIR_0755 |                             \
          CHASE_MAX_MODE |                               \
-         CHASE_NO_SYNC)
+         CHASE_NO_SYNC |                                \
+         CHASE_MUST_BE_REGULAR_FS)
 
 #define CHASE_MUST_BE_ANY \
-        (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)
+        (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS)
 
 static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
         int statx_flags = 0;
@@ -92,10 +93,11 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
                 return -EOPNOTSUPP;
 
         /* openat2() can handle everything the regular shortcut handles, plus a real root boundary (via
-         * RESOLVE_IN_ROOT) and CHASE_PROHIBIT_SYMLINKS (via RESOLVE_NO_SYMLINKS). It cannot model the other
-         * CHASE_NO_SHORTCUT flags, cannot trigger automounts on O_PATH fds, and RESOLVE_IN_ROOT requires
-         * the dirfd to be the root. Bail out so the caller falls back to the regular chase loop. */
-        if ((chase_flags & (CHASE_NO_SHORTCUT_MASK & ~CHASE_PROHIBIT_SYMLINKS)) != 0)
+         * RESOLVE_IN_ROOT), CHASE_PROHIBIT_SYMLINKS (via RESOLVE_NO_SYMLINKS), and CHASE_MUST_BE_REGULAR_FS.
+         * It cannot model the other CHASE_NO_SHORTCUT flags, cannot trigger automounts on O_PATH fds, and
+         * RESOLVE_IN_ROOT requires the dirfd to be the root. Bail out so the caller falls back to the
+         * regular chase loop. */
+        if ((chase_flags & (CHASE_NO_SHORTCUT_MASK & ~(CHASE_PROHIBIT_SYMLINKS|CHASE_MUST_BE_REGULAR_FS))) != 0)
                 return -EOPNOTSUPP;
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS))
                 return -EOPNOTSUPP;
@@ -157,6 +159,11 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
                 if (r < 0)
                         return r;
         }
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS)) {
+                r = fd_verify_regular_fs(fd);
+                if (r < 0)
+                        return r;
+        }
 
         return TAKE_FD(fd);
 }
@@ -174,6 +181,8 @@ int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, int open
                 xopen_flags |= XO_REGULAR;
         if (FLAGS_SET(chase_flags, CHASE_MUST_BE_SOCKET))
                 xopen_flags |= XO_SOCKET;
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS))
+                xopen_flags |= XO_REGULAR_FS;
         /* Only needed for O_PATH since plain open() already triggers automounts */
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS) && FLAGS_SET(open_flags, O_PATH))
                 xopen_flags |= XO_TRIGGER_AUTOMOUNT;
@@ -840,6 +849,12 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (r < 0)
                                 return r;
                 }
+
+                if (FLAGS_SET(flags, CHASE_MUST_BE_REGULAR_FS)) {
+                        r = fd_verify_regular_fs(fd);
+                        if (r < 0)
+                                return r;
+                }
         }
 
         if (ret_path) {
@@ -1186,7 +1201,7 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1404,7 +1419,7 @@ int chase_and_openat(
         ChaseFlags flags = chase_flags;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
-        r = chaseat(root_fd, dir_fd, path, flags&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chaseat(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
 
