@@ -3,9 +3,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "btrfs-util.h"
 #include "capability-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "hash-funcs.h"
+#include "hashmap.h"
 #include "mkdir.h"
 #include "path-util.h"
 #include "process-util.h"
@@ -176,6 +179,170 @@ static void assert_dir_mode(int dir_fd, const char *path, mode_t mode) {
         ASSERT_OK_ERRNO(fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW));
         ASSERT_TRUE(S_ISDIR(st.st_mode));
         ASSERT_EQ(st.st_mode & 07777, mode);
+}
+
+static void assert_times(int dir_fd, const char *path, time_t atime, time_t mtime) {
+        struct stat st;
+
+        ASSERT_OK_ERRNO(fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW));
+        ASSERT_EQ(st.st_atim.tv_sec, atime);
+        ASSERT_EQ(st.st_mtim.tv_sec, mtime);
+}
+
+TEST(mkdir_p_root_symlinks) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        const char *p;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* Symlinks are resolved within root */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "target", 0755));
+        ASSERT_OK_ERRNO(symlinkat("target", tfd, "rel"));
+        ASSERT_OK_ERRNO(symlinkat("/target", tfd, "abs"));
+        ASSERT_OK_ERRNO(symlinkat("../../../../target", tfd, "escape"));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/rel/a/b", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/abs/c/d", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/escape/e", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/a/b", /* follow= */ false));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/c/d", /* follow= */ false));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/e", /* follow= */ false));
+
+        /* Also below the top level, where ".." stops at root and absolute targets start there */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "sub", 0755));
+        ASSERT_OK_ERRNO(symlinkat("../../../../target", tfd, "sub/escape"));
+        ASSERT_OK_ERRNO(symlinkat("/target", tfd, "sub/abs"));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/sub/escape/x", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/sub/abs/y/z", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/x", /* follow= */ false));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/y/z", /* follow= */ false));
+
+        /* An existing last component is fine, whatever it is */
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/rel/a/b", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/rel", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/abs", UID_INVALID, GID_INVALID, 0755));
+
+        /* Nothing is created through a dangling symlink */
+        ASSERT_OK_ERRNO(symlinkat("missing", tfd, "dangling"));
+        ASSERT_OK_ERRNO(symlinkat("/missing", tfd, "dangling-abs"));
+        ASSERT_ERROR(mkdir_p_root(t, "/dangling/f", UID_INVALID, GID_INVALID, 0755), ENOENT);
+        ASSERT_ERROR(mkdir_p_root(t, "/dangling-abs/f/g", UID_INVALID, GID_INVALID, 0755), ENOENT);
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/dangling", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_ERROR(is_dir_at(tfd, "missing", /* follow= */ false), ENOENT);
+
+        /* Non-directories in the way */
+        p = strjoina(t, "/file");
+        ASSERT_OK(touch(p));
+        ASSERT_ERROR(mkdir_p_root(t, "/file/h", UID_INVALID, GID_INVALID, 0755), ENOTDIR);
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/file", UID_INVALID, GID_INVALID, 0755));
+
+        /* Without a root, symlinks are resolved from the host's root */
+        p = strjoina(t, "/target");
+        ASSERT_OK_ERRNO(symlinkat(p, tfd, "host"));
+        p = strjoina(t, "/host/i/j");
+        ASSERT_OK_POSITIVE(mkdir_p_root(/* root= */ NULL, p, UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/i/j", /* follow= */ false));
+}
+
+TEST(mkdir_p_root_paths) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        const char *p;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        ASSERT_OK_ZERO(mkdir_p_root(t, "/", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_ZERO(mkdir_p_root(t, ".", UID_INVALID, GID_INVALID, 0755));
+        p = strjoina(t, "/not-exists");
+        ASSERT_OK_ZERO(mkdir_p_root(p, "/", UID_INVALID, GID_INVALID, 0755));
+
+        ASSERT_ERROR(mkdir_p_root(t, "", UID_INVALID, GID_INVALID, 0755), EINVAL);
+        ASSERT_ERROR(mkdir_p_root(t, "/a/../b", UID_INVALID, GID_INVALID, 0755), EINVAL);
+        ASSERT_ERROR(mkdir_p_root(t, "/a/b/..", UID_INVALID, GID_INVALID, 0755), EINVAL);
+        ASSERT_ERROR(is_dir_at(tfd, "a", /* follow= */ false), ENOENT);
+
+        /* ".." at the start of an absolute path stays at the root */
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/../c", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "c", /* follow= */ false));
+
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "//d/.//e/", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
+}
+
+TEST(mkdir_p_root_full_mode_and_times) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        struct stat st;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* Unlike mkdirat_parents(), the mode is subject to the umask */
+        WITH_UMASK(0077)
+                ASSERT_OK_POSITIVE(mkdir_p_root(t, "/m/n", UID_INVALID, GID_INVALID, 0755));
+        assert_dir_mode(tfd, "m", 0700);
+        assert_dir_mode(tfd, "m/n", 0700);
+
+        /* Created directories get both timestamps, the directory they are created in only the mtime */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "ts", 0755));
+        ASSERT_OK_ERRNO(utimensat(tfd, "ts", (const struct timespec[2]) { { .tv_sec = 1 }, { .tv_sec = 1 } }, 0));
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/ts/u/v", UID_INVALID, GID_INVALID, 0755, 2 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        assert_times(tfd, "ts", 1, 2);
+        assert_times(tfd, "ts/u", 2, 2);
+        assert_times(tfd, "ts/u/v", 2, 2);
+
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/ts/u/w", UID_INVALID, GID_INVALID, 0755, 3 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        assert_times(tfd, "ts", 1, 2);
+        assert_times(tfd, "ts/u", 2, 3);
+        assert_times(tfd, "ts/u/w", 3, 3);
+
+        ASSERT_OK_ZERO(mkdir_p_root_full(t, "/ts/u/w", UID_INVALID, GID_INVALID, 0755, 4 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        assert_times(tfd, "ts/u", 2, 3);
+        assert_times(tfd, "ts/u/w", 3, 3);
+
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/x", UID_INVALID, GID_INVALID, 0755, 5 * USEC_PER_SEC, /* subvolumes= */ NULL));
+        ASSERT_OK_ERRNO(fstat(tfd, &st));
+        ASSERT_EQ(st.st_mtim.tv_sec, 5);
+
+        if (geteuid() != 0 || userns_has_single_user())
+                return (void) log_tests_skipped("not running as root or in userns with single user");
+
+        /* Only created directories are chown()ed */
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/o/p", 1, 2, 0755));
+        ASSERT_OK_POSITIVE(mkdir_p_root(t, "/o/p/q", 3, 4, 0755));
+        FOREACH_STRING(d, "o", "o/p") {
+                ASSERT_OK_ERRNO(fstatat(tfd, d, &st, AT_SYMLINK_NOFOLLOW));
+                ASSERT_EQ(st.st_uid, 1u);
+                ASSERT_EQ(st.st_gid, 2u);
+        }
+        ASSERT_OK_ERRNO(fstatat(tfd, "o/p/q", &st, AT_SYMLINK_NOFOLLOW));
+        ASSERT_EQ(st.st_uid, 3u);
+        ASSERT_EQ(st.st_gid, 4u);
+}
+
+static char **hashed = NULL;
+
+static void path_hash_func_record(const char *p, struct siphash *state) {
+        ASSERT_OK(strv_extend(&hashed, p));
+        path_hash_func(p, state);
+}
+
+DEFINE_PRIVATE_HASH_OPS(path_hash_ops_record, char, path_hash_func_record, path_compare);
+
+TEST(mkdir_p_root_full_subvolumes) {
+        _cleanup_(rm_rf_subvolume_and_freep) char *t = NULL;
+        _cleanup_hashmap_free_ Hashmap *h = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/a/b", INT_TO_PTR(BTRFS_SUBVOL_NODATACOW)));
+        hashed = strv_free(hashed);
+
+        /* The subvolumes are looked up by the path as passed, and by its simplified parents */
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/a//b/./c/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_STRV_EQ_SET(hashed, "/a", "/a/b", "/a/b", "/a//b/./c/");
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
+        hashed = strv_free(hashed);
 }
 
 TEST(mkdirat_parents) {
