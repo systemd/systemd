@@ -294,10 +294,11 @@ static int cg_kill_items(
                         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
 
                         r = cg_read_pidref(f, &pidref, flags);
-                        if (r == -ENODEV) {
+                        if (IN_SET(r, -ENODEV, -EOPNOTSUPP)) {
                                 /* reading from cgroup.pids will result in ENODEV if the cgroup is
                                  * concurrently removed. Just leave in that case, because a removed cgroup
-                                 * contains no processes anymore. */
+                                 * contains no processes anymore. In a threaded cgroup reading it fails with
+                                 * EOPNOTSUPP, its processes are listed in its threaded domain. */
                                 done = true;
                                 break;
                         }
