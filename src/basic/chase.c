@@ -1844,7 +1844,7 @@ int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags ch
                 return 0;
         }
 
-        r = chaseat(root_fd, dir_fd, path, chase_flags, ret_path ? &p : NULL, &path_fd);
+        r = chaseat(root_fd, dir_fd, path, chase_flags|CHASE_MUST_BE_DIRECTORY, ret_path ? &p : NULL, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
