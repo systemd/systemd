@@ -306,6 +306,91 @@ static int log_prohibited_symlink(int fd, ChaseFlags flags) {
                                  strna(n1));
 }
 
+/* The path still to walk is kept as a stack of frames, like the kernel's link_path_walk() does: the bottom
+ * frame is the path we were called with, every frame above it is the target of a symlink we are following.
+ * Only the top frame is consumed. A symlink that is the last component of its frame replaces that frame
+ * instead of being pushed on top of it, hence every frame below the top still has components left. */
+typedef struct ChaseFrame {
+        char *body;             /* symlink target, NULL for the path we were called with */
+        const char *next;       /* the part of the path or target that is still to walk */
+} ChaseFrame;
+
+typedef struct ChaseFrames {
+        ChaseFrame frames[CHASE_LINKS_MAX + 1];
+        size_t n;
+} ChaseFrames;
+
+static void chase_frames_done(ChaseFrames *f) {
+        assert(f);
+
+        FOREACH_ARRAY(i, f->frames, f->n)
+                free(i->body);
+}
+
+static int chase_frames_next(ChaseFrames *f, const char **ret) {
+        assert(f);
+        assert(ret);
+
+        /* Like path_find_first_component() on the concatenation of all frames, dropping the symlink
+         * targets we are done with. */
+
+        while (f->n > 0) {
+                int r;
+
+                r = path_find_first_component(&f->frames[f->n - 1].next, /* accept_dot_dot= */ true, ret);
+                if (r != 0)
+                        return r;
+
+                f->n--;
+                f->frames[f->n].body = mfree(f->frames[f->n].body);
+        }
+
+        *ret = NULL;
+        return 0;
+}
+
+static bool chase_frames_last(const ChaseFrames *f) {
+        assert(f);
+
+        /* Whether the component chase_frames_next() returned last is the last one of the whole path */
+        return f->n == 1 && isempty(f->frames[0].next);
+}
+
+static void chase_frames_push(ChaseFrames *f, char *body) {
+        assert(f);
+        assert(f->n > 0);
+        assert(body);
+
+        /* A symlink in tail position replaces its frame, as nothing is left of it */
+        if (isempty(f->frames[f->n - 1].next))
+                free(f->frames[f->n - 1].body);
+        else {
+                /* Every frame but the first one is a symlink counted against CHASE_LINKS_MAX */
+                assert(f->n < ELEMENTSOF(f->frames));
+                f->n++;
+        }
+
+        f->frames[f->n - 1] = (ChaseFrame) {
+                .body = body,
+                .next = body,
+        };
+}
+
+static int chase_frames_rest(const ChaseFrames *f, char **ret) {
+        _cleanup_free_ char *s = NULL;
+
+        assert(f);
+        assert(ret);
+
+        /* Concatenates what is left of all frames, top to bottom */
+        for (size_t i = f->n; i > 0; i--)
+                if (!path_extend(&s, f->frames[i - 1].next))
+                        return -ENOMEM;
+
+        *ret = TAKE_PTR(s);
+        return 0;
+}
+
 int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **ret_path, int *ret_fd) {
         int r;
 
@@ -367,11 +452,12 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          * ret_path=".", and an fd for that file. The input "." fails with -ENOTDIR because it requires a
          * directory lookup. An empty input path also preserves an O_PATH symlink fd without following it.
          *
-         * Algorithmically this operates on two path buffers: "done" are the components of the path we
-         * already processed and resolved symlinks, "." and ".." of. "todo" are the components of the path we
-         * still need to process. On each iteration, we move one component from "todo" to "done", processing
-         * its special meaning each time. We always keep an O_PATH fd to the component we are currently
-         * processing, thus keeping lookup races to a minimum.
+         * Algorithmically this operates on a path buffer and a stack: "done" are the components of the path
+         * we already processed and resolved symlinks, "." and ".." of. The stack holds the components we
+         * still need to process: the input path at the bottom and the targets of the symlinks we are
+         * following on top of it. On each iteration, we take one component from the top of the stack and
+         * move it to "done", processing its special meaning each time. We always keep an O_PATH fd to the
+         * component we are currently processing, thus keeping lookup races to a minimum.
          *
          * There are five ways to invoke this function:
          *
@@ -529,11 +615,11 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 }
         }
 
-        _cleanup_free_ char *buffer = strdup(path);
-        if (!buffer)
-                return -ENOMEM;
+        _cleanup_(chase_frames_done) ChaseFrames frames = {
+                .frames[0].next = path,
+                .n = 1,
+        };
 
-        const char *todo = buffer;
         bool exists = true;
         for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
                 _cleanup_free_ char *first = NULL;
@@ -545,7 +631,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 if (n_steps > CHASE_STEPS_MAX)
                         return -ELOOP;
 
-                r = path_find_first_component(&todo, /* accept_dot_dot= */ true, &e);
+                r = chase_frames_next(&frames, &e);
                 if (r < 0)
                         return r;
                 if (r == 0) /* We reached the end. */
@@ -554,6 +640,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 first = strndup(e, r);
                 if (!first)
                         return -ENOMEM;
+
+                bool last = chase_frames_last(&frames);
 
                 /* Two dots? Then chop off the last bit of what we already found out. */
                 if (streq(first, "..")) {
@@ -653,7 +741,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         /* A final ".." leaves fd at the child of the resolved directory. A named result
                          * needs its parent, while a result without a filename needs the directory itself. */
-                        if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
+                        if (FLAGS_SET(flags, CHASE_PARENT) && last) {
                                 _cleanup_close_ int fd_grandparent = -EBADF;
                                 struct statx stx_grandparent;
 
@@ -711,19 +799,25 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                          FLAGS_SET(flags, CHASE_TRIGGER_AUTOFS) ? XO_TRIGGER_AUTOMOUNT : 0,
                                          MODE_INVALID);
                 if (r < 0) {
+                        _cleanup_free_ char *todo = NULL;
+
                         if (r != -ENOENT)
                                 return r;
 
-                        if (!isempty(todo) && !path_is_safe(todo)) /* Refuse parent/mkdir handling if suffix contains ".." or something weird */
+                        r = chase_frames_rest(&frames, &todo);
+                        if (r < 0)
                                 return r;
 
-                        if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!isempty(todo) || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                        if (!isempty(todo) && !path_is_safe(todo)) /* Refuse parent/mkdir handling if suffix contains ".." or something weird */
+                                return -ENOENT;
+
+                        if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!last || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
                                 child = xopenat(fd,
                                                 first,
                                                 O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH);
                                 if (child < 0)
                                         return child;
-                        } else if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
+                        } else if (FLAGS_SET(flags, CHASE_PARENT) && last) {
                                 if (!path_extend(&done, first))
                                         return -ENOMEM;
 
@@ -735,7 +829,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 exists = false;
                                 break;
                         } else
-                                return r;
+                                return -ENOENT;
                 }
 
                 r = chase_statx(child, flags, &stx_child);
@@ -754,7 +848,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                     fd_is_fs_type(child, AUTOFS_SUPER_MAGIC) > 0)
                         return log_autofs_mount_point(child, path, flags);
 
-                if (S_ISLNK(stx_child.stx_mode) && !(FLAGS_SET(flags, CHASE_NOFOLLOW) && isempty(todo))) {
+                if (S_ISLNK(stx_child.stx_mode) && !(FLAGS_SET(flags, CHASE_NOFOLLOW) && last)) {
                         _cleanup_free_ char *destination = NULL;
 
                         if (FLAGS_SET(flags, CHASE_PROHIBIT_SYMLINKS))
@@ -803,13 +897,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         return r;
                         }
 
-                        /* Prefix what's left to do with what we just read, and start the loop again, but
-                         * remain in the current directory. */
-                        if (!path_extend(&destination, todo))
-                                return -ENOMEM;
-
-                        free_and_replace(buffer, destination);
-                        todo = buffer;
+                        /* Walk the target next, but remain in the current directory */
+                        chase_frames_push(&frames, TAKE_PTR(destination));
 
                         if (FLAGS_SET(flags, CHASE_STEP))
                                 goto chased_one;
@@ -825,7 +914,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 if (!path_extend(&done, first))
                         return -ENOMEM;
 
-                if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo))
+                if (FLAGS_SET(flags, CHASE_PARENT) && last)
                         break;
 
                 /* And iterate again, but go one directory further down. */
@@ -903,7 +992,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
 chased_one:
         if (ret_path) {
-                const char *e;
+                _cleanup_free_ char *todo = NULL;
+                const char *e, *p;
 
                 if (!done) {
                         assert(!need_absolute);
@@ -912,8 +1002,13 @@ chased_one:
                                 return -ENOMEM;
                 }
 
+                r = chase_frames_rest(&frames, &todo);
+                if (r < 0)
+                        return r;
+
                 /* todo may contain slashes at the beginning. */
-                r = path_find_first_component(&todo, /* accept_dot_dot= */ true, &e);
+                p = todo;
+                r = path_find_first_component(&p, /* accept_dot_dot= */ true, &e);
                 if (r < 0)
                         return r;
                 if (r == 0)
