@@ -14,10 +14,13 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "log.h"
+#include "log-context.h"
 #include "mountpoint-util.h"
 #include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "set.h"
 #include "string-util.h"
@@ -373,6 +376,105 @@ TEST(cg_kill_recursive) {
         }
 
         ASSERT_OK(cg_trim(top, /* delete_root= */ true));
+}
+
+static void trim_cgroup_chain(const char *top) {
+        _cleanup_close_ int fd = -EBADF;
+        unsigned n = 0;
+
+        /* cg_trim() stops at 100 levels, so remove a chain of "x" subgroups by fd, from the bottom up. */
+
+        fd = cg_path_open(top);
+        if (fd < 0)
+                return;
+
+        for (;;) {
+                _cleanup_close_ int child = xopenat(fd, "x", O_DIRECTORY);
+                if (child < 0)
+                        break;
+
+                close_and_replace(fd, child);
+                n++;
+        }
+
+        for (; n > 0; n--) {
+                _cleanup_close_ int parent = ASSERT_OK(xopenat(fd, "..", O_DIRECTORY));
+
+                (void) unlinkat(parent, "x", AT_REMOVEDIR);
+                close_and_replace(fd, parent);
+        }
+
+        (void) cg_trim(top, /* delete_root= */ true);
+}
+
+static int cg_kill_recursive_quiet(const char *path, int sig) {
+        /* A failure is logged with the full path on every level on the way up, keep that out of the log */
+        LOG_CONTEXT_SET_LOG_LEVEL(MIN(log_get_max_level(), LOG_INFO));
+
+        return cg_kill_recursive(path, sig, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL);
+}
+
+TEST(cg_kill_recursive_deep) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef inside = PIDREF_NULL, beyond = PIDREF_NULL;
+        _cleanup_close_ int fd = -EBADF;
+        const unsigned depth = 2048;
+        siginfo_t si;
+        int r;
+
+        /* cg_kill_recursive() goes down at most 2048 levels. Put a process at the deepest level it visits and
+         * one just below it, both with paths longer than PATH_MAX. The walk holds one fd per level. */
+        ASSERT_OK(rlimit_nofile_bump(-1));
+
+        _cleanup_free_ char *here = NULL;
+        ASSERT_OK(cg_pid_get_path_shifted(/* pid= */ 0, /* cached_root= */ NULL, &here));
+
+        _cleanup_free_ char *top = ASSERT_NOT_NULL(path_simplify(path_join(here, "/test-kill-recursive-deep"))),
+                            *first = ASSERT_NOT_NULL(path_join(top, "x"));
+
+        trim_cgroup_chain(top);
+
+        r = cg_create(top);
+        if (ERRNO_IS_NEG_FS_WRITE_REFUSED(r) || r == -ENOENT)
+                return (void) log_tests_skipped_errno(r, "%s: Failed to create cgroup %s", __func__, top);
+        ASSERT_OK_EQ(r, 1);
+
+        fd = ASSERT_OK(cg_path_open(top));
+        for (unsigned i = 1; i <= depth + 1; i++) {
+                _cleanup_close_ int child = ASSERT_OK(open_mkdir_at(fd, "x", O_EXCL|O_CLOEXEC, 0755));
+                close_and_replace(fd, child);
+
+                if (i == depth) {
+                        ASSERT_OK_POSITIVE(pidref_safe_fork("(test-cg-kill)", FORK_DEATHSIG_SIGKILL|FORK_FREEZE, &inside));
+                        ASSERT_OK(cg_fd_attach(fd, inside.pid));
+                }
+        }
+
+        ASSERT_OK_POSITIVE(pidref_safe_fork("(test-cg-kill)", FORK_DEATHSIG_SIGKILL|FORK_FREEZE, &beyond));
+        ASSERT_OK(cg_fd_attach(fd, beyond.pid));
+
+        /* Like the recursion did beyond PATH_MAX, the walk skips what is below the limit and fails */
+        ASSERT_ERROR(cg_kill_recursive_quiet(top, SIGKILL), E2BIG);
+        ASSERT_OK(pidref_wait_for_terminate(&inside, &si));
+        ASSERT_EQ(si.si_code, CLD_KILLED);
+        ASSERT_EQ(si.si_status, SIGKILL);
+        pidref_done(&inside);
+
+        ASSERT_OK_POSITIVE(pidref_is_alive(&beyond));
+
+        /* The limit counts from where the walk starts */
+        ASSERT_OK_EQ(cg_kill_recursive(first, SIGKILL, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL), 1);
+        ASSERT_OK(pidref_wait_for_terminate(&beyond, &si));
+        ASSERT_EQ(si.si_code, CLD_KILLED);
+        ASSERT_EQ(si.si_status, SIGKILL);
+        pidref_done(&beyond);
+
+        ASSERT_OK_ZERO(cg_kill_recursive(first, /* sig= */ 0, /* flags= */ 0, /* killed_pids= */ NULL, /* log_kill= */ NULL, /* userdata= */ NULL));
+
+        ASSERT_ERROR(cg_kill_recursive_quiet(top, /* sig= */ 0), E2BIG);
+
+        fd = safe_close(fd);
+        trim_cgroup_chain(top);
+        ASSERT_ERROR(cg_path_open(top), ENOENT);
 }
 
 TEST(cg_pin_attribute) {
