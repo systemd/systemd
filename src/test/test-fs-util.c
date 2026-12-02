@@ -690,6 +690,30 @@ TEST(rmdir_parents_deep) {
         ASSERT_ERROR(is_dir_at(tfd, "d", /* follow= */ false), ENOENT);
 }
 
+TEST(rmdir_parents_not_empty) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        const char *p;
+        int r;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        ASSERT_OK(mkdirat_parents(tfd, "a/b/c/leaf", 0755));
+        p = strjoina(t, "/a/b/c/other");
+        ASSERT_OK(touch(p));
+        p = strjoina(t, "/a/b/c/leaf");
+
+        /* In the common case the deepest parent isn't empty, which is found out without opening anything */
+        r = ASSERT_OK(pidref_safe_fork("(test-rmdir-parents)", FORK_DEATHSIG_SIGTERM|FORK_WAIT|FORK_LOG, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_NOFILE, &RLIMIT_MAKE_CONST(0)));
+                ASSERT_ERROR(rmdir_parents(p, t), ENOTEMPTY);
+                _exit(EXIT_SUCCESS);
+        }
+
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
+}
+
 static void test_parse_cifs_service_one(const char *f, const char *h, const char *s, const char *d, int ret) {
         _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL;
 
