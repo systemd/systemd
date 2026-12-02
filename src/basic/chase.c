@@ -490,23 +490,83 @@ static int chase_frames_rest(const ChaseFrames *f, char **ret) {
         return 0;
 }
 
+/* What statx_inode_same() and statx_mount_same() look at, i.e. what identifies a directory */
+typedef struct ChaseInode {
+        uint64_t ino;
+        uint64_t mnt_id;
+        uint32_t dev_major;
+        uint32_t dev_minor;
+        uint32_t mask;
+        uint16_t mode;
+} ChaseInode;
+
+static ChaseInode chase_inode_from_statx(const struct statx *stx) {
+        assert(stx);
+
+        return (ChaseInode) {
+                .ino = stx->stx_ino,
+                .mnt_id = stx->stx_mnt_id,
+                .dev_major = stx->stx_dev_major,
+                .dev_minor = stx->stx_dev_minor,
+                .mask = stx->stx_mask,
+                .mode = stx->stx_mode,
+        };
+}
+
+static bool chase_inode_same(const ChaseInode *i, const struct statx *stx) {
+        assert(i);
+        assert(stx);
+
+        struct statx a = {
+                .stx_ino = i->ino,
+                .stx_mnt_id = i->mnt_id,
+                .stx_dev_major = i->dev_major,
+                .stx_dev_minor = i->dev_minor,
+                .stx_mask = i->mask,
+                .stx_mode = i->mode,
+        };
+
+        /* Like before, a missing mount id counts as the same mount */
+        return statx_inode_same(stx, &a) && statx_mount_same(stx, &a);
+}
+
 /* The directories we descended from, to return to on "..". Under a root boundary we keep fds to the first
  * CHASE_LEVEL_FDS_MAX of them, and check that ".." still leads to the others. */
 typedef struct ChaseLevel {
         int fd;
-        struct statx stx;
+        ChaseInode inode;
         size_t done_len;        /* length of "done" while we were in the directory */
 } ChaseLevel;
 
+/* The first levels are kept inline. A deeper walk moves all of them to an array on the heap, which is what a size
+ * beyond CHASE_LEVELS_INLINE says. */
+#define CHASE_LEVELS_INLINE 32U
+
 typedef struct ChaseLevels {
-        ChaseLevel *levels;
+        union {
+                ChaseLevel inline_levels[CHASE_LEVELS_INLINE];
+                ChaseLevel *heap;
+        };
+        size_t size;            /* how many levels fit */
         size_t n;
 } ChaseLevels;
+
+static ChaseLevel* chase_levels_get(ChaseLevels *l) {
+        assert(l);
+
+        return l->size > CHASE_LEVELS_INLINE ? l->heap : l->inline_levels;
+}
+
+static ChaseLevel* chase_levels_top(ChaseLevels *l) {
+        assert(l);
+
+        return l->n > 0 ? chase_levels_get(l) + l->n - 1 : NULL;
+}
 
 static void chase_levels_clear(ChaseLevels *l) {
         assert(l);
 
-        FOREACH_ARRAY(i, l->levels, l->n)
+        FOREACH_ARRAY(i, chase_levels_get(l), l->n)
                 safe_close(i->fd);
         l->n = 0;
 }
@@ -515,7 +575,9 @@ static void chase_levels_done(ChaseLevels *l) {
         assert(l);
 
         chase_levels_clear(l);
-        l->levels = mfree(l->levels);
+        if (l->size > CHASE_LEVELS_INLINE)
+                free(l->heap);
+        l->size = CHASE_LEVELS_INLINE;
 }
 
 static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, size_t done_len) {
@@ -523,14 +585,30 @@ static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, si
         assert(stx);
 
         /* Takes ownership of fd, also on failure */
-        if (!GREEDY_REALLOC(l->levels, l->n + 1)) {
-                safe_close(fd);
-                return -ENOMEM;
+        if (l->n >= l->size) {
+                size_t size = l->size * 2;
+                ChaseLevel *levels;
+
+                if (l->size > CHASE_LEVELS_INLINE)
+                        levels = reallocarray(l->heap, size, sizeof(ChaseLevel));
+                else {
+                        /* Copy the inline levels before the pointer takes their place */
+                        levels = new(ChaseLevel, size);
+                        if (levels)
+                                memcpy(levels, l->inline_levels, sizeof(l->inline_levels));
+                }
+                if (!levels) {
+                        safe_close(fd);
+                        return -ENOMEM;
+                }
+
+                l->heap = levels;
+                l->size = size;
         }
 
-        l->levels[l->n++] = (ChaseLevel) {
+        chase_levels_get(l)[l->n++] = (ChaseLevel) {
                 .fd = fd,
-                .stx = *stx,
+                .inode = chase_inode_from_statx(stx),
                 .done_len = done_len,
         };
 
@@ -571,7 +649,7 @@ static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags f
         if (r < 0)
                 return r;
 
-        if (boundary && up && !held && !(statx_inode_same(ret_stx, &up->stx) && statx_mount_same(ret_stx, &up->stx)))
+        if (boundary && up && !held && !chase_inode_same(&up->inode, ret_stx))
                 return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
                                        "\"..\" doesn't lead back to the directory we came from, refusing.");
 
@@ -815,7 +893,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 .frames[0].next = path,
                 .n = 1,
         };
-        _cleanup_(chase_levels_done) ChaseLevels levels = {};
+        _cleanup_(chase_levels_done) ChaseLevels levels = {
+                .size = CHASE_LEVELS_INLINE,
+        };
 
         bool exists = true;
         for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
@@ -877,7 +957,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        ChaseLevel *up = levels.n > 0 ? levels.levels + levels.n - 1 : NULL;
+                        ChaseLevel *up = chase_levels_top(&levels);
                         bool held = up && up->fd >= 0;
 
                         fd_parent = chase_open_dotdot(fd, up, root_fd != XAT_FDROOT, flags, &stx_parent);
@@ -901,7 +981,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         bool above_start = levels.n == 0;
                         if (!above_start) {
                                 levels.n--;
-                                chase_done_truncate(done, &done_len, levels.levels[levels.n].done_len);
+                                chase_done_truncate(done, &done_len, chase_levels_get(&levels)[levels.n].done_len);
                         } else if (need_absolute) {
                                 /* 'done' says we are at the root, but ".." led elsewhere, i.e. a directory we
                                  * walked through was moved meanwhile. Go back to where 'done' says we are. */
@@ -966,7 +1046,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
 
                                 fd_grandparent = chase_open_dotdot(fd_parent,
-                                                                   levels.n > 0 ? levels.levels + levels.n - 1 : NULL,
+                                                                   chase_levels_top(&levels),
                                                                    root_fd != XAT_FDROOT,
                                                                    flags,
                                                                    &stx_grandparent);
