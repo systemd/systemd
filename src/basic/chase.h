@@ -24,7 +24,8 @@ typedef enum ChaseFlags {
                                              * CHASE_EXTRACT_FILENAME_HARDER, the filename is '.' in that case.
                                              * When this specified, chase() will succeed with 1 even if the
                                              * file points to the last path component does not exist. */
-        CHASE_MKDIR_0755         = 1 << 11, /* Create any missing directories in the given path. */
+        CHASE_MKDIR_0755         = 1 << 11, /* Create any missing directories in the given path, but never in the
+                                             * target of a symlink. */
         CHASE_EXTRACT_FILENAME   = 1 << 12, /* Extract a filename that passes filename_is_valid(), or fail. */
         CHASE_MUST_BE_DIRECTORY  = 1 << 13, /* Fail if returned inode fd is not a dir */
         CHASE_MUST_BE_REGULAR    = 1 << 14, /* Fail if returned inode fd is not a regular file */
