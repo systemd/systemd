@@ -100,6 +100,20 @@ static int chase_open_check_directory(ChaseFlags chase_flags, int open_flags, in
         return 0;
 }
 
+static int chase_refuse_dangling(int parent_fd, const char *name) {
+        int r;
+
+        assert(name);
+
+        /* Like xopenat_full() on the shortcuts, don't create the last component through a dangling symlink.
+         * Takes the parent and name of the last component as given, i.e. not following it. */
+        r = is_symlink_at(parent_fd, name);
+        if (r < 0 && r != -ENOENT)
+                return r;
+
+        return r > 0 ? -ELOOP : 0;
+}
+
 static bool chase_strip_trailing_slash(char *p) {
         char *e;
 
@@ -1509,8 +1523,10 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        /* The type of the last component is checked when opening it */
-        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET), &p, &path_fd);
+        /* The type of the last component is checked when opening it. Like open(), O_CREAT|O_EXCL doesn't
+         * follow a symlink there. */
+        ChaseFlags nofollow = FLAGS_SET(open_flags, O_CREAT|O_EXCL) ? CHASE_NOFOLLOW : 0;
+        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|nofollow|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1527,6 +1543,20 @@ int chase_and_open(
                         if (r < 0)
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
+                }
+
+                if (open_name && FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags|nofollow, CHASE_NOFOLLOW) &&
+                    RET_NERRNO(faccessat(path_fd, open_name, F_OK, AT_SYMLINK_NOFOLLOW)) == -ENOENT) {
+                        _cleanup_free_ char *name = NULL;
+                        _cleanup_close_ int parent_fd = -EBADF;
+
+                        parent_fd = chase_and_open_parent(path, root, (CHASE_NOFOLLOW|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET), &name);
+                        if (parent_fd < 0)
+                                return parent_fd;
+
+                        r = chase_refuse_dangling(parent_fd, name);
+                        if (r < 0)
+                                return r;
                 }
 
                 if (directory && open_name) {
@@ -1753,9 +1783,12 @@ int chase_and_openat(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
+        /* Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end */
         ChaseFlags flags = chase_flags|CHASE_TRAIL_SLASH;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
+        if (FLAGS_SET(open_flags, O_CREAT|O_EXCL))
+                flags |= CHASE_NOFOLLOW;
         r = chaseat(root_fd, dir_fd, path, flags&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
         if (r < 0)
                 return r;
@@ -1772,6 +1805,20 @@ int chase_and_openat(
                         if (r < 0)
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
+                }
+
+                if (open_name && FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(flags, CHASE_NOFOLLOW) &&
+                    RET_NERRNO(faccessat(path_fd, open_name, F_OK, AT_SYMLINK_NOFOLLOW)) == -ENOENT) {
+                        _cleanup_free_ char *name = NULL;
+                        _cleanup_close_ int parent_fd = -EBADF;
+
+                        parent_fd = chase_and_open_parent_at(root_fd, dir_fd, path, (flags|CHASE_NOFOLLOW)&~(CHASE_TRAIL_SLASH|CHASE_MUST_BE_REGULAR), &name);
+                        if (parent_fd < 0)
+                                return parent_fd;
+
+                        r = chase_refuse_dangling(parent_fd, name);
+                        if (r < 0)
+                                return r;
                 }
 
                 if (directory && open_name) {
