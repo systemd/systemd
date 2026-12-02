@@ -13,6 +13,7 @@
 #include "fs-util.h"
 #include "glob-util.h"
 #include "log.h"
+#include "memory-util.h"
 #include "path-util.h"
 #include "stat-util.h"
 #include "string-util.h"
@@ -656,6 +657,34 @@ char* path_extend_internal(char **x, ...) {
         va_end(ap);
 
         return nx;
+}
+
+int path_buffer_appendn(char **buf, size_t *len, const char *name, size_t n) {
+        bool slash;
+
+        assert(buf);
+        assert(len);
+        assert(*buf || *len == 0);
+        assert(name || IN_SET(n, 0, SIZE_MAX));
+
+        /* Like path_extend() with a single string, but in place at *len, which is updated. That way a walk can
+         * append the name of every entry to the path of its directory and truncate the buffer again without
+         * going over the whole path each time. If n is SIZE_MAX, all of name is appended. */
+
+        if (n == SIZE_MAX)
+                n = strlen_ptr(name);
+
+        slash = n > 0 && *len > 0 && (*buf)[*len - 1] != '/' && name[0] != '/';
+
+        if (!GREEDY_REALLOC(*buf, *len + slash + n + 1))
+                return -ENOMEM;
+
+        if (slash)
+                (*buf)[(*len)++] = '/';
+        memcpy_suffix0(*buf + *len, name, n);
+        *len += n;
+
+        return 0;
 }
 
 int open_and_check_executable(const char *name, const char *root, char **ret_path, int *ret_fd) {
