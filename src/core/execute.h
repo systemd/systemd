@@ -585,6 +585,7 @@ bool exec_context_get_cpu_affinity_from_numa(const ExecContext *c);
 void exec_directory_done(ExecDirectory *d);
 int exec_directory_add(ExecDirectory *d, const char *path, const char *symlink, ExecDirectoryFlags flags);
 void exec_directory_sort(ExecDirectory *d);
+int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, bool *ret_existing);
 bool exec_directory_is_private(const ExecContext *context, ExecDirectoryType type);
 
 ExecCleanMask exec_clean_mask_from_string(const char *s);
