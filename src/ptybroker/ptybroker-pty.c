@@ -821,6 +821,13 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
         if (pty->pin_fd < 0)
                 return -ENOTTY;
 
+        /* We close the frontend below, hence first read whatever output is still queued in the kernel, just
+         * like we do when the backend hung up by itself. */
+        if (pty->frontend_fd >= 0) {
+                (void) pseudo_tty_read_queued(pty, PSEUDO_TTY_HANGUP_DRAIN_MIN);
+                (void) pseudo_tty_process_line(pty, /* force_flush= */ true);
+        }
+
         int pin_fd = pty->pin_fd;
 
         /* NB: until the child event source takes ownership of the child below, an error path kills and
