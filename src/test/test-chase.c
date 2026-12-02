@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -16,6 +17,7 @@
 #include "path-util.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
 #include "string-util.h"
@@ -2081,6 +2083,102 @@ TEST(chase_and_open_cloexec) {
         ASSERT_OK(fd = chase_and_openat(tfd, tfd, "dir", /* chase_flags= */ 0, O_DIRECTORY, /* ret_path= */ NULL));
         ASSERT_OK_ERRNO(fl = fcntl(fd, F_GETFD));
         ASSERT_TRUE(FLAGS_SET(fl, FD_CLOEXEC));
+}
+
+TEST(chase_symlink_limits) {
+        /* Symlinks count against the kernel's MAXSYMLINKS, in the loop and in openat2(). Other components don't,
+         * only their total number is bounded. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *deep = NULL, *updown = NULL, *l1 = NULL, *l2 = NULL;
+        _cleanup_close_ int tfd = -EBADF, target_fd = -EBADF, deep_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "target", 0755));
+        target_fd = ASSERT_OK(xopenat(tfd, "target", O_PATH|O_DIRECTORY));
+
+        /* l1 → l2 → … → l41 → target */
+        for (unsigned i = 1; i <= 41; i++) {
+                _cleanup_free_ char *name = NULL, *next = NULL;
+
+                ASSERT_OK_ERRNO(asprintf(&name, "l%u", i));
+                if (i < 41)
+                        ASSERT_OK_ERRNO(asprintf(&next, "l%u", i + 1));
+                ASSERT_OK_ERRNO(symlinkat(next ?: "target", tfd, name));
+        }
+
+        ASSERT_NOT_NULL(l1 = path_join(t, "l1"));
+        ASSERT_NOT_NULL(l2 = path_join(t, "l2"));
+
+        /* 40 symlinks resolve, below a root and without one. Only in the loop: when the kernel has to restart a
+         * lookup, e.g. because a mount changed meanwhile, it counts the links again, so openat2() can fail
+         * spuriously right at the limit. */
+        _cleanup_free_ char *q = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        FOREACH_STRING(p, "l2", "/l2", "l2/", "l2/.") {
+                q = mfree(q);
+                ASSERT_OK_POSITIVE(chaseat(tfd, tfd, p, /* flags= */ 0, &q, &fd));
+                ASSERT_STREQ(q, "target");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, target_fd));
+                fd = safe_close(fd);
+        }
+
+        q = mfree(q);
+        ASSERT_OK(chase(l2, /* root= */ NULL, /* flags= */ 0, &q, &fd));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, target_fd));
+        fd = safe_close(fd);
+
+        /* 41 don't, wherever they are in the path */
+        FOREACH_STRING(p, "l1", "/l1", "l1/x", "target/../l1")
+                test_chaseat_error_one(tfd, tfd, p, /* flags= */ 0, ELOOP);
+        ASSERT_ERROR(chase(l1, /* root= */ NULL, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chase(l1, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, &fd), ELOOP);
+
+        /* Deeper than the 128 steps the loop used to allow */
+        deep_fd = ASSERT_OK(fd_reopen(tfd, O_PATH|O_DIRECTORY));
+        for (unsigned i = 0; i < 200; i++) {
+                _cleanup_close_ int sub_fd = ASSERT_OK(open_mkdir_at(deep_fd, "d", O_PATH|O_EXCL|O_CLOEXEC, 0755));
+
+                close_and_replace(deep_fd, sub_fd);
+                ASSERT_NOT_NULL(path_extend(&deep, "d"));
+        }
+
+        q = mfree(q);
+        ASSERT_OK(chaseat(tfd, tfd, deep, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, deep);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        ASSERT_OK(chaseat(XAT_FDROOT, tfd, deep, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, deep);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+        fd = safe_close(fd);
+
+        /* The total number of components is bounded though */
+        for (unsigned i = 0; i < CHASE_STEPS_MAX / 2; i++)
+                ASSERT_NOT_NULL(path_extend(&updown, "d", ".."));
+
+        q = mfree(q);
+        ASSERT_OK(chaseat(tfd, tfd, updown, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, ".");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, tfd));
+        fd = safe_close(fd);
+
+        ASSERT_NOT_NULL(path_extend(&updown, "d"));
+        ASSERT_ERROR(chaseat(tfd, tfd, updown, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chaseat(XAT_FDROOT, tfd, updown, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+
+        /* Below a root only some of the directories we came from are kept open, so deep paths don't run out of
+         * fds */
+        int r = ASSERT_OK(pidref_safe_fork("(chase-nofile)", FORK_WAIT|FORK_LOG|FORK_DEATHSIG_SIGKILL, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_NOFILE, &RLIMIT_MAKE_CONST(100)));
+
+                q = mfree(q);
+                ASSERT_OK(chaseat(tfd, tfd, deep, /* flags= */ 0, &q, &fd));
+                ASSERT_STREQ(q, deep);
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+                _exit(EXIT_SUCCESS);
+        }
 }
 
 static int intro(void) {
