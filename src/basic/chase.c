@@ -918,6 +918,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         if (r != -ENOENT)
                                 return r;
+                        if ((flags & (CHASE_MKDIR_0755|CHASE_PARENT|CHASE_NONEXISTENT)) == 0)
+                                return -ENOENT;
 
                         r = chase_frames_rest(&frames, &todo);
                         if (r < 0)
