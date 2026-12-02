@@ -120,6 +120,7 @@ typedef enum XOpenFlags {
         XO_SOCKET            = 1 << 5, /* Fail if the inode is not a socket */
         XO_TRIGGER_AUTOMOUNT = 1 << 6, /* Trigger automounts via open_tree(). Requires O_PATH. */
         XO_AUTO_RW_RO        = 1 << 7, /* Open in O_RDWR mode if possible, O_RDONLY if not */
+        XO_REGULAR_FS        = 1 << 8, /* Fail with -EMEDIUMTYPE if the inode is on a kernel API or pseudo filesystem */
 } XOpenFlags;
 
 int open_mkdir_at_full_label(int dirfd, const char *path, int flags, XOpenFlags xopen_flags, mode_t mode, LabelContext *label_context);
