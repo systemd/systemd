@@ -1674,6 +1674,11 @@ CapabilityBoundingSet=~CAP_B CAP_C</programlisting>
         <varname>CacheDirectoryMode=</varname>, <varname>LogsDirectoryMode=</varname> and
         <varname>ConfigurationDirectoryMode=</varname>.</para>
 
+        <para>When a system unit specifies both a directory and one of its descendants, for example
+        <varname>StateDirectory=app app/data/db</varname>, the components below the outer directory
+        (<filename>data</filename> and <filename>db</filename> in this example) must be directories,
+        not symbolic links.</para>
+
         <para>These options imply <varname>BindPaths=</varname> for the specified paths. When combined with
         <varname>RootDirectory=</varname> or <varname>RootImage=</varname> these paths always reside on the host and
         are mounted from there into the unit's file system namespace.</para>
