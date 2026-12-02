@@ -168,8 +168,6 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
                 return -EOPNOTSUPP;
         if (root_fd != XAT_FDROOT && root_fd != dir_fd)
                 return -EOPNOTSUPP;
-        if (chase_nofollow_trailing_slash(path, chase_flags))
-                return -EOPNOTSUPP;
 
         _cleanup_close_ int dir_fd_local = -EBADF;
         if (dir_fd == XAT_FDROOT) {
@@ -693,6 +691,12 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         if (dir_fd == XAT_FDROOT || path_is_absolute(path))
                 dir_fd = root_fd;
 
+        /* The kernel follows a symlink that is the last component of a path ending in a slash despite
+         * O_NOFOLLOW, and fails O_NOFOLLOW|O_DIRECTORY on a symlink with ENOTDIR where we return ELOOP. Hence
+         * no shortcuts for those. */
+        bool shortcut = !FLAGS_SET(flags, CHASE_NOFOLLOW) ||
+                (!FLAGS_SET(flags, CHASE_MUST_BE_DIRECTORY) && !chase_trailing_slash(path));
+
         bool append_trail_slash = false;
         if (chase_trailing_slash(path)) {
                 flags |= CHASE_MUST_BE_DIRECTORY;
@@ -708,7 +712,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         if (FLAGS_SET(flags, CHASE_MUST_BE_DIRECTORY) + FLAGS_SET(flags, CHASE_MUST_BE_REGULAR) + FLAGS_SET(flags, CHASE_MUST_BE_SOCKET) > 1)
                 return -EBADSLT;
 
-        if (!ret_path && !isempty(path)) {
+        if (!ret_path && !isempty(path) && shortcut) {
                 r = chase_openat2(root_fd, dir_fd, path, flags);
                 if (r >= 0) {
                         if (ret_fd)
@@ -722,8 +726,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return r;
         }
 
-        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
-            !chase_nofollow_trailing_slash(path, flags)) {
+        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0 && shortcut) {
                 /* Shortcut the common case where we don't have a real root boundary and no fancy features
                  * are requested: open the target directly via xopenat_full() which applies any MUST_BE_*
                  * verification and automount triggering for us. */
