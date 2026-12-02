@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <linux/magic.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,6 +17,7 @@
 #include "path-util.h"
 #include "process-util.h"
 #include "recurse-dir.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
 #include "string-util.h"
@@ -385,10 +387,10 @@ static void make_test_tree(int tfd) {
         ASSERT_OK_ERRNO(mkdirat(tfd, "g", 0755));
 }
 
-static void make_chain(int tfd, unsigned n) {
+static void make_chain(int tfd, unsigned n, const char *leaf) {
         _cleanup_close_ int fd = -EBADF;
 
-        /* Creates n nested directories "d/d/d/…" */
+        /* Creates n nested directories "d/d/d/…", optionally with a regular file at the bottom */
         ASSERT_OK(fd = fd_reopen(tfd, O_DIRECTORY|O_CLOEXEC));
         for (unsigned k = 0; k < n; k++) {
                 int nfd;
@@ -396,6 +398,9 @@ static void make_chain(int tfd, unsigned n) {
                 ASSERT_OK(nfd = open_mkdir_at(fd, "d", O_CLOEXEC, 0755));
                 close_and_replace(fd, nfd);
         }
+
+        if (leaf)
+                ASSERT_OK(write_string_file_at(fd, leaf, leaf, WRITE_STRING_FILE_CREATE));
 }
 
 #define FULL_WALK(x)                            \
@@ -600,7 +605,7 @@ static void test_recurse_dir_depth(void) {
 
         /* UINT_MAX selects the default maximum depth of 100 */
         ASSERT_OK(ufd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &u));
-        make_chain(ufd, 101);
+        make_chain(ufd, 101, /* leaf= */ NULL);
 
         ASSERT_NOT_NULL(p = strdup("x"));
         for (unsigned k = 0; k < 100; k++)
@@ -817,6 +822,115 @@ static void test_recurse_dir_unlink(void) {
         ASSERT_OK_POSITIVE(dir_is_empty_at(tfd, /* path= */ NULL, /* ignore_hidden_or_backup= */ false));
 }
 
+typedef struct DeepWalk {
+        unsigned depth;
+        unsigned max_depth;
+        unsigned n_entries;
+        unsigned n_skipped;
+} DeepWalk;
+
+static bool is_chain_path(const char *path, unsigned depth, const char *leaf) {
+        const char *e;
+
+        /* Checks that the path is "x/d/d/…" with 'depth' directories, followed by "/leaf" if specified */
+
+        if (!path || path[0] != 'x')
+                return false;
+
+        e = path + 1;
+        for (unsigned k = 0; k < depth; k++) {
+                if (!startswith(e, "/d"))
+                        return false;
+                e += 2;
+        }
+
+        return leaf ? e[0] == '/' && streq(e + 1, leaf) : isempty(e);
+}
+
+static int deep_walk(
+                RecurseDirEvent event,
+                const char *path,
+                int dir_fd,
+                int inode_fd,
+                const struct dirent *de,
+                const struct statx *sx,
+                void *userdata) {
+
+        DeepWalk *w = ASSERT_PTR(userdata);
+
+        switch (event) {
+
+        case RECURSE_DIR_ENTER:
+                w->depth++;
+                w->max_depth = MAX(w->max_depth, w->depth);
+                ASSERT_TRUE(is_chain_path(path, w->depth, /* leaf= */ NULL));
+                break;
+
+        case RECURSE_DIR_LEAVE:
+                ASSERT_TRUE(is_chain_path(path, w->depth, /* leaf= */ NULL));
+                w->depth--;
+                break;
+
+        case RECURSE_DIR_ENTRY:
+                ASSERT_TRUE(is_chain_path(path, w->depth, "f"));
+                w->n_entries++;
+                break;
+
+        case RECURSE_DIR_SKIP_DEPTH:
+                ASSERT_TRUE(is_chain_path(path, w->depth + 1, /* leaf= */ NULL));
+                w->n_skipped++;
+                break;
+
+        default:
+                assert_not_reached();
+        }
+
+        return RECURSE_DIR_CONTINUE;
+}
+
+static void test_recurse_dir_deep(void) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dfd = -EBADF;
+        const unsigned n = 5000;
+        struct rlimit rl;
+
+        log_info("/* %s */", __func__);
+
+        /* Every directory we are in is kept open */
+        (void) rlimit_nofile_bump(-1);
+        ASSERT_OK_ERRNO(getrlimit(RLIMIT_NOFILE, &rl));
+        if (rl.rlim_cur < n + 100)
+                return (void) log_tests_skipped("RLIMIT_NOFILE too low for a deep tree");
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &t));
+        make_chain(tfd, n, "f");
+
+        DeepWalk w = {};
+        ASSERT_OK(dfd = fd_reopen(tfd, O_DIRECTORY|O_CLOEXEC));
+        ASSERT_OK(recurse_dir(dfd, "x", /* statx_mask= */ 0, n + 1, /* flags= */ 0, deep_walk, &w));
+        ASSERT_EQ(w.depth, 0U);
+        ASSERT_EQ(w.max_depth, n);
+        ASSERT_EQ(w.n_entries, 1U);
+        ASSERT_EQ(w.n_skipped, 0U);
+
+        /* With one level less the bottom directory is reported as too deep instead */
+        w = (DeepWalk) {};
+        dfd = safe_close(dfd);
+        ASSERT_OK(dfd = fd_reopen(tfd, O_DIRECTORY|O_CLOEXEC));
+        ASSERT_OK(recurse_dir(dfd, "x", /* statx_mask= */ 0, n, /* flags= */ 0, deep_walk, &w));
+        ASSERT_EQ(w.depth, 0U);
+        ASSERT_EQ(w.max_depth, n - 1);
+        ASSERT_EQ(w.n_entries, 0U);
+        ASSERT_EQ(w.n_skipped, 1U);
+
+        /* Remove the tree on the way back up */
+        dfd = safe_close(dfd);
+        ASSERT_OK(dfd = fd_reopen(tfd, O_DIRECTORY|O_CLOEXEC));
+        ASSERT_OK(recurse_dir(dfd, "x", /* statx_mask= */ 0, n + 1, /* flags= */ 0, unlink_all,
+                              /* userdata= */ NULL));
+        ASSERT_OK_POSITIVE(dir_is_empty_at(tfd, /* path= */ NULL, /* ignore_hidden_or_backup= */ false));
+}
+
 static void test_recurse_dir_open_error(void) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
@@ -964,6 +1078,7 @@ int main(int argc, char *argv[]) {
         test_recurse_dir_unlink();
         test_recurse_dir_open_error();
         test_recurse_dir_same_mount();
+        test_recurse_dir_deep();
 
         if (argc > 1)
                 p = argv[1];
