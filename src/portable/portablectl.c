@@ -867,6 +867,61 @@ static int maybe_start_stop_restart(sd_bus *bus, const char *name, const char *m
         return 0;
 }
 
+/* A template unit has no state of its own, only its instances can be stopped or restarted. The function adds
+ * the instances of the template that are running to the list of units. */
+static int extend_with_running_instances(sd_bus *bus, const char *template, char ***units, size_t *n_units) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL, *reply = NULL;
+        _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+        _cleanup_free_ char *pattern = NULL;
+        const char *at;
+        int r;
+
+        assert(bus);
+        assert(template);
+        assert(units);
+        assert(n_units);
+
+        at = ASSERT_PTR(strchr(template, '@'));
+        pattern = strjoin(strndupa_safe(template, at - template + 1), "*", at + 1);
+        if (!pattern)
+                return log_oom();
+
+        r = bus_message_new_method_call(bus, &m, bus_systemd_mgr, "ListUnitsByPatterns");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, STRV_MAKE("active", "activating", "reloading"));
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, STRV_MAKE(pattern));
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_call(bus, m, /* usec= */ 0, &error, &reply);
+        if (r < 0)
+                return log_error_errno(r, "Failed to list instances of %s: %s", template, bus_error_message(&error, r));
+
+        r = sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(ssssssouso)");
+        if (r < 0)
+                return bus_log_parse_error(r);
+
+        for (;;) {
+                UnitInfo u;
+
+                r = bus_parse_unit_info(reply, &u);
+                if (r < 0)
+                        return bus_log_parse_error(r);
+                if (r == 0)
+                        break;
+
+                if (strv_extend_with_size(units, n_units, u.id) < 0)
+                        return log_oom();
+        }
+
+        return 0;
+}
+
 static int maybe_start_stop_restart_units(
                 sd_bus *bus,
                 char * const *names,
@@ -891,10 +946,14 @@ static int maybe_start_stop_restart_units(
                  streq(job_type, "restart") ? "RestartUnit" :
                                               "TryRestartUnit";
 
-        /* Trying to start/stop/restart templates will result in an error being returned and printed */
         STRV_FOREACH(name, names) {
-                if (unit_name_is_valid(*name, UNIT_NAME_TEMPLATE))
+                if (unit_name_is_valid(*name, UNIT_NAME_TEMPLATE)) {
+                        /* A template cannot be started without an instance name. Its running instances
+                         * still use the old unit file and the old image, and are stopped or restarted. */
+                        if (!streq(job_type, "start"))
+                                (void) extend_with_running_instances(bus, *name, &units, &n_units);
                         continue;
+                }
                 if (strv_extend_with_size(&units, &n_units, *name) < 0)
                         return log_oom();
         }
