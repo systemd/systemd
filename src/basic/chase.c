@@ -350,6 +350,19 @@ static int log_prohibited_symlink(int fd, ChaseFlags flags) {
                                  strna(n1));
 }
 
+static int log_dangling_symlink(int fd, const char *name, const char *path, ChaseFlags flags) {
+        _cleanup_free_ char *n1 = NULL;
+
+        if (!FLAGS_SET(flags, CHASE_WARN))
+                return -ENOENT;
+
+        (void) fd_get_path(fd, &n1);
+
+        return log_warning_errno(SYNTHETIC_ERRNO(ENOENT),
+                                 "Refusing to create '%s' in '%s' for the target of a dangling symlink during canonicalization of '%s'.",
+                                 name, strna(n1), path);
+}
+
 /* The path still to walk is kept as a stack of frames, like the kernel's link_path_walk() does: the bottom
  * frame is the path we were called with, every frame above it is the target of a symlink we are following.
  * Only the top frame is consumed. A symlink that is the last component of its frame replaces that frame
@@ -391,6 +404,14 @@ static int chase_frames_next(ChaseFrames *f, const char **ret) {
 
         *ret = NULL;
         return 0;
+}
+
+static bool chase_frames_in_symlink(const ChaseFrames *f) {
+        assert(f);
+        assert(f->n > 0);
+
+        /* Whether the component chase_frames_next() returned last is part of a symlink target */
+        return f->frames[f->n - 1].body;
 }
 
 static bool chase_frames_last(const ChaseFrames *f) {
@@ -939,6 +960,11 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 return -ENOENT;
 
                         if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!last || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                                /* Not in the target of a dangling symlink, unless asked to */
+                                if (!FLAGS_SET(flags, CHASE_MKDIR_DANGLING) &&
+                                    chase_frames_in_symlink(&frames))
+                                        return log_dangling_symlink(fd, first, path, flags);
+
                                 child = xopenat(fd,
                                                 first,
                                                 O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH);
