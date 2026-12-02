@@ -534,6 +534,24 @@ def test_recursive_mode_deep():
     remove_chain(fd, depth)
 
 
+def test_replace_parents_deep():
+    root = Path(tempfile.mkdtemp(prefix='test-replace-parents-deep.', dir=temp_dir.name)) / 'root'
+    root.mkdir()
+    depth = 1500
+    # The path of the file still fits into PATH_MAX
+    path = root / ('x/' * depth + 'f')
+
+    run_tmpfiles(f'f= {path} - - - - content', '--create', log_level='info')
+
+    assert path.read_text() == 'content'
+
+    # Too deep for shutil.rmtree() with the default limit on open files, remove it by fd
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        fd = descend(fd, 'x')
+    remove_chain(fd, depth)
+
+
 def test_clean_deep():
     root = Path(tempfile.mkdtemp(prefix='test-clean-deep.', dir=temp_dir.name)) / 'root'
     # A chain of directories with a file each, and entries deep down that a glob and an item exclude
@@ -578,4 +596,5 @@ if __name__ == '__main__':
     test_recursive_mode()
     test_replace_parents()
     test_recursive_mode_deep()
+    test_replace_parents_deep()
     test_clean_deep()
