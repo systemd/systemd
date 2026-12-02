@@ -23,5 +23,3 @@ int asynchronous_close(int fd);
 void asynchronous_close_many(const int fds[], size_t n_fds);
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(int, asynchronous_close);
-
-int asynchronous_rm_rf(const char *p, RemoveFlags flags);
