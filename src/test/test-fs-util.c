@@ -19,6 +19,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "socket-util.h"
 #include "stat-util.h"
@@ -653,6 +654,38 @@ TEST(rmdir_parents_relative) {
 
         ASSERT_ERROR(is_dir_at(tfd, "a/b", /* follow= */ false), ENOENT);
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "a", /* follow= */ false));
+        ASSERT_ERROR(is_dir_at(tfd, "d", /* follow= */ false), ENOENT);
+}
+
+TEST(rmdir_parents_deep) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *p = NULL, *s = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        int r;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* As deep as PATH_MAX allows for a relative path */
+        ASSERT_NOT_NULL(p = strrep("d/", 2000));
+        ASSERT_NOT_NULL(s = strrep("d/", 1000));
+        ASSERT_OK(mkdirat_parents(tfd, p, 0755));
+
+        /* With far fewer fds than levels */
+        r = ASSERT_OK(pidref_safe_fork("(test-rmdir-parents)", FORK_DEATHSIG_SIGTERM|FORK_WAIT|FORK_LOG, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_NOFILE, &RLIMIT_MAKE_CONST(32)));
+                ASSERT_OK_ERRNO(fchdir(tfd));
+
+                ASSERT_OK_ZERO(rmdir_parents(p, s));
+                ASSERT_OK_POSITIVE(is_dir_at(tfd, s, /* follow= */ false));
+                ASSERT_NOT_NULL(path_extend(&s, "d"));
+                ASSERT_ERROR(is_dir_at(tfd, s, /* follow= */ false), ENOENT);
+
+                ASSERT_OK_ZERO(rmdir_parents(p, "."));
+
+                _exit(EXIT_SUCCESS);
+        }
+
         ASSERT_ERROR(is_dir_at(tfd, "d", /* follow= */ false), ENOENT);
 }
 
