@@ -11,9 +11,11 @@
 #include "fs-util.h"
 #include "libarchive-util.h"
 #include "memfd-util.h"
+#include "path-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "tar-util.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -324,6 +326,46 @@ TEST(tar_x_depth_max) {
 
         ASSERT_NOT_NULL(strprepend(&p, "e/"));
         ASSERT_ERROR(extract(&(const TestEntry) { p, S_IFREG, 0644, "f" }, 1, tfd, /* flags= */ 0), E2BIG);
+}
+
+static void test_tar_x_deep_one(bool dirs_first) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_strv_free_ char **dirs = NULL, **files = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        _cleanup_free_ TestEntry *entries = NULL;
+        _cleanup_free_ char *p = NULL;
+        const size_t n = 126;
+
+        /* The deepest tree we unpack: a chain of read-only directories with a file in each. The directory
+         * entries are listed top-down, and the files bottom-up, either after or before the directories. */
+
+        for (size_t k = 0; k < n; k++) {
+                ASSERT_NOT_NULL(path_extend(&p, "d"));
+                ASSERT_OK(strv_extend(&dirs, p));
+                ASSERT_OK(strv_extendf(&files, "%s/f", p));
+        }
+
+        ASSERT_NOT_NULL(entries = new(TestEntry, 2 * n));
+        for (size_t k = 0; k < n; k++) {
+                entries[(dirs_first ? 0 : n) + k] = (TestEntry) { dirs[k], S_IFDIR, 0555 };
+                entries[(dirs_first ? n : 0) + k] = (TestEntry) { files[n - 1 - k], S_IFREG, 0444, "f" };
+        }
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &t));
+        ASSERT_OK(extract(entries, 2 * n, tfd, /* flags= */ 0));
+
+        for (size_t k = 0; k < n; k++) {
+                assert_inode(tfd, dirs[k], S_IFDIR, 0555, /* data= */ NULL);
+                assert_inode(tfd, files[k], S_IFREG, 0444, "f");
+
+                /* Each directory is left only after the file in it was unpacked */
+                assert_mtime(tfd, dirs[k]);
+        }
+}
+
+TEST(tar_x_deep) {
+        test_tar_x_deep_one(/* dirs_first= */ true);
+        test_tar_x_deep_one(/* dirs_first= */ false);
 }
 
 TEST(tar_c_tar_x) {
