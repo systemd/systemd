@@ -837,9 +837,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
         bool exists = true;
         for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
-                _cleanup_free_ char *first = NULL;
                 _cleanup_close_ int child = -EBADF;
                 struct statx stx_child;
+                char first[NAME_MAX + 1];
                 const char *e;
 
                 /* Loops are caught by CHASE_LINKS_MAX, this bounds the total work */
@@ -852,9 +852,10 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 if (r == 0) /* We reached the end. */
                         break;
 
-                first = strndup(e, r);
-                if (!first)
-                        return -ENOMEM;
+                /* path_find_first_component() refuses components longer than NAME_MAX */
+                assert((size_t) r <= NAME_MAX);
+                memcpy(first, e, r);
+                first[r] = 0;
 
                 bool last = chase_frames_last(&frames);
 
