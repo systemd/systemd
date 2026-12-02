@@ -1023,3 +1023,20 @@ void stdout_stream_send_notify(StdoutStream *s) {
         LIST_REMOVE(stdout_stream_notify_queue, s->manager->stdout_streams_notify_queue, s);
         s->in_notify_queue = false;
 }
+
+void manager_flush_stream_notify_queue(Manager *m) {
+        assert(m);
+
+        if (m->notify_fd < 0)
+                return;
+
+        /* Pass the fds of all queued streams to PID 1 now, without waiting for the notification socket
+         * to become writable. This is best effort: give up when the socket is not writable. */
+        while (m->stdout_streams_notify_queue) {
+                StdoutStream *s = m->stdout_streams_notify_queue;
+
+                stdout_stream_send_notify(s);
+                if (s->in_notify_queue) /* EAGAIN */
+                        break;
+        }
+}
