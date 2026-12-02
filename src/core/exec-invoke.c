@@ -3372,16 +3372,17 @@ static int unset_exec_storage_quota(int fd, uint32_t proj_id, bool quota_account
 
 static int apply_exec_quotas(
                 const char *target_dir,
+                int fd,
                 const char *cgroup_path,
                 ExecDirectoryType type,
                 const ExecQuotaLimit *ql,
                 uint32_t *exec_dt_proj_id, /* in/out */
                 bool *already_enforced) {  /* in/out */
 
-        _cleanup_close_ int fd = -EBADF;
         int r, quota_supported = 0;
 
         assert(target_dir);
+        assert(fd >= 0);
         assert(cgroup_path);
         assert(ql);
         assert(exec_dt_proj_id);
@@ -3390,10 +3391,6 @@ static int apply_exec_quotas(
         /* Do not apply to the Runtime directory since tmpfs does not support project IDs yet */
         if (!IN_SET(type, EXEC_DIRECTORY_STATE, EXEC_DIRECTORY_CACHE, EXEC_DIRECTORY_LOGS))
                 return 0;
-
-        fd = xopenat(AT_FDCWD, target_dir, O_PATH|O_DIRECTORY);
-        if (fd < 0)
-                return log_debug_errno(fd, "Failed to open %s: %m", target_dir);
 
         /* Get the project ID of the current directory */
         uint32_t proj_id;
@@ -3530,9 +3527,14 @@ static int setup_exec_directory(
 
         uint32_t exec_dt_proj_id = 0;
         bool quota_already_enforced = false;
+        const char *outer = NULL;
+        _cleanup_close_ int outer_fd = -EBADF;
 
         FOREACH_ARRAY(i, context->directories[type].items, context->directories[type].n_items) {
                 _cleanup_free_ char *p = NULL, *pp = NULL;
+                _cleanup_close_ int target_fd = -EBADF;
+                bool nested = params->runtime_scope == RUNTIME_SCOPE_SYSTEM && FLAGS_SET(i->flags, EXEC_DIRECTORY_ONLY_CREATE);
+                bool existing = false;
 
                 p = path_join(params->prefix[type], i->path);
                 if (!p) {
@@ -3540,9 +3542,13 @@ static int setup_exec_directory(
                         goto fail;
                 }
 
-                r = mkdir_parents_label(p, 0755);
-                if (r < 0)
-                        goto fail;
+                if (!nested) {
+                        outer = i->path;
+                        outer_fd = safe_close(outer_fd);
+                        r = mkdir_parents_label(p, 0755);
+                        if (r < 0)
+                                goto fail;
+                }
 
                 if (IN_SET(type, EXEC_DIRECTORY_STATE, EXEC_DIRECTORY_LOGS) && params->runtime_scope == RUNTIME_SCOPE_USER) {
 
@@ -3599,7 +3605,20 @@ static int setup_exec_directory(
                                 log_warning_errno(r, "Unable to detect whether unit state directory '%s' is missing, assuming it is: %m", p);
                 }
 
-                if (exec_directory_is_private(context, type)) {
+                if (nested) {
+                        /* The sorted list puts the outermost configured directory before its descendants.
+                         * Its fd already accounts for any DynamicUser= migration or symlink. */
+                        const char *suffix = outer ? path_startswith(i->path, outer) : NULL;
+                        if (isempty(suffix) || outer_fd < 0) {
+                                r = -EINVAL;
+                                goto fail;
+                        }
+
+                        target_fd = r = exec_directory_open_nested(outer_fd, suffix, context->directories[type].mode, &existing);
+                        if (r < 0)
+                                goto fail;
+
+                } else if (exec_directory_is_private(context, type)) {
                         /* So, here's one extra complication when dealing with DynamicUser=1 units. In that
                          * case we want to avoid leaving a directory around fully accessible that is owned by
                          * a dynamic user whose UID is later on reused. To lock this down we use the same
@@ -3736,38 +3755,40 @@ static int setup_exec_directory(
                         }
 
                         r = mkdir_label(p, context->directories[type].mode);
-                        if (r < 0) {
-                                if (r != -EEXIST)
-                                        goto fail;
-
-                                if (!EXEC_DIRECTORY_TYPE_SHALL_CHOWN(type)) {
-                                        struct stat st;
-
-                                        /* Don't change the owner/access mode of the configuration directory,
-                                         * as in the common case it is not written to by a service, and shall
-                                         * not be writable. */
-
-                                        r = RET_NERRNO(stat(p, &st));
-                                        if (r < 0)
-                                                goto fail;
-
-                                        /* Still complain if the access mode doesn't match */
-                                        if (((st.st_mode ^ context->directories[type].mode) & 07777) != 0)
-                                                log_warning("%s \'%s\' already exists but the mode is different. "
-                                                            "(File system: %o %sMode: %o)",
-                                                            exec_directory_type_to_string(type), i->path,
-                                                            st.st_mode & 07777, exec_directory_type_to_string(type), context->directories[type].mode & 07777);
-
-                                        continue;
-                                }
-                        }
+                        if (r < 0 && r != -EEXIST)
+                                goto fail;
+                        existing = r == -EEXIST;
                 }
 
-                /* Lock down the access mode (we use chmod_and_chown() to make this idempotent. We don't
-                 * specify UID/GID here, so that path_chown_recursive() can optimize things depending on the
-                 * current UID/GID ownership.) */
                 const char *target_dir = pp ?: p;
-                r = chmod_and_chown(target_dir, context->directories[type].mode, UID_INVALID, GID_INVALID);
+                int atfd = target_fd >= 0 ? target_fd : AT_FDCWD;
+                const char *name = target_fd >= 0 ? "." : target_dir;
+
+                if (existing && !EXEC_DIRECTORY_TYPE_SHALL_CHOWN(type)) {
+                        struct stat st;
+
+                        /* Existing configuration directories are not supposed to be writable by the service. */
+                        r = RET_NERRNO(fstatat(atfd, name, &st, 0));
+                        if (r < 0)
+                                goto fail;
+
+                        if (((st.st_mode ^ context->directories[type].mode) & 07777) != 0)
+                                log_warning("%s '%s' already exists but the mode is different. (File system: %o %sMode: %o)",
+                                            exec_directory_type_to_string(type), i->path, st.st_mode & 07777,
+                                            exec_directory_type_to_string(type), context->directories[type].mode & 07777);
+
+                        if (!nested && params->runtime_scope == RUNTIME_SCOPE_SYSTEM &&
+                            i + 1 < context->directories[type].items + context->directories[type].n_items &&
+                            FLAGS_SET(i[1].flags, EXEC_DIRECTORY_ONLY_CREATE)) {
+                                outer_fd = r = xopenat(AT_FDCWD, target_dir, O_PATH|O_DIRECTORY);
+                                if (r < 0)
+                                        goto fail;
+                        }
+                        continue;
+                }
+
+                /* Leave UID/GID alone here so recursive chown can skip an already properly owned tree. */
+                r = chmod_and_chown_at(atfd, name, context->directories[type].mode, UID_INVALID, GID_INVALID);
                 if (r < 0)
                         goto fail;
 
@@ -3776,13 +3797,19 @@ static int setup_exec_directory(
                 if (params->runtime_scope != RUNTIME_SCOPE_SYSTEM)
                         continue;
 
-                int idmapping_supported = is_idmapping_supported(target_dir);
+                int idmapping_supported = is_idmapping_supported_at(atfd, name);
                 if (idmapping_supported < 0) {
                         r = log_debug_errno(idmapping_supported, "Unable to determine if ID mapping is supported on mount '%s': %m", target_dir);
                         goto fail;
                 }
 
                 log_debug("ID-mapping is%ssupported for exec directory %s", idmapping_supported ? " " : " not ", target_dir);
+
+                if (target_fd < 0) {
+                        target_fd = r = xopenat(AT_FDCWD, target_dir, O_PATH|O_DIRECTORY);
+                        if (r < 0)
+                                goto fail;
+                }
 
                 /* Change the ownership of the whole tree, if necessary. When dynamic users are used we
                  * drop the suid/sgid bits, since we really don't want SUID/SGID files for dynamic UID/GID
@@ -3798,7 +3825,7 @@ static int setup_exec_directory(
                         /* Use 'nobody' uid/gid for exec directories if ID-mapping is supported. For backward compatibility,
                          * continue doing chmod/chown if the directory was chmod/chowned before (if uid/gid is not 'nobody') */
                         struct stat st;
-                        r = RET_NERRNO(stat(target_dir, &st));
+                        r = RET_NERRNO(fstat(target_fd, &st));
                         if (r < 0)
                                 goto fail;
 
@@ -3817,15 +3844,23 @@ static int setup_exec_directory(
                 }
 
                 if (do_chown) {
-                        r = path_chown_recursive(target_dir, chown_uid, chown_gid, context->dynamic_user ? 01777 : 07777, AT_SYMLINK_FOLLOW);
+                        _cleanup_close_ int fd = fd_reopen(target_fd, O_RDONLY|O_DIRECTORY|O_NOATIME);
+                        if (fd < 0) {
+                                r = fd;
+                                goto fail;
+                        }
+                        r = fd_chown_recursive(fd, chown_uid, chown_gid, context->dynamic_user ? 01777 : 07777);
                         if (r < 0)
                                 goto fail;
                 }
 
                 /* Apply storage quotas and accounting */
-                r = apply_exec_quotas(target_dir, params->cgroup_path, type, &context->directories[type].exec_quota, &exec_dt_proj_id, &quota_already_enforced);
+                r = apply_exec_quotas(target_dir, target_fd, params->cgroup_path, type, &context->directories[type].exec_quota, &exec_dt_proj_id, &quota_already_enforced);
                 if (r < 0)
                         goto fail;
+
+                if (!nested)
+                        outer_fd = TAKE_FD(target_fd);
         }
 
         /* If we are not going to run in a namespace, set up the symlinks - otherwise
