@@ -81,6 +81,12 @@ static int chase_statx_is_root(const struct statx *stx, const struct statx *root
         return statx_mount_same(stx, root_stx);
 }
 
+static bool chase_nofollow_trailing_slash(const char *path, ChaseFlags flags) {
+        /* The kernel follows a symlink that is the last component of a path ending in a slash, even with
+         * O_NOFOLLOW or AT_SYMLINK_NOFOLLOW. We don't, hence such lookups can't take the shortcuts. */
+        return FLAGS_SET(flags, CHASE_NOFOLLOW) && !isempty(path) && ENDSWITH_SET(path, "/", "/.");
+}
+
 static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags) {
         /* Open the target of a chase operation via openat2(), translating the relevant ChaseFlags into
          * RESOLVE_* and O_* flags and verifying MUST_BE_REGULAR/SOCKET via fstat after the open. Returns
@@ -108,6 +114,8 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS))
                 return -EOPNOTSUPP;
         if (root_fd != XAT_FDROOT && root_fd != dir_fd)
+                return -EOPNOTSUPP;
+        if (chase_nofollow_trailing_slash(path, chase_flags))
                 return -EOPNOTSUPP;
 
         _cleanup_close_ int dir_fd_local = -EBADF;
@@ -662,7 +670,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return r;
         }
 
-        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0) {
+        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !chase_nofollow_trailing_slash(path, flags)) {
                 /* Shortcut the common case where we don't have a real root boundary and no fancy features
                  * are requested: open the target directly via xopenat_full() which applies any MUST_BE_*
                  * verification and automount triggering for us. */
@@ -1411,7 +1420,8 @@ int chase_and_open(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
+        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
@@ -1452,8 +1462,10 @@ int chase_and_opendir(const char *path, const char *root, ChaseFlags chase_flags
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)));
         assert(ret_dir);
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0) {
-                /* Shortcut this call if none of the special features of this call are requested */
+        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !FLAGS_SET(chase_flags, CHASE_NOFOLLOW)) {
+                /* Shortcut this call if none of the special features of this call are requested.
+                 * opendir() always follows symlinks, hence not with CHASE_NOFOLLOW. */
                 d = opendir(path);
                 if (!d)
                         return -errno;
@@ -1487,7 +1499,8 @@ int chase_and_stat(const char *path, const char *root, ChaseFlags chase_flags, c
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
         assert(ret_stat);
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. We can't
                  * take the shortcut if CHASE_MUST_BE_* is set because fstatat() alone does not verify the
                  * inode type. */
@@ -1516,7 +1529,8 @@ int chase_and_access(const char *path, const char *root, ChaseFlags chase_flags,
         assert(path);
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. */
                 return RET_NERRNO(faccessat(AT_FDCWD, path, access_mode,
                                             FLAGS_SET(chase_flags, CHASE_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0));
@@ -1626,7 +1640,8 @@ int chase_and_openat(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
-        if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
+        if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
@@ -1669,8 +1684,10 @@ int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags ch
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)));
         assert(ret_dir);
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0) {
-                /* Shortcut this call if none of the special features of this call are requested */
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !FLAGS_SET(chase_flags, CHASE_NOFOLLOW)) {
+                /* Shortcut this call if none of the special features of this call are requested.
+                 * opendir() always follows symlinks, hence not with CHASE_NOFOLLOW. */
                 d = opendir(path);
                 if (!d)
                         return -errno;
@@ -1704,7 +1721,8 @@ int chase_and_statat(int root_fd, int dir_fd, const char *path, ChaseFlags chase
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
         assert(ret_stat);
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. We can't
                  * take the shortcut if CHASE_MUST_BE_* is set because fstatat() alone does not verify the
                  * inode type. */
@@ -1733,7 +1751,8 @@ int chase_and_accessat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         assert(path);
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. */
                 return RET_NERRNO(faccessat(AT_FDCWD, path, access_mode,
                                             FLAGS_SET(chase_flags, CHASE_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0));
