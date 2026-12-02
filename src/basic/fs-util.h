@@ -114,6 +114,7 @@ typedef enum XOpenFlags {
         XO_SUBVOLUME = 1 << 1, /* When creating as directory: make it a subvolume */
         XO_NOCOW     = 1 << 2, /* Enable NOCOW mode after opening */
         XO_REGULAR   = 1 << 3, /* Fail if the inode is not a regular file */
+        XO_REGULAR_FS = 1 << 7, /* Fail with -EMEDIUMTYPE if the inode is on a kernel API or pseudo filesystem */
 } XOpenFlags;
 
 int open_mkdir_at_full(int dirfd, const char *path, int flags, XOpenFlags xopen_flags, mode_t mode);
