@@ -112,6 +112,7 @@
 #include "strv.h"
 #include "switch-root.h"
 #include "sysctl-util.h"
+#include "system-update-util.h"
 #include "terminal-util.h"
 #include "time-util.h"
 #include "umask-util.h"
@@ -2279,6 +2280,19 @@ static int do_reexecute(
 
         finish_remaining_processes(objective);
         reduce_vt(objective);
+
+        if (objective == MANAGER_SOFT_REBOOT) {
+                /* /run/ survives soft-reboot, but an offline update cycle never spans one, and the update
+                 * registrations refer to the root we are leaving. See systemd.offline-updates(7). */
+                if (unlink(SYSTEM_UPDATE_STATE_PATH) < 0 && errno != ENOENT)
+                        log_warning_errno(errno, "Failed to remove %s, ignoring: %m", SYSTEM_UPDATE_STATE_PATH);
+
+                if (switch_root_dir) {
+                        r = rm_rf(SYSTEM_UPDATE_REGISTRATION_DIR, REMOVE_MISSING_OK);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to remove %s, ignoring: %m", SYSTEM_UPDATE_REGISTRATION_DIR);
+                }
+        }
 
         if (switch_root_dir) {
                 r = switch_root(/* new_root= */ switch_root_dir,

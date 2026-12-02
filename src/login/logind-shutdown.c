@@ -20,8 +20,13 @@
 #include "logind-session.h"
 #include "logind-shutdown.h"
 #include "logind-user.h"
+#include "os-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "special.h"
+#include "string-util.h"
+#include "strv.h"
+#include "system-update-util.h"
 #include "user-record.h"
 
 int manager_have_multiple_sessions(
@@ -253,4 +258,126 @@ void manager_reset_scheduled_shutdown(Manager *m) {
         (void) unlink(SHUTDOWN_SCHEDULE_FILE);
 
         manager_send_changed(m, "ScheduledShutdown");
+}
+
+void manager_reset_offline_update(Manager *m, bool remove_trigger) {
+        assert(m);
+
+        if (remove_trigger && m->offline_update_armed)
+                (void) unlink_or_warn(SYSTEM_UPDATE_TRIGGER_PATH);
+
+        m->offline_update_armed = false;
+        system_update_registration_done(&m->pending_offline_update);
+}
+
+static bool offline_update_blocked(const HandleActionData *a) {
+        int r;
+
+        assert(a);
+
+        /* Updates are staged for the running root, but any soft-reboot would switch into /run/nextroot/. */
+        if (path_is_os_tree("/run/nextroot") > 0) {
+                log_notice("A new root file system is set up in /run/nextroot/, not applying offline update "
+                           "as part of the %s operation.", handle_action_to_string(a->handle));
+                return true;
+        }
+
+        /* Only one update may be scheduled at a time. */
+        FOREACH_STRING(p, "/system-update", SYSTEM_UPDATE_TRIGGER_PATH) {
+                r = access_nofollow(p, F_OK);
+                if (r >= 0) {
+                        log_warning("%s exists already, not applying offline update as part of the %s operation.",
+                                    p, handle_action_to_string(a->handle));
+                        return true;
+                }
+                if (r != -ENOENT)
+                        log_warning_errno(r, "Failed to check whether %s exists, ignoring: %m", p);
+        }
+
+        return false;
+}
+
+void manager_prepare_offline_update(Manager *m, const HandleActionData *a, uint64_t flags) {
+        int r;
+
+        assert(m);
+        assert(a);
+
+        /* Selects the offline update to apply as part of the shutdown operation 'a'. It is armed later by
+         * manager_arm_offline_update(), as inhibitors may delay the operation. Problems are logged, and the
+         * operation is executed either way. */
+
+        manager_reset_offline_update(m, /* remove_trigger= */ false);
+
+        if (!FLAGS_SET(flags, SD_LOGIND_APPLY_OFFLINE_UPDATE))
+                return;
+
+        assert(HANDLE_ACTION_IS_SHUTDOWN(a->handle));
+
+        if (offline_update_blocked(a))
+                return;
+
+        r = system_update_find_registration(&m->pending_offline_update);
+        if (r < 0)
+                log_warning_errno(r, "Failed to enumerate offline update registrations, not applying any update "
+                                  "as part of the %s operation: %m", handle_action_to_string(a->handle));
+        else if (r == 0)
+                log_info("Offline update requested as part of the %s operation, but no update is registered, "
+                         "proceeding without.", handle_action_to_string(a->handle));
+}
+
+const char* manager_arm_offline_update(Manager *m, const HandleActionData *a) {
+        _cleanup_(system_update_registration_done) SystemUpdateRegistration reg = {};
+        int r;
+
+        assert(m);
+        assert(a);
+
+        /* Writes the trigger for the update selected by manager_prepare_offline_update(), and returns the
+         * unit to start in place of a->target. system-update-cleanup.service executes the requested
+         * operation once the update is complete. */
+
+        if (!m->pending_offline_update.path)
+                return a->target;
+
+        /* Inhibitors might have delayed the operation, hence check again. */
+        if (offline_update_blocked(a))
+                goto skip;
+
+        r = system_update_registration_read(m->pending_offline_update.path, &reg);
+        if (r < 0) {
+                log_warning_errno(r, "Offline update registration %s is gone or invalid, not applying update "
+                                  "as part of the %s operation: %m",
+                                  m->pending_offline_update.path, handle_action_to_string(a->handle));
+                goto skip;
+        }
+
+        system_update_registration_done(&m->pending_offline_update);
+        m->pending_offline_update = TAKE_STRUCT(reg);
+
+        bool soft = m->pending_offline_update.apply_mode == SYSTEM_UPDATE_APPLY_SOFT_REBOOT;
+
+        /* A full reboot into update mode discards the loaded kexec kernel. */
+        const char *action = a->handle == HANDLE_KEXEC && !soft ? "reboot" : handle_action_to_string(a->handle);
+
+        r = system_update_state_write(SYSTEM_UPDATE_TRIGGER_PATH, m->pending_offline_update.target, action);
+        if (r < 0) {
+                log_warning_errno(r, "Failed to write offline update trigger file %s, not applying update as part "
+                                  "of the %s operation: %m", SYSTEM_UPDATE_TRIGGER_PATH, handle_action_to_string(a->handle));
+                goto skip;
+        }
+
+        m->offline_update_armed = true;
+
+        log_notice("Applying offline update registered in %s (%s) via %s, the %s operation will follow once it is complete.",
+                   m->pending_offline_update.path,
+                   m->pending_offline_update.target,
+                   soft ? "soft-reboot" : "reboot",
+                   action);
+
+        return soft ? SPECIAL_SOFT_REBOOT_TARGET : SPECIAL_REBOOT_TARGET;
+
+skip:
+        manager_reset_offline_update(m, /* remove_trigger= */ false);
+        return a->target;
 }
