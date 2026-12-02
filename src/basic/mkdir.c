@@ -120,8 +120,23 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
         if (r == 0)
                 return -ENOTDIR;
 
+        assert(mode != MODE_INVALID);
+
+        _cleanup_close_ int fd = -EBADF;
+        if (path_is_absolute(path)) {
+                fd = xopenat(AT_FDCWD, "/", O_PATH|O_DIRECTORY);
+                if (fd < 0)
+                        return fd;
+        }
+
+        /* Labels are looked up for the path passed to _mkdirat(), pass the full one where the fd's would differ.
+         * Pass absolute paths as they are to the label variants too, so that they don't need /proc/self/fd/. */
+        bool by_path = !path_is_normalized(path) || (path_is_absolute(path) && _mkdirat != mkdirat_errno_wrapper);
+
         /* create every parent directory in the path, except the last component */
         for (const char *p = path;;) {
+                _cleanup_close_ int child = -EBADF;
+                int parent = fd >= 0 ? fd : dir_fd;
                 char *s;
                 int n;
 
@@ -135,11 +150,40 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
 
                 s[n] = '\0';
 
-                r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING, _mkdirat, label_context);
-                if (r < 0 && r != -EEXIST)
-                        return r;
+                child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                if (child == -ENOENT) {
+                        if (by_path) /* The full prefix is looked up again, O(depth) like before */
+                                r = _mkdirat(dir_fd, path, mode, label_context);
+                        else
+                                r = _mkdirat(parent, s, mode, label_context);
+                        if (r < 0 && r != -EEXIST)
+                                return r;
+
+                        child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                        if (child >= 0 && r >= 0) {
+                                r = fchmod_and_chown(child, mode, uid, gid);
+                                if (r < 0)
+                                        return r;
+                        }
+                }
+                if (child == -ENOTDIR) {
+                        /* A symlink or not a directory: deal with it on the full path, then follow it like the kernel */
+                        r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING,
+                                                  _mkdirat, label_context);
+                        if (r < 0 && r != -EEXIST)
+                                return r;
+
+                        if (isempty(p))
+                                return 0;
+
+                        by_path = true;
+                        child = xopenat(parent, s, O_PATH|O_DIRECTORY);
+                }
+                if (child < 0)
+                        return child;
 
                 s[n] = *p == '\0' ? '\0' : '/';
+                close_and_replace(fd, child);
         }
 }
 
