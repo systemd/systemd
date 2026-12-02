@@ -754,7 +754,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (++n_links > CHASE_LINKS_MAX)
                                 return -ELOOP;
 
-                        r = readlinkat_malloc(fd, first, &destination);
+                        r = readlinkat_malloc(child, "", &destination);
                         if (r < 0)
                                 return r;
                         if (isempty(destination))
