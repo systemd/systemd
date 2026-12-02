@@ -235,6 +235,22 @@ int verb_start_special(int argc, char *argv[], uintptr_t data, void *userdata) {
 
         a = verb_to_action(argv[0]);
 
+        if (arg_apply_offline_update) {
+                if (!IN_SET(a, ACTION_POWEROFF, ACTION_REBOOT, ACTION_KEXEC, ACTION_HALT, ACTION_SOFT_REBOOT))
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "--apply-offline-update is only supported with poweroff, reboot, kexec, halt and soft-reboot.");
+                if (arg_force > 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "--apply-offline-update cannot be combined with --force.");
+                if (arg_when != 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "--apply-offline-update cannot be combined with --when=.");
+                /* The update might be applied via an additional reboot, which would consume these. */
+                if (arg_firmware_setup || arg_boot_loader_menu != USEC_INFINITY || arg_boot_loader_entry || arg_reboot_argument)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "--apply-offline-update cannot be combined with --firmware-setup, --boot-loader-menu=, --boot-loader-entry= or --reboot-argument=.");
+        }
+
         r = logind_check_inhibitors(a);
         if (r < 0)
                 return r;
@@ -313,6 +329,11 @@ int verb_start_special(int argc, char *argv[], uintptr_t data, void *userdata) {
                                         /* The latter indicates that the requested operation requires auth,
                                          * is not supported or already in progress, in which cases we ignore the error. */
                                         return r;
+
+                                /* Only logind can apply offline updates. Other errors were logged already. */
+                                if (arg_apply_offline_update)
+                                        return IN_SET(r, -ECONNREFUSED, -ENOSYS) ?
+                                                log_error_errno(r, "Cannot apply offline update without systemd-logind: %m") : r;
                         } else {
                                 r = logind_schedule_shutdown(a);
                                 if (r != -ENOSYS)
