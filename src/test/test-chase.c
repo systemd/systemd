@@ -2691,6 +2691,39 @@ TEST(chaseat_matches_openat2) {
         }
 }
 
+TEST(chase_step_above_start) {
+        /* A ".." above the starting directory stays in the path as it is. Stepping through such a path with
+         * CHASE_STEP has to make progress nonetheless and end at the same path a full chase returns. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, a_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "a", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "b", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "c", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "c/target", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "c/target/data", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("../c/target", tfd, "b/M"));
+        a_fd = ASSERT_OK(xopenat(tfd, "a", O_PATH|O_DIRECTORY));
+
+        int root_fd;
+        FOREACH_ARGUMENT(root_fd, tfd, XAT_FDROOT) {
+                _cleanup_strv_free_ char **steps = NULL;
+                _cleanup_free_ char *full = NULL;
+
+                steps = chaseat_steps(root_fd, a_fd, "../b/M/data", /* flags= */ 0);
+                ASSERT_STRV_EQ_SET(steps, "../b/../c/target/data", "../c/target/data", "../c/target/data");
+
+                ASSERT_OK(chaseat(root_fd, a_fd, "../b/M/data", /* flags= */ 0, &full, /* ret_fd= */ NULL));
+                ASSERT_STREQ(full, "../c/target/data");
+        }
+
+        /* At the root a ".." disappears, which is progress */
+        _cleanup_free_ char *q = NULL;
+        ASSERT_OK_ZERO(chaseat(tfd, tfd, "../c/target", CHASE_STEP, &q, /* ret_fd= */ NULL));
+        ASSERT_STREQ(q, "./c/target");
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
