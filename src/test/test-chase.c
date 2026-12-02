@@ -15,6 +15,7 @@
 #include "id128-util.h"
 #include "mkdir.h"
 #include "path-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "random-util.h"
 #include "rlimit-util.h"
@@ -2173,6 +2174,93 @@ TEST(chase_symlink_limits) {
                 ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
                 _exit(EXIT_SUCCESS);
         }
+}
+
+TEST(chaseat_dotdot_stays_below_root) {
+        /* A directory the walk went through is moved out of the root and back all the time. ".." must take the
+         * walk back to where it came from and never to wherever the directory is right now. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, root_fd = -EBADF, outside_fd = -EBADF, marker_fd = -EBADF;
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        unsigned n_found = 0;
+        int r;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "root", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "outside", 0755));
+        root_fd = ASSERT_OK(xopenat(tfd, "root", O_PATH|O_DIRECTORY));
+        outside_fd = ASSERT_OK(xopenat(tfd, "outside", O_PATH|O_DIRECTORY));
+        ASSERT_OK_ERRNO(mkdirat(root_fd, "d1", 0755));
+        ASSERT_OK_ERRNO(mkdirat(root_fd, "d1/d2", 0755));
+        ASSERT_OK(write_string_file_at(root_fd, "marker", "inside", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(outside_fd, "marker", "outside", WRITE_STRING_FILE_CREATE));
+        marker_fd = ASSERT_OK(xopenat(root_fd, "marker", O_PATH));
+
+        r = ASSERT_OK(pidref_safe_fork("(rename)", FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref));
+        if (r == 0) {
+                for (;;) {
+                        (void) renameat(root_fd, "d1", outside_fd, "d1");
+                        (void) renameat(outside_fd, "d1", root_fd, "d1");
+                }
+        }
+
+        for (unsigned i = 0; i < 20000; i++) {
+                _cleanup_free_ char *p = NULL;
+                _cleanup_close_ int fd = -EBADF;
+
+                r = chaseat(root_fd, root_fd, "d1/d2/../../marker", /* flags= */ 0, &p, &fd);
+                if (r == -ENOENT) /* d1 was outside of the root when we looked */
+                        continue;
+                ASSERT_OK(r);
+                ASSERT_STREQ(p, "marker");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, marker_fd));
+                n_found++;
+        }
+
+        log_debug("Resolved %u of 20000 lookups.", n_found);
+
+        /* The same with the moving directory below the directories we keep fds to, where going up is checked
+         * instead: that may fail, but never leaves the root */
+        _cleanup_free_ char *deep = NULL;
+        _cleanup_close_ int bottom_fd = ASSERT_OK(fd_reopen(root_fd, O_PATH|O_DIRECTORY));
+
+        for (unsigned i = 0; i < 70; i++) {
+                _cleanup_close_ int sub_fd = ASSERT_OK(open_mkdir_at(bottom_fd, "x", O_PATH|O_EXCL|O_CLOEXEC, 0755));
+
+                close_and_replace(bottom_fd, sub_fd);
+                ASSERT_NOT_NULL(path_extend(&deep, "x"));
+        }
+        ASSERT_OK_ERRNO(mkdirat(bottom_fd, "d1", 0755));
+        ASSERT_OK_ERRNO(mkdirat(bottom_fd, "d1/d2", 0755));
+        ASSERT_NOT_NULL(path_extend(&deep, "d1", "d2"));
+        for (unsigned i = 0; i < 72; i++)
+                ASSERT_NOT_NULL(path_extend(&deep, ".."));
+        ASSERT_NOT_NULL(path_extend(&deep, "marker"));
+
+        pidref_done_sigkill_wait(&pidref);
+        r = ASSERT_OK(pidref_safe_fork("(rename)", FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref));
+        if (r == 0) {
+                for (;;) {
+                        (void) renameat(bottom_fd, "d1", outside_fd, "d1");
+                        (void) renameat(outside_fd, "d1", bottom_fd, "d1");
+                }
+        }
+
+        n_found = 0;
+        for (unsigned i = 0; i < 5000; i++) {
+                _cleanup_free_ char *p = NULL;
+                _cleanup_close_ int fd = -EBADF;
+
+                r = chaseat(root_fd, root_fd, deep, /* flags= */ 0, &p, &fd);
+                if (IN_SET(r, -ENOENT, -EAGAIN))
+                        continue;
+                ASSERT_OK(r);
+                ASSERT_STREQ(p, "marker");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, marker_fd));
+                n_found++;
+        }
+
+        log_debug("Resolved %u of 5000 deep lookups.", n_found);
 }
 
 static int intro(void) {
