@@ -28,7 +28,7 @@ mount --bind "$(mktemp --tmpdir=/var/tmp -d)" /var/lib/machines
 # Create a bunch of containers that:
 # 1) Have no IP addresses assigned
 create_dummy_container /var/lib/machines/nss-mymachines-noip
-cat >/var/lib/machines/nss-mymachines-noip/sbin/init <<\EOF
+cat >/var/lib/machines/nss-mymachines-noip/sbin/init <<'EOF'
 #!/usr/bin/env bash
 set -ex
 
@@ -42,7 +42,7 @@ done
 EOF
 # 2) Have one IP address assigned (IPv4 only)
 create_dummy_container /var/lib/machines/nss-mymachines-singleip
-cat >/var/lib/machines/nss-mymachines-singleip/sbin/init <<\EOF
+cat >/var/lib/machines/nss-mymachines-singleip/sbin/init <<'EOF'
 #!/usr/bin/env bash
 set -ex
 
@@ -56,7 +56,7 @@ done
 EOF
 # 3) Have bunch of IP addresses assigned (both IPv4 and IPv6)
 create_dummy_container /var/lib/machines/nss-mymachines-manyips
-cat >/var/lib/machines/nss-mymachines-manyips/sbin/init <<\EOF
+cat >/var/lib/machines/nss-mymachines-manyips/sbin/init <<'EOF'
 #!/usr/bin/env bash
 set -ex
 

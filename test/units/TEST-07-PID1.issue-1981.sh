@@ -18,7 +18,7 @@ trap at_exit EXIT
 
 mkdir -p /run/systemd/system
 
-cat >/run/systemd/system/my.service <<\EOF
+cat >/run/systemd/system/my.service <<'EOF'
 [Service]
 Type=oneshot
 ExecStartPre=bash -c 'test "$TRIGGER_UNIT" = my.timer'
