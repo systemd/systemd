@@ -886,12 +886,21 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (!above_start) {
                                 levels.n--;
                                 chase_done_truncate(&done, levels.levels[levels.n].done_len);
+                        } else if (need_absolute) {
+                                /* 'done' says we are at the root, but ".." led elsewhere, i.e. a directory we
+                                 * walked through was moved meanwhile. Go back to where 'done' says we are. */
+                                safe_close(fd_parent);
+                                fd_parent = fd_reopen(root_fd, O_PATH|O_DIRECTORY);
+                                if (fd_parent < 0)
+                                        return fd_parent;
+
+                                r = chase_statx(fd_parent, flags, &stx_parent);
+                                if (r < 0)
+                                        return r;
                         } else {
                                 /* We haven't descended past the starting dir_fd yet, or already went above it
                                  * (valid when root_fd is XAT_FDROOT, or when dir_fd was below root_fd to
                                  * start with), so record another '..' in 'done'. */
-                                assert(!need_absolute);
-
                                 if (!isempty(done) && !path_is_valid(done))
                                         return -EINVAL;
 
