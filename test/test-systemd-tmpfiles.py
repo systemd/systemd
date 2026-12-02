@@ -538,6 +538,23 @@ def test_recursive_mode():
     assert (root / 'a/link').is_symlink()
 
 
+def test_replace_parents():
+    root = Path(tempfile.mkdtemp(prefix='test-replace-parents.', dir=temp_dir.name)) / 'root'
+    make_tree(root, ['file'])
+
+    config = f'''\
+f= {root}/a/b/c - - - - content
+f= {root}/file/d - - - - content
+'''
+    out = run_tmpfiles(config, '--create')
+
+    assert (root / 'a/b/c').read_text() == 'content'
+    assert (root / 'file/d').read_text() == 'content'
+    for p in ['a', 'a/b', 'a/b/c']:
+        assert f'Failed to stat "{root}/{p}": No such file or directory' in out, p
+    assert f'Wrong file type 0o100000; rm -rf "{root}/file"' in out
+
+
 def descend(fd, name):
     nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
     os.close(fd)
@@ -629,5 +646,6 @@ if __name__ == '__main__':
     test_clean_root()
     test_remove_recursive()
     test_recursive_mode()
+    test_replace_parents()
     test_recursive_mode_deep()
     test_clean_deep()
