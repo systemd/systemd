@@ -874,6 +874,13 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
         /* The event source owns the child now, hence disarm the cleanup handler */
         pidref_done(&pidref);
 
+        /* Before closing the frontend, read whatever output is still queued in the kernel, just like we do
+         * when the backend hung up by itself. */
+        if (pty->frontend_fd >= 0) {
+                (void) pseudo_tty_read_queued(pty, PSEUDO_TTY_HANGUP_DRAIN_MIN);
+                (void) pseudo_tty_process_line(pty, /* force_flush= */ true);
+        }
+
         pty->io_event_source = sd_event_source_disable_unref(pty->io_event_source);
         pty->frontend_fd = safe_close(pty->frontend_fd);
         pty->backend_fd = safe_close(pty->backend_fd);
