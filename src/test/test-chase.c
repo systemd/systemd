@@ -2501,6 +2501,119 @@ TEST(chase_mkdir_dangling_symlink) {
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "amissing/sub", /* follow= */ false));
 }
 
+TEST(chase_and_open_trailing_slash) {
+        /* Like open(), a trailing slash requires a directory, both on the shortcut and on the full chase, which
+         * opens the last component itself. A regular file can't be created that way, a directory can. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF, fd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "flink"));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+
+        FOREACH_STRING(p, "file/", "file/.", "flink/") {
+                _cleanup_free_ char *abs = NULL;
+                _cleanup_fclose_ FILE *f = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_fopen_unlocked(p, t, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f), ENOTDIR);
+
+                /* A directory and a regular file at once can't be had */
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+        }
+
+        FOREACH_STRING(p, "dir/", "dir/.", "link/") {
+                _cleanup_free_ char *abs = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                fd = ASSERT_OK(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                fd = ASSERT_OK(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                fd = ASSERT_OK(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+        }
+
+        /* CHASE_NOFOLLOW doesn't follow "link/", and the symlink is no directory */
+        _cleanup_free_ char *link = NULL;
+        ASSERT_NOT_NULL(link = path_join(t, "link/"));
+        ASSERT_ERROR(chase_and_open("link/", t, CHASE_PREFIX_ROOT|CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_open(link, /* root= */ NULL, CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "link/", CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, link, CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+
+        /* No regular file is created for a trailing slash */
+        _cleanup_free_ char *new = NULL;
+        ASSERT_NOT_NULL(new = path_join(t, "new/"));
+        ASSERT_ERROR(chase_and_open("new/", t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_open(new, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "new/", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "new", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* But a directory is */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "newdir/", /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "newdir", /* follow= */ false));
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, tfd, "newdir", AT_EMPTY_PATH));
+
+        /* So does a slash at the end of the target of a symlink the path ends in */
+        _cleanup_free_ char *lfile = NULL, *ldir = NULL, *q = NULL;
+        ASSERT_OK_ERRNO(symlinkat("file/", tfd, "lfile"));
+        ASSERT_OK_ERRNO(symlinkat("dir/", tfd, "ldir"));
+        ASSERT_NOT_NULL(lfile = path_join(t, "lfile"));
+        ASSERT_NOT_NULL(ldir = path_join(t, "ldir"));
+
+        ASSERT_ERROR(chase_and_open("lfile", t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_open(lfile, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "lfile", /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, lfile, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "lfile", CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+
+        /* Nor can a regular file be opened for writing with O_CREAT where a directory is required */
+        ASSERT_ERROR(chase_and_open("ldir", t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_open(ldir, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "ldir", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+
+        /* The returned path only has the slash with CHASE_TRAIL_SLASH */
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", CHASE_TRAIL_SLASH, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir/");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir/");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+
+        /* And the slash in the returned name doesn't make the last open follow the symlink after all */
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "link/", CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH|CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, &q), ENOTDIR);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
