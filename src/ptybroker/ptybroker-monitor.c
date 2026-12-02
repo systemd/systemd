@@ -118,25 +118,28 @@ static int pseudo_tty_monitor_write(PseudoTTYMonitor *monitor, int fd) {
         assert(monitor);
         assert(fd >= 0);
 
+        /* Returns > 0 if there's still output left to write, 0 if everything was written. */
+
         if (monitor->buffer.iov_len <= 0)
                 return 0;
 
         ssize_t n = write(fd, monitor->buffer.iov_base, monitor->buffer.iov_len);
         if (n < 0) {
                 if (ERRNO_IS_TRANSIENT(errno))
-                        return 0;
+                        return 1;
 
                 return log_error_errno(errno, "Failed to write to monitor socket: %m");
         }
 
         assert_se(iovec_consume(&monitor->buffer, n));
-        return n > 0;
+        return monitor->buffer.iov_len > 0;
 }
 
 int pseudo_tty_monitor_flush(PseudoTTYMonitor *monitor) {
         assert(monitor);
 
-        /* Writes out as much of the buffered output as the connection takes right now, without blocking */
+        /* Writes out as much of the buffered output as the connection takes right now, without blocking.
+         * Returns > 0 if there's still output left to write to the connection, 0 otherwise. */
 
         if (!monitor->io_event_source) /* The connection upgrade hasn't completed yet */
                 return 0;
