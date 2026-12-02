@@ -6,13 +6,17 @@
 # the Free Software Foundation; either version 2.1 of the License, or
 # (at your option) any later version.
 
+import fcntl
 import grp
 import os
 import pwd
+import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 try:
@@ -269,6 +273,300 @@ def test_conditionalized_execute_bit():
     assert 'user:root:rwx' in c.stdout and 'group:root:r-x' in c.stdout
 
 
+def run_tmpfiles(config, *args, returncode=0, log_level='debug'):
+    print('Running {} {} on {!r}'.format(' '.join(exe_with_args), ' '.join(args), config))
+    c = subprocess.run(
+        exe_with_args + list(args) + ['-'],
+        input=config,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=os.environ | {'SYSTEMD_LOG_LEVEL': log_level},
+    )
+    print(c.stdout, end='')
+    assert c.returncode == returncode, c
+    return c.stdout
+
+
+def make_tree(root, entries, *, new=()):
+    # Creates the files and directories (ending in '/') below root, and backdates everything except the
+    # entries in new by two hours. Returns the old timestamp.
+    old = time.time_ns() - 2 * 3600 * 10**9
+    paths = {root}
+
+    for e in entries:
+        p = root / e
+        if e.endswith('/'):
+            p.mkdir(parents=True, exist_ok=True)
+        else:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(e)
+        paths |= {p, *(q for q in p.parents if q.is_relative_to(root))}
+
+    # Bottom-up, so that creating entries doesn't touch the timestamps of their directories afterwards.
+    for p in sorted(paths, key=lambda p: len(p.parts), reverse=True):
+        if p.relative_to(root).as_posix() not in new:
+            os.utime(p, ns=(old, old))
+
+    return old
+
+
+def would_remove(output):
+    return set(re.findall(r'^Would remove (?:directory )?"(.*)"$', output, re.MULTILINE))
+
+
+def test_clean_age():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-age.', dir=temp_dir.name)) / 'root'
+    old = make_tree(
+        root,
+        '''
+        f new sticky a/f a/b/f a/b/c/f x-item/f x-glob-1/f deep/g/f deep/g/x-deep/f deep/g/h/x-deep/f
+        item-deep/sub/f item-deep/sub/keep stale/old stale/new locked/f
+        '''.split(),
+        new=['new', 'stale/new'],
+    )
+    (root / 'sticky').chmod(0o1644)
+
+    # "x" lines are globs, the "d" and "f" lines without an age are items that are excluded too
+    config = f'''\
+d {root} - - - amAM:1h
+d {root}/x-item
+x {root}/x-glob-*
+x {root}/deep/*/x-deep
+f {root}/item-deep/sub/keep
+'''
+
+    out = run_tmpfiles(config, '--clean', '--dry-run')
+    assert would_remove(out) == {
+        str(root / p)
+        for p in '''
+        f a/f a/b/f a/b/c/f a/b/c a/b a deep/g/f deep/g/h/x-deep/f deep/g/h/x-deep deep/g/h deep/g deep
+        item-deep/sub/f item-deep/sub item-deep stale/old stale locked/f locked
+        '''.split()
+    }
+    assert (root / 'a/b/c/f').exists()
+
+    # A directory locked by somebody else is skipped
+    fd = os.open(root / 'locked', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        out = run_tmpfiles(config, '--clean')
+    finally:
+        os.close(fd)
+
+    for p in ['f', 'a', 'deep/g/f', 'deep/g/h', 'item-deep/sub/f', 'stale/old']:
+        assert not (root / p).exists(), p
+    for p in 'new sticky x-item/f x-glob-1/f deep/g/x-deep/f item-deep/sub/keep stale/new locked/f'.split():
+        assert (root / p).exists(), p
+
+    # The timestamps of directories that something was removed from are restored
+    assert (root / 'stale').stat().st_mtime_ns == old
+    assert root.stat().st_mtime_ns == old
+
+    assert f'Ignoring "{root}/x-item": a separate entry exists.' in out
+    assert f'Ignoring "{root}/item-deep/sub/keep": a separate entry exists.' in out
+    assert f'Ignoring "{root}/x-glob-1": a separate glob exists.' in out
+    assert f'Ignoring "{root}/deep/g/x-deep": a separate glob exists.' in out
+    assert f'Skipping "{root}/sticky": sticky bit set.' in out
+    assert f'Couldn\'t acquire exclusive BSD lock on directory "{root}/locked"' in out
+    assert f'"{root}/new": modify time' in out
+
+
+def test_clean_keep_first_level():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-keep.', dir=temp_dir.name)) / 'root'
+    make_tree(root, ['f', 'd/f', 'd/e/f'])
+
+    run_tmpfiles(f'd {root} - - - ~amAM:1h', '--clean')
+
+    assert (root / 'f').exists()
+    assert (root / 'd').exists()
+    assert not (root / 'd/f').exists()
+    assert not (root / 'd/e').exists()
+
+
+def test_clean_max_depth():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-depth.', dir=temp_dir.name)) / 'root'
+    # Each level has a file, 260 levels deep, MAX_DEPTH is 256
+    entries = ['x/' * n + 'f' for n in range(261)]
+    make_tree(root, entries)
+
+    out = run_tmpfiles(f'd {root} - - - amAM:1h', '--clean')
+
+    for n, e in enumerate(entries):
+        assert (root / e).exists() == (n > 256), e
+    assert f'Reached max depth on "{root}/{"x/" * 256}x".' in out
+
+
+def test_clean_prune_boundaries():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-prune.', dir=temp_dir.name)) / 'root'
+    make_tree(root, 'x/a/f x/ab/f y/a/f y/abc/f z/a/f z/a/g z/ab/g'.split())
+
+    config = f'''\
+d {root} - - - amAM:1h
+d {root}/x/ab
+x {root}/y/ab*/f
+x {root}/z/a*/f
+'''
+    run_tmpfiles(config, '--clean')
+
+    # The path of an item next to a directory starts with the directory's path, but isn't below it
+    assert not (root / 'x/a').exists()
+    assert (root / 'x/ab/f').exists()
+    # The literal part of a glob starts with the path of a directory, but nothing below it can match
+    assert not (root / 'y/a').exists()
+    assert (root / 'y/abc/f').exists()
+    # The literal part of a glob is a prefix of the path of a directory it matches below
+    assert (root / 'z/a/f').exists()
+    assert not (root / 'z/a/g').exists()
+    assert not (root / 'z/ab').exists()
+
+
+def test_clean_root():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-root.', dir=temp_dir.name))
+    make_tree(root / 'srv', 't/f t/keep-1/f t/sub/keep-2/f t/sub/g'.split())
+
+    config = '''\
+d /srv/t - - - amAM:1h
+x /srv/t/keep-*
+x /srv/t/sub/keep-*
+'''
+    run_tmpfiles(config, '--clean', f'--root={root}')
+
+    assert not (root / 'srv/t/f').exists()
+    assert (root / 'srv/t/keep-1/f').exists()
+    assert (root / 'srv/t/sub/keep-2/f').exists()
+    assert not (root / 'srv/t/sub/g').exists()
+
+
+def test_remove_recursive():
+    root = Path(tempfile.mkdtemp(prefix='test-remove.', dir=temp_dir.name)) / 'root'
+    make_tree(root, ['f', 'a/f', 'a/b/f', 'a/b/c/', 'keep/f', 'glob-1/f', 'a/b/keep-2/f', 'sticky'])
+    (root / 'sticky').chmod(0o1644)
+
+    config = f'''\
+R {root}
+x {root}/keep
+x {root}/glob-*
+x {root}/a/*/keep-*
+'''
+    run_tmpfiles(config, '--remove')
+
+    for p in ['f', 'a/f', 'a/b/f', 'a/b/c']:
+        assert not (root / p).exists(), p
+    for p in ['keep/f', 'glob-1/f', 'a/b/keep-2/f', 'sticky']:
+        assert (root / p).exists(), p
+
+
+def test_recursive_mode():
+    root = Path(tempfile.mkdtemp(prefix='test-recursive-mode.', dir=temp_dir.name)) / 'root'
+    make_tree(root, ['f', 'a/f', 'a/b/f', 'a/b/c/', 'closed/f'])
+    (root / 'a/link').symlink_to('f')
+    # The mode is changed before the directory is read
+    (root / 'closed').chmod(0)
+
+    run_tmpfiles(f'Z {root} 0750', '--create')
+
+    for p in ['.', 'f', 'a', 'a/f', 'a/b', 'a/b/f', 'a/b/c', 'closed', 'closed/f']:
+        assert stat.S_IMODE((root / p).stat().st_mode) == 0o750, p
+    assert (root / 'a/link').is_symlink()
+
+
+def test_replace_parents():
+    root = Path(tempfile.mkdtemp(prefix='test-replace-parents.', dir=temp_dir.name)) / 'root'
+    make_tree(root, ['file'])
+
+    config = f'''\
+f= {root}/a/b/c - - - - content
+f= {root}/file/d - - - - content
+'''
+    out = run_tmpfiles(config, '--create')
+
+    assert (root / 'a/b/c').read_text() == 'content'
+    assert (root / 'file/d').read_text() == 'content'
+    for p in ['a', 'a/b', 'a/b/c']:
+        assert f'Failed to stat "{root}/{p}": No such file or directory' in out, p
+    assert f'Wrong file type 0o100000; rm -rf "{root}/file"' in out
+
+
+def descend(fd, name):
+    nfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+    os.close(fd)
+    return nfd
+
+
+def remove_chain(fd, depth):
+    # Removes the file 'f' in fd and the depth directories 'x' above it, closes fd
+    os.unlink('f', dir_fd=fd)
+    for _ in range(depth):
+        parent = os.open('..', os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        os.rmdir('x', dir_fd=parent)
+        fd = parent
+    os.close(fd)
+
+
+def test_recursive_mode_deep():
+    root = Path(tempfile.mkdtemp(prefix='test-recursive-mode-deep.', dir=temp_dir.name)) / 'root'
+    root.mkdir(mode=0o700)
+    depth = 3000
+
+    # The path of the innermost directory is longer than PATH_MAX, so create, check and remove it by fd
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        os.mkdir('x', 0o700, dir_fd=fd)
+        fd = descend(fd, 'x')
+    os.close(os.open('f', os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd))
+    os.close(fd)
+
+    run_tmpfiles(f'Z {root} 0750', '--create', log_level='info')
+
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        assert stat.S_IMODE(os.stat('x', dir_fd=fd).st_mode) == 0o750
+        fd = descend(fd, 'x')
+    assert stat.S_IMODE(os.stat('f', dir_fd=fd).st_mode) == 0o750
+
+    remove_chain(fd, depth)
+
+
+def test_replace_parents_deep():
+    root = Path(tempfile.mkdtemp(prefix='test-replace-parents-deep.', dir=temp_dir.name)) / 'root'
+    root.mkdir()
+    depth = 1500
+    # The path of the file still fits into PATH_MAX
+    path = root / ('x/' * depth + 'f')
+
+    run_tmpfiles(f'f= {path} - - - - content', '--create', log_level='info')
+
+    assert path.read_text() == 'content'
+
+    # Too deep for shutil.rmtree() with the default limit on open files, remove it by fd
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    for _ in range(depth):
+        fd = descend(fd, 'x')
+    remove_chain(fd, depth)
+
+
+def test_clean_deep():
+    root = Path(tempfile.mkdtemp(prefix='test-clean-deep.', dir=temp_dir.name)) / 'root'
+    # A chain of directories with a file each, and entries deep down that a glob and an item exclude
+    chain = ['x/' * n + 'f' for n in range(250)]
+    make_tree(root, chain + ['x/' * 200 + 'keep/f', 'x/' * 240 + 'item/f', 'x/' * 241 + 'other/f'])
+
+    config = f'''\
+d {root} - - - amAM:1h
+x {root}/{'*/' * 200}keep
+f {root}/{'x/' * 240}item
+'''
+    run_tmpfiles(config, '--clean', log_level='info')
+
+    for e in chain:
+        assert not (root / e).exists(), e
+    assert (root / ('x/' * 200 + 'keep/f')).exists()
+    assert (root / ('x/' * 240 + 'item/f')).exists()
+    assert not (root / ('x/' * 241 + 'other')).exists()
+
+
 if __name__ == '__main__':
     test_invalids(user=False)
     test_invalids(user=True)
@@ -283,3 +581,15 @@ if __name__ == '__main__':
     test_base64()
 
     test_conditionalized_execute_bit()
+
+    test_clean_age()
+    test_clean_keep_first_level()
+    test_clean_max_depth()
+    test_clean_prune_boundaries()
+    test_clean_root()
+    test_remove_recursive()
+    test_recursive_mode()
+    test_replace_parents()
+    test_recursive_mode_deep()
+    test_replace_parents_deep()
+    test_clean_deep()
