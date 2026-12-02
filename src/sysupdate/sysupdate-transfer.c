@@ -23,7 +23,6 @@
 #include "glyph-util.h"
 #include "gpt.h"
 #include "hashmap.h"
-#include "hexdecoct.h"
 #include "install-file.h"
 #include "json-util.h"
 #include "iovec-util.h"
@@ -38,7 +37,6 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "rm-rf.h"
-#include "sha256.h"
 #include "signal-util.h"
 #include "specifier.h"
 #include "stdio-util.h"
@@ -1714,7 +1712,6 @@ static int transfer_acquire_source(
                 void *userdata) {
 
         _cleanup_strv_free_ char **cmdline = NULL;
-        _cleanup_free_ char *digest = NULL;
         _cleanup_close_ int literal_fd = -EBADF, http_headers_fd = -EBADF;
         const char *from, *to;
         int r;
@@ -1733,10 +1730,14 @@ static int transfer_acquire_source(
 
         bool tar = i->resource->type == RESOURCE_URL_TAR;
 
-        /* The file may be only a part of the decoded source, i.e. the range [offset, offset+size) of it. If
-         * the size of the source is not known it is assumed to consist of the file only. */
-        bool range = s->offset != 0 ||
-                (s->original_size != UINT64_MAX && i->metadata.size != UINT64_MAX && s->original_size != i->metadata.size);
+        /* The file may be only a part of the decoded source, i.e. the range [offset, offset+size) of it.
+         * Tarballs cannot be cut out of a larger source, and sources known to be larger have been dropped
+         * when the manifest was processed already. Hence assume they consist of the file only, i.e. don't
+         * pass the file size on for them. */
+        uint64_t range_size = tar ? UINT64_MAX : i->metadata.size;
+        bool range = uapi16_contents_is_range(s, range_size);
+        const struct iovec *file_sha256 =
+                i->metadata.sha256sum_set ? &IOVEC_MAKE(i->metadata.sha256sum, sizeof(i->metadata.sha256sum)) : NULL;
 
         if (s->url) {
                 from = s->url;
@@ -1744,45 +1745,23 @@ static int transfer_acquire_source(
                                 &cmdline,
                                 SYSTEMD_PULL_PATH,
                                 tar ? "tar" : "raw",
-                                "--direct");         /* just download the specified URL, don't download anything else */
+                                "--direct",          /* just download the specified URL, don't download anything else */
+                                "--source-xattrs=no"); /* the source is not a property of the installed file */
                 if (r < 0)
                         return log_oom();
 
-                /* If the file is cut out of a source that is not encoded, verifying the file's own digest
-                 * (see below) is sufficient, and allows systemd-pull to acquire only the range of the source
-                 * that makes up the file, via an HTTP range request, instead of the whole source. */
-                if (iovec_is_set(&s->encoded_sha256) && !(range && !s->encoding && i->metadata.sha256sum_set)) {
-                        digest = hexmem(s->encoded_sha256.iov_base, s->encoded_sha256.iov_len);
-                        if (!digest)
-                                return log_oom();
-
-                        r = strv_extend_many(&cmdline, "--verify", digest); /* validate by explicit SHA256 sum */
-                } else {
-                        /* Without the digest of the download as a whole, we require the file's digest to be
-                         * known, so that we can validate the decoded file instead, see below. */
-                        if (!i->metadata.sha256sum_set)
-                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "SHA256 checksum not known for download '%s', refusing.", s->url);
-
-                        r = strv_extend_many(&cmdline, "--verify", "no");
-                }
-                if (r < 0)
-                        return log_oom();
+                /* Without the digest of the download as a whole, we require the file's digest to be known,
+                 * so that we can validate the decoded file instead. */
+                if (!iovec_is_set(&s->encoded_sha256) && !file_sha256)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "SHA256 checksum not known for download '%s', refusing.", s->url);
 
                 /* systemd-pull supports ranges for raw images only. Other sources have been dropped when
                  * the manifest was processed already. */
                 assert(!range || !tar);
 
-                if (s->offset != 0) {
-                        r = strv_extendf(&cmdline, "--source-offset=%" PRIu64, s->offset);
-                        if (r < 0)
-                                return log_oom();
-                }
-
-                if (range && i->metadata.size != UINT64_MAX) {
-                        r = strv_extendf(&cmdline, "--source-size=%" PRIu64, i->metadata.size);
-                        if (r < 0)
-                                return log_oom();
-                }
+                r = uapi16_contents_pull_options(s, file_sha256, range_size, &cmdline);
+                if (r < 0)
+                        return log_oom();
 
                 if (!strv_isempty(s->http_headers)) {
                         /* The additional HTTP header fields might carry credentials, hence don't pass them
@@ -1799,42 +1778,16 @@ static int transfer_acquire_source(
                                 return log_error_errno(http_headers_fd, "Failed to allocate memory file for HTTP header fields: %m");
                 }
         } else {
-                struct iovec data = s->literal;
-
                 /* All other sources have been turned into URLs when the manifest was processed. Note that
                  * the inline data may be empty, for empty files. */
                 assert(uapi16_contents_has_literal(s));
 
-                /* Literal data: check it against its digest right here, cut out the part that makes up the
-                 * file, and pass it to systemd-import via a memory file descriptor as standard input. */
-
-                if (iovec_is_set(&s->encoded_sha256) &&
-                    memcmp_nn(SHA256_DIRECT(data.iov_base, data.iov_len), SHA256_DIGEST_SIZE,
-                              s->encoded_sha256.iov_base, s->encoded_sha256.iov_len) != 0)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' does not match its SHA256 digest, refusing.", i->path);
-
-                /* Encoded data we cannot cut into, and leave decoding to the importer. Encoded sources that
-                 * carry more than the file have been dropped when the manifest was processed already. */
-                assert(!range || !s->encoding);
-
-                if (!s->encoding) {
-                        if (s->offset > data.iov_len)
-                                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' is shorter than the offset of the file in it, refusing.", i->path);
-
-                        iovec_inc(&data, s->offset);
-
-                        if (i->metadata.size != UINT64_MAX) {
-                                if (data.iov_len < i->metadata.size)
-                                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' is shorter than the file, refusing.", i->path);
-
-                                data.iov_len = i->metadata.size;
-                        }
-
-                        if (i->metadata.sha256sum_set &&
-                            memcmp_nn(SHA256_DIRECT(data.iov_base, data.iov_len), SHA256_DIGEST_SIZE,
-                                      i->metadata.sha256sum, sizeof(i->metadata.sha256sum)) != 0)
-                                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' does not match the file's SHA256 digest, refusing.", i->path);
-                }
+                /* Literal data: check it right here, cut out the part that makes up the file, and pass it
+                 * to systemd-import via a memory file descriptor as standard input. */
+                struct iovec data;
+                r = uapi16_contents_extract_literal(s, i->path, file_sha256, i->metadata.size, &data);
+                if (r < 0)
+                        return r;
 
                 /* Place the inline data in a sealed memory file, which we hand to systemd-import as stdin */
                 literal_fd = data_fd_from_iovec("sysupdate-literal", &data);
@@ -1855,14 +1808,9 @@ static int transfer_acquire_source(
         if (r < 0)
                 return log_oom();
 
-        if (i->metadata.sha256sum_set && (s->encoding || (s->url && (range || !iovec_is_set(&s->encoded_sha256))))) {
-                /* The digests checked so far cover the encoded data or the whole source only (if any), hence
-                 * let the tool also check the decoded data cut down to the file against the file's digest */
-                _cleanup_free_ char *decoded_digest = hexmem(i->metadata.sha256sum, sizeof(i->metadata.sha256sum));
-                if (!decoded_digest)
-                        return log_oom();
-
-                r = strv_extendf(&cmdline, "--verify-decoded=%s", decoded_digest);
+        if (!s->url) {
+                /* For URLs this is covered by uapi16_contents_pull_options() already */
+                r = uapi16_contents_import_options(s, file_sha256, range_size, &cmdline);
                 if (r < 0)
                         return log_oom();
         }

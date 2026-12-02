@@ -17,6 +17,7 @@
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
+#include "web-util.h"
 
 bool oci_image_is_valid(const char *n) {
         bool slash = true;
@@ -410,26 +411,3 @@ static const char *const go_arch_table[_ARCHITECTURE_MAX] = {
 };
 
 DEFINE_STRING_TABLE_LOOKUP_FROM_STRING(go_arch, Architecture);
-
-char* urlescape(const char *s) {
-        POINTER_MAY_BE_NULL(s);
-        size_t l = strlen_ptr(s);
-
-        _cleanup_free_ char *t = new(char, l * 3 + 1);
-        if (!t)
-                return NULL;
-
-        char *p = t;
-        for (; s && *s; s++) {
-                if (strchr(ALPHANUMERICAL ".-_", *s))
-                        *(p++) = *s;
-                else {
-                        *(p++) = '%';
-                        *(p++) = hexchar((uint8_t) *s >> 4);
-                        *(p++) = hexchar((uint8_t) *s & 15);
-                }
-        }
-
-        *p = 0;
-        return TAKE_PTR(t);
-}

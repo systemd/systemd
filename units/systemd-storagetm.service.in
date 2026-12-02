@@ -8,12 +8,13 @@
 #  (at your option) any later version.
 
 [Unit]
-Description=Storage Target Mode (NVMe-TCP)
+Description=Storage Target Mode
 Documentation=man:systemd-storagetm.service(8)
 ConditionVirtualization=!container
 DefaultDependencies=no
-Wants=modprobe@nvmet_tcp.service modprobe@thunderbolt_net.service sys-kernel-config.mount
-After=modprobe@nvmet_tcp.service modprobe@thunderbolt_net.service sys-kernel-config.mount plymouth-start.service systemd-pcrphase-storage-target-mode.service
+# tlshd.service (from ktls-utils) performs the TLS handshakes for NVMe-TCP on behalf of the kernel
+Wants=modprobe@nvmet_tcp.service modprobe@thunderbolt_net.service sys-kernel-config.mount tlshd.service
+After=modprobe@nvmet_tcp.service modprobe@thunderbolt_net.service sys-kernel-config.mount plymouth-start.service systemd-pcrphase-storage-target-mode.service tlshd.service
 Conflicts=shutdown.target
 Before=shutdown.target
 FailureAction=reboot
@@ -26,3 +27,5 @@ StandardInput=tty
 StandardOutput=tty
 TTYReset=yes
 ExecStart={{LIBEXECDIR}}/systemd-storagetm --all
+# Optionally, the PIN to use instead of a generated one
+ImportCredential=storagetm.pin
