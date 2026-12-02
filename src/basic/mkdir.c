@@ -257,8 +257,8 @@ int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mod
 
         r = path_extract_directory(p, &pp);
         if (r == -EDESTADDRREQ) {
-                /* only fname is passed, no prefix to operate on */
-                dfd = fd_reopen(AT_FDCWD, O_RDONLY|O_DIRECTORY);
+                /* only fname is passed, resolve its parent like the parents of longer relative paths */
+                dfd = chase_and_open(".", root, CHASE_PREFIX_ROOT, O_DIRECTORY, /* ret_path= */ NULL);
                 if (dfd < 0)
                         return dfd;
         } else if (r == -EADDRNOTAVAIL)
