@@ -1132,7 +1132,8 @@ int openat_report_new(int dirfd, const char *pathname, int flags, mode_t mode, b
 
 int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_flags, mode_t mode) {
         _cleanup_close_ int fd = -EBADF;
-        bool made_dir = false, made_file = false;
+        bool made_dir = false, made_file = false, dir_exists = false;
+        bool is_tmpfile = FLAGS_SET(open_flags, O_TMPFILE);
         int r;
 
         assert(dir_fd >= 0 || IN_SET(dir_fd, AT_FDCWD, XAT_FDROOT));
@@ -1153,6 +1154,9 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
          *
          *   • if XO_REGULAR is specified will return an error if inode is not a regular file.
          *
+         *   • if XO_REGULAR_FS is specified will return -EMEDIUMTYPE if inode is on a kernel API or pseudo
+         *     filesystem.
+         *
          *   • If mode is specified as MODE_INVALID, we'll use 0755 for dirs, and 0644 for regular files.
          *
          *   • The dir fd can be passed as XAT_FDROOT, in which case any relative paths will be taken relative to the root fs.
@@ -1166,6 +1170,12 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
 
                 if (FLAGS_SET(xopen_flags, XO_REGULAR)) {
                         r = fd_verify_regular(dir_fd);
+                        if (r < 0)
+                                return r;
+                }
+
+                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS)) {
+                        r = fd_verify_regular_fs(dir_fd);
                         if (r < 0)
                                 return r;
                 }
@@ -1197,6 +1207,12 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
         }
 
         if (FLAGS_SET(open_flags, O_DIRECTORY|O_CREAT)) {
+                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS) && !strchr(path, '/')) {
+                        r = fd_verify_regular_fs(dir_fd);
+                        if (r < 0)
+                                goto error;
+                }
+
                 if (FLAGS_SET(xopen_flags, XO_SUBVOLUME))
                         r = btrfs_subvol_make_fallback(dir_fd, path, mode);
                 else
@@ -1204,6 +1220,7 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                 if (r == -EEXIST) {
                         if (FLAGS_SET(open_flags, O_EXCL))
                                 return -EEXIST;
+                        dir_exists = true;
                 } else if (r < 0)
                         return r;
                 else
@@ -1212,9 +1229,8 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                 open_flags &= ~(O_EXCL|O_CREAT);
         }
 
-        if (FLAGS_SET(xopen_flags, XO_REGULAR)) {
-                /* Guarantee we return a regular fd only, and don't open the file unless we verified it
-                 * first */
+        if (!is_tmpfile && (xopen_flags & (XO_REGULAR|XO_REGULAR_FS))) {
+                /* Guarantee we verify inode type / backing filesystem before opening the file. */
 
                 if (FLAGS_SET(open_flags, O_PATH)) {
                         fd = openat(dir_fd, path, open_flags, mode);
@@ -1223,12 +1239,26 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                                 goto error;
                         }
 
-                        r = fd_verify_regular(fd);
-                        if (r < 0)
-                                goto error;
+                        if (FLAGS_SET(xopen_flags, XO_REGULAR)) {
+                                r = fd_verify_regular(fd);
+                                if (r < 0)
+                                        goto error;
+                        }
+
+                        if (FLAGS_SET(xopen_flags, XO_REGULAR_FS)) {
+                                r = fd_verify_regular_fs(fd);
+                                if (r < 0)
+                                        goto error;
+                        }
 
                 } else if (FLAGS_SET(open_flags, O_CREAT|O_EXCL)) {
                         /* In O_EXCL mode we can just create the thing, everything is dealt with for us */
+                        if (FLAGS_SET(xopen_flags, XO_REGULAR_FS) && !strchr(path, '/')) {
+                                r = fd_verify_regular_fs(dir_fd);
+                                if (r < 0)
+                                        goto error;
+                        }
+
                         fd = openat(dir_fd, path, open_flags, mode);
                         if (fd < 0) {
                                 r = -errno;
@@ -1236,13 +1266,41 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                         }
 
                         made_file = true;
+
+                        if (FLAGS_SET(xopen_flags, XO_REGULAR_FS) && strchr(path, '/')) {
+                                r = fd_verify_regular_fs(fd);
+                                if (r < 0)
+                                        goto error;
+                        }
                 } else {
                         /* Otherwise pin the inode first via O_PATH */
-                        _cleanup_close_ int inode_fd = openat(dir_fd, path, O_PATH|O_CLOEXEC|(open_flags & O_NOFOLLOW));
+                        _cleanup_close_ int inode_fd = openat(dir_fd, path, O_PATH|O_CLOEXEC|(open_flags & (O_NOFOLLOW|O_DIRECTORY)));
                         if (inode_fd < 0) {
-                                if (errno != ENOENT || !FLAGS_SET(open_flags, O_CREAT)) {
+                                if (errno != ENOENT || (!dir_exists && !FLAGS_SET(open_flags, O_CREAT))) {
                                         r = -errno;
                                         goto error;
+                                }
+
+                                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS)) {
+                                        /* A dangling symlink can also have made mkdirat() return EEXIST. */
+                                        struct stat st;
+                                        r = RET_NERRNO(fstatat(dir_fd, path, &st, AT_SYMLINK_NOFOLLOW));
+                                        if (r < 0 && r != -ENOENT)
+                                                goto error;
+                                        if (r >= 0 && S_ISLNK(st.st_mode)) {
+                                                r = -ELOOP;
+                                                goto error;
+                                        }
+                                }
+                                if (dir_exists) {
+                                        r = -ENOENT;
+                                        goto error;
+                                }
+
+                                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS) && !strchr(path, '/')) {
+                                        r = fd_verify_regular_fs(dir_fd);
+                                        if (r < 0)
+                                                goto error;
                                 }
 
                                 /* Doesn't exist yet, then try to create it */
@@ -1253,11 +1311,26 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                                 }
 
                                 made_file = true;
+
+                                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS) && strchr(path, '/')) {
+                                        r = fd_verify_regular_fs(fd);
+                                        if (r < 0)
+                                                goto error;
+                                }
                         } else {
-                                /* OK, we pinned it. Now verify it's actually a regular file, and then reopen it */
-                                r = fd_verify_regular(inode_fd);
-                                if (r < 0)
-                                        goto error;
+                                /* OK, we pinned it. Now verify it matches the requested inode/filesystem
+                                 * constraints, and then reopen it */
+                                if (FLAGS_SET(xopen_flags, XO_REGULAR)) {
+                                        r = fd_verify_regular(inode_fd);
+                                        if (r < 0)
+                                                goto error;
+                                }
+
+                                if (FLAGS_SET(xopen_flags, XO_REGULAR_FS)) {
+                                        r = fd_verify_regular_fs(inode_fd);
+                                        if (r < 0)
+                                                goto error;
+                                }
 
                                 fd = fd_reopen(inode_fd, open_flags & ~(O_NOFOLLOW|O_CREAT));
                                 if (fd < 0) {
@@ -1272,6 +1345,12 @@ int xopenat_full(int dir_fd, const char *path, int open_flags, XOpenFlags xopen_
                         r = fd;
                         goto error;
                 }
+        }
+
+        if (is_tmpfile && FLAGS_SET(xopen_flags, XO_REGULAR_FS)) {
+                r = fd_verify_regular_fs(fd);
+                if (r < 0)
+                        goto error;
         }
 
         if (call_label_ops_post) {
