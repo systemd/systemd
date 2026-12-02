@@ -29,6 +29,7 @@ typedef enum JsonStreamFlags {
         JSON_STREAM_PREFER_READ             = 1u << 8,
         JSON_STREAM_PREFER_WRITE            = 1u << 9,
         JSON_STREAM_OUTPUT_BUFFER_SENSITIVE = 1u << 10,
+        JSON_STREAM_READING                 = 1u << 11,
 } JsonStreamFlags;
 
 /* What the consumer's high-level state machine is currently doing — used by the various
@@ -40,6 +41,7 @@ typedef enum JsonStreamPhase {
         JSON_STREAM_PHASE_AWAITING_REPLY,  /* waiting for a reply with the idle timeout deadline */
         JSON_STREAM_PHASE_IDLE_CLIENT,     /* idle client, no in-flight call */
         JSON_STREAM_PHASE_PENDING_OUTPUT,  /* has more output queued, waiting to send */
+        JSON_STREAM_PHASE_IDLE_SERVER,     /* idle server, idle timeout applies */
         JSON_STREAM_PHASE_OTHER,           /* none of the above */
 } JsonStreamPhase;
 

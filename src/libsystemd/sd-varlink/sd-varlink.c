@@ -117,9 +117,21 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
-        if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+        if (v->state == VARLINK_IDLE_SERVER && !v->current) {
+                assert(v->server);
+
+                if (FLAGS_SET(v->stream.flags, JSON_STREAM_READING))
+                        /* Idle timeout always applies while reading, i.e. we have
+                         * not been able to parse and validate next input. */
+                        return JSON_STREAM_PHASE_IDLE_SERVER;
+
+                if (FLAGS_SET(v->server->flags, SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS))
+                        /* Idle timeout does not apply during JSON_STREAM_PHASE_READING,
+                         * so return that phase if it was requested to allow idle clients. */
+                        return JSON_STREAM_PHASE_READING;
+
+                return JSON_STREAM_PHASE_IDLE_SERVER;
+        }
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -3786,6 +3798,7 @@ _public_ int sd_varlink_server_add_connection_pair(
         }
 
         varlink_set_state(v, VARLINK_IDLE_SERVER);
+        json_stream_mark_activity(&v->stream);
 
         (void) mark_varlink_socket(input_fd, /* path= */ NULL, "server");
 

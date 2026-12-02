@@ -102,6 +102,9 @@
 
       <listitem><para><constant>SD_VARLINK_SERVER_HANDLE_SIGTERM</constant>: similar, but does the same for
       <constant>SIGTERM</constant>.</para></listitem>
+
+      <listitem><para><constant>SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS</constant>: Allow idle clients. Otherwise,
+      inactive clients are disconnected after an idle timeout.</para></listitem>
     </itemizedlist>
   </refsect1>
 
