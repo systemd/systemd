@@ -164,6 +164,14 @@ All tools:
   It cannot turn this on for other uses (including `systemd-mountfsd`),
   which act on behalf of unprivileged clients.
 
+* `$SYSTEMD_EFIVARFS_PATH=…` — override the path to the `efivarfs` file system
+  through which EFI variables are read and written (`/sys/firmware/efi/efivars`
+  by default). This is useful for testing and fuzzing the code that processes
+  EFI variables without access to the firmware's variables. Only absolute paths
+  are honoured. Note that this does not make tools assume an EFI boot: in
+  containers, or if `/sys/firmware/efi/` does not exist, EFI variables are still
+  not accessed.
+
 `systemctl`:
 
 * `$SYSTEMCTL_FORCE_BUS=1` — if set, do not connect to PID 1's private D-Bus
