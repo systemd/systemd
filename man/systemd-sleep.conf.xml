@@ -160,8 +160,11 @@
         <listitem><para>The string to be written to <filename>/sys/power/state</filename> by <citerefentry>
         <refentrytitle>systemd-suspend.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
         More than one value can be specified by separating multiple values with whitespace. They will be
-        tried in turn, until one is written without error. If none of the writes succeed, the operation will
-        be aborted.</para>
+        tried in turn, until one is accepted by the kernel. A value is skipped only if the kernel rejects it
+        as unsupported; if the kernel accepts a value but the attempt to enter that sleep state is aborted
+        or fails (for example because a wakeup event was pending or a device driver refused to suspend),
+        the remaining values are not tried and the operation fails. If none of the values is supported, the
+        operation will be aborted.</para>
 
         <para>The allowed set of values is determined by the kernel and is shown in the file itself (use
         <command>cat /sys/power/state</command> to display). See <ulink
