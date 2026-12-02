@@ -45,6 +45,9 @@
 #define CHASE_MUST_BE_ANY \
         (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)
 
+/* How often to call openat2() when it keeps failing with EAGAIN */
+#define CHASE_OPENAT2_TRIES 8U
+
 /* How many fds to the directories we came from to keep at most, see ChaseLevel */
 #define CHASE_LEVEL_FDS_MAX 64U
 
@@ -137,19 +140,25 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
         if (FLAGS_SET(chase_flags, CHASE_PROHIBIT_SYMLINKS))
                 how.resolve |= RESOLVE_NO_SYMLINKS;
 
-        _cleanup_close_ int fd = openat2(dir_fd, path, &how, sizeof(how));
+        /* EAGAIN: with RESOLVE_IN_ROOT the kernel returns this when a ".." component (typically from
+         * following a symlink like /etc/os-release → ../usr/lib/os-release) is processed and the global
+         * mount_lock or rename_lock seqcount changed during the walk. Any mount activity anywhere in the
+         * system bumps mount_lock, so this fires reliably while we're still setting up a mount tree. Retry a
+         * few times before falling back. */
+        _cleanup_close_ int fd = -EBADF;
+        for (unsigned n_tries = 1;; n_tries++) {
+                fd = openat2(dir_fd, path, &how, sizeof(how));
+                if (fd >= 0 || errno != EAGAIN || n_tries >= CHASE_OPENAT2_TRIES)
+                        break;
+        }
         if (fd < 0) {
                 /* ENOSYS: kernel too old or seccomp filter (systemd's filter returns ENOSYS).
                  * EPERM: Some seccomp profiles of container runtimes use EPERM rather than ENOSYS.
                  * But EPERM might also be returned because we can't access some component of the path. So
                  * we can't cache the result and skip using openat2() if it is blocked with EPERM. Instead
                  * we fall back to userspace chase() if we get EPERM.
-                 * EAGAIN: with RESOLVE_IN_ROOT the kernel returns this when a ".." component
-                 * (typically from following a symlink like /etc/os-release → ../usr/lib/os-release)
-                 * is processed and the global mount_lock or rename_lock seqcount changed during
-                 * the walk. Any mount activity anywhere in the system bumps mount_lock, so this
-                 * fires reliably while we're still setting up a mount tree. Fall back to the
-                 * regular chase loop, which handles root boundaries without openat2(). Don't
+                 * EAGAIN: still racing after the retries above. Fall back to the regular chase loop, which
+                 * keeps ".." inside the root boundary by returning to the directories it came from. Don't
                  * cache this — the condition is per-call, not a kernel/sandbox capability. */
                 if (errno == ENOSYS)
                         can_openat2 = false;
