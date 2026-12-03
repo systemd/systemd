@@ -11,7 +11,6 @@
 
 #include "af-list.h"
 #include "alloc-util.h"
-#include "async.h"
 #include "bitfield.h"
 #include "capability-list.h"
 #include "capability-util.h"
