@@ -1,5 +1,5 @@
---- 20-acpi-vendor.hwdb.base	2026-11-26 13:20:18.113166593 +0000
-+++ 20-acpi-vendor.hwdb	2026-11-26 13:20:18.119466146 +0000
+--- 20-acpi-vendor.hwdb.base	2026-12-03 13:53:38.283856615 +0000
++++ 20-acpi-vendor.hwdb	2026-12-03 13:53:38.288486551 +0000
 @@ -3,6 +3,8 @@
  # Data imported from:
  #     https://uefi.org/uefi-pnp-export
