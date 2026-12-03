@@ -370,7 +370,7 @@ static int vl_method_enroll(
         if (FLAGS_SET(flags, SD_VARLINK_METHOD_MORE))
                 c.link = sd_varlink_ref(link);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -463,7 +463,7 @@ static int vl_method_list_slots(
         } else if (strdup_to(&c.node, node) < 0)
                 return -ENOMEM;
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 

@@ -106,21 +106,20 @@ static void cryptsetup_log_glue(int level, const char *msg, void *usrptr) {
         log_full(level, "%s", msg);
 }
 
+static void cryptsetup_set_logging(struct crypt_device *cd) {
+        sym_crypt_set_log_callback(cd, cryptsetup_log_glue, /* usrptr= */ NULL);
+        sym_crypt_set_debug_level(DEBUG_LOGGING ? CRYPT_DEBUG_ALL : CRYPT_DEBUG_NONE);
+}
+
 void cryptsetup_enable_logging(struct crypt_device *cd) {
-        /* It's OK to call this with a NULL parameter, in which case libcryptsetup will set the default log
-         * function.
-         *
-         * Note that this is also called from dlopen_cryptsetup(), which we call here too. Sounds like an
-         * endless loop, but isn't because we break it via the check for 'cryptsetup_dl' early in
-         * dlopen_cryptsetup(). */
+        assert(cd);
 
         if (dlopen_cryptsetup(LOG_DEBUG) < 0)
                 return; /* If this fails, let's gracefully ignore the issue, this is just debug logging after
                          * all, and if this failed we already generated a debug log message that should help
                          * to track things down. */
 
-        sym_crypt_set_log_callback(cd, cryptsetup_log_glue, /* usrptr= */ NULL);
-        sym_crypt_set_debug_level(DEBUG_LOGGING ? CRYPT_DEBUG_ALL : CRYPT_DEBUG_NONE);
+        cryptsetup_set_logging(cd);
 }
 
 int cryptsetup_set_minimal_pbkdf(struct crypt_device *cd) {
@@ -352,12 +351,8 @@ int dlopen_cryptsetup(int log_level) {
         DLSYM_OPTIONAL(cryptsetup_dl, crypt_set_keyring_to_link);
         DLSYM_OPTIONAL(cryptsetup_dl, crypt_token_set_external_path);
 
-        /* Redirect the default logging calls of libcryptsetup to our own logging infra. (Note that
-         * libcryptsetup also maintains per-"struct crypt_device" log functions, which we'll also set
-         * whenever allocating a "struct crypt_device" context. Why set both? To be defensive: maybe some
-         * other code loaded into this process also changes the global log functions of libcryptsetup, who
-         * knows? And if so, we still want our own objects to log via our own infra, at the very least.) */
-        cryptsetup_enable_logging(/* cd= */ NULL);
+        /* Don't change libcryptsetup's default log callback here. This loader is also used by external token
+         * plugins, which are loaded into other applications that may have configured their own callback. */
 
         const char *e = secure_getenv("SYSTEMD_CRYPTSETUP_TOKEN_PATH");
         if (e) {
@@ -373,6 +368,21 @@ int dlopen_cryptsetup(int log_level) {
         return log_full_errno(log_level, SYNTHETIC_ERRNO(EOPNOTSUPP),
                               "libcryptsetup support is not compiled in.");
 #endif
+}
+
+int dlopen_cryptsetup_with_logging(int log_level) {
+        int r;
+
+        r = dlopen_cryptsetup(log_level);
+        if (r < 0)
+                return r;
+
+        /* This changes libcryptsetup's process-wide default callback. Token plugins use the plain loader
+         * above so they do not override the host application's callback. */
+#if HAVE_LIBCRYPTSETUP
+        cryptsetup_set_logging(/* cd= */ NULL);
+#endif
+        return r;
 }
 
 typedef struct CryptsetupTokenKeyslots {
