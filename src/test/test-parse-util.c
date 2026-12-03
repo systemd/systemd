@@ -495,6 +495,7 @@ TEST(safe_atou16) {
         ASSERT_ERROR(safe_atou16("123456", &l), ERANGE);
         ASSERT_ERROR(safe_atou16("-1", &l), ERANGE);
         ASSERT_ERROR(safe_atou16("  -1", &l), ERANGE);
+        ASSERT_ERROR(safe_atou16("\v-1", &l), ERANGE);
         ASSERT_ERROR(safe_atou16("junk", &l), EINVAL);
         ASSERT_ERROR(safe_atou16("123x", &l), EINVAL);
         ASSERT_ERROR(safe_atou16("12.3", &l), EINVAL);
@@ -582,6 +583,10 @@ TEST(safe_atou64) {
         ASSERT_ERROR(safe_atou64("18446744073709551617", &l), ERANGE);
         ASSERT_ERROR(safe_atou64("-1", &l), ERANGE);
         ASSERT_ERROR(safe_atou64("  -1", &l), ERANGE);
+        ASSERT_ERROR(safe_atou64("\v-1", &l), ERANGE);
+        ASSERT_ERROR(safe_atou64("\f-1", &l), ERANGE);
+        ASSERT_ERROR(safe_atou64_full("\v5", SAFE_ATO_REFUSE_LEADING_WHITESPACE, &l), EINVAL);
+        ASSERT_ERROR(safe_atou64_full("\f5", SAFE_ATO_REFUSE_LEADING_WHITESPACE, &l), EINVAL);
         ASSERT_ERROR(safe_atou64("junk", &l), EINVAL);
         ASSERT_ERROR(safe_atou64("123x", &l), EINVAL);
         ASSERT_ERROR(safe_atou64("12.3", &l), EINVAL);
