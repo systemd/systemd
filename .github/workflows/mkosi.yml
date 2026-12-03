@@ -189,6 +189,16 @@ jobs:
           EOF
           fi
 
+          # TEMPORARY: make librepo log which mirror every file is downloaded from, to debug the intermittent
+          # "repomd.xml GPG signature verification error" failures.
+          if [ "${{ matrix.distro }}" = centos ]; then
+              tee -a mkosi/mkosi.local.conf <<EOF
+
+          [Build]
+          Environment=LIBREPO_DEBUG=1
+          EOF
+          fi
+
       - name: Generate secure boot key
         run: mkosi --debug genkey
 
@@ -272,6 +282,46 @@ jobs:
             --no-stdsplit \
             --num-processes "$(($(nproc) - 1))" \
             "${MAX_LINES[@]}"
+
+      # TEMPORARY: debug the intermittent "repomd.xml GPG signature verification error" failures.
+      - name: Collect repository metadata diagnostics
+        if: failure() && matrix.distro == 'centos' && github.repository == 'systemd/systemd'
+        run: |
+          set +e
+          mkdir -p repo-diag/cache repo-diag/mirrors
+
+          # Whatever dnf left behind: repomd.xml, its signature and the keyring they were verified against.
+          sudo find "$TMPDIR/cache" \( -name 'repomd.xml*' -o -path '*/pubring/*' \) -type f \
+              -exec cp --parents --preserve=timestamps -t repo-diag/cache {} +
+          sudo find "$TMPDIR/cache" -maxdepth 5 -printf '%TFT%TT %10s %p\n' >repo-diag/cache-listing.txt
+
+          # What every mirror in the metalink serves right now, as seen from this runner, and whether an
+          # independent implementation accepts the signature.
+          curl -fsS https://www.centos.org/keys/RPM-GPG-KEY-CentOS-Official-SHA256 | gpg --dearmor >repo-diag/key.gpg
+          curl -fsS -o repo-diag/baseos.metalink \
+              "https://mirrors.centos.org/metalink?arch=$(uname -m)&repo=centos-baseos-${{ matrix.release }}-stream"
+          grep -oE 'https?://[^<]+/repomd\.xml' repo-diag/baseos.metalink | while read -r url; do
+              dir="repo-diag/mirrors/$(echo "$url" | cut -d/ -f1,3 | tr -d :/)"
+              mkdir -p "$dir"
+              curl -sSL -m 20 -D "$dir/repomd.xml.headers" -o "$dir/repomd.xml" "$url"
+              curl -sSL -m 20 -D "$dir/repomd.xml.asc.headers" -o "$dir/repomd.xml.asc" "$url.asc"
+              if gpgv --keyring repo-diag/key.gpg "$dir/repomd.xml.asc" "$dir/repomd.xml" 2>"$dir/gpgv.txt"; then
+                  verdict=good
+              else
+                  verdict=BAD
+              fi
+              echo "$verdict $(sha256sum <"$dir/repomd.xml" | cut -c1-16) $(sha256sum <"$dir/repomd.xml.asc" | cut -c1-16) $url"
+          done | tee repo-diag/mirrors.txt
+
+          sudo chown -R "$(id -u):$(id -g)" repo-diag
+
+      - name: Archive repository metadata diagnostics
+        uses: actions/upload-artifact@v7
+        if: failure() && matrix.distro == 'centos' && github.repository == 'systemd/systemd'
+        with:
+          name: ci-mkosi-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.distro }}-${{ matrix.release }}-repo-diag
+          path: repo-diag/
+          retention-days: 7
 
       - name: Fix journal ownership
         if: failure() && github.repository == 'systemd/systemd'
