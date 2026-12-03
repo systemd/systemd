@@ -36,6 +36,7 @@ jobs:
       if: github.event_name == 'pull_request'
       with:
         persist-credentials: false
+        allow-unsafe-pr-checkout: true
 
     - name: Label PR based on policy in labeler.json
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
