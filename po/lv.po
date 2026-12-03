@@ -8,7 +8,7 @@ msgstr ""
 "Project-Id-Version: systemd\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-11-26 13:11+0000\n"
-"PO-Revision-Date: 2026-11-23 09:18+0000\n"
+"PO-Revision-Date: 2026-12-03 16:51+0000\n"
 "Last-Translator: Rihards Prieditis <rprieditis@gmail.com>\n"
 "Language-Team: Latvian <https://translate.fedoraproject.org/projects/systemd/"
 "main/lv/>\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n % 10 == 0 || n % 100 >= 11 && n % 100 <= "
 "19) ? 0 : ((n % 10 == 1 && n % 100 != 11) ? 1 : 2);\n"
-"X-Generator: Weblate 2026.11.2\n"
+"X-Generator: Weblate 2026.12\n"
 
 #: src/core/org.freedesktop.systemd1.policy.in:22
 msgid "Send passphrase back to system"
@@ -43,12 +43,12 @@ msgstr ""
 
 #: src/core/org.freedesktop.systemd1.policy.in:43
 msgid "Manage system service or unit files"
-msgstr "Pārvaldīt sistēmas pakalpojumu vai vienību failus"
+msgstr "Pārvaldīt sistēmas pakalpojumu vai vienību datnes"
 
 #: src/core/org.freedesktop.systemd1.policy.in:44
 msgid "Authentication is required to manage system service or unit files."
 msgstr ""
-"Lai pārvaldītu sistēmas pakalpojumu vai vienību failus, nepieciešama "
+"Lai pārvaldītu sistēmas pakalpojumu vai vienību datnes, nepieciešama "
 "autentifikācija."
 
 #: src/core/org.freedesktop.systemd1.policy.in:54
@@ -156,12 +156,12 @@ msgstr "Lai aktivizētu lietotāja mājas apgabalu, nepieciešama autentifikāci
 
 #: src/home/org.freedesktop.home1.policy:93
 msgid "Manage Home Directory Signing Keys"
-msgstr "Pārvaldīt mājas direktoriju parakstīšanas atslēgas"
+msgstr "Pārvaldīt mājas mapju parakstīšanas atslēgas"
 
 #: src/home/org.freedesktop.home1.policy:94
 msgid "Authentication is required to manage signing keys for home directories."
 msgstr ""
-"Lai pārvaldītu mājas direktoriju parakstīšanas atslēgas, nepieciešama "
+"Lai pārvaldītu mājas mapju parakstīšanas atslēgas, nepieciešama "
 "autentifikācija."
 
 #. ret_response=
@@ -172,7 +172,7 @@ msgid ""
 "device or backing file system."
 msgstr ""
 "Lietotāja %s mājas apgabals pašlaik nav pieejams, lūdzu, pievienojiet "
-"nepieciešamo krātuves ierīci vai pamata failu sistēmu."
+"nepieciešamo krātuves ierīci vai pamata datņu sistēmu."
 
 #. ret_response=
 #: src/home/pam_systemd_home.c:329
@@ -570,14 +570,14 @@ msgstr ""
 
 #: src/login/org.freedesktop.login1.policy:117
 msgid "Allow applications to inhibit system handling of the reboot key"
-msgstr "Atļaut lietotnēm novērst restartēšanas taustiņa apstrādi sistēmā"
+msgstr "Atļaut lietotnēm novērst pārstartēšanas taustiņa apstrādi sistēmā"
 
 #: src/login/org.freedesktop.login1.policy:118
 msgid ""
 "Authentication is required for an application to inhibit system handling of "
 "the reboot key."
 msgstr ""
-"Lai lietotne varētu novērst restartēšanas taustiņa apstrādi sistēmā, "
+"Lai lietotne varētu novērst pārstartēšanas taustiņa apstrādi sistēmā, "
 "nepieciešama autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:128
@@ -787,12 +787,12 @@ msgstr ""
 
 #: src/login/org.freedesktop.login1.policy:342
 msgid "Lock or unlock active sessions"
-msgstr "Bloķēt vai atbloķēt aktīvās sesijas"
+msgstr "Slēgt vai atslēgt aktīvās sesijas"
 
 #: src/login/org.freedesktop.login1.policy:343
 msgid "Authentication is required to lock or unlock active sessions."
 msgstr ""
-"Aktīvo sesiju bloķēšanai vai atbloķēšanai ir nepieciešama autentifikācija."
+"Aktīvo sesiju slēgšanai vai atslēgšanai ir nepieciešama autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:352
 msgid "Set the reboot \"reason\" in the kernel"
@@ -1394,7 +1394,7 @@ msgstr "Lai pārlādētu '$(unit)', nepieciešama autentifikācija."
 
 #: src/core/dbus-unit.c:376 src/core/dbus-unit.c:377
 msgid "Authentication is required to restart '$(unit)'."
-msgstr "Lai restartētu '$(unit)', nepieciešama autentifikācija."
+msgstr "Lai pārstartētu '$(unit)', nepieciešama autentifikācija."
 
 #: src/core/dbus-unit.c:595
 msgid ""
@@ -1425,7 +1425,7 @@ msgid ""
 "Authentication is required to delete files and directories associated with '$"
 "(unit)'."
 msgstr ""
-"Lai dzēstu ar '$(unit)' saistītos failus un direktorijas, nepieciešama "
+"Lai dzēstu ar '$(unit)' saistītās datnes un mapes, nepieciešama "
 "autentifikācija."
 
 #: src/core/dbus-unit.c:839
