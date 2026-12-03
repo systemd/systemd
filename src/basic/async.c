@@ -137,3 +137,8 @@ void asynchronous_close_many(const int fds[], size_t n_fds) {
         FOREACH_ARRAY(i, fds, n_fds)
                 asynchronous_close(*i);
 }
+
+void asynchronous_close_many_and_free(int *fds, size_t n_fds) {
+        asynchronous_close_many(fds, n_fds);
+        free(fds);
+}
