@@ -1256,9 +1256,19 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
                         if (t->answer_ede_rcode >= 0 && dns_packet_rcode(p) == DNS_RCODE_SERVFAIL) {
-                                /* These codes are related to DNSSEC configuration errors. If accurate,
-                                 * this is the domain operator's problem, and retrying won't help. */
+                                /* These codes are related to DNSSEC configuration errors, though an upstream
+                                 * resolver may serve a stale cached failure (RFC 9520). Try another server at
+                                 * the same feature level before failing the lookup. */
                                 if (dns_ede_rcode_is_dnssec(t->answer_ede_rcode)) {
+                                        if (dns_transaction_limited_retry(t)) {
+                                                log_debug("Server returned error: %s (%s%s%s), trying next server.",
+                                                          FORMAT_DNS_RCODE(dns_packet_rcode(p)),
+                                                          FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
+                                                          isempty(t->answer_ede_msg) ? "" : ": ",
+                                                          strempty(t->answer_ede_msg));
+                                                return;
+                                        }
+
                                         log_debug("Server returned error: %s (%s%s%s). Lookup failed.",
                                                   FORMAT_DNS_RCODE(dns_packet_rcode(p)),
                                                   FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),

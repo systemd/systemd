@@ -385,4 +385,73 @@ TEST(dns_transaction_process_reply_do_cached_auxiliary) {
         ASSERT_NULL(dns_transaction_gc(aux));
 }
 
+static void append_ede_opt(DnsPacket *p, uint16_t ede_code) {
+        size_t saved_size;
+
+        assert(p);
+
+        saved_size = p->size;
+
+        ASSERT_OK(dns_packet_append_uint8(p, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, DNS_TYPE_OPT, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, DNS_PACKET_UNICAST_SIZE_MAX, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 2 + 2 + 2, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 15, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 2, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, ede_code, /* start= */ NULL));
+
+        DNS_PACKET_HEADER(p)->arcount = htobe16(DNS_PACKET_ARCOUNT(p) + 1);
+        p->opt_start = saved_size;
+        p->opt_size = p->size - saved_size;
+}
+
+TEST(dns_transaction_process_reply_servfail_dnssec_ede_retries_next_server) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *unused_reply = NULL, *reply = NULL;
+        union in_addr_union server2_addr = { .in.s_addr = htobe32(0xc0000203) }; /* 192.0.2.3 */
+        DnsServer *server2 = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        ASSERT_OK(dns_server_new(&env.manager, &server2, DNS_SERVER_SYSTEM, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &server2_addr, 53, /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+        ASSERT_NOT_NULL(server2);
+
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &unused_reply);
+
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(key);
+        question = dns_question_new(1);
+        ASSERT_NOT_NULL(question);
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+
+        ASSERT_OK(dns_scope_make_reply_packet(env.scope, t->id, DNS_RCODE_SERVFAIL, question,
+                                              /* answer= */ NULL, /* soa= */ NULL,
+                                              /* tentative= */ false, &reply));
+        append_ede_opt(reply, DNS_EDE_RCODE_DNSSEC_BOGUS);
+        reply->ipproto = IPPROTO_UDP;
+        reply->family = env.server->family;
+        reply->sender = env.server->address;
+
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        /* Must switch to the second server rather than failing immediately on the first */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_NETWORK_DOWN);
+        ASSERT_EQ(t->answer_dnssec_result, _DNSSEC_RESULT_INVALID);
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), server2);
+
+        dns_server_unlink(server2);
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
