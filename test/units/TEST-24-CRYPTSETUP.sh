@@ -330,4 +330,22 @@ cryptsetup_start_and_check -u detached_nofail
 
 systemd-cryptenroll --list-devices
 
+# Check that the token plugin and cryptsetup both write their dump to stdout.
+TOKEN_PLUGIN_DIR=$(LC_ALL=C cryptsetup --help | sed -n 's/^LUKS2 external token plugin path: \(.*\)\.$/\1/p')
+if [[ -n "$TOKEN_PLUGIN_DIR" && -f "$TOKEN_PLUGIN_DIR/libcryptsetup-token-systemd-tpm2.so" ]]; then
+    IMAGE_TOKEN_DUMP="$WORKDIR/token-dump.img"
+    truncate -s 32M "$IMAGE_TOKEN_DUMP"
+    printf '%s' passphrase | cryptsetup luksFormat --batch-mode --type luks2 \
+        --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file=- "$IMAGE_TOKEN_DUMP"
+    cryptsetup token import "$IMAGE_TOKEN_DUMP" <<'EOF'
+{"type":"systemd-tpm2","keyslots":["0"],"tpm2-pcrs":[],"tpm2-blob":"AA==","tpm2-policy-hash":"00"}
+EOF
+
+    LC_ALL=C cryptsetup luksDump "$IMAGE_TOKEN_DUMP" >"$WORKDIR/token-dump.txt"
+    grep 'tpm2-hash-pcrs:' "$WORKDIR/token-dump.txt"
+    grep '^Digests:' "$WORKDIR/token-dump.txt"
+else
+    echo 'systemd-tpm2 token plugin unavailable, skipping token dump check'
+fi
+
 touch /testok
