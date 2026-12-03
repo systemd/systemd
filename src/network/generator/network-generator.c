@@ -38,7 +38,7 @@
 
   # .netdev
   vlan=<vlanname>:<phydevice>
-  bond=<bondname>[:<bondslaves>:[:<options>[:<mtu>]]]
+  bond=<bondname>[:<bondslaves>:[:<options>[:<mtu>]]] # <options> may enclose colons in brackets, e.g. [fe80::1].
   team=<teammaster>:<teamslaves> # not supported
   bridge=<bridgename>:<ethnames>
 
@@ -1301,6 +1301,39 @@ static const BondOption bond_option_table[] = {
         { "tlb_dynamic_lb",    "DynamicTransmitLoadBalancing", convert_bool                  },
 };
 
+/* Extracts a ":" separated field, keeping "[...]" intact, so that IPv6 addresses can be passed,
+ * e.g. ns_ip6_target=[fe80::1]. */
+static int extract_bracketed_field(const char **p, char **ret) {
+        bool bracket = false;
+        const char *e;
+
+        assert(p);
+        assert(ret);
+
+        if (isempty(*p)) {
+                *ret = NULL;
+                return 0;
+        }
+
+        for (e = *p; *e; e++)
+                if (*e == '[')
+                        bracket = true;
+                else if (*e == ']')
+                        bracket = false;
+                else if (*e == ':' && !bracket)
+                        break;
+        if (bracket)
+                return -EINVAL; /* Missing "]". */
+
+        char *s = strndup(*p, e - *p);
+        if (!s)
+                return -ENOMEM;
+
+        *p = *e ? e + 1 : e;
+        *ret = s;
+        return 1;
+}
+
 static int parse_bond_options(Context *context, NetDev *netdev, const char *options) {
         int r;
 
@@ -1434,7 +1467,7 @@ static int parse_cmdline_bond(Context *context, const char *key, const char *val
                         return r;
         }
 
-        r = extract_first_word(&p, &options, ":", EXTRACT_DONT_COALESCE_SEPARATORS);
+        r = extract_bracketed_field(&p, &options);
         if (r < 0)
                 return log_debug_errno(r, "Failed to parse %s=%s: %m", key, value);
 

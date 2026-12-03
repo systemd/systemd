@@ -111,7 +111,8 @@
           are translated into the corresponding settings of the [Bond] section. Both names and numbers are
           accepted for enumerated values, as with the kernel. Options without a [Bond] equivalent and
           invalid values are ignored with a warning. MAC addresses take the hyphen separated form, e.g.
-          <literal>00-11-22-33-44-55</literal>.</para>
+          <literal>00-11-22-33-44-55</literal>. Other values containing a colon may be enclosed in brackets,
+          e.g. <literal>[fe80::1]</literal>.</para>
 
           <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
