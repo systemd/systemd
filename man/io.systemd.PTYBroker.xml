@@ -1,0 +1,263 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.PTYBroker" conditional='ENABLE_PTYBROKER'
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.PTYBroker</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.PTYBroker</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.PTYBroker</refname>
+    <refpurpose>An API for acquiring a pseudo-terminal</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.PTYBroker</interfacename> hands out pseudo-terminal (PTY) pairs
+    and tracks them across processes. This is the mechanism
+    <citerefentry><refentrytitle>systemd-run</refentrytitle><manvolnum>1</manvolnum></citerefentry>
+    and PID 1 use to attach a PTY to a service. The broker listens on the
+    <filename>/run/systemd/io.systemd.PTYBroker</filename> socket.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Security</title>
+
+    <para>The interface is served by
+    <citerefentry><refentrytitle>systemd-ptybrokerd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/io.systemd.PTYBroker</filename> socket, which is world-connectable
+    (<constant>SocketMode=0666</constant>); a per-user instance is available as
+    <filename>%t/systemd/io.systemd.PTYBroker</filename>. Acquiring a PTY authenticates through the
+    polkit action <varname>io.systemd.PTYBroker.acquire-pty</varname>, or
+    <varname>io.systemd.PTYBroker.acquire-pty-with-shell</varname> when a shell backend is requested,
+    and interactive authentication is requested when the caller sets
+    <varname>allowInteractiveAuthentication</varname>. The matching polkit policy is installed with
+    the service.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.PTYBroker">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.PTYBroker
+
+<emphasis role="varlink-keyword">type</emphasis> FrontendType(
+	take,
+	null,
+	log
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BackendType(
+	take,
+	shell
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TerminalSettings(
+	envTERM: ?string,
+	envCOLORTERM: ?string,
+	envNO_COLOR: ?bool,
+	columns: ?int,
+	lines: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> WorkingDirectory(
+	path: ?string,
+	home: ?bool,
+	missingOK: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcessId(
+	pid: int,
+	pidfdId: ?int,
+	bootId: ?string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> AcquirePty(
+	frontendType: FrontendType,
+	backendType: BackendType,
+	name: ?string,
+	description: ?string,
+	tag: ?string,
+	user: ?string,
+	group: ?string,
+	workingDirectory: ?WorkingDirectory,
+	environment: ?[]string,
+	lightweight: ?bool,
+	commandLine: ?[]string,
+	viaShell: ?bool,
+	executable: ?string,
+	monitor: ?bool,
+	hangUpOnDisconnect: ?bool,
+	ignoreHangup: ?bool,
+	inBandResize: ?bool,
+	terminalSettings: ?TerminalSettings,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	name: string,
+	description: ?string,
+	frontendType: FrontendType,
+	backendType: BackendType,
+	tag: ?string,
+	frontendFileDescriptor: ?int,
+	backendFileDescriptor: ?int,
+	backendPath: string,
+	unit: ?string,
+	terminalSettings: ?TerminalSettings
+)
+
+<emphasis role="varlink-keyword">method</emphasis> EnrollPty(
+	frontendFileDescriptor: int,
+	frontendType: FrontendType,
+	backendPath: ?string,
+	name: ?string,
+	description: ?string,
+	tag: ?string,
+	monitor: ?bool,
+	hangUpOnDisconnect: ?bool,
+	ignoreHangup: ?bool,
+	inBandResize: ?bool,
+	terminalSettings: ?TerminalSettings,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	name: string,
+	description: ?string,
+	frontendType: FrontendType,
+	backendType: BackendType,
+	tag: ?string,
+	terminalSettings: ?TerminalSettings
+)
+
+<emphasis role="varlink-keyword">method</emphasis> MonitorPty(
+	name: string,
+	trackBufferLines: ?int,
+	hangUpOnDisconnect: ?bool,
+	inBandResize: ?bool,
+	terminalSettings: ?TerminalSettings,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	name: string,
+	description: ?string,
+	frontendType: FrontendType,
+	backendType: BackendType,
+	tag: ?string,
+	backendPath: ?string,
+	unit: ?string,
+	trackBuffer: ?[]string,
+	terminalSettings: ?TerminalSettings
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ConfigurePty(
+	name: string,
+	terminalSettings: ?TerminalSettings,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	terminalSettings: ?TerminalSettings
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListPty(
+	name: ?string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	name: string,
+	description: ?string,
+	frontendType: FrontendType,
+	backendType: BackendType,
+	tag: ?string,
+	backendPath: ?string,
+	unit: ?string,
+	owner: ?ProcessId,
+	ownerUID: ?int,
+	ownerGID: ?int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> HangUpPty(
+	name: string,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchPty()
+
+<emphasis role="varlink-keyword">error</emphasis> PtyExists()
+
+<emphasis role="varlink-keyword">error</emphasis> TooManyPtys()
+
+<emphasis role="varlink-keyword">error</emphasis> TooManyMonitors()
+
+<emphasis role="varlink-keyword">error</emphasis> TrackingNotEnabled()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <para generated="True"><emphasis>This interface is experimental.</emphasis></para>
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.PTYBroker"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="FrontendType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BackendType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TerminalSettings"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="WorkingDirectory"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcessId"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="AcquirePty()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="EnrollPty()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="MonitorPty()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ConfigurePty()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListPty()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="HangUpPty()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchPty"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="PtyExists"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="TooManyPtys"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="TooManyMonitors"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="TrackingNotEnabled"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>FrontendType</literal>: What to do with the PTY frontend.</para></listitem><listitem><para><literal>take</literal>: Return the file descriptor of the frontend side of the pty to the caller, do not keep a duplicate.</para></listitem><listitem><para><literal>null</literal>: Read any data received from the backend and send it to monitors, afterwards discard it</para></listitem><listitem><para><literal>log</literal>: Read any data received from the backend and write it to monitors and the logs</para></listitem><listitem><para><literal>BackendType</literal>: What to do with the PTY backend.</para></listitem><listitem><para><literal>take</literal>: Return the file descriptor of the backend side of the pty to the caller, do not keep a duplicate.</para></listitem><listitem><para><literal>shell</literal>: Invoke a shell on the backend side.</para></listitem><listitem><para><literal>TerminalSettings</literal>: Details about terminal settings.</para></listitem><listitem><para><literal>envTERM</literal>: Terminal type ($TERM)</para></listitem><listitem><para><literal>envCOLORTERM</literal>: Terminal type ($COLORTERM)</para></listitem><listitem><para><literal>envNO_COLOR</literal>: Whether $NO_COLOR is set to a non-empty value, i.e. color output shall be suppressed (see no-color.org)</para></listitem><listitem><para><literal>columns</literal>: Width (in character cell columns) for the pty</para></listitem><listitem><para><literal>lines</literal>: Height (in character cell lines) for the pty</para></listitem><listitem><para><literal>WorkingDirectory</literal>: The working directory of the shell.</para></listitem><listitem><para><literal>path</literal>: The path to the working directory. Mutually exclusive with 'home'</para></listitem><listitem><para><literal>home</literal>: If true, use the configured user's home directory as the working directory. Mutually exclusive with 'path'</para></listitem><listitem><para><literal>missingOK</literal>: Whether the path to the working directory is allowed to not exist</para></listitem><listitem><para><literal>ProcessId</literal>: An object for referencing UNIX processes</para></listitem><listitem><para><literal>pid</literal>: Numeric UNIX PID value</para></listitem><listitem><para><literal>pidfdId</literal>: 64bit inode number of pidfd if known</para></listitem><listitem><para><literal>bootId</literal>: Boot ID of the system the inode number belongs to</para></listitem><listitem><para><literal>AcquirePty()</literal>: Allocates a PTY pair, and configures what to do with each side.</para></listitem><listitem><para><literal>frontendType</literal>: What to do with the 'frontend' of the pty, also known as the pty 'master'</para></listitem><listitem><para><literal>backendType</literal>: What to do with the 'backend' of the pty, also known the pty 'slave'</para></listitem><listitem><para><literal>name</literal>: A unique name to identify the pty allocation with</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>user</literal>: For shell backend: user to run the shell as</para></listitem><listitem><para><literal>group</literal>: For shell backend: group to run the shell as</para></listitem><listitem><para><literal>workingDirectory</literal>: For shell backend: initial directory for the shell, either an absolute path or the home directory of the user</para></listitem><listitem><para><literal>environment</literal>: For shell backend: environment variables for the shell, as a list of assignments in the usual VAR=VALUE syntax</para></listitem><listitem><para><literal>lightweight</literal>: For shell backend: whether to allocate a 'lightweight' session</para></listitem><listitem><para><literal>commandLine</literal>: For shell backend: command line to invoke as main service process. If unset an interactive login shell is invoked.</para></listitem><listitem><para><literal>viaShell</literal>: For shell backend: whether to invoke the command line via the target user's native shell. Defaults to true. If false a command line must be specified, and is invoked directly.</para></listitem><listitem><para><literal>executable</literal>: For shell backend: absolute path of the binary to execute. Only valid if viaShell is false. If unset the first element of the command line is used, otherwise the first element of the command line is only passed as argv[0] (e.g. to request login shell semantics by prefixing it with a dash).</para></listitem><listitem><para><literal>monitor</literal>: Convert the connection into a monitor connection once done</para></listitem><listitem><para><literal>hangUpOnDisconnect</literal>: If true, hang up the pty once this monitor connection is disconnected. If null defaults to false.</para></listitem><listitem><para><literal>ignoreHangup</literal>: If true, a hangup of the backend side of the pty (e.g. because the last process having it open closed it, or called vhangup() on it) does not release the pty, since the backend might be reopened later. Only valid in combination with the monitor and hangUpOnDisconnect flags, as the monitor connection going away then defines the lifetime of the pty. If null defaults to false.</para></listitem><listitem><para><literal>inBandResize</literal>: If true, track the dimensions of the monitor's terminal via in-band window resize notifications (CSI 2048/48) on the monitor stream, and propagate the minimum dimensions of all monitors to the pty. Only valid in combination with the monitor flag. If null defaults to false.</para></listitem><listitem><para><literal>terminalSettings</literal>: Initial settings for the terminal</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>name</literal>: Selected name for the pty allocation</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>frontendType</literal>: The frontend type for this PTY</para></listitem><listitem><para><literal>backendType</literal>: The backend type for this PTY</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>frontendFileDescriptor</literal>: The index of the PTY frontend (i.e. 'master')</para></listitem><listitem><para><literal>backendFileDescriptor</literal>: The index of the PTY backend (i.e. 'slave')</para></listitem><listitem><para><literal>backendPath</literal>: The TTY path name of the allocate pseudo TTY</para></listitem><listitem><para><literal>unit</literal>: The name of the transient service unit that runs the shell or login on the PTY backend side.</para></listitem><listitem><para><literal>terminalSettings</literal>: Settled settings for the terminal</para></listitem><listitem><para><literal>EnrollPty()</literal>: Enrolls a pre-allocated PTY frontend (i.e. the master).</para></listitem><listitem><para><literal>frontendFileDescriptor</literal>: The index of the PTY frontend (i.e. 'master')</para></listitem><listitem><para><literal>frontendType</literal>: What to do with the 'frontend' of the pty, also known as the pty 'master'</para></listitem><listitem><para><literal>backendPath</literal>: The TTY path name of the pre-allocated pseudo TTY, if known and meaningful to the broker. Leave unset if the path only makes sense within the caller's namespace.</para></listitem><listitem><para><literal>name</literal>: A unique name to identify the pty allocation with</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>monitor</literal>: Convert the connection into a monitor connection once done</para></listitem><listitem><para><literal>hangUpOnDisconnect</literal>: If true, hang up the pty once this monitor connection is disconnected. If null defaults to false.</para></listitem><listitem><para><literal>ignoreHangup</literal>: If true, a hangup of the backend side of the pty (e.g. because the last process having it open closed it, or called vhangup() on it) does not release the pty, since the backend might be reopened later. Only valid in combination with the monitor and hangUpOnDisconnect flags, as the monitor connection going away then defines the lifetime of the pty. If null defaults to false.</para></listitem><listitem><para><literal>inBandResize</literal>: If true, track the dimensions of the monitor's terminal via in-band window resize notifications (CSI 2048/48) on the monitor stream, and propagate the minimum dimensions of all monitors to the pty. Only valid in combination with the monitor flag. If null defaults to false.</para></listitem><listitem><para><literal>terminalSettings</literal>: Initial settings for the terminal</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>name</literal>: Selected name for the pty allocation</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>frontendType</literal>: The frontend type for this PTY</para></listitem><listitem><para><literal>backendType</literal>: The backend type for this PTY</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>terminalSettings</literal>: Settled settings for the terminal</para></listitem><listitem><para><literal>MonitorPty()</literal>: Monitor frontend side of the pty.</para></listitem><listitem><para><literal>name</literal>: The name of the PTY allocation to connect to.</para></listitem><listitem><para><literal>trackBufferLines</literal>: How many lines of track buffer to return. If null defaults to 0.</para></listitem><listitem><para><literal>hangUpOnDisconnect</literal>: If true, hang up the pty once this monitor connection is disconnected. If null defaults to false.</para></listitem><listitem><para><literal>inBandResize</literal>: If true, track the dimensions of the monitor's terminal via in-band window resize notifications (CSI 2048/48) on the monitor stream, and propagate the minimum dimensions of all monitors to the pty. If null defaults to false.</para></listitem><listitem><para><literal>terminalSettings</literal>: New settings for the terminal (not that the environment based settings will not be propagated to the backend processes)</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>name</literal>: Name of the allocated PTY</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>frontendType</literal>: The frontend type for this PTY</para></listitem><listitem><para><literal>backendType</literal>: The backend type for this PTY</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>backendPath</literal>: The TTY path name of the allocate pseudo TTY</para></listitem><listitem><para><literal>unit</literal>: The unit backing the PTY if known</para></listitem><listitem><para><literal>trackBuffer</literal>: Current contents of the track buffer, line by line.</para></listitem><listitem><para><literal>terminalSettings</literal>: Settings for the terminal</para></listitem><listitem><para><literal>ConfigurePty()</literal>: Reconfigure pseudo terminal</para></listitem><listitem><para><literal>name</literal>: The name of the PTY allocation to reconfigure to.</para></listitem><listitem><para><literal>terminalSettings</literal>: New settings for the terminal (not that the environment based settings will not be propagated to the backend processes)</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>terminalSettings</literal>: Complete configured settings</para></listitem><listitem><para><literal>ListPty()</literal>: List allocated pseudo-terminals</para></listitem><listitem><para><literal>name</literal>: The name of the PTY allocation to list.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>name</literal>: Name of the allocated PTY</para></listitem><listitem><para><literal>description</literal>: A descriptive string to identify the pty allocation with (doesn't have to be unique)</para></listitem><listitem><para><literal>frontendType</literal>: The frontend type for this PTY</para></listitem><listitem><para><literal>backendType</literal>: The backend type for this PTY</para></listitem><listitem><para><literal>tag</literal>: The syslog 'tag' to use for this pseudo TTY output when connected to logging</para></listitem><listitem><para><literal>backendPath</literal>: The backend path for this PTY</para></listitem><listitem><para><literal>unit</literal>: The unit backing the PTY if known</para></listitem><listitem><para><literal>owner</literal>: The process of the client that allocated this PTY</para></listitem><listitem><para><literal>ownerUID</literal>: The UID of the client that allocated this PTY</para></listitem><listitem><para><literal>ownerGID</literal>: The GID of the client that allocated this PTY</para></listitem><listitem><para><literal>HangUpPty()</literal>: Hang up pseudo terminal</para></listitem><listitem><para><literal>name</literal>: Name of the allocated PTY to hang up</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>NoSuchPty</literal>: No PTY by the given name known</para></listitem><listitem><para><literal>PtyExists</literal>: A PTY by the given name already exists.</para></listitem><listitem><para><literal>TooManyPtys</literal>: Limit on number of PTYs reached.</para></listitem><listitem><para><literal>TooManyMonitors</literal>: Limit on number of monitors of a PTY reached.</para></listitem><listitem><para><literal>TrackingNotEnabled</literal>: Tracking of PTY state not enabled for specified PTY.</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.PTYBroker</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.PTYBroker.AcquirePty \
+    '{"frontendType": "take", "backendType": "take"}'</screen>
+    invokes its <function>AcquirePty()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.PTYBroker interface was added in version 263.</para><para><function>AcquirePty()</function>, <varname>BackendType</varname>, <function>ConfigurePty()</function>, <function>EnrollPty()</function>, <varname>FrontendType</varname>, <function>HangUpPty()</function>, <function>ListPty()</function>, <function>MonitorPty()</function>, <varname>NoSuchPty</varname>, <varname>ProcessId</varname>, <varname>PtyExists</varname>, <varname>TerminalSettings</varname>, <varname>TooManyMonitors</varname>, <varname>TooManyPtys</varname>, <varname>TrackingNotEnabled</varname>, and <varname>WorkingDirectory</varname> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
