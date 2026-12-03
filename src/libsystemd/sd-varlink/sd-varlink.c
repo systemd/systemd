@@ -117,9 +117,22 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
-        if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+        if (v->state == VARLINK_IDLE_SERVER && !v->current) {
+                assert(v->server);
+
+                if (json_stream_has_buffered_input(&v->stream))
+                        /* Without a current message, buffered input is the beginning of a message that
+                         * has not been received completely yet. The idle timeout always applies then,
+                         * so that peers can't keep the connection busy with incomplete input. */
+                        return JSON_STREAM_PHASE_IDLE_SERVER;
+
+                if (FLAGS_SET(v->server->flags, SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS))
+                        /* Idle timeout does not apply during JSON_STREAM_PHASE_READING,
+                         * so return that phase if it was requested to allow idle clients. */
+                        return JSON_STREAM_PHASE_READING;
+
+                return JSON_STREAM_PHASE_IDLE_SERVER;
+        }
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -773,6 +786,8 @@ static int varlink_write(sd_varlink *v) {
 }
 
 static int varlink_read(sd_varlink *v) {
+        int r;
+
         assert(v);
 
         if (!IN_SET(v->state, VARLINK_AWAITING_REPLY, VARLINK_AWAITING_REPLY_MORE, VARLINK_AWAITING_REPLY_UPGRADE, VARLINK_CALLING, VARLINK_COLLECTING, VARLINK_IDLE_SERVER))
@@ -780,7 +795,15 @@ static int varlink_read(sd_varlink *v) {
         if (v->current)
                 return 0;
 
-        return json_stream_read(&v->stream);
+        bool had_buffered_input = json_stream_has_buffered_input(&v->stream);
+
+        r = json_stream_read(&v->stream);
+        if (r > 0 && v->state == VARLINK_IDLE_SERVER && !had_buffered_input)
+                /* For servers, the beginning of a new message marks activity.
+                 * But, the complete message must be received within the idle timeout. */
+                json_stream_mark_activity(&v->stream);
+
+        return r;
 }
 
 static int varlink_parse_message(sd_varlink *v) {
@@ -3484,7 +3507,8 @@ _public_ int sd_varlink_server_new(sd_varlink_server **ret, sd_varlink_server_fl
                                  SD_VARLINK_SERVER_FD_PASSING_INPUT_STRICT|
                                  SD_VARLINK_SERVER_HANDLE_SIGINT|
                                  SD_VARLINK_SERVER_HANDLE_SIGTERM|
-                                 SD_VARLINK_SERVER_UPGRADABLE)) == 0, -EINVAL);
+                                 SD_VARLINK_SERVER_UPGRADABLE|
+                                 SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS)) == 0, -EINVAL);
 
         s = new(sd_varlink_server, 1);
         if (!s)
@@ -3786,6 +3810,7 @@ _public_ int sd_varlink_server_add_connection_pair(
         }
 
         varlink_set_state(v, VARLINK_IDLE_SERVER);
+        json_stream_mark_activity(&v->stream);
 
         (void) mark_varlink_socket(input_fd, /* path= */ NULL, "server");
 
