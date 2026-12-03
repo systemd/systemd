@@ -854,8 +854,9 @@ int machine_stop(Machine *m) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to stop machine unit: %s", bus_error_message(&error, r));
 
-                /* The stop job supersedes the start job if that is still pending. Fail a Register() call
-                 * waiting for the latter, or it would be answered with success once the stop job is done. */
+                /* The stop job supersedes the start job if that is still pending. Fail the calls waiting for
+                 * the latter, or they would be answered with success once the stop job is done. */
+                (void) machine_send_create_reply(m, &superseded);
                 (void) machine_send_create_varlink_reply(m, &superseded);
 
                 free_and_replace(m->scope_job, job);
