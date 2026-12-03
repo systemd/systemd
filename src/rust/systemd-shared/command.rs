@@ -25,7 +25,7 @@
 //! static VERBOSE: AtomicBool = AtomicBool::new(false);
 //!
 //! verbs! {
-//!     COMMAND { names: "systemd-foo\0", abstract_: "Frob the foo.", man_page: "systemd-foo.1" },
+//!     COMMAND { names: "systemd-foo\0", abstract_: "Frob the foo.", man_page: "systemd-foo(1)" },
 //!     VERB_DEFAULT_NOARG(verb_status, "status", "Show the status"),
 //!     VERB(verb_show, "show", "NAME…\0", 2, VERB_ANY, 0, "Show some names"),
 //!     VERB_COMMON_HELP_AUTO(),

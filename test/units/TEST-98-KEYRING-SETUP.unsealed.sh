@@ -10,7 +10,7 @@ set -o pipefail
 KEYRING_SETUP=/usr/lib/systemd/systemd-keyring-setup
 
 if [[ ! -x "$KEYRING_SETUP" ]]; then
-    echo "systemd-keyring-setup is not built (no Rust support), skipping"
+    echo "systemd-keyring-setup is not built, skipping"
     exit 77
 fi
 

@@ -380,6 +380,9 @@ CHANGES WITH 263 in spe:
           up at runtime from the exec search path instead of being
           hardcoded at build time.
 
+        * The systemd-stable repository has been archived. All supported stable
+          branches are now available in the main repo.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
@@ -1017,26 +1020,26 @@ CHANGES WITH 263 in spe:
         * A new service systemd-keyring-setup.service has been added that
           enrolls X.509 certificates into the kernel's .dm-verity, .fs-verity
           and .bpf keyrings early during boot, and seals the keyrings
-          afterwards. The certificates are read from the File Hierarchy for
-          the Verification of OS Artifacts (VOA), i.e. from /etc/voa/,
-          /run/voa/, /usr/local/share/voa/ and /usr/share/voa/, or may be
-          passed in as keyring-setup.* system credentials. This allows the
-          kernel to verify signed dm-verity volumes, fs-verity files and BPF
-          programs with certificates provided by the OS vendor or the local
-          administrator, without rebuilding the kernel or enrolling keys into
-          the firmware. Note that the kernel seals the .dm-verity and .bpf
-          keyrings while they are still empty, unless
-          dm_verity.keyring_unsealed=1 or bpf.keyring_unsealed=1 is specified
-          on the kernel command line, respectively. The service is enabled
-          statically whenever it is built, and is considered experimental for
-          now. See
-          systemd-keyring-setup.service(8) and
+          afterwards. The certificates are read from the File Hierarchy for the
+          Verification of OS Artifacts (VOA), i.e. from /etc/voa/, /run/voa/,
+          /usr/local/share/voa/ and /usr/share/voa/, or may be passed in as
+          keyring-setup.* system credentials. This allows the kernel to verify
+          signed dm-verity volumes, fs-verity files, and BPF programs with
+          certificates provided by the OS vendor or the local administrator,
+          without rebuilding the kernel or enrolling keys into the firmware.
+          Note that the kernel seals the .dm-verity and .bpf keyrings while
+          they are still empty, unless dm_verity.keyring_unsealed=1 or
+          bpf.keyring_unsealed=1 is specified on the kernel command line,
+          respectively. See systemd-keyring-setup.service(8) and
           https://uapi-group.org/specifications/specs/file_hierarchy_for_the_verification_of_os_artifacts/
           for details.
 
           systemd-keyring-setup is the first systemd component written in
           Rust, and is hence only built if Rust support is enabled with the
           new -Drust= build option.
+
+          The service is considered experimental for now. It is enabled by
+          default via presets, both on the host and in the initrd.
 
         Changes in systemd-cryptsetup and systemd-cryptenroll:
 
