@@ -6887,7 +6887,7 @@ int exec_invoke(
 
         /* Load a bunch of libraries we'll possibly need later, before we turn off dlopen() */
         (void) dlopen_bpf(LOG_DEBUG);
-        (void) dlopen_cryptsetup(LOG_DEBUG);
+        (void) dlopen_cryptsetup_with_logging(LOG_DEBUG);
         (void) dlopen_libmount(LOG_DEBUG);
         (void) dlopen_libseccomp(LOG_DEBUG);
         /* Needed for userspace verity verification fallback */

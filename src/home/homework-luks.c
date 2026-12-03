@@ -530,7 +530,7 @@ static int acquire_open_luks_device(
         assert(setup);
         assert(!setup->crypt_device);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -1302,7 +1302,7 @@ int home_setup_luks(
         assert(setup);
         assert(user_record_storage(h) == USER_LUKS);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -1608,7 +1608,7 @@ int home_activate_luks(
         assert(setup);
         assert(ret_home);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -2226,7 +2226,7 @@ int home_create_luks(
         if (r < 0)
                 return r;
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -3247,7 +3247,7 @@ int home_resize_luks(
         if (r < 0)
                 return r;
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -3711,7 +3711,7 @@ int home_passwd_luks(
         assert(user_record_storage(h) == USER_LUKS);
         assert(setup);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
