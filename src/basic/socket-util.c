@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include "alloc-util.h"
+#include "async.h"
 #include "errno-util.h"
 #include "escape.h"
 #include "fd-util.h"
@@ -1990,7 +1991,7 @@ int socket_get_cookie(int fd, uint64_t *ret) {
         return 0;
 }
 
-void cmsg_close_all(struct msghdr *mh) {
+void cmsg_close_all_full(struct msghdr *mh, bool close_async) {
         assert(mh);
 
         struct cmsghdr *cmsg;
@@ -1998,10 +1999,15 @@ void cmsg_close_all(struct msghdr *mh) {
                 if (cmsg->cmsg_level != SOL_SOCKET)
                         continue;
 
-                if (cmsg->cmsg_type == SCM_RIGHTS)
-                        close_many(CMSG_TYPED_DATA(cmsg, int),
-                                   (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int));
-                else if (cmsg->cmsg_type == SCM_PIDFD) {
+                if (cmsg->cmsg_type == SCM_RIGHTS) {
+                        const int *fds = CMSG_TYPED_DATA(cmsg, int);
+                        size_t n_fds = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+
+                        if (close_async)
+                                asynchronous_close_many(fds, n_fds);
+                        else
+                                close_many(fds, n_fds);
+                } else if (cmsg->cmsg_type == SCM_PIDFD) {
                         assert(cmsg->cmsg_len == CMSG_LEN(sizeof(int)));
                         safe_close(*CMSG_TYPED_DATA(cmsg, int));
                 }
