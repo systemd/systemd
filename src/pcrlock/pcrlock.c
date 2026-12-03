@@ -1601,10 +1601,21 @@ static int event_log_record_validate_hash_firmware(
                  * Note: we already checked the general validity of the UEFI_VARIABLE_DATA structure, hence
                  * no need to do so again. */
 
-                assert(record->firmware_payload_size >= offsetof(UEFI_VARIABLE_DATA, unicodeName));
-                skip = offsetof(UEFI_VARIABLE_DATA, unicodeName) + vdata->unicodeNameLength * 2;
+                if (record->event_payload_valid == EVENT_PAYLOAD_VALID_NO)
+                        return 1;
 
-                assert(record->firmware_payload_size >= skip);
+                if (record->firmware_payload_size < offsetof(UEFI_VARIABLE_DATA, unicodeName) ||
+                    vdata->unicodeNameLength > (record->firmware_payload_size - offsetof(UEFI_VARIABLE_DATA, unicodeName)) / 2) {
+                        log_debug("EFI variable payload malformed, marking invalid.");
+                        record->event_payload_valid = EVENT_PAYLOAD_VALID_NO;
+                        return 1;
+                }
+
+                skip = offsetof(UEFI_VARIABLE_DATA, unicodeName) +
+                        vdata->unicodeNameLength * 2;
+
+                assert(skip <= record->firmware_payload_size);
+
                 hdata = (const uint8_t*) record->firmware_payload + skip;
                 hsz = record->firmware_payload_size - skip;
                 strict = true;
