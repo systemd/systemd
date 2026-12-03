@@ -11,6 +11,7 @@ static void test_network_one(const char *ifname, const char *key, const char *va
         log_debug("/* %s(%s=%s) */", __func__, key, value);
 
         ASSERT_OK(parse_cmdline_item(key, value, &context));
+        context_finalize_bond_options(&context);
         ASSERT_NOT_NULL((network = network_get(&context, ifname)));
         ASSERT_OK(network_format(network, &output));
         ASSERT_STREQ(output, expected);
@@ -30,6 +31,7 @@ static void test_network_two(const char *ifname,
         ASSERT_OK(parse_cmdline_item(key2, value2, &context));
         context_finalize_bootif(&context);
         ASSERT_OK(context_merge_networks(&context));
+        context_finalize_bond_options(&context);
         ASSERT_NOT_NULL((network = network_get(&context, ifname)));
         ASSERT_OK(network_format(network, &output));
         ASSERT_STREQ(output, expected);
@@ -51,6 +53,7 @@ static void test_network_three(const char *ifname,
         ASSERT_OK(parse_cmdline_item(key3, value3, &context));
         context_finalize_bootif(&context);
         ASSERT_OK(context_merge_networks(&context));
+        context_finalize_bond_options(&context);
 
         network = network_get(&context, ifname);
         if (expected) {
@@ -465,6 +468,26 @@ TEST(network_generator) {
                          "\n[DHCP]\n"
                          );
 
+        test_network_one("eth0", "bond", "bond99:eth0,eth1:primary=eth0,primary=eth1,active_slave=eth0,active_slave=eth1",
+                         "[Match]\n"
+                         "Name=eth0\n"
+                         "\n[Link]\n"
+                         "\n[Network]\n"
+                         "Bond=bond99\n"
+                         "\n[DHCP]\n"
+                         );
+
+        test_network_one("eth1", "bond", "bond99:eth0,eth1:mode=active-backup,primary=eth1,active_slave=eth1",
+                         "[Match]\n"
+                         "Name=eth1\n"
+                         "\n[Link]\n"
+                         "\n[Network]\n"
+                         "Bond=bond99\n"
+                         "PrimarySlave=yes\n"
+                         "ActiveSlave=yes\n"
+                         "\n[DHCP]\n"
+                         );
+
         test_netdev_one("bridge99", "bridge", "bridge99:",
                         "[NetDev]\n"
                         "Kind=bridge\n"
@@ -483,11 +506,43 @@ TEST(network_generator) {
                         "Name=bond99\n"
                         );
 
-        test_netdev_one("bond99", "bond", "bond99::hogehoge:1530",
+        test_netdev_one("bond99", "bond", "bond99::mode=1,max_bonds=2:1530",
                         "[NetDev]\n"
                         "Kind=bond\n"
                         "Name=bond99\n"
                         "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "Mode=active-backup\n"
+                        );
+
+        test_netdev_one("bond99", "bond", "bond99:eth0:mode=1,ns_ip6_target=[fe80::1]:1530",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "Mode=active-backup\n"
+                        );
+
+        test_netdev_one("bond99", "bond",
+                        "bond99:eth0,eth1:mode=802.3ad,xmit_hash_policy=layer3+4,lacp_rate=1,miimon=100,"
+                        "arp_ip_target=192.168.0.1;192.168.0.2,arp_ip_target=192.168.0.3,all_slaves_active=1,lp_interval=3,"
+                        "peer_notif_delay=200,ad_actor_system=02-11-22-33-44-AA,primary=eth1",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "\n[Bond]\n"
+                        "Mode=802.3ad\n"
+                        "TransmitHashPolicy=layer3+4\n"
+                        "LACPTransmitRate=fast\n"
+                        "MIIMonitorSec=100ms\n"
+                        "ARPIPTargets=192.168.0.1\n"
+                        "ARPIPTargets=192.168.0.2\n"
+                        "ARPIPTargets=192.168.0.3\n"
+                        "AllSlavesActive=yes\n"
+                        "LearnPacketIntervalSec=3\n"
+                        "PeerNotifyDelaySec=200ms\n"
+                        "AdActorSystem=02:11:22:33:44:aa\n"
                         );
 
         test_netdev_one("bond99", "bond", "bond99:eth0,eth1::1530",
@@ -711,6 +766,80 @@ TEST(network_generator) {
                            "rd.bootif", "0",
                            /* expected= */ NULL
                            );
+}
+
+TEST(bond_options_invalid_value) {
+        test_netdev_one("bond99", "bond",
+                        "bond99:eth0:hogehoge,mode=,mode=bogus,mode=7,miimon=abc,arp_ip_target=192.168.0.1;192.168.0.256,"
+                        "ad_actor_system=02-11-22,"
+                        "primary=,primary=a/b,miimon=100:1530",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "ARPIPTargets=192.168.0.1\n"
+                        "MIIMonitorSec=100ms\n"
+                        );
+}
+
+TEST(bond_options_two_bonds) {
+        _cleanup_(context_clear) Context context = {};
+        Network *eth0, *eth2;
+
+        /* Slaves of another bond are ignored. */
+        ASSERT_OK(parse_cmdline_item("bond", "bond98:eth2:primary=eth2", &context));
+        ASSERT_OK(parse_cmdline_item("bond", "bond99:eth0:active_slave=eth2,primary=eth0", &context));
+        /* Including when moved to another bond. */
+        ASSERT_OK(parse_cmdline_item("bond", "bond97:eth0", &context));
+        context_finalize_bond_options(&context);
+
+        eth2 = ASSERT_NOT_NULL(network_get(&context, "eth2"));
+        ASSERT_TRUE(eth2->primary_slave);
+        ASSERT_FALSE(eth2->active_slave);
+        eth0 = ASSERT_NOT_NULL(network_get(&context, "eth0"));
+        ASSERT_FALSE(eth0->primary_slave);
+}
+
+TEST(bond_options_slave_specified_later) {
+        _cleanup_(context_clear) Context context = {};
+
+        ASSERT_OK(parse_cmdline_item("bond", "bond99:eth0:primary=eth1,active_slave=eth1", &context));
+        ASSERT_OK(parse_cmdline_item("bond", "bond99:eth1", &context));
+        context_finalize_bond_options(&context);
+
+        Network *network = ASSERT_NOT_NULL(network_get(&context, "eth1"));
+        ASSERT_TRUE(network->primary_slave);
+        ASSERT_TRUE(network->active_slave);
+}
+
+TEST(bond_options_slave_empty_or_invalid) {
+        _cleanup_(context_clear) Context context = {};
+
+        /* An empty value clears the previous one, an invalid one is ignored. */
+        ASSERT_OK(parse_cmdline_item("bond", "bond99:eth0,eth1:primary=eth1,primary=,active_slave=eth1,active_slave=a/b", &context));
+        context_finalize_bond_options(&context);
+
+        Network *network = ASSERT_NOT_NULL(network_get(&context, "eth1"));
+        ASSERT_FALSE(network->primary_slave);
+        ASSERT_TRUE(network->active_slave);
+}
+
+TEST(bond_options_primary_not_slave) {
+        _cleanup_(context_clear) Context context = {};
+
+        ASSERT_OK(parse_cmdline_item("bond", "bond99:eth0:primary=eth1,active_slave=eth1", &context));
+        context_finalize_bond_options(&context);
+        ASSERT_NULL(network_get(&context, "eth1"));
+        Network *network = ASSERT_NOT_NULL(network_get(&context, "eth0"));
+        ASSERT_FALSE(network->primary_slave);
+        ASSERT_FALSE(network->active_slave);
+}
+
+TEST(bond_options_invalid_syntax) {
+        _cleanup_(context_clear) Context context = {};
+
+        ASSERT_ERROR(parse_cmdline_item("bond", "bond99:eth0:ns_ip6_target=[fe80::1:1530", &context), EINVAL);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
