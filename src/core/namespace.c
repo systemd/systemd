@@ -1742,6 +1742,9 @@ static int mount_bpffs(const MountEntry *m, PidRef *pidref, int socket_fd, int e
         return 1;
 }
 
+/* Each CHASE_STEP resolves a symlink or a "..", this bounds both */
+#define FOLLOW_SYMLINK_STEPS_MAX 128U
+
 static int follow_symlink(
                 const char *root_directory,
                 MountEntry *m) {
@@ -1762,7 +1765,7 @@ static int follow_symlink(
         if (r > 0) /* Reached the end, nothing more to resolve */
                 return 1;
 
-        if (m->n_followed >= CHASE_MAX) /* put a boundary on things */
+        if (m->n_followed >= FOLLOW_SYMLINK_STEPS_MAX) /* put a boundary on things */
                 return log_debug_errno(SYNTHETIC_ERRNO(ELOOP),
                                        "Symlink loop on '%s'.",
                                        mount_entry_path(m));
