@@ -3471,7 +3471,7 @@ static int decrypt_partition(
         const char *source_node = m->decrypted_node ?: m->node;
         bool on_verity = !!m->decrypted_node;
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 
@@ -3837,7 +3837,7 @@ static int verity_partition(
                 return 0;
         }
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_with_logging(LOG_DEBUG);
         if (r < 0)
                 return r;
 

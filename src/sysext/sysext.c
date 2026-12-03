@@ -2649,7 +2649,7 @@ static int merge(const Context *c, Hashmap *images) {
 
         assert(c);
 
-        (void) dlopen_cryptsetup(LOG_DEBUG);
+        (void) dlopen_cryptsetup_with_logging(LOG_DEBUG);
         (void) dlopen_libblkid(LOG_DEBUG);
         (void) dlopen_libmount(LOG_DEBUG);
 

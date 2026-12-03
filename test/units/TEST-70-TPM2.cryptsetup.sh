@@ -47,7 +47,10 @@ at_exit() {
     fi
 
     rm -rf /tmp/dditest /tmp/dditest.mnt
-    rm -f /tmp/dditest.raw "${IMAGE:-}" "${PRIMARY:-}" /tmp/passphrase /tmp/pcr.dat /tmp/srk.pub /tmp/srk2.pub
+    rm -f /tmp/dditest.raw "${PRIMARY:-}" /tmp/passphrase /tmp/pcr.dat /tmp/srk.pub /tmp/srk2.pub
+    if [[ -n "${IMAGE:-}" ]]; then
+        rm -f "$IMAGE" "$IMAGE.luksdump.stdout" "$IMAGE.luksdump.stderr"
+    fi
 }
 
 trap at_exit EXIT
@@ -89,6 +92,14 @@ done
 if cryptsetup_has_token_plugin_support; then
     PIN=123456 systemd-cryptsetup attach test-volume "$IMAGE" - headless=1
     systemd-cryptsetup detach test-volume
+
+    # The plugin's dump callback must preserve cryptsetup's output callback. In particular, the token
+    # details and following sections such as Digests must all remain on stdout.
+    cryptsetup luksDump "$IMAGE" >"$IMAGE.luksdump.stdout" 2>"$IMAGE.luksdump.stderr"
+    grep '^Tokens:$' "$IMAGE.luksdump.stdout" >/dev/null
+    grep 'tpm2-pcr-bank:' "$IMAGE.luksdump.stdout" >/dev/null
+    grep '^Digests:$' "$IMAGE.luksdump.stdout" >/dev/null
+    test ! -s "$IMAGE.luksdump.stderr"
 
     # Check failure with wrong PIN
     for _ in {0..3}; do
