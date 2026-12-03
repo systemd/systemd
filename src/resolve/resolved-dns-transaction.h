@@ -156,6 +156,7 @@ int dns_transaction_stream_new(
 
 int dns_transaction_go(DnsTransaction *t);
 
+int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p);
 void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted);
 void dns_transaction_complete(DnsTransaction *t, DnsTransactionState state);
 

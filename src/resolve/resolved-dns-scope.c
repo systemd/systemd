@@ -203,6 +203,34 @@ unsigned dns_scope_get_n_dns_servers(DnsScope *s) {
                 return s->manager->n_dns_servers;
 }
 
+unsigned dns_scope_get_n_active_dns_servers(DnsScope *s, DnsServer *server) {
+        assert(s);
+
+        if (s->protocol != DNS_PROTOCOL_DNS)
+                return 0;
+
+        if (s->link) {
+                assert(!s->delegate);
+                return s->link->n_dns_servers;
+        }
+        if (s->delegate)
+                return s->delegate->n_dns_servers;
+
+        /* On the global scope, Manager.n_dns_servers counts both main and fallback servers,
+         * while manager_next_dns_server() only cycles within whichever list is active (and
+         * manager_get_dns_server() skips our own stub listeners). */
+        DnsServer *head = server && dns_server_is_fallback(server)
+                        ? s->manager->fallback_dns_servers
+                        : (s->manager->dns_servers ?: s->manager->fallback_dns_servers);
+        unsigned n = 0;
+
+        LIST_FOREACH(servers, i, head)
+                if (!manager_server_is_stub(s->manager, i))
+                        n++;
+
+        return n;
+}
+
 void dns_scope_next_dns_server(DnsScope *s, DnsServer *if_current) {
         assert(s);
 
