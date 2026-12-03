@@ -33,7 +33,13 @@ executables += [
         },
         libexec_template + {
                 'name' : 'systemd-report-cgroup',
-                'sources' : files('report-cgroup.c'),
+                'sources' : files(
+                        'report-cgroup.c',
+                        'report-cgroup-cpu.c',
+                        'report-cgroup-io.c',
+                        'report-cgroup-memory.c',
+                        'report-cgroup-tasks.c',
+                ),
                 'export' : files('report-cgroup-pressure.c'),
                 'import' : ['systemd-report-basic'],
         },
