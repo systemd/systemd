@@ -328,6 +328,23 @@ TEST(base64_append) {
         _cleanup_free_ char *buf = NULL;
         size_t len = 0;
 
+        len = ASSERT_OK(base64_append(&buf, /* plen= */ 0, "f", 1, /* indent= */ 0, 1));
+        ASSERT_EQ((size_t) len, strlen_ptr(buf));
+        ASSERT_STREQ(buf, "Z\n g\n =\n =");
+        buf = mfree(buf);
+
+        len = ASSERT_OK(base64_append(&buf, /* plen= */ 0, "f", 1, 8, 8));
+        ASSERT_EQ((size_t) len, strlen_ptr(buf));
+        ASSERT_STREQ(buf, "Z\n        g\n        =\n        =");
+        buf = mfree(buf);
+
+        ASSERT_NOT_NULL(buf = strdup("ab"));
+        len = ASSERT_OK(base64_append(&buf, 2, "f", 1, 8, 8));
+        ASSERT_EQ((size_t) len, strlen_ptr(buf));
+        ASSERT_STREQ(buf, "ab\n        Z\n        g\n        =\n        =");
+        buf = mfree(buf);
+        len = 0;
+
         test_base64_append_one(&buf, &len, "", /* expected= */ NULL);
         test_base64_append_one(&buf, &len, "f",
                                "Zg==");
