@@ -482,6 +482,103 @@ TEST(bus_unknown_field_array_skip) {
         ASSERT_ERROR(parse_message_with_unknown_field(field, 50, &m), EBADMSG);
 }
 
+TEST(bus_unknown_field_struct_skip) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        uint8_t field[40] = {};
+        uint32_t v;
+
+        /* Unknown header fields containing structs must be skipped as a whole, so that the fields
+         * following them are parsed correctly. */
+
+        /* A struct, offsets relative to the start of the field:
+         *  0: code 0xFE, signature "(yu)"
+         *  7: padding to the 8-byte struct alignment
+         *  8: byte
+         * 12: uint32
+         * 16: end */
+        memcpy(field, (const uint8_t[]) { 0xFE, 4, '(', 'y', 'u', ')', '\0' }, 7);
+        field[8] = 0x42;
+        v = 0xdeadbeef;
+        memcpy(field + 12, &v, sizeof(v));
+
+        ASSERT_OK(parse_message_with_unknown_field(field, 16, &m));
+        ASSERT_STREQ(sd_bus_message_get_path(m), "/");
+        ASSERT_STREQ(sd_bus_message_get_member(m), "Foo");
+        m = sd_bus_message_unref(m);
+
+        /* Non-zero padding in front of the struct must be refused */
+        field[7] = 1;
+        ASSERT_ERROR(parse_message_with_unknown_field(field, 16, &m), EBADMSG);
+
+        /* Nested structs, with a member following the inner one, offsets relative to the start of
+         * the field:
+         *  0: code 0xFE, signature "(y(yu)u)"
+         * 11: padding to the 8-byte struct alignment
+         * 16: byte
+         * 17: padding to the 8-byte struct alignment
+         * 24: byte
+         * 28: uint32
+         * 32: uint32
+         * 36: end */
+        zero(field);
+        memcpy(field, (const uint8_t[]) { 0xFE, 8, '(', 'y', '(', 'y', 'u', ')', 'u', ')', '\0' }, 11);
+        field[16] = 0x42;
+        field[24] = 0x42;
+        v = 0xdeadbeef;
+        memcpy(field + 28, &v, sizeof(v));
+        memcpy(field + 32, &v, sizeof(v));
+
+        ASSERT_OK(parse_message_with_unknown_field(field, 36, &m));
+        ASSERT_STREQ(sd_bus_message_get_path(m), "/");
+        ASSERT_STREQ(sd_bus_message_get_member(m), "Foo");
+        m = sd_bus_message_unref(m);
+
+        /* Dict entries are only valid as array elements, a bare one must be refused. The same data
+         * is accepted with a struct signature, hence only the signature can cause the refusal.
+         * Offsets relative to the start of the field:
+         *  0: code 0xFE, signature "(su)", then "{su}"
+         *  7: padding to the 8-byte struct or dict entry alignment
+         *  8: string "a"
+         * 16: uint32
+         * 20: end */
+        zero(field);
+        memcpy(field, (const uint8_t[]) { 0xFE, 4, '(', 's', 'u', ')', '\0' }, 7);
+        v = 1;
+        memcpy(field + 8, &v, sizeof(v));
+        memcpy(field + 12, "a", 2);
+        v = 0xdeadbeef;
+        memcpy(field + 16, &v, sizeof(v));
+
+        ASSERT_OK(parse_message_with_unknown_field(field, 20, &m));
+        m = sd_bus_message_unref(m);
+
+        field[2] = '{';
+        field[5] = '}';
+        ASSERT_ERROR(parse_message_with_unknown_field(field, 20, &m), EBADMSG);
+
+        /* The same when the bare dict entry is the contents of a nested variant:
+         *  0: code 0xFE, signature "v"
+         *  4: variant signature "(su)", then "{su}"
+         * 10: padding to the 8-byte struct or dict entry alignment
+         * 16: string "a"
+         * 24: uint32
+         * 28: end */
+        zero(field);
+        memcpy(field, (const uint8_t[]) { 0xFE, 1, 'v', '\0', 4, '(', 's', 'u', ')', '\0' }, 10);
+        v = 1;
+        memcpy(field + 16, &v, sizeof(v));
+        memcpy(field + 20, "a", 2);
+        v = 0xdeadbeef;
+        memcpy(field + 24, &v, sizeof(v));
+
+        ASSERT_OK(parse_message_with_unknown_field(field, 28, &m));
+        m = sd_bus_message_unref(m);
+
+        field[5] = '{';
+        field[8] = '}';
+        ASSERT_ERROR(parse_message_with_unknown_field(field, 28, &m), EBADMSG);
+}
+
 TEST(bus_label_escape) {
         test_bus_label_escape_one("foo123bar", "foo123bar");
         test_bus_label_escape_one("foo.bar", "foo_2ebar");
