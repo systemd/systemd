@@ -679,6 +679,17 @@ bool is_fs_type(const struct statfs *s, statfs_f_type_t magic_value) {
         return F_TYPE_EQUAL(s->f_type, magic_value);
 }
 
+bool _is_fs_types(const struct statfs *s, const statfs_f_type_t magic_values[], size_t n_magic_values) {
+        assert(s);
+        assert(magic_values || n_magic_values == 0);
+
+        FOREACH_ARRAY(m, magic_values, n_magic_values)
+                if (is_fs_type(s, *m))
+                        return true;
+
+        return false;
+}
+
 int is_fs_type_at(int dir_fd, const char *path, statfs_f_type_t magic_value) {
         int r;
 
