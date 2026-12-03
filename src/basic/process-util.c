@@ -867,17 +867,13 @@ int pidref_has_sigblk(const PidRef *pidref, int sig) {
 
 /*
  * Return values:
- * < 0 : pidref_wait_for_terminate() failed to get the state of the
- *       process, the process was terminated by a signal, or
- *       failed for an unknown reason.
+ * -EPROTO : The process was terminated by a signal.
+ * Other negative values indicate a wait failure or an unexpected child status.
  * >=0 : The process terminated normally, and its exit code is
  *       returned.
  *
  * That is, success is indicated by a return value of zero, and an
  * error is indicated by a non-zero value.
- *
- * A warning is emitted if the process terminates abnormally,
- * and also if it returns non-zero unless check_exit_code is true.
  */
 int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFlags flags) {
         int r;
@@ -902,8 +898,11 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
 
         siginfo_t status;
         r = pidref_wait_for_terminate(pidref, &status);
-        if (r < 0)
-                return log_full_errno(prio, r, "Failed to wait for '%s': %m", strna(name));
+        if (r < 0) {
+                log_full_errno(prio, r, "Failed to wait for '%s': %m", strna(name));
+                /* Reserve -EPROTO for confirmed signal exits. */
+                return r == -EPROTO ? -EUCLEAN : r;
+        }
 
         if (status.si_code == CLD_EXITED) {
                 if (status.si_status != EXIT_SUCCESS)
@@ -918,7 +917,7 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
                 return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
                                       "'%s' terminated by signal %s.", strna(name), signal_to_string(status.si_status));
 
-        return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
+        return log_full_errno(prio, SYNTHETIC_ERRNO(EUCLEAN),
                               "'%s' failed due to unknown reason.", strna(name));
 }
 
