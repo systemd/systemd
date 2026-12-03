@@ -923,7 +923,7 @@ int machine_send_signal(Machine *m, const char *signal_name) {
                         "so", m->name, p);
 }
 
-int machine_send_create_reply(Machine *m, sd_bus_error *error) {
+int machine_send_create_reply(Machine *m, const sd_bus_error *error) {
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
         _cleanup_free_ char *p = NULL;
 
