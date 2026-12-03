@@ -71,8 +71,7 @@ static int specifier_last_component_unescaped(char specifier, const void *data, 
         r = specifier_last_component(specifier, data, root, userdata, &p);
         if (r < 0)
                 return r;
-
-        return unit_name_unescape(p, ret);
+        return unit_name_unescape(strempty(p), ret);
 }
 
 static int specifier_filename(char specifier, const void *data, const char *root, const void *userdata, char **ret) {
