@@ -428,6 +428,8 @@ int manager_setup_varlink_server(Manager *m) {
                 return log_debug_errno(r, "Failed to allocate Varlink server: %m");
 
         (void) sd_varlink_server_set_description(s, "varlink-api");
+        /* Closing a caller-supplied fd may block in the caller's filesystem. */
+        varlink_server_set_close_async(s, /* close_async= */ true);
 
         r = sd_varlink_server_add_interface_many(
                         s,
