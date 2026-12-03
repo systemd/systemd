@@ -96,7 +96,7 @@ int mkdir(const char _unused_ *path, mode_t _unused_ mode) {
 }
 
 void *mmap(void _unused_ *addr, size_t _unused_ length, int _unused_ prot,
-	   int _unused_ flags, int _unused_ fd, off_t _unused_ offset) {
+        int _unused_ flags, int _unused_ fd, off_t _unused_ offset) {
         return (void *) -1; /* MAP_FAILED */
 }
 

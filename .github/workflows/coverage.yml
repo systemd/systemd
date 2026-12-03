@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   coverage:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: >
       github.event_name != 'pull_request_target' && github.repository == 'systemd/systemd'
 
@@ -126,7 +126,7 @@ jobs:
           # of failed tests.
           sudo --preserve-env mkosi box -- \
             env \
-            TEST_RUNNER="ubuntu-$(. /etc/os-release && echo ${VERSION_ID%%.*})" \
+            TEST_RUNNER=ubuntu-24.04 \
             meson test \
             -C build \
             --no-rebuild \
