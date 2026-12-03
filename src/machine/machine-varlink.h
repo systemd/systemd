@@ -18,6 +18,7 @@
 #define VARLINK_ERROR_MACHINE_NO_SUCH_GROUP             "io.systemd.Machine.NoSuchGroup"
 #define VARLINK_ERROR_MACHINE_USER_IN_HOST_RANGE        "io.systemd.Machine.UserInHostRange"
 #define VARLINK_ERROR_MACHINE_GROUP_IN_HOST_RANGE       "io.systemd.Machine.GroupInHostRange"
+#define VARLINK_ERROR_MACHINE_UNIT_ALLOCATION_FAILED    "io.systemd.Machine.UnitAllocationFailed"
 
 #define VARLINK_DISPATCH_MACHINE_LOOKUP_FIELDS(t) {                     \
                 .name = "name",                                         \
@@ -33,6 +34,10 @@
         }
 
 int lookup_machine_by_name_or_pidref(sd_varlink *link, Manager *manager, const char *machine_name, const PidRef *pidref, Machine **ret_machine);
+
+/* Answer a Register() call still waiting for the machine's unit to start: with UnitAllocationFailed if 'error'
+ * is set, else with success. No-op if no call is waiting. */
+int machine_send_create_varlink_reply(Machine *m, const sd_bus_error *error);
 
 int vl_method_register(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
 int vl_method_unregister_internal(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
