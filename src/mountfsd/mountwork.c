@@ -1386,11 +1386,19 @@ static int vl_method_make_directory(
         if (r < 0)
                 return log_debug_errno(r, "Failed to get client UID: %m");
 
-        struct stat parent_stat;
-        if (fstat(parent_fd, &parent_stat) < 0)
-                return log_debug_errno(errno, "Failed to fstat parent directory fd: %m");
+        struct statx parent_stx;
+        r = xstatx_full(parent_fd,
+                        /* path= */ NULL,
+                        AT_EMPTY_PATH,
+                        /* xstatx_flags= */ XSTATX_MNT_ID_BEST,
+                        /* mandatory_mask= */ STATX_TYPE|STATX_UID,
+                        /* optional_mask= */ 0,
+                        /* mandatory_attributes= */ 0,
+                        &parent_stx);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to statx() parent directory fd: %m");
 
-        r = stat_verify_directory(&parent_stat);
+        r = statx_verify_directory(&parent_stx);
         if (r < 0)
                 return r;
 
@@ -1411,7 +1419,7 @@ static int vl_method_make_directory(
 
         const char *polkit_action;
         PolkitFlags polkit_flags;
-        if (parent_stat.st_uid != peer_uid) {
+        if (parent_stx.stx_uid != peer_uid) {
                 polkit_action = "io.systemd.mount-file-system.make-directory-untrusted";
                 polkit_flags = 0;
         } else {
@@ -1439,6 +1447,28 @@ static int vl_method_make_directory(
         _cleanup_close_ int fd = open_mkdir_at(parent_fd, t, /* flags= */ 0, p.mode);
         if (fd < 0)
                 return fd;
+
+        struct statx new_stx;
+        r = xstatx_full(fd,
+                        /* path= */ NULL,
+                        AT_EMPTY_PATH,
+                        /* xstatx_flags= */ XSTATX_MNT_ID_BEST,
+                        /* mandatory_mask= */ 0,
+                        /* optional_mask= */ 0,
+                        /* mandatory_attributes= */ 0,
+                        &new_stx);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to statx() new directory fd: %m");
+                goto fail;
+        }
+
+        r = statx_mount_same(&parent_stx, &new_stx);
+        if (r <= 0) {
+                if (r == 0)
+                        r = -EXDEV;
+
+                goto fail;
+        }
 
         r = RET_NERRNO(fchmod(fd, p.mode)); /* Set mode explicitly, as paranoia regarding umask games */
         if (r < 0)
