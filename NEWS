@@ -1205,6 +1205,15 @@ CHANGES WITH 263 in spe:
           ConditionCPUFeature= on x86 and arm64 and shows which features the
           local CPU supports.
 
+        * systemd-sleep no longer falls back to the next entry of
+          SuspendState= (by default "mem standby freeze") when the kernel
+          accepted a state but then aborted or failed to enter it, for
+          example because a wakeup event was pending or a driver refused to
+          suspend. Previously this could silently put a system into s2idle
+          right after a failed S3 suspend. The remaining entries are now
+          only tried if the kernel rejects a state as unsupported, and an
+          aborted suspend is reported as a failure of the sleep operation.
+
         Contributions from: 9Lukas5, Achill Gilgenast, Adrian Reber,
         Adrian Vovk, Alberto Planas, Alexandru N. Onea, Alonso Matos,
         Alvaro Leiva Geisse, Amogh Gurudatta, Andrew Halaney, Ankit Paudel,

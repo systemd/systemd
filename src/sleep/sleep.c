@@ -180,7 +180,23 @@ static int write_state(int fd, char * const *states) {
                         return 0;
                 }
 
-                RET_GATHER(r, log_debug_errno(k, "Failed to write '%s' to /sys/power/state: %m", *state));
+                /* The kernel's PM core rejects a state it does not recognize or support with EINVAL (or
+                 * ENOSYS if suspend support is compiled out), and refuses with EPERM if the state is valid
+                 * but may not be entered right now (e.g. because CXL memory is active). It does so before
+                 * freezing any tasks or suspending any devices, hence only in these cases does it make sense
+                 * to fall back to the next configured state. As far as we can tell from the error code, any
+                 * other error means the kernel actually attempted to enter the sleep state and the
+                 * transition was aborted or failed (e.g. EBUSY because a wakeup event was pending, or a
+                 * driver refused to suspend). The system has effectively already resumed at this point, so
+                 * trying a different, typically shallower, state (e.g. s2idle after a failed S3) would not
+                 * do what the user asked for and would merely hide the failure. See
+                 * https://github.com/systemd/systemd/issues/25151 for details. */
+                if (!IN_SET(k, -EINVAL, -EPERM) && !ERRNO_IS_NEG_NOT_SUPPORTED(k))
+                        return log_debug_errno(k, "Failed to enter sleep state '%s', not trying any other states: %m",
+                                               *state);
+
+                RET_GATHER(r, log_debug_errno(k, "Sleep state '%s' is not supported by the kernel, trying next one: %m",
+                                              *state));
         }
 
         return r;
