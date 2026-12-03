@@ -654,6 +654,29 @@ TEST(pidref_safe_fork) {
                 ASSERT_NE(pid, getpid_cached());
 }
 
+TEST(wait_ignore_signal) {
+        FOREACH_ELEMENT(flags, ((const WaitFlags[]) { 0, WAIT_IGNORE_SIGNAL })) {
+                _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
+                int r;
+
+                r = pidref_safe_fork("(test-signal)", FORK_RESET_SIGNALS | FORK_DEATHSIG_SIGTERM, &child);
+                ASSERT_OK(r);
+                if (r == 0) {
+                        ASSERT_OK_ERRNO(raise(SIGTERM));
+                        _exit(EXIT_FAILURE);
+                }
+
+                r = pidref_wait_for_terminate_and_check("(test-signal)", &child, *flags);
+                if (FLAGS_SET(*flags, WAIT_IGNORE_SIGNAL))
+                        ASSERT_OK_ZERO(r);
+                else
+                        ASSERT_ERROR(r, EPROTO);
+
+                /* A second wait must still fail, even when ignoring signal termination. */
+                ASSERT_ERROR(pidref_wait_for_terminate_and_check("(test-signal)", &child, *flags), ECHILD);
+        }
+}
+
 TEST(pid_to_ptr) {
         ASSERT_EQ(PTR_TO_PID(NULL), 0);
         ASSERT_NULL(PID_TO_PTR(/* pid= */ 0));

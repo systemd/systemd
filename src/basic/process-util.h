@@ -63,6 +63,7 @@ static inline bool SIGINFO_CODE_IS_DEAD(int code) {
 typedef enum WaitFlags {
         WAIT_LOG_ABNORMAL             = 1 << 0,
         WAIT_LOG_NON_ZERO_EXIT_STATUS = 1 << 1,
+        WAIT_IGNORE_SIGNAL            = 1 << 2,
 
         /* A shortcut for requesting the most complete logging */
         WAIT_LOG = WAIT_LOG_ABNORMAL|WAIT_LOG_NON_ZERO_EXIT_STATUS,

@@ -422,6 +422,29 @@ TEST(error_catching) {
         ASSERT_OK_EQ(r, 42);
 }
 
+TEST(parallel_ignore_signal) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+
+        ASSERT_OK(mkdtemp_malloc(NULL, &tmpdir));
+
+        const char *signaled = strjoina(tmpdir, "/10-signaled");
+        const char *peer = strjoina(tmpdir, "/20-peer");
+
+        ASSERT_OK(write_string_file(signaled, "#!/bin/sh\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file(peer, "#!/bin/sh\nsleep 0.3\nprintf done > \"$0\".completed\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(chmod(signaled, 0755));
+        ASSERT_OK_ERRNO(chmod(peer, 0755));
+
+        if (access(signaled, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+                return;
+
+        /* Use execute_strv() so the peer's output is never picked up as an executable. */
+        ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(signaled, peer), /* root= */ NULL,
+                                    DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                    /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+        ASSERT_OK_ERRNO(access(strjoina(peer, ".completed"), F_OK));
+}
+
 TEST(exec_command_flags_from_strv) {
         ExecCommandFlags flags = 0;
         char **valid_strv = STRV_MAKE("no-env-expand", "no-setuid", "ignore-failure");
