@@ -15,3 +15,7 @@ void log_shutdown_caller(const PidRef *caller, const char *method);
 int manager_verify_shutdown_creds(Manager *m, sd_bus_message *message, sd_varlink *link, const HandleActionData *a, uint64_t flags, sd_bus_error *error);
 
 void manager_reset_scheduled_shutdown(Manager *m);
+
+void manager_prepare_offline_update(Manager *m, const HandleActionData *a, uint64_t flags);
+const char* manager_arm_offline_update(Manager *m, const HandleActionData *a);
+void manager_reset_offline_update(Manager *m, bool remove_trigger);
