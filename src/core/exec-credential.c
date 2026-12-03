@@ -592,7 +592,7 @@ static int load_credential_glob(
                 if (!j)
                         return -ENOMEM;
 
-                r = safe_glob(j, /* flags= */ 0, &paths);
+                r = safe_glob(j, GLOB_NOESCAPE, &paths);
                 if (r == -ENOENT)
                         continue;
                 if (r < 0)
@@ -609,8 +609,12 @@ static int load_credential_glob(
 
                         if (ic->rename) {
                                 _cleanup_free_ char *renamed = NULL;
+                                size_t skip;
 
-                                renamed = strjoin(ic->rename, fn + strlen(ic->glob) - !!endswith(ic->glob, "*"));
+                                skip = strlen(ic->glob) - !!endswith(ic->glob, "*");
+                                assert(strlen(fn) >= skip);
+
+                                renamed = strjoin(ic->rename, fn + skip);
                                 if (!renamed)
                                         return log_oom_debug();
 
