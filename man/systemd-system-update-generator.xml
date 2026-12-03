@@ -35,6 +35,13 @@
     <citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry>.
     </para>
 
+    <para>If <filename>/etc/system-update</filename> is a regular file, as written by
+    <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    for registered updates, or <filename>/run/systemd/system-update.state</filename> exists, the generator also
+    sets <varname>SuccessAction=</varname> and <varname>FailureAction=</varname> of
+    <filename>system-update-cleanup.service</filename> to the operation recorded in its
+    <varname>ACTION=</varname> field.</para>
+
     <para><filename>systemd-system-update-generator</filename> implements
     <citerefentry><refentrytitle>systemd.generator</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
   </refsect1>
@@ -44,6 +51,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd.special</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 
