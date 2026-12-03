@@ -591,6 +591,8 @@ option('sbat-distro-version', type : 'string',
        description : 'SBAT distribution package version, e.g. 248-7.fc34')
 option('sbat-distro-url', type : 'string',
        description : 'SBAT distribution URL, e.g. https://src.fedoraproject.org/rpms/systemd')
+option('efi-secondary-arch', type : 'feature',
+       description : 'Build for secondary EFI architecture too')
 option('efi-color-normal', type : 'string', value : 'lightgray,black',
        description : 'general boot loader color in "foreground,background" form, see constants from eficon.h')
 option('efi-color-entry', type : 'string', value : 'lightgray,black',
