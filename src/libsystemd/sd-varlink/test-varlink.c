@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -3464,6 +3465,34 @@ TEST(connection_id) {
 
         ASSERT_OK(sd_varlink_get_connection_id(v, &id));
         ASSERT_STREQ(id, saved_id);
+}
+
+TEST(exec_exit_timeout) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_(sd_varlink_unrefp) sd_varlink *v = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/varlink-test-XXXXXX", &tmpdir));
+        _cleanup_free_ char *marker = ASSERT_NOT_NULL(path_join(tmpdir, "marker"));
+
+        /* The child reads until the connection is closed, and then takes a while to exit. It must not be
+         * killed before it creates the marker file. */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC", "30s", /* overwrite= */ true));
+        ASSERT_OK(sd_varlink_connect_exec(
+                        &v, "/bin/sh",
+                        STRV_MAKE("/bin/sh", "-c", "cat <&3 >/dev/null; sleep 0.5; touch \"$1\"", "sh", marker)));
+        ASSERT_OK(sd_varlink_close(v));
+        v = sd_varlink_unref(v);
+        ASSERT_OK_ERRNO(access(marker, F_OK));
+
+        /* The child does not exit on its own, hence it is terminated after the timeout. */
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC", "100ms", /* overwrite= */ true));
+        usec_t start = now(CLOCK_MONOTONIC);
+        ASSERT_OK(sd_varlink_connect_exec(&v, "/bin/sh", STRV_MAKE("/bin/sh", "-c", "exec sleep infinity")));
+        ASSERT_OK(sd_varlink_close(v));
+        v = sd_varlink_unref(v);
+        ASSERT_GE(usec_sub_unsigned(now(CLOCK_MONOTONIC), start), 100 * USEC_PER_MSEC);
+
+        ASSERT_OK_ERRNO(unsetenv("SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC"));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
