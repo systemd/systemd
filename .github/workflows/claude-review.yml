@@ -240,6 +240,7 @@ jobs:
           fetch-depth: 0
           path: source
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
 
       - name: Check out pull request
         working-directory: source
