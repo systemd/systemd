@@ -789,22 +789,33 @@ static int setup_wall_message_timer(Manager *m, sd_varlink *link) {
         return manager_setup_wall_message_timer(m);
 }
 
+typedef struct ShutdownParameters {
+        int skip_inhibitors;
+        int apply_offline_update;
+} ShutdownParameters;
+
 static int manager_do_shutdown_action(sd_varlink *link, sd_json_variant *parameters, HandleAction action) {
         Manager *m = ASSERT_PTR(sd_varlink_get_userdata(link));
-        int skip_inhibitors = -1;
+        ShutdownParameters p = {
+                .skip_inhibitors = -1,
+                .apply_offline_update = -1,
+        };
         int r;
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "skipInhibitors", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate, 0, 0 },
+                { "skipInhibitors",     SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate, offsetof(ShutdownParameters, skip_inhibitors),      0 },
+                { "applyOfflineUpdate", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate, offsetof(ShutdownParameters, apply_offline_update), 0 },
                 VARLINK_DISPATCH_POLKIT_FIELD,
                 {}
         };
 
-        r = sd_varlink_dispatch(link, parameters, dispatch_table, &skip_inhibitors);
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, &p);
         if (r != 0)
                 return r;
 
-        uint64_t flags = skip_inhibitors > 0 ? SD_LOGIND_SKIP_INHIBITORS : 0;
+        uint64_t flags = 0;
+        SET_FLAG(flags, SD_LOGIND_SKIP_INHIBITORS, p.skip_inhibitors > 0);
+        SET_FLAG(flags, SD_LOGIND_APPLY_OFFLINE_UPDATE, p.apply_offline_update > 0);
 
         const HandleActionData *a = handle_action_lookup(action);
         assert(a);
@@ -824,7 +835,7 @@ static int manager_do_shutdown_action(sd_varlink *link, sd_json_variant *paramet
                 return sd_varlink_error(link, "io.systemd.Shutdown.AlreadyInProgress", /* parameters= */ NULL);
 
         _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
-        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, &error);
+        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, flags, &error);
         if (r < 0) {
                 log_warning_errno(r, "Failed to execute %s: %s",
                                   handle_action_to_string(action),
