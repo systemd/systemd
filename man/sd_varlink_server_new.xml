@@ -102,6 +102,15 @@
 
       <listitem><para><constant>SD_VARLINK_SERVER_HANDLE_SIGTERM</constant>: similar, but does the same for
       <constant>SIGTERM</constant>.</para></listitem>
+
+      <listitem><para><constant>SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS</constant>: by default, a connection on
+      which no method call is in progress is closed if the client does not send its next method call before
+      the time-out of the connection elapses, see
+      <citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry>.
+      If this flag is set, such idle connections are kept open indefinitely instead. This is useful for
+      servers whose clients keep a connection open and only issue method calls occasionally, for example
+      low-traffic oneway APIs. Regardless of this flag, a client that started sending a method call has to
+      send it completely before the time-out elapses, otherwise the connection is closed.</para></listitem>
     </itemizedlist>
   </refsect1>
 
@@ -131,6 +140,7 @@
   <refsect1>
     <title>History</title>
     <para><function>sd_varlink_server_new()</function> was added in version 257.</para>
+    <para><constant>SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS</constant> was added in version 263.</para>
   </refsect1>
 
   <refsect1>
@@ -139,6 +149,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 

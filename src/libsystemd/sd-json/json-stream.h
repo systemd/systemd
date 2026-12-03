@@ -40,6 +40,7 @@ typedef enum JsonStreamPhase {
         JSON_STREAM_PHASE_AWAITING_REPLY,  /* waiting for a reply with the idle timeout deadline */
         JSON_STREAM_PHASE_IDLE_CLIENT,     /* idle client, no in-flight call */
         JSON_STREAM_PHASE_PENDING_OUTPUT,  /* has more output queued, waiting to send */
+        JSON_STREAM_PHASE_IDLE_SERVER,     /* idle server, idle timeout applies */
         JSON_STREAM_PHASE_OTHER,           /* none of the above */
 } JsonStreamPhase;
 
