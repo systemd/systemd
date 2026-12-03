@@ -71,6 +71,8 @@ struct Network {
         char **vlan;
         char *bridge;
         char *bond;
+        bool primary_slave;
+        bool active_slave;
         char *ntp;
 
         /* [DHCP] */
@@ -89,6 +91,9 @@ struct NetDev {
 
         /* [VLAN] */
         uint16_t vlan_id;
+
+        /* [Bond], as "Key=value" lines */
+        char **bond_options;
 };
 
 struct Link {
