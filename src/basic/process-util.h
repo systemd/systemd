@@ -68,7 +68,10 @@ typedef enum WaitFlags {
         WAIT_LOG = WAIT_LOG_ABNORMAL|WAIT_LOG_NON_ZERO_EXIT_STATUS,
 } WaitFlags;
 
-int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFlags flags);
+int pidref_wait_for_terminate_and_check_full(const char *name, PidRef *pidref, WaitFlags flags, siginfo_t *ret_status);
+static inline int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFlags flags) {
+        return pidref_wait_for_terminate_and_check_full(name, pidref, flags, /* ret_status= */ NULL);
+}
 
 int kill_and_sigcont(pid_t pid, int sig);
 

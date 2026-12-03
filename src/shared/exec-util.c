@@ -227,8 +227,10 @@ static int do_execute(
 
                 t = ASSERT_PTR(hashmap_steal_first_key_and_value(pids, (void**) &pidref));
 
-                r = pidref_wait_for_terminate_and_check(t, pidref, WAIT_LOG);
-                if (r < 0)
+                siginfo_t status = {};
+                r = pidref_wait_for_terminate_and_check_full(t, pidref, WAIT_LOG, &status);
+                if (r < 0 && !(FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) &&
+                              IN_SET(status.si_code, CLD_KILLED, CLD_DUMPED)))
                         return r;
                 if (!FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) && r > 0)
                         return r;
