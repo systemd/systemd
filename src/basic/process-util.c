@@ -868,12 +868,10 @@ int pidref_has_sigblk(const PidRef *pidref, int sig) {
 /*
  * Return values:
  * < 0 : pidref_wait_for_terminate() failed to get the state of the
- *       process, the process was terminated by a signal (unless
- *       WAIT_IGNORE_SIGNAL is set), or
+ *       process, the process was terminated by a signal, or
  *       failed for an unknown reason.
  * >=0 : The process terminated normally, and its exit code is
- *       returned, or it was terminated by a signal and WAIT_IGNORE_SIGNAL
- *       was set, in which case zero is returned.
+ *       returned.
  *
  * That is, success is indicated by a return value of zero, and an
  * error is indicated by a non-zero value.
@@ -916,11 +914,9 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
 
                 return status.si_status;
 
-        } else if (IN_SET(status.si_code, CLD_KILLED, CLD_DUMPED)) {
-                r = log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
-                                   "'%s' terminated by signal %s.", strna(name), signal_to_string(status.si_status));
-                return FLAGS_SET(flags, WAIT_IGNORE_SIGNAL) ? 0 : r;
-        }
+        } else if (IN_SET(status.si_code, CLD_KILLED, CLD_DUMPED))
+                return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
+                                      "'%s' terminated by signal %s.", strna(name), signal_to_string(status.si_status));
 
         return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
                               "'%s' failed due to unknown reason.", strna(name));

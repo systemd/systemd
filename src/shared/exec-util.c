@@ -20,6 +20,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "serialize.h"
+#include "signal-util.h"
 #include "stat-util.h"
 #include "string-table.h"
 #include "string-util.h"
@@ -227,12 +228,26 @@ static int do_execute(
 
                 t = ASSERT_PTR(hashmap_steal_first_key_and_value(pids, (void**) &pidref));
 
-                r = pidref_wait_for_terminate_and_check(
-                                t, pidref, WAIT_LOG | (FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) ? WAIT_IGNORE_SIGNAL : 0));
+                siginfo_t status = {};
+                r = pidref_wait_for_terminate(pidref, &status);
                 if (r < 0)
-                        return r;
-                if (!FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) && r > 0)
-                        return r;
+                        return log_error_errno(r, "Failed to wait for '%s': %m", t);
+
+                if (status.si_code == CLD_EXITED) {
+                        if (status.si_status == EXIT_SUCCESS)
+                                log_debug("'%s' succeeded.", t);
+                        else {
+                                log_error("'%s' failed with exit status %i.", t, status.si_status);
+                                if (!FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS))
+                                        return status.si_status;
+                        }
+                } else if (IN_SET(status.si_code, CLD_KILLED, CLD_DUMPED)) {
+                        r = log_error_errno(SYNTHETIC_ERRNO(EPROTO),
+                                            "'%s' terminated by signal %s.", t, signal_to_string(status.si_status));
+                        if (!FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS))
+                                return r;
+                } else
+                        return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "'%s' failed due to unknown reason.", t);
         }
 
         return 0;

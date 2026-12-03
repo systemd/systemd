@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +16,7 @@
 #include "fs-util.h"
 #include "log.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "rm-rf.h"
 #include "string-util.h"
 #include "strv.h"
@@ -427,8 +427,6 @@ TEST(error_catching) {
 
 TEST(parallel_ignore_signal) {
         _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
-        _cleanup_close_ int saved_stderr = -EBADF;
-        _cleanup_fclose_ FILE *log_file = NULL;
         _cleanup_free_ char *log_contents = NULL;
         int r;
 
@@ -446,19 +444,22 @@ TEST(parallel_ignore_signal) {
         if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
                 return;
 
-        ASSERT_NOT_NULL(log_file = fopen(log_path, "we"));
-        ASSERT_OK_ERRNO(saved_stderr = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
-        ASSERT_OK_ERRNO(dup2(fileno(log_file), STDERR_FILENO));
-        LogTarget saved_target = log_get_target();
-        log_set_target_and_open(LOG_TARGET_CONSOLE);
+        /* Isolate stderr and both log-level overrides from the other tests. */
+        r = pidref_safe_fork("(capture-exec-log)", FORK_WAIT | FORK_LOG | FORK_DEATHSIG_SIGTERM, /* ret= */ NULL);
+        ASSERT_OK(r);
+        if (r == 0) {
+                _cleanup_fclose_ FILE *log_file = NULL;
 
-        r = execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
-                         DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
-                         /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS);
+                ASSERT_NOT_NULL(log_file = fopen(log_path, "we"));
+                ASSERT_OK_ERRNO(dup2(fileno(log_file), STDERR_FILENO));
+                ASSERT_OK(log_set_max_level_from_string("err,console:err"));
+                log_set_target_and_open(LOG_TARGET_CONSOLE);
 
-        ASSERT_OK_ERRNO(dup2(saved_stderr, STDERR_FILENO));
-        log_set_target_and_open(saved_target);
-        ASSERT_OK_ZERO(r);
+                ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                            DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                            /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+                _exit(EXIT_SUCCESS);
+        }
 
         /* Each message is logged after a wait. With two signaled children, returning on the first one
          * necessarily loses the second message, regardless of the hashmap order. */

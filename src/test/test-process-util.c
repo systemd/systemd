@@ -654,27 +654,22 @@ TEST(pidref_safe_fork) {
                 ASSERT_NE(pid, getpid_cached());
 }
 
-TEST(wait_ignore_signal) {
-        FOREACH_ELEMENT(flags, ((const WaitFlags[]) { 0, WAIT_IGNORE_SIGNAL })) {
-                _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
-                int r;
+TEST(wait_signal_status) {
+        _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
+        siginfo_t status = {};
+        int r;
 
-                r = pidref_safe_fork("(test-signal)", FORK_RESET_SIGNALS | FORK_DEATHSIG_SIGTERM, &child);
-                ASSERT_OK(r);
-                if (r == 0) {
-                        ASSERT_OK_ERRNO(raise(SIGTERM));
-                        _exit(EXIT_FAILURE);
-                }
-
-                r = pidref_wait_for_terminate_and_check("(test-signal)", &child, *flags);
-                if (FLAGS_SET(*flags, WAIT_IGNORE_SIGNAL))
-                        ASSERT_OK_ZERO(r);
-                else
-                        ASSERT_ERROR(r, EPROTO);
-
-                /* A second wait must still fail, even when ignoring signal termination. */
-                ASSERT_ERROR(pidref_wait_for_terminate_and_check("(test-signal)", &child, *flags), ECHILD);
+        r = pidref_safe_fork("(test-signal)", FORK_RESET_SIGNALS | FORK_DEATHSIG_SIGTERM, &child);
+        ASSERT_OK(r);
+        if (r == 0) {
+                ASSERT_OK_ERRNO(raise(SIGTERM));
+                _exit(EXIT_FAILURE);
         }
+
+        ASSERT_OK(pidref_wait_for_terminate(&child, &status));
+        ASSERT_EQ(status.si_code, CLD_KILLED);
+        ASSERT_EQ(status.si_status, SIGTERM);
+        ASSERT_ERROR(pidref_wait_for_terminate(&child, NULL), ECHILD);
 }
 
 TEST(pid_to_ptr) {
