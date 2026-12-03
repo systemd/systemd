@@ -69,6 +69,9 @@ int pkcs11_luks2_token_parse(sd_json_variant *v, Pkcs11Luks2Token *ret) {
         /* Parses the JSON of a "systemd-pkcs11" LUKS2 token */
 
         r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &t);
+        if (r == -ENXIO) /* A mandatory field is missing, i.e. the token is broken. Do not return -ENXIO
+                          * here, as callers use it to indicate that no PKCS#11 token is enrolled. */
+                return -EBADMSG;
         if (r < 0)
                 return r;
 
