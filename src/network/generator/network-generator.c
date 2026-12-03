@@ -3,6 +3,8 @@
 #include <net/if_arp.h>
 
 #include "alloc-util.h"
+#include "bond-util.h"
+#include "ether-addr-util.h"
 #include "extract-word.h"
 #include "hostname-util.h"
 #include "log.h"
@@ -12,6 +14,7 @@
 #include "parse-util.h"
 #include "proc-cmdline.h"
 #include "socket-util.h"
+#include "stdio-util.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -35,7 +38,7 @@
 
   # .netdev
   vlan=<vlanname>:<phydevice>
-  bond=<bondname>[:<bondslaves>:[:<options>[:<mtu>]]]
+  bond=<bondname>[:<bondslaves>:[:<options>[:<mtu>]]] # <options> may enclose colons in brackets, e.g. [fe80::1].
   team=<teammaster>:<teamslaves> # not supported
   bridge=<bridgename>:<ethnames>
 
@@ -315,6 +318,9 @@ static NetDev* netdev_free(NetDev *netdev) {
 
         free(netdev->ifname);
         free(netdev->kind);
+        strv_free(netdev->bond_options);
+        free(netdev->primary_slave);
+        free(netdev->active_slave);
         return mfree(netdev);
 }
 
@@ -1172,6 +1178,253 @@ static int parse_cmdline_bridge(Context *context, const char *key, const char *v
         }
 }
 
+/* The kernel takes either the name or its number, networkd only the name. */
+#define DEFINE_BOND_ENUM_CONVERTER(name)                                        \
+        static int convert_##name(const char *value, char **ret) {              \
+                const char *s = name##_to_string(name##_from_string(value));    \
+                int i;                                                          \
+                                                                                \
+                if (!s && safe_atoi(value, &i) >= 0)                            \
+                        s = name##_to_string(i);                                \
+                if (!s)                                                         \
+                        return -EINVAL;                                         \
+                                                                                \
+                return strdup_to(ret, s);                                       \
+        }
+
+DEFINE_BOND_ENUM_CONVERTER(bond_mode);
+DEFINE_BOND_ENUM_CONVERTER(bond_xmit_hash_policy);
+DEFINE_BOND_ENUM_CONVERTER(bond_lacp_rate);
+DEFINE_BOND_ENUM_CONVERTER(bond_ad_select);
+DEFINE_BOND_ENUM_CONVERTER(bond_fail_over_mac);
+DEFINE_BOND_ENUM_CONVERTER(bond_arp_validate);
+DEFINE_BOND_ENUM_CONVERTER(bond_arp_all_targets);
+DEFINE_BOND_ENUM_CONVERTER(bond_primary_reselect);
+
+static int convert_unsigned(const char *value, char **ret) {
+        unsigned u;
+        int r;
+
+        assert(ret);
+
+        r = safe_atou(value, &u);
+        if (r < 0)
+                return r;
+
+        char *s = asprintf_safe("%u", u);
+        if (!s)
+                return -ENOMEM;
+
+        *ret = s;
+        return 0;
+}
+
+static int convert_msec(const char *value, char **ret) {
+        unsigned u;
+        int r;
+
+        assert(ret);
+
+        r = safe_atou(value, &u);
+        if (r < 0)
+                return r;
+
+        char *s = asprintf_safe("%ums", u);
+        if (!s)
+                return -ENOMEM;
+
+        *ret = s;
+        return 0;
+}
+
+static int convert_bool(const char *value, char **ret) {
+        int r;
+
+        r = parse_boolean(value);
+        if (r < 0)
+                return r;
+
+        return strdup_to(ret, yes_no(r));
+}
+
+static int convert_ipv4(const char *value, char **ret) {
+        int r;
+
+        r = in_addr_from_string(AF_INET, value, /* ret= */ NULL);
+        if (r < 0)
+                return r;
+
+        return strdup_to(ret, value);
+}
+
+/* Colons split the bond= fields, hence take e.g. 00-11-22-33-44-55 and convert it to the colon form. */
+static int convert_ether(const char *value, char **ret) {
+        struct ether_addr a;
+        int r;
+
+        r = parse_ether_addr(value, &a);
+        if (r < 0)
+                return r;
+
+        return strdup_to(ret, ETHER_ADDR_TO_STR(&a));
+}
+
+typedef struct BondOption {
+        const char *kernel;
+        const char *networkd;
+        int (*convert)(const char *value, char **ret);
+        bool multi; /* Takes several ";" separated values */
+} BondOption;
+
+/* Kernel bonding options (module parameters and sysfs attributes) to [Bond] settings. */
+static const BondOption bond_option_table[] = {
+        { "mode",              "Mode",                         convert_bond_mode             },
+        { "xmit_hash_policy",  "TransmitHashPolicy",           convert_bond_xmit_hash_policy },
+        { "lacp_rate",         "LACPTransmitRate",             convert_bond_lacp_rate        },
+        { "lacp_active",       "LACPActive",                   convert_bool                  },
+        { "ad_select",         "AdSelect",                     convert_bond_ad_select        },
+        { "ad_actor_system",   "AdActorSystem",                convert_ether                 },
+        { "ad_actor_sys_prio", "AdActorSystemPriority",        convert_unsigned              },
+        { "ad_user_port_key",  "AdUserPortKey",                convert_unsigned              },
+        { "fail_over_mac",     "FailOverMACPolicy",            convert_bond_fail_over_mac    },
+        { "arp_validate",      "ARPValidate",                  convert_bond_arp_validate     },
+        { "arp_all_targets",   "ARPAllTargets",                convert_bond_arp_all_targets  },
+        { "arp_ip_target",     "ARPIPTargets",                 convert_ipv4, .multi = true   },
+        { "arp_interval",      "ARPIntervalSec",               convert_msec                  },
+        { "arp_missed_max",    "ARPMissedMax",                 convert_unsigned              },
+        { "primary_reselect",  "PrimaryReselectPolicy",        convert_bond_primary_reselect },
+        { "miimon",            "MIIMonitorSec",                convert_msec                  },
+        { "updelay",           "UpDelaySec",                   convert_msec                  },
+        { "downdelay",         "DownDelaySec",                 convert_msec                  },
+        { "peer_notif_delay",  "PeerNotifyDelaySec",           convert_msec                  },
+        { "lp_interval",       "LearnPacketIntervalSec",       convert_unsigned              }, /* seconds */
+        { "min_links",         "MinLinks",                     convert_unsigned              },
+        { "resend_igmp",       "ResendIGMP",                   convert_unsigned              },
+        { "packets_per_slave", "PacketsPerSlave",              convert_unsigned              },
+        { "num_grat_arp",      "GratuitousARP",                convert_unsigned              },
+        { "num_unsol_na",      "GratuitousARP",                convert_unsigned              },
+        { "all_slaves_active", "AllSlavesActive",              convert_bool                  },
+        { "tlb_dynamic_lb",    "DynamicTransmitLoadBalancing", convert_bool                  },
+};
+
+/* Extracts a ":" separated field, keeping "[...]" intact, so that IPv6 addresses can be passed,
+ * e.g. ns_ip6_target=[fe80::1]. */
+static int extract_bracketed_field(const char **p, char **ret) {
+        bool bracket = false;
+        const char *e;
+
+        assert(p);
+        assert(ret);
+
+        if (isempty(*p)) {
+                *ret = NULL;
+                return 0;
+        }
+
+        for (e = *p; *e; e++)
+                if (*e == '[')
+                        bracket = true;
+                else if (*e == ']')
+                        bracket = false;
+                else if (*e == ':' && !bracket)
+                        break;
+        if (bracket)
+                return -EINVAL; /* Missing "]". */
+
+        char *s = strndup(*p, e - *p);
+        if (!s)
+                return -ENOMEM;
+
+        *p = *e ? e + 1 : e;
+        *ret = s;
+        return 1;
+}
+
+static int parse_bond_options(NetDev *netdev, const char *options) {
+        int r;
+
+        assert(netdev);
+
+        /* Comma separated, e.g. mode=active-backup,miimon=100,primary=eth0,arp_ip_target=10.0.0.1;10.0.0.2
+         *
+         * Any parse error makes the generator write no files at all. Hence only malformed syntax fails,
+         * invalid values are skipped with a warning. */
+
+        for (const char *q = options; ; ) {
+                _cleanup_free_ char *word = NULL;
+                const BondOption *option = NULL;
+
+                r = extract_first_word(&q, &word, ",", /* flags= */ 0);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to parse options for bond '%s': %m", netdev->ifname);
+                if (r == 0)
+                        return 0;
+
+                char *v = strchr(word, '=');
+                if (!v) {
+                        log_warning("Missing value of option '%s' for bond '%s', ignoring.", word, netdev->ifname);
+                        continue;
+                }
+                *v++ = '\0';
+
+                /* Set on the slave's .network by context_finalize_bond_options(). As with the kernel, the
+                 * last one wins, and an empty value clears it. */
+                if (STR_IN_SET(word, "primary", "active_slave")) {
+                        char **dest = streq(word, "primary") ? &netdev->primary_slave : &netdev->active_slave;
+
+                        if (isempty(v))
+                                *dest = mfree(*dest);
+                        else if (!ifname_valid(v))
+                                log_warning("Invalid interface name '%s' of option '%s' for bond '%s', ignoring.",
+                                            v, word, netdev->ifname);
+                        else {
+                                r = free_and_strdup(dest, v);
+                                if (r < 0)
+                                        return log_oom_debug();
+                        }
+                        continue;
+                }
+
+                FOREACH_ELEMENT(i, bond_option_table)
+                        if (streq(i->kernel, word)) {
+                                option = i;
+                                break;
+                        }
+                if (!option) {
+                        log_warning("Unsupported option '%s' for bond '%s', ignoring.", word, netdev->ifname);
+                        continue;
+                }
+
+                for (const char *w = v; ; ) {
+                        _cleanup_free_ char *raw = NULL, *value = NULL;
+
+                        if (option->multi) {
+                                r = extract_first_word(&w, &raw, ";", /* flags= */ 0);
+                                if (r < 0)
+                                        return log_debug_errno(r, "Failed to parse option '%s' for bond '%s': %m",
+                                                               word, netdev->ifname);
+                                if (r == 0)
+                                        break;
+                        }
+
+                        r = option->convert(raw ?: w, &value);
+                        if (r == -ENOMEM)
+                                return log_oom_debug();
+                        if (r < 0)
+                                log_warning_errno(r, "Invalid value '%s' of option '%s' for bond '%s', ignoring: %m",
+                                                  raw ?: w, word, netdev->ifname);
+                        else {
+                                r = strv_extendf(&netdev->bond_options, "%s=%s", option->networkd, value);
+                                if (r < 0)
+                                        return log_oom_debug();
+                        }
+
+                        if (!option->multi)
+                                break;
+                }
+        }
+}
+
 static int parse_cmdline_bond(Context *context, const char *key, const char *value) {
         _cleanup_free_ char *name = NULL, *slaves = NULL, *options = NULL;
         NetDev *netdev;
@@ -1212,11 +1465,13 @@ static int parse_cmdline_bond(Context *context, const char *key, const char *val
                         return r;
         }
 
-        r = extract_first_word(&p, &options, ":", EXTRACT_DONT_COALESCE_SEPARATORS);
+        r = extract_bracketed_field(&p, &options);
         if (r < 0)
                 return log_debug_errno(r, "Failed to parse %s=%s: %m", key, value);
 
-        /* TODO: set bonding options */
+        r = parse_bond_options(netdev, options);
+        if (r < 0)
+                return r;
 
         if (!isempty(p)) {
                 r = parse_mtu(AF_UNSPEC, p, &netdev->mtu);
@@ -1444,6 +1699,50 @@ int context_merge_networks(Context *context) {
         return 0;
 }
 
+static Network* bond_get_slave(Context *context, NetDev *netdev, const char *option, const char *slave) {
+        Network *network;
+
+        assert(context);
+        assert(netdev);
+        assert(option);
+
+        if (!slave)
+                return NULL;
+
+        network = network_get(context, slave);
+        if (!network) {
+                log_warning("Interface '%s' of option '%s' for bond '%s' not found, ignoring.",
+                            slave, option, netdev->ifname);
+                return NULL;
+        }
+        if (!streq_ptr(network->bond, netdev->ifname)) {
+                log_warning("Interface '%s' of option '%s' is not a slave of bond '%s', ignoring.",
+                            slave, option, netdev->ifname);
+                return NULL;
+        }
+
+        return network;
+}
+
+void context_finalize_bond_options(Context *context) {
+        NetDev *netdev;
+        Network *network;
+
+        assert(context);
+
+        /* Done once all items are parsed, as the slaves may be specified later on the command line. */
+
+        HASHMAP_FOREACH(netdev, context->netdevs_by_name) {
+                network = bond_get_slave(context, netdev, "primary", netdev->primary_slave);
+                if (network)
+                        network->primary_slave = true;
+
+                network = bond_get_slave(context, netdev, "active_slave", netdev->active_slave);
+                if (network)
+                        network->active_slave = true;
+        }
+}
+
 void context_clear(Context *context) {
         if (!context)
                 return;
@@ -1548,6 +1847,12 @@ void network_dump(Network *network, FILE *f) {
         if (network->bond)
                 fprintf(f, "Bond=%s\n", network->bond);
 
+        if (network->primary_slave)
+                fputs("PrimarySlave=yes\n", f);
+
+        if (network->active_slave)
+                fputs("ActiveSlave=yes\n", f);
+
         if (network->ntp)
                 fprintf(f, "NTP=%s\n", network->ntp);
 
@@ -1585,6 +1890,12 @@ void netdev_dump(NetDev *netdev, FILE *f) {
                         "\n[VLAN]\n"
                         "Id=%u\n",
                         netdev->vlan_id);
+
+        if (!strv_isempty(netdev->bond_options)) {
+                fputs("\n[Bond]\n", f);
+                STRV_FOREACH(o, netdev->bond_options)
+                        fprintf(f, "%s\n", *o);
+        }
 }
 
 void link_dump(Link *link, FILE *f) {
