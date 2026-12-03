@@ -444,6 +444,14 @@ TEST(parallel_ignore_signal) {
         if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
                 return;
 
+        ASSERT_OK_EQ(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                   DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                   /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL), EXIT_FAILURE);
+
+        const char *peer = strjoina(tmpdir, "/peer");
+        ASSERT_OK(write_string_file(peer, "#!/bin/sh\nprintf done > \"$0\".completed\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(chmod(peer, 0755));
+
         /* Isolate stderr and both log-level overrides from the other tests. */
         r = pidref_safe_fork("(capture-exec-log)", FORK_WAIT | FORK_LOG | FORK_DEATHSIG_SIGTERM, /* ret= */ NULL);
         ASSERT_OK(r);
@@ -455,7 +463,7 @@ TEST(parallel_ignore_signal) {
                 ASSERT_OK(log_set_max_level_from_string("err,console:err"));
                 log_set_target_and_open(LOG_TARGET_CONSOLE);
 
-                ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second, peer), /* root= */ NULL,
                                             DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
                                             /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
                 _exit(EXIT_SUCCESS);
@@ -466,6 +474,7 @@ TEST(parallel_ignore_signal) {
         ASSERT_OK(read_full_file(log_path, &log_contents, /* ret_size= */ NULL));
         ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", first, "' terminated by signal ")));
         ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", second, "' terminated by signal ")));
+        ASSERT_OK_ERRNO(access(strjoina(peer, ".completed"), F_OK));
 }
 
 TEST(exec_command_flags_from_strv) {
