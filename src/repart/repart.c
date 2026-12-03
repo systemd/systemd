@@ -13419,8 +13419,10 @@ static int vl_server(void) {
 
         /* Invocation as Varlink service */
 
+        /* Only root and our own UID may connect. Clients such as systemd-sysinstall keep their connection
+         * open while waiting for user input between calls, hence don't disconnect idle clients. */
         r = varlink_server_new(&varlink_server,
-                               SD_VARLINK_SERVER_ROOT_ONLY | SD_VARLINK_SERVER_MYSELF_ONLY,
+                               SD_VARLINK_SERVER_ROOT_ONLY | SD_VARLINK_SERVER_MYSELF_ONLY | SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS,
                                /* userdata= */ NULL);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate Varlink server: %m");
