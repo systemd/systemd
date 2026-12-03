@@ -358,6 +358,14 @@ static int property_get_preparing(
         return sd_bus_message_append(reply, "b", b);
 }
 
+static int append_shutdown_metadata(Manager *m, sd_bus_message *msg, const HandleActionData *a) {
+        assert(m);
+        assert(msg);
+        assert(a);
+
+        return sd_bus_message_append(msg, "{sv}", "type", "s", handle_action_to_string(a->handle));
+}
+
 static int property_get_preparing_shutdown_with_metadata(
                 sd_bus *bus,
                 const char *path,
@@ -368,6 +376,7 @@ static int property_get_preparing_shutdown_with_metadata(
                 sd_bus_error *error) {
 
         Manager *m = ASSERT_PTR(userdata);
+        int r;
 
         assert(bus);
         assert(reply);
@@ -375,16 +384,19 @@ static int property_get_preparing_shutdown_with_metadata(
         if (!m->delayed_action || !(m->delayed_action->inhibit_what & INHIBIT_SHUTDOWN))
                 return sd_bus_message_append(reply, "a{sv}", 1, "preparing", "b", false);
 
-        return sd_bus_message_append(
-                        reply,
-                        "a{sv}",
-                        2,
-                        "preparing",
-                        "b",
-                        true,
-                        "type",
-                        "s",
-                        handle_action_to_string(m->delayed_action->handle));
+        r = sd_bus_message_open_container(reply, 'a', "{sv}");
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append(reply, "{sv}", "preparing", "b", true);
+        if (r < 0)
+                return r;
+
+        r = append_shutdown_metadata(m, reply, m->delayed_action);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_close_container(reply);
 }
 
 static int property_get_sleep_operations(
@@ -1962,6 +1974,41 @@ int manager_set_lid_switch_ignore(Manager *m, usec_t until) {
         return r;
 }
 
+static int send_prepare_for_shutdown_with_metadata(Manager *m, const HandleActionData *a, bool active) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *msg = NULL;
+        int r;
+
+        assert(m);
+        assert(a);
+
+        r = sd_bus_message_new_signal(
+                        m->bus,
+                        &msg,
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        "PrepareForShutdownWithMetadata");
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append(msg, "b", active);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_open_container(msg, 'a', "{sv}");
+        if (r < 0)
+                return r;
+
+        r = append_shutdown_metadata(m, msg, a);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_close_container(msg);
+        if (r < 0)
+                return r;
+
+        return sd_bus_send(m->bus, msg, /* ret_cookie= */ NULL);
+}
+
 static int send_prepare_for(Manager *m, const HandleActionData *a, bool _active) {
         int k = 0, r, active = _active;
 
@@ -1980,16 +2027,7 @@ static int send_prepare_for(Manager *m, const HandleActionData *a, bool _active)
          * first then they don't have to wait for the new one, as it means it's not supported. So, do not
          * change the order here, as it is an API. */
         if (a->inhibit_what == INHIBIT_SHUTDOWN) {
-                k = sd_bus_emit_signal(m->bus,
-                                       "/org/freedesktop/login1",
-                                       "org.freedesktop.login1.Manager",
-                                       "PrepareForShutdownWithMetadata",
-                                       "ba{sv}",
-                                       active,
-                                       1,
-                                       "type",
-                                       "s",
-                                       handle_action_to_string(a->handle));
+                k = send_prepare_for_shutdown_with_metadata(m, a, active);
                 if (k < 0)
                         log_debug_errno(k, "Failed to emit PrepareForShutdownWithMetadata(): %m");
         }
@@ -3074,19 +3112,8 @@ static int method_can_reboot_parameter(
                         error);
 }
 
-static int property_get_reboot_to_firmware_setup(
-                sd_bus *bus,
-                const char *path,
-                const char *interface,
-                const char *property,
-                sd_bus_message *reply,
-                void *userdata,
-                sd_bus_error *error) {
+static bool reboot_to_firmware_setup_is_set(void) {
         int r;
-
-        assert(bus);
-        assert(reply);
-        assert(userdata);
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_FIRMWARE_SETUP");
         if (r == -ENXIO) {
@@ -3107,7 +3134,23 @@ static int property_get_reboot_to_firmware_setup(
                         r = true;
         }
 
-        return sd_bus_message_append(reply, "b", r > 0);
+        return r > 0;
+}
+
+static int property_get_reboot_to_firmware_setup(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        assert(bus);
+        assert(reply);
+        assert(userdata);
+
+        return sd_bus_message_append(reply, "b", reboot_to_firmware_setup_is_set());
 }
 
 static int method_set_reboot_to_firmware_setup(
@@ -3216,21 +3259,9 @@ static int method_can_reboot_to_firmware_setup(
                         error);
 }
 
-static int property_get_reboot_to_boot_loader_menu(
-                sd_bus *bus,
-                const char *path,
-                const char *interface,
-                const char *property,
-                sd_bus_message *reply,
-                void *userdata,
-                sd_bus_error *error) {
-
+static uint64_t reboot_to_boot_loader_menu_get(void) {
         uint64_t x = UINT64_MAX;
         int r;
-
-        assert(bus);
-        assert(reply);
-        assert(userdata);
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_BOOT_LOADER_MENU");
         if (r == -ENXIO) {
@@ -3265,7 +3296,23 @@ static int property_get_reboot_to_boot_loader_menu(
                 }
         }
 
-        return sd_bus_message_append(reply, "t", x);
+        return x;
+}
+
+static int property_get_reboot_to_boot_loader_menu(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        assert(bus);
+        assert(reply);
+        assert(userdata);
+
+        return sd_bus_message_append(reply, "t", reboot_to_boot_loader_menu_get());
 }
 
 static int method_set_reboot_to_boot_loader_menu(
@@ -3386,22 +3433,13 @@ static int method_can_reboot_to_boot_loader_menu(
                         error);
 }
 
-static int property_get_reboot_to_boot_loader_entry(
-                sd_bus *bus,
-                const char *path,
-                const char *interface,
-                const char *property,
-                sd_bus_message *reply,
-                void *userdata,
-                sd_bus_error *error) {
-
+static int reboot_to_boot_loader_entry_get(Manager *m, char **ret) {
         _cleanup_free_ char *v = NULL;
-        Manager *m = ASSERT_PTR(userdata);
         const char *x = NULL;
         int r;
 
-        assert(bus);
-        assert(reply);
+        assert(m);
+        assert(ret);
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_BOOT_LOADER_ENTRY");
         if (r == -ENXIO) {
@@ -3430,7 +3468,30 @@ static int property_get_reboot_to_boot_loader_entry(
                         x = v;
         }
 
-        return sd_bus_message_append(reply, "s", x);
+        return strdup_to(ret, x);
+}
+
+static int property_get_reboot_to_boot_loader_entry(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        _cleanup_free_ char *entry = NULL;
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        assert(bus);
+        assert(reply);
+
+        r = reboot_to_boot_loader_entry_get(m, &entry);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_append(reply, "s", entry);
 }
 
 static int manager_load_boot_config(Manager *m, BootConfig *config) {
