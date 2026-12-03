@@ -383,6 +383,12 @@ CHANGES WITH 263 in spe:
         * The systemd-stable repository has been archived. All supported stable
           branches are now available in the main repo.
 
+        * The k and K lines in tmpfiles.d now apply file capability changes
+          in order, as specified by cap_text_formats(7). An "=" assignment
+          replaces the flags for the named capabilities instead of retaining
+          flags set by an earlier clause. Multiple actions on the same
+          capabilities, such as "cap_net_bind_service+p-i", are now accepted.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
@@ -563,6 +569,12 @@ CHANGES WITH 263 in spe:
           value. The new ID_BLOCK_IO_TIMEOUT_MS property sets the I/O timeout
           of a whole disk.
 
+        * udev now automatically authorizes newly connected Thunderbolt and
+          USB4 devices when the domain uses the "user" security level and has
+          IOMMU DMA protection enabled. This makes keyboards and storage
+          behind a dock available in the initrd without waiting for boltd.
+          Authorization on systems without this protection is unchanged.
+
         Changes in systemd-networkd:
 
         * As mentioned above, systemd-networkd and networkctl have been merged
@@ -736,6 +748,10 @@ CHANGES WITH 263 in spe:
           is BSD mtree for output. See systemd-manifest(1) and
           https://uapi-group.org/specifications/specs/file_manifest/.
 
+        * The shared MIME database now recognizes Uapi16Manifest files and
+          files with the .Uapi16Manifest suffix as
+          "application/vnd.uapi.16.manifest".
+
         * systemd-repart --manifest=yes writes a manifest of the file system
           tree populated in each partition. --manifest-gpt=yes
           describes the whole disk image and the location, size, type and
@@ -849,6 +865,11 @@ CHANGES WITH 263 in spe:
           preparing PCR policies for offline signing. "ukify completion"
           generates completion scripts for bash and zsh.
 
+        * systemd-stub now reserves space in its PE header for 512 additional
+          sections by default, up from 120. This lets a single UKI carry
+          device trees for more arm64 systems without rebuilding the stub
+          with a larger -Defi-stub-extra-sections= value.
+
         * DeviceTrees referenced directly by the "devicetree" field of Boot
           Loader Specification Type #1 entries (i.e. not DeviceTree addons)
           are now measured into PCR 12 as tagged events. Such DeviceTrees are
@@ -901,6 +922,10 @@ CHANGES WITH 263 in spe:
 
         * Signed TPM2 PCR policies can now use ECDSA keys in addition to
           RSA keys.
+
+        * TPM2 device auto-detection now honours $SYSTEMD_TPM2_DEVICE.
+          For example, systemd-cryptenroll can use a specific device node
+          or a software TPM selected with "swtpm:path=/run/swtpm/sock".
 
         * systemd-pcrlock can now build policies with more than eight
           alternative values for a PCR. Nested PolicyOR branches allow up
@@ -958,6 +983,11 @@ CHANGES WITH 263 in spe:
           uses QEMU's host-side UEFI variable store. On Intel TDX guests
           booted directly into Linux, credentials are now passed in the
           measured initrd, as on AMD SEV-SNP guests.
+
+        * Where SMBIOS is available, systemd-vmspawn now sets the Type 1
+          product family to "systemd-vmspawn". Linux guests can read it from
+          /sys/class/dmi/id/product_family to identify the launcher. The
+          manufacturer and product name retain their QEMU defaults.
 
         * systemd-vmspawn --extra-drive= accepts a "ro:" prefix. Read-only
           extra drives may also be used with --ephemeral. The temporary
