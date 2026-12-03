@@ -101,7 +101,7 @@ TEST(fork_journal_remote_output_failure) {
          * can't create the output file. The output path ends in .journal, so fork_journal_remote() runs
          * systemd-journal-remote with --split-mode=none. With --split-mode=none, systemd-journal-remote
          * creates the output file before it sends READY=1. A --keep-free= value that is larger than any
-         * file system makes creating the output file fail with E2BIG. systemd-journal-remote only checks
+         * file system makes creating the output file fail with ENOSPC. systemd-journal-remote only checks
          * --keep-free= once the output file grows beyond the minimum file size. Hence the test also passes
          * a --max-file-size= value that makes the data hash table of a new output file larger than the
          * minimum file size. */
@@ -125,7 +125,7 @@ TEST(fork_journal_remote_output_failure) {
                         /* keep_free= */ UINT64_C(1) << 60,
                         /* max_file_size= */ UINT64_C(4) << 30,
                         /* max_files= */ UINT64_MAX,
-                        &pidref), E2BIG);
+                        &pidref), ENOSPC);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
