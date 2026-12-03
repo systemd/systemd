@@ -119,7 +119,7 @@ PseudoTTY* pseudo_tty_free(PseudoTTY *pty) {
                 log_debug_errno(r, "Failed to issue hangup method call replies, ignoring: %m");
 
         while (pty->monitors)
-                pseudo_tty_monitor_free(pty->monitors);
+                pseudo_tty_monitor_drain_and_free(pty->monitors);
 
         if (pty->in_free_queue) {
                 assert(pty->manager);
@@ -873,6 +873,13 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
 
         /* The event source owns the child now, hence disarm the cleanup handler */
         pidref_done(&pidref);
+
+        /* Before closing the frontend, read whatever output is still queued in the kernel, just like we do
+         * when the backend hung up by itself. */
+        if (pty->frontend_fd >= 0) {
+                (void) pseudo_tty_read_queued(pty, PSEUDO_TTY_HANGUP_DRAIN_MIN);
+                (void) pseudo_tty_process_line(pty, /* force_flush= */ true);
+        }
 
         pty->io_event_source = sd_event_source_disable_unref(pty->io_event_source);
         pty->frontend_fd = safe_close(pty->frontend_fd);
