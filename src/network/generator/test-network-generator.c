@@ -465,6 +465,16 @@ TEST(network_generator) {
                          "\n[DHCP]\n"
                          );
 
+        test_network_one("eth1", "bond", "bond99:eth0,eth1:mode=active-backup,primary=eth1",
+                         "[Match]\n"
+                         "Name=eth1\n"
+                         "\n[Link]\n"
+                         "\n[Network]\n"
+                         "Bond=bond99\n"
+                         "PrimarySlave=yes\n"
+                         "\n[DHCP]\n"
+                         );
+
         test_netdev_one("bridge99", "bridge", "bridge99:",
                         "[NetDev]\n"
                         "Kind=bridge\n"
@@ -483,11 +493,32 @@ TEST(network_generator) {
                         "Name=bond99\n"
                         );
 
-        test_netdev_one("bond99", "bond", "bond99::hogehoge:1530",
+        test_netdev_one("bond99", "bond", "bond99::mode=1,max_bonds=2:1530",
                         "[NetDev]\n"
                         "Kind=bond\n"
                         "Name=bond99\n"
                         "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "Mode=active-backup\n"
+                        );
+
+        test_netdev_one("bond99", "bond",
+                        "bond99:eth0,eth1:mode=802.3ad,xmit_hash_policy=layer3+4,lacp_rate=1,miimon=100,"
+                        "arp_ip_target=192.168.0.1;192.168.0.2,arp_ip_target=192.168.0.3,all_slaves_active=1,lp_interval=3,"
+                        "primary=eth1",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "\n[Bond]\n"
+                        "Mode=802.3ad\n"
+                        "TransmitHashPolicy=layer3+4\n"
+                        "LACPTransmitRate=fast\n"
+                        "MIIMonitorSec=100ms\n"
+                        "ARPIPTargets=192.168.0.1\n"
+                        "ARPIPTargets=192.168.0.2\n"
+                        "ARPIPTargets=192.168.0.3\n"
+                        "AllSlavesActive=yes\n"
+                        "LearnPacketIntervalSec=3\n"
                         );
 
         test_netdev_one("bond99", "bond", "bond99:eth0,eth1::1530",
@@ -711,6 +742,30 @@ TEST(network_generator) {
                            "rd.bootif", "0",
                            /* expected= */ NULL
                            );
+}
+
+TEST(bond_options_invalid_value) {
+        test_netdev_one("bond99", "bond",
+                        "bond99:eth0:mode=,mode=bogus,mode=7,miimon=abc,arp_ip_target=192.168.0.1;192.168.0.256,"
+                        "primary=,primary=a/b,miimon=100:1530",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "ARPIPTargets=192.168.0.1\n"
+                        "MIIMonitorSec=100ms\n"
+                        );
+}
+
+TEST(bond_options_invalid_syntax) {
+        FOREACH_STRING(v,
+                       "bond99:eth0:hogehoge") {
+                _cleanup_(context_clear) Context context = {};
+
+                log_debug("/* %s(bond=%s) */", __func__, v);
+                ASSERT_ERROR(parse_cmdline_item("bond", v, &context), EINVAL);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
