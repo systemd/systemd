@@ -3679,6 +3679,13 @@ static int varlink_server_acquire_peer_ucred(
         return 1;
 }
 
+void varlink_server_set_close_async(sd_varlink_server *server, bool close_async) {
+        assert(server);
+        assert(!server->connections);
+
+        server->close_async = close_async;
+}
+
 static int varlink_server_link_connection(sd_varlink_server *server, sd_varlink *v, const struct ucred *ucred) {
         int r;
 
@@ -3699,6 +3706,7 @@ static int varlink_server_link_connection(sd_varlink_server *server, sd_varlink 
          * reference on the connection is left dangling. It will be dropped when the connection is closed,
          * which happens in varlink_close(), including in the event loop quit callback. */
         v->server = sd_varlink_server_ref(server);
+        v->stream.close_async = server->close_async;
         sd_varlink_ref(v);
         LIST_PREPEND(connections, server->connections, v);
 
@@ -4957,6 +4965,7 @@ static int varlink_deserialize_json(
         if (r < 0)
                 return r;
 
+        v->stream.close_async = server && server->close_async;
         r = json_stream_deserialize(&v->stream, j, fds, n_fds);
         if (r < 0)
                 return log_debug_errno(r, "Failed to restore varlink transport state from serialization: %m");
