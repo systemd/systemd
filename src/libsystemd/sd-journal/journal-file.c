@@ -810,9 +810,16 @@ static int journal_file_check_keep_free(JournalFile *f, uint64_t old_size, uint6
                 return 0;
         }
 
+        /* Return ENOSPC rather than E2BIG here: the file itself is within its size limits, it's the file
+         * system that has no room left once the space we are supposed to keep free is accounted for. */
         available = LESS_BY(u64_multiply_safe(svfs.f_bfree, svfs.f_bsize), f->metrics.keep_free);
         if (new_size - old_size > available)
-                return -E2BIG;
+                return log_debug_errno(SYNTHETIC_ERRNO(ENOSPC),
+                                       "Not enough free disk space to grow journal file '%s' by %s (%s available after keeping %s free).",
+                                       f->path,
+                                       FORMAT_BYTES(new_size - old_size),
+                                       FORMAT_BYTES(available),
+                                       FORMAT_BYTES(f->metrics.keep_free));
 
         return 0;
 }
@@ -2542,7 +2549,7 @@ static int journal_file_link_entry(
                  * those if they don't require a new entry array to be allocated. */
 
                 k = journal_file_link_entry_item(f, offset, items[i].object_offset);
-                if (k == -E2BIG)
+                if (IN_SET(k, -E2BIG, -ENOSPC))
                         r = k;
                 else if (k < 0)
                         return k;
