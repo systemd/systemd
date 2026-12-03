@@ -59,7 +59,7 @@ test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$INTERNALPID"
 systemd-notify --uid=1000 MAINPID="$MAINPID"
 test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$MAINPID"
 
-cat >/tmp/test-mainpid.sh <<\EOF
+cat >/tmp/test-mainpid.sh <<'EOF'
 #!/usr/bin/env bash
 
 set -eux
@@ -89,7 +89,7 @@ systemd-run --unit=test-mainpidsh.service \
             /tmp/test-mainpid.sh
 test "$(systemctl show -P MainPID test-mainpidsh.service)" -eq "$(cat /run/mainpidsh/pid)"
 
-cat >/tmp/test-mainpid2.sh <<\EOF
+cat >/tmp/test-mainpid2.sh <<'EOF'
 #!/usr/bin/env bash
 
 set -eux
@@ -119,6 +119,32 @@ systemd-run --unit=test-mainpidsh2.service \
             -p PIDFile=/run/mainpidsh2/pid \
             /tmp/test-mainpid2.sh
 test "$(systemctl show -P MainPID test-mainpidsh2.service)" -eq "$(cat /run/mainpidsh2/pid)"
+
+# Reject a non-regular PID file
+(! systemd-run \
+    --unit=test-mainpid-fifo.service \
+    -p Type=forking \
+    -p RuntimeDirectory=mainpid-fifo \
+    -p PIDFile=/run/mainpid-fifo/pid \
+    -p TimeoutStartSec=2s \
+    mkfifo /run/mainpid-fifo/pid)
+
+# Refuse S_IFREG virtual files on kernel API filesystems (e.g. /proc/kmsg, /proc/version, trace_pipe)
+for api_file in /proc/kmsg /proc/version /sys/kernel/tracing/trace_pipe; do
+    if [[ -f "$api_file" ]]; then
+        unit="test-mainpid-$(basename "$api_file").service"
+        dir="mainpid-$(basename "$api_file")"
+        (! systemd-run \
+            --unit="$unit" \
+            -p Type=forking \
+            -p DynamicUser=1 \
+            -p EnvironmentFile=-/usr/lib/systemd/systemd-asan-env \
+            -p RuntimeDirectory="$dir" \
+            -p PIDFile="/run/$dir/pid" \
+            -p TimeoutStartSec=2s \
+            ln -s "$api_file" "/run/$dir/pid")
+    fi
+done
 
 cat >/dev/shm/test-mainpid3.sh <<EOF
 #!/usr/bin/env bash

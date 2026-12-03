@@ -232,6 +232,59 @@ TEST(path_is_temporary_fs) {
         ASSERT_ERROR(path_is_temporary_fs("/i-dont-exist"), ENOENT);
 }
 
+TEST(is_regular_fs) {
+        static const statfs_f_type_t regular_magics[] = {
+                EXT4_SUPER_MAGIC,
+                BTRFS_SUPER_MAGIC,
+                XFS_SUPER_MAGIC,
+                TMPFS_MAGIC,
+                RAMFS_MAGIC,
+                NFS_SUPER_MAGIC,
+                OVERLAYFS_SUPER_MAGIC,
+        };
+        static const statfs_f_type_t api_magics[] = {
+                PROC_SUPER_MAGIC,
+                SYSFS_MAGIC,
+                CGROUP_SUPER_MAGIC,
+                CGROUP2_SUPER_MAGIC,
+                DEVPTS_SUPER_MAGIC,
+                MQUEUE_MAGIC,
+                ANON_INODE_FS_MAGIC,
+                PIPEFS_MAGIC,
+                SOCKFS_MAGIC,
+                TRACEFS_MAGIC,
+                DEBUGFS_MAGIC,
+                SECURITYFS_MAGIC,
+                CONFIGFS_MAGIC,
+                RPC_PIPEFS_SUPER_MAGIC,
+                BPF_FS_MAGIC,
+                SELINUX_MAGIC,
+                NSFS_MAGIC,
+                PID_FS_MAGIC,
+        };
+
+        FOREACH_ELEMENT(m, regular_magics) {
+                struct statfs s = { .f_type = *m };
+                ASSERT_TRUE(is_regular_fs(&s));
+        }
+
+        FOREACH_ELEMENT(m, api_magics) {
+                struct statfs s = { .f_type = *m };
+                ASSERT_FALSE(is_regular_fs(&s));
+        }
+
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_POSITIVE(fd_is_regular_fs(tfd));
+        ASSERT_OK(fd_verify_regular_fs(tfd));
+
+        if (path_is_fs_type("/proc", PROC_SUPER_MAGIC) > 0) {
+                _cleanup_close_ int pfd = ASSERT_OK(xopenat(AT_FDCWD, "/proc/version", O_PATH));
+                ASSERT_OK_ZERO(fd_is_regular_fs(pfd));
+                ASSERT_ERROR(fd_verify_regular_fs(pfd), EMEDIUMTYPE);
+        }
+}
+
 TEST(path_is_read_only_fs) {
         int r;
 
