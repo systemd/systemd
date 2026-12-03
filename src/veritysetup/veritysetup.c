@@ -521,7 +521,7 @@ static int run(int argc, char *argv[]) {
         LIBCRYPTO_NOTE(suggested);
         LIBCRYPTSETUP_NOTE(required);
 
-        r = dlopen_cryptsetup(LOG_ERR);
+        r = dlopen_cryptsetup_with_logging(LOG_ERR);
         if (r < 0)
                 return r;
 

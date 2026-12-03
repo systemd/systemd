@@ -6379,7 +6379,7 @@ static int run(int argc, char *argv[]) {
         LIBSECCOMP_NOTE(recommended);
         LIBSELINUX_NOTE(recommended);
         TPM2_NOTE(suggested);
-        (void) dlopen_cryptsetup(LOG_DEBUG);
+        (void) dlopen_cryptsetup_with_logging(LOG_DEBUG);
         (void) dlopen_libacl(LOG_DEBUG);
         (void) dlopen_libblkid(LOG_DEBUG);
         (void) dlopen_libcrypto(LOG_WARNING);
