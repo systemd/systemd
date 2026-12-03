@@ -41,7 +41,7 @@ _public_ int cryptsetup_token_open_pin(
         assert(pin || pin_size == 0);
         assert(token >= 0);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 
@@ -99,7 +99,7 @@ _public_ void cryptsetup_token_dump(
         _cleanup_free_ void *pkcs11_key = NULL;
         Pkcs11RsaPadding rsa_padding = PKCS11_RSA_PADDING_PKCS1V15;
 
-        if (dlopen_cryptsetup(LOG_DEBUG) < 0)
+        if (dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false) < 0)
                 return;
 
         r = parse_luks2_pkcs11_data(cd, json, &pkcs11_uri, &pkcs11_key, &pkcs11_key_size, &rsa_padding);
@@ -129,7 +129,7 @@ _public_ int cryptsetup_token_validate(
         _cleanup_(pkcs11_luks2_token_done) Pkcs11Luks2Token t = {};
         int r;
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 
