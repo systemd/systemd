@@ -502,6 +502,15 @@ TEST(network_generator) {
                         "Mode=active-backup\n"
                         );
 
+        test_netdev_one("bond99", "bond", "bond99:eth0:mode=1,ns_ip6_target=[fe80::1]:1530",
+                        "[NetDev]\n"
+                        "Kind=bond\n"
+                        "Name=bond99\n"
+                        "MTUBytes=1530\n"
+                        "\n[Bond]\n"
+                        "Mode=active-backup\n"
+                        );
+
         test_netdev_one("bond99", "bond",
                         "bond99:eth0,eth1:mode=802.3ad,xmit_hash_policy=layer3+4,lacp_rate=1,miimon=100,"
                         "arp_ip_target=192.168.0.1;192.168.0.2,arp_ip_target=192.168.0.3,all_slaves_active=1,lp_interval=3,"
@@ -760,7 +769,8 @@ TEST(bond_options_invalid_value) {
 
 TEST(bond_options_invalid_syntax) {
         FOREACH_STRING(v,
-                       "bond99:eth0:hogehoge") {
+                       "bond99:eth0:hogehoge",
+                       "bond99:eth0:ns_ip6_target=[fe80::1:1530") {
                 _cleanup_(context_clear) Context context = {};
 
                 log_debug("/* %s(bond=%s) */", __func__, v);

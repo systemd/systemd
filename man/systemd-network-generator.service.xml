@@ -111,7 +111,8 @@
           are translated into the corresponding settings of the [Bond] section. Both names and numbers are
           accepted for enumerated values, as with the kernel. <literal>primary=</literal> sets
           <varname>PrimarySlave=</varname> on the given interface. Options without a [Bond] equivalent and
-          invalid values are ignored with a warning.</para>
+          invalid values are ignored with a warning. Values containing a colon may be enclosed in brackets,
+          e.g. <literal>[fe80::1]</literal>.</para>
 
           <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
