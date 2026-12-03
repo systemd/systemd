@@ -3900,11 +3900,9 @@ static int message_peek_field_signature(
 static int message_skip_fields(
                 sd_bus_message *m,
                 size_t *ri,
-                uint32_t array_size,
                 const char **signature,
                 unsigned depth) {
 
-        size_t original_index;
         int r;
 
         assert(m);
@@ -3914,15 +3912,9 @@ static int message_skip_fields(
         if (depth >= BUS_CONTAINER_DEPTH)
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Maximum container nesting depth reached, refusing.");
 
-        original_index = *ri;
-
         for (;;) {
                 char t;
                 size_t l;
-
-                if (array_size != UINT32_MAX &&
-                    array_size <= *ri - original_index)
-                        return 0;
 
                 t = **signature;
                 if (!t)
@@ -3973,14 +3965,11 @@ static int message_skip_fields(
 
                         assert(l >= 1);
                         {
-                                char sig[l + 1], *s = sig;
+                                char et = (*signature)[1];
                                 uint32_t nas;
-                                int alignment;
+                                int alignment, k;
 
-                                strncpy(sig, *signature + 1, l);
-                                sig[l] = '\0';
-
-                                alignment = bus_type_get_alignment(sig[0]);
+                                alignment = bus_type_get_alignment(et);
                                 if (alignment < 0)
                                         return alignment;
 
@@ -3994,7 +3983,15 @@ static int message_skip_fields(
                                 if (r < 0)
                                         return r;
 
-                                r = message_skip_fields(m, ri, nas, (const char**) &s, depth + 1);
+                                /* For elements of fixed size, the array must consist of whole elements */
+                                k = bus_type_get_size(et);
+                                if (k > 0 && nas % k != 0)
+                                        return -EBADMSG;
+
+                                /* Skip the array data in one go, without looking at the elements. Walking
+                                 * them one by one would let a peer make us spend a lot of CPU time on a
+                                 * large array with a deeply nested element signature. */
+                                r = message_peek_fields(m, ri, 1, nas, /* ret= */ NULL);
                                 if (r < 0)
                                         return r;
                         }
@@ -4008,7 +4005,7 @@ static int message_skip_fields(
                         if (r < 0)
                                 return r;
 
-                        r = message_skip_fields(m, ri, UINT32_MAX, &s, depth + 1);
+                        r = message_skip_fields(m, ri, &s, depth + 1);
                         if (r < 0)
                                 return r;
 
@@ -4026,7 +4023,7 @@ static int message_skip_fields(
                                 strncpy(sig, *signature + 1, l);
                                 sig[l] = '\0';
 
-                                r = message_skip_fields(m, ri, UINT32_MAX, (const char**) &s, depth + 1);
+                                r = message_skip_fields(m, ri, (const char**) &s, depth + 1);
                                 if (r < 0)
                                         return r;
                         }
@@ -4199,7 +4196,7 @@ static int message_parse_fields(sd_bus_message *m, bool got_ctrunc) {
                         break;
 
                 default:
-                        r = message_skip_fields(m, &ri, UINT32_MAX, &signature, /* depth= */ 0);
+                        r = message_skip_fields(m, &ri, &signature, /* depth= */ 0);
                 }
                 if (r < 0)
                         return r;
