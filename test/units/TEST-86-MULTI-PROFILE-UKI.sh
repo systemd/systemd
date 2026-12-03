@@ -13,6 +13,9 @@ fi
 bootctl
 
 STUB_PATH=$(bootctl --print-stub-path)
+# The ESP path is stable for the life of the disk image, hence capture it once; every stage below
+# operates on the ESP, so a failure here is fatal for the whole test.
+ESP_PATH=$(bootctl --print-esp-path)
 CURRENT_UKI=$STUB_PATH
 # With boot counting, systemd-bless-boot may already have renamed the UKI.
 if [[ ! -f "$CURRENT_UKI" ]]; then
@@ -85,7 +88,7 @@ tofu_addon() {
     ukify build \
         --stub="/usr/lib/systemd/boot/efi/addon$(bootctl --print-efi-architecture).efi.stub" \
         --cmdline="$cmdline" \
-        --output="$(bootctl --print-esp-path)/loader/addons/$name.addon.efi" \
+        --output="$ESP_PATH/loader/addons/$name.addon.efi" \
         "$@"
 }
 
@@ -125,7 +128,7 @@ EOF
 
     start="$(sfdisk --json "$wrk/image.raw" | jq -r '.partitiontable.partitions[0].start')"
     mcopy -n -i "$wrk/image.raw@@$((start * 512))" ::/loader/addons/tofu-keys.addon.efi \
-        "$(bootctl --print-esp-path)/loader/addons/tofu-keys.addon.efi"
+        "$ESP_PATH/loader/addons/tofu-keys.addon.efi"
     rm -rf "$wrk"
 }
 
@@ -193,7 +196,7 @@ mok_addon() {
     ukify build \
         --stub="/usr/lib/systemd/boot/efi/addon$(bootctl --print-efi-architecture).efi.stub" \
         --cmdline="$cmdline" \
-        --output="$(bootctl --print-esp-path)/loader/addons/$name.addon.efi" \
+        --output="$ESP_PATH/loader/addons/$name.addon.efi" \
         --signtool=systemd-sbsign --secureboot-private-key="$key" --secureboot-certificate="$crt"
 }
 
@@ -203,7 +206,7 @@ mok_start() {
     mok_addon moktest moktest=1 "$MOK_KEY" "$MOK_CRT"
     # The addon must reach the disk before the immediate reboot: it is read from the ESP during
     # the EFI stage of the next boot, where unsynchronized vfat writeback would be lost.
-    sync -f /boot
+    sync -f "$ESP_PATH"
     echo pos >"$MOK_STAGE"
     bootctl set-default "multi-profile.efi@mok"
     reboot
@@ -212,26 +215,12 @@ mok_start() {
 
 FWUPDATE_HELPER=/usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/fwupdate-helper.py
 
-esp_mount() {
-    # The ESP is (vfat) automounted over an autofs placeholder, hence filter to a /dev/ source.
-    # Report the mount point, not the block device: the fwupdate helper operates on paths below
-    # it and determines the device itself.
-    local target source
-    while read -r target source; do
-        if [[ $source == /dev/* ]]; then
-            echo "$target"
-            return 0
-        fi
-    done < <(findmnt -no TARGET,SOURCE /boot)
-    return 1
-}
-
 # Queue the capsule fixtures and enter the firmware update stages.
 fwupdate_start() {
-    python3 "$FWUPDATE_HELPER" setup "$(esp_mount)"
+    "$FWUPDATE_HELPER" setup "$ESP_PATH"
     # Like the MOK addon above, the capsule fixture is read from the ESP during the EFI stage of
     # the next boot, hence make sure it reached the disk before the immediate reboot.
-    sync -f /boot
+    sync -f "$ESP_PATH"
     echo fwupdate >"$TOFU_STAGE"
     bootctl set-default "multi-profile.efi@tofu"
     reboot
@@ -262,7 +251,7 @@ tofu_addons_check() {
 }
 
 tofu_cleanup() {
-    rm -f "$(bootctl --print-esp-path)"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
+    rm -f "$ESP_PATH"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
         "$TOFU_CRT" "$TOFU_PLANTED_CRT"
 }
 
@@ -292,7 +281,7 @@ test -f /run/systemd/stub/profile
 . /run/systemd/stub/profile
 
 # Check the kernel-config (PCR 12) measurements of this boot, whatever the profile.
-python3 /usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/pcr12-check.py "$ID"
+/usr/lib/systemd/tests/integration-tests/TEST-86-MULTI-PROFILE-UKI/TEST-86-MULTI-PROFILE-UKI.units/pcr12-check.py "$ID"
 
 if [[ "$ID" == "tofu" ]]; then
     grep testprofiletofu=1 /proc/cmdline
@@ -340,7 +329,7 @@ if [[ "$ID" == "tofu" ]]; then
                 # access to the ESP would. Nothing of it may reach the OS on the next boot.
                 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
                     -subj /CN=tofu-planted-key -days 2 -keyout /dev/null -out "$TOFU_PLANTED_CRT"
-                rm -f "$(bootctl --print-esp-path)/loader/addons/tofu-keys.addon.efi"
+                rm -f "$ESP_PATH/loader/addons/tofu-keys.addon.efi"
                 tofu_key_addon "$TOFU_PLANTED_CRT"
                 echo planted >"$TOFU_STAGE"
                 reboot
@@ -374,10 +363,10 @@ if [[ "$ID" == "tofu" ]]; then
             # The capsule was processed on this boot, before the OS started: the variable must be
             # marked as attempted and carry the attempt time, whether the firmware accepted or
             # rejected the capsule.
-            python3 "$FWUPDATE_HELPER" assert-attempted "$(esp_mount)"
+            "$FWUPDATE_HELPER" assert-attempted "$ESP_PATH"
             # Freeze the processed variable; the next boot must find it byte-identical, i.e. the
             # capsule was not retried.
-            python3 "$FWUPDATE_HELPER" snapshot "$(esp_mount)"
+            "$FWUPDATE_HELPER" snapshot "$ESP_PATH"
             # The boot manager must have found the boot disk, i.e. the capsule services are available.
             [[ -f /sys/firmware/efi/efivars/BootloaderSupportsFwupd-0abba7dc-e516-4167-bbf5-4d9d1c739416 ]]
             echo fwupdate-neg >"$TOFU_STAGE"
@@ -387,8 +376,8 @@ if [[ "$ID" == "tofu" ]]; then
             ;;
         fwupdate-neg)
             # The variable without the ATTEMPT_UPDATE flag must be left completely untouched.
-            python3 "$FWUPDATE_HELPER" assert-untouched "$(esp_mount)"
-            python3 "$FWUPDATE_HELPER" cleanup "$(esp_mount)"
+            "$FWUPDATE_HELPER" assert-untouched "$ESP_PATH"
+            "$FWUPDATE_HELPER" cleanup "$ESP_PATH"
             bootctl set-default ""
             touch /testok
             exit 0
@@ -418,6 +407,9 @@ if [[ "$ID" == "mok" ]]; then
             openssl req -x509 -newkey rsa:2048 -nodes \
                 -subj /CN=mok-untrusted -days 2 -keyout /tmp/mok-untrusted.key -out /tmp/mok-untrusted.crt
             mok_addon moktest moktest=1 /tmp/mok-untrusted.key /tmp/mok-untrusted.crt
+            # As in mok_start(), the re-signed addon is read from the ESP during the EFI stage of
+            # the next boot, hence make sure it reached the disk before the immediate reboot.
+            sync -f "$ESP_PATH"
             echo neg >"$MOK_STAGE"
             bootctl set-default "multi-profile.efi@mok"
             reboot
@@ -428,7 +420,7 @@ if [[ "$ID" == "mok" ]]; then
             (! grep moktest=1 /proc/cmdline)
 
             # Remove the addon.
-            rm -f "$(bootctl --print-esp-path)/loader/addons/moktest.addon.efi" "$MOK_STAGE"
+            rm -f "$ESP_PATH/loader/addons/moktest.addon.efi" "$MOK_STAGE"
             rm -f /tmp/mok-*.key /tmp/mok-*.crt
 
             # Firmware update scenario: queue a capsule for the next boot and let the boot manager
@@ -487,15 +479,14 @@ if [[ "$ID" == "main" ]]; then
 
         # The firmware measures the boot loader, the UKI and the global addon into PCR 4, and the result is
         # the same for every profile of the UKI.
-        esp=$(bootctl --print-esp-path)
         loader=$(bootctl --print-loader-path)
         # With shim, mkosi installs systemd-boot as grub*.efi and the firmware measures shim first.
         if [[ "${loader,,}" == */efi/boot/grub*.efi ]]; then
             arch=$(bootctl --print-efi-architecture)
-            "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_SHIM" "$esp/EFI/BOOT/BOOT${arch^^}.EFI"
+            "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_SHIM" "$ESP_PATH/EFI/BOOT/BOOT${arch^^}.EFI"
         fi
         "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_LOADER" "$loader"
-        "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_ADDON" "$esp/loader/addons/test.addon.efi"
+        "$SD_PCRLOCK" lock-pe --pcrlock="$PCRLOCK_ADDON" "$ESP_PATH/loader/addons/test.addon.efi"
         "$SD_PCRLOCK" lock-secureboot-policy
         "$SD_PCRLOCK" lock-secureboot-authority
         "$SD_PCRLOCK" log --pcr=4+7
