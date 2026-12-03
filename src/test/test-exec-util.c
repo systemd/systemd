@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -14,6 +16,7 @@
 #include "fs-util.h"
 #include "log.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "rm-rf.h"
 #include "string-util.h"
 #include "strv.h"
@@ -420,6 +423,79 @@ TEST(error_catching) {
 
         /* we should exit with the error code of the first script that failed */
         ASSERT_OK_EQ(r, 42);
+}
+
+TEST(parallel_ignore_signal) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_free_ char *log_contents = NULL;
+        int r;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-exec-util.XXXXXXX", &tmpdir));
+
+        const char *first = strjoina(tmpdir, "/first");
+        const char *second = strjoina(tmpdir, "/second");
+        const char *log_path = strjoina(tmpdir, "/log");
+
+        FOREACH_STRING(path, first, second) {
+                ASSERT_OK(write_string_file(path, "#!/bin/sh\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
+                ASSERT_OK_ERRNO(chmod(path, 0755));
+        }
+
+        if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+                return;
+
+        ASSERT_OK_EQ(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                   DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                   /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL), EXIT_FAILURE);
+
+        /* Isolate stderr and both log-level overrides from the other tests. */
+        r = pidref_safe_fork("(capture-exec-log)", FORK_WAIT | FORK_LOG | FORK_DEATHSIG_SIGTERM, /* ret= */ NULL);
+        ASSERT_OK(r);
+        if (r == 0) {
+                _cleanup_fclose_ FILE *log_file = NULL;
+
+                ASSERT_NOT_NULL(log_file = fopen(log_path, "we"));
+                ASSERT_OK_ERRNO(dup2(fileno(log_file), STDERR_FILENO));
+                ASSERT_OK(log_set_max_level_from_string("err,console:err"));
+                log_set_target_and_open(LOG_TARGET_CONSOLE);
+
+                ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                            DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                            /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+                _exit(EXIT_SUCCESS);
+        }
+
+        /* Each message is logged after a wait. With two signaled children, returning on the first one
+         * necessarily loses the second message, regardless of the hashmap order. */
+        ASSERT_OK(read_full_file(log_path, &log_contents, /* ret_size= */ NULL));
+        ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", first, "' terminated by signal ")));
+        ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", second, "' terminated by signal ")));
+}
+
+TEST(serial_ignore_signal) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_strv_free_ char **env = NULL;
+        char **generated = NULL; /* Only used in the executor child. */
+        void * const args[] = { &generated, &generated, &env };
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-exec-util.XXXXXXX", &tmpdir));
+        const char *first = strjoina(tmpdir, "/first");
+        const char *second = strjoina(tmpdir, "/second");
+
+        ASSERT_OK(write_string_file(first, "#!/bin/sh\necho INCOMPLETE=1\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file(second, "#!/bin/sh\necho COMPLETE=1\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(chmod(first, 0755));
+        ASSERT_OK_ERRNO(chmod(second, 0755));
+
+        if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+                return;
+
+        /* Callbacks force serial execution even with EXEC_DIR_PARALLEL set. */
+        ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                    DEFAULT_TIMEOUT_USEC, gather_environment, args, /* argv= */ NULL, /* envp= */ NULL,
+                                    EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+        ASSERT_STREQ(strv_env_get(env, "COMPLETE"), "1");
+        ASSERT_NULL(strv_env_get(env, "INCOMPLETE"));
 }
 
 TEST(exec_command_flags_from_strv) {
