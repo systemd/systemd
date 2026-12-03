@@ -62,6 +62,7 @@
 #include "stdio-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "system-update-util.h"
 #include "terminal-util.h"
 #include "tmpfile-util.h"
 #include "unit-def.h"
@@ -358,6 +359,23 @@ static int property_get_preparing(
         return sd_bus_message_append(reply, "b", b);
 }
 
+static int append_shutdown_metadata(Manager *m, sd_bus_message *msg, const HandleActionData *a) {
+        int r;
+
+        assert(m);
+        assert(msg);
+        assert(a);
+
+        /* "type" is the requested operation, even if an offline update is applied first. */
+        r = sd_bus_message_append(msg, "{sv}", "type", "s", handle_action_to_string(a->handle));
+        if (r < 0 || !m->pending_offline_update.path)
+                return r;
+
+        return sd_bus_message_append(
+                        msg, "{sv}", "offline-update", "s",
+                        system_update_apply_mode_to_string(m->pending_offline_update.apply_mode));
+}
+
 static int property_get_preparing_shutdown_with_metadata(
                 sd_bus *bus,
                 const char *path,
@@ -368,6 +386,7 @@ static int property_get_preparing_shutdown_with_metadata(
                 sd_bus_error *error) {
 
         Manager *m = ASSERT_PTR(userdata);
+        int r;
 
         assert(bus);
         assert(reply);
@@ -375,16 +394,19 @@ static int property_get_preparing_shutdown_with_metadata(
         if (!m->delayed_action || !(m->delayed_action->inhibit_what & INHIBIT_SHUTDOWN))
                 return sd_bus_message_append(reply, "a{sv}", 1, "preparing", "b", false);
 
-        return sd_bus_message_append(
-                        reply,
-                        "a{sv}",
-                        2,
-                        "preparing",
-                        "b",
-                        true,
-                        "type",
-                        "s",
-                        handle_action_to_string(m->delayed_action->handle));
+        r = sd_bus_message_open_container(reply, 'a', "{sv}");
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append(reply, "{sv}", "preparing", "b", true);
+        if (r < 0)
+                return r;
+
+        r = append_shutdown_metadata(m, reply, m->delayed_action);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_close_container(reply);
 }
 
 static int property_get_sleep_operations(
@@ -1962,6 +1984,41 @@ int manager_set_lid_switch_ignore(Manager *m, usec_t until) {
         return r;
 }
 
+static int send_prepare_for_shutdown_with_metadata(Manager *m, const HandleActionData *a, bool active) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *msg = NULL;
+        int r;
+
+        assert(m);
+        assert(a);
+
+        r = sd_bus_message_new_signal(
+                        m->bus,
+                        &msg,
+                        "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager",
+                        "PrepareForShutdownWithMetadata");
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append(msg, "b", active);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_open_container(msg, 'a', "{sv}");
+        if (r < 0)
+                return r;
+
+        r = append_shutdown_metadata(m, msg, a);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_close_container(msg);
+        if (r < 0)
+                return r;
+
+        return sd_bus_send(m->bus, msg, /* ret_cookie= */ NULL);
+}
+
 static int send_prepare_for(Manager *m, const HandleActionData *a, bool _active) {
         int k = 0, r, active = _active;
 
@@ -1980,16 +2037,7 @@ static int send_prepare_for(Manager *m, const HandleActionData *a, bool _active)
          * first then they don't have to wait for the new one, as it means it's not supported. So, do not
          * change the order here, as it is an API. */
         if (a->inhibit_what == INHIBIT_SHUTDOWN) {
-                k = sd_bus_emit_signal(m->bus,
-                                       "/org/freedesktop/login1",
-                                       "org.freedesktop.login1.Manager",
-                                       "PrepareForShutdownWithMetadata",
-                                       "ba{sv}",
-                                       active,
-                                       1,
-                                       "type",
-                                       "s",
-                                       handle_action_to_string(a->handle));
+                k = send_prepare_for_shutdown_with_metadata(m, a, active);
                 if (k < 0)
                         log_debug_errno(k, "Failed to emit PrepareForShutdownWithMetadata(): %m");
         }
@@ -2041,13 +2089,32 @@ static int execute_shutdown_or_sleep(
         if (a->inhibit_what == INHIBIT_SHUTDOWN)
                 bus_manager_log_shutdown(m, a);
 
+        /* If an offline update shall be applied first, (soft-)reboot into update mode instead. */
+        const char *target = manager_arm_offline_update(m, a);
+
         r = bus_call_method(
                         m->bus,
                         bus_systemd_mgr,
                         "StartUnit",
                         error,
                         &reply,
-                        "ss", a->target, "replace-irreversibly");
+                        "ss", target, "replace-irreversibly");
+        if (r < 0 && m->offline_update_armed) {
+                /* Update mode cannot be entered, hence execute the requested operation as is. */
+                log_warning_errno(r, "Failed to start %s to apply offline update, proceeding with %s without it: %s",
+                                  target, a->target, bus_error_message(error, r));
+
+                manager_reset_offline_update(m, /* remove_trigger= */ true);
+                sd_bus_error_free(error);
+
+                r = bus_call_method(
+                                m->bus,
+                                bus_systemd_mgr,
+                                "StartUnit",
+                                error,
+                                &reply,
+                                "ss", a->target, "replace-irreversibly");
+        }
         if (r < 0)
                 goto fail;
 
@@ -2066,6 +2133,9 @@ static int execute_shutdown_or_sleep(
         return 0;
 
 fail:
+        /* The operation did not start, hence make sure the next boot is not diverted into update mode. */
+        manager_reset_offline_update(m, /* remove_trigger= */ true);
+
         /* Tell people that they now may take a lock again. */
         (void) send_prepare_for(m, a, /* _active= */ false);
 
@@ -2158,13 +2228,16 @@ static void cancel_delayed_action(Manager *m) {
          * When m->action_job is non-NULL, the delayed action has been already triggered, and now we are
          * waiting for the job being finished. In match_job_removed(), the triggered action will be used.
          * Hence, do not clear it. */
-        if (!m->action_job)
+        if (!m->action_job) {
                 m->delayed_action = NULL;
+                manager_reset_offline_update(m, /* remove_trigger= */ false);
+        }
 }
 
 int bus_manager_shutdown_or_sleep_now_or_later(
                 Manager *m,
                 const HandleActionData *a,
+                uint64_t flags,
                 sd_bus_error *error) {
 
         _cleanup_free_ char *load_state = NULL;
@@ -2184,6 +2257,8 @@ int bus_manager_shutdown_or_sleep_now_or_later(
                                         "Unit %s is %s, refusing operation.",
                                         a->target, load_state);
 
+        manager_prepare_offline_update(m, a, flags);
+
         /* Tell everybody to prepare for shutdown/sleep */
         (void) send_prepare_for(m, a, /* _active= */ true);
 
@@ -2192,11 +2267,13 @@ int bus_manager_shutdown_or_sleep_now_or_later(
                 a->inhibit_what >= 0 &&
                 manager_is_inhibited(m, a->inhibit_what, /* since= */ NULL, MANAGER_IS_INHIBITED_CHECK_DELAY, UID_INVALID, /* ret_offending= */ NULL);
 
-        if (delayed)
+        if (delayed) {
                 /* Shutdown is delayed, keep in mind what we
                  * want to do, and start a timeout */
                 r = delay_shutdown_or_sleep(m, a);
-        else
+                if (r < 0)
+                        manager_reset_offline_update(m, /* remove_trigger= */ false);
+        } else
                 /* Shutdown is not delayed, execute it
                  * immediately */
                 r = execute_shutdown_or_sleep(m, a, error);
@@ -2262,6 +2339,10 @@ static int method_do_shutdown_or_sleep(
                                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS,
                                                         "Soft reboot option is only applicable with reboot operations");
                 }
+
+                if (FLAGS_SET(flags, SD_LOGIND_APPLY_OFFLINE_UPDATE) && !HANDLE_ACTION_IS_SHUTDOWN(action))
+                        return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                "Apply offline update option is only applicable with shutdown operations");
         } else {
                 /* Old style method: no flags parameter, but interactive bool passed as boolean in
                  * payload. Let's convert this argument to the new-style flags parameter for our internal
@@ -2359,7 +2440,7 @@ static int method_do_shutdown_or_sleep(
                                          handle_action_to_string(m->delayed_action->handle),
                                          handle_action_to_string(a->handle));
 
-        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, error);
+        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, flags, error);
         if (r < 0)
                 return r;
 
@@ -2558,7 +2639,7 @@ static int manager_scheduled_shutdown_handler(
                 return 0;
         }
 
-        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, &error);
+        r = bus_manager_shutdown_or_sleep_now_or_later(m, a, /* flags= */ 0, &error);
         if (r < 0) {
                 log_error_errno(r, "Scheduled shutdown to %s failed: %m", a->target);
                 goto error;
@@ -3074,7 +3155,7 @@ static int method_can_reboot_parameter(
                         error);
 }
 
-static int property_get_reboot_to_firmware_setup(
+static int property_get_offline_update_pending(
                 sd_bus *bus,
                 const char *path,
                 const char *interface,
@@ -3082,11 +3163,24 @@ static int property_get_reboot_to_firmware_setup(
                 sd_bus_message *reply,
                 void *userdata,
                 sd_bus_error *error) {
+
+        _cleanup_(system_update_registration_done) SystemUpdateRegistration reg = {};
         int r;
 
         assert(bus);
         assert(reply);
-        assert(userdata);
+
+        r = system_update_find_registration(&reg);
+        if (r < 0)
+                log_debug_errno(r, "Failed to enumerate offline update registrations, reporting none: %m");
+
+        return sd_bus_message_append(
+                        reply, "s",
+                        r > 0 ? system_update_apply_mode_to_string(reg.apply_mode) : "no");
+}
+
+static bool reboot_to_firmware_setup_is_set(void) {
+        int r;
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_FIRMWARE_SETUP");
         if (r == -ENXIO) {
@@ -3107,7 +3201,23 @@ static int property_get_reboot_to_firmware_setup(
                         r = true;
         }
 
-        return sd_bus_message_append(reply, "b", r > 0);
+        return r > 0;
+}
+
+static int property_get_reboot_to_firmware_setup(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        assert(bus);
+        assert(reply);
+        assert(userdata);
+
+        return sd_bus_message_append(reply, "b", reboot_to_firmware_setup_is_set());
 }
 
 static int method_set_reboot_to_firmware_setup(
@@ -3216,21 +3326,9 @@ static int method_can_reboot_to_firmware_setup(
                         error);
 }
 
-static int property_get_reboot_to_boot_loader_menu(
-                sd_bus *bus,
-                const char *path,
-                const char *interface,
-                const char *property,
-                sd_bus_message *reply,
-                void *userdata,
-                sd_bus_error *error) {
-
+static uint64_t reboot_to_boot_loader_menu_get(void) {
         uint64_t x = UINT64_MAX;
         int r;
-
-        assert(bus);
-        assert(reply);
-        assert(userdata);
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_BOOT_LOADER_MENU");
         if (r == -ENXIO) {
@@ -3265,7 +3363,23 @@ static int property_get_reboot_to_boot_loader_menu(
                 }
         }
 
-        return sd_bus_message_append(reply, "t", x);
+        return x;
+}
+
+static int property_get_reboot_to_boot_loader_menu(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        assert(bus);
+        assert(reply);
+        assert(userdata);
+
+        return sd_bus_message_append(reply, "t", reboot_to_boot_loader_menu_get());
 }
 
 static int method_set_reboot_to_boot_loader_menu(
@@ -3386,22 +3500,13 @@ static int method_can_reboot_to_boot_loader_menu(
                         error);
 }
 
-static int property_get_reboot_to_boot_loader_entry(
-                sd_bus *bus,
-                const char *path,
-                const char *interface,
-                const char *property,
-                sd_bus_message *reply,
-                void *userdata,
-                sd_bus_error *error) {
-
+static int reboot_to_boot_loader_entry_get(Manager *m, char **ret) {
         _cleanup_free_ char *v = NULL;
-        Manager *m = ASSERT_PTR(userdata);
         const char *x = NULL;
         int r;
 
-        assert(bus);
-        assert(reply);
+        assert(m);
+        assert(ret);
 
         r = getenv_bool("SYSTEMD_REBOOT_TO_BOOT_LOADER_ENTRY");
         if (r == -ENXIO) {
@@ -3430,7 +3535,48 @@ static int property_get_reboot_to_boot_loader_entry(
                         x = v;
         }
 
-        return sd_bus_message_append(reply, "s", x);
+        return strdup_to(ret, x);
+}
+
+static int property_get_reboot_to_boot_loader_entry(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        _cleanup_free_ char *entry = NULL;
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        assert(bus);
+        assert(reply);
+
+        r = reboot_to_boot_loader_entry_get(m, &entry);
+        if (r < 0)
+                return r;
+
+        return sd_bus_message_append(reply, "s", entry);
+}
+
+bool manager_has_one_shot_boot_settings(Manager *m) {
+        _cleanup_free_ char *entry = NULL, *parameter = NULL;
+
+        assert(m);
+
+        /* Returns true if the firmware setup, the boot loader menu, a boot loader entry or a reboot
+         * parameter was requested for the next boot. All of these are consumed by the first reboot that
+         * follows. */
+
+        if (reboot_to_firmware_setup_is_set() || reboot_to_boot_loader_menu_get() != UINT64_MAX)
+                return true;
+
+        if (reboot_to_boot_loader_entry_get(m, &entry) >= 0 && entry)
+                return true;
+
+        return read_reboot_parameter(&parameter) >= 0 && !isempty(parameter);
 }
 
 static int manager_load_boot_config(Manager *m, BootConfig *config) {
@@ -3879,6 +4025,7 @@ static const sd_bus_vtable manager_vtable[] = {
         SD_BUS_PROPERTY("RebootToFirmwareSetup", "b", property_get_reboot_to_firmware_setup, 0, 0),
         SD_BUS_PROPERTY("RebootToBootLoaderMenu", "t", property_get_reboot_to_boot_loader_menu, 0, 0),
         SD_BUS_PROPERTY("RebootToBootLoaderEntry", "s", property_get_reboot_to_boot_loader_entry, 0, 0),
+        SD_BUS_PROPERTY("OfflineUpdatePending", "s", property_get_offline_update_pending, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("BootLoaderEntries", "as", property_get_boot_loader_entries, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("IdleHint", "b", property_get_idle_hint, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("IdleSinceHint", "t", property_get_idle_since_hint, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
@@ -4356,6 +4503,10 @@ int match_job_removed(sd_bus_message *message, void *userdata, sd_bus_error *err
         if (streq_ptr(m->action_job, path)) {
                 assert(m->delayed_action);
                 log_info("Operation '%s' finished.", handle_action_to_string(m->delayed_action->handle));
+
+                /* If the job failed, no update will be applied, hence remove the trigger again. On success
+                 * the system is on its way into update mode, and the trigger must stay. */
+                manager_reset_offline_update(m, /* remove_trigger= */ !streq(result, "done"));
 
                 /* Tell people that they now may take a lock again */
                 (void) send_prepare_for(m, m->delayed_action, /* _active= */ false);
