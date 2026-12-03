@@ -83,6 +83,17 @@ endif
 
 ############################################################
 
+if want_tests != 'false' and 'cryptsetup-token-systemd-tpm2' in modules_by_name
+        plugin = modules_by_name.get('cryptsetup-token-systemd-tpm2')
+        test('test-cryptsetup-token-dump',
+             files('test-cryptsetup-token-dump.sh'),
+             args : fs.parent(plugin.full_path()),
+             depends : plugin,
+             suite : 'cryptsetup')
+endif
+
+############################################################
+
 if want_tests != 'false' and conf.get('ENABLE_TMPFILES') == 1
         test_systemd_tmpfiles_py = files('test-systemd-tmpfiles.py')
         exe = executables_by_name.get('systemd-tmpfiles')
