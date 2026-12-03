@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -424,25 +427,44 @@ TEST(error_catching) {
 
 TEST(parallel_ignore_signal) {
         _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_close_ int saved_stderr = -EBADF;
+        _cleanup_fclose_ FILE *log_file = NULL;
+        _cleanup_free_ char *log_contents = NULL;
+        int r;
 
         ASSERT_OK(mkdtemp_malloc(NULL, &tmpdir));
 
-        const char *signaled = strjoina(tmpdir, "/10-signaled");
-        const char *peer = strjoina(tmpdir, "/20-peer");
+        const char *first = strjoina(tmpdir, "/first");
+        const char *second = strjoina(tmpdir, "/second");
+        const char *log_path = strjoina(tmpdir, "/log");
 
-        ASSERT_OK(write_string_file(signaled, "#!/bin/sh\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
-        ASSERT_OK(write_string_file(peer, "#!/bin/sh\nsleep 0.3\nprintf done > \"$0\".completed\n", WRITE_STRING_FILE_CREATE));
-        ASSERT_OK_ERRNO(chmod(signaled, 0755));
-        ASSERT_OK_ERRNO(chmod(peer, 0755));
+        FOREACH_STRING(path, first, second) {
+                ASSERT_OK(write_string_file(path, "#!/bin/sh\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
+                ASSERT_OK_ERRNO(chmod(path, 0755));
+        }
 
-        if (access(signaled, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+        if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
                 return;
 
-        /* Use execute_strv() so the peer's output is never picked up as an executable. */
-        ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(signaled, peer), /* root= */ NULL,
-                                    DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
-                                    /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
-        ASSERT_OK_ERRNO(access(strjoina(peer, ".completed"), F_OK));
+        ASSERT_NOT_NULL(log_file = fopen(log_path, "we"));
+        ASSERT_OK_ERRNO(saved_stderr = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
+        ASSERT_OK_ERRNO(dup2(fileno(log_file), STDERR_FILENO));
+        LogTarget saved_target = log_get_target();
+        log_set_target_and_open(LOG_TARGET_CONSOLE);
+
+        r = execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                         DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                         /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS);
+
+        ASSERT_OK_ERRNO(dup2(saved_stderr, STDERR_FILENO));
+        log_set_target_and_open(saved_target);
+        ASSERT_OK_ZERO(r);
+
+        /* Each message is logged after a wait. With two signaled children, returning on the first one
+         * necessarily loses the second message, regardless of the hashmap order. */
+        ASSERT_OK(read_full_file(log_path, &log_contents, /* ret_size= */ NULL));
+        ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", first, "' terminated by signal ")));
+        ASSERT_NOT_NULL(strstr(log_contents, strjoina("'", second, "' terminated by signal ")));
 }
 
 TEST(exec_command_flags_from_strv) {
