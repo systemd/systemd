@@ -58,6 +58,7 @@ FUNCTION_TO_FEATURE = {
     'dlopen_bpf': 'bpf',
     'dlopen_bzip2': 'bzip2',
     'dlopen_cryptsetup': 'cryptsetup',
+    'dlopen_cryptsetup_full': 'cryptsetup',
     'dlopen_curl': 'curl',
     'dlopen_dw': 'dw',
     'dlopen_elf': 'elf',
