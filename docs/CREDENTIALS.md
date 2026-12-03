@@ -71,7 +71,10 @@ Within unit files, there are the following settings to configure service
 credentials.
 
 1. `LoadCredential=` may be used to load a credential from disk, from an
-   `AF_UNIX` socket, or propagate them from a system credential.
+   `AF_UNIX` socket, or propagate them from a system credential. A
+   `SOCK_SEQPACKET` socket passes the credential as a single message, and a
+   server that closes the connection without sending one reports that it has
+   no such credential.
 
 2. `ImportCredential=` may be used to load one or more (optionally encrypted)
    credentials from disk or from the credential stores.
