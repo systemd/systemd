@@ -18,20 +18,14 @@
 #include "format-util.h"
 #include "log.h"
 #include "path-util.h"
+#include "uid-range.h"
 #include "user-util.h"
 
-static bool match_uid_gid(uid_t subject_uid, gid_t subject_gid, uid_t delete_uid, gid_t delete_gid) {
-
-        if (uid_is_valid(delete_uid) && subject_uid == delete_uid)
-                return true;
-
-        if (gid_is_valid(delete_gid) && subject_gid == delete_gid)
-                return true;
-
-        return false;
+static bool match_uid_gid(uid_t subject_uid, gid_t subject_gid, const UIDRange *uids, const UIDRange *gids) {
+        return uid_range_contains(uids, subject_uid) || uid_range_contains(gids, (uid_t) subject_gid);
 }
 
-static int clean_sysvipc_shm(uid_t delete_uid, gid_t delete_gid, bool rm) {
+static int clean_sysvipc_shm(const UIDRange *uids, const UIDRange *gids, bool rm) {
         _cleanup_fclose_ FILE *f = NULL;
         bool first = true;
         int ret = 0, r;
@@ -70,7 +64,7 @@ static int clean_sysvipc_shm(uid_t delete_uid, gid_t delete_gid, bool rm) {
                 if (n_attached > 0)
                         continue;
 
-                if (!match_uid_gid(uid, gid, delete_uid, delete_gid))
+                if (!match_uid_gid(uid, gid, uids, gids))
                         continue;
 
                 if (!rm)
@@ -95,7 +89,7 @@ static int clean_sysvipc_shm(uid_t delete_uid, gid_t delete_gid, bool rm) {
         return ret;
 }
 
-static int clean_sysvipc_sem(uid_t delete_uid, gid_t delete_gid, bool rm) {
+static int clean_sysvipc_sem(const UIDRange *uids, const UIDRange *gids, bool rm) {
         _cleanup_fclose_ FILE *f = NULL;
         bool first = true;
         int ret = 0, r;
@@ -129,7 +123,7 @@ static int clean_sysvipc_sem(uid_t delete_uid, gid_t delete_gid, bool rm) {
                            &semid, &uid, &gid, &cuid, &cgid) != 5)
                         continue;
 
-                if (!match_uid_gid(uid, gid, delete_uid, delete_gid))
+                if (!match_uid_gid(uid, gid, uids, gids))
                         continue;
 
                 if (!rm)
@@ -154,7 +148,7 @@ static int clean_sysvipc_sem(uid_t delete_uid, gid_t delete_gid, bool rm) {
         return ret;
 }
 
-static int clean_sysvipc_msg(uid_t delete_uid, gid_t delete_gid, bool rm) {
+static int clean_sysvipc_msg(const UIDRange *uids, const UIDRange *gids, bool rm) {
         _cleanup_fclose_ FILE *f = NULL;
         bool first = true;
         int ret = 0, r;
@@ -189,7 +183,7 @@ static int clean_sysvipc_msg(uid_t delete_uid, gid_t delete_gid, bool rm) {
                            &msgid, &cpid, &lpid, &uid, &gid, &cuid, &cgid) != 7)
                         continue;
 
-                if (!match_uid_gid(uid, gid, delete_uid, delete_gid))
+                if (!match_uid_gid(uid, gid, uids, gids))
                         continue;
 
                 if (!rm)
@@ -214,7 +208,7 @@ static int clean_sysvipc_msg(uid_t delete_uid, gid_t delete_gid, bool rm) {
         return ret;
 }
 
-static int clean_posix_shm_internal(const char *dirname, DIR *dir, uid_t uid, gid_t gid, bool rm) {
+static int clean_posix_shm_internal(const char *dirname, DIR *dir, const UIDRange *uids, const UIDRange *gids, bool rm) {
         int ret = 0, r;
 
         assert(dir);
@@ -243,12 +237,12 @@ static int clean_posix_shm_internal(const char *dirname, DIR *dir, uid_t uid, gi
                                         ret = log_warning_errno(errno, "Failed to enter shared memory directory %s/%s: %m",
                                                                 dirname, de->d_name);
                         } else {
-                                r = clean_posix_shm_internal(de->d_name, kid, uid, gid, rm);
+                                r = clean_posix_shm_internal(de->d_name, kid, uids, gids, rm);
                                 if (r < 0)
                                         ret = r;
                         }
 
-                        if (!match_uid_gid(st.st_uid, st.st_gid, uid, gid))
+                        if (!match_uid_gid(st.st_uid, st.st_gid, uids, gids))
                                 continue;
 
                         if (!rm)
@@ -268,7 +262,7 @@ static int clean_posix_shm_internal(const char *dirname, DIR *dir, uid_t uid, gi
                         }
                 } else {
 
-                        if (!match_uid_gid(st.st_uid, st.st_gid, uid, gid))
+                        if (!match_uid_gid(st.st_uid, st.st_gid, uids, gids))
                                 continue;
 
                         if (!rm)
@@ -294,7 +288,7 @@ fail:
         return log_warning_errno(errno, "Failed to read /dev/shm: %m");
 }
 
-static int clean_posix_shm(uid_t uid, gid_t gid, bool rm) {
+static int clean_posix_shm(const UIDRange *uids, const UIDRange *gids, bool rm) {
         _cleanup_closedir_ DIR *dir = NULL;
 
         dir = opendir("/dev/shm");
@@ -305,10 +299,10 @@ static int clean_posix_shm(uid_t uid, gid_t gid, bool rm) {
                 return log_warning_errno(errno, "Failed to open %s: %m", "/dev/shm");
         }
 
-        return clean_posix_shm_internal("/dev/shm", dir, uid, gid, rm);
+        return clean_posix_shm_internal("/dev/shm", dir, uids, gids, rm);
 }
 
-static int clean_posix_mq(uid_t uid, gid_t gid, bool rm) {
+static int clean_posix_mq(const UIDRange *uids, const UIDRange *gids, bool rm) {
         _cleanup_closedir_ DIR *dir = NULL;
         int ret = 0;
 
@@ -337,7 +331,7 @@ static int clean_posix_mq(uid_t uid, gid_t gid, bool rm) {
                         continue;
                 }
 
-                if (!match_uid_gid(st.st_uid, st.st_gid, uid, gid))
+                if (!match_uid_gid(st.st_uid, st.st_gid, uids, gids))
                         continue;
 
                 if (!rm)
@@ -366,37 +360,37 @@ fail:
         return log_warning_errno(errno, "Failed to read /dev/mqueue: %m");
 }
 
-int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
+int clean_ipc_internal(const UIDRange *uids, const UIDRange *gids, bool rm) {
         int ret = 0, r;
 
-        /* If 'rm' is true, clean all IPC objects owned by either the specified UID or the specified GID. Return the
-         * last error encountered or == 0 if no matching IPC objects have been found or > 0 if matching IPC objects
-         * have been found and have been removed.
+        /* If 'rm' is true, clean all IPC objects owned by either a UID in 'uids' or a GID in 'gids'. Either
+         * may be NULL. Return the last error encountered or == 0 if no matching IPC objects have been found
+         * or > 0 if matching IPC objects have been found and have been removed.
          *
-         * If 'rm' is false, just search for IPC objects owned by either the specified UID or the specified GID. In
-         * this case we return < 0 on error, > 0 if we found a matching object, == 0 if we didn't.
+         * If 'rm' is false, just search for IPC objects owned by either a UID or a GID in the specified
+         * ranges. In this case we return < 0 on error, > 0 if we found a matching object, == 0 if we didn't.
          *
-         * As special rule: if UID/GID is specified as root we'll silently not clean up things, and always claim that
-         * there are IPC objects for it. */
+         * As special rule: if a range contains root we'll silently not clean up things for it, and always
+         * claim that there are IPC objects for it. */
 
-        if (uid == 0) {
+        if (uid_range_contains(uids, /* uid= */ 0)) {
                 if (!rm)
                         return 1;
 
-                uid = UID_INVALID;
+                uids = NULL;
         }
-        if (gid == 0) {
+        if (uid_range_contains(gids, /* uid= */ 0)) {
                 if (!rm)
                         return 1;
 
-                gid = GID_INVALID;
+                gids = NULL;
         }
 
         /* Anything to do? */
-        if (!uid_is_valid(uid) && !gid_is_valid(gid))
+        if (uid_range_is_empty(uids) && uid_range_is_empty(gids))
                 return 0;
 
-        r = clean_sysvipc_shm(uid, gid, rm);
+        r = clean_sysvipc_shm(uids, gids, rm);
         if (r != 0) {
                 if (!rm)
                         return r;
@@ -404,7 +398,7 @@ int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
                         ret = r;
         }
 
-        r = clean_sysvipc_sem(uid, gid, rm);
+        r = clean_sysvipc_sem(uids, gids, rm);
         if (r != 0) {
                 if (!rm)
                         return r;
@@ -412,7 +406,7 @@ int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
                         ret = r;
         }
 
-        r = clean_sysvipc_msg(uid, gid, rm);
+        r = clean_sysvipc_msg(uids, gids, rm);
         if (r != 0) {
                 if (!rm)
                         return r;
@@ -420,7 +414,7 @@ int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
                         ret = r;
         }
 
-        r = clean_posix_shm(uid, gid, rm);
+        r = clean_posix_shm(uids, gids, rm);
         if (r != 0) {
                 if (!rm)
                         return r;
@@ -428,7 +422,7 @@ int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
                         ret = r;
         }
 
-        r = clean_posix_mq(uid, gid, rm);
+        r = clean_posix_mq(uids, gids, rm);
         if (r != 0) {
                 if (!rm)
                         return r;
@@ -439,10 +433,26 @@ int clean_ipc_internal(uid_t uid, gid_t gid, bool rm) {
         return ret;
 }
 
+/* Turns a single UID/GID into a UIDRange compound literal with one entry, or an empty one if the ID is
+ * invalid. The compound literal (and the entry it references) lives until the end of the enclosing block. */
+#define UID_RANGE_MAKE_ONE(id)                                                                  \
+        (const UIDRange) {                                                                      \
+                .entries = &(UIDRangeEntry) { .start = (id), .nr = 1 },                         \
+                .n_entries = uid_is_valid(id),                                                  \
+        }
+
 int clean_ipc_by_uid(uid_t uid) {
-        return clean_ipc_internal(uid, GID_INVALID, /* rm= */ true);
+        return clean_ipc_internal(&UID_RANGE_MAKE_ONE(uid), /* gids= */ NULL, /* rm= */ true);
 }
 
 int clean_ipc_by_gid(gid_t gid) {
-        return clean_ipc_internal(UID_INVALID, gid, /* rm= */ true);
+        return clean_ipc_internal(/* uids= */ NULL, &UID_RANGE_MAKE_ONE((uid_t) gid), /* rm= */ true);
+}
+
+int clean_ipc_by_ranges(const UIDRange *uids, const UIDRange *gids) {
+        return clean_ipc_internal(uids, gids, /* rm= */ true);
+}
+
+int search_ipc(uid_t uid, gid_t gid) {
+        return clean_ipc_internal(&UID_RANGE_MAKE_ONE(uid), &UID_RANGE_MAKE_ONE((uid_t) gid), /* rm= */ false);
 }
