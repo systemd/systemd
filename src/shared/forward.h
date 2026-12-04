@@ -51,6 +51,7 @@ typedef enum UserStorage UserStorage;
 
 typedef struct Argon2IdParameters Argon2IdParameters;
 typedef struct AskPasswordRequest AskPasswordRequest;
+typedef struct AsyncPool AsyncPool;
 typedef struct Bitmap Bitmap;
 typedef struct BootConfig BootConfig;
 typedef struct BootEntry BootEntry;
