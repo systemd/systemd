@@ -569,10 +569,11 @@ EOF
     test ! -e "$ENTRY"
     test ! -e "$ESP/$TOKEN/testuki.efi"
 
-    # --- Test 2: link with --entry-title/--entry-version/--entry-commit/--tries-left ---
+    # --- Test 2: link with --entry-title/--entry-version/--entry-sort-key/--entry-commit/--tries-left ---
     "${BOOTCTL[@]}" link "$LINK_WORKDIR/testuki.efi" \
         --entry-title="My Funky Entry" \
         --entry-version="9.8.7" \
+        --entry-sort-key="funky-sort.key_1" \
         --entry-commit=42 \
         --tries-left=3
 
@@ -580,14 +581,26 @@ EOF
     test -f "$ENTRY"
     test -f "$ESP/$TOKEN/testuki.efi"
 
-    grep "^title My Funky Entry\$"       "$ENTRY" >/dev/null
-    grep "^version 42.9.8.7\$"           "$ENTRY" >/dev/null
-    grep "^uki /${TOKEN}/testuki.efi\$"  "$ENTRY" >/dev/null
+    grep "^title My Funky Entry\$"         "$ENTRY" >/dev/null
+    grep "^version 42.9.8.7\$"             "$ENTRY" >/dev/null
+    grep "^sort-key funky-sort.key_1\$"    "$ENTRY" >/dev/null
+    grep "^uki /${TOKEN}/testuki.efi\$"    "$ENTRY" >/dev/null
 
     # Unlink using the ID (the tries counter "+3" is stripped from the canonical ID)
     "${BOOTCTL[@]}" unlink "${TOKEN}-commit_42.9.8.7.conf"
     test ! -e "$ENTRY"
     test ! -e "$ESP/$TOKEN/testuki.efi"
+
+    # Invalid sort keys are refused
+    (! "${BOOTCTL[@]}" link "$LINK_WORKDIR/testuki.efi" --entry-commit=43 --entry-sort-key="Foo")
+    (! "${BOOTCTL[@]}" link "$LINK_WORKDIR/testuki.efi" --entry-commit=43 --entry-sort-key="a b")
+    test ! -e "$ESP/loader/entries/${TOKEN}-commit_43.conf"
+
+    # An empty --entry-sort-key= resets to the sort key derived from os-release
+    "${BOOTCTL[@]}" link "$LINK_WORKDIR/testuki.efi" --entry-commit=43 --entry-sort-key=foo --entry-sort-key=
+    grep "^sort-key testos\$" "$ESP/loader/entries/${TOKEN}-commit_43.conf" >/dev/null
+    "${BOOTCTL[@]}" unlink "${TOKEN}-commit_43.conf"
+    test ! -e "$ESP/loader/entries/${TOKEN}-commit_43.conf"
 
     # --- Test 3: link with extras (-X and --extra=) ---
     "${BOOTCTL[@]}" link "$LINK_WORKDIR/testuki.efi" \
@@ -785,13 +798,13 @@ EOF
     test ! -e "$ESP/loader/entries/$vid"
     test ! -e "$ESP/$vtoken/vluki.efi"
 
-    # --- Test 11: Link with entryTitle/entryVersion/entryCommit/triesLeft + extraFiles via varlink ---
+    # --- Test 11: Link with entryTitle/entryVersion/entrySortKey/entryCommit/triesLeft + extraFiles via varlink ---
     vreply="$(varlinkctl call --json=short \
                   --push-fd="$LINK_WORKDIR/testuki.efi" \
                   --push-fd="$LINK_WORKDIR/hello.sysext.raw" \
                   --push-fd="$LINK_WORKDIR/hello.cred" \
                   "$BOOTCTL_BIN" io.systemd.BootControl.Link \
-                  '{"kernelFilename":"vluki2.efi","kernelFileDescriptor":0,"entryTitle":"Varlink Title","entryVersion":"2.3.4","entryCommit":111,"triesLeft":2,"extraFiles":[{"filename":"hello.sysext.raw","fileDescriptor":1},{"filename":"hello.cred","fileDescriptor":2}]}')"
+                  '{"kernelFilename":"vluki2.efi","kernelFileDescriptor":0,"entryTitle":"Varlink Title","entryVersion":"2.3.4","entrySortKey":"varlink-sort","entryCommit":111,"triesLeft":2,"extraFiles":[{"filename":"hello.sysext.raw","fileDescriptor":1},{"filename":"hello.cred","fileDescriptor":2}]}')"
     vid="$(echo "$vreply" | jq -r '.ids[0]')"
     # The returned id has the tries counter ("+2") stripped
     assert_eq "$vid" "$vtoken-commit_111.2.3.4.conf"
@@ -804,6 +817,7 @@ EOF
 
     grep "^title Varlink Title\$"             "$VENTRY" >/dev/null
     grep "^version 111.2.3.4\$"               "$VENTRY" >/dev/null
+    grep "^sort-key varlink-sort\$"           "$VENTRY" >/dev/null
     grep "^extra /$vtoken/hello.sysext.raw\$" "$VENTRY" >/dev/null
     grep "^extra /$vtoken/hello.cred\$"       "$VENTRY" >/dev/null
 
@@ -813,6 +827,40 @@ EOF
     test ! -e "$ESP/$vtoken/vluki2.efi"
     test ! -e "$ESP/$vtoken/hello.sysext.raw"
     test ! -e "$ESP/$vtoken/hello.cred"
+
+    # An invalid entrySortKey is refused
+    varlinkctl call --quiet \
+                   --push-fd="$LINK_WORKDIR/testuki.efi" \
+                   --graceful=org.varlink.service.InvalidParameter \
+                   "$BOOTCTL_BIN" io.systemd.BootControl.Link \
+                   '{"kernelFilename":"vluki2.efi","kernelFileDescriptor":0,"entrySortKey":"Bad Key"}'
+    test ! -e "$ESP/$vtoken/vluki2.efi"
+
+    # An explicit null entrySortKey is the same as leaving it out
+    vreply="$(varlinkctl call --json=short \
+                  --push-fd="$LINK_WORKDIR/testuki.efi" \
+                  "$BOOTCTL_BIN" io.systemd.BootControl.Link \
+                  '{"kernelFilename":"vluki2.efi","kernelFileDescriptor":0,"entrySortKey":null,"entryCommit":112}')"
+    vid="$(echo "$vreply" | jq -r '.ids[0]')"
+    assert_eq "$vid" "$vtoken-commit_112.conf"
+    grep "^sort-key testos\$" "$ESP/loader/entries/$vid" >/dev/null
+    varlinkctl call --quiet "$BOOTCTL_BIN" io.systemd.BootControl.Unlink \
+                    "{\"id\":\"$vid\"}"
+    test ! -e "$ESP/loader/entries/$vid"
+
+    # Explicit nulls are the same as leaving the fields out
+    vreply="$(varlinkctl call --json=short \
+                  --push-fd="$LINK_WORKDIR/testuki.efi" \
+                  "$BOOTCTL_BIN" io.systemd.BootControl.Link \
+                  '{"kernelFilename":"vluki5.efi","kernelFileDescriptor":0,"rootFileDescriptor":null,"rootDirectory":null,"espPath":null,"xbootldrPath":null,"bootEntryTokenType":null,"entryTitle":null,"entryVersion":null,"entryCommit":null,"extraFiles":null,"triesLeft":null,"keepFree":null}')"
+    vid="$(echo "$vreply" | jq -r '.ids[0]')"
+    test "$vid" != "null"
+    test -f "$ESP/loader/entries/$vid"
+    test -f "$ESP/$vtoken/vluki5.efi"
+    varlinkctl call --quiet "$BOOTCTL_BIN" io.systemd.BootControl.Unlink \
+                    "{\"id\":\"$vid\"}"
+    test ! -e "$ESP/loader/entries/$vid"
+    test ! -e "$ESP/$vtoken/vluki5.efi"
 
     # --- Test 12: Unlink oldest via varlink ---
     local c
