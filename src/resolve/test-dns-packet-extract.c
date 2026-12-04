@@ -394,10 +394,16 @@ TEST(packet_validate_query_too_many_questions) {
 
         ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
 
-        ASSERT_ERROR(dns_packet_validate_query(packet), EBADMSG);
+        /* RFC 9619: malformed, but recognizably so, so that the stub can reply with FORMERR */
+        ASSERT_ERROR(dns_packet_validate_query(packet), ETOOMANYREFS);
 
+        /* RFC 4795, Section 2.1.1 */
         packet->protocol = DNS_PROTOCOL_LLMNR;
         ASSERT_ERROR(dns_packet_validate_query(packet), EBADMSG);
+
+        /* RFC 6762, Section 5.3 permits multiple questions per query */
+        packet->protocol = DNS_PROTOCOL_MDNS;
+        ASSERT_OK_POSITIVE(dns_packet_validate_query(packet));
 }
 
 TEST(packet_validate_query_with_answer) {
@@ -1291,7 +1297,8 @@ TEST(packet_validate_reply_qr_bit) {
 
         ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
 
-        ASSERT_TRUE(dns_packet_validate_reply(packet));
+        /* Note that RFC 9619 does not consider QDCOUNT = 0 malformed */
+        ASSERT_OK_POSITIVE(dns_packet_validate_reply(packet));
 }
 
 TEST(packet_validate_reply_no_qr_bit) {
@@ -1400,6 +1407,42 @@ TEST(packet_validate_reply_llmnr_no_questions) {
         ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
 
         ASSERT_ERROR(dns_packet_validate_reply(packet), EBADMSG);
+}
+
+TEST(packet_validate_reply_too_many_questions) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *packet = NULL;
+
+        ASSERT_OK(dns_packet_new(&packet, DNS_PROTOCOL_DNS, /* min_alloc_dsize= */ 0, DNS_PACKET_SIZE_MAX));
+        ASSERT_NOT_NULL(packet);
+        dns_packet_truncate(packet, /* sz= */ 0);
+
+        const uint8_t data[] = {
+                0x00, 0x42,     BIT_QR, DNS_RCODE_SUCCESS,
+                0x00, 0x02,     0x00, 0x00,     0x00, 0x00,     0x00, 0x00,
+
+                0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+                0x03, 'c', 'o', 'm',
+                0x00,
+                0x00, DNS_TYPE_A,
+                0x00, DNS_CLASS_IN,
+
+                0xc0, 0x0c,
+                0x00, DNS_TYPE_AAAA,
+                0x00, DNS_CLASS_IN
+        };
+
+        ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
+
+        /* RFC 9619, Section 4 */
+        ASSERT_ERROR(dns_packet_validate_reply(packet), EBADMSG);
+
+        /* RFC 4795, Section 2.1.1 */
+        packet->protocol = DNS_PROTOCOL_LLMNR;
+        ASSERT_ERROR(dns_packet_validate_reply(packet), EBADMSG);
+
+        /* RFC 6762, Section 6 says questions in mDNS replies are to be ignored */
+        packet->protocol = DNS_PROTOCOL_MDNS;
+        ASSERT_OK_POSITIVE(dns_packet_validate_reply(packet));
 }
 
 /* ================================================================
