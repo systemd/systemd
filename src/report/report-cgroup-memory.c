@@ -42,7 +42,7 @@ static int send_memory_available(
                         limit = high;
 
                 /* Move to parent */
-                const char *e;
+                const char *e = NULL;
                 r = path_find_last_component(p, /* accept_dot_dot= */ false, &e, /* ret= */ NULL);
                 if (r <= 0)
                         break;

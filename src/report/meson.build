@@ -33,14 +33,14 @@ executables += [
         },
         libexec_template + {
                 'name' : 'systemd-report-cgroup',
-                'sources' : files(
+                'export' : files(
                         'report-cgroup.c',
                         'report-cgroup-cpu.c',
                         'report-cgroup-io.c',
                         'report-cgroup-memory.c',
+                        'report-cgroup-pressure.c',
                         'report-cgroup-tasks.c',
                 ),
-                'export' : files('report-cgroup-pressure.c'),
                 'import' : ['systemd-report-basic'],
         },
         libexec_template + {
@@ -113,6 +113,10 @@ executables += [
                 'import' : ['systemd-report-cgroup'],
                 # test_pressure_large_scrape() sends a lot of replies, which is slow under sanitizers
                 'timeout' : 120,
+        },
+        test_template + {
+                'sources' : files('test-report-cgroup-metrics.c'),
+                'import' : ['systemd-report-cgroup'],
         },
 ]
 
