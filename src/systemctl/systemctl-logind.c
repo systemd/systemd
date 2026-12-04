@@ -103,6 +103,7 @@ int logind_reboot(enum action a) {
                  SD_LOGIND_SOFT_REBOOT_IF_NEXTROOT_SET_UP,
                  a == ACTION_REBOOT && getenv_bool("SYSTEMCTL_SKIP_AUTO_SOFT_REBOOT") <= 0 && path_is_mount_point("/run/nextroot") > 0);
         SET_FLAG(flags, SD_LOGIND_SOFT_REBOOT, a == ACTION_SOFT_REBOOT);
+        SET_FLAG(flags, SD_LOGIND_APPLY_OFFLINE_UPDATE, arg_apply_offline_update);
 
         r = bus_call_method(bus, bus_login_mgr, method_with_flags, &error, /* ret_reply= */ NULL, "t", flags);
         if (r < 0 && FLAGS_SET(flags, SD_LOGIND_SKIP_INHIBITORS) &&
@@ -125,7 +126,7 @@ int logind_reboot(enum action a) {
                                        "To allow this action, a new polkit rule is needed.\n"
                                        "See " POLKIT_RULES_DIR "/10-systemd-logind-root-ignore-inhibitors.rules.example.",
                                        action_table[a].verb);
-        if (!sd_bus_error_has_name(&error, SD_BUS_ERROR_UNKNOWN_METHOD) || a == ACTION_SLEEP)
+        if (!sd_bus_error_has_name(&error, SD_BUS_ERROR_UNKNOWN_METHOD) || a == ACTION_SLEEP || arg_apply_offline_update)
                 return log_error_errno(r, "Call to %s failed: %s", actions[a], bus_error_message(&error, r));
 
         /* Fall back to original methods in case there is an older version of systemd-logind */
