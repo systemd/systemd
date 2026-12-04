@@ -239,10 +239,16 @@ int install_file(int source_atfd, const char *source_name,
                                  * RENAME_EXCHANGE. But let's first open the inode if it's a directory, so
                                  * that we can later remove its contents if it's a directory. Why do this
                                  * before the rename()? Mostly because if we have trouble opening the thing
-                                 * we want to know before we start actually modifying the file system. */
+                                 * we want to know before we start actually modifying the file system.
+                                 *
+                                 * Note that we do not follow symlinks here: the rename operations below act on
+                                 * the directory entry itself, hence if it is a symlink we must treat it like
+                                 * any other non-directory inode, and not empty whatever it points to. (Older
+                                 * kernels return ELOOP for O_DIRECTORY|O_NOFOLLOW on a symlink, newer ones
+                                 * ENOTDIR.) */
 
-                                dfd = xopenat(target_atfd, target_name, O_RDONLY|O_DIRECTORY);
-                                if (dfd < 0 && dfd != -ENOTDIR)
+                                dfd = xopenat(target_atfd, target_name, O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+                                if (dfd < 0 && !IN_SET(dfd, -ENOTDIR, -ELOOP))
                                         return dfd;
 
                                 if (renameat2(source_atfd, source_name, target_atfd, target_name, RENAME_EXCHANGE) < 0) {

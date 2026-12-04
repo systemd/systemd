@@ -10,7 +10,7 @@
 
 TEST(install_file) {
         _cleanup_(rm_rf_physical_and_freep) char *p = NULL;
-        _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL;
+        _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL;
         struct stat stat1, stat2;
 
         ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &p));
@@ -59,6 +59,27 @@ TEST(install_file) {
 
         ASSERT_ERROR(install_file(AT_FDCWD, b, AT_FDCWD, a, INSTALL_FSYNC_FULL), EEXIST);
         ASSERT_OK_ZERO(install_file(AT_FDCWD, b, AT_FDCWD, a, INSTALL_FSYNC_FULL|INSTALL_REPLACE));
+
+        /* Replace a symlink pointing to a populated directory with a directory: the symlink itself must be
+         * replaced, the directory it points to must be left untouched. */
+        ASSERT_NOT_NULL(d = path_join(p, "pointee"));
+        ASSERT_OK_ERRNO(mkdir(d, 0755));
+        ASSERT_NOT_NULL(e = path_join(d, "file"));
+        ASSERT_OK(write_string_file(e, "keep", WRITE_STRING_FILE_CREATE));
+
+        ASSERT_OK_ERRNO(unlink(a));
+        ASSERT_OK_ERRNO(symlink(d, a));
+        ASSERT_OK_ERRNO(mkdir(b, 0755));
+
+        ASSERT_ERROR(install_file(AT_FDCWD, b, AT_FDCWD, a, INSTALL_FSYNC_FULL), EEXIST);
+        ASSERT_OK_ZERO(install_file(AT_FDCWD, b, AT_FDCWD, a, INSTALL_FSYNC_FULL|INSTALL_REPLACE));
+
+        ASSERT_OK_ERRNO(lstat(a, &stat2));
+        ASSERT_TRUE(S_ISDIR(stat2.st_mode));
+        ASSERT_ERROR_ERRNO(access(b, F_OK), ENOENT);
+        ASSERT_OK_ERRNO(lstat(d, &stat2));
+        ASSERT_TRUE(S_ISDIR(stat2.st_mode));
+        ASSERT_OK_ERRNO(access(e, F_OK));
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
