@@ -136,6 +136,23 @@ static void test_unit_concat_strv_one(
         ASSERT_STREQ(d, expected_c);
 }
 
+TEST(unit_description_is_valid) {
+        ASSERT_TRUE(unit_description_is_valid(NULL));
+        ASSERT_TRUE(unit_description_is_valid(""));
+        ASSERT_TRUE(unit_description_is_valid("Foo Bar"));
+        ASSERT_TRUE(unit_description_is_valid("\"Foo\" \\Bar\\ – ünïcödé * ?"));
+        ASSERT_TRUE(unit_description_is_valid("\\x5c"));
+        ASSERT_TRUE(unit_description_is_valid("foo\\"));
+        ASSERT_TRUE(unit_description_is_valid("\\"));
+
+        ASSERT_FALSE(unit_description_is_valid("foo\nbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\rbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\tbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x1b[0m"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x7f"));
+        ASSERT_FALSE(unit_description_is_valid("\xff"));
+}
+
 TEST(unit_concat_strv) {
         test_unit_concat_strv_one(STRV_MAKE("a", "b", "c"),
                                   "\"a\" \"b\" \"c\"",

@@ -923,6 +923,22 @@ static int dispatch_transient_tags(const char *name, sd_json_variant *variant, s
         return json_dispatch_object_tags(name, variant, flags, ret);
 }
 
+static int dispatch_transient_description(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        const char **description = ASSERT_PTR(userdata);
+        const char *d = NULL;
+        int r;
+
+        r = sd_json_dispatch_const_string(name, variant, flags, &d);
+        if (r < 0)
+                return r;
+
+        if (!unit_description_is_valid(d))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not a valid unit description.", strna(name));
+
+        *description = d;
+        return 0;
+}
+
 static int dispatch_transient_cgroup(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
         StartTransientContextParameters *p = ASSERT_PTR(userdata);
         return transient_cgroup_context_dispatch(variant, &p->cgroup, &p->bad_field);
@@ -1001,7 +1017,7 @@ static int dispatch_transient_context_postauth(const char *name, sd_json_variant
         static const sd_json_dispatch_field base_context_dispatch[] = {
                 /* ID is already validated and stored before authorization via dispatch_transient_context_preauth(). */
                 { "ID",          SD_JSON_VARIANT_STRING, NULL,                            0,                                                       0                 },
-                { "Description", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string,   offsetof(StartTransientContextParameters, description),  SD_JSON_NULLABLE  },
+                { "Description", SD_JSON_VARIANT_STRING, dispatch_transient_description,  offsetof(StartTransientContextParameters, description),  SD_JSON_NULLABLE  },
                 { "Tags",        SD_JSON_VARIANT_ARRAY,  dispatch_transient_tags,         offsetof(StartTransientContextParameters, tags),         SD_JSON_NULLABLE  },
                 { "CollectMode", SD_JSON_VARIANT_STRING, dispatch_collect_mode,           offsetof(StartTransientContextParameters, collect_mode), SD_JSON_NULLABLE  },
                 { "Exec",        SD_JSON_VARIANT_OBJECT, dispatch_transient_exec_context, 0,                                                       SD_JSON_NULLABLE  },

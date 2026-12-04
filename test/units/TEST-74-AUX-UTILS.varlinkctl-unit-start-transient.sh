@@ -108,6 +108,11 @@ testcase_basic() {
     expect_invalid_parameter \
         '{"context":{"ID":"varlink-transient-badpath.service","Service":{"Type":"simple","ExecStart":[{"path":""}]}}}' \
         "context.Service.ExecStart.path"
+    # Description with control characters is refused
+    defer_transient_cleanup varlink-transient-baddesc.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-baddesc.service","Description":"foo\nbar","Service":{"Type":"oneshot","ExecStart":[{"path":"/bin/true"}]}}}' \
+        "context.Description"
 
     # Service field declared in the IDL but not yet settable at creation is rejected as PropertyNotSupported,
     # and the offending sub-property is identified
