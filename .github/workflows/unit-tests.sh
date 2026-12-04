@@ -85,6 +85,12 @@ for phase in "${PHASES[@]}"; do
             apt-get -y update
             apt-get -y build-dep systemd ${CROSS_ARCH:+--host-architecture=$CROSS_ARCH}
             apt-get -y install "${ADDITIONAL_DEPS[@]}"
+
+            if [[ "$CROSS_ARCH" == armhf ]] && ! /lib/ld-linux-armhf.so.3 --version >/dev/null; then
+                echo >&2 "Cannot run armhf unit tests: this runner cannot execute 32-bit ARM binaries."
+                exit 1
+            fi
+
             pip3 install -r .github/workflows/requirements.txt --require-hashes --break-system-packages
 
             # Make sure the build dir is accessible even when drop privileges, otherwise the unprivileged
