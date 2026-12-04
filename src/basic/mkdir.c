@@ -35,7 +35,7 @@ int mkdirat_safe_internal(
         assert(mode != MODE_INVALID);
         assert(_mkdirat);
 
-        r = _mkdirat(dir_fd, path, mode, label_context);
+        r = _mkdirat(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
         if (r >= 0)
                 return chmod_and_chown_at(dir_fd, path, mode, uid, gid);
         if (r != -EEXIST)
@@ -81,7 +81,7 @@ int mkdirat_safe_internal(
         return 0;
 }
 
-int mkdirat_errno_wrapper(int dirfd, const char *pathname, mode_t mode, LabelContext *label_context) {
+int mkdirat_errno_wrapper(int dirfd, const char *pathname, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
         return RET_NERRNO(mkdirat(dirfd, pathname, mode));
 }
 
@@ -153,9 +153,9 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
                 child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
                 if (child == -ENOENT) {
                         if (by_path) /* The full prefix is looked up again, O(depth) like before */
-                                r = _mkdirat(dir_fd, path, mode, label_context);
+                                r = _mkdirat(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
                         else
-                                r = _mkdirat(parent, s, mode, label_context);
+                                r = _mkdirat(parent, s, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
                         if (r < 0 && r != -EEXIST)
                                 return r;
 
@@ -228,7 +228,7 @@ int mkdir_p_internal(const char *prefix, const char *path, mode_t mode, uid_t ui
                 return r;
 
         if (!uid_is_valid(uid) && !gid_is_valid(gid) && flags == 0) {
-                r = _mkdirat(AT_FDCWD, path, mode, label_context);
+                r = _mkdirat(AT_FDCWD, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
                 if (r < 0 && (r != -EEXIST || is_dir(path, /* follow= */ true) <= 0))
                         return r;
         } else {
