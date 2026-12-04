@@ -42,7 +42,7 @@ _public_ int cryptsetup_token_open_pin(
         assert(pin || pin_size == 0);
         assert(token >= 0);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 
@@ -107,7 +107,7 @@ _public_ void cryptsetup_token_dump(
 
         assert(json);
 
-        if (dlopen_cryptsetup(LOG_DEBUG) < 0)
+        if (dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false) < 0)
                 return;
 
         r = parse_luks2_fido2_data(cd, json, &rp_id, &salt, &salt_size, &cid, &cid_size, &required);
@@ -174,7 +174,7 @@ _public_ int cryptsetup_token_validate(
 
         assert(json);
 
-        r = dlopen_cryptsetup(LOG_DEBUG);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 
