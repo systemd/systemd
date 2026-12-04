@@ -248,6 +248,123 @@ static int varlink_finish_idle(Set *s) {
 
 #define VARLINK_EXECUTE_SOCKETS_MAX 255
 
+int varlink_invoke_directory(
+                const char *path,
+                const char *method,
+                sd_json_variant *parameters,
+                bool more,
+                usec_t timeout_usec,
+                sd_varlink_reply_t reply,
+                void *userdata,
+                sd_event *event,
+                int64_t priority,
+                size_t n_sockets_max,
+                Set **links,
+                char ***ret_offline_sockets) {
+
+        int r;
+
+        assert(path);
+        assert(method);
+        assert(event);
+        assert(links);
+
+        /* Invokes the specified method on all Varlink sockets in the specified directory, and returns
+         * without waiting for the replies. The connections are attached to the specified event loop and
+         * added to the set 'links'. Any reply is dispatched to the reply callback. The callback or the
+         * caller removes a connection from the set once it is done with it.
+         *
+         * At most n_sockets_max connections are added to the set. If ret_offline_sockets is non-NULL it is
+         * set to the names of the sockets that exist in the directory but were not contacted, because
+         * nobody listens on them, or because there are too many of them. The function returns the number
+         * of sockets that were not contacted because there are too many. These sockets are the last
+         * entries of ret_offline_sockets.
+         *
+         * If the function fails, the connections that were already added to the set remain there. */
+
+        _cleanup_close_ int fd = xopenat(AT_FDCWD, path, O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        if (fd < 0)
+                return log_debug_errno(fd, "Failed to open '%s': %m", path);
+
+        _cleanup_free_ DirectoryEntries *dentries = NULL;
+        r = readdir_all(fd, RECURSE_DIR_IGNORE_DOT|RECURSE_DIR_MUST_BE_SOCKET|RECURSE_DIR_MUST_BE_SYMLINK, &dentries);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to enumerate '%s': %m", path);
+
+        _cleanup_strv_free_ char **offline = NULL;
+        size_t t = 0;
+        int n_skipped = 0;
+        FOREACH_ARRAY(dp, dentries->entries, dentries->n_entries) {
+                struct dirent *de = *dp;
+
+                t++;
+
+                _cleanup_free_ char *j = path_join(path, de->d_name);
+                if (!j)
+                        return log_oom_debug();
+
+                if (set_size(*links) >= n_sockets_max) {
+                        log_debug("Too many sockets (%zu) in directory, skipping '%s'.", t, j);
+                        if (ret_offline_sockets && strv_extend(&offline, de->d_name) < 0)
+                                return log_oom_debug();
+                        n_skipped++;
+                        continue;
+                }
+
+                _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                if (socket_fd < 0)
+                        return log_debug_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
+
+                r = connect_unix_path(socket_fd, fd, de->d_name);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to connect to '%s', ignoring: %m", j);
+                        if (ret_offline_sockets && strv_extend(&offline, de->d_name) < 0)
+                                return log_oom_debug();
+                        continue;
+                }
+
+                _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
+                r = sd_varlink_connect_fd(&link, socket_fd);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to allocate Varlink connection: %m");
+
+                TAKE_FD(socket_fd);
+
+                r = sd_varlink_attach_event(link, event, priority);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to attach varlink connection to event loop: %m");
+
+                sd_varlink_set_userdata(link, userdata);
+
+                r = sd_varlink_bind_reply(link, reply);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to bind reply callback: %m");
+
+                r = sd_varlink_set_description(link, j);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to set description: %m");
+
+                r = sd_varlink_set_relative_timeout(link, timeout_usec);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to set relative timeout: %m");
+
+                if (more)
+                        r = sd_varlink_observe(link, method, parameters);
+                else
+                        r = sd_varlink_invoke(link, method, parameters);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to enqueue message on Varlink connection: %m");
+
+                if (set_ensure_consume(links, &varlink_hash_ops, TAKE_PTR(link)) < 0)
+                        return log_oom_debug();
+        }
+
+        if (ret_offline_sockets)
+                *ret_offline_sockets = TAKE_PTR(offline);
+
+        return n_skipped;
+}
+
 ssize_t varlink_execute_directory_full(
                 const char *path,
                 const char *method,
@@ -274,106 +391,44 @@ ssize_t varlink_execute_directory_full(
          * Usecase for all of this: hook directories, where components can link their sockets into to get
          * notified about certain system events. */
 
-        _cleanup_close_ int fd = xopenat(AT_FDCWD, path, O_RDONLY|O_DIRECTORY);
-        if (fd < 0)
-                return log_debug_errno(fd, "Failed to open '%s': %m", path);
-
-        _cleanup_free_ DirectoryEntries *dentries = NULL;
-        r = readdir_all(fd, RECURSE_DIR_IGNORE_DOT|RECURSE_DIR_MUST_BE_SOCKET|RECURSE_DIR_MUST_BE_SYMLINK, &dentries);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to enumerate '%s': %m", path);
-
         _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        r = sd_event_new(&event);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to allocate event loop: %m");
+
         _cleanup_(set_freep) Set *links = NULL;
         _cleanup_strv_free_ char **offline = NULL;
-        size_t t = 0;
-        FOREACH_ARRAY(dp, dentries->entries, dentries->n_entries) {
-                struct dirent *de = *dp;
-
-                t++;
-
-                _cleanup_free_ char *j = path_join(path, de->d_name);
-                if (!j)
-                        return log_oom_debug();
-
-                if (set_size(links) >= VARLINK_EXECUTE_SOCKETS_MAX) {
-                        log_debug("Too many sockets (%zu) in directory, skipping '%s'.", t, j);
-                        if (ret_offline_sockets && strv_extend(&offline, de->d_name) < 0)
-                                return log_oom_debug();
-                        continue;
-                }
-
-                _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-                if (socket_fd < 0)
-                        return log_debug_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
-
-                r = connect_unix_path(socket_fd, fd, de->d_name);
-                if (r < 0) {
-                        log_debug_errno(r, "Failed to connect to '%s', ignoring: %m", j);
-                        if (ret_offline_sockets && strv_extend(&offline, de->d_name) < 0)
-                                return log_oom_debug();
-                        continue;
-                }
-
-                if (!event) {
-                        r = sd_event_new(&event);
-                        if (r < 0)
-                                return log_debug_errno(r, "Failed to allocate event loop: %m");
-                }
-
-                _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
-                r = sd_varlink_connect_fd(&link, socket_fd);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to allocate Varlink connection: %m");
-
-                TAKE_FD(socket_fd);
-
-                r = sd_varlink_attach_event(link, event, /* priority= */ 0);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to attach varlink connection to event loop: %m");
-
-                sd_varlink_set_userdata(link, userdata);
-
-                r = sd_varlink_bind_reply(link, reply);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to bind reply callback: %m");
-
-                r = sd_varlink_set_description(link, j);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to set description: %m");
-
-                r = sd_varlink_set_relative_timeout(link, timeout_usec);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to set relative timeout: %m");
-
-                if (more)
-                        r = sd_varlink_observe(link, method, parameters);
-                else
-                        r = sd_varlink_invoke(link, method, parameters);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to enqueue message on Varlink connection: %m");
-
-                if (set_ensure_consume(&links, &varlink_hash_ops, TAKE_PTR(link)) < 0)
-                        return log_oom_debug();
-        }
+        r = varlink_invoke_directory(
+                        path,
+                        method,
+                        parameters,
+                        more,
+                        timeout_usec,
+                        reply,
+                        userdata,
+                        event,
+                        /* priority= */ 0,
+                        VARLINK_EXECUTE_SOCKETS_MAX,
+                        &links,
+                        ret_offline_sockets ? &offline : NULL);
+        if (r < 0)
+                return r;
 
         size_t c = set_size(links);
 
         for (;;) {
-                if (event) {
-                        int state = sd_event_get_state(event);
-                        if (state < 0)
-                                return state;
-                        if (state == SD_EVENT_FINISHED) {
-                                int x;
-                                r = sd_event_get_exit_code(event, &x);
-                                if (r < 0)
-                                        return r;
-                                if (x != 0)
-                                        return x;
+                int state = sd_event_get_state(event);
+                if (state < 0)
+                        return state;
+                if (state == SD_EVENT_FINISHED) {
+                        int x;
+                        r = sd_event_get_exit_code(event, &x);
+                        if (r < 0)
+                                return r;
+                        if (x != 0)
+                                return x;
 
-                                break;
-                        }
+                        break;
                 }
 
                 r = varlink_finish_idle(links);
@@ -381,8 +436,6 @@ ssize_t varlink_execute_directory_full(
                         return r;
                 if (r > 0)
                         break; /* idle, we are done */
-
-                assert(event);
 
                 r = sd_event_run(event, /* timeout= */ UINT64_MAX);
                 if (r < 0)
