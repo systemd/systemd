@@ -3330,7 +3330,7 @@ int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, boo
         if (pfd < 0)
                 return pfd;
 
-        r = mkdirat_label(pfd, name, mode, /* label_context= */ NULL);
+        r = mkdirat_label(pfd, name, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
         if (r < 0 && r != -EEXIST)
                 return r;
 
