@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -365,13 +366,24 @@ TEST(mkdir_p_root_full_subvolumes) {
         ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
 
         ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/a/b", INT_TO_PTR(BTRFS_SUBVOL_NODATACOW)));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/d/e", /* value= */ NULL));
         hashed = strv_free(hashed);
 
-        /* The subvolumes are looked up by the path as passed, and by its simplified parents */
+        /* The subvolumes are compared component by component with the parents and the path as passed */
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/a//b/./c/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
-        ASSERT_STRV_EQ_SET(hashed, "/a", "/a/b", "/a/b", "/a//b/./c/");
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/d//e/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
         hashed = strv_free(hashed);
+
+        /* Only btrfs has subvolumes, elsewhere they are plain directories */
+        if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "a/b"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a/b/c"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "d"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "d/e"));
+        }
 }
 
 TEST(mkdir_p_root_full_deep) {
