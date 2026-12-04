@@ -249,6 +249,8 @@ bool cg_kill_supported(void);
 
 DECLARE_STRING_TABLE_LOOKUP(cgroup_controller, CGroupController);
 
+#define MANAGED_OOM_RULES_MAX 1000
+
 typedef enum ManagedOOMMode {
         MANAGED_OOM_AUTO,
         MANAGED_OOM_KILL,

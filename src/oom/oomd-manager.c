@@ -159,8 +159,30 @@ static int process_managed_oom_message(Manager *m, uid_t uid, sd_json_variant *p
 
                 /* For OOMRules, only insert/update if rules are actually provided */
                 if (streq(message.property, "OOMRules")) {
+                        size_t n_rules = 0;
+                        _cleanup_set_free_ Set *new_rules = NULL;
+                        _cleanup_strv_free_ char **rules = NULL;
+
+                        if (strv_length(message.rules) > MANAGED_OOM_RULES_MAX) {
+                                log_debug("Ignoring OOMRules update for %s: more than %d rules.",
+                                            message.path, MANAGED_OOM_RULES_MAX);
+                                continue;
+                        }
+
                         if (strv_isempty(message.rules))
                                 continue;
+
+                        STRV_FOREACH(rule, message.rules) {
+                                r = set_ensure_put(&new_rules, &string_hash_ops, *rule);
+                                if (r < 0)
+                                        return r;
+                                if (r == 0)
+                                        continue;
+
+                                r = strv_extend_with_size(&rules, &n_rules, *rule);
+                                if (r < 0)
+                                        return r;
+                        }
 
                         /* Avoid re-reading memory.pressure/pgscan/etc. on every OOMRules update for a
                          * cgroup we already track — fetch the existing context first and only acquire
@@ -181,7 +203,7 @@ static int process_managed_oom_message(Manager *m, uid_t uid, sd_json_variant *p
                                 /* For each rule being dropped from this cgroup's subscription,
                                  * remove its start_times entry so the timer doesn't linger. */
                                 STRV_FOREACH(old_rule, ctx->rules) {
-                                        if (strv_contains(message.rules, *old_rule))
+                                        if (set_contains(new_rules, *old_rule))
                                                 continue;
                                         OomdRuleset *dropped = hashmap_get(m->rulesets, *old_rule);
                                         if (!dropped)
@@ -190,12 +212,7 @@ static int process_managed_oom_message(Manager *m, uid_t uid, sd_json_variant *p
                                         free(hashmap_remove2(dropped->start_times, empty_to_root(message.path), (void**) &key));
                                 }
 
-                                strv_free_and_replace(ctx->rules, message.rules);
-
-                                /* Defensively deduplicate: the DBus setter and config parser both
-                                 * dedupe, but another varlink client could in principle send
-                                 * duplicates, which would cause redundant per-interval evaluation. */
-                                strv_uniq(ctx->rules);
+                                strv_free_and_replace(ctx->rules, rules);
 
                                 /* Warn about any referenced rules that don't exist. Done here
                                  * (once per subscription change) rather than per-interval to avoid
