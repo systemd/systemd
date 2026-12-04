@@ -901,10 +901,26 @@ static int dispatch_transient_service(const char *name, sd_json_variant *variant
         return sd_json_dispatch_full(variant, service_dispatch, /* bad= */ NULL, /* flags= */ 0, &p->service, &p->bad_service_field);
 }
 
+static int dispatch_transient_description(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        const char **description = ASSERT_PTR(userdata);
+        const char *d = NULL;
+        int r;
+
+        r = sd_json_dispatch_const_string(name, variant, flags, &d);
+        if (r < 0)
+                return r;
+
+        if (!unit_description_is_valid(d))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not a valid unit description.", strna(name));
+
+        *description = d;
+        return 0;
+}
+
 static int dispatch_transient_context(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
         static const sd_json_dispatch_field context_dispatch[] = {
                 { "ID",          SD_JSON_VARIANT_STRING, json_dispatch_const_unit_name,   offsetof(StartTransientContextParameters, id),          SD_JSON_MANDATORY },
-                { "Description", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string,   offsetof(StartTransientContextParameters, description), 0                 },
+                { "Description", SD_JSON_VARIANT_STRING, dispatch_transient_description,  offsetof(StartTransientContextParameters, description), 0                 },
                 { "Exec",        SD_JSON_VARIANT_OBJECT, dispatch_transient_exec_context, 0,                                                      0                 },
                 { "Service",     SD_JSON_VARIANT_OBJECT, dispatch_transient_service,      0,                                                      0                 },
                 {}
