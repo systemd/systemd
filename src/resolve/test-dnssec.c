@@ -10,6 +10,7 @@
 #include "hexdecoct.h"
 #include "resolved-dns-dnssec.h"
 #include "string-util.h"
+#include "test-dns-dnssec-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -789,6 +790,283 @@ TEST(dnssec_nsec3_hash) {
 
         b = ASSERT_NOT_NULL(base32hexmem(h, k, /* padding= */ false));
         ASSERT_EQ(strcasecmp(b, "PJ8S08RR45VIQDAQGE7EN3VHKNROTBMM"), 0);
+}
+
+TEST(dnssec_nsec_proves_insecure_delegation) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ds = NULL, *a = NULL, *other_ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+        a = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "example.com"));
+        other_ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "www.example.com"));
+
+        /* NS set, DS and SOA clear, authenticated: an insecure delegation */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
+
+        /* Only DS keys are about delegations, and the NSEC has to be for the name */
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, a), 0);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, other_ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* Not authenticated */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ false);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* No NS: not a delegation, just a name without a DS RR */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_A, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        3,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* NS and SOA: the NSEC of the apex of the child zone, which says nothing about the DS RR */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_SOA, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        4,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* A DS RR does exist: not an insecure delegation */
+        answer = make_nsec_answer(
+                        "example.com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_DS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC },
+                        4,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+}
+
+TEST(dnssec_nsec3_proves_insecure_delegation) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ds = NULL, *other_ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+        other_ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "foo.com"));
+
+        /* An NSEC3 RR that matches the name, with NS set, and DS and SOA clear, and is authenticated */
+        answer = make_nsec3_exact_answer(
+                        "example.com", "com", (const uint16_t[]){ DNS_TYPE_NS }, 1, /* authenticated= */ true);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
+
+        /* It says nothing about other names */
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, other_ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* Not authenticated */
+        answer = make_nsec3_exact_answer(
+                        "example.com", "com", (const uint16_t[]){ DNS_TYPE_NS }, 1, /* authenticated= */ false);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* No NS: not a delegation */
+        answer = make_nsec3_exact_answer(
+                        "example.com",
+                        "com",
+                        (const uint16_t[]){ DNS_TYPE_A, DNS_TYPE_RRSIG },
+                        2,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* A DS RR does exist */
+        answer = make_nsec3_exact_answer(
+                        "example.com",
+                        "com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_DS },
+                        2,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* NS and SOA: this is from the apex of the child zone, which a DS lookup must not be answered with.
+         * The generic logic rejects this as malformed, and so do we. */
+        answer = make_nsec3_exact_answer(
+                        "example.com",
+                        "com",
+                        (const uint16_t[]){ DNS_TYPE_NS, DNS_TYPE_SOA },
+                        2,
+                        /* authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), -EBADMSG);
+}
+
+TEST(dnssec_nsec3_optout_proves_insecure_delegation) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ds = NULL, *other_ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+        other_ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "foo.com"));
+
+        /* The name has no NSEC3 RR, and an authenticated opt-out NSEC3 RR covers it (RFC 5155, Section 8.6) */
+        answer = make_nsec3_optout_answer(
+                        "example.com",
+                        "com",
+                        /* covering_optout= */ true,
+                        /* apex_authenticated= */ true,
+                        /* covering_authenticated= */ true);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
+
+        /* But it covers just that name, and nothing else */
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, other_ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* The covering NSEC3 RR doesn't have the opt-out flag set: that doesn't prove a delegation */
+        answer = make_nsec3_optout_answer(
+                        "example.com",
+                        "com",
+                        /* covering_optout= */ false,
+                        /* apex_authenticated= */ true,
+                        /* covering_authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* The covering NSEC3 RR is not authenticated */
+        answer = make_nsec3_optout_answer(
+                        "example.com",
+                        "com",
+                        /* covering_optout= */ true,
+                        /* apex_authenticated= */ true,
+                        /* covering_authenticated= */ false);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* The NSEC3 RR of the closest encloser is not authenticated */
+        answer = make_nsec3_optout_answer(
+                        "example.com",
+                        "com",
+                        /* covering_optout= */ true,
+                        /* apex_authenticated= */ false,
+                        /* covering_authenticated= */ true);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+}
+
+/* Appends an NSEC RR to the answer, with explicit values for what validating its signature leaves behind. */
+static void
+                answer_add_nsec(DnsAnswer **answer,
+                                const char *name,
+                                const uint16_t *types,
+                                size_t n_types,
+                                bool authenticated,
+                                uint8_t n_skip_labels_source,
+                                uint8_t n_skip_labels_signer) {
+
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *nsec = NULL;
+
+        assert(answer);
+
+        nsec = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_NSEC, name));
+        nsec->ttl = 3600;
+
+        nsec->nsec.next_domain_name = strdup("zzz.example.com");
+        ASSERT_NOT_NULL(nsec->nsec.next_domain_name);
+
+        nsec->nsec.types = bitmap_new();
+        ASSERT_NOT_NULL(nsec->nsec.types);
+        for (size_t i = 0; i < n_types; i++)
+                ASSERT_OK(bitmap_set(nsec->nsec.types, types[i]));
+
+        nsec->n_skip_labels_source = n_skip_labels_source;
+        nsec->n_skip_labels_signer = n_skip_labels_signer;
+
+        if (!*answer)
+                *answer = ASSERT_NOT_NULL(dns_answer_new(2));
+
+        ASSERT_OK(
+                        dns_answer_add(*answer,
+                                       nsec,
+                                       /* ifindex= */ 0,
+                                       authenticated ? DNS_ANSWER_AUTHENTICATED : 0,
+                                       /* rrsig= */ NULL));
+}
+
+TEST(dnssec_nsec_proves_insecure_delegation_skips) {
+        static const uint16_t delegation[] = { DNS_TYPE_NS, DNS_TYPE_RRSIG, DNS_TYPE_NSEC };
+        static const uint16_t apex[] = { DNS_TYPE_NS, DNS_TYPE_SOA, DNS_TYPE_RRSIG, DNS_TYPE_NSEC };
+        static const uint16_t plain[] = { DNS_TYPE_A, DNS_TYPE_RRSIG, DNS_TYPE_NSEC };
+
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *ds = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+
+        ds = ASSERT_NOT_NULL(dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_DS, "example.com"));
+
+        /* An NSEC RR that was expanded from a wildcard says nothing about the name, even if it is
+         * authenticated and looks like a delegation. The generic logic ignores it, and the one that follows,
+         * which says that the name is not a delegation, decides. We must follow that. */
+        answer_add_nsec(&answer,
+                        "example.com",
+                        delegation,
+                        ELEMENTSOF(delegation),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 2,
+                        /* n_skip_labels_signer= */ 1);
+        answer_add_nsec(&answer,
+                        "example.com",
+                        plain,
+                        ELEMENTSOF(plain),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 0,
+                        /* n_skip_labels_signer= */ 1);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* Same, but when only the wildcard expanded one is there, there is nothing to base a proof on */
+        answer_add_nsec(&answer,
+                        "example.com",
+                        delegation,
+                        ELEMENTSOF(delegation),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 2,
+                        /* n_skip_labels_signer= */ 1);
+        ASSERT_EQ(dnssec_nsec_proves_insecure_delegation(answer, ds), 0);
+        answer = dns_answer_unref(answer);
+
+        /* The NSEC RR of the apex of the child zone (SOA set) is no use for a DS lookup, and is skipped by
+         * the generic logic. The NSEC RR from the parent that follows is the one to use. */
+        answer_add_nsec(&answer,
+                        "example.com",
+                        apex,
+                        ELEMENTSOF(apex),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 0,
+                        /* n_skip_labels_signer= */ 0);
+        answer_add_nsec(&answer,
+                        "example.com",
+                        delegation,
+                        ELEMENTSOF(delegation),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 0,
+                        /* n_skip_labels_signer= */ 1);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
+        answer = dns_answer_unref(answer);
+
+        /* And the other way around */
+        answer_add_nsec(&answer,
+                        "example.com",
+                        delegation,
+                        ELEMENTSOF(delegation),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 0,
+                        /* n_skip_labels_signer= */ 1);
+        answer_add_nsec(&answer,
+                        "example.com",
+                        apex,
+                        ELEMENTSOF(apex),
+                        /* authenticated= */ true,
+                        /* n_skip_labels_source= */ 0,
+                        /* n_skip_labels_signer= */ 0);
+        ASSERT_OK_POSITIVE(dnssec_nsec_proves_insecure_delegation(answer, ds));
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

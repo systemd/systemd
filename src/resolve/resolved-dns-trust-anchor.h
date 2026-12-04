@@ -16,6 +16,7 @@ void dns_trust_anchor_flush(DnsTrustAnchor *d);
 
 int dns_trust_anchor_lookup_positive(DnsTrustAnchor *d, const DnsResourceKey* key, DnsAnswer **ret);
 int dns_trust_anchor_lookup_negative(DnsTrustAnchor *d, const char *name);
+bool dns_trust_anchor_knows_domain_positive(DnsTrustAnchor *d, const char *name);
 
 int dns_trust_anchor_check_revoked(DnsTrustAnchor *d, DnsResourceRecord *dnskey, DnsAnswer *rrs);
 int dns_trust_anchor_is_revoked(DnsTrustAnchor *d, DnsResourceRecord *rr);
