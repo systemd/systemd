@@ -1064,3 +1064,19 @@ that component is not installed on this system.
 As a result @FEATURE@ is unavailable, and is either skipped, disabled, or
 degraded to a fallback mode. Refer to the accompanying log message for the
 specific dependency that is missing, then install it to enable @FEATURE@.
+
+-- 02728c8edba14c4d998d6c619bab8e3c
+Subject: Unsupported negative group or ACL permissions
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/UIDS-GIDS
+
+The access mode or ACL of a file or directory grants its owning group, or a
+user or group listed in the ACL, less access than the "other" permissions grant
+everyone else.
+
+Such negative permissions are not supported. Processes can drop supplementary
+groups or switch to other UIDs and GIDs, for example in a user namespace, at
+which point the "other" permissions apply to them. Group memberships and ACL
+entries may hence only be used to grant access, never to take it away. To
+restrict access, remove the permission from "other" instead.
