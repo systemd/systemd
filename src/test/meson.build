@@ -442,6 +442,9 @@ executables += [
                 'type' : 'manual',
         },
         test_template + {
+                'sources' : files('test-clean-ipc.c'),
+        },
+        test_template + {
                 'sources' : files('test-ipcrm.c'),
                 'type' : 'unsafe',
         },
