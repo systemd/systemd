@@ -745,6 +745,73 @@ static int allocate_one(
         return 0;
 }
 
+static int verify_mapped_identically(int parent_userns_fd, UIDRangeUsernsMode outside_mode, UIDRangeUsernsMode inside_mode, uid_t id) {
+        _cleanup_(uid_range_freep) UIDRange *outside_range = NULL, *inside_range = NULL;
+        uid_t translated;
+        int r;
+
+        assert(parent_userns_fd >= 0);
+
+        /* Checks that the specified UID (or GID) is mapped 1:1 in the parent user namespace, the same way
+         * write_userns() does. Returns -ERANGE if not. */
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, outside_mode, /* coalesce= */ false, &outside_range);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns UID/GID range: %m");
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, inside_mode, /* coalesce= */ false, &inside_range);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns UID/GID range: %m");
+
+        r = uid_range_translate(outside_range, inside_range, id, &translated);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to translate UID/GID " UID_FMT " to parent userns: %m", id);
+
+        if (translated != id)
+                return log_debug_errno(SYNTHETIC_ERRNO(ERANGE),
+                                       "Transient UID/GID range not mapped 1:1 in parent userns (" UID_FMT " -> " UID_FMT ")",
+                                       id, translated);
+
+        return 0;
+}
+
+static int verify_ranges_mapped_identically(int parent_userns_fd, const UserNamespaceInfo *info) {
+        int r;
+
+        assert(parent_userns_fd >= 0);
+        assert(info);
+
+        /* write_userns() refuses transient ranges that are not mapped 1:1 in the parent user namespace. But
+         * if it fails after the client wrote a mapping to the user namespace on its own, we keep the
+         * registration, see vl_method_allocate_user_range(). Hence, check this before we register anything,
+         * so that every registered transient range is known to be one of our own user namespace: we remove
+         * the IPC objects of its UIDs/GIDs when it is released. */
+
+        if (uid_is_transient(info->start_uid)) {
+                r = verify_mapped_identically(parent_userns_fd, UID_RANGE_USERNS_OUTSIDE, UID_RANGE_USERNS_INSIDE, info->start_uid);
+                if (r < 0)
+                        return r;
+        }
+
+        if (gid_is_transient(info->start_gid)) {
+                r = verify_mapped_identically(parent_userns_fd, GID_RANGE_USERNS_OUTSIDE, GID_RANGE_USERNS_INSIDE, (uid_t) info->start_gid);
+                if (r < 0)
+                        return r;
+        }
+
+        FOREACH_ARRAY(delegate, info->delegates, info->n_delegates) {
+                r = verify_mapped_identically(parent_userns_fd, UID_RANGE_USERNS_OUTSIDE, UID_RANGE_USERNS_INSIDE, delegate->start_uid);
+                if (r < 0)
+                        return r;
+
+                r = verify_mapped_identically(parent_userns_fd, GID_RANGE_USERNS_OUTSIDE, GID_RANGE_USERNS_INSIDE, (uid_t) delegate->start_gid);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
 static int allocate_now(
                 int registry_dir_fd,
                 int userns_fd,
@@ -802,6 +869,16 @@ static int allocate_now(
         if (r == 0)
                 return -EEXIST;
 
+        /* As safety net, we remove IPC objects a previous user of a range we hand out might have left
+         * behind, in case we missed its release. But only if we allocate from our own user namespace: only
+         * then the candidates are UIDs/GIDs of our own user namespace that we checked ourselves. Otherwise
+         * they are UIDs/GIDs inside the parent user namespace, which the caller controls, and which are
+         * only verified to be mapped 1:1 to ours in write_userns(). */
+        r = is_our_namespace(parent_userns_fd, NAMESPACE_USER);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to check if parent user namespace is our user namespace: %m");
+        bool clean_ipc = r > 0;
+
         /* If the source UID/GID are already set we're doing a "self" user namespace and don't need to
          * allocate a transient range. */
         if (!uid_is_valid(info->start_uid) && !gid_is_valid(info->start_gid)) {
@@ -817,6 +894,9 @@ static int allocate_now(
 
                 info->start_uid = candidate;
                 info->start_gid = (gid_t) candidate;
+
+                if (clean_ipc)
+                        userns_registry_clean_ipc(registry_dir_fd, info->start_uid, info->start_gid, info->size);
         }
 
         /* Now allocate delegated ranges if requested */
@@ -838,8 +918,15 @@ static int allocate_now(
                         delegate->userns_inode = info->userns_inode;
                         delegate->start_uid = candidate;
                         delegate->start_gid = (gid_t) candidate;
+
+                        if (clean_ipc)
+                                userns_registry_clean_ipc(registry_dir_fd, delegate->start_uid, delegate->start_gid, delegate->size);
                 }
         }
+
+        r = verify_ranges_mapped_identically(parent_userns_fd, info);
+        if (r < 0)
+                return r;
 
         if (ret_lock_fd)
                 *ret_lock_fd = TAKE_FD(lock_fd);
@@ -1596,7 +1683,7 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
 fail:
         /* Note: we don't have to clean-up the BPF maps in the error path: the bpf map type used will
          * automatically do that once the userns inode goes away */
-        userns_registry_remove(registry_dir_fd, userns_info);
+        userns_registry_remove(registry_dir_fd, userns_info, /* clean_ipc= */ false);
         return r;
 }
 
@@ -1798,7 +1885,7 @@ static int vl_method_register_user_namespace(sd_varlink *link, sd_json_variant *
         return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_STRING("name", userns_info->name));
 
 fail:
-        userns_registry_remove(registry_dir_fd, userns_info);
+        userns_registry_remove(registry_dir_fd, userns_info, /* clean_ipc= */ false);
         return r;
 }
 

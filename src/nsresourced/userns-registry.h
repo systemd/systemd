@@ -74,9 +74,9 @@ int userns_info_verify_fd(int userns_fd, const UserNamespaceInfo *info);
 
 /* Releases all resources tied to a user namespace: removes BPF allowlist entries (if a bpf handle is
  * given), drops the corresponding fd from systemd's fdstore, removes cgroups and netifs recorded for
- * it, and unlinks the registry entry. The caller must already hold the registry lock (e.g. via
- * userns_registry_lock()). The _by_inode variant loads the registry entry; prefer the _by_info
- * variant where the caller already has it. */
+ * it, removes IPC objects owned by its transient UID/GID ranges, and unlinks the registry entry. The
+ * caller must already hold the registry lock (e.g. via userns_registry_lock()). The _by_inode variant
+ * loads the registry entry; prefer the _by_info variant where the caller already has it. */
 void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info);
 void userns_registry_release_by_userns_inode(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode);
 
@@ -102,8 +102,14 @@ typedef enum UserNamespaceReapStatus {
  * It is set to NULL whenever no entry survives the call. */
 int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, UserNamespaceInfo **ret_info);
 
+/* Removes IPC objects owned by the specified transient UID/GID range, unless it is allocated from a
+ * delegated range. The caller must hold the registry lock. */
+void userns_registry_clean_ipc(int dir_fd, uid_t start_uid, gid_t start_gid, uint32_t size);
+
 int userns_registry_store(int dir_fd, UserNamespaceInfo *info);
-int userns_registry_remove(int dir_fd, UserNamespaceInfo *info);
+/* If clean_ipc is true, also removes the IPC objects owned by delegated ranges that are released for
+ * good, i.e. not handed back to an ancestor. Pass false if the ranges were never verified to be mapped. */
+int userns_registry_remove(int dir_fd, UserNamespaceInfo *info, bool clean_ipc);
 
 int userns_registry_name_exists(int dir_fd, const char *name);
 int userns_registry_uid_exists(int dir_fd, uid_t start);
