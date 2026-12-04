@@ -1,0 +1,3 @@
+ip=bond99:dhcp
+bond=bond99:eth0,eth1:mode=802.3ad,xmit_hash_policy=layer3+4,lacp_rate=1,miimon=100,updelay=200:9000
+bond=bond98:eth2,eth3:mode=active-backup,arp_interval=1000,arp_ip_target=192.168.0.1;192.168.0.2,primary=eth3,active_slave=eth2
