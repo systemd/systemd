@@ -3,8 +3,8 @@
 set -eux
 set -o pipefail
 
-SFTP_SERVER="$(systemctl cat varlink-sftp-root.service 2>/dev/null | sed -n 's/^ConditionPathExists=//p')" || :
-if [[ ! -x "$SFTP_SERVER" ]] || ! command -v sftp >/dev/null; then
+SFTP_PATH="$(systemctl show -P Environment varlink-sftp-root.service 2>/dev/null | tr ' ' '\n' | sed -n 's/^PATH=//p')" || :
+if [[ -z "$SFTP_PATH" ]] || ! PATH="$SFTP_PATH" command -v sftp-server >/dev/null || ! command -v sftp >/dev/null; then
     echo "sftp-server or sftp not available, skipping." >&2
     exit 77
 fi
