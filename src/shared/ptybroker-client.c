@@ -276,3 +276,34 @@ int pty_broker_enroll_pty(
 
         return 0;
 }
+
+int pty_broker_hang_up_pty(RuntimeScope scope, const char *name) {
+        _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
+        const char *error_id = NULL;
+        int r;
+
+        assert(name);
+
+        /* Asks ptybrokerd to hang up the pseudo TTY registered under the specified name. Succeeds if it is
+         * already gone. */
+
+        r = pty_broker_connect(scope, &vl);
+        if (r < 0)
+                return r;
+
+        r = sd_varlink_callbo(
+                        vl,
+                        "io.systemd.PTYBroker.HangUpPty",
+                        /* ret_parameters= */ NULL,
+                        &error_id,
+                        SD_JSON_BUILD_PAIR_STRING("name", name));
+        if (r < 0)
+                return log_error_errno(r, "Failed to call HangUpPty(): %m");
+        if (streq_ptr(error_id, "io.systemd.PTYBroker.NoSuchPty"))
+                return 0; /* Already gone */
+        if (error_id)
+                return log_error_errno(sd_varlink_error_to_errno(error_id, /* parameters= */ NULL),
+                                       "Failed to hang up PTY '%s': %s", name, error_id);
+
+        return 0;
+}

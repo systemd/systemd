@@ -27,12 +27,18 @@ struct PseudoTTYMonitor {
         struct iovec input_hold;     /* Bytes of an incomplete sequence on the input stream, held back from the
                                       * pty's frontend write buffer until we know whether to excise them */
 
+        Manager *manager;            /* Non-NULL only while listed in the manager's draining monitors */
+        sd_event_source *drain_timeout_event_source;
+
+        /* Links the monitor into its pty's list of monitors, or, once draining, the manager's list of
+         * draining monitors */
         LIST_FIELDS(PseudoTTYMonitor, monitors);
 };
 
 PseudoTTYMonitor* pseudo_tty_monitor_free(PseudoTTYMonitor *monitor);
 DEFINE_TRIVIAL_CLEANUP_FUNC(PseudoTTYMonitor*, pseudo_tty_monitor_free);
 
+void pseudo_tty_monitor_drain_and_free(PseudoTTYMonitor *monitor);
 void pseudo_tty_monitor_disconnect(PseudoTTYMonitor *monitor);
 void pseudo_tty_monitor_on_link_disconnect(PseudoTTYMonitor *monitor);
 

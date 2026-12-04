@@ -63,6 +63,10 @@ static Manager* manager_free(Manager *m) {
 
         hashmap_free(m->ptys);
         assert(!m->ptys_free_queue);
+
+        while (m->draining_monitors)
+                pseudo_tty_monitor_free(m->draining_monitors);
+
         set_free(m->reserved_pty_names);
 
         sd_varlink_server_unref(m->varlink_server);
@@ -1532,10 +1536,12 @@ static bool manager_is_idle(Manager *m) {
         /* "Idle" means that no Varlink client is currently connected *and* no PTYs are allocated anymore. We
          * must check both: PTYs may outlive the connection that created them (e.g. for the 'take' frontend,
          * where we hand the frontend fd to the client and drop the connection), so an absence of connections
-         * alone is not sufficient — that's also why we can't just use sd_varlink_server_set_exit_on_idle(). */
+         * alone is not sufficient — that's also why we can't just use sd_varlink_server_set_exit_on_idle().
+         * Also wait for monitors of removed PTYs to flush their remaining output. */
 
         return sd_varlink_server_current_connections(m->varlink_server) == 0 &&
-                hashmap_isempty(m->ptys);
+                hashmap_isempty(m->ptys) &&
+                !m->draining_monitors;
 }
 
 static int on_exit_on_idle(sd_event_source *s, uint64_t usec, void *userdata) {
@@ -1552,7 +1558,7 @@ static int on_exit_on_idle(sd_event_source *s, uint64_t usec, void *userdata) {
         return sd_event_exit(m->event, /* code= */ 0);
 }
 
-static void manager_schedule_idle_check(Manager *m) {
+void manager_schedule_idle_check(Manager *m) {
         int r;
 
         assert(m);
