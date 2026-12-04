@@ -28,6 +28,7 @@
 #include "dlfcn-util.h"
 #include "errno-util.h"
 #include "escape.h"
+#include "extract-word.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
@@ -538,6 +539,124 @@ int get_process_gid(pid_t pid, gid_t *ret) {
                 return r;
 
         return parse_gid(v, ret);
+}
+
+static int pidref_get_status_credentials(const PidRef *pidref, struct pidfd_info *ret) {
+        int r;
+
+        assert(pidref_is_set(pidref));
+        assert(ret);
+
+        /* Polyfill for PIDFD_GET_INFO's PIDFD_INFO_CREDS for kernels lacking it, or if we have no pidfd:
+         * reads the real, effective, saved and filesystem UIDs and GIDs of the specified process (or thread)
+         * from /proc/PID/status and initializes the pidfd_info structure from them. */
+
+        _cleanup_fclose_ FILE *f = NULL;
+        r = fopen_unlocked(procfs_file_alloca(pidref->pid, "status"), "re", &f);
+        if (r == -ENOENT)
+                return proc_mounted() == 0 ? -ENOSYS : -ESRCH;
+        if (r < 0)
+                return r;
+
+        /* Real, effective, saved, filesystem IDs, in the order /proc/PID/status lists them */
+        uid_t uids[4] = { UID_INVALID, UID_INVALID, UID_INVALID, UID_INVALID };
+        gid_t gids[4] = { GID_INVALID, GID_INVALID, GID_INVALID, GID_INVALID };
+        for (;;) {
+                _cleanup_free_ char *line = NULL;
+                r = read_line(f, LONG_LINE_MAX, &line);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        break;
+
+                uid_t *ids;
+                const char *p = startswith(line, "Uid:");
+                if (p)
+                        ids = uids;
+                else {
+                        p = startswith(line, "Gid:");
+                        if (!p)
+                                continue;
+
+                        ids = (uid_t*) gids;
+                }
+
+                /* Refuse duplicate lines */
+                if (uid_is_valid(ids[0]))
+                        return -EBADMSG;
+
+                for (size_t i = 0; i < ELEMENTSOF(uids); i++) {
+                        _cleanup_free_ char *word = NULL;
+
+                        r = extract_first_word(&p, &word, /* separators= */ NULL, /* flags= */ 0);
+                        if (r < 0)
+                                return r;
+                        if (r == 0)
+                                return -EBADMSG;
+
+                        r = parse_uid(word, ids + i);
+                        if (r < 0)
+                                return r;
+                }
+
+                if (!isempty(p))
+                        return -EBADMSG;
+        }
+
+        /* We either parse all four IDs of a line, or fail, hence checking the first one is sufficient */
+        if (!uid_is_valid(uids[0]) || !gid_is_valid(gids[0]))
+                return -EBADMSG;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        *ret = (struct pidfd_info) {
+                .mask = PIDFD_INFO_CREDS,
+                .ruid = uids[0],
+                .euid = uids[1],
+                .suid = uids[2],
+                .fsuid = uids[3],
+                .rgid = gids[0],
+                .egid = gids[1],
+                .sgid = gids[2],
+                .fsgid = gids[3],
+        };
+
+        return 0;
+}
+
+int pidref_get_credentials(const PidRef *pidref, struct pidfd_info *ret) {
+        int r;
+
+        assert(ret);
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        /* Acquires the credentials via the pidfd, as that's race-free and doesn't require parsing of
+         * procfs. Note that for a pidfd referring to a thread (PIDFD_THREAD) this returns the credentials of
+         * that thread. Falls back to parsing /proc/ on old kernels or if we have no pidfd. */
+
+        if (pidref->fd >= 0) {
+                struct pidfd_info info = {
+                        .mask = PIDFD_INFO_CREDS,
+                };
+
+                r = pidfd_get_info(pidref->fd, &info);
+                if (r >= 0) {
+                        assert(FLAGS_SET(info.mask, PIDFD_INFO_CREDS));
+
+                        *ret = info;
+                        return 0;
+                }
+                if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                        return r;
+        }
+
+        return pidref_get_status_credentials(pidref, ret);
 }
 
 int get_process_cwd(pid_t pid, char **ret) {
