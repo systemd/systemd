@@ -157,9 +157,18 @@ static int device_load(Unit *u) {
         if (!u->description) {
                 /* Generate a description based on the path, to be used until the device is initialized
                    properly */
-                r = unit_name_to_path(u->id, &u->description);
+                _cleanup_free_ char *path = NULL;
+
+                r = unit_name_to_path(u->id, &path);
                 if (r < 0)
                         log_unit_debug_errno(u, r, "Failed to unescape name: %m");
+                else {
+                        r = unit_set_description(u, path);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
+                                log_unit_warning_errno(u, r, "Failed to set unit description, ignoring: %m");
+                }
         }
 
         return 0;
@@ -573,8 +582,10 @@ static int device_update_description(Unit *u, sd_device *dev, const char *path) 
         }
 
         r = unit_set_description(u, desc);
+        if (r == -ENOMEM)
+                return log_oom();
         if (r < 0)
-                return log_unit_error_errno(u, r, "Failed to set device description: %m");
+                log_unit_warning_errno(u, r, "Failed to set unit description, ignoring: %m");
 
         return 0;
 }
