@@ -81,7 +81,13 @@ TEST(device_path) {
         ASSERT_STREQ(DEVICE(u)->path, path);
 
         DEVICE(u)->path = mfree(DEVICE(u)->path);
+        ASSERT_OK(device_vtable.deserialize_item(u, "path-escaped", "/dev/bad\\x00", fds));
+        ASSERT_NULL(DEVICE(u)->path);
+
         ASSERT_OK(device_vtable.deserialize_item(u, "path", "/dev/literal\\x20", fds));
+        ASSERT_STREQ(DEVICE(u)->path, "/dev/literal\\x20");
+
+        ASSERT_OK(device_vtable.deserialize_item(u, "path-escaped", "/dev/other", fds));
         ASSERT_STREQ(DEVICE(u)->path, "/dev/literal\\x20");
 }
 
