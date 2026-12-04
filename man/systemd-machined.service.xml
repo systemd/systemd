@@ -81,7 +81,8 @@
 
       <listitem><para>The
       <citerefentry><refentrytitle>nss-mymachines</refentrytitle><manvolnum>8</manvolnum></citerefentry>
-      module makes sure all registered containers can be resolved via normal glibc
+      module makes sure all registered containers with single-label names (i.e. names without dots) can be
+      resolved via normal glibc
       <citerefentry project='man-pages'><refentrytitle>gethostbyname</refentrytitle><manvolnum>3</manvolnum></citerefentry>
       or
       <citerefentry project='man-pages'><refentrytitle>getaddrinfo</refentrytitle><manvolnum>3</manvolnum></citerefentry>
