@@ -10,6 +10,7 @@
 
 #include "alloc-util.h"
 #include "bus-locator.h"
+#include "dns-domain.h"
 #include "errno-util.h"
 #include "in-addr-util.h"
 #include "log.h"
@@ -98,6 +99,13 @@ enum nss_status _nss_mymachines_gethostbyname4_r(
         assert(buffer);
         assert(errnop);
         assert(h_errnop);
+
+        /* Only resolve machines whose names consist of a single label, so that registered machines cannot
+         * hijack (or shadow) names within the global DNS namespace. */
+        if (!dns_name_is_single_label(name)) {
+                r = -ENXIO;
+                goto fail;
+        }
 
         r = sd_machine_get_class(name, &class);
         if (r < 0)
@@ -254,6 +262,12 @@ enum nss_status _nss_mymachines_gethostbyname3_r(
 
         if (af != AF_INET && af != AF_INET6) {
                 r = -EAFNOSUPPORT;
+                goto fail;
+        }
+
+        /* Only single-label names, see _nss_mymachines_gethostbyname4_r() above */
+        if (!dns_name_is_single_label(name)) {
+                r = -ENXIO;
                 goto fail;
         }
 
