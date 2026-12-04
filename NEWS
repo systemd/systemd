@@ -383,6 +383,14 @@ CHANGES WITH 263 in spe:
           booted. Existing PCR 12 policies for such entries need to be updated
           to include the new measurement.
 
+        * nss-mymachines and the resolved hook of systemd-machined now only
+          resolve machines whose names consist of a single label, i.e. contain
+          no dots. Previously, a machine registered under a name such as
+          "foo.example.com" would have been resolvable under that name,
+          shadowing the global DNS name. Moreover, systemd-machined no longer
+          returns NXDOMAIN for names below a machine name (e.g. "bar.foo" for
+          a machine "foo"); these are now resolved via regular DNS.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
