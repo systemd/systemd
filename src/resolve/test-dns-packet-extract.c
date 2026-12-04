@@ -990,6 +990,60 @@ TEST(packet_query_single_domain_missing_root) {
         ASSERT_EQ(dns_answer_size(packet->answer), 0u);
 }
 
+TEST(packet_query_qdcount_exceeds_packet) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *packet = NULL;
+
+        ASSERT_OK(dns_packet_new(&packet, DNS_PROTOCOL_DNS, /* min_alloc_dsize= */ 0, DNS_PACKET_SIZE_MAX));
+        ASSERT_NOT_NULL(packet);
+        dns_packet_truncate(packet, /* sz= */ 0);
+
+        /* QDCOUNT=65535, but only room for a single minimal question. The question uses a type that is not
+         * valid in queries, so that we can tell the early refusal (EMSGSIZE) apart from a refusal after
+         * parsing the first question (EBADMSG). */
+        const uint8_t data[] = {
+                        0x00, 0x42,     0x00, 0x00,
+                        0xff, 0xff,     0x00, 0x00,     0x00, 0x00,     0x00, 0x00,
+
+        /* name */      0x00,
+        /* OPT */       0x00, DNS_TYPE_OPT,
+        /* IN */        0x00, DNS_CLASS_IN
+        };
+
+        ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
+
+        ASSERT_ERROR(dns_packet_extract(packet), EMSGSIZE);
+        ASSERT_EQ(dns_question_size(packet->question), 0u);
+        ASSERT_EQ(dns_answer_size(packet->answer), 0u);
+}
+
+TEST(packet_query_qdcount_fills_packet) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *packet = NULL;
+
+        ASSERT_OK(dns_packet_new(&packet, DNS_PROTOCOL_DNS, /* min_alloc_dsize= */ 0, DNS_PACKET_SIZE_MAX));
+        ASSERT_NOT_NULL(packet);
+        dns_packet_truncate(packet, /* sz= */ 0);
+
+        /* QDCOUNT=2, and exactly two minimal questions, i.e. the maximum that fits */
+        const uint8_t data[] = {
+                        0x00, 0x42,     0x00, 0x00,
+                        0x00, 0x02,     0x00, 0x00,     0x00, 0x00,     0x00, 0x00,
+
+        /* name */      0x00,
+        /* A */         0x00, DNS_TYPE_A,
+        /* IN */        0x00, DNS_CLASS_IN,
+
+        /* name */      0x00,
+        /* AAAA */      0x00, DNS_TYPE_AAAA,
+        /* IN */        0x00, DNS_CLASS_IN
+        };
+
+        ASSERT_OK(dns_packet_append_blob(packet, data, sizeof(data), /* start= */ NULL));
+
+        ASSERT_OK(dns_packet_extract(packet));
+        ASSERT_EQ(dns_question_size(packet->question), 2u);
+        ASSERT_EQ(dns_answer_size(packet->answer), 0u);
+}
+
 TEST(packet_query_missing_question) {
         _cleanup_(dns_packet_unrefp) DnsPacket *packet = NULL;
 

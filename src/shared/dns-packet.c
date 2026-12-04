@@ -2547,7 +2547,7 @@ static bool opt_is_good(DnsResourceRecord *rr, bool *rfc6975) {
 
 static int dns_packet_extract_question(DnsPacket *p, DnsQuestion **ret_question) {
         _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
-        unsigned n, prealloc;
+        unsigned n, n_max;
         int r;
 
         assert(ret_question);
@@ -2561,9 +2561,11 @@ static int dns_packet_extract_question(DnsPacket *p, DnsQuestion **ret_question)
         /* Calculate the maximum number of potential questions the remaining packet data can actually
          * contain: p->size - p->rindex are the remaining unread bytes in the packet, and 5U is the minimum
          * size of each question - 1 (QNAME) + 2 (QTYPE) + 2 (QCLASS). */
-        prealloc = (p->size - p->rindex) / 5U;
-        if (prealloc == 0)
-                /* QDCOUNT > 0 but there's not enough space left for a single question. */
+        n_max = (p->size - p->rindex) / 5U;
+        if (n > n_max)
+                /* QDCOUNT claims more questions than the remaining packet data can possibly contain (this
+                 * includes the case where there's not enough space left for a single one). Refuse early, so
+                 * that we never allocate an array sized after an unverified header field. */
                 return -EMSGSIZE;
 
         question = dns_question_new(n);
@@ -2576,14 +2578,12 @@ static int dns_packet_extract_question(DnsPacket *p, DnsQuestion **ret_question)
         if (!keys)
                 return log_oom();
 
-        /* Pre-allocate the question hashmap, but cap the pre-allocation to a number of questions the
-         * packet can realistically contain. That is, pick the minimal value from the claimed number
-         * of questions (n) and a maximum number of potential questions the remaining packet data can
-         * actually contain, see above.
+        /* Pre-allocate the question hashmap. Note that n has already been verified not to exceed the
+         * number of questions the packet can realistically contain, see above.
          *
          * Note for the multiplication: higher multipliers give slightly higher efficiency through
          * hash collisions, but the gains quickly drop off after 2. */
-        r = set_reserve(keys, MIN(n, prealloc) * 2);
+        r = set_reserve(keys, n * 2);
         if (r < 0)
                 return r;
 
