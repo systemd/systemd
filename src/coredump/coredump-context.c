@@ -5,11 +5,13 @@
 #include "sd-login.h"
 #include "sd-messages.h"
 
+#include "capability-util.h"
 #include "coredump-context.h"
 #include "coredump-util.h"
 #include "dirent-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "fs-util.h"
 #include "hostname-setup.h"
 #include "hostname-util.h"
@@ -382,6 +384,171 @@ static void coredump_context_check_pidns(CoredumpContext *context) {
         context->same_pidns = r != 0;
 }
 
+static int get_crashing_tid(pid_t pid, PidRef *ret) {
+        int r;
+
+        assert(pid > 0);
+        assert(ret);
+
+        /* Read /proc/[PID]/task/[TID]/stat then find a thread that has the PF_DUMPCORE flag. */
+
+        const char *p = procfs_file_alloca(pid, "task");
+        _cleanup_closedir_ DIR *d = opendir(p);
+        if (!d)
+                return errno == ENOENT ? -ESRCH : -errno;
+
+        FOREACH_DIRENT_ALL(de, d, return -errno) {
+                if (!in_charset(de->d_name, DIGITS))
+                        continue;
+
+                _cleanup_free_ char *q = path_join(p, de->d_name, "stat");
+                if (!q)
+                        return -ENOMEM;
+
+                unsigned long long flags;
+                r = procfs_get_stat_flags(q, &flags);
+                if (r == -ENOMEM)
+                        return r;
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to read '%s', ignoring: %m", q);
+                        continue;
+                }
+
+                if (!FLAGS_SET(flags, PF_DUMPCORE))
+                        continue;
+
+                return pidref_set_pidstr_full(ret, de->d_name, PIDFD_THREAD);
+        }
+
+        return -ESRCH;
+}
+
+static int coredump_context_check_task_credentials(const CoredumpContext *context, const PidRef *pidref) {
+        int r;
+
+        assert(context);
+        assert(pidref_is_set(pidref));
+
+        /* Checks that the specified process or thread runs with a uniform identity, i.e. that the real,
+         * effective, saved and filesystem UIDs and GIDs all match the UID/GID we were told about. This is
+         * modelled after the checks the kernel applies in __ptrace_may_access(), which requires the real,
+         * effective and saved IDs of the target to match the caller's, but is stricter than that, as we
+         * check the filesystem IDs too. A process that only changed its real UID (but kept an effective
+         * UID of root) remains dumpable from the kernel's PoV, but we must not hand out its memory to the
+         * user its real UID refers to. */
+
+        struct pidfd_info info;
+        r = pidref_get_credentials(pidref, &info);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read credentials of process " PID_FMT ": %m", pidref->pid);
+
+        if (info.ruid != context->uid || info.euid != context->uid ||
+            info.suid != context->uid || info.fsuid != context->uid ||
+            info.rgid != context->gid || info.egid != context->gid ||
+            info.sgid != context->gid || info.fsgid != context->gid) {
+                log_debug("Process " PID_FMT " has non-uniform credentials "
+                          "(uid=" UID_FMT " euid=" UID_FMT " suid=" UID_FMT " fsuid=" UID_FMT
+                          " gid=" GID_FMT " egid=" GID_FMT " sgid=" GID_FMT " fsgid=" GID_FMT "), "
+                          "expected UID " UID_FMT " and GID " GID_FMT ".",
+                          pidref->pid,
+                          info.ruid, info.euid, info.suid, info.fsuid,
+                          info.rgid, info.egid, info.sgid, info.fsgid,
+                          context->uid, context->gid);
+                return false;
+        }
+
+        /* Insist that the process holds no capabilities. (The kernel only allows ptrace() if the tracee's
+         * permitted capabilities are a subset of the tracer's, and a regular user has none.) */
+        CapabilityQuintet q;
+        r = pidref_get_capability(pidref, &q);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read capabilities of process " PID_FMT ": %m", pidref->pid);
+
+        if (q.permitted != 0 || q.effective != 0) {
+                log_debug("Process " PID_FMT " has capabilities (permitted=%" PRIx64 " effective=%" PRIx64 ").",
+                          pidref->pid, q.permitted, q.effective);
+                return false;
+        }
+
+        return true;
+}
+
+static int coredump_context_check_credentials_internal(CoredumpContext *context) {
+        int r;
+
+        assert(context);
+        assert(pidref_is_set(&context->pidref));
+
+        if (!uid_is_valid(context->uid) || !gid_is_valid(context->gid))
+                return false;
+
+        /* Processes in user namespaces other than our own never get access to their core dumps: their
+         * UIDs, capabilities and the credentials in the auxiliary vector are relative to a different
+         * namespace, and we don't want to deal with the complexity of translating them. */
+        r = pidref_in_same_namespace(/* pid1= */ NULL, &context->pidref, NAMESPACE_USER);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to determine whether process " PID_FMT " is in our user namespace: %m",
+                                       context->pidref.pid);
+        if (r == 0) {
+                log_debug("Process " PID_FMT " is not in our user namespace.", context->pidref.pid);
+                return false;
+        }
+
+        r = coredump_context_check_task_credentials(context, &context->pidref);
+        if (r <= 0)
+                return r;
+
+        /* The kernel uses the credentials of the crashing thread for the core dump, and threads might have
+         * credentials different from the main thread, hence check them too. If we weren't told the crashing
+         * thread (e.g. because %I is missing in an older core_pattern), try to find it by its PF_DUMPCORE
+         * flag. If we still don't know it, we can't check it, hence refuse. */
+        if (!pidref_is_set(&context->tidref)) {
+                r = get_crashing_tid(context->pidref.pid, &context->tidref);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to determine crashing thread of process " PID_FMT ", ignoring: %m",
+                                        context->pidref.pid);
+                else {
+                        /* Make sure the PID wasn't recycled while we were looking at /proc/PID/task/ */
+                        r = pidref_verify(&context->pidref);
+                        if (r < 0) {
+                                pidref_done(&context->tidref);
+                                return log_debug_errno(r, "Failed to verify process " PID_FMT ": %m", context->pidref.pid);
+                        }
+                }
+        }
+
+        if (!pidref_is_set(&context->tidref)) {
+                log_debug("Crashing thread of process " PID_FMT " is not known, cannot check its credentials.",
+                          context->pidref.pid);
+                return false;
+        }
+
+        if (!pidref_equal(&context->tidref, &context->pidref)) {
+                r = coredump_context_check_task_credentials(context, &context->tidref);
+                if (r <= 0)
+                        return r;
+        }
+
+        return true;
+}
+
+bool coredump_context_check_credentials(CoredumpContext *context) {
+        assert(context);
+
+        /* Determines whether the identity of the crashed process at the time of the crash is uniform and
+         * unprivileged, so that the core dump may be made accessible to the user owning the process. If
+         * anything looks off, or we can't determine things, we return false. This must be called while the
+         * crashed process is still around, i.e. before the core input is closed: the kernel keeps the
+         * crashing process in the core dump logic until then, hence its credentials can't change
+         * anymore. */
+
+        if (context->credentials_safe < 0)
+                context->credentials_safe = pidref_is_set(&context->pidref) &&
+                        coredump_context_check_credentials_internal(context) > 0;
+
+        return context->credentials_safe;
+}
+
 static int coredump_context_parse_from_procfs(CoredumpContext *context) {
         int r;
 
@@ -654,45 +821,6 @@ int coredump_context_parse_from_argv(CoredumpContext *context, int argc, char **
 
         coredump_context_check_pidns(context);
         return coredump_context_parse_from_procfs(context);
-}
-
-static int get_crashing_tid(pid_t pid, PidRef *ret) {
-        int r;
-
-        assert(pid > 0);
-        assert(ret);
-
-        /* Read /proc/[PID]/task/[TID]/stat then find a thread that has the PF_DUMPCORE flag. */
-
-        const char *p = procfs_file_alloca(pid, "task");
-        _cleanup_closedir_ DIR *d = opendir(p);
-        if (!d)
-                return errno == ENOENT ? -ESRCH : -errno;
-
-        FOREACH_DIRENT_ALL(de, d, return -errno) {
-                if (!in_charset(de->d_name, DIGITS))
-                        continue;
-
-                _cleanup_free_ char *q = path_join(p, de->d_name, "stat");
-                if (!q)
-                        return -ENOMEM;
-
-                unsigned long long flags;
-                r = procfs_get_stat_flags(q, &flags);
-                if (r == -ENOMEM)
-                        return r;
-                if (r < 0) {
-                        log_debug_errno(r, "Failed to read '%s', ignoring: %m", q);
-                        continue;
-                }
-
-                if (!FLAGS_SET(flags, PF_DUMPCORE))
-                        continue;
-
-                return pidref_set_pidstr_full(ret, de->d_name, PIDFD_THREAD);
-        }
-
-        return -ESRCH;
 }
 
 int coredump_context_parse_from_peer(CoredumpContext *context) {
