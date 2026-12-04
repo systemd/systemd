@@ -157,7 +157,7 @@ option('user-path', type : 'string',
        description : '$PATH to use for user sessions')
 option('www-target', type : 'string',
        description : 'the address and dir to upload docs too',
-       value : 'www.freedesktop.org:/srv/www.freedesktop.org/www/software/systemd')
+       value : 'annarchy.freedesktop.org:/srv/www.freedesktop.org/www/software/systemd')
 
 # Enablement and installation of components
 option('analyze', type: 'boolean', value: true,
