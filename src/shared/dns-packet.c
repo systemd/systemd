@@ -325,6 +325,15 @@ int dns_packet_validate_reply(DnsPacket *p) {
 
         switch (p->protocol) {
 
+        case DNS_PROTOCOL_DNS:
+                /* RFC 9619, Section 4 says messages with OPCODE = 0 and QDCOUNT > 1 are malformed. Note that
+                 * QDCOUNT = 0 is fine though (e.g. replies to DNS Cookie-only queries, or some error
+                 * replies). */
+                if (DNS_PACKET_QDCOUNT(p) > 1)
+                        return -EBADMSG;
+
+                break;
+
         case DNS_PROTOCOL_LLMNR:
                 /* RFC 4795, Section 2.1.1. says to discard all replies with QDCOUNT != 1 */
                 if (DNS_PACKET_QDCOUNT(p) != 1)
@@ -367,7 +376,7 @@ int dns_packet_validate_query(DnsPacket *p) {
                 if (DNS_PACKET_TC(p))
                         return -EBADMSG;
 
-                if (DNS_PACKET_QDCOUNT(p) != 1)
+                if (DNS_PACKET_QDCOUNT(p) == 0)
                         return -EBADMSG;
 
                 if (DNS_PACKET_ANCOUNT(p) > 0)
@@ -376,6 +385,13 @@ int dns_packet_validate_query(DnsPacket *p) {
                 /* Note, in most cases, DNS query packet does not have authority section. But some query
                  * types, e.g. IXFR, have Authority sections. Hence, unlike the check for LLMNR, we do not
                  * check DNS_PACKET_NSCOUNT(p) here. */
+
+                /* RFC 9619, Section 4 says queries with OPCODE = 0 and QDCOUNT > 1 are malformed, and must
+                 * be responded to with FORMERR. Return a recognizable error for this case, so that callers
+                 * can do that, instead of silently dropping the query. */
+                if (DNS_PACKET_QDCOUNT(p) > 1)
+                        return -ETOOMANYREFS;
+
                 break;
 
         case DNS_PROTOCOL_LLMNR:
