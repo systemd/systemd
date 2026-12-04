@@ -30,6 +30,7 @@
 #include "swap.h"
 #include "unit.h"
 #include "unit-name.h"
+#include "utf8.h"
 #include "virt.h"
 
 static const UnitActiveState state_translation_table[_SWAP_STATE_MAX] = {
@@ -342,7 +343,12 @@ static int swap_add_extras(Swap *s) {
         path_simplify(s->what);
 
         if (!UNIT(s)->description) {
-                r = unit_set_description(UNIT(s), s->what);
+                /* Escape control characters and invalid UTF-8, so that the description is always valid */
+                _cleanup_free_ char *w = utf8_escape_non_printable(s->what);
+                if (!w)
+                        return log_oom();
+
+                r = unit_set_description(UNIT(s), w);
                 if (r < 0)
                         return r;
         }
