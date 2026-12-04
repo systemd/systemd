@@ -1962,7 +1962,7 @@ static int bind_user_setup(
         return 0;
 }
 
-static int kernel_cmdline_extra_has_key(const char *key) {
+static int kernel_cmdline_extra_has_key(const char *key, ProcCmdlineFlags flags) {
         assert(key);
 
         /* Checks whether the extra kernel command line contains the given key, with or without a value. Note
@@ -1974,14 +1974,22 @@ static int kernel_cmdline_extra_has_key(const char *key) {
                 return -ENOMEM;
 
         _cleanup_free_ char *value = NULL;
-        return cmdline_get_key(cmdline, key, PROC_CMDLINE_VALUE_OPTIONAL, &value);
+        return cmdline_get_key(cmdline, key, flags, &value);
 }
 
 static int kernel_cmdline_maybe_append_root(void) {
         int r;
 
-        if (strv_find_startswith(arg_kernel_cmdline_extra, "root=") ||
-            strv_find_startswith(arg_kernel_cmdline_extra, "mount.usr="))
+        r = kernel_cmdline_extra_has_key("root", /* flags= */ 0);
+        if (r < 0)
+                return log_error_errno(r, "Failed to parse extra kernel command line: %m");
+        if (r > 0)
+                return 0;
+
+        r = kernel_cmdline_extra_has_key("mount.usr", /* flags= */ 0);
+        if (r < 0)
+                return log_error_errno(r, "Failed to parse extra kernel command line: %m");
+        if (r > 0)
                 return 0;
 
         _cleanup_free_ char *root = NULL;
@@ -3632,7 +3640,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
                 if (term_env_valid(term))
                         FOREACH_STRING(key, tty_term_key, "TERM") {
-                                r = kernel_cmdline_extra_has_key(key);
+                                r = kernel_cmdline_extra_has_key(key, PROC_CMDLINE_VALUE_OPTIONAL);
                                 if (r < 0)
                                         return log_error_errno(r, "Failed to parse extra kernel command line: %m");
                                 if (r > 0) {
