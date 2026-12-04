@@ -129,11 +129,8 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
                         return fd;
         }
 
-        /* Labels are looked up for the path passed to _mkdirat(), pass the full one where the fd's would differ.
-         * Pass absolute paths as they are to the label variants too, so that they don't need /proc/self/fd/. */
-        bool by_path = !path_is_normalized(path) || (path_is_absolute(path) && _mkdirat != mkdirat_errno_wrapper);
-
-        /* create every parent directory in the path, except the last component */
+        /* Create every parent directory in the path, except the last component, relative to its parent. Labels
+         * are looked up under the path as it was passed in, absolute ones without /proc/self/fd/. */
         for (const char *p = path;;) {
                 _cleanup_close_ int child = -EBADF;
                 int parent = fd >= 0 ? fd : dir_fd;
@@ -152,10 +149,7 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
 
                 child = xopenat(parent, s, O_PATH|O_DIRECTORY|O_NOFOLLOW);
                 if (child == -ENOENT) {
-                        if (by_path) /* The full prefix is looked up again, O(depth) like before */
-                                r = _mkdirat(dir_fd, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
-                        else
-                                r = _mkdirat(parent, s, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, label_context);
+                        r = _mkdirat(parent, s, mode, dir_fd, path, label_context);
                         if (r < 0 && r != -EEXIST)
                                 return r;
 
@@ -167,7 +161,9 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
                         }
                 }
                 if (child == -ENOTDIR) {
-                        /* A symlink or not a directory: deal with it on the full path, then follow it like the kernel */
+                        /* A symlink or not a directory: deal with it by the path passed in, which its label is
+                         * looked up under, then follow it like the kernel. A lookup by path fails after 40
+                         * symlinks, so this stays O(d). */
                         r = mkdirat_safe_internal(dir_fd, path, mode, uid, gid, flags | MKDIR_IGNORE_EXISTING,
                                                   _mkdirat, label_context);
                         if (r < 0 && r != -EEXIST)
@@ -176,7 +172,6 @@ int mkdirat_parents_internal(int dir_fd, const char *path, mode_t mode, uid_t ui
                         if (isempty(p))
                                 return 0;
 
-                        by_path = true;
                         child = xopenat(parent, s, O_PATH|O_DIRECTORY);
                 }
                 if (child < 0)
