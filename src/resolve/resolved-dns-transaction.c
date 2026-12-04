@@ -1088,6 +1088,16 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
         if (t->state != DNS_TRANSACTION_PENDING)
                 return;
 
+        /* The protocol specific checks below rely on the packet having been received via the transport
+         * of the transaction's own protocol, hence refuse anything else. */
+        if (p->protocol != t->scope->protocol) {
+                log_debug("Received %s reply packet for %s transaction %" PRIu16 ", ignoring.",
+                          dns_protocol_to_string(p->protocol),
+                          dns_protocol_to_string(t->scope->protocol),
+                          t->id);
+                return;
+        }
+
         /* Increment the total failure counter only when it is the first attempt at querying and the upstream
          * server returns a failure response code. This ensures a more accurate count of the number of queries
          * that received a failure response code, as it doesn't consider retries. */

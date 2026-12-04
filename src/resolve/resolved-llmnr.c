@@ -117,9 +117,17 @@ static int on_llmnr_packet(sd_event_source *s, int fd, uint32_t revents, void *u
 
                 dns_scope_check_conflicts(scope, p);
 
+                /* The transaction table is shared between all protocols and scopes, and is keyed by the
+                 * packet ID only. Hence make sure the transaction we found actually belongs to the LLMNR
+                 * scope this packet was received on, and isn't, for example, a classic DNS transaction. */
                 t = hashmap_get(m->dns_transactions, UINT_TO_PTR(DNS_PACKET_ID(p)));
-                if (t)
-                        dns_transaction_process_reply(t, p, /* encrypted= */ false);
+                if (t) {
+                        if (t->scope != scope)
+                                log_debug("Got LLMNR UDP reply packet for transaction %u of a different scope, ignoring.",
+                                          DNS_PACKET_ID(p));
+                        else
+                                dns_transaction_process_reply(t, p, /* encrypted= */ false);
+                }
 
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got LLMNR UDP query packet for id %u", DNS_PACKET_ID(p));
