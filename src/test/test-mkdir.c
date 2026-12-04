@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -365,13 +366,26 @@ TEST(mkdir_p_root_full_subvolumes) {
         ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
 
         ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/a/b", INT_TO_PTR(BTRFS_SUBVOL_NODATACOW)));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/d/e", /* value= */ NULL));
         hashed = strv_free(hashed);
 
-        /* The subvolumes are looked up by the path as passed, and by its simplified parents */
+        /* The subvolumes are compared component by component with the parents and the path as passed */
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/a//b/./c/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
-        ASSERT_STRV_EQ_SET(hashed, "/a", "/a/b", "/a/b", "/a//b/./c/");
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
-        hashed = strv_free(hashed);
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/d//e/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
+
+        /* Without looking up any prefix in the hashmap */
+        ASSERT_TRUE(strv_isempty(hashed));
+
+        /* Only btrfs has subvolumes, elsewhere they are plain directories */
+        if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "a/b"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a/b/c"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "d"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "d/e"));
+        }
 }
 
 TEST(mkdir_p_root_full_deep) {
@@ -389,6 +403,37 @@ TEST(mkdir_p_root_full_deep) {
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 2 * USEC_PER_SEC, /* subvolumes= */ NULL));
         ASSERT_OK_ZERO(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 3 * USEC_PER_SEC, /* subvolumes= */ NULL));
         assert_times(tfd, p + 1, 2, 2);
+}
+
+TEST(mkdir_p_root_full_deep_subvolumes) {
+        _cleanup_(rm_rf_subvolume_and_freep) char *t = NULL;
+        _cleanup_hashmap_free_ Hashmap *h = NULL;
+        _cleanup_free_ char *p = NULL, *mid = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        /* rm_rf() keeps an fd per level open */
+        (void) rlimit_nofile_bump(-1);
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* Subvolumes at the top, in the middle and at the bottom of a path as deep as PATH_MAX allows */
+        ASSERT_NOT_NULL(p = strrep("/d", 2000));
+        ASSERT_NOT_NULL(mid = strrep("/d", 1000));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/d", /* value= */ NULL));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, mid, /* value= */ NULL));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, p, /* value= */ NULL));
+        hashed = strv_free(hashed);
+
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_TRUE(strv_isempty(hashed));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, p + 1, /* follow= */ false));
+
+        if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "d"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "d/d"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, mid + 1));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, p + 1));
+        }
 }
 
 TEST(mkdirat_parents) {
@@ -526,7 +571,7 @@ TEST(mkdir_parents_safe_owner) {
 
 static char **created = NULL, **passed = NULL;
 
-static int mkdirat_record(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
+static int mkdirat_record(int dir_fd, const char *path, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
         _cleanup_free_ char *p = NULL;
 
         if (mkdirat(dir_fd, path, mode) < 0)
@@ -534,12 +579,17 @@ static int mkdirat_record(int dir_fd, const char *path, mode_t mode, LabelContex
 
         ASSERT_OK(strv_extend(&passed, path));
 
+        if (!label_path) {
+                label_dir_fd = dir_fd;
+                label_path = path;
+        }
+
         /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it */
-        if (path_is_absolute(path))
-                ASSERT_NOT_NULL(p = strdup(path));
+        if (path_is_absolute(label_path))
+                ASSERT_NOT_NULL(p = strdup(label_path));
         else {
-                ASSERT_OK(fd_get_path(dir_fd, &p));
-                ASSERT_NOT_NULL(path_extend(&p, path));
+                ASSERT_OK(fd_get_path(label_dir_fd, &p));
+                ASSERT_NOT_NULL(path_extend(&p, label_path));
         }
 
         ASSERT_OK(strv_consume(&created, TAKE_PTR(p)));
@@ -557,6 +607,12 @@ static void assert_created(const char *base, char **expected) {
         }
 
         ASSERT_STRV_EQ(created, l);
+
+        /* Every directory is created by its name, below its parent */
+        ASSERT_EQ(strv_length(passed), strv_length(created));
+        STRV_FOREACH(i, passed)
+                ASSERT_NULL(strchr(*i, '/'));
+
         created = strv_free(created);
         passed = strv_free(passed);
 }
@@ -576,10 +632,9 @@ TEST(mkdirat_parents_label_path) {
         ASSERT_OK(mkdirat_parents_internal(tfd, "a/b/d/e/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
         assert_created(tp, STRV_MAKE("a/b/d", "a/b/d/e"));
 
-        /* Absolute paths are passed on as they are, so that labelling them doesn't need /proc */
+        /* Absolute paths are labelled as they are, so that it doesn't need /proc */
         p = strjoina(tp, "/f/g/leaf");
         ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
-        ASSERT_STRV_EQ(passed, created);
         assert_created(tp, STRV_MAKE("f", "f/g"));
 
         /* Below a symlink, the label path is the one that was passed in, not the resolved one */
