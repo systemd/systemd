@@ -876,10 +876,10 @@ int pidref_has_sigblk(const PidRef *pidref, int sig) {
  * That is, success is indicated by a return value of zero, and an
  * error is indicated by a non-zero value.
  *
- * A warning is emitted if the process terminates abnormally,
- * and also if it returns non-zero unless check_exit_code is true.
+ * If the wait succeeds, ret_status (when non-NULL) receives the raw child status, even if the child
+ * terminated abnormally. If the wait fails, ret_status is left untouched.
  */
-int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFlags flags) {
+int pidref_wait_for_terminate_and_check_full(const char *name, PidRef *pidref, WaitFlags flags, siginfo_t *ret_status) {
         int r;
 
         if (!pidref_is_set(pidref))
@@ -904,6 +904,9 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
         r = pidref_wait_for_terminate(pidref, &status);
         if (r < 0)
                 return log_full_errno(prio, r, "Failed to wait for '%s': %m", strna(name));
+
+        if (ret_status)
+                *ret_status = status;
 
         if (status.si_code == CLD_EXITED) {
                 if (status.si_status != EXIT_SUCCESS)

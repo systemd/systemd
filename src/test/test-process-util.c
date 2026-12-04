@@ -654,6 +654,27 @@ TEST(pidref_safe_fork) {
                 ASSERT_NE(pid, getpid_cached());
 }
 
+TEST(wait_signal_status) {
+        _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
+        siginfo_t status = {};
+        int r;
+
+        r = pidref_safe_fork("(test-signal)", FORK_RESET_SIGNALS | FORK_DEATHSIG_SIGTERM, &child);
+        ASSERT_OK(r);
+        if (r == 0) {
+                ASSERT_OK_ERRNO(raise(SIGTERM));
+                _exit(EXIT_FAILURE);
+        }
+
+        ASSERT_ERROR(pidref_wait_for_terminate_and_check_full("(test-signal)", &child, WAIT_LOG, &status), EPROTO);
+        ASSERT_EQ(status.si_code, CLD_KILLED);
+        ASSERT_EQ(status.si_status, SIGTERM);
+
+        status = (siginfo_t) {};
+        ASSERT_ERROR(pidref_wait_for_terminate_and_check_full("(test-signal)", &child, WAIT_LOG, &status), ECHILD);
+        ASSERT_EQ(status.si_code, 0);
+}
+
 TEST(pid_to_ptr) {
         ASSERT_EQ(PTR_TO_PID(NULL), 0);
         ASSERT_NULL(PID_TO_PTR(/* pid= */ 0));
