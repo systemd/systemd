@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/fs.h>
+#include <linux/magic.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "btrfs-util.h"
 #include "capability-util.h"
+#include "chattr-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
 #include "hash-funcs.h"
@@ -365,13 +368,34 @@ TEST(mkdir_p_root_full_subvolumes) {
         ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
 
         ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/a/b", INT_TO_PTR(BTRFS_SUBVOL_NODATACOW)));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/d/e", /* value= */ NULL));
         hashed = strv_free(hashed);
 
-        /* The subvolumes are looked up by the path as passed, and by its simplified parents */
+        /* The subvolumes are compared component by component with the parents and the path as passed */
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/a//b/./c/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
-        ASSERT_STRV_EQ_SET(hashed, "/a", "/a/b", "/a/b", "/a//b/./c/");
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/d//e/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
         hashed = strv_free(hashed);
+
+        /* Only btrfs has subvolumes, elsewhere they are plain directories */
+        if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
+                unsigned base, attrs;
+
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "a/b"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "a/b/c"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "d"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "d/e"));
+
+                /* Only /a/b asked for no copy-on-write, unless /d/e inherits it from where we are */
+                ASSERT_OK(read_attr_at(tfd, "a/b", &attrs));
+                ASSERT_TRUE(FLAGS_SET(attrs, FS_NOCOW_FL));
+                ASSERT_OK(read_attr_at(tfd, /* path= */ NULL, &base));
+                ASSERT_OK(read_attr_at(tfd, "d/e", &attrs));
+                if (!FLAGS_SET(base, FS_NOCOW_FL))
+                        ASSERT_FALSE(FLAGS_SET(attrs, FS_NOCOW_FL));
+        }
 }
 
 TEST(mkdir_p_root_full_deep) {
