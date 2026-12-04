@@ -588,6 +588,7 @@ static void test_client_parse_message_dnr(
         const struct in6_addr *dns;
         size_t n;
 
+        assert(ret);
         assert(dnr_len <= 128 && dnr2_len <= 128);
 
         memcpy(msg, prefix, sizeof(prefix));
