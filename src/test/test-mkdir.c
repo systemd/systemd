@@ -376,7 +376,9 @@ TEST(mkdir_p_root_full_subvolumes) {
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "a/b/c", /* follow= */ false));
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, "/d//e/", UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "d/e", /* follow= */ false));
-        hashed = strv_free(hashed);
+
+        /* Without looking up any prefix in the hashmap */
+        ASSERT_TRUE(strv_isempty(hashed));
 
         /* Only btrfs has subvolumes, elsewhere they are plain directories */
         if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
@@ -413,6 +415,37 @@ TEST(mkdir_p_root_full_deep) {
         ASSERT_OK_POSITIVE(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 2 * USEC_PER_SEC, /* subvolumes= */ NULL));
         ASSERT_OK_ZERO(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, 3 * USEC_PER_SEC, /* subvolumes= */ NULL));
         assert_times(tfd, p + 1, 2, 2);
+}
+
+TEST(mkdir_p_root_full_deep_subvolumes) {
+        _cleanup_(rm_rf_subvolume_and_freep) char *t = NULL;
+        _cleanup_hashmap_free_ Hashmap *h = NULL;
+        _cleanup_free_ char *p = NULL, *mid = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        /* rm_rf() keeps an fd per level open */
+        (void) rlimit_nofile_bump(-1);
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* Subvolumes at the top, in the middle and at the bottom of a path as deep as PATH_MAX allows */
+        ASSERT_NOT_NULL(p = strrep("/d", 2000));
+        ASSERT_NOT_NULL(mid = strrep("/d", 1000));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, "/d", /* value= */ NULL));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, mid, /* value= */ NULL));
+        ASSERT_OK(hashmap_ensure_put(&h, &path_hash_ops_record, p, /* value= */ NULL));
+        hashed = strv_free(hashed);
+
+        ASSERT_OK_POSITIVE(mkdir_p_root_full(t, p, UID_INVALID, GID_INVALID, 0755, USEC_INFINITY, h));
+        ASSERT_TRUE(strv_isempty(hashed));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, p + 1, /* follow= */ false));
+
+        if (fd_is_fs_type(tfd, BTRFS_SUPER_MAGIC) > 0) {
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, "d"));
+                ASSERT_OK_ZERO(btrfs_is_subvol_at(tfd, "d/d"));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, mid + 1));
+                ASSERT_OK_POSITIVE(btrfs_is_subvol_at(tfd, p + 1));
+        }
 }
 
 TEST(mkdirat_parents) {
