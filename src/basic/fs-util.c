@@ -122,10 +122,22 @@ static int rmdir_parents_walk(char *path, const char *stop) {
                         continue;
 
                 /* ".." doesn't lead to the directory the path names if there is a symlink in the way, or if
-                 * something was moved. Then continue by path, like before. */
+                 * something was moved. Then open that directory by path once, like rmdir() of the path would
+                 * find it, and go on from there. Only if that fails continue by path, like before. */
                 _cleanup_close_ int parent = xopenat(fd, "..", O_PATH|O_DIRECTORY);
                 struct stat st;
-                if (parent >= 0 && fstat(parent, &st) >= 0 && stat_inode_same(&st, &parents[i - 1]))
+                if (parent < 0 || fstat(parent, &st) < 0 || !stat_inode_same(&st, &parents[i - 1])) {
+                        parent = safe_close(parent);
+
+                        if (i >= 2) {
+                                char saved = *ends[i - 2];
+                                *ends[i - 2] = '\0';
+                                parent = xopenat(AT_FDCWD, path, O_PATH|O_DIRECTORY);
+                                *ends[i - 2] = saved;
+                        } else
+                                parent = xopenat(AT_FDCWD, top, O_PATH|O_DIRECTORY);
+                }
+                if (parent >= 0)
                         close_and_replace(fd, parent);
                 else
                         fd = safe_close(fd);
