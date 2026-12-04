@@ -18,6 +18,7 @@
 #include "all-units.h"
 #include "alloc-util.h"
 #include "architecture.h"
+#include "async-pool.h"
 #include "audit-fd.h"
 #include "boot-timestamps.h"
 #include "bpf-restrict-fs.h"
@@ -1795,6 +1796,9 @@ Manager* manager_free(Manager *m) {
 
         manager_close_idle_pipe(m);
 
+        /* Units and jobs are gone, nothing submits to the pool anymore. */
+        m->async_pool = async_pool_free(m->async_pool);
+
         sd_event_unref(m->event);
 
         free(m->notify_socket);
@@ -2170,10 +2174,35 @@ static int manager_make_runtime_dir(Manager *m) {
         return 0;
 }
 
+static void manager_setup_async_pool(Manager *m) {
+        AsyncPoolTunables tunables = ASYNC_POOL_TUNABLES_DEFAULT;
+        int r;
+
+        assert(m);
+
+        if (MANAGER_IS_TEST_RUN(m) || m->async_pool)
+                return;
+
+        /* Run before the SIGCHLD handler, which reaps the workers, too. */
+        tunables.worker_priority = EVENT_PRIORITY_PIDREF;
+
+        r = async_pool_new_full(m->event, &tunables, &m->async_pool);
+        if (r < 0) {
+                log_full_errno(r == -EOPNOTSUPP ? LOG_DEBUG : LOG_WARNING, r,
+                               "Failed to set up worker pool for closing file descriptors, ignoring: %m");
+                return;
+        }
+
+        async_pool_set_default(m->async_pool);
+}
+
 int manager_startup(Manager *m, FILE *serialization, FDSet *fds, Hashmap *named_listen_fds, const char *root) {
         int r;
 
         assert(m);
+
+        /* Do this first: the smaller we are, the cheaper the workers. */
+        manager_setup_async_pool(m);
 
         r = manager_make_runtime_dir(m);
         if (r < 0)
