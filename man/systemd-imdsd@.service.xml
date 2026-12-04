@@ -37,7 +37,11 @@
     (Instance Metadata Service; or equivalent) functionality, as provided by many public clouds.</para>
 
     <para>The service provides a Varlink IPC interface via
-    <filename>/run/systemd/io.systemd.InstanceMetadata</filename> to query IMDS fields.</para>
+    <filename>/run/systemd/io.systemd.InstanceMetadata</filename> to query IMDS fields. By default every
+    connection starts a new instance of the service. To serve all connections from a single instance
+    instead, which exits after 30 seconds without any, add a drop-in for
+    <filename>systemd-imdsd.socket</filename> that sets <varname>Accept=no</varname> and
+    <varname>Service=systemd-imdsd@main.service</varname>.</para>
 
     <para><filename>systemd-imdsd-early-network.service</filename> is a system service that generates a
     <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>

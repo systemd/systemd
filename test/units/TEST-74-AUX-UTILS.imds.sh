@@ -14,7 +14,7 @@ fi
 
 at_exit() {
     set +e
-    systemctl stop fake-imds systemd-imdsd.socket
+    systemctl stop fake-imds systemd-imdsd.socket systemd-imdsd@main.service
     # Unmanage the link before removing it, so that networkd also removes its prohibit route and rule
     rm -rf /run/systemd/network/85-imds-early.network /run/systemd/network/85-imds-early.network.d \
            /run/systemd/resolve/static.d/imds-endpoint.rr
@@ -23,6 +23,7 @@ at_exit() {
     ip netns del imds
     rm -f /run/credstore/firstboot.hostname /run/credstore/acredtest /run/systemd/system/systemd-imdsd@.service.d/50-env.conf /run/fake-imds-flaky
     rmdir /run/systemd/system/systemd-imdsd@.service.d
+    rm -rf /run/systemd/system/systemd-imdsd.socket.d
     # cached negative entries would short-circuit the /flaky retry on a rerun
     rm -rf /run/systemd/imds/cache/veth-imds
     if [[ -v RP_FILTER_ALL ]]; then
@@ -164,6 +165,26 @@ systemctl daemon-reload
 (! /usr/lib/systemd/systemd-imds --import 2>"$WORK_DIR/import.err")
 cat "$WORK_DIR/import.err"
 grep -F "Failed to parse IP address 'piff'" "$WORK_DIR/import.err" >/dev/null
+
+# A drop-in makes one long-lived instance serve all connections
+systemctl stop systemd-imdsd.socket
+mkdir -p /run/systemd/system/systemd-imdsd.socket.d/
+cat >/run/systemd/system/systemd-imdsd.socket.d/50-persistent.conf <<EOF
+[Socket]
+Accept=no
+Service=systemd-imdsd@main.service
+EOF
+systemctl daemon-reload
+systemctl start systemd-imdsd.socket
+assert_eq "$(systemctl show -P Accept systemd-imdsd.socket)" "no"
+assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=hostname)" "piff"
+MAINPID="$(systemctl show -P MainPID systemd-imdsd@main.service)"
+(( MAINPID != 0 ))
+assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=userdata)" "$USERDATA"
+assert_eq "$(systemctl show -P MainPID systemd-imdsd@main.service)" "$MAINPID"
+systemctl stop systemd-imdsd.socket systemd-imdsd@main.service
+rm -rf /run/systemd/system/systemd-imdsd.socket.d
+systemctl daemon-reload
 
 # Lock down IMDS access to imdsd (systemd.imds.network=locked), with the networking which
 # "systemd-imdsd --setup-network" generates and networkd applies. This needs IMDS at its usual link-local
