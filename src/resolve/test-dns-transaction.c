@@ -385,4 +385,36 @@ TEST(dns_transaction_process_reply_do_cached_auxiliary) {
         ASSERT_NULL(dns_transaction_gc(aux));
 }
 
+TEST(dns_transaction_process_reply_wrong_protocol) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = DNS_SERVER_FEATURE_LEVEL_UDP;
+        env.server->possible_feature_level = DNS_SERVER_FEATURE_LEVEL_UDP;
+
+        transaction_setup_sent(&env, DNS_SERVER_FEATURE_LEVEL_UDP, /* bypass_do= */ -1, &t, &reply);
+
+        /* A reply received via another protocol (here: LLMNR, whose socket accepts packets from anyone)
+         * must not be accepted as reply to a classic DNS transaction, even if the ID matches */
+        reply->protocol = DNS_PROTOCOL_LLMNR;
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_PENDING);
+        ASSERT_NULL(t->received);
+        ASSERT_NULL(t->answer);
+        ASSERT_EQ(dns_cache_size(&env.scope->cache), 0u);
+
+        /* The very same reply via the right protocol is accepted */
+        reply->protocol = DNS_PROTOCOL_DNS;
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+        ASSERT_PTR_EQ(t->received, reply);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
