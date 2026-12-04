@@ -228,9 +228,9 @@ static int do_execute(
                 t = ASSERT_PTR(hashmap_steal_first_key_and_value(pids, (void**) &pidref));
 
                 r = pidref_wait_for_terminate_and_check(t, pidref, WAIT_LOG);
-                if (r < 0)
-                        return r;
-                if (!FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) && r > 0)
+                if (FLAGS_SET(flags, EXEC_DIR_IGNORE_ERRORS) && (r == -EPROTO || r > 0))
+                        continue;
+                if (r != 0)
                         return r;
         }
 
