@@ -4,6 +4,14 @@ ACTION=="remove", GOTO="block_hwdb_end"
 SUBSYSTEM!="block", GOTO="block_hwdb_end"
 ENV{DEVTYPE}!="disk", GOTO="block_hwdb_end"
 
+# Some SCSI-to-ATA bridges, e.g. in USB enclosures, don't provide the Block
+# Device Characteristics VPD page, so the kernel can't tell that the disk
+# doesn't rotate and keeps the default. ata_id asked the disk itself in
+# 60-persistent-storage.rules. As with queue/io_timeout below, we only write
+# this on add events, so that a value set at runtime is kept.
+ACTION=="add", ENV{ID_ATA_ROTATION_RATE_RPM}=="0", ATTR{queue/rotational}=="1", \
+  ATTR{queue/rotational}="0"
+
 # 60-persistent-storage.rules sets ID_MODEL and ID_REVISION, so this file must
 # sort after it. 90-iocost.rules uses the IOCOST_SOLUTIONS property that this
 # file imports from the hwdb.
