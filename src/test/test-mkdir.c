@@ -532,7 +532,7 @@ TEST(mkdir_parents_safe_owner) {
 
 static char **created = NULL, **passed = NULL;
 
-static int mkdirat_record(int dir_fd, const char *path, mode_t mode, LabelContext *label_context) {
+static int mkdirat_record(int dir_fd, const char *path, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
         _cleanup_free_ char *p = NULL;
 
         if (mkdirat(dir_fd, path, mode) < 0)
