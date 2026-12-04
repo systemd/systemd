@@ -391,21 +391,19 @@ int container_get_leader(const char *machine, pid_t *pid) {
         return 0;
 }
 
-int pid_is_kernel_thread(pid_t pid) {
-        _cleanup_free_ char *line = NULL;
-        unsigned long long flags;
+int procfs_get_stat_flags(const char *path, unsigned long long *ret) {
         size_t l, i;
-        const char *p;
         char *q;
         int r;
 
-        if (IN_SET(pid, 0, 1) || pid == getpid_cached()) /* pid 1, and we ourselves certainly aren't a kernel thread */
-                return 0;
-        if (!pid_is_valid(pid))
-                return -EINVAL;
+        assert(path);
+        assert(ret);
 
-        p = procfs_file_alloca(pid, "stat");
-        r = read_one_line_file(p, &line);
+        /* Read the 'flags' field (9th field, task->flags) from the given /proc/[pid]/stat or
+         * /proc/[pid]/task/[tid]/stat file. */
+
+        _cleanup_free_ char *line = NULL;
+        r = read_one_line_file(path, &line);
         if (r == -ENOENT)
                 return -ESRCH;
         if (r < 0)
@@ -442,7 +440,21 @@ int pid_is_kernel_thread(pid_t pid) {
                 return -EINVAL;
         q[l] = 0;
 
-        r = safe_atollu(q, &flags);
+        return safe_atollu(q, ret);
+}
+
+int pid_is_kernel_thread(pid_t pid) {
+        int r;
+
+        if (IN_SET(pid, 0, 1) || pid == getpid_cached()) /* pid 1, and we ourselves certainly aren't a kernel thread */
+                return 0;
+        if (!pid_is_valid(pid))
+                return -EINVAL;
+
+        const char *p = procfs_file_alloca(pid, "stat");
+
+        unsigned long long flags;
+        r = procfs_get_stat_flags(p, &flags);
         if (r < 0)
                 return r;
 

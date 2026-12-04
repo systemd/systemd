@@ -6,9 +6,14 @@
 #include_next <sys/pidfd.h>     /* IWYU pragma: export */
 #endif
 
+#include <fcntl.h>
 #include <linux/types.h>
 #include <signal.h>
 #include <sys/ioctl.h>
+
+#ifndef PIDFD_THREAD
+#  define PIDFD_THREAD O_EXCL
+#endif
 
 /* Defined since glibc-2.36.
  * Supported since kernel v5.3 (7615d9e1780e26e0178c93c55b73309a5dc093d7). */
