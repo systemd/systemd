@@ -7,7 +7,10 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-if ! check_nss_module mymachine; then
+# All lookups below explicitly select the module via "getent -s mymachines", hence we only need the module
+# to be installed, not to be enabled in /etc/nsswitch.conf.
+if ! find /usr/lib* -name "libnss_mymachines.so.*" 2>/dev/null | grep . >/dev/null; then
+    echo "nss-mymachines is not installed, skipping test."
     exit 0
 fi
 
