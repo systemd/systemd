@@ -562,6 +562,12 @@ static void assert_created(const char *base, char **expected) {
         }
 
         ASSERT_STRV_EQ(created, l);
+
+        /* Every directory is created by its name, below its parent */
+        ASSERT_EQ(strv_length(passed), strv_length(created));
+        STRV_FOREACH(i, passed)
+                ASSERT_NULL(strchr(*i, '/'));
+
         created = strv_free(created);
         passed = strv_free(passed);
 }
