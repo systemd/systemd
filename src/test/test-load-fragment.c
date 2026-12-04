@@ -1291,6 +1291,23 @@ TEST(config_parse_service_refresh_on_reload) {
         ASSERT_EQ(SERVICE(u)->refresh_on_reload_flags, SERVICE_REFRESH_ON_RELOAD_DEFAULT & ~SERVICE_RELOAD_EXTENSIONS);
 }
 
+TEST(unit_description_is_valid) {
+        ASSERT_TRUE(unit_description_is_valid(NULL));
+        ASSERT_TRUE(unit_description_is_valid(""));
+        ASSERT_TRUE(unit_description_is_valid("Foo Bar"));
+        ASSERT_TRUE(unit_description_is_valid("\"Foo\" \\Bar\\ – ünïcödé * ?"));
+        ASSERT_TRUE(unit_description_is_valid("\\x5c"));
+        ASSERT_TRUE(unit_description_is_valid("foo\\"));
+        ASSERT_TRUE(unit_description_is_valid("\\"));
+
+        ASSERT_FALSE(unit_description_is_valid("foo\nbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\rbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\tbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x1b[0m"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x7f"));
+        ASSERT_FALSE(unit_description_is_valid("\xff"));
+}
+
 static int intro(void) {
         if (enter_cgroup_subroot(/* ret_cgroup= */ NULL) == -ENOMEDIUM)
                 return log_tests_skipped("cgroupfs not available");
