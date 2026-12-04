@@ -1,8 +1,8 @@
 #
 #	List of PCI IDs
 #
-#	Version: 2026.11.26
-#	Date:    2026-11-26 03:15:02
+#	Version: 2026.12.03
+#	Date:    2026-12-03 03:15:02
 #
 #	Maintained by Albert Pool, Martin Mares, and other volunteers from
 #	the PCI ID Project at https://pci-ids.ucw.cz/.
@@ -4602,11 +4602,15 @@
 	9918  Trinity [Radeon HD 7600G]
 	9919  Trinity [Radeon HD 7500G]
 	991e  Bishop [Xbox One S APU]
-	9920  Liverpool [Starsha]
+# Starsha is the VBIOS image name, not the chip. Bracket should hold the product name.
+	9920  Liverpool [PlayStation 4]
 	9921  Liverpool HDMI/DP Audio Controller
-	9922  Liverpool+ [Starsha]
-	9923  Liverpool2 [Starsha2]
-	9924  Gladius [Roma]
+# PlayStation 4 (CUH-12xx) APU GPU, Belize southbridge. CPUID 0x710f31. VBIOS ThPStarsha.b.
+	9922  Liverpool+ [PlayStation 4]
+# PlayStation 4 Slim APU GPU, Belize or Baikal southbridge. CPUID 0x710fa0/0x710fc0/0x710f81. VBIOS KgStarsha2.b.
+	9923  Liverpool2 [PlayStation 4 Slim]
+# PlayStation 4 Pro APU GPU. CPUID 0x740f11/0x740f12. VBIOS GLRoma.bin (ATOM 113-Roma-012).
+	9924  Gladius [PlayStation 4 Pro]
 	9925  Kingston/Clayton/Jupiter/Gladius/Montego HDMI Controller
 	9926  Jupiter
 	9990  Trinity 2 [Radeon HD 7520G]
@@ -9040,7 +9044,6 @@
 	764d  PXI-2521
 	764e  PXI-2522
 	764f  PXI-2523
-	7652  PXIe-4080
 	7654  PXI-2796
 	7655  PXI-2797
 	7656  PXI-2798
@@ -9055,14 +9058,7 @@
 	76a3  PXIe-6535B
 	76a4  PXIe-6536B
 	76a5  PXIe-6537B
-	76d8  PXIe-4081
-	76d9  PXIe-4082
-	77a8  PXIe-6375
 	783e  PXI-8368
-	7882  PXIe-6376
-	7883  PXIe-6378
-	799e  PXIe-6386
-	799f  PXIe-6396
 	9020  PXI-2501
 	9030  PXI-2503
 	9040  PXI-2527
@@ -13863,7 +13859,7 @@
 	3002  GR100
 	3021  GR100 [PCIe Faber]
 	3040  GR100 [Reserved Dev ID B]
-	3041  GR100 [VR NVL72]
+	3041  GR100 [VR NVL72 / NVL4]
 	307e  GR100
 	307f  GR100
 	3080  GR102 [Reserved Dev ID A]
@@ -14343,6 +14339,7 @@
 		17aa 4923  IdeaPad Slim 5 16AGP11
 	892d  RTL8922DE-VS 802.11be PCIe Wireless Network Adapter
 	895d  RTL8922DE-VV 802.11be PCIe Wireless Network Adapter
+	9100  RTL9100 SATA Controller
 	a85a  RTL8852AE WiFi 6 802.11ax PCIe Adapter
 	b520  RTL8852BE-VT PCIe 802.11ax Wireless Network Controller
 	b723  RTL8723BE PCIe Wireless Network Adapter
@@ -24599,25 +24596,109 @@
 		1761 086c  40-576-001
 		1761 0881  40-584-001
 		1761 311a  42-738-001
+		1761 3188  40-166-001
+		1761 3189  40-166-002
+		1761 318a  40-166-101
+		1761 318b  40-166-102
+		1761 318c  40-166-201
+		1761 318d  40-166-202
+		1761 318e  40-166-203
 		1761 3190  41-765-004
 		1761 31ab  41-670-003
+		1761 31dc  40-204-001
+		1761 31e3  40-153-001(-HI)
+		1761 31e4  40-158-001(-HI)
+		1761 31eb  40-182A-011
+		1761 31f0  40-203-001
+		1761 31f1  40-203-002
+		1761 3203  40-184A-002
+		1761 3206  40-191B-012(-HI)
+		1761 3207  40-192A-012
+		1761 320b  40-161A-101(-HI)
+		1761 320c  40-161A-102(-HI)
+		1761 3212  40-182A-012
+		1761 3219  40-166-901
+		1761 321a  40-161A-903
+		1761 321c  40-139A-101
+		1761 321d  40-139A-102
+		1761 321e  40-139A-201
+		1761 321f  40-139A-202
+		1761 322b  40-193A-002
+		1761 322e  40-161A-001(-HI)
+		1761 3232  40-148A-201
+		1761 323b  40-146A-002
+		1761 323c  40-146A-202
+		1761 3242  40-161A-003
+		1761 3251  40-190C-012
+		1761 3252  40-190C-312
+		1761 3254  40-145A-201
+		1761 3255  40-145A-201-NC
+		1761 325b  40-158-103(-HI)
+		1761 3263  40-161A-002(-HI)
+		1761 3267  40-145A-001(-NC)
+		1761 3282  40-184A-001(-HI)
+		1761 328d  40-204-002
+		1761 3293  40-153-003
+		1761 3294  40-153-103
+		1761 329f  40-161A-902
+		1761 32a6  40-145A-101
+		1761 32b1  40-139A-903
+		1761 32b6  40-153-002(-HI)
+		1761 32b8  40-148A-001
+		1761 32c4  40-140B-221
+		1761 32c5  40-185A-002
+		1761 32cc  40-158-002(-HI)
+		1761 32d5  40-132A-201
+		1761 32d8  40-230-050-HI
+		1761 32d9  40-230-055-HI
+		1761 32eb  40-158-104(-HI)
+		1761 32ef  40-132A-202
+		1761 32f0  40-131A-001
+		1761 32f9  40-131A-201
+		1761 330c  40-139A-401
+		1761 331c  40-140B-121
 		1761 331f  50-297A-014
 		1761 3320  50-297A-050
 		1761 3321  50-297A-056
+		1761 3332  40-132A-101
+		1761 3333  40-131A-101
+		1761 334e  40-190C-212
+		1761 3352  40-205-008
 		1761 3353  50-110B-121
+		1761 3355  40-100A-001
+		1761 3357  40-183B-011
+		1761 335c  40-200A-008
 		1761 335d  50-190A-002
 		1761 3366  41-625-004
 		1761 3368  50-297A-130
+		1761 336a  40-205-004
 		1761 3372  50-297A-122
+		1761 3379  40-132A-102
 		1761 337c  50-297A-144
+		1761 3394  40-201A-008
+		1761 3396  40-140B-021
 		1761 3397  50-297A-030
+		1761 339a  40-153-004
+		1761 339d  40-161A-913
 		1761 33a1  40-419-004
 		1761 33a3  41-770-002
+		1761 33ac  40-136A-211
+		1761 33af  40-136A-111
+		1761 33b3  40-230-056-HI
 		1761 33b4  50-297A-034
+		1761 33b5  40-190C-112
+		1761 33bf  40-139A-301
+		1761 33ce  40-158-201
+		1761 33cf  40-153-201
 		1761 33d1  50-297A-151
+		1761 33e5  40-166-401
+		1761 33e6  40-166-501
+		1761 33e8  40-166-911
 		1761 33ed  50-297A-013
 		1761 33f0  50-297A-040
 		1761 33f1  50-297A-031
+		1761 33fa  50-297A-033
+		1761 33ff  40-220A-201-S1
 		1761 3714  42-297A-050
 1771  InnoVISION Multimedia Ltd.
 1775  General Electric
@@ -26561,6 +26642,8 @@
 		1af4 1100  QEMU
 	1069  Virtio 1.0 GPIO
 		1af4 1100  QEMU
+# Non-standard virtio device type 63 (virtio-wl), implemented by crosvm (ChromeOS VMM)
+	107f  Virtio wayland
 	1110  QEMU Inter-VM shared memory device
 		1af4 1100  QEMU
 1af5  Netezza Corp.
@@ -29348,6 +29431,7 @@
 	0020  Gemini-II
 		1e4c 0011  Leda-E2 rev 1.1
 		1e4c 0020  G2-Edge
+		1e4c 0030  Leda-H2
 1e50  IP3 Tech (HK) Limited
 1e52  Tenstorrent Inc
 	401e  Wormhole
@@ -29684,6 +29768,12 @@
 		1ee4 0b25  NVMe SSD U.2 1.6TB (P8118H3)
 		1ee4 0b26  NVMe SSD U.2 3.2TB (P8118H3)
 		1ee4 0b27  NVMe SSD U.2 6.4TB (P8118H3)
+		1ee4 0c16  NVMe SSD U.2 3.84TB (P8218Z3)
+		1ee4 0c17  NVMe SSD U.2 7.68TB (P8218Z3)
+		1ee4 0c18  NVMe SSD U.2 15.36TB (P8218Z3)
+		1ee4 0c26  NVMe SSD U.2 3.2TB (P8218Z3)
+		1ee4 0c27  NVMe SSD U.2 6.4TB (P8218Z3)
+		1ee4 0c28  NVMe SSD U.2 12.8TB (P8218Z3)
 		1ee4 3013  NVMe SSD AIC 480GB (P8118E)
 		1ee4 3014  NVMe SSD AIC 960GB (P8118E)
 		1ee4 3015  NVMe SSD AIC 1.92TB (P8118E)
@@ -29873,6 +29963,14 @@
 		1ee4 1825  NVMe SSD M.2 1.6TB (P8118H4)
 		1ee4 1826  NVMe SSD M.2 3.2TB (P8118H4)
 		1ee4 1827  NVMe SSD M.2 6.4TB (P8118H4)
+# Gen5
+	2180  PETAIO P8218 NVMe U2 Series
+		1ee4 0416  NVMe SSD U.2 3.84TB (P8218Z3)
+		1ee4 0417  NVMe SSD U.2 7.68TB (P8218Z3)
+		1ee4 0418  NVMe SSD U.2 15.36TB (P8218Z3)
+		1ee4 0426  NVMe SSD U.2 3.2TB (P8218Z3)
+		1ee4 0427  NVMe SSD U.2 6.4TB (P8218Z3)
+		1ee4 0428  NVMe SSD U.2 12.8TB (P8218Z3)
 1ee9  SUSE LLC
 1eec  Viscore Technologies Ltd
 	0102  VSE250231S Dual-port 10Gb/25Gb Ethernet PCIe
@@ -30373,6 +30471,7 @@
 	6111  TE5481 Series NVMe PCIe Gen5x4 SSD
 1f9d  Axelera AI
 	0001  Europa AIPU
+	0002  Titania AIPU
 	1100  Metis AIPU (rev 02)
 	11aa  Metis AIPU (rev 01)
 1fa4  Shandong SinoChip Semiconductors Co., Ltd
@@ -30988,6 +31087,8 @@
 2165  Dnotitia Inc.
 # Vendor ID 2167 assigned by PCI-SIG
 2167  Belling Yoroo Tech Co.. Ltd.
+216d  Activara Technology Pte. Ltd.
+	3231  MR50104 MacRitchie PCIe Gen5 Switch
 # Baovix Technology Co., Ltd vendor ID=2178
 2178  Baovix Technology Co., Ltd
 	4000  M.2 Gen4 NVMe SSD
