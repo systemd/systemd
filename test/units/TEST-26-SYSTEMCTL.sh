@@ -249,6 +249,17 @@ systemctl show -P Wants "$UNIT_NAME" | grep "systemd-journald.service"
 systemctl add-requires "$UNIT_NAME" "systemd-journald.service"
 systemctl show -P Requires "$UNIT_NAME" | grep "systemd-journald.service"
 
+# Settings ending in a backslash are not mistaken as line continuation when written out
+systemctl set-property --runtime "$UNIT_NAME" Description="foo\\"
+systemctl daemon-reload
+assert_eq "$(systemctl show -P Description "$UNIT_NAME")" "foo\\"
+systemctl revert "$UNIT_NAME"
+systemd-run --unit=test-trailing-backslash.service -p Description="bar\\" -p Environment=FOO=quux -p RemainAfterExit=yes true
+systemctl daemon-reload
+assert_eq "$(systemctl show -P Description test-trailing-backslash.service)" "bar\\"
+assert_eq "$(systemctl show -P Environment test-trailing-backslash.service)" 'FOO=quux'
+systemctl stop test-trailing-backslash.service
+
 # set-property
 systemctl set-property "$UNIT_NAME" IPAccounting=yes MemoryMax=1234567
 systemctl cat "$UNIT_NAME"
