@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "async.h"
+#include "async-pool.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "log.h"
@@ -134,7 +135,14 @@ void asynchronous_close_many_unpooled(const int fds[], size_t n_fds) {
 }
 
 void asynchronous_close_many(const int fds[], size_t n_fds) {
-        asynchronous_close_many_unpooled(fds, n_fds);
+        size_t done;
+
+        assert(fds || n_fds == 0);
+
+        PROTECT_ERRNO;
+
+        done = async_pool_submit_close(async_pool_get_default(), fds, n_fds);
+        asynchronous_close_many_unpooled(fds + done, n_fds - done);
 }
 
 int asynchronous_close(int fd) {
@@ -142,8 +150,9 @@ int asynchronous_close(int fd) {
          * that it will never block. Ideally the kernel would have an API for this, but it doesn't, so we
          * work around it, and hide this as a far away as we can.
          *
-         * It is important to us that we don't use threads (via glibc pthread) in PID 1, hence we'll do a
-         * minimal subprocess instead which shares our fd table via CLONE_FILES. */
+         * It is important to us that we don't use threads (via glibc pthread) in PID 1, hence we'll hand
+         * the fd to a worker of the default AsyncPool if there is one, or else to a minimal subprocess.
+         * Both share our fd table via CLONE_FILES. */
 
         if (fd < 0)
                 return -EBADF; /* already invalid */
