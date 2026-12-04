@@ -545,6 +545,20 @@ TEST(uid_range_translate) {
         ASSERT_ERROR(uid_range_translate(i, o, 349, &uid), ESRCH);
         ASSERT_ERROR(uid_range_translate(i, o, 450, &uid), ESRCH);
 
+        /* Test translating ranges, which must be covered by a single entry, even if the entries are
+         * adjacent */
+        ASSERT_OK(uid_range_translate_full(o, i, 200, 100, &uid));
+        ASSERT_EQ(uid, 100U);
+        ASSERT_OK(uid_range_translate_full(o, i, 250, 50, &uid));
+        ASSERT_EQ(uid, 150U);
+        ASSERT_OK(uid_range_translate_full(o, i, 399, 1, &uid));
+        ASSERT_EQ(uid, 449U);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 250, 51, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 290, 20, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 350, 51, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 399, UINT32_MAX, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(i, o, 190, 20, &uid), ESRCH);
+
         o = uid_range_free(o);
         i = uid_range_free(i);
 

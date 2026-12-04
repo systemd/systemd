@@ -499,8 +499,9 @@ int uid_range_remove(UIDRange *range, uid_t start, uid_t size) {
         return 0;
 }
 
-int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t *ret) {
+int uid_range_translate_full(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t nr, uid_t *ret) {
         assert(uid_range_entries(outside) == uid_range_entries(inside));
+        assert(nr > 0);
         assert(ret);
 
         /* Given two UID ranges that represent the outside UID range of a user namespace (the 2nd and 3rd
@@ -512,6 +513,11 @@ int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t u
          *
          * calling uid_range_translate(outside, inside, 1000) will return 0 as the output UID. Alternatively,
          * calling uid_range_translate(inside, outside, 0) will return 1000 as the output UID.
+         *
+         * If nr is larger than 1, translates the range of nr UIDs starting at the given UID, and returns
+         * the start of the translated range. Like the kernel does for the entries of a nested user
+         * namespace's UID map, this requires the whole range to be covered by a single entry, as only then
+         * the translated range is contiguous.
          */
 
         for (size_t i = 0; i < uid_range_entries(outside); i++)
@@ -520,8 +526,11 @@ int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t u
         for (size_t i = 0; i < uid_range_entries(outside); i++) {
                 const UIDRangeEntry *e = outside->entries + i;
 
-                if (uid < e->start || uid >= e->start + e->nr)
+                if (uid < e->start || uid - e->start >= e->nr)
                         continue;
+
+                if (nr > e->nr - (uid - e->start))
+                        return -ESRCH;
 
                 *ret = inside->entries[i].start + uid - e->start;
                 return 0;
