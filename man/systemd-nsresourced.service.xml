@@ -52,7 +52,12 @@
     does not cover <literal>cgroupfs</literal>, whose superblock is shared system-wide and cannot be
     id-mapped: the only part of it a transient range owns is the cgroup subtree delegated to the user
     namespace (see below), which is torn down together with the user namespace, hence user namespaces may
-    freely create cgroups below it.</para>
+    freely create cgroups below it. Similarly, System V and POSIX IPC objects (shared memory, message queues,
+    semaphores) owned by a transient UID/GID range are removed when the user namespace is released, and again
+    before the range is handed out anew. Note that System V shared memory segments keep the user namespace of
+    their creator alive, hence those are only removed when the range is handed out anew. This does not apply
+    to ranges allocated from a range delegated to another user namespace, which go back to that user
+    namespace when released.</para>
 
     <para><command>systemd-nsresourced</command> automatically ensures that any registered UID ranges show up
     in the system's NSS database via the <ulink url="https://systemd.io/USER_GROUP_API">User/Group Record

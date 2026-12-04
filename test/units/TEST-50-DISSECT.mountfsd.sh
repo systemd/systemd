@@ -28,6 +28,7 @@ at_exit() {
     rm -f /var/tmp/unpriv.raw /tmp/unpriv.raw.mtree /tmp/unpriv2.raw.mtree
     rm -f /tmp/unpriv.out /tmp/unpriv.out2 /tmp/unpriv.out3 /tmp/unpriv.err
     rm -f /etc/polkit-1/rules.d/untrusted.rules /var/tmp/test-50-badsig.gpt
+    rm -f /run/test-50-ipc.sh /tmp/test-50-ipc-msqid /tmp/test-50-ipc-release
     rm -rf /var/tmp/test-50-badsig-srv.gpt /var/tmp/test-50-srv.repart.d
 }
 
@@ -120,6 +121,145 @@ test "$(run0 -u testuser --pipe unshare --user varlinkctl --exec call \
         io.systemd.NamespaceResource.AllocateUserRange \
         '{"name":"test-foreign2","size":65536,"userNamespaceFileDescriptor":0,"mapForeign":true}' \
         -- cat /proc/self/uid_map | grep -c 2147352576)" -eq 1
+
+# Test that SysV IPC objects owned by the UID range of a user namespace are removed once it is released,
+# except for "self" allocations, and for ranges allocated from a range delegated to a parent namespace. We
+# use message queues: unlike shared memory segments, they do not keep the user namespace alive. The script
+# lives in /run/, as DynamicUser= services get their own /tmp/.
+cat >/run/test-50-ipc.sh <<'EOF'
+#!/usr/bin/env bash
+set -eux
+set -o pipefail
+
+# The UID we allocate user namespaces as, determined before we enter any of them
+: "${OWNER_UID:=$(id -u)}"
+export OWNER_UID
+
+registry_entry() {
+    echo "/run/systemd/nsresource/registry/n$OWNER_UID-$1.userns"
+}
+
+wait_userns_released() {
+    local entry
+    entry="$(registry_entry "$1")"
+    timeout 120 bash -c "while [[ -e $entry ]]; do sleep .5; done"
+}
+
+msg_exists() {
+    awk -v id="$1" 'NR > 1 && $2 == id { found = 1 } END { exit !found }' /proc/sysvipc/msg
+}
+
+wait_msg_removed() {
+    export -f msg_exists
+    timeout 30 bash -c "while msg_exists $1; do sleep .5; done"
+}
+
+allocate() {
+    local params="$1"
+    shift
+    # --keep-caps, so that the command still may change its UID once the user namespace is set up
+    unshare --user --keep-caps varlinkctl --exec call \
+        --push-fd=/proc/self/ns/user \
+        /run/systemd/userdb/io.systemd.NamespaceResource \
+        io.systemd.NamespaceResource.AllocateUserRange \
+        "$params" \
+        -- "$@"
+}
+
+case "$1" in
+    # Creates a SysV message queue as UID/GID 0 of the user namespace, i.e. owned by its range, and prints
+    # its ID. Checks that the queue exists here, as the user namespace might be released right after we
+    # exit.
+    ipcmk)
+        msqid="$(setpriv --reuid=0 --regid=0 --clear-groups ipcmk -Q | awk '{ print $NF }')"
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+
+    # Same, for "self" user namespaces, which deny setgroups(), and in which we already are UID/GID 0
+    ipcmk-self)
+        msqid="$(ipcmk -Q | awk '{ print $NF }')"
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+
+    transient)
+        msqid="$(allocate '{"name":"test-ipc","size":65536,"target":0,"userNamespaceFileDescriptor":0}' "$0" ipcmk)"
+        wait_userns_released test-ipc
+        wait_msg_removed "$msqid"
+        ;;
+
+    self)
+        msqid="$(allocate '{"name":"test-ipc-self","type":"self","target":0,"size":1,"userNamespaceFileDescriptor":0}' "$0" ipcmk-self)"
+        wait_userns_released test-ipc-self
+        msg_exists "$msqid"
+        ipcrm -q "$msqid"
+        ;;
+
+    delegated)
+        allocate '{"name":"test-ipc-parent","type":"self","size":1,"userNamespaceFileDescriptor":0,"delegateContainerRanges":1}' "$0" delegated-parent >/tmp/test-50-ipc-msqid
+        msqid="$(cat /tmp/test-50-ipc-msqid)"
+        wait_userns_released test-ipc-parent
+        wait_msg_removed "$msqid"
+        ;;
+
+    # Keeps the user namespace alive until /tmp/test-50-ipc-release shows up, so that the caller can stop
+    # nsresourced before the user namespace goes away.
+    hold)
+        allocate '{"name":"test-ipc-restart","size":65536,"target":0,"userNamespaceFileDescriptor":0}' "$0" ipcmk-hold
+        ;;
+
+    ipcmk-hold)
+        "$0" ipcmk
+        timeout 120 bash -c "until [[ -e /tmp/test-50-ipc-release ]]; do sleep .5; done"
+        ;;
+
+    exists)
+        msg_exists "$2"
+        ;;
+
+    wait-released)
+        wait_userns_released "$2"
+        wait_msg_removed "$3"
+        ;;
+
+    # Runs in the parent user namespace: the child's range comes from the range delegated to it, hence
+    # must survive the child's release, as the parent might still use it.
+    delegated-parent)
+        msqid="$(allocate '{"name":"test-ipc-child","size":65536,"target":0,"userNamespaceFileDescriptor":0}' "$0" ipcmk)"
+        wait_userns_released test-ipc-child
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+esac
+EOF
+chmod 755 /run/test-50-ipc.sh
+
+run0 -u testuser --pipe /run/test-50-ipc.sh transient
+run0 -u testuser --pipe /run/test-50-ipc.sh self
+# A "self" allocation of a transient UID, which nsresourced would otherwise clean up like any other
+# transient range
+systemd-run --wait --pipe -p DynamicUser=yes /run/test-50-ipc.sh self
+run0 -u testuser --pipe /run/test-50-ipc.sh delegated
+
+# A user namespace that goes away while nsresourced is not running is released once it is started again,
+# either by the registry sweep at startup or by the death notification that the pinned BPF ring buffer
+# kept for it. Either way, its IPC objects have to be removed too.
+rm -f /tmp/test-50-ipc-msqid /tmp/test-50-ipc-release
+run0 -u testuser --pipe /run/test-50-ipc.sh hold </dev/null >/tmp/test-50-ipc-msqid &
+holder=$!
+timeout 60 bash -c 'until [[ -s /tmp/test-50-ipc-msqid ]]; do sleep .5; done'
+msqid="$(cat /tmp/test-50-ipc-msqid)"
+# Stopping the service also releases its fd store, which would otherwise keep the user namespace alive. Stop
+# the socket too, so that nothing activates the service again before we checked the IPC object is still there.
+systemctl stop systemd-nsresourced.socket systemd-nsresourced.service
+touch /tmp/test-50-ipc-release
+wait "$holder"
+/run/test-50-ipc.sh exists "$msqid"
+systemctl start systemd-nsresourced.socket systemd-nsresourced.service
+OWNER_UID="$(id -u testuser)" /run/test-50-ipc.sh wait-released test-ipc-restart "$msqid"
+
+rm -f /run/test-50-ipc.sh /tmp/test-50-ipc-msqid /tmp/test-50-ipc-release
 
 # This should work without the key
 systemd-dissect --image-policy='root=verity:=absent+unused' --mtree /var/tmp/unpriv.raw >/dev/null
