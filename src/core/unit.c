@@ -67,6 +67,7 @@
 #include "unit.h"
 #include "unit-name.h"
 #include "user-util.h"
+#include "utf8.h"
 #include "varlink.h"
 
 /* Thresholds for logging at INFO level about resource consumption */
@@ -367,10 +368,20 @@ int unit_choose_id(Unit *u, const char *name) {
         return 0;
 }
 
+bool unit_description_is_valid(const char *description) {
+        /* Descriptions are free-form human readable text, but end up in unit files and other line-based
+         * formats. Hence, refuse control characters (newlines in particular) and invalid UTF-8. Empty or
+         * NULL means "unset" and is OK. */
+        return string_is_safe(description, STRING_ALLOW_NULL|STRING_ALLOW_EMPTY|STRING_ALLOW_BACKSLASHES|STRING_ALLOW_QUOTES|STRING_ALLOW_GLOBS);
+}
+
 int unit_set_description(Unit *u, const char *description) {
         int r;
 
         assert(u);
+
+        if (!unit_description_is_valid(description))
+                return -EINVAL;
 
         r = free_and_strdup(&u->description, empty_to_null(description));
         if (r < 0)
@@ -379,6 +390,22 @@ int unit_set_description(Unit *u, const char *description) {
                 unit_add_to_dbus_queue(u);
 
         return 0;
+}
+
+int unit_set_description_escaped(Unit *u, const char *s) {
+        _cleanup_free_ char *e = NULL;
+
+        assert(u);
+        assert(s);
+
+        /* Sets the description from an arbitrary string, for example a file system path read from the
+         * kernel, escaping control characters and invalid UTF-8 so that the result is always valid. */
+
+        e = utf8_escape_non_printable_full(s, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+        if (!e)
+                return -ENOMEM;
+
+        return unit_set_description(u, e);
 }
 
 static bool unit_success_failure_handler_has_jobs(Unit *unit) {

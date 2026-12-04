@@ -137,6 +137,8 @@ static int scope_verify(Scope *s) {
 }
 
 static int scope_load_init_scope(Unit *u) {
+        int r;
+
         assert(u);
 
         if (!unit_has_name(u, SPECIAL_INIT_SCOPE))
@@ -151,8 +153,11 @@ static int scope_load_init_scope(Unit *u) {
         u->default_dependencies = false;
 
         /* Prettify things, if we can. */
-        if (!u->description)
-                u->description = strdup("System and Service Manager");
+        if (!u->description) {
+                r = unit_set_description(u, "System and Service Manager");
+                if (r < 0)
+                        return r;
+        }
         if (!u->documentation)
                 (void) strv_extend(&u->documentation, "man:systemd(1)");
 
