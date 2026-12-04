@@ -20,6 +20,7 @@
 #include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "utf8.h"
 #include "varlink.h"
 
 BUS_DEFINE_PROPERTY_GET(bus_property_get_tasks_max, "t", CGroupTasksMax, cgroup_tasks_max_resolve);
@@ -593,6 +594,8 @@ static int bus_cgroup_set_transient_property(
                         if (r == 0)
                                 break;
 
+                        if (isempty(path) || !utf8_is_valid(path) || string_has_cc(path, /* ok= */ NULL))
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path specified in %s= contains invalid characters.", name);
                         if (!path_is_normalized(path) || !path_is_absolute(path))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "%s= expects a normalized absolute path.", name);
 
@@ -661,6 +664,12 @@ static int bus_cgroup_set_transient_property(
                                                 "%s expects a valid BPF attach type, got '%s'.",
                                                 name, a);
 
+                        if (isempty(p) || !utf8_is_valid(p) || string_has_cc(p, /* ok= */ NULL))
+                                return sd_bus_error_setf(
+                                                reterr_error,
+                                                SD_BUS_ERROR_INVALID_ARGS,
+                                                "Path specified in %s= contains invalid characters.",
+                                                name);
                         if (!path_is_normalized(p) || !path_is_absolute(p))
                                 return sd_bus_error_setf(
                                                 reterr_error,
@@ -1239,6 +1248,8 @@ int bus_cgroup_set_property(
 
                 while ((r = sd_bus_message_read(message, "(st)", &path, &u64)) > 0) {
 
+                        if (isempty(path) || !utf8_is_valid(path) || string_has_cc(path, /* ok= */ NULL))
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path specified in %s= contains invalid characters.", name);
                         if (!path_is_normalized(path))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path '%s' specified in %s= is not normalized.", path, name);
 
@@ -1322,6 +1333,8 @@ int bus_cgroup_set_property(
 
                 while ((r = sd_bus_message_read(message, "(st)", &path, &weight)) > 0) {
 
+                        if (isempty(path) || !utf8_is_valid(path) || string_has_cc(path, /* ok= */ NULL))
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path specified in %s= contains invalid characters.", name);
                         if (!path_is_normalized(path))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path '%s' specified in %s= is not normalized.", path, name);
 
@@ -1399,6 +1412,8 @@ int bus_cgroup_set_property(
 
                 while ((r = sd_bus_message_read(message, "(st)", &path, &target)) > 0) {
 
+                        if (isempty(path) || !utf8_is_valid(path) || string_has_cc(path, /* ok= */ NULL))
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path specified in %s= contains invalid characters.", name);
                         if (!path_is_normalized(path))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Path '%s' specified in %s= is not normalized.", path, name);
 
