@@ -310,6 +310,11 @@ defer_transient_cleanup varlink-transient-badpath.service
 expect_invalid_parameter \
     '{"context":{"ID":"varlink-transient-badpath.service","Service":{"Type":"simple","ExecStart":[{"path":""}]}}}' \
     "Service.ExecStart"
+# Description with control characters is refused
+defer_transient_cleanup varlink-transient-baddesc.service
+expect_invalid_parameter \
+    '{"context":{"ID":"varlink-transient-baddesc.service","Description":"foo\nbar","Service":{"Type":"oneshot","ExecStart":[{"path":"/bin/true"}]}}}' \
+    "context"
 # Relative WorkingDirectory path is rejected
 defer_transient_cleanup varlink-transient-bad-wd.service
 expect_invalid_parameter \

@@ -108,6 +108,8 @@ static int slice_verify(Slice *s) {
 }
 
 static int slice_load_root_slice(Unit *u) {
+        int r;
+
         assert(u);
 
         if (!unit_has_name(u, SPECIAL_ROOT_SLICE))
@@ -120,8 +122,11 @@ static int slice_load_root_slice(Unit *u) {
 
         u->default_dependencies = false;
 
-        if (!u->description)
-                u->description = strdup("Root Slice");
+        if (!u->description) {
+                r = unit_set_description(u, "Root Slice");
+                if (r < 0)
+                        return r;
+        }
         if (!u->documentation)
                 u->documentation = strv_new("man:systemd.special(7)");
 
@@ -129,6 +134,8 @@ static int slice_load_root_slice(Unit *u) {
 }
 
 static int slice_load_system_slice(Unit *u) {
+        int r;
+
         assert(u);
 
         if (!MANAGER_IS_SYSTEM(u->manager))
@@ -143,8 +150,11 @@ static int slice_load_system_slice(Unit *u) {
 
         u->default_dependencies = false;
 
-        if (!u->description)
-                u->description = strdup("System Slice");
+        if (!u->description) {
+                r = unit_set_description(u, "System Slice");
+                if (r < 0)
+                        return r;
+        }
         if (!u->documentation)
                 u->documentation = strv_new("man:systemd.special(7)");
 
@@ -188,8 +198,17 @@ static int slice_load(Unit *u) {
                 _cleanup_free_ char *tmp = NULL;
 
                 r = unit_name_to_path(u->id, &tmp);
-                if (r >= 0)  /* Failure is ignored… */
-                        u->description = strjoin("Slice ", tmp);
+                if (r >= 0) { /* Failure is ignored… */
+                        _cleanup_free_ char *d = strjoin("Slice ", tmp);
+                        if (!d)
+                                return -ENOMEM;
+
+                        r = unit_set_description(u, d);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
+                                log_unit_warning_errno(u, r, "Failed to set unit description, ignoring: %m");
+                }
         }
 
         return slice_verify(s);
