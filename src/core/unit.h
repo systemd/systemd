@@ -847,6 +847,7 @@ int unit_add_two_dependencies_by_name(Unit *u, UnitDependency d, UnitDependency 
 int unit_add_exec_dependencies(Unit *u, ExecContext *c);
 
 int unit_choose_id(Unit *u, const char *name);
+bool unit_description_is_valid(const char *description) _pure_;
 int unit_set_description(Unit *u, const char *description);
 
 void unit_release_resources(Unit *u);

@@ -344,7 +344,7 @@ static int swap_add_extras(Swap *s) {
         if (!UNIT(s)->description) {
                 r = unit_set_description(UNIT(s), s->what);
                 if (r < 0)
-                        return r;
+                        log_unit_warning_errno(UNIT(s), r, "Failed to set unit description, ignoring: %m");
         }
 
         r = unit_add_mounts_for(UNIT(s), s->what, UNIT_DEPENDENCY_IMPLICIT, UNIT_MOUNT_REQUIRES);
