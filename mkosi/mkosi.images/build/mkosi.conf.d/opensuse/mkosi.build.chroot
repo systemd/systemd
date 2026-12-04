@@ -71,7 +71,9 @@ fi
 #
 # TODO: remove manual default-hierarchy patch when the upstream spec is updated
 # TODO: remove systemd-ptybroker-shell addition when the upstream spec is updated
+# TODO: drop -Defi-secondary-arch=disabled when the upstream spec is updated
 sed "pkg/$PKG_SUBDIR${GIT_SUBDIR:+/$GIT_SUBDIR}/systemd.spec" \
+    -e 's/^%meson\>/& -Defi-secondary-arch=disabled/' \
     -e '/integration-tests\/README/d' \
     -e '/default-hierarchy/ d' \
     -e '/^install .*\/systemd-update-helper$/d' \
