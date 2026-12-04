@@ -145,7 +145,10 @@ static int fix_acl(int fd, uid_t uid, bool allow_user) {
         if (!allow_user)
                 return 0;
 
-        if (uid_is_system(uid) || uid_is_dynamic(uid) || uid_is_greeter(uid) || uid == UID_NOBODY)
+        /* Never grant access to UIDs whose owner might change over time (or that are shared by many
+         * different payloads), such as dynamic users, container UIDs or foreign UIDs. These are the same
+         * UIDs journald won't create per-user journal files for. */
+        if (uid_for_system_journal(uid))
                 return 0;
 
         /* Make sure normal users can read (but not write or delete) their own coredumps */
