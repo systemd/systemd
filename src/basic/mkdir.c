@@ -241,27 +241,63 @@ int mkdir_p_safe(const char *prefix, const char *path, mode_t mode, uid_t uid, g
         return mkdir_p_internal(prefix, path, mode, uid, gid, flags, mkdirat_errno_wrapper, /* label_context= */ NULL);
 }
 
+static int mkdir_p_root_subvolumes(const char *p, Hashmap *subvolumes, XOpenFlags **ret, size_t *ret_n) {
+        _cleanup_free_ XOpenFlags *flags = NULL;
+        const char *key;
+        size_t n = 0;
+        void *v;
+
+        assert(p);
+        assert(ret);
+        assert(ret_n);
+
+        /* The flags for each component of p, from the subvolumes that are p or one of its parents. They are
+         * matched against p once, instead of looking up every prefix of p in the hashmap. */
+
+        for (const char *q = p; path_find_first_component(&q, /* accept_dot_dot= */ true, /* ret= */ NULL) > 0;)
+                n++;
+
+        if (n > 0 && !hashmap_isempty(subvolumes)) {
+                flags = new0(XOpenFlags, n);
+                if (!flags)
+                        return -ENOMEM;
+
+                HASHMAP_FOREACH_KEY(v, key, subvolumes) {
+                        size_t k = 0;
+
+                        /* Component by component, like path_compare() in the hashmap */
+                        if (!path_startswith_full(p, key, /* flags= */ 0))
+                                continue;
+
+                        for (const char *q = key; path_find_first_component(&q, /* accept_dot_dot= */ true, /* ret= */ NULL) > 0;)
+                                k++;
+                        if (k == 0)
+                                continue;
+
+                        flags[k - 1] = XO_SUBVOLUME;
+                        if (FLAGS_SET(PTR_TO_INT(v), BTRFS_SUBVOL_NODATACOW))
+                                flags[k - 1] |= XO_NOCOW;
+                }
+        }
+
+        *ret = TAKE_PTR(flags);
+        *ret_n = n;
+        return 0;
+}
+
 static int mkdir_p_root_one(
                 int dir_fd,
                 const char *name,
-                const char *path,
                 uid_t uid,
                 gid_t gid,
                 mode_t m,
                 usec_t ts,
-                Hashmap *subvolumes) {
-
-        XOpenFlags flags = 0;
-        if (hashmap_contains(subvolumes, path)) {
-                flags = XO_SUBVOLUME;
-                if ((PTR_TO_INT(hashmap_get(subvolumes, path)) & BTRFS_SUBVOL_NODATACOW))
-                        flags |= XO_NOCOW;
-        }
+                XOpenFlags xopen_flags) {
 
         _cleanup_close_ int fd = xopenat_full(
                                 dir_fd, name,
                                 O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW,
-                                flags,
+                                xopen_flags,
                                 m);
         if (fd < 0)
                 return fd;
@@ -284,8 +320,10 @@ static int mkdir_p_root_one(
 }
 
 int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mode_t m, usec_t ts, Hashmap *subvolumes) {
+        _cleanup_free_ XOpenFlags *subvolume_flags = NULL;
         _cleanup_free_ char *pp = NULL, *bn = NULL;
         _cleanup_close_ int root_fd = XAT_FDROOT, dfd = -EBADF, fd = -EBADF;
+        size_t n_components, i = 0;
         int r;
 
         assert(p);
@@ -310,13 +348,17 @@ int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mod
                         return root_fd;
         }
 
+        r = mkdir_p_root_subvolumes(p, subvolumes, &subvolume_flags, &n_components);
+        if (r < 0)
+                return r;
+
         /* Relative paths are below root too, without root they are below the working directory */
         dfd = fd_reopen((root || path_is_absolute(p)) ? root_fd : AT_FDCWD, O_DIRECTORY);
         if (dfd < 0)
                 return dfd;
 
         /* Walk down the parents with one fd, creating them or opening them under root */
-        for (const char *q = pp;;) {
+        for (const char *q = pp;; i++) {
                 char *s;
                 int n;
 
@@ -326,10 +368,10 @@ int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mod
                 if (n == 0)
                         break;
 
-                /* The subvolumes are looked up by pp up to this component */
                 s[n] = '\0';
 
-                fd = mkdir_p_root_one(dfd, s, pp, uid, gid, m, ts, subvolumes);
+                fd = mkdir_p_root_one(dfd, s, uid, gid, m, ts,
+                                      subvolume_flags && i < n_components ? subvolume_flags[i] : 0);
                 if (fd == -EEXIST)
                         fd = chase_and_openat(root_fd, dfd, s, /* chase_flags= */ 0, O_DIRECTORY, /* ret_path= */ NULL);
                 if (fd < 0)
@@ -343,7 +385,8 @@ int mkdir_p_root_full(const char *root, const char *p, uid_t uid, gid_t gid, mod
         if (r < 0)
                 return r;
 
-        fd = mkdir_p_root_one(dfd, bn, p, uid, gid, m, ts, subvolumes);
+        fd = mkdir_p_root_one(dfd, bn, uid, gid, m, ts,
+                              subvolume_flags && i < n_components ? subvolume_flags[i] : 0);
         if (fd == -EEXIST)
                 return 0;
         if (fd < 0)
