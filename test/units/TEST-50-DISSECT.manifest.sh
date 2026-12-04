@@ -14,6 +14,7 @@ WORK="$(mktemp -d /tmp/manifest-tool-work.XXXXXX)"
 
 at_exit() {
     set +e
+    chattr -R -i "$WORK" 2>/dev/null
     if [[ -n "${FSMNT:-}" ]]; then
         umount "$FSMNT"
         rmdir "$FSMNT"
@@ -440,6 +441,188 @@ fi
 umount "$FSMNT"
 rmdir "$FSMNT"
 FSMNT=
+
+: "Acquisition replicates a directory tree, with all metadata a manifest can record"
+# Everything but the user and group names (which are never acquired), and the file system identity
+# (which describes the file system, not the inodes on it)
+ACQUIRE_FIELDS=all,-user-name,-group-name,-fs-uuid,-fs-label,-fat-serial
+SIMPLE="$WORK/simple"
+mkdir -p "$SIMPLE/subdir"
+echo -n "hello world" >"$SIMPLE/regular.txt"
+: >"$SIMPLE/empty.txt"
+echo -n "nested" >"$SIMPLE/subdir/nested.txt"
+echo -n "read-only" >"$SIMPLE/readonly.txt"
+echo -n "owned" >"$SIMPLE/owned.txt"
+echo -n "hardlinked" >"$SIMPLE/hardlink_a"
+ln "$SIMPLE/hardlink_a" "$SIMPLE/subdir/hardlink_b"
+ln -s regular.txt "$SIMPLE/symlink"
+ln -s ../nowhere "$SIMPLE/subdir/dangling"
+mkfifo "$SIMPLE/fifo"
+mknod "$SIMPLE/chardev" c 1 3
+mknod "$SIMPLE/blockdev" b 7 0
+chmod 0640 "$SIMPLE/regular.txt"
+chmod 0444 "$SIMPLE/readonly.txt"
+chmod 0750 "$SIMPLE/subdir"
+chmod 0600 "$SIMPLE/fifo"
+# The nobody group is called differently on different distributions
+NOBODY_GROUP="$(id -gn nobody)"
+chown nobody:"$NOBODY_GROUP" "$SIMPLE/owned.txt"
+setfattr -n user.foo -v bar "$SIMPLE/regular.txt"
+setfattr -n user.empty "$SIMPLE/subdir"
+touch -h -d "2001-02-03 04:05:06" "$SIMPLE"/* "$SIMPLE/subdir"/* "$SIMPLE/subdir"
+# Inode flags, where the file system supports them. Immutable inodes cannot be hard linked, hence
+# acquisition has to lift the flag temporarily for the later hard link in another directory.
+if chattr +d "$SIMPLE/regular.txt" 2>/dev/null; then
+    chattr +i "$SIMPLE/hardlink_a"
+    chattr +A "$SIMPLE/subdir"
+fi
+# The manifest is placed in the directory itself, which acquisition then acquires the files from
+systemd-manifest make --field="$ACQUIRE_FIELDS" "$SIMPLE" >"$WORK/simple.Uapi16Manifest"
+mv "$WORK/simple.Uapi16Manifest" "$SIMPLE/Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no --field="$ACQUIRE_FIELDS" "$SIMPLE/Uapi16Manifest" "$WORK/replica"
+systemd-manifest verify --verify-signature=no --field="$ACQUIRE_FIELDS" "$WORK/replica" "$SIMPLE/Uapi16Manifest"
+test ! -e "$WORK/replica/Uapi16Manifest"
+test "$(readlink "$WORK/replica/symlink")" = regular.txt
+test "$(readlink "$WORK/replica/subdir/dangling")" = ../nowhere
+test -p "$WORK/replica/fifo"
+test "$(stat -c '%t:%T' "$WORK/replica/chardev")" = 1:3
+test "$(stat -c '%t:%T' "$WORK/replica/blockdev")" = 7:0
+test "$WORK/replica/hardlink_a" -ef "$WORK/replica/subdir/hardlink_b"
+test "$(stat -c '%U:%G' "$WORK/replica/owned.txt")" = "nobody:$NOBODY_GROUP"
+test "$(getfattr --only-values -n user.foo "$WORK/replica/regular.txt")" = bar
+# Fields not selected are ignored, by default for example the timestamps, extended attributes and flags
+systemd-manifest acquire --verify-signature=no "$SIMPLE/Uapi16Manifest" "$WORK/replica-default"
+systemd-manifest verify --verify-signature=no "$WORK/replica-default" "$SIMPLE/Uapi16Manifest"
+(! systemd-manifest verify --verify-signature=no --field=+mtime "$WORK/replica-default" "$SIMPLE/Uapi16Manifest")
+(! getfattr -n user.foo "$WORK/replica-default/regular.txt")
+systemd-manifest acquire --verify-signature=no --field=-symlink,-device,-hardlink "$SIMPLE/Uapi16Manifest" "$WORK/replica-less"
+test ! -L "$WORK/replica-less/symlink"
+test ! -e "$WORK/replica-less/chardev"
+test -p "$WORK/replica-less/fifo"
+test ! "$WORK/replica-less/hardlink_a" -ef "$WORK/replica-less/subdir/hardlink_b"
+cmp "$WORK/replica-less/hardlink_a" "$WORK/replica-less/subdir/hardlink_b"
+# User and group names are never acquired
+(! systemd-manifest acquire --verify-signature=no --field=+user-name "$SIMPLE/Uapi16Manifest" "$WORK/replica-names")
+(! systemd-manifest acquire --verify-signature=no --field=+group-name "$SIMPLE/Uapi16Manifest" "$WORK/replica-names")
+# Directories importing their listing from a sub-manifest are refused
+jq --seq -c 'if .name == "subdir" then .contents = [{file: "subdir.Uapi16Manifest"}] else . end' \
+    "$SIMPLE/Uapi16Manifest" >"$WORK/sub.Uapi16Manifest"
+mv "$WORK/sub.Uapi16Manifest" "$SIMPLE/sub.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$SIMPLE/sub.Uapi16Manifest" "$WORK/replica-sub")
+test ! -e "$WORK/replica-sub/subdir"
+chattr -R -i "$SIMPLE" "$WORK/replica" "$WORK/replica-default" "$WORK/replica-less" "$WORK/replica-sub" 2>/dev/null || :
+rm -rf "$SIMPLE" "$WORK/replica" "$WORK/replica-default" "$WORK/replica-less" "$WORK/replica-names" "$WORK/replica-sub"
+
+: "Acquisition of inline data, plain and encoded, and of a part of it"
+INLINE="$WORK/inline"
+mkdir -p "$INLINE"
+echo -n "hello inline world" >"$INLINE/plain.txt"
+echo -n "0123456789" >"$INLINE/range.txt"
+echo -n "compressed inline data" >"$INLINE/encoded.txt"
+echo -n "abcdef" >"$INLINE/encoded-range.txt"
+# "systemd-manifest make" only generates references to files, hence add the inline data by hand
+systemd-manifest make --field=size,hash "$INLINE" >"$WORK/inline.base"
+inline_manifest() {
+    jq --seq -c \
+       --arg plain "$(echo -n "$1" | base64 -w0)" \
+       --arg range "$(echo -n "XXXX0123456789YYYY" | base64 -w0)" \
+       --arg encoded "$(echo -n "$2" | xz -c | base64 -w0)" \
+       --arg encrange "$(echo -n "AAAAabcdefBBBB" | gzip -c | base64 -w0)" '
+        if .name == "plain.txt" then .contents = [{literal: $plain}]
+        elif .name == "range.txt" then .contents = [{literal: $range, offset: 4, originalSize: 18}]
+        elif .name == "encoded.txt" then .contents = [{literal: $encoded, encoding: "xz"}]
+        elif .name == "encoded-range.txt" then .contents = [{literal: $encrange, encoding: "gzip", offset: 4, originalSize: 14}]
+        else . end' "$WORK/inline.base"
+}
+inline_manifest "hello inline world" "compressed inline data" >"$WORK/inline.Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no "$WORK/inline.Uapi16Manifest" "$WORK/replica-inline"
+for f in plain.txt range.txt encoded.txt encoded-range.txt; do
+    cmp "$INLINE/$f" "$WORK/replica-inline/$f"
+done
+# Inline data, plain or encoded, that does not match the file's digest is refused
+inline_manifest "hello inline WORLD" "compressed inline data" >"$WORK/inline-bad.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$WORK/inline-bad.Uapi16Manifest" "$WORK/replica-inline-bad")
+test ! -e "$WORK/replica-inline-bad/plain.txt"
+inline_manifest "hello inline world" "compressed inline DATA" >"$WORK/inline-bad.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$WORK/inline-bad.Uapi16Manifest" "$WORK/replica-inline-bad2")
+test ! -e "$WORK/replica-inline-bad2/encoded.txt"
+# Inline data shorter than the offset of the file in it, or than the file, is refused
+jq --seq -c --arg data "$(echo -n "short" | base64 -w0)" '
+    if .name == "plain.txt" then .contents = [{literal: $data, offset: 100}] else . end' "$WORK/inline.Uapi16Manifest" >"$WORK/inline-short.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$WORK/inline-short.Uapi16Manifest" "$WORK/replica-inline-short")
+test ! -e "$WORK/replica-inline-short/plain.txt"
+jq --seq -c --arg data "$(echo -n "short" | base64 -w0)" '
+    if .name == "plain.txt" then .contents = [{literal: $data}] else . end' "$WORK/inline.Uapi16Manifest" >"$WORK/inline-short.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$WORK/inline-short.Uapi16Manifest" "$WORK/replica-inline-short2")
+test ! -e "$WORK/replica-inline-short2/plain.txt"
+# Encoded inline data that decodes to more than the file, without declaring the size of the decoded data,
+# carries the file at its beginning
+jq --seq -c --arg data "$(echo -n "compressed inline data, and more" | xz -c | base64 -w0)" '
+    if .name == "encoded.txt" then .contents = [{literal: $data, encoding: "xz"}] else . end' "$WORK/inline.Uapi16Manifest" >"$WORK/inline-long.Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no "$WORK/inline-long.Uapi16Manifest" "$WORK/replica-inline-long"
+cmp "$INLINE/encoded.txt" "$WORK/replica-inline-long/encoded.txt"
+# … but if it decodes to less, it is refused, also if the digest is not checked
+jq --seq -c --arg data "$(echo -n "compressed" | xz -c | base64 -w0)" '
+    if .name == "encoded.txt" then .contents = [{literal: $data, encoding: "xz"}] else . end' "$WORK/inline.Uapi16Manifest" >"$WORK/inline-short.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no --field=-hash "$WORK/inline-short.Uapi16Manifest" "$WORK/replica-inline-short3")
+test ! -e "$WORK/replica-inline-short3/encoded.txt"
+rm -rf "$INLINE" "$WORK"/inline* "$WORK"/replica-inline*
+
+: "Acquisition checks sizes, and tries the sources in order, also if the manifest is located in a directory whose name needs escaping in URLs"
+SOURCES="$WORK/sources #1?%"
+mkdir -p "$SOURCES"
+echo -n "fallback data" >"$SOURCES/file.txt"
+echo -n "fallback DATA" >"$SOURCES/other.txt"
+systemd-manifest make --field=size,hash "$SOURCES" >"$WORK/sources.base"
+cp "$WORK/sources.base" "$SOURCES/Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no "$SOURCES/Uapi16Manifest" "$WORK/replica-sources"
+cmp "$SOURCES/file.txt" "$WORK/replica-sources/file.txt"
+cmp "$SOURCES/other.txt" "$WORK/replica-sources/other.txt"
+# A source larger than the file carries the file at its beginning, unless an offset is specified
+echo -n "fallback data, and more" >"$SOURCES/large.txt"
+jq --seq -c 'if .name == "file.txt" then .contents = [{file: "large.txt"}] else . end' "$WORK/sources.base" >"$SOURCES/large.Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no "$SOURCES/large.Uapi16Manifest" "$WORK/replica-sources-large"
+cmp "$SOURCES/file.txt" "$WORK/replica-sources-large/file.txt"
+# A source smaller than the file is refused, also if the digest is not checked
+jq --seq -c 'if .name == "file.txt" then .size = 100 else . end' "$WORK/sources.base" >"$SOURCES/size.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no --field=-hash "$SOURCES/size.Uapi16Manifest" "$WORK/replica-sources-size")
+test ! -e "$WORK/replica-sources-size/file.txt"
+# Sources that do not work (a missing file, a file that does not match the digest) are skipped
+jq --seq -c --arg data "$(echo -n "fallback data" | base64 -w0)" '
+    if .name == "file.txt" then .contents = [{file: "missing.txt"}, {file: "other.txt"}, {literal: $data}] else . end' \
+    "$WORK/sources.base" >"$SOURCES/fallback.Uapi16Manifest"
+systemd-manifest acquire --verify-signature=no "$SOURCES/fallback.Uapi16Manifest" "$WORK/replica-sources-fallback"
+cmp "$SOURCES/file.txt" "$WORK/replica-sources-fallback/file.txt"
+# … but if none works, acquisition fails
+jq --seq -c 'if .name == "file.txt" then .contents = [{file: "missing.txt"}, {file: "other.txt"}] else . end' \
+    "$WORK/sources.base" >"$SOURCES/nofallback.Uapi16Manifest"
+(! systemd-manifest acquire --verify-signature=no "$SOURCES/nofallback.Uapi16Manifest" "$WORK/replica-sources-nofallback")
+test ! -e "$WORK/replica-sources-nofallback/file.txt"
+rm -rf "$SOURCES" "$WORK/sources.base" "$WORK"/replica-sources*
+
+if [[ -f /usr/share/mkosi.key && -f /usr/share/mkosi.crt ]]; then
+    : "Acquisition with signature verification"
+    SIGNED="$WORK/signed"
+    mkdir -p "$SIGNED/sub"
+    echo -n "signed one" >"$SIGNED/one.txt"
+    echo -n "signed two" >"$SIGNED/sub/two.txt"
+    systemd-manifest make --private-key=/usr/share/mkosi.key --certificate=/usr/share/mkosi.crt "$SIGNED" >"$WORK/signed.Uapi16Manifest"
+    mv "$WORK/signed.Uapi16Manifest" "$SIGNED/Uapi16Manifest"
+    systemd-manifest acquire --certificate=/usr/share/mkosi.crt "$SIGNED/Uapi16Manifest" "$WORK/replica-signed"
+    cmp "$SIGNED/one.txt" "$WORK/replica-signed/one.txt"
+    cmp "$SIGNED/sub/two.txt" "$WORK/replica-signed/sub/two.txt"
+    # The digests are what authenticates the files, hence they must be checked
+    (! systemd-manifest acquire --certificate=/usr/share/mkosi.crt --field=-hash "$SIGNED/Uapi16Manifest" "$WORK/replica-signed-nohash")
+    test ! -e "$WORK/replica-signed-nohash"
+    # A file that does not match its digest is refused
+    echo -n "SIGNED one" >"$SIGNED/one.txt"
+    (! systemd-manifest acquire --certificate=/usr/share/mkosi.crt "$SIGNED/Uapi16Manifest" "$WORK/replica-signed-tampered")
+    test ! -e "$WORK/replica-signed-tampered/one.txt"
+    # An unsigned manifest is refused
+    systemd-manifest make "$SIGNED" >"$WORK/unsigned.Uapi16Manifest"
+    (! systemd-manifest acquire --certificate=/usr/share/mkosi.crt "$WORK/unsigned.Uapi16Manifest" "$WORK/replica-unsigned")
+    rm -rf "$SIGNED" "$WORK/unsigned.Uapi16Manifest" "$WORK"/replica-signed* "$WORK/replica-unsigned"
+fi
 
 : "Help and introspection work"
 systemd-manifest --help >/dev/null

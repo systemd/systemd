@@ -122,6 +122,13 @@ void sha256_process_bytes(const void *buffer, size_t len, struct sha256_ctx *ctx
         assert(buffer || len == 0);
         assert(ctx);
 
+        if (len == SIZE_MAX) /* Hash a NUL-terminated string, without the trailing NUL byte */
+#if SD_BOOT
+                len = strlen8(buffer);
+#else
+                len = strlen(buffer);
+#endif
+
         if (len == 0) /* Accept NULL buffers if the size is zero, e.g. for empty iovecs */
                 return;
 
