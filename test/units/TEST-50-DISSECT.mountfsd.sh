@@ -28,6 +28,7 @@ at_exit() {
     rm -f /var/tmp/unpriv.raw /tmp/unpriv.raw.mtree /tmp/unpriv2.raw.mtree
     rm -f /tmp/unpriv.out /tmp/unpriv.out2 /tmp/unpriv.out3 /tmp/unpriv.err
     rm -f /etc/polkit-1/rules.d/untrusted.rules /var/tmp/test-50-badsig.gpt
+    rm -f /tmp/test-50-ipc.sh /tmp/test-50-ipc-msqid
     rm -rf /var/tmp/test-50-badsig-srv.gpt /var/tmp/test-50-srv.repart.d
 }
 
@@ -120,6 +121,98 @@ test "$(run0 -u testuser --pipe unshare --user varlinkctl --exec call \
         io.systemd.NamespaceResource.AllocateUserRange \
         '{"name":"test-foreign2","size":65536,"userNamespaceFileDescriptor":0,"mapForeign":true}' \
         -- cat /proc/self/uid_map | grep -c 2147352576)" -eq 1
+
+# Test that SysV IPC objects owned by the UID range of a user namespace are removed once it is released,
+# except for "self" allocations, and for ranges allocated from a range delegated to a parent namespace. We
+# use message queues: unlike shared memory segments, they do not keep the user namespace alive.
+cat >/tmp/test-50-ipc.sh <<'EOF'
+#!/usr/bin/env bash
+set -eux
+set -o pipefail
+
+registry_entry() {
+    echo "/run/systemd/nsresource/registry/n$(id -u testuser)-$1.userns"
+}
+
+wait_userns_released() {
+    local entry
+    entry="$(registry_entry "$1")"
+    timeout 120 bash -c "while [[ -e $entry ]]; do sleep .5; done"
+}
+
+msg_exists() {
+    awk -v id="$1" 'NR > 1 && $2 == id { found = 1 } END { exit !found }' /proc/sysvipc/msg
+}
+
+wait_msg_removed() {
+    timeout 30 bash -c "while awk -v id=$1 'NR > 1 && \$2 == id { f = 1 } END { exit !f }' /proc/sysvipc/msg; do sleep .5; done"
+}
+
+allocate() {
+    local params="$1"
+    shift
+    # --keep-caps, so that the command still may change its UID once the user namespace is set up
+    unshare --user --keep-caps varlinkctl --exec call \
+        --push-fd=/proc/self/ns/user \
+        /run/systemd/userdb/io.systemd.NamespaceResource \
+        io.systemd.NamespaceResource.AllocateUserRange \
+        "$params" \
+        -- "$@"
+}
+
+case "$1" in
+    # Creates a SysV message queue as UID/GID 0 of the user namespace, i.e. owned by its range, and prints
+    # its ID. Checks that the queue exists here, as the user namespace might be released right after we
+    # exit.
+    ipcmk)
+        msqid="$(setpriv --reuid=0 --regid=0 --clear-groups ipcmk -Q | awk '{ print $NF }')"
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+
+    # Same, for "self" user namespaces, which deny setgroups(), and in which we already are UID/GID 0
+    ipcmk-self)
+        msqid="$(ipcmk -Q | awk '{ print $NF }')"
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+
+    transient)
+        msqid="$(allocate '{"name":"test-ipc","size":65536,"target":0,"userNamespaceFileDescriptor":0}' "$0" ipcmk)"
+        wait_userns_released test-ipc
+        wait_msg_removed "$msqid"
+        ;;
+
+    self)
+        msqid="$(allocate '{"name":"test-ipc-self","type":"self","target":0,"size":1,"userNamespaceFileDescriptor":0}' "$0" ipcmk-self)"
+        wait_userns_released test-ipc-self
+        msg_exists "$msqid"
+        ipcrm -q "$msqid"
+        ;;
+
+    delegated)
+        allocate '{"name":"test-ipc-parent","type":"self","size":1,"userNamespaceFileDescriptor":0,"delegateContainerRanges":1}' "$0" delegated-parent >/tmp/test-50-ipc-msqid
+        msqid="$(cat /tmp/test-50-ipc-msqid)"
+        wait_userns_released test-ipc-parent
+        wait_msg_removed "$msqid"
+        ;;
+
+    # Runs in the parent user namespace: the child's range comes from the range delegated to it, hence
+    # must survive the child's release, as the parent might still use it.
+    delegated-parent)
+        msqid="$(allocate '{"name":"test-ipc-child","size":65536,"target":0,"userNamespaceFileDescriptor":0}' "$0" ipcmk)"
+        wait_userns_released test-ipc-child
+        msg_exists "$msqid"
+        echo "$msqid"
+        ;;
+esac
+EOF
+chmod 755 /tmp/test-50-ipc.sh
+
+run0 -u testuser --pipe /tmp/test-50-ipc.sh transient
+run0 -u testuser --pipe /tmp/test-50-ipc.sh self
+run0 -u testuser --pipe /tmp/test-50-ipc.sh delegated
+rm -f /tmp/test-50-ipc.sh /tmp/test-50-ipc-msqid
 
 # This should work without the key
 systemd-dissect --image-policy='root=verity:=absent+unused' --mtree /var/tmp/unpriv.raw >/dev/null

@@ -11,6 +11,7 @@
 
 #include "alloc-util.h"
 #include "chase.h"
+#include "clean-ipc.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -492,6 +493,78 @@ static void release_userns_inode_resources(struct userns_restrict_bpf *bpf, uint
                 log_warning_errno(r, "Failed to send fd store removal message, ignoring: %m");
 }
 
+static bool id_range_is_transient(uid_t start, uint32_t size) {
+        uid_t end;
+
+        if (size == 0 || size - 1 > UINT32_MAX - start)
+                return false;
+
+        end = start + size - 1;
+
+        /* Both ends must be in the same transient range, as both ranges are contiguous, but there are
+         * other UIDs between them. */
+        return (uid_is_dynamic(start) && uid_is_dynamic(end)) ||
+                (uid_is_container(start) && uid_is_container(end));
+}
+
+static bool range_is_transient(uid_t start_uid, gid_t start_gid, uint32_t size) {
+
+        /* The ranges come from registry files on disk, hence don't assume anything about them: check the
+         * whole range without overflowing, and only accept the transient ranges we hand out. */
+
+        return id_range_is_transient(start_uid, size) && id_range_is_transient((uid_t) start_gid, size);
+}
+
+static void clean_ipc_of_range(uid_t start_uid, gid_t start_gid, uint32_t size) {
+        int r;
+
+        /* Only ever touch the transient ranges we hand out, never anything else. */
+        if (!range_is_transient(start_uid, start_gid, size))
+                return;
+
+        /* clean_ipc_by_range() logs about failures on its own. */
+        r = clean_ipc_by_range(start_uid, start_gid, size);
+        if (r < 0)
+                log_debug_errno(r, "Failed to remove IPC objects of UID/GID range " UID_FMT "…" UID_FMT "/" GID_FMT "…" GID_FMT ", ignoring: %m",
+                                start_uid, start_uid + size - 1, start_gid, start_gid + size - 1);
+        else if (r > 0)
+                log_debug("Removed IPC objects of UID/GID range " UID_FMT "…" UID_FMT "/" GID_FMT "…" GID_FMT ".",
+                          start_uid, start_uid + size - 1, start_gid, start_gid + size - 1);
+}
+
+void userns_registry_clean_ipc(int dir_fd, uid_t start_uid, gid_t start_gid, uint32_t size) {
+        int r;
+
+        assert(dir_fd >= 0);
+
+        /* Removes all IPC objects (SysV and POSIX) in our IPC namespace that are owned by a UID or GID of
+         * the specified transient range. Processes of a user namespace may create such objects in IPC
+         * namespaces they do not own (those in IPC namespaces owned by the user namespace go away together
+         * with it), and these objects outlive the user namespace. Hence we remove them when a user namespace
+         * is released, and also before we hand out a range again, so that its new user never gets access to
+         * objects of a previous user.
+         *
+         * Ranges that are allocated from a range delegated to a user namespace are left alone: once
+         * released they go back to that namespace, which has them mapped and might still use them itself. */
+
+        if (!range_is_transient(start_uid, start_gid, size))
+                return;
+
+        r = userns_registry_delegation_uid_exists(dir_fd, start_uid);
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to check if UID " UID_FMT " is delegated, not removing IPC objects: %m", start_uid);
+        if (r > 0)
+                return (void) log_debug("UID range " UID_FMT " is delegated, not removing IPC objects.", start_uid);
+
+        r = userns_registry_delegation_gid_exists(dir_fd, start_gid);
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to check if GID " GID_FMT " is delegated, not removing IPC objects: %m", start_gid);
+        if (r > 0)
+                return (void) log_debug("GID range " GID_FMT " is delegated, not removing IPC objects.", start_gid);
+
+        clean_ipc_of_range(start_uid, start_gid, size);
+}
+
 void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info) {
         int r;
 
@@ -516,7 +589,14 @@ void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd
         if (r < 0)
                 log_warning_errno(r, "Failed to remove netifs of user namespace, ignoring: %m");
 
-        r = userns_registry_remove(dir_fd, info);
+        /* A "self" allocation maps the owner's own UID, which outlives the user namespace, hence leave its
+         * IPC objects alone. Ranges delegated to the user namespace are taken care of by
+         * userns_registry_remove(), as only it knows whether they are released or go back to an
+         * ancestor. */
+        if (info->start_uid != info->owner)
+                userns_registry_clean_ipc(dir_fd, info->start_uid, info->start_gid, info->size);
+
+        r = userns_registry_remove(dir_fd, info, /* clean_ipc= */ true);
         if (r < 0)
                 log_warning_errno(r, "Failed to remove user namespace '%s', ignoring.", info->name);
 }
@@ -883,7 +963,7 @@ fail:
         return r;
 }
 
-int userns_registry_remove(int dir_fd, UserNamespaceInfo *info) {
+int userns_registry_remove(int dir_fd, UserNamespaceInfo *info, bool clean_ipc) {
         _cleanup_close_ int registry_fd = -EBADF;
         int ret = 0, r;
 
@@ -1024,6 +1104,9 @@ int userns_registry_remove(int dir_fd, UserNamespaceInfo *info) {
                 r = RET_NERRNO(unlinkat(dir_fd, delegate_uid_fn, 0));
                 if (r < 0)
                         RET_GATHER(ret, log_debug_errno(r, "Failed to remove %s: %m", delegate_uid_fn));
+                else if (clean_ipc)
+                        /* The range is released for good now, hence remove the IPC objects of its UIDs/GIDs */
+                        clean_ipc_of_range(existing.start_uid, existing.start_gid, existing.size);
 
                 r = RET_NERRNO(unlinkat(dir_fd, delegate_gid_fn, 0));
                 if (r < 0)
