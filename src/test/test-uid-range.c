@@ -195,6 +195,36 @@ TEST(uid_range_coalesce) {
         ASSERT_EQ(p->entries[0].nr, 115U);
 }
 
+TEST(uid_range_coalesce_explicit) {
+        _cleanup_(uid_range_freep) UIDRange *p = NULL;
+
+        uid_range_coalesce(/* range= */ NULL);
+
+        /* Disjoint entries are sorted but kept apart, adjacent and contained ones are merged */
+        ASSERT_OK(uid_range_add_internal(&p, 300, 10, /* coalesce= */ false));
+        ASSERT_OK(uid_range_add_internal(&p, 100, 10, /* coalesce= */ false));
+        ASSERT_OK(uid_range_add_internal(&p, 200, 50, /* coalesce= */ false));
+        ASSERT_OK(uid_range_add_internal(&p, 110, 5, /* coalesce= */ false));
+        ASSERT_OK(uid_range_add_internal(&p, 210, 5, /* coalesce= */ false));
+        ASSERT_OK(uid_range_add_internal(&p, /* start= */ 0, 10, /* coalesce= */ false));
+        ASSERT_EQ(p->n_entries, 6U);
+
+        uid_range_coalesce(p);
+        ASSERT_EQ(p->n_entries, 4U);
+        ASSERT_EQ(p->entries[0].start, 0U);
+        ASSERT_EQ(p->entries[0].nr, 10U);
+        ASSERT_EQ(p->entries[1].start, 100U);
+        ASSERT_EQ(p->entries[1].nr, 15U);
+        ASSERT_EQ(p->entries[2].start, 200U);
+        ASSERT_EQ(p->entries[2].nr, 50U);
+        ASSERT_EQ(p->entries[3].start, 300U);
+        ASSERT_EQ(p->entries[3].nr, 10U);
+
+        /* Idempotent */
+        uid_range_coalesce(p);
+        ASSERT_EQ(p->n_entries, 4U);
+}
+
 TEST(uid_range_clip) {
         _cleanup_(uid_range_freep) UIDRange *p = NULL;
 
@@ -544,6 +574,20 @@ TEST(uid_range_translate) {
         ASSERT_ERROR(uid_range_translate(i, o, 200, &uid), ESRCH);
         ASSERT_ERROR(uid_range_translate(i, o, 349, &uid), ESRCH);
         ASSERT_ERROR(uid_range_translate(i, o, 450, &uid), ESRCH);
+
+        /* Test translating ranges, which must be covered by a single entry, even if the entries are
+         * adjacent */
+        ASSERT_OK(uid_range_translate_full(o, i, 200, 100, &uid));
+        ASSERT_EQ(uid, 100U);
+        ASSERT_OK(uid_range_translate_full(o, i, 250, 50, &uid));
+        ASSERT_EQ(uid, 150U);
+        ASSERT_OK(uid_range_translate_full(o, i, 399, 1, &uid));
+        ASSERT_EQ(uid, 449U);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 250, 51, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 290, 20, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 350, 51, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(o, i, 399, UINT32_MAX, &uid), ESRCH);
+        ASSERT_ERROR(uid_range_translate_full(i, o, 190, 20, &uid), ESRCH);
 
         o = uid_range_free(o);
         i = uid_range_free(i);
