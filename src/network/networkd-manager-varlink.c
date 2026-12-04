@@ -306,6 +306,7 @@ int manager_varlink_init(Manager *m, int fd) {
                 return log_error_errno(r, "Failed to allocate varlink server object: %m");
 
         (void) sd_varlink_server_set_description(s, "varlink-api-network");
+        varlink_server_set_close_async(s, /* close_async= */ true);
 
         r = sd_varlink_server_add_interface_many(
                         s,

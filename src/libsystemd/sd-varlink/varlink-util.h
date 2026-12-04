@@ -24,6 +24,7 @@ int varlink_server_bind_fiber_many_internal(sd_varlink_server *s, ...);
 #define varlink_server_bind_fiber_many(s, ...) varlink_server_bind_fiber_many_internal(s, __VA_ARGS__, NULL)
 
 int varlink_set_info_systemd(sd_varlink_server *server);
+void varlink_server_set_close_async(sd_varlink_server *server, bool close_async);
 
 int varlink_server_new(
                 sd_varlink_server **ret,
