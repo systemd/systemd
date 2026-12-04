@@ -610,11 +610,7 @@ static int mount_add_extras(Mount *m) {
         path_simplify(m->where);
 
         if (!u->description) {
-                _cleanup_free_ char *w = mount_get_where_escaped(m);
-                if (!w)
-                        return log_oom();
-
-                r = unit_set_description(u, w);
+                r = unit_set_description_escaped(u, m->where);
                 if (r < 0)
                         return r;
         }
@@ -638,11 +634,11 @@ static int mount_add_extras(Mount *m) {
         return 0;
 }
 
-static void mount_load_root_mount(Unit *u) {
+static int mount_load_root_mount(Unit *u) {
         Mount *m = ASSERT_PTR(MOUNT(u));
 
         if (!unit_has_name(u, SPECIAL_ROOT_MOUNT))
-                return;
+                return 0;
 
         u->perpetual = true;
         u->default_dependencies = false;
@@ -652,7 +648,9 @@ static void mount_load_root_mount(Unit *u) {
         m->exec_context.std_input = EXEC_INPUT_NULL;
 
         if (!u->description)
-                u->description = strdup("Root Mount");
+                return unit_set_description(u, "Root Mount");
+
+        return 0;
 }
 
 static int mount_load(Unit *u) {
@@ -661,7 +659,9 @@ static int mount_load(Unit *u) {
 
         assert(u->load_state == UNIT_STUB);
 
-        mount_load_root_mount(u);
+        r = mount_load_root_mount(u);
+        if (r < 0)
+                return r;
 
         bool from_kernel = m->from_proc_self_mountinfo || u->perpetual;
 
