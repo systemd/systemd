@@ -7,7 +7,7 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-if ! check_nss_module mymachine; then
+if ! check_nss_module mymachines; then
     exit 0
 fi
 
