@@ -5,11 +5,13 @@
 #include "sd-login.h"
 #include "sd-messages.h"
 
+#include "capability-util.h"
 #include "coredump-context.h"
 #include "coredump-util.h"
 #include "dirent-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "fs-util.h"
 #include "hostname-setup.h"
 #include "hostname-util.h"
@@ -380,6 +382,103 @@ static void coredump_context_check_pidns(CoredumpContext *context) {
                 log_debug_errno(r, "Failed to check pidns of crashing process, ignoring: %m");
 
         context->same_pidns = r != 0;
+}
+
+static int coredump_context_check_task_credentials(const CoredumpContext *context, const PidRef *pidref) {
+        int r;
+
+        assert(context);
+        assert(pidref_is_set(pidref));
+
+        /* Checks that the specified process or thread runs with a uniform identity, i.e. that the real,
+         * effective, saved and filesystem UIDs and GIDs all match the UID/GID we were told about. This is
+         * similar to the checks the kernel applies in ptrace_may_access(), which requires all of them to
+         * match the caller's. A process that only changed its real UID (but kept an effective UID of
+         * root) remains dumpable from the kernel's PoV, but we must not hand out its memory to the user
+         * its real UID refers to. */
+
+        struct pidfd_info info;
+        r = pidref_get_credentials(pidref, &info);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read credentials of process " PID_FMT ": %m", pidref->pid);
+
+        if (info.ruid != context->uid || info.euid != context->uid || info.suid != context->uid || info.fsuid != context->uid ||
+            info.rgid != context->gid || info.egid != context->gid || info.sgid != context->gid || info.fsgid != context->gid) {
+                log_debug("Process " PID_FMT " has non-uniform credentials (uid=" UID_FMT " euid=" UID_FMT " suid=" UID_FMT " fsuid=" UID_FMT
+                          " gid=" GID_FMT " egid=" GID_FMT " sgid=" GID_FMT " fsgid=" GID_FMT "), expected UID " UID_FMT " and GID " GID_FMT ".",
+                          pidref->pid,
+                          info.ruid, info.euid, info.suid, info.fsuid,
+                          info.rgid, info.egid, info.sgid, info.fsgid,
+                          context->uid, context->gid);
+                return false;
+        }
+
+        /* Insist that the process holds no capabilities. (The kernel only allows ptrace() if the tracee's
+         * permitted capabilities are a subset of the tracer's, and a regular user has none.) */
+        CapabilityQuintet q;
+        r = pidref_get_capability(pidref, &q);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read capabilities of process " PID_FMT ": %m", pidref->pid);
+
+        if (q.permitted != 0 || q.effective != 0) {
+                log_debug("Process " PID_FMT " has capabilities (permitted=%" PRIx64 " effective=%" PRIx64 ").",
+                          pidref->pid, q.permitted, q.effective);
+                return false;
+        }
+
+        return true;
+}
+
+static int coredump_context_check_credentials_internal(CoredumpContext *context) {
+        int r;
+
+        assert(context);
+        assert(pidref_is_set(&context->pidref));
+
+        if (!uid_is_valid(context->uid) || !gid_is_valid(context->gid))
+                return false;
+
+        /* Processes in user namespaces other than our own never get access to their core dumps: their
+         * UIDs, capabilities and the credentials in the auxiliary vector are relative to a different
+         * namespace, and we don't want to deal with the complexity of translating them. */
+        r = pidref_in_same_namespace(/* pid1= */ NULL, &context->pidref, NAMESPACE_USER);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to determine whether process " PID_FMT " is in our user namespace: %m", context->pidref.pid);
+        if (r == 0) {
+                log_debug("Process " PID_FMT " is not in our user namespace.", context->pidref.pid);
+                return false;
+        }
+
+        r = coredump_context_check_task_credentials(context, &context->pidref);
+        if (r <= 0)
+                return r;
+
+        /* The kernel uses the credentials of the crashing thread for the core dump, and threads might have
+         * credentials different from the main thread, hence check them too. */
+        if (pidref_is_set(&context->tidref) && !pidref_equal(&context->tidref, &context->pidref)) {
+                r = coredump_context_check_task_credentials(context, &context->tidref);
+                if (r <= 0)
+                        return r;
+        }
+
+        return true;
+}
+
+int coredump_context_check_credentials(CoredumpContext *context) {
+        assert(context);
+
+        /* Determines whether the identity of the crashed process at the time of the crash is uniform and
+         * unprivileged, so that the core dump may be made accessible to the user owning the process. If
+         * anything looks off, or we can't determine things, we return false. This must be called while the
+         * crashed process is still around, i.e. before the core input is closed: the kernel keeps the
+         * crashing process in the core dump logic until then, hence its credentials can't change
+         * anymore. */
+
+        if (context->credentials_safe < 0)
+                context->credentials_safe = pidref_is_set(&context->pidref) &&
+                        coredump_context_check_credentials_internal(context) > 0;
+
+        return context->credentials_safe;
 }
 
 static int coredump_context_parse_from_procfs(CoredumpContext *context) {
