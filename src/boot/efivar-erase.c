@@ -152,6 +152,8 @@ EFI_STATUS factory_reset_variables_process(void) {
         (void) erase_variable(MAKE_GUID_PTR(LOADER), u"LoaderFactoryResetVariables");
 
         log_wait();
+
+        efi_gcov_exit();
         RT->ResetSystem(EfiResetCold, EFI_SUCCESS, 0, NULL);
         assert_not_reached();
 }

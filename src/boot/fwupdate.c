@@ -574,6 +574,7 @@ void fwupdate_install(const EFI_DEVICE_PATH *boot_disk_path) {
         log_debug("Applied %zu updates, resetting system.", n_capsules);
         log_wait();
 
+        efi_gcov_exit();
         RT->ResetSystem(reset_type, EFI_SUCCESS, /* DataSize= */ 0, /* ResetData= */ NULL);
         assert_not_reached();
 }
