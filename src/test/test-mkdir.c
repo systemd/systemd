@@ -529,20 +529,26 @@ static char **created = NULL, **passed = NULL;
 static int mkdirat_record(int dir_fd, const char *path, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context) {
         _cleanup_free_ char *p = NULL;
 
+        if (!label_path) {
+                label_dir_fd = dir_fd;
+                label_path = path;
+        }
+
+        /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it. Like
+         * mkdirat_label(), before mkdirat(), so also for what is in the way. */
+        if (path_is_absolute(label_path))
+                ASSERT_NOT_NULL(p = strdup(label_path));
+        else {
+                ASSERT_OK(fd_get_path(label_dir_fd, &p));
+                ASSERT_NOT_NULL(path_extend(&p, label_path));
+        }
+
+        ASSERT_OK(strv_consume(&created, TAKE_PTR(p)));
+
         if (mkdirat(dir_fd, path, mode) < 0)
                 return -errno;
 
         ASSERT_OK(strv_extend(&passed, path));
-
-        /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it */
-        if (path_is_absolute(path))
-                ASSERT_NOT_NULL(p = strdup(path));
-        else {
-                ASSERT_OK(fd_get_path(dir_fd, &p));
-                ASSERT_NOT_NULL(path_extend(&p, path));
-        }
-
-        ASSERT_OK(strv_consume(&created, TAKE_PTR(p)));
         return 0;
 }
 
@@ -576,23 +582,30 @@ TEST(mkdirat_parents_label_path) {
         ASSERT_OK(mkdirat_parents_internal(tfd, "a/b/d/e/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
         assert_created(tp, STRV_MAKE("a/b/d", "a/b/d/e"));
 
-        /* Absolute paths are passed on as they are, so that labelling them doesn't need /proc */
+        /* Absolute paths are labelled as they are, so that it doesn't need /proc */
         p = strjoina(tp, "/f/g/leaf");
         ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
-        ASSERT_STRV_EQ(passed, created);
         assert_created(tp, STRV_MAKE("f", "f/g"));
 
         /* Below a symlink, the label path is the one that was passed in, not the resolved one */
         ASSERT_OK_ERRNO(mkdirat(tfd, "target", 0755));
         ASSERT_OK_ERRNO(symlinkat("target", tfd, "link"));
         ASSERT_OK(mkdirat_parents_internal(tfd, "link/h/i/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
-        assert_created(tp, STRV_MAKE("link/h", "link/h/i"));
+        assert_created(tp, STRV_MAKE("link", "link/h", "link/h/i"));
         ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/h/i", /* follow= */ false));
+
+        /* So is the label path of a symlink below a symlink, and an absolute one doesn't need /proc */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "target/real", 0755));
+        ASSERT_OK_ERRNO(symlinkat("real", tfd, "target/inner"));
+        p = strjoina(tp, "/link/inner/o/leaf");
+        ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
+        assert_created(tp, STRV_MAKE("link", "link/inner", "link/inner/o"));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "target/real/o", /* follow= */ false));
 
         /* The target of a dangling symlink is labelled under its resolved path */
         ASSERT_OK_ERRNO(symlinkat("made", tfd, "dangling"));
         ASSERT_OK(mkdirat_parents_internal(tfd, "dangling/j/leaf", 0755, UID_INVALID, GID_INVALID, MKDIR_FOLLOW_SYMLINK, mkdirat_record, /* label_context= */ NULL));
-        assert_created(tp, STRV_MAKE("made", "dangling/j"));
+        assert_created(tp, STRV_MAKE("dangling", "made", "dangling/j"));
 
         /* Paths that aren't normalized are passed on as they are */
         ASSERT_OK(mkdirat_parents_internal(tfd, "k//l/./m/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
