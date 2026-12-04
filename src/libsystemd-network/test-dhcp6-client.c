@@ -727,47 +727,47 @@ TEST(client_parse_message_issue_45206) {
         };
 
         /* A valid DNR is installed. */
-        test_client_parse_message_dnr(dnr_valid, sizeof(dnr_valid), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_valid, sizeof(dnr_valid), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         test_dnr_verify_valid_dot(lease, /* expected_priority= */ 1);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* ADN-only mode is ignored, the lease survives. */
-        test_client_parse_message_dnr(dnr_adn_only, sizeof(dnr_adn_only), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_adn_only, sizeof(dnr_adn_only), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* The loopback address is silently discarded, the valid one is kept. */
-        test_client_parse_message_dnr(dnr_loopback_valid, sizeof(dnr_loopback_valid), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_loopback_valid, sizeof(dnr_loopback_valid), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         test_dnr_verify_valid_dot(lease, /* expected_priority= */ 100);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* All addresses discarded: the instance is dropped, the lease survives. */
-        test_client_parse_message_dnr(dnr_all_loopback, sizeof(dnr_all_loopback), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_all_loopback, sizeof(dnr_all_loopback), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* Empty mandatory is malformed: the instance is dropped, the lease survives. */
-        test_client_parse_message_dnr(dnr_empty_mandatory, sizeof(dnr_empty_mandatory), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_empty_mandatory, sizeof(dnr_empty_mandatory), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* Mandatory listing an unsupported key: the instance is ignored, the lease survives. */
-        test_client_parse_message_dnr(dnr_mandatory_unknown, sizeof(dnr_mandatory_unknown), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_mandatory_unknown, sizeof(dnr_mandatory_unknown), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* Truncated ADN is malformed: the instance is dropped, the lease survives. */
-        test_client_parse_message_dnr(dnr_truncated_adn, sizeof(dnr_truncated_adn), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_truncated_adn, sizeof(dnr_truncated_adn), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* Mandatory listing only supported keys keeps the record usable. */
-        test_client_parse_message_dnr(dnr_mandatory_supported, sizeof(dnr_mandatory_supported), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_mandatory_supported, sizeof(dnr_mandatory_supported), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         test_dnr_verify_valid_dot(lease, /* expected_priority= */ 1);
         lease = sd_dhcp6_lease_unref(lease);
 
         /* Out-of-order SvcParamKeys are malformed: the instance is dropped, the lease survives. */
-        test_client_parse_message_dnr(dnr_out_of_order, sizeof(dnr_out_of_order), NULL, 0, &lease);
+        test_client_parse_message_dnr(dnr_out_of_order, sizeof(dnr_out_of_order), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
         ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
         lease = sd_dhcp6_lease_unref(lease);
 
