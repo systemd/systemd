@@ -39,6 +39,7 @@ struct iovec;
 struct mount_attr;
 struct msghdr;
 struct passwd;
+struct pidfd_info;
 struct pollfd;
 struct rlimit;
 struct sgrp;
