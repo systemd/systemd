@@ -534,12 +534,17 @@ static int mkdirat_record(int dir_fd, const char *path, mode_t mode, int label_d
 
         ASSERT_OK(strv_extend(&passed, path));
 
+        if (!label_path) {
+                label_dir_fd = dir_fd;
+                label_path = path;
+        }
+
         /* Record the path a label is looked up for, like mac_selinux_create_file_prepare_at() does it */
-        if (path_is_absolute(path))
-                ASSERT_NOT_NULL(p = strdup(path));
+        if (path_is_absolute(label_path))
+                ASSERT_NOT_NULL(p = strdup(label_path));
         else {
-                ASSERT_OK(fd_get_path(dir_fd, &p));
-                ASSERT_NOT_NULL(path_extend(&p, path));
+                ASSERT_OK(fd_get_path(label_dir_fd, &p));
+                ASSERT_NOT_NULL(path_extend(&p, label_path));
         }
 
         ASSERT_OK(strv_consume(&created, TAKE_PTR(p)));
@@ -576,10 +581,9 @@ TEST(mkdirat_parents_label_path) {
         ASSERT_OK(mkdirat_parents_internal(tfd, "a/b/d/e/leaf", 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
         assert_created(tp, STRV_MAKE("a/b/d", "a/b/d/e"));
 
-        /* Absolute paths are passed on as they are, so that labelling them doesn't need /proc */
+        /* Absolute paths are labelled as they are, so that it doesn't need /proc */
         p = strjoina(tp, "/f/g/leaf");
         ASSERT_OK(mkdirat_parents_internal(tfd, p, 0755, UID_INVALID, GID_INVALID, /* flags= */ 0, mkdirat_record, /* label_context= */ NULL));
-        ASSERT_STRV_EQ(passed, created);
         assert_created(tp, STRV_MAKE("f", "f/g"));
 
         /* Below a symlink, the label path is the one that was passed in, not the resolved one */
