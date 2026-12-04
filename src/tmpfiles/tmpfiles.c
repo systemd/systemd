@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "sd-json.h"
+#include "sd-messages.h"
 #include "sd-path.h"
 
 #include "acl-util.h"
@@ -1009,6 +1010,16 @@ static int fd_set_perms(
 
         do_chmod = ((new_mode ^ st->st_mode) & 07777) != 0;
 
+        if (!S_ISLNK(st->st_mode) && mode_has_negative_permissions(new_mode)) {
+                /* Unlike log_warning(), log_struct() doesn't split on newlines, hence escape the path. */
+                _cleanup_free_ char *escaped = cescape(path);
+
+                log_struct(LOG_WARNING,
+                           LOG_MESSAGE("Unsupported negative group permissions %04o on '%s'.",
+                                       new_mode, strna(escaped)),
+                           LOG_MESSAGE_ID(SD_MESSAGE_NEGATIVE_PERMISSIONS_STR));
+        }
+
         if (do_chmod && do_chown) {
                 /* Before we issue the chmod() let's reduce the access mode to the common bits of the old and
                  * the new mode. That way there's no time window where the file exists under the old owner
@@ -1423,6 +1434,15 @@ static int path_set_acl(
                    "%s %s ACL %s on %s",
                    type == ACL_TYPE_ACCESS ? "access" : "default",
                    strna(t), pretty);
+
+        if (acl_has_negative_permissions(dup) > 0) {
+                _cleanup_free_ char *escaped = cescape(pretty);
+
+                log_struct(LOG_WARNING,
+                           LOG_MESSAGE("Unsupported negative permissions in %s ACL %s on '%s'.",
+                                       type == ACL_TYPE_ACCESS ? "access" : "default", strna(t), strna(escaped)),
+                           LOG_MESSAGE_ID(SD_MESSAGE_NEGATIVE_PERMISSIONS_STR));
+        }
 
         if (!arg_dry_run &&
             (r = RET_NERRNO(sym_acl_set_file(path, type, dup))) < 0) {
