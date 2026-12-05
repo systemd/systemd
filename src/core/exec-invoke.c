@@ -1858,8 +1858,8 @@ static void rename_process_from_path(const char *path) {
 static bool context_has_syscall_logs(const ExecContext *c) {
         assert(c);
 
-        return c->syscall_log_allow_list ||
-                !hashmap_isempty(c->syscall_log);
+        return c->syscall_filter_context.log_allow_list ||
+                !hashmap_isempty(c->syscall_filter_context.log);
 }
 
 static bool context_has_seccomp(const ExecContext *c) {
@@ -1902,19 +1902,19 @@ static bool syscall_filter_allows(const ExecContext *c, int id) {
 
         assert(c);
 
-        if (!hashmap_contains(c->syscall_filter, INT_TO_PTR(id + 1)))
-                return !c->syscall_allow_list;
+        if (!hashmap_contains(c->syscall_filter_context.filter, INT_TO_PTR(id + 1)))
+                return !c->syscall_filter_context.allow_list;
 
         /* With an error number of 0, the system call does nothing and pretends to succeed. A denied io_uring
          * request fails with EACCES instead. A service that suppresses fsync() with an error number of 0
          * would then see its io_uring fsync requests fail. */
-        e = PTR_TO_INT(hashmap_get(c->syscall_filter, INT_TO_PTR(id + 1)));
+        e = PTR_TO_INT(hashmap_get(c->syscall_filter_context.filter, INT_TO_PTR(id + 1)));
         if (e == 0)
                 return true;
 
         /* An allow list contains the allowed system calls with the value -1. Its other entries come from
          * assignments like "~uname:EILSEQ" and deny the system call. */
-        return c->syscall_allow_list && e < 0;
+        return c->syscall_filter_context.allow_list && e < 0;
 }
 #endif
 
@@ -2030,10 +2030,10 @@ static bool seccomp_allows_drop_privileges(const ExecContext *c) {
                 return true;
 
         /* No syscall filter, we are allowed to drop privileges */
-        if (hashmap_isempty(c->syscall_filter))
+        if (hashmap_isempty(c->syscall_filter_context.filter))
                 return true;
 
-        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter) {
+        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter_context.filter) {
                 _cleanup_free_ char *name = NULL;
 
                 name = sym_seccomp_syscall_resolve_num_arch(SCMP_ARCH_NATIVE, PTR_TO_INT(id) - 1);
@@ -2046,7 +2046,7 @@ static bool seccomp_allows_drop_privileges(const ExecContext *c) {
                         have_prctl = true;
         }
 
-        if (c->syscall_allow_list)
+        if (c->syscall_filter_context.allow_list)
                 return have_capget && have_capset && have_prctl;
         else
                 return !(have_capget || have_capset || have_prctl);
@@ -2063,7 +2063,6 @@ static bool skip_seccomp_unavailable(const char *msg) {
 }
 
 static int apply_syscall_filter(const ExecContext *c, const ExecParameters *p) {
-        uint32_t negative_action, default_action, action;
         int r;
 
         assert(c);
@@ -2075,16 +2074,6 @@ static int apply_syscall_filter(const ExecContext *c, const ExecParameters *p) {
         if (skip_seccomp_unavailable("SystemCallFilter="))
                 return 0;
 
-        negative_action = c->syscall_errno == SECCOMP_ERROR_NUMBER_KILL ? SCMP_ACT_KILL_PROCESS : SCMP_ACT_ERRNO(c->syscall_errno);
-
-        if (c->syscall_allow_list) {
-                default_action = negative_action;
-                action = SCMP_ACT_ALLOW;
-        } else {
-                default_action = SCMP_ACT_ALLOW;
-                action = negative_action;
-        }
-
         /* Sending over exec_fd or handoff_timestamp_fd requires write() syscall.
          *
          * Note: this mutates c->syscall_filter despite the 'const ExecContext *c' qualifier.
@@ -2092,20 +2081,18 @@ static int apply_syscall_filter(const ExecContext *c, const ExecParameters *p) {
          * post-fork child, which holds a private copy of the address space; the hashmap
          * change is never visible to the manager process. */
         if (p->exec_fd >= 0 || p->handoff_timestamp_fd >= 0) {
-                if (c->syscall_allow_list)
+                if (c->syscall_filter_context.allow_list)
                         log_debug("SystemCallFilter= allow-list in effect; adding 'write' syscall required for exec handoff.");
 
-                r = seccomp_filter_set_add_by_name(c->syscall_filter, c->syscall_allow_list, "write");
+                r = seccomp_filter_set_add_by_name(c->syscall_filter_context.filter, c->syscall_filter_context.allow_list, "write");
                 if (r < 0)
                         return r;
         }
 
-        return seccomp_load_syscall_filter_set_raw(default_action, c->syscall_filter, action, /* log_missing= */ false);
+        return seccomp_load_syscall_filter_set_from_context(&c->syscall_filter_context);
 }
 
 static int apply_syscall_log(const ExecContext *c, const ExecParameters *p) {
-        uint32_t default_action, action;
-
         assert(c);
         assert(p);
 
@@ -2115,17 +2102,7 @@ static int apply_syscall_log(const ExecContext *c, const ExecParameters *p) {
         if (skip_seccomp_unavailable("SystemCallLog="))
                 return 0;
 
-        if (c->syscall_log_allow_list) {
-                /* Log nothing but the ones listed */
-                default_action = SCMP_ACT_ALLOW;
-                action = SCMP_ACT_LOG;
-        } else {
-                /* Log everything but the ones listed */
-                default_action = SCMP_ACT_LOG;
-                action = SCMP_ACT_ALLOW;
-        }
-
-        return seccomp_load_syscall_filter_set_raw(default_action, c->syscall_log, action, /* log_missing= */ false);
+        return seccomp_load_syscall_filter_log_set_from_context(&c->syscall_filter_context);
 }
 
 static int apply_syscall_archs(const ExecContext *c, const ExecParameters *p) {
