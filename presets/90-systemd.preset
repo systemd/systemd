@@ -85,6 +85,7 @@ disable systemd-journal-gatewayd.*
 disable systemd-journal-remote.*
 disable systemd-journal-upload.*
 disable systemd-sysext-sysroot.service
+disable systemd-sysupdate-notify-portable.socket
 disable systemd-time-wait-sync.service
 
 disable varlink-sftp-root.*
