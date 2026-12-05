@@ -742,10 +742,83 @@ static int verify_source_vc(char **ret_path, const char *src_vc) {
         return TAKE_FD(fd);
 }
 
+static int open_source_vc(const char *src_vc, char **ret_path, unsigned *ret_idx, int *ret_fd) {
+        _cleanup_free_ char *path = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        unsigned idx = 0;
+
+        assert(ret_path);
+        assert(ret_idx);
+        assert(ret_fd);
+
+        /* Returns 1 on success. Returns 0 if no source VC is specified and all allocated VCs are busy. Any
+         * other error is logged and returned as negative errno. */
+
+        if (src_vc) {
+                fd = verify_source_vc(&path, src_vc);
+                if (fd < 0)
+                        return fd;
+        } else {
+                fd = find_source_vc(&path, &idx);
+                if (fd == -EBUSY) {
+                        *ret_path = NULL;
+                        *ret_idx = 0;
+                        *ret_fd = -EBADF;
+                        return 0;
+                }
+                if (fd < 0)
+                        return log_error_errno(fd, "No virtual console that can be configured found: %m");
+        }
+
+        *ret_path = TAKE_PTR(path);
+        *ret_idx = idx;
+        *ret_fd = TAKE_FD(fd);
+        return 1;
+}
+
+static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8) {
+        _cleanup_close_ int lock_fd = -EBADF;
+
+        assert(fd >= 0);
+        assert(vc);
+        assert(c);
+
+        /* Returns 1 on success, negative errno (already logged) on failure. */
+
+        /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
+         * performed for services with TTYVHangup=yes. */
+        lock_fd = lock_dev_console();
+        if (ERRNO_IS_NEG_DEVICE_ABSENT(lock_fd))
+                log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
+        else if (lock_fd < 0)
+                log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+
+        (void) toggle_utf8_vc(vc, fd, utf8);
+
+        int setfont_status = font_load_and_wait(fd, vc, c);
+        int loadkeys_status = keyboard_load_and_wait(vc, c, utf8);
+
+        if (idx > 0) {
+                if (setfont_status == 0)
+                        log_notice("Configuration of first virtual console was skipped, ignoring remaining ones.");
+                else if (setfont_status < 0)
+                        log_warning("Configuration of first virtual console failed, ignoring remaining ones.");
+                else
+                        setup_remaining_vcs(fd, idx, utf8);
+        }
+
+        if (setfont_status < 0)
+                return setfont_status;
+        if (loadkeys_status < 0)
+                return loadkeys_status;
+
+        return 1;
+}
+
 static int run(int argc, char **argv) {
         _cleanup_(context_done) Context c = CONTEXT_NULL;
         _cleanup_free_ char *vc = NULL;
-        _cleanup_close_ int fd = -EBADF, lock_fd = -EBADF;
+        _cleanup_close_ int fd = -EBADF;
         bool utf8;
         unsigned idx = 0;
         int r;
@@ -759,52 +832,24 @@ static int run(int argc, char **argv) {
 
         umask(0022);
 
-        if (args[0]) {
-                fd = verify_source_vc(&vc, args[0]);
-                if (fd < 0)
-                        return fd;
-        } else {
-                fd = find_source_vc(&vc, &idx);
-                if (fd < 0 && fd != -EBUSY)
-                        return log_error_errno(fd, "No virtual console that can be configured found: %m");
-        }
+        r = open_source_vc(args[0], &vc, &idx, &fd);
+        if (r < 0)
+                return r;
 
         utf8 = is_locale_utf8();
         (void) toggle_utf8_sysfs(utf8);
 
-        if (fd < 0) {
+        if (r == 0) {
                 /* We found only busy VCs, which might happen during the boot process when the boot splash is
                  * displayed on the only allocated VC. In this case we don't interfere and avoid initializing
                  * the VC partially as some operations are likely to fail. */
                 log_notice("All allocated virtual consoles are busy, will not configure key mapping and font.");
-                return EXIT_SUCCESS;
+                return 0;
         }
 
         context_load_config(&c);
 
-        /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
-         * performed for services with TTYVHangup=yes. */
-        lock_fd = lock_dev_console();
-        if (ERRNO_IS_NEG_DEVICE_ABSENT(lock_fd))
-                log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
-        else if (lock_fd < 0)
-                log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
-
-        (void) toggle_utf8_vc(vc, fd, utf8);
-
-        int setfont_status = font_load_and_wait(fd, vc, &c);
-        int loadkeys_status = keyboard_load_and_wait(vc, &c, utf8);
-
-        if (idx > 0) {
-                if (setfont_status == 0)
-                        log_notice("Configuration of first virtual console was skipped, ignoring remaining ones.");
-                else if (setfont_status < 0)
-                        log_warning("Configuration of first virtual console failed, ignoring remaining ones.");
-                else
-                        setup_remaining_vcs(fd, idx, utf8);
-        }
-
-        return (setfont_status >= 0 && loadkeys_status >= 0) ? EXIT_SUCCESS : EXIT_FAILURE;
+        return setup_vcs(fd, vc, idx, &c, utf8);
 }
 
-DEFINE_MAIN_FUNCTION_WITH_POSITIVE_FAILURE(run);
+DEFINE_MAIN_FUNCTION(run);
