@@ -443,6 +443,30 @@ static int method_release_control(sd_bus_message *message, void *userdata, sd_bu
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
 
+/* The session's type or class changed on the client's request, so it may now be the better choice for
+ * the user's display, e.g. a session that a compositor started from a text login made graphical with
+ * SetType(). Elect again and save what changed, as session_start() does: the state files record which
+ * session is the display. Not when logind restores a type itself (session_drop_controller()), which
+ * also happens while sessions are freed. */
+static void session_elect_display_again(Session *s) {
+        Session *previous;
+
+        assert(s);
+        assert(s->user);
+
+        previous = s->user->display;
+        user_elect_display(s->user);
+        if (s->user->display == previous)
+                return;
+
+        if (previous)
+                (void) session_save(previous);
+        if (s->user->display)
+                (void) session_save(s->user->display);
+        (void) user_save(s->user);
+        (void) user_send_changed(s->user, "Display");
+}
+
 static int method_set_type(sd_bus_message *message, void *userdata, sd_bus_error *error) {
         Session *s = ASSERT_PTR(userdata);
         const char *t;
@@ -467,6 +491,7 @@ static int method_set_type(sd_bus_message *message, void *userdata, sd_bus_error
                 return sd_bus_error_set(error, BUS_ERROR_NOT_IN_CONTROL, "You must be in control of this session to set type");
 
         session_set_type(s, type);
+        session_elect_display_again(s);
 
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
@@ -517,6 +542,7 @@ static int method_set_class(sd_bus_message *message, void *userdata, sd_bus_erro
                 return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED, "Only owner of session may change its class");
 
         session_set_class(s, class);
+        session_elect_display_again(s);
 
         s->upgrade_message = sd_bus_message_ref(message);
 
