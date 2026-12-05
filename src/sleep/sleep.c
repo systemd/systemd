@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <sys/timerfd.h>
 #include <sys/utsname.h>
+#include <unistd.h>
 
 #include "sd-bus.h"
 #include "sd-device.h"
@@ -31,14 +32,20 @@
 #include "exec-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "format-util.h"
 #include "fs-util.h"
 #include "hibernate-util.h"
 #include "io-util.h"
 #include "log.h"
 #include "main-func.h"
 #include "os-util.h"
+#include "parse-util.h"
+#include "pidref.h"
+#include "process-util.h"
 #include "sleep-config.h"
 #include "special.h"
+#include "stdio-util.h"
+#include "string-util.h"
 #include "strv.h"
 #include "time-util.h"
 #include "verbs.h"
@@ -160,7 +167,18 @@ static int write_efi_hibernate_location(const HibernationDevice *hibernation_dev
 #endif
 }
 
-static int write_state(int fd, char * const *states) {
+static void disarm_wakeup_count(unsigned saved_count) {
+        char buf[DECIMAL_STR_MAX(unsigned)];
+
+        /* pm_save_wakeup_count() unconditionally clears events_check_enabled before comparing the value
+         * against the current counter, so writing a mismatched value disarms it without blocking. */
+        xsprintf(buf, "%u", saved_count - 1U);
+        (void) write_string_file("/sys/power/wakeup_count", buf, WRITE_STRING_FILE_DISABLE_BUFFER);
+}
+
+/* Returns 0 if the system slept and woke up again, > 0 if the kernel aborted the transition because of a
+ * wakeup event (only possible if the wakeup count was saved beforehand), < 0 on failure. */
+static int write_state(int fd, char * const *states, bool wakeup_count_saved, unsigned saved_wakeup_count) {
         int r = 0;
 
         assert(fd >= 0);
@@ -171,8 +189,10 @@ static int write_state(int fd, char * const *states) {
                 int k;
 
                 k = fdopen_independent(fd, "we", &f);
-                if (k < 0)
-                        return RET_GATHER(r, k);
+                if (k < 0) {
+                        RET_GATHER(r, k);
+                        break;
+                }
 
                 k = write_string_stream(f, *state, WRITE_STRING_FILE_DISABLE_BUFFER);
                 if (k >= 0) {
@@ -180,8 +200,28 @@ static int write_state(int fd, char * const *states) {
                         return 0;
                 }
 
+                /* Once the wakeup count is saved, the kernel returns EBUSY when a wakeup event aborts the
+                 * transition, but EBUSY can also come from unrelated failures (e.g. a task refusing to
+                 * freeze or a contended transition lock). Re-writing the saved count to
+                 * /sys/power/wakeup_count checks without blocking whether the counter moved or a wakeup
+                 * event is still in progress: the kernel rejects it with EINVAL (and disarms the check) if
+                 * so, and accepts it if not. */
+                if (k == -EBUSY && wakeup_count_saved) {
+                        char buf[DECIMAL_STR_MAX(unsigned)];
+
+                        xsprintf(buf, "%u", saved_wakeup_count);
+                        int w = write_string_file("/sys/power/wakeup_count", buf, WRITE_STRING_FILE_DISABLE_BUFFER);
+                        if (w == -EINVAL)
+                                return 1;
+                        if (w < 0)
+                                log_debug_errno(w, "Failed to re-check /sys/power/wakeup_count after EBUSY, treating as error: %m");
+                }
+
                 RET_GATHER(r, log_debug_errno(k, "Failed to write '%s' to /sys/power/state: %m", *state));
         }
+
+        if (wakeup_count_saved)
+                disarm_wakeup_count(saved_wakeup_count);
 
         return r;
 }
@@ -237,11 +277,115 @@ static int lock_all_homes(void) {
         return 0;
 }
 
+#define SAVE_WAKEUP_COUNT_TIMEOUT_USEC (5 * USEC_PER_SEC)
+
+/* Read the kernel's wakeup event counter and write it back, so that any wakeup event registered from now on
+ * aborts the sleep transition. See https://lwn.net/Articles/392897/ for details. Reading blocks while wakeup
+ * events are being processed, hence do this in a child process we can give up on after a timeout.
+ *
+ * Returns > 0 if the counter was saved (storing it in *ret_count), 0 if a wakeup event was registered in
+ * the meantime, < 0 on error. */
+static int save_wakeup_count(unsigned *ret_count) {
+        _cleanup_close_pair_ int pfd[2] = EBADF_PAIR;
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        int r;
+
+        assert(ret_count);
+
+        if (pipe2(pfd, O_CLOEXEC|O_NONBLOCK) < 0)
+                return log_warning_errno(errno, "Failed to create pipe, not saving kernel wakeup count: %m");
+
+        r = pidref_safe_fork_full("(sd-wakeup-count)",
+                                  /* stdio_fds= */ NULL,
+                                  pfd, ELEMENTSOF(pfd),
+                                  FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGKILL|FORK_REOPEN_LOG,
+                                  &pidref);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to fork off child process, not saving kernel wakeup count: %m");
+        if (r == 0) {
+                /* Child */
+                _cleanup_free_ char *count_str = NULL;
+                unsigned count;
+
+                pfd[0] = safe_close(pfd[0]);
+
+                r = read_full_virtual_file("/sys/power/wakeup_count", &count_str, /* ret_size= */ NULL);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to read /sys/power/wakeup_count: %m");
+                        report_errno_and_exit(pfd[1], r);
+                }
+
+                r = safe_atou(strstrip(count_str), &count);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to parse /sys/power/wakeup_count value '%s': %m", count_str);
+                        report_errno_and_exit(pfd[1], r);
+                }
+
+                r = write_string_file("/sys/power/wakeup_count", count_str, WRITE_STRING_FILE_DISABLE_BUFFER);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to write '%s' to /sys/power/wakeup_count: %m", count_str);
+                        report_errno_and_exit(pfd[1], r);
+                }
+
+                r = loop_write(pfd[1], &count, sizeof(count));
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to send kernel wakeup count to parent: %m");
+                        report_errno_and_exit(pfd[1], r);
+                }
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        pfd[1] = safe_close(pfd[1]);
+
+        siginfo_t si;
+        r = pidref_wait_for_terminate_full(&pidref, SAVE_WAKEUP_COUNT_TIMEOUT_USEC, &si);
+        if (r == -ETIMEDOUT)
+                return log_warning_errno(r, "Reading /sys/power/wakeup_count did not finish within %s, not saving kernel wakeup count.",
+                                         FORMAT_TIMESPAN(SAVE_WAKEUP_COUNT_TIMEOUT_USEC, USEC_PER_SEC));
+        if (r < 0)
+                return log_warning_errno(r, "Failed to wait for child process " PID_FMT ", not saving kernel wakeup count: %m",
+                                         pidref.pid);
+
+        pidref_done(&pidref); /* The child is gone, nothing to kill anymore */
+
+        if (si.si_code == CLD_EXITED && si.si_status == EXIT_SUCCESS) {
+                unsigned count;
+                ssize_t n;
+
+                n = loop_read(pfd[0], &count, sizeof(count), /* do_poll= */ false);
+                if (n < 0)
+                        return log_warning_errno(n, "Failed to read kernel wakeup count from child, ignoring: %m");
+                if (n != sizeof(count))
+                        return log_warning_errno(SYNTHETIC_ERRNO(EPROTO),
+                                                 "Received unexpected amount of bytes (%zi) from child, not saving kernel wakeup count.",
+                                                 n);
+
+                log_debug("Saved kernel wakeup count %u, wakeup events will abort the sleep transition from now on.",
+                          count);
+                *ret_count = count;
+                return 1;
+        }
+
+        r = read_errno(pfd[0]);
+        if (r == -EINVAL) /* The kernel rejects the counter if a wakeup event was registered in between */
+                return 0;
+        if (r >= 0)
+                return log_warning_errno(SYNTHETIC_ERRNO(EPROTO),
+                                         "Child process terminated abnormally, not saving kernel wakeup count.");
+
+        return log_full_errno(IN_SET(r, -ENOENT, -EBUSY) ? LOG_DEBUG : LOG_WARNING, r,
+                              "Failed to save kernel wakeup count, ignoring: %m");
+}
+
+/* Returns 0 if the system slept and woke up again, > 0 if a wakeup event prevented it from going to sleep
+ * at all, < 0 on failure. */
 static int execute(
                 const SleepConfig *sleep_config,
                 SleepOperation main_operation,
                 SleepOperation operation,
-                const char *action) {
+                const char *action,
+                bool use_wakeup_count) {
 
         const char *arguments[] = {
                 NULL,
@@ -257,6 +401,8 @@ static int execute(
         };
 
         _cleanup_close_ int state_fd = -EBADF;
+        bool wakeup_count_saved = false;
+        unsigned saved_wakeup_count = 0;
         int r;
 
         assert(sleep_config);
@@ -308,6 +454,21 @@ static int execute(
                 }
         }
 
+        /* Arm the kernel's wakeup counter right before the hooks so they and the kernel's transition are
+         * covered, without leaving the kernel armed if any setup step above fails. A wakeup event that
+         * already arrived is treated like an immediate wakeup from sleep; other failures are not fatal. */
+        if (use_wakeup_count) {
+                r = save_wakeup_count(&saved_wakeup_count);
+                if (r == 0) {
+                        log_notice("Wakeup event received while preparing sleep operation '%s', not going to sleep.",
+                                   sleep_operation_to_string(operation));
+                        r = 1;
+                        goto fail;
+                }
+
+                wakeup_count_saved = r > 0;
+        }
+
         /* Pass an action string to the call-outs. This is mostly our operation string, except if the
          * hibernate step of s-t-h fails, in which case we communicate that with a separate action. */
         if (!action)
@@ -332,8 +493,14 @@ static int execute(
                    LOG_MESSAGE("Performing sleep operation '%s'...", sleep_operation_to_string(operation)),
                    LOG_ITEM("SLEEP=%s", sleep_operation_to_string(main_operation)));
 
-        r = write_state(state_fd, sleep_config->states[operation]);
-        if (r < 0)
+        r = write_state(state_fd, sleep_config->states[operation], wakeup_count_saved, saved_wakeup_count);
+        if (r > 0)
+                log_struct(LOG_NOTICE,
+                           LOG_MESSAGE_ID(SD_MESSAGE_SLEEP_STOP_STR),
+                           LOG_MESSAGE("Wakeup event received while entering sleep operation '%s', not going to sleep.",
+                                       sleep_operation_to_string(operation)),
+                           LOG_ITEM("SLEEP=%s", sleep_operation_to_string(main_operation)));
+        else if (r < 0)
                 log_struct_errno(LOG_ERR, r,
                                  LOG_MESSAGE_ID(SD_MESSAGE_SLEEP_STOP_STR),
                                  LOG_MESSAGE("Failed to put system to sleep. System resumed again: %m"),
@@ -354,7 +521,7 @@ static int execute(
                         (char **) arguments,
                         /* envp= */ NULL,
                         EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS);
-        if (r >= 0)
+        if (r == 0)
                 return 0;
 
 fail:
@@ -461,9 +628,10 @@ static int custom_timer_suspend(const SleepConfig *sleep_config, SleepOperation 
                 if (timerfd_settime(tfd, 0, &ts, NULL) < 0)
                         return log_error_errno(errno, "Error setting battery estimate timer: %m");
 
-                r = execute(sleep_config, main_operation, SLEEP_SUSPEND, /* action= */ NULL);
+                r = execute(sleep_config, main_operation, SLEEP_SUSPEND, /* action= */ NULL, /* use_wakeup_count= */ true);
                 if (r < 0)
                         return r;
+                bool slept = r == 0;
 
                 r = fd_wait_for_event(tfd, POLLIN, /* timeout= */ 0);
                 if (r < 0)
@@ -486,10 +654,12 @@ static int custom_timer_suspend(const SleepConfig *sleep_config, SleepOperation 
                 }
 
                 usec_t after_timestamp = now(CLOCK_BOOTTIME);
-                log_debug("Attempting to estimate battery discharge rate after wakeup from %s sleep",
-                          FORMAT_TIMESPAN(after_timestamp - before_timestamp, USEC_PER_HOUR));
+                if (!slept)
+                        log_debug("System did not go to sleep, not estimating discharge rate.");
+                else if (after_timestamp != before_timestamp) {
+                        log_debug("Attempting to estimate battery discharge rate after wakeup from %s sleep",
+                                  FORMAT_TIMESPAN(after_timestamp - before_timestamp, USEC_PER_HOUR));
 
-                if (after_timestamp != before_timestamp) {
                         r = estimate_battery_discharge_rate_per_hour(last_capacity, current_capacity, before_timestamp, after_timestamp);
                         if (r < 0)
                                 log_warning_errno(r, "Failed to estimate and update battery discharge rate, ignoring: %m");
@@ -500,11 +670,13 @@ static int custom_timer_suspend(const SleepConfig *sleep_config, SleepOperation 
                         /* Return as manual wakeup done. This also will return in case battery was charged during suspension */
                         return 0;
 
-                r = check_wakeup_type();
-                if (r > 0) {
-                        log_debug("wakeup type is APM timer");
-                        /* system should hibernate */
-                        break;
+                if (slept) {
+                        r = check_wakeup_type();
+                        if (r > 0) {
+                                log_debug("wakeup type is APM timer");
+                                /* system should hibernate */
+                                break;
+                        }
                 }
         }
 
@@ -564,17 +736,18 @@ static int execute_s2h(const SleepConfig *sleep_config, SleepOperation main_oper
                         }
 
                         log_debug("Attempting to suspend...");
-                        r = execute(sleep_config, main_operation, SLEEP_SUSPEND, /* action= */ NULL);
+                        r = execute(sleep_config, main_operation, SLEEP_SUSPEND, /* action= */ NULL, /* use_wakeup_count= */ true);
                         if (r < 0)
                                 return r;
-
-                        r = check_wakeup_type();
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to check hardware wakeup type: %m");
-                        if (r > 0) {
-                                /* APM Timer wakeup - this means the battery alarm triggered, hibernate */
-                                log_debug("Woken by APM Timer (battery low), proceeding to hibernate");
-                                break;
+                        if (r == 0) {
+                                r = check_wakeup_type();
+                                if (r < 0)
+                                        return log_error_errno(r, "Failed to check hardware wakeup type: %m");
+                                if (r > 0) {
+                                        /* APM Timer wakeup - this means the battery alarm triggered, hibernate */
+                                        log_debug("Woken by APM Timer (battery low), proceeding to hibernate");
+                                        break;
+                                }
                         }
 
                         if (tfd >= 0) {
@@ -606,12 +779,16 @@ static int execute_s2h(const SleepConfig *sleep_config, SleepOperation main_oper
         }
         /* For above custom timer, if 1 is returned, system will directly hibernate */
 
+        /* Do not arm /sys/power/wakeup_count for the unattended hibernate transition (or its fallback
+         * suspend): below the battery alarm level every ACPI battery notify registers a wakeup event, which
+         * would abort hibernation or make the kernel's power_down() roll it back and return 0, leaving a
+         * low-battery system awake. */
         log_debug("Attempting to hibernate");
-        r = execute(sleep_config, main_operation, SLEEP_HIBERNATE, /* action= */ NULL);
+        r = execute(sleep_config, main_operation, SLEEP_HIBERNATE, /* action= */ NULL, /* use_wakeup_count= */ false);
         if (r < 0) {
                 log_notice("Couldn't hibernate, will try to suspend again.");
 
-                r = execute(sleep_config, main_operation, SLEEP_SUSPEND, "suspend-after-failed-hibernate");
+                r = execute(sleep_config, main_operation, SLEEP_SUSPEND, "suspend-after-failed-hibernate", /* use_wakeup_count= */ false);
                 if (r < 0)
                         return r;
         }
@@ -662,7 +839,7 @@ static int verb_operate(int argc, char *argv[], uintptr_t data, void *userdata) 
                 break;
 
         case SLEEP_HYBRID_SLEEP:
-                r = execute(sleep_config, operation, SLEEP_HYBRID_SLEEP, /* action= */ NULL);
+                r = execute(sleep_config, operation, SLEEP_HYBRID_SLEEP, /* action= */ NULL, /* use_wakeup_count= */ true);
                 if (r < 0) {
                         /* If we can't hybrid sleep, then let's try to suspend at least. After all, the user
                          * asked us to do both: suspend + hibernate, and it's almost certainly the
@@ -670,13 +847,13 @@ static int verb_operate(int argc, char *argv[], uintptr_t data, void *userdata) 
 
                         log_notice_errno(r, "Couldn't hybrid sleep, will try to suspend instead: %m");
 
-                        r = execute(sleep_config, operation, SLEEP_SUSPEND, "suspend-after-failed-hybrid-sleep");
+                        r = execute(sleep_config, operation, SLEEP_SUSPEND, "suspend-after-failed-hybrid-sleep", /* use_wakeup_count= */ true);
                 }
                 break;
 
         case SLEEP_SUSPEND:
         case SLEEP_HIBERNATE:
-                r = execute(sleep_config, operation, operation, /* action= */ NULL);
+                r = execute(sleep_config, operation, operation, /* action= */ NULL, /* use_wakeup_count= */ true);
                 break;
 
         default:
