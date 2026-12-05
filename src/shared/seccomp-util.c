@@ -1293,6 +1293,42 @@ int seccomp_load_syscall_filter_set_raw(uint32_t default_action, Hashmap* filter
         return 0;
 }
 
+int seccomp_load_syscall_filter_set_from_context(const SyscallFilterContext *ctx) {
+        uint32_t negative_action, default_action, action;
+
+        assert(ctx);
+
+        negative_action = ctx->filter_errno == SECCOMP_ERROR_NUMBER_KILL ? SCMP_ACT_KILL_PROCESS : SCMP_ACT_ERRNO(ctx->filter_errno);
+
+        if (ctx->allow_list) {
+                default_action = negative_action;
+                action = SCMP_ACT_ALLOW;
+        } else {
+                default_action = SCMP_ACT_ALLOW;
+                action = negative_action;
+        }
+
+        return seccomp_load_syscall_filter_set_raw(default_action, ctx->filter, action, /* log_missing= */ false);
+}
+
+int seccomp_load_syscall_filter_log_set_from_context(const SyscallFilterContext *ctx) {
+        uint32_t default_action, action;
+
+        assert(ctx);
+
+        if (ctx->log_allow_list) {
+                /* Log nothing but the ones listed */
+                default_action = SCMP_ACT_ALLOW;
+                action = SCMP_ACT_LOG;
+        } else {
+                /* Log everything but the ones listed */
+                default_action = SCMP_ACT_LOG;
+                action = SCMP_ACT_ALLOW;
+        }
+
+        return seccomp_load_syscall_filter_set_raw(default_action, ctx->log, action, /* log_missing= */ false);
+}
+
 int seccomp_parse_syscall_filter(
                 const char *name,
                 int errno_num,
