@@ -867,7 +867,7 @@ int dhcp6_client_send_message(sd_dhcp6_client *client) {
         return 0;
 }
 
-static usec_t client_timeout_compute_random(usec_t val) {
+usec_t dhcp6_client_timeout_compute_random(usec_t val) {
         return usec_sub_unsigned(val, random_u64_range(val / 10));
 }
 
@@ -934,15 +934,15 @@ static int client_timeout_resend(sd_event_source *s, uint64_t usec, void *userda
                 client->retransmit_count++;
 
         if (client->retransmit_time == 0) {
-                client->retransmit_time = client_timeout_compute_random(init_retransmit_time);
+                client->retransmit_time = dhcp6_client_timeout_compute_random(init_retransmit_time);
 
                 if (client->state == DHCP6_STATE_SOLICITATION)
                         client->retransmit_time += init_retransmit_time / 10;
 
         } else if (client->retransmit_time > max_retransmit_time / 2)
-                client->retransmit_time = client_timeout_compute_random(max_retransmit_time);
+                client->retransmit_time = dhcp6_client_timeout_compute_random(max_retransmit_time);
         else
-                client->retransmit_time += client_timeout_compute_random(client->retransmit_time);
+                client->retransmit_time += dhcp6_client_timeout_compute_random(client->retransmit_time);
 
         log_dhcp6_client(client, "Next retransmission in %s",
                          FORMAT_TIMESPAN(client->retransmit_time, USEC_PER_SEC));
@@ -1087,8 +1087,8 @@ static int client_enter_bound_state(sd_dhcp6_client *client) {
         if (r < 0)
                 goto error;
 
-        lifetime_t2 = client_timeout_compute_random(lifetime_t2);
-        lifetime_t1 = client_timeout_compute_random(MIN(lifetime_t1, lifetime_t2));
+        lifetime_t2 = dhcp6_client_timeout_compute_random(lifetime_t2);
+        lifetime_t1 = dhcp6_client_timeout_compute_random(MIN(lifetime_t1, lifetime_t2));
 
         if (lifetime_t1 == USEC_INFINITY) {
                 log_dhcp6_client(client, "Infinite T1");
