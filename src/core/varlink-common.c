@@ -31,7 +31,8 @@ const char* varlink_error_id_from_bus_error(const sd_bus_error *e) {
                 { BUS_ERROR_SHUTTING_DOWN,              VARLINK_ERROR_UNIT_DBUS_SHUTTING_DOWN },
                 { BUS_ERROR_UNIT_EXISTS,                VARLINK_ERROR_UNIT_UNIT_EXISTS        },
                 { BUS_ERROR_BAD_UNIT_SETTING,           VARLINK_ERROR_UNIT_BAD_SETTING        },
-                { SD_BUS_ERROR_UNIX_PROCESS_ID_UNKNOWN, VARLINK_ERROR_UNIT_PID_UNKNOWN        }
+                { SD_BUS_ERROR_UNIX_PROCESS_ID_UNKNOWN, VARLINK_ERROR_UNIT_PID_UNKNOWN        },
+                { BUS_ERROR_NO_SUCH_PROCESS,            VARLINK_ERROR_UNIT_NO_SUCH_PROCESS    }
         };
 
         if (!sd_bus_error_is_set(e))
