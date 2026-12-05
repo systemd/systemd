@@ -292,6 +292,32 @@ test -s /tmp/core.output
 rm -f /tmp/core.{output,redirected}
 (! "${UNPRIV_CMD[@]}" coredumpctl dump "$CORE_TEST_BIN" >/dev/null)
 
+# A root process that only changes its real UID to an unprivileged user remains dumpable, but its core dump
+# must not be made accessible to that user, neither via the core file nor via the journal.
+TESTUSER_UID="$(id -u testuser)"
+printf '[Coredump]\nStorage=external' >/run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+(
+    ulimit -c unlimited
+    python3 -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-ruid-dump')
+os.setresuid($TESTUSER_UID, 0, 0)
+os.kill(os.getpid(), signal.SIGSEGV)
+"
+) || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-ruid-dump | wc -l) -ge 1 ]]; do sleep 1; done"
+rm -fv /run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+coredumpctl info COREDUMP_COMM=test-ruid-dump
+assert_eq "$(coredumpctl -1 --field=COREDUMP_UID COREDUMP_COMM=test-ruid-dump)" "$TESTUSER_UID"
+RUID_CORE="$(coredumpctl -1 --field=COREDUMP_FILENAME COREDUMP_COMM=test-ruid-dump)"
+test -s "$RUID_CORE"
+(! "${UNPRIV_CMD[@]}" cat "$RUID_CORE" >/dev/null)
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-ruid-dump)
+(! "${UNPRIV_CMD[@]}" coredumpctl dump COREDUMP_COMM=test-ruid-dump >/dev/null)
+
 # --backtrace mode
 # Pass one of the existing journal coredump records to systemd-coredump.
 # Use our PID as the source to be able to create a PIDFD and to make matching easier.
