@@ -118,6 +118,41 @@ testcase_basic() {
     echo "$unsupported_service" | grep -F "context.Service.Restart"
 }
 
+testcase_service_timeout() {
+    setup
+
+    local fragment
+
+    # Service.TimeoutStartUSec round-trips into the reply, systemctl show and the transient fragment
+    defer_transient_cleanup varlink-transient-timeout.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-timeout.service","Service":{"Type":"oneshot","RemainAfterExit":true,"TimeoutStartUSec":90000000,"ExecStart":[{"path":"/bin/true"}]}}}')
+    echo "$result" | jq -e '.context.Service.TimeoutStartUSec == 90000000'
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-timeout.service; do sleep 0.5; done'
+    systemctl show -P TimeoutStartUSec varlink-transient-timeout.service | grep '^1min 30s$' >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-timeout.service)
+    test -r "$fragment"
+    grep '^TimeoutStartSec=1min 30s$' "$fragment" >/dev/null
+
+    # A oneshot has no start timeout unless one is configured explicitly, so this only times out if
+    # the setting is honoured as such
+    defer_transient_cleanup varlink-transient-timeout-hit.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-timeout-hit.service","Service":{"Type":"oneshot","TimeoutStartUSec":1000000,"ExecStart":[{"path":"/usr/bin/sleep","arguments":["/usr/bin/sleep","infinity"]}]}}}' >/dev/null
+    timeout 30 bash -c 'until systemctl show -P Result varlink-transient-timeout-hit.service | grep -Fx timeout >/dev/null; do sleep 0.5; done'
+
+    # UINT64_MAX and 0 both disable the timeout. Use Type=simple, which otherwise gets the default
+    # start timeout, unlike a oneshot.
+    local value
+    for value in 18446744073709551615 0; do
+        defer_transient_cleanup "varlink-transient-timeout-$value.service"
+        varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+            '{"context":{"ID":"varlink-transient-timeout-'"$value"'.service","Service":{"Type":"simple","TimeoutStartUSec":'"$value"',"ExecStart":[{"path":"/usr/bin/sleep","arguments":["/usr/bin/sleep","infinity"]}]}}}' >/dev/null
+        timeout 30 bash -c "until systemctl is-active varlink-transient-timeout-$value.service; do sleep 0.5; done"
+        systemctl show -P TimeoutStartUSec "varlink-transient-timeout-$value.service" | grep '^infinity$' >/dev/null
+    done
+}
+
 testcase_nullable() {
     setup
 
