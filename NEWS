@@ -886,7 +886,7 @@ CHANGES WITH 263 in spe:
           firmware directly, once only). This is very similar to the
           pre-existing "efi" stanza which chainloads the specified EFI
           variable, but ensures that the TPM event log is reset and thus does
-          not show systemd-boot's own measurements. Previusly this mechanism
+          not show systemd-boot's own measurements. Previously this mechanism
           has been available specifically to invoke Windows installations, but
           has been generalized now.
 
