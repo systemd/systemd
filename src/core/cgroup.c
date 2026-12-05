@@ -3191,6 +3191,32 @@ static void unit_add_to_cgroup_oom_queue(Unit *u) {
                 log_error_errno(r, "Failed to enable cgroup oom event source: %m");
 }
 
+static bool unit_cgroup_freezer_in_progress(Unit *u, CGroupRuntime *crt) {
+        _cleanup_free_ char *v = NULL;
+        int r;
+
+        assert(u);
+        assert(crt);
+        assert(crt->cgroup_path);
+
+        /* The kernel hasn't reached the state we asked for yet. This doesn't necessarily mean the operation
+         * was canceled: cgroup.events may have been re-read because of an unrelated event (e.g. a change of
+         * "populated"), or on daemon reload, while the kernel is still busy. If cgroup.freeze still has the
+         * value we wrote, the operation is still in progress, and we should keep waiting for the kernel. */
+
+        r = cg_get_attribute(crt->cgroup_path, "cgroup.freeze", &v);
+        if (r < 0) {
+                log_unit_debug_errno(u, r, "Failed to read cgroup.freeze, assuming freezer operation is finished: %m");
+                return false;
+        }
+
+        if (!streq(v, one_zero(freezer_state_objective(u->freezer_state) == FREEZER_FROZEN)))
+                return false;
+
+        log_unit_debug(u, "Freezer operation still in progress, waiting.");
+        return true;
+}
+
 static int unit_check_cgroup_events(Unit *u) {
         char *values[2] = {};
         int r;
@@ -3220,8 +3246,13 @@ static int unit_check_cgroup_events(Unit *u) {
         /* Disregard freezer state changes due to operations not initiated by us.
          * See: https://github.com/systemd/systemd/pull/13512/files#r416469963 and
          *      https://github.com/systemd/systemd/pull/13512#issuecomment-573007207 */
-        if (IN_SET(u->freezer_state, FREEZER_FREEZING, FREEZER_FREEZING_BY_PARENT, FREEZER_THAWING))
-                unit_freezer_complete(u, streq(values[1], "0") ? FREEZER_RUNNING : FREEZER_FROZEN);
+        if (IN_SET(u->freezer_state, FREEZER_FREEZING, FREEZER_FREEZING_BY_PARENT, FREEZER_THAWING)) {
+                FreezerState kernel = streq(values[1], "0") ? FREEZER_RUNNING : FREEZER_FROZEN;
+
+                if (kernel == freezer_state_objective(u->freezer_state) ||
+                    !unit_cgroup_freezer_in_progress(u, crt))
+                        unit_freezer_complete(u, kernel);
+        }
 
         free_many_charp(values, ELEMENTSOF(values));
         return 0;
