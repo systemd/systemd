@@ -43,3 +43,5 @@ int pty_broker_enroll_pty(
                 bool allow_interactive_auth,
                 int *ret_monitor_fd,
                 char **ret_name);
+
+int pty_broker_hang_up_pty(RuntimeScope scope, const char *name);
