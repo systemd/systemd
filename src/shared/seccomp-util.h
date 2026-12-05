@@ -94,8 +94,18 @@ int seccomp_add_syscall_filter_item(
                 bool log_missing,
                 char ***added);
 
+typedef struct SyscallFilterContext {
+        Hashmap *filter;
+        int filter_errno;
+        bool allow_list;
+        Hashmap *log;
+        bool log_allow_list; /* Log listed system calls */
+} SyscallFilterContext;
+
 int seccomp_load_syscall_filter_set(uint32_t default_action, const SyscallFilterSet *set, uint32_t action, bool log_missing);
 int seccomp_load_syscall_filter_set_raw(uint32_t default_action, Hashmap *filter, uint32_t action, bool log_missing);
+int seccomp_load_syscall_filter_set_from_context(const SyscallFilterContext *ctx, Hashmap *filter, bool log_missing);
+int seccomp_load_syscall_filter_log_set_from_context(const SyscallFilterContext *ctx, Hashmap *filter, bool log_missing);
 
 typedef enum SeccompParseFlags {
         SECCOMP_PARSE_INVERT     = 1 << 0,
