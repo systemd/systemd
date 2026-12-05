@@ -503,25 +503,23 @@ static int dhcp6_lease_add_dnr(sd_dhcp6_lease *lease, const uint8_t *optval, siz
         if (!res.addrs)
                 return -ENOMEM;
 
-        size_t n = 0;
         for (size_t i = 0; i < n_addrs; i++) {
                 union in_addr_union addr = {.in6 = addrs[i]};
                 /* RFC9463 § 4.2: the client MUST silently discard multicast and host loopback addresses */
                 if (in_addr_is_multicast(AF_INET6, &addr) ||
                     in_addr_is_localhost(AF_INET6, &addr))
                         continue;
-                res.addrs[n++] = addr;
+                res.addrs[res.n_addrs++] = addr;
         }
-        if (n == 0)
+        if (res.n_addrs == 0)
                 return 0;
-        res.n_addrs = n;
         res.family = AF_INET6;
 
         /* svc params */
         r = dnr_parse_svc_params(optval + offset, optlen-offset, &res);
         if (r < 0)
                 return r;
-        if (r == 0) /* No supported transport: discard this instance, but keep the lease. */
+        if (r == 0) /* Unusable or incompatible record: discard this instance, but keep the lease. */
                 return 0;
 
         /* Append this resolver */

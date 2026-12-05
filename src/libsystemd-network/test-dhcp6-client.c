@@ -724,7 +724,7 @@ TEST(client_parse_message_issue_45206) {
                 0x00, 0x10, /* address list length */
                 DNR_ADDR_BYTES,
                 DNR_ALPN_DOT_BYTES,
-                0x00, 0x00, 0x00, 0x02, 0xff, 0xa4, /* mandatory=key65444 */
+                0x00, 0x00, 0x00, 0x02, 0x00, 0x01, /* mandatory=alpn: supported, so only the order check can reject */
         };
 
         /* A valid DNR is installed. */
