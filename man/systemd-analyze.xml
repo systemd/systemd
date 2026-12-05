@@ -1300,7 +1300,11 @@ io.systemd.credential:vmm.notify_socket=vsock-stream:2:254570042
       <para>Shows a list of Computer Hardware IDs (CHIDs) of the local system. These IDs identify the
       system's computer hardware, based on SMBIOS data. See <ulink
       url="https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/using-chids">Using Computer
-      Hardware IDs (CHIDs)</ulink> for details about CHIDs.</para>
+      Hardware IDs (CHIDs)</ulink> for details about CHIDs. In addition to the standard CHIDs
+      (<literal>0</literal> through <literal>14</literal>), non-standard extensions include panel EDID
+      (<literal>ext0</literal> through <literal>ext2</literal>) and SMBIOS Type 4 processor part number
+      (<literal>ext3</literal> through <literal>ext7</literal>, which require permission to read
+      <filename>/sys/firmware/dmi/entries/4-0/raw</filename>).</para>
 
       <example>
         <title>Example output</title>
