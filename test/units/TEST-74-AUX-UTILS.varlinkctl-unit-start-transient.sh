@@ -499,6 +499,33 @@ testcase_exec_sandbox() {
     timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-sandbox-live.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
     systemctl show -P Result varlink-transient-sandbox-live.service | grep '^success$' >/dev/null
     test ! -e /usr/varlink-sandbox-canary
+
+    # Exec.ReadWritePaths allow-lists a path below ProtectSystem=strict. Entries are normalized, "-"
+    # makes a missing path non-fatal, and the fragment quotes each entry.
+    local rw_dir
+    rw_dir=$(mktemp -d /var/lib/varlink-rw.XXXXXX)
+    defer_transient_cleanup varlink-transient-rw.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        "$(jq -cn --arg d "$rw_dir" \
+              '{context:{ID:"varlink-transient-rw.service",
+                         Exec:{ProtectSystem:"strict",ReadWritePaths:[($d + "//"),"-/run/varlink-rw//missing/"]},
+                         Service:{Type:"oneshot",RemainAfterExit:true,
+                                  ExecStart:[{path:"/bin/sh",arguments:["/bin/sh","-c",("touch " + $d + "/ok && ! touch /var/lib/varlink-rw-canary")]}]}}}')")
+    echo "$result" | jq --arg d "$rw_dir" -e '.context.Exec.ReadWritePaths == [$d, "-/run/varlink-rw/missing"]'
+    timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-rw.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
+    systemctl show -P Result varlink-transient-rw.service | grep '^success$' >/dev/null
+    test -e "$rw_dir/ok"
+    test ! -e /var/lib/varlink-rw-canary
+    fragment=$(systemctl show -P FragmentPath varlink-transient-rw.service)
+    grep -Fx "ReadWritePaths=\"$rw_dir\" \"-/run/varlink-rw/missing\"" "$fragment" >/dev/null
+    rm -rf "$rw_dir"
+
+    # An empty list resets the setting
+    defer_transient_cleanup varlink-transient-rw-reset.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-rw-reset.service","Exec":{"ReadWritePaths":[]},"Service":{"Type":"oneshot","RemainAfterExit":true,"ExecStart":[{"path":"/bin/true"}]}}}' >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-rw-reset.service)
+    grep '^ReadWritePaths=$' "$fragment" >/dev/null
 }
 
 testcase_kill_properties() {
@@ -1053,6 +1080,11 @@ testcase_exec_apply_error_paths() {
     expect_invalid_parameter \
         '{"context":{"ID":"varlink-transient-wd-bad-nice.service","Exec":{"WorkingDirectory":{"path":"/tmp"},"Nice":100}}}' \
         "context.Exec.Nice"
+
+    defer_transient_cleanup varlink-transient-rw-relative.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-rw-relative.service","Exec":{"ReadWritePaths":["/ok","-+relative"]}}}' \
+        "context.Exec.ReadWritePaths"
 }
 
 testcase_validation() {
