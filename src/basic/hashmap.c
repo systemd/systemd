@@ -354,7 +354,7 @@ static unsigned base_bucket_hash(HashmapBase *h, const void *p) {
          * difference does not matter. */
         if (h->hash_ops->hash == trivial_hash_func)
                 hash = siphash24_uint64((uintptr_t) p, hash_key(h));
-        else if (h->hash_ops->hash == (hash_func_t) uint64_hash_func)
+        else if (h->hash_ops->hash == uint64_hash_func)
                 hash = siphash24_uint64(*(const uint64_t*) p, hash_key(h));
         else {
                 siphash24_init(&state, hash_key(h));
@@ -2203,16 +2203,15 @@ bool set_fnmatch(Set *include_patterns, Set *exclude_patterns, const char *needl
         return set_fnmatch_one(include_patterns, needle);
 }
 
-static int hashmap_entry_compare(
-                struct hashmap_base_entry * const *a,
-                struct hashmap_base_entry * const *b,
-                compare_func_t compare) {
+static int hashmap_entry_compare(const void *a, const void *b, void *userdata) {
+        const struct hashmap_base_entry * const *ea = a, * const *eb = b;
+        const compare_func_t *compare = userdata;
 
-        assert(a && *a);
-        assert(b && *b);
-        assert(compare);
+        assert(ea && *ea);
+        assert(eb && *eb);
+        assert(compare && *compare);
 
-        return compare((*a)->key, (*b)->key);
+        return (*compare)((*ea)->key, (*eb)->key);
 }
 
 static int _hashmap_dump_entries_sorted(
@@ -2245,8 +2244,8 @@ static int _hashmap_dump_entries_sorted(
         assert(n == _hashmap_size(h));
         entries[n] = NULL;
 
-        typesafe_qsort_r((struct hashmap_base_entry**) entries, n,
-                         hashmap_entry_compare, h->hash_ops->compare);
+        compare_func_t compare = h->hash_ops->compare;
+        qsort_r_safe(entries, n, sizeof(entries[0]), hashmap_entry_compare, &compare);
 
         *ret = TAKE_PTR(entries);
         *ret_n = n;
