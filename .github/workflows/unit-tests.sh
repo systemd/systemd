@@ -86,11 +86,6 @@ for phase in "${PHASES[@]}"; do
             apt-get -y build-dep systemd ${CROSS_ARCH:+--host-architecture=$CROSS_ARCH}
             apt-get -y install "${ADDITIONAL_DEPS[@]}"
 
-            if [[ "$CROSS_ARCH" == armhf ]] && ! /lib/ld-linux-armhf.so.3 --version >/dev/null; then
-                echo >&2 "Cannot run armhf unit tests: this runner cannot execute 32-bit ARM binaries."
-                exit 1
-            fi
-
             pip3 install -r .github/workflows/requirements.txt --require-hashes --break-system-packages
 
             # Make sure the build dir is accessible even when drop privileges, otherwise the unprivileged
@@ -103,6 +98,11 @@ for phase in "${PHASES[@]}"; do
             bpftool_dir=$(dirname "$(find /usr/lib/linux-tools/ /usr/lib/linux-tools-* -name 'bpftool' -perm /u=x 2>/dev/null | sort -r | head -n1)")
             if [ -n "$bpftool_dir" ]; then
                 export PATH="$bpftool_dir:$PATH"
+            fi
+
+            if [[ "$CROSS_ARCH" == armhf ]] && ! /lib/ld-linux-armhf.so.3 --version >/dev/null; then
+                echo "::warning::Cannot run armhf unit tests: this runner cannot execute 32-bit ARM binaries, skipping."
+                exit 0
             fi
 
             if [[ "$phase" =~ ^RUN_CLANG ]]; then
@@ -161,6 +161,11 @@ for phase in "${PHASES[@]}"; do
             bpftool_dir=$(dirname "$(find /usr/lib/linux-tools/ /usr/lib/linux-tools-* -name 'bpftool' -perm /u=x 2>/dev/null | sort -r | head -n1)")
             if [ -n "$bpftool_dir" ]; then
                 export PATH="$bpftool_dir:$PATH"
+            fi
+
+            if [[ "$CROSS_ARCH" == armhf ]] && ! /lib/ld-linux-armhf.so.3 --version >/dev/null; then
+                echo "::warning::Cannot run armhf unit tests: this runner cannot execute 32-bit ARM binaries, skipping."
+                exit 0
             fi
 
             MESON_ARGS=(--optimization=1)
