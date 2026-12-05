@@ -993,14 +993,16 @@ TEST(dnr) {
 
         dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
 
-        /* mandatory list not in increasing order: malformed */
+        /* mandatory list not in increasing order: malformed. port is present so only the order
+         * check can reject the record. */
         static uint8_t mand_order[] = {
-                0, 41,
+                0, 47,
                 0, 8,
                 17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
                 4, 192, 0, 2, 8,
                 0, 0, 0, 4, 0, 3, 0, 1,
                 0, 1, 0, 4, 3, 'd', 'o', 't',
+                0, 3, 0, 2, 0, 53,
         };
         ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_order), mand_order));
         ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
@@ -1032,6 +1034,20 @@ TEST(dnr) {
                 0, 1, 0, 4, 3, 'd', 'o', 't',
         };
         ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_absent), mand_absent));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory with an odd value length: malformed */
+        static uint8_t mand_odd[] = {
+                0, 40,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 3, 0, 1, 1,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_odd), mand_odd));
         ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
 }
 

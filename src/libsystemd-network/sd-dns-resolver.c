@@ -199,7 +199,8 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
         _cleanup_free_ char *dohpath = NULL;
         bool alpn = false;
         bool unsupported_mandatory = false;
-        uint16_t mandatory_supported = 0, seen_supported = 0;
+        _cleanup_free_ uint16_t *listed = NULL, *seen = NULL;
+        size_t n_listed = 0, n_seen = 0;
 
         int lastkey = -1; /* sentinel: key 0 (mandatory) is a valid first key */
         while (offset < len) {
@@ -219,7 +220,9 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
                 if (offset + plen > len)
                         return -EBADMSG;
 
-                seen_supported |= dnr_svc_param_supported_mask(key);
+                if (!GREEDY_REALLOC(seen, n_seen + 1))
+                        return -ENOMEM;
+                seen[n_seen++] = key;
 
                 switch (key) {
                 case DNS_SVC_PARAM_KEY_MANDATORY: {
@@ -237,10 +240,11 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
                                         return -EBADMSG;
                                 last = mkey;
 
-                                uint16_t m = dnr_svc_param_supported_mask(mkey);
-                                if (m)
-                                        mandatory_supported |= m;
-                                else
+                                if (!GREEDY_REALLOC(listed, n_listed + 1))
+                                        return -ENOMEM;
+                                listed[n_listed++] = mkey;
+
+                                if (!dnr_svc_param_supported_mask(mkey))
                                         unsupported_mandatory = true;
                         }
                         break;
@@ -306,13 +310,20 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
         if (offset != len)
                 return -EBADMSG;
 
+        /* RFC9460 § 2.4.3: every key listed in "mandatory" MUST also appear in the SvcParams,
+         * whether we support it or not. Search per key so this stays independent of the list order. */
+        for (size_t i = 0; i < n_listed; i++) {
+                size_t j;
+                for (j = 0; j < n_seen; j++)
+                        if (seen[j] == listed[i])
+                                break;
+                if (j == n_seen)
+                        return -EBADMSG;
+        }
+
         /* RFC9460 § 8: incompatible records are ignored, not treated as malformed. */
         if (unsupported_mandatory)
                 return 0;
-
-        /* RFC9460 § 2.4.3: keys listed in "mandatory" MUST also appear in the SvcParams. */
-        if (mandatory_supported & ~seen_supported)
-                return -EBADMSG;
 
         /* DNR cannot be used without alpn */
         if (!alpn)
