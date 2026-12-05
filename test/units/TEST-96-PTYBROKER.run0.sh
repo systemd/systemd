@@ -8,6 +8,7 @@ set -o pipefail
 
 at_exit() {
     set +e
+    systemctl stop pty96-run0-outside.scope
     systemctl start systemd-ptybrokerd.socket
     rm -f /tmp/pty96-run0-*
 }
@@ -52,10 +53,26 @@ exit 7
 SHELLEOF
 chmod +x /tmp/pty96-run0-shell-dbus
 
+# A shell that leaves a process behind outside of its unit, which keeps the pty open. run0 must not wait
+# for it to go away. Run it in its own session right from the start, as it would otherwise get SIGHUP when
+# the shell, being the session leader, exits, possibly even before systemd-run executed the command. Wait
+# for the scope to be up, as the process would be killed with the shell's unit otherwise.
+cat >/tmp/pty96-run0-shell-outside <<'SHELLEOF'
+#!/usr/bin/env bash
+set -eux
+setsid systemd-run --scope --unit=pty96-run0-outside sleep infinity &
+timeout 30 bash -c 'until systemctl is-active pty96-run0-outside.scope >/dev/null; do sleep .1; done'
+echo pty96-forwarded
+touch /tmp/pty96-run0-ok
+exit 7
+SHELLEOF
+chmod +x /tmp/pty96-run0-shell-outside
+
 run0_test() {
     local option=$1 shell=$2 output rc=0
 
-    output=$(script -qec "run0 ${option} --setenv=SHELL=${shell}" /dev/null </dev/null) || rc=$?
+    # Bounded, so that a hang fails right here rather than at the global test timeout
+    output=$(timeout 60 script -qec "run0 ${option} --setenv=SHELL=${shell}" /dev/null </dev/null) || rc=$?
     [[ "$rc" == 7 ]]
     [[ "$output" == *pty96-forwarded* ]]
     test -e /tmp/pty96-run0-ok
@@ -65,6 +82,8 @@ run0_test() {
 # run0 defaults to --pty-late unless --no-ask-password is specified.
 run0_test "" /tmp/pty96-run0-shell
 run0_test --pty /tmp/pty96-run0-shell
+run0_test "" /tmp/pty96-run0-shell-outside
+systemctl stop pty96-run0-outside.scope
 
 # When the broker is not available run0 must fall back to the D-Bus code path. Stop
 # systemd-ptybrokerd.socket and .service to simulate that.
