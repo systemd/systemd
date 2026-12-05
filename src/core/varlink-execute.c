@@ -1046,6 +1046,7 @@ struct TransientExecContextParameters {
         const char *group;
         char **supplementary_groups;
         char **log_extra_fields;
+        char **read_write_paths;
         bool io_uring_filter_set;
         bool io_uring_filter_allow_list;
         char **io_uring_filter;
@@ -1126,6 +1127,7 @@ TransientExecContextParameters* transient_exec_context_parameters_free(Transient
         strv_free(p->environment);
         strv_free(p->supplementary_groups);
         strv_free(p->log_extra_fields);
+        strv_free(p->read_write_paths);
         strv_free(p->io_uring_filter);
         transient_set_credential_array_free(p->set_credentials, p->n_set_credentials);
         transient_set_credential_array_free(p->set_credentials_encrypted, p->n_set_credentials_encrypted);
@@ -1372,6 +1374,44 @@ static int apply_exec_log_extra_fields(Unit *u, ExecContext *c, TransientExecCon
         }
 
         return 0;
+}
+
+static int apply_exec_read_write_paths(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        int r;
+
+        assert(c);
+        assert(p);
+
+        if (!p->read_write_paths)
+                return 0;
+
+        if (strv_isempty(p->read_write_paths)) {
+                c->read_write_paths = strv_free(c->read_write_paths);
+                unit_write_setting(u, UNIT_RUNTIME|UNIT_PRIVATE, "ReadWritePaths", "ReadWritePaths=");
+                return 1;
+        }
+
+        /* Same rules as the D-Bus property: optional "-" and "+" prefixes, then an absolute path. */
+        STRV_FOREACH(i, p->read_write_paths) {
+                char *path = *i + (**i == '-');
+
+                path += *path == '+';
+                if (!path_is_absolute(path))
+                        return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid ReadWritePaths= entry: %s", *i);
+
+                path_simplify(path);
+        }
+
+        _cleanup_free_ char *joined = unit_concat_strv(p->read_write_paths, UNIT_ESCAPE_SPECIFIERS);
+        if (!joined)
+                return -ENOMEM;
+
+        r = strv_extend_strv(&c->read_write_paths, p->read_write_paths, /* filter_duplicates= */ true);
+        if (r < 0)
+                return r;
+
+        unit_write_settingf(u, UNIT_RUNTIME|UNIT_PRIVATE, "ReadWritePaths", "ReadWritePaths=%s", joined);
+        return 1;
 }
 
 static int apply_exec_nice(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
@@ -1687,6 +1727,7 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_SETTABLE     ("Nice",                   nice,                      SD_JSON_VARIANT_INTEGER),
         EXEC_PROPERTY_ENUM         ("ProtectSystem",          protect_system, dispatch_protect_system),
         EXEC_PROPERTY_ENUM         ("ProtectHome",            protect_home,   dispatch_protect_home),
+        EXEC_PROPERTY_STRV         ("ReadWritePaths",         read_write_paths),
         EXEC_PROPERTY_ENUM         ("PrivateTmp",             private_tmp,    dispatch_private_tmp),
         EXEC_PROPERTY_YES_NO_STRING("PrivateNetwork",         private_network),
         EXEC_PROPERTY_STRING       ("NetworkNamespacePath",   network_namespace_path),

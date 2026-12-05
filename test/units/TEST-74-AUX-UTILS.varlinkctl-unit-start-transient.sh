@@ -118,6 +118,37 @@ testcase_basic() {
     echo "$unsupported_service" | grep -F "context.Service.Restart"
 }
 
+testcase_service_timeout() {
+    setup
+
+    local fragment
+
+    # Service.TimeoutStartUSec round-trips into the reply, systemctl show and the transient fragment
+    defer_transient_cleanup varlink-transient-timeout.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-timeout.service","Service":{"Type":"oneshot","RemainAfterExit":true,"TimeoutStartUSec":90000000,"ExecStart":[{"path":"/bin/true"}]}}}')
+    echo "$result" | jq -e '.context.Service.TimeoutStartUSec == 90000000'
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-timeout.service; do sleep 0.5; done'
+    systemctl show -P TimeoutStartUSec varlink-transient-timeout.service | grep '^1min 30s$' >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-timeout.service)
+    test -r "$fragment"
+    grep '^TimeoutStartSec=1min 30s$' "$fragment" >/dev/null
+
+    # A oneshot has no start timeout unless one is configured explicitly, so this only times out if
+    # the setting is honoured as such
+    defer_transient_cleanup varlink-transient-timeout-hit.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-timeout-hit.service","Service":{"Type":"oneshot","TimeoutStartUSec":1000000,"ExecStart":[{"path":"/usr/bin/sleep","arguments":["/usr/bin/sleep","infinity"]}]}}}' >/dev/null
+    timeout 30 bash -c 'until systemctl show -P Result varlink-transient-timeout-hit.service | grep -Fx timeout >/dev/null; do sleep 0.5; done'
+
+    # UINT64_MAX disables the timeout
+    defer_transient_cleanup varlink-transient-timeout-infinity.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-timeout-infinity.service","Service":{"Type":"oneshot","RemainAfterExit":true,"TimeoutStartUSec":18446744073709551615,"ExecStart":[{"path":"/bin/true"}]}}}' >/dev/null
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-timeout-infinity.service; do sleep 0.5; done'
+    systemctl show -P TimeoutStartUSec varlink-transient-timeout-infinity.service | grep '^infinity$' >/dev/null
+}
+
 testcase_nullable() {
     setup
 
@@ -468,6 +499,33 @@ testcase_exec_sandbox() {
     timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-sandbox-live.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
     systemctl show -P Result varlink-transient-sandbox-live.service | grep '^success$' >/dev/null
     test ! -e /usr/varlink-sandbox-canary
+
+    # Exec.ReadWritePaths allow-lists a path below ProtectSystem=strict. Entries are normalized, "-"
+    # makes a missing path non-fatal, and the fragment quotes each entry.
+    local rw_dir
+    rw_dir=$(mktemp -d /var/lib/varlink-rw.XXXXXX)
+    defer_transient_cleanup varlink-transient-rw.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        "$(jq -cn --arg d "$rw_dir" \
+              '{context:{ID:"varlink-transient-rw.service",
+                         Exec:{ProtectSystem:"strict",ReadWritePaths:[($d + "//"),"-/run/varlink-rw//missing/"]},
+                         Service:{Type:"oneshot",RemainAfterExit:true,
+                                  ExecStart:[{path:"/bin/sh",arguments:["/bin/sh","-c",("touch " + $d + "/ok && ! touch /var/lib/varlink-rw-canary")]}]}}}')")
+    echo "$result" | jq --arg d "$rw_dir" -e '.context.Exec.ReadWritePaths == [$d, "-/run/varlink-rw/missing"]'
+    timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-rw.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
+    systemctl show -P Result varlink-transient-rw.service | grep '^success$' >/dev/null
+    test -e "$rw_dir/ok"
+    test ! -e /var/lib/varlink-rw-canary
+    fragment=$(systemctl show -P FragmentPath varlink-transient-rw.service)
+    grep -Fx "ReadWritePaths=\"$rw_dir\" \"-/run/varlink-rw/missing\"" "$fragment" >/dev/null
+    rm -rf "$rw_dir"
+
+    # An empty list resets the setting
+    defer_transient_cleanup varlink-transient-rw-reset.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-rw-reset.service","Exec":{"ReadWritePaths":[]},"Service":{"Type":"oneshot","RemainAfterExit":true,"ExecStart":[{"path":"/bin/true"}]}}}' >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-rw-reset.service)
+    grep '^ReadWritePaths=$' "$fragment" >/dev/null
 }
 
 testcase_kill_properties() {
@@ -1022,6 +1080,11 @@ testcase_exec_apply_error_paths() {
     expect_invalid_parameter \
         '{"context":{"ID":"varlink-transient-wd-bad-nice.service","Exec":{"WorkingDirectory":{"path":"/tmp"},"Nice":100}}}' \
         "context.Exec.Nice"
+
+    defer_transient_cleanup varlink-transient-rw-relative.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-rw-relative.service","Exec":{"ReadWritePaths":["/ok","-+relative"]}}}' \
+        "context.Exec.ReadWritePaths"
 }
 
 testcase_validation() {
