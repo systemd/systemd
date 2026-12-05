@@ -488,8 +488,8 @@ bool exec_context_has_address_families(const ExecContext *c) {
 bool exec_context_has_syscall_filters(const ExecContext *c) {
         assert(c);
 
-        return c->syscall_allow_list ||
-                !hashmap_isempty(c->syscall_filter);
+        return c->syscall_filter_context.allow_list ||
+                !hashmap_isempty(c->syscall_filter_context.filter);
 }
 
 int exec_spawn(
@@ -676,7 +676,7 @@ void exec_context_init(ExecContext *c) {
                 .delegate_namespaces = NAMESPACE_FLAGS_INITIAL,
                 .log_level_max = -1,
 #if HAVE_SECCOMP
-                .syscall_errno = SECCOMP_ERROR_NUMBER_KILL,
+                .syscall_filter_context.filter_errno = SECCOMP_ERROR_NUMBER_KILL,
 #endif
                 .tty_rows = UINT_MAX,
                 .tty_cols = UINT_MAX,
@@ -761,9 +761,9 @@ void exec_context_done(ExecContext *c) {
 
         c->restrict_filesystems = set_free(c->restrict_filesystems);
 
-        c->syscall_filter = hashmap_free(c->syscall_filter);
+        c->syscall_filter_context.filter = hashmap_free(c->syscall_filter_context.filter);
         c->syscall_archs = set_free(c->syscall_archs);
-        c->syscall_log = hashmap_free(c->syscall_log);
+        c->syscall_filter_context.log = hashmap_free(c->syscall_filter_context.log);
         c->address_families = set_free(c->address_families);
         c->io_uring_filter = set_free(c->io_uring_filter);
 
@@ -1614,19 +1614,19 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                 "%sLockPersonality: %s\n",
                 prefix, yes_no(c->lock_personality));
 
-        if (c->syscall_filter) {
+        if (c->syscall_filter_context.filter) {
                 fprintf(f,
                         "%sSystemCallFilter: ",
                         prefix);
 
-                if (!c->syscall_allow_list)
+                if (!c->syscall_filter_context.allow_list)
                         fputc('~', f);
 
 #if HAVE_SECCOMP
                 if (dlopen_libseccomp(LOG_DEBUG) >= 0) {
                         void *id, *val;
                         bool first = true;
-                        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter) {
+                        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter_context.filter) {
                                 _cleanup_free_ char *name = NULL;
                                 const char *errno_name = NULL;
                                 int num = PTR_TO_INT(val);
@@ -1701,15 +1701,15 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                         "%sNetworkNamespacePath: %s\n",
                         prefix, c->network_namespace_path);
 
-        if (c->syscall_errno > 0) {
+        if (c->syscall_filter_context.filter_errno > 0) {
                 fprintf(f, "%sSystemCallErrorNumber: ", prefix);
 
 #if HAVE_SECCOMP
-                const char *errno_name = seccomp_errno_or_action_to_string(c->syscall_errno);
+                const char *errno_name = seccomp_errno_or_action_to_string(c->syscall_filter_context.filter_errno);
                 if (errno_name)
                         fputs(errno_name, f);
                 else
-                        fprintf(f, "%d", c->syscall_errno);
+                        fprintf(f, "%d", c->syscall_filter_context.filter_errno);
 #endif
                 fputc('\n', f);
         }
@@ -2056,13 +2056,13 @@ char** exec_context_get_syscall_filter(const ExecContext *c) {
                 return strv_new(NULL);
 
         void *id, *val;
-        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter) {
+        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter_context.filter) {
                 _cleanup_free_ char *name = NULL;
                 const char *e = NULL;
                 char *s;
                 int num = PTR_TO_INT(val);
 
-                if (c->syscall_allow_list && num >= 0)
+                if (c->syscall_filter_context.allow_list && num >= 0)
                         /* syscall with num >= 0 in allow-list is denied. */
                         continue;
 
@@ -2125,7 +2125,7 @@ char** exec_context_get_syscall_log(const ExecContext *c) {
                 return strv_new(NULL);
 
         void *id, *val;
-        HASHMAP_FOREACH_KEY(val, id, c->syscall_log) {
+        HASHMAP_FOREACH_KEY(val, id, c->syscall_filter_context.log) {
                 char *name = NULL;
 
                 name = sym_seccomp_syscall_resolve_num_arch(SCMP_ARCH_NATIVE, PTR_TO_INT(id) - 1);

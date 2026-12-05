@@ -15,6 +15,7 @@
 #include "numa-util.h"
 #include "ratelimit.h"
 #include "rlimit-util.h"
+#include "seccomp-util.h"
 #include "time-util.h"
 
 #define EXEC_STDIN_DATA_MAX (64U*1024U*1024U)
@@ -373,13 +374,8 @@ typedef struct ExecContext {
         Set *restrict_filesystems;
         bool restrict_filesystems_allow_list:1;
 
-        Hashmap *syscall_filter;
+        SyscallFilterContext syscall_filter_context;
         Set *syscall_archs;
-        int syscall_errno;
-        bool syscall_allow_list:1;
-
-        Hashmap *syscall_log;
-        bool syscall_log_allow_list:1; /* Log listed system calls */
 
         bool address_families_allow_list:1;
         Set *address_families;
