@@ -149,6 +149,12 @@ static int netdev_bridge_post_create_message(NetDev *netdev, sd_netlink_message 
                 SET_FLAG(bm.optval, 1 << BR_BOOLOPT_NO_LL_LEARN, !b->linklocal_learn);
         }
 
+        if (b->mcast_query_use_src_ifaddr >= 0) {
+                r = sd_netlink_message_append_u8(req, IFLA_BR_MCAST_QUERY_USE_IFADDR, b->mcast_query_use_src_ifaddr);
+				if (r < 0)
+					    return r;
+        }
+
         if (bm.optmask != 0) {
                 r = sd_netlink_message_append_data(req, IFLA_BR_MULTI_BOOLOPT, &bm, sizeof(bm));
                 if (r < 0)
@@ -285,6 +291,7 @@ static void bridge_init(NetDev *netdev) {
         Bridge *b = BRIDGE(netdev);
 
         b->mcast_querier = -1;
+        b->mcast_query_use_src_ifaddr = -1;
         b->mcast_snooping = -1;
         b->vlan_filtering = -1;
         b->vlan_protocol = -1;
