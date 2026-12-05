@@ -61,6 +61,9 @@ int fido2_luks2_token_parse(sd_json_variant *v, Fido2Luks2Token *ret) {
          * "fido2-*-required" fields. For them we use the *_IF_NEEDED and *_OMIT flags. */
 
         r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &f);
+        if (r == -ENXIO) /* A mandatory field is missing, i.e. the token is broken. Do not return -ENXIO
+                          * here, as callers use it to indicate that no FIDO2 token is enrolled. */
+                return -EBADMSG;
         if (r < 0)
                 return r;
 
