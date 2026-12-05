@@ -33,6 +33,7 @@
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
+#include "time-util.h"
 #include "vconsole-util.h"
 #include "verbs.h"
 
@@ -43,6 +44,11 @@ COMMAND(
         .man_page = "systemd-vconsole-setup.service(8)",
         .option_namespace = "common",
 );
+
+/* How many times we try to configure the source VC if it gets hung up under our feet, and how long we wait
+ * between attempts. */
+#define VC_SETUP_ATTEMPTS_MAX 5U
+#define VC_SETUP_RETRY_DELAY_USEC (200 * USEC_PER_MSEC)
 
 typedef struct Context {
         char *keymap;
@@ -303,6 +309,16 @@ static int verify_vc_display_mode(int fd) {
                 return -errno;
 
         return mode != KD_TEXT ? -EBUSY : 0;
+}
+
+static bool vc_is_hung_up(int fd) {
+        /* When a tty is hung up, either explicitly via vhangup()/TIOCVHANGUP or implicitly by the kernel when
+         * a session leader that has the tty as its controlling terminal exits (e.g. a unit with
+         * StandardInput=tty finishing), every file descriptor that is open on it at that moment is switched
+         * to hung_up_tty_fops. From then on all ioctls on such an fd fail with EIO, while freshly opened fds
+         * work fine. */
+
+        return verify_vc_kbmode(fd) == -EIO;
 }
 
 static int verify_vc_support_font(int fd) {
@@ -783,7 +799,8 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
         assert(vc);
         assert(c);
 
-        /* Returns 1 on success, negative errno (already logged) on failure. */
+        /* Returns 1 on success, negative errno (already logged) on failure, or 0 if the source VC got hung up
+         * while we were at it, in which case the caller should retry with a freshly opened fd. */
 
         /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
          * performed for services with TTYVHangup=yes. */
@@ -798,13 +815,28 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
         int setfont_status = font_load_and_wait(fd, vc, c);
         int loadkeys_status = keyboard_load_and_wait(vc, c, utf8);
 
+        /* The lock above only protects us against PID1 resetting the TTY. It does not help against the
+         * kernel hanging up the VC when a session leader that has it as its controlling terminal exits, or
+         * against anybody else calling vhangup(). If that happened while we were busy, the failures seen
+         * above are not genuine, and even if everything appeared to succeed, the hangup reset the termios
+         * settings. Retrying on the hung up fd can never succeed, hence let the caller start over with a
+         * fresh one, without copying the settings of the source VC to the remaining ones. */
+        if (vc_is_hung_up(fd))
+                return 0;
+
         if (idx > 0) {
                 if (setfont_status == 0)
                         log_notice("Configuration of first virtual console was skipped, ignoring remaining ones.");
                 else if (setfont_status < 0)
                         log_warning("Configuration of first virtual console failed, ignoring remaining ones.");
-                else
+                else {
                         setup_remaining_vcs(fd, idx, utf8);
+
+                        /* setup_remaining_vcs() reads the font and unicode map from the source VC, which
+                         * might have been hung up in the meantime too. */
+                        if (vc_is_hung_up(fd))
+                                return 0;
+                }
         }
 
         if (setfont_status < 0)
@@ -849,7 +881,34 @@ static int run(int argc, char **argv) {
 
         context_load_config(&c);
 
-        return setup_vcs(fd, vc, idx, &c, utf8);
+        for (unsigned attempt = 1;; attempt++) {
+                r = setup_vcs(fd, vc, idx, &c, utf8);
+                if (r != 0)
+                        return r;
+
+                if (attempt >= VC_SETUP_ATTEMPTS_MAX)
+                        return log_error_errno(SYNTHETIC_ERRNO(EIO),
+                                               "Virtual console %s was hung up while being configured, giving up after %u attempts.",
+                                               vc, attempt);
+
+                log_notice("Virtual console %s was hung up while being configured, retrying (attempt %u/%u).",
+                           vc, attempt + 1, VC_SETUP_ATTEMPTS_MAX);
+
+                fd = safe_close(fd);
+                vc = mfree(vc);
+
+                (void) usleep_safe(VC_SETUP_RETRY_DELAY_USEC);
+
+                r = open_source_vc(args[0], &vc, &idx, &fd);
+                if (r < 0)
+                        return r;
+                if (r == 0) {
+                        /* The VCs became busy (e.g. taken over by a boot splash or a display server) while we
+                         * were waiting to retry. Whoever owns them now is in charge, leave them alone. */
+                        log_notice("All allocated virtual consoles became busy, not retrying to configure key mapping and font.");
+                        return 0;
+                }
+        }
 }
 
 DEFINE_MAIN_FUNCTION(run);
