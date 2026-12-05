@@ -11,6 +11,7 @@
 
 #include "sd-dhcp6-client.h"
 #include "sd-dhcp6-protocol.h"
+#include "sd-dns-resolver.h"
 #include "sd-event.h"
 
 #include "dhcp6-internal.h"
@@ -533,6 +534,248 @@ TEST(client_parse_message_issue_24002) {
 
         ASSERT_OK(dhcp6_lease_new_from_message(client, (const DHCP6Message*) msg, sizeof(msg),
                                                /* timestamp= */ NULL, /* server_address= */ NULL, &lease));
+}
+
+#define DNR_ADN_BYTES                                                   \
+        0x00, 0x12, /* ADN length */                                    \
+        0x08, 'r', 'e', 's', 'o', 'l', 'v', 'e', 'r',                   \
+        0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 0x00
+#define DNR_ADDR_BYTES                                                  \
+        0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x53
+#define DNR_ALPN_DOT_BYTES                                              \
+        0x00, 0x01, 0x00, 0x04, 0x03, 'd', 'o', 't' /* alpn=dot */
+
+static const struct in6_addr dnr_addr = { { { DNR_ADDR_BYTES } } };
+
+/* Build a Reply carrying IA_NA, one or two DNR options, then a DNS server option, and parse it. The DNS
+ * option is placed after the DNR option(s) so that a successfully installed lease also proves the parser
+ * continued past a discarded DNR option. See issue #45206. */
+static void test_client_parse_message_dnr(
+                const uint8_t *dnr, size_t dnr_len,
+                const uint8_t *dnr2, size_t dnr2_len,
+                sd_dhcp6_lease **ret) {
+
+        static const uint8_t prefix[] = {
+                /* Message type */
+                DHCP6_MESSAGE_REPLY,
+                /* Transaction ID */
+                0x0f, 0xb4, 0xe5,
+                /* Client ID */
+                0x00, SD_DHCP6_OPTION_CLIENTID, 0x00, 0x0e,
+                CLIENT_ID_BYTES,
+                /* Server ID */
+                0x00, SD_DHCP6_OPTION_SERVERID, 0x00, 0x0e,
+                SERVER_ID_BYTES,
+                /* IA_NA */
+                0x00, SD_DHCP6_OPTION_IA_NA, 0x00, 0x28,
+                IA_ID_BYTES,
+                0x00, 0x00, 0x00, 0x50, /* lifetime T1 */
+                0x00, 0x00, 0x00, 0x78, /* lifetime T2 */
+                /* IA_NA (IAADDR suboption) */
+                0x00, SD_DHCP6_OPTION_IAADDR, 0x00, 0x18,
+                IA_NA_ADDRESS1_BYTES,
+                0x00, 0x00, 0x00, 0x96, /* preferred lifetime */
+                0x00, 0x00, 0x00, 0xb4, /* valid lifetime */
+        };
+        static const uint8_t suffix[] = {
+                /* DNS servers */
+                0x00, SD_DHCP6_OPTION_DNS_SERVER, 0x00, 0x10,
+                DNS1_BYTES,
+        };
+        uint8_t msg[sizeof(prefix) + sizeof(suffix) + 2 * (4 + 128)];
+        _cleanup_(sd_dhcp6_client_unrefp) sd_dhcp6_client *client = NULL;
+        _cleanup_(sd_dhcp6_lease_unrefp) sd_dhcp6_lease *lease = NULL;
+        const struct in6_addr *dns;
+        size_t n;
+
+        assert(ret);
+        assert(dnr_len <= 128 && dnr2_len <= 128);
+
+        memcpy(msg, prefix, sizeof(prefix));
+        n = sizeof(prefix);
+
+        msg[n++] = 0;
+        msg[n++] = SD_DHCP6_OPTION_V6_DNR;
+        msg[n++] = dnr_len >> 8;
+        msg[n++] = dnr_len & 0xff;
+        memcpy_safe(msg + n, dnr, dnr_len);
+        n += dnr_len;
+
+        if (dnr2) {
+                msg[n++] = 0;
+                msg[n++] = SD_DHCP6_OPTION_V6_DNR;
+                msg[n++] = dnr2_len >> 8;
+                msg[n++] = dnr2_len & 0xff;
+                memcpy_safe(msg + n, dnr2, dnr2_len);
+                n += dnr2_len;
+        }
+
+        memcpy(msg + n, suffix, sizeof(suffix));
+        n += sizeof(suffix);
+
+        ASSERT_OK(sd_dhcp6_client_new(&client));
+        ASSERT_OK(sd_dhcp6_client_set_iaid(client, unaligned_read_be32((uint8_t[]) { IA_ID_BYTES })));
+        ASSERT_OK(sd_dhcp6_client_set_duid_raw(client, 2, client_id + 2, sizeof(client_id) - 2));
+
+        ASSERT_OK(dhcp6_lease_new_from_message(client, (const DHCP6Message*) msg, n,
+                                               /* timestamp= */ NULL, /* server_address= */ NULL, &lease));
+
+        /* The address and the DNS server must be installed regardless of the DNR option(s). */
+        ASSERT_TRUE(sd_dhcp6_lease_has_address(lease));
+        ASSERT_OK_EQ(sd_dhcp6_lease_get_dns(lease, &dns), 1);
+        ASSERT_TRUE(in6_addr_equal(&dns[0], &dns1));
+
+        *ret = TAKE_PTR(lease);
+}
+
+static void test_dnr_verify_valid_dot(sd_dhcp6_lease *lease, uint16_t expected_priority) {
+        _cleanup_free_ const struct in6_addr *addrs = NULL;
+        sd_dns_alpn_flags alpn;
+        sd_dns_resolver *res;
+        const char *adn;
+        uint16_t prio;
+        size_t n_addrs;
+
+        ASSERT_OK_EQ(sd_dhcp6_lease_get_dnr(lease, &res), 1);
+        ASSERT_OK(sd_dns_resolver_get_priority(res, &prio));
+        ASSERT_EQ(prio, expected_priority);
+        ASSERT_OK(sd_dns_resolver_get_adn(res, &adn));
+        ASSERT_STREQ(adn, "resolver.example");
+        ASSERT_OK(sd_dns_resolver_get_inet6_addresses(res, &addrs, &n_addrs));
+        ASSERT_EQ(n_addrs, 1u);
+        ASSERT_TRUE(in6_addr_equal(&addrs[0], &dnr_addr));
+        ASSERT_OK(sd_dns_resolver_get_alpn(res, &alpn));
+        ASSERT_EQ(alpn, SD_DNS_ALPN_DOT);
+}
+
+TEST(client_parse_message_issue_45206) {
+        _cleanup_(sd_dhcp6_lease_unrefp) sd_dhcp6_lease *lease = NULL;
+        sd_dns_resolver *res;
+
+        /* A valid DoT DNR: priority 1, resolver.example., 2001:db8::53, alpn=dot */
+        static const uint8_t dnr_valid[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x10, /* address list length */
+                DNR_ADDR_BYTES,
+                DNR_ALPN_DOT_BYTES,
+        };
+        /* ADN-only mode (RFC9463 § 3.1.6): not supported, but not invalid */
+        static const uint8_t dnr_adn_only[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+        };
+        /* Loopback ::1 followed by a valid address, as sent by Kea in the issue report */
+        static const uint8_t dnr_loopback_valid[] = {
+                0x00, 0x64, /* service priority 100 */
+                DNR_ADN_BYTES,
+                0x00, 0x20, /* address list length */
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, /* ::1 */
+                DNR_ADDR_BYTES,
+                DNR_ALPN_DOT_BYTES,
+        };
+        /* Only loopback and multicast addresses: the whole instance is discarded */
+        static const uint8_t dnr_all_loopback[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x20, /* address list length */
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, /* ::1 */
+                0xff, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, /* ff02::1 */
+                DNR_ALPN_DOT_BYTES,
+        };
+        /* SvcParams start with key 0 (mandatory) carrying an empty value: malformed (RFC9460 § 8) */
+        static const uint8_t dnr_empty_mandatory[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x10, /* address list length */
+                DNR_ADDR_BYTES,
+                0x00, 0x00, 0x00, 0x00, /* mandatory with an empty value */
+                DNR_ALPN_DOT_BYTES,
+        };
+        /* Non-empty mandatory listing an unsupported key (65444): incompatible, ignored but not malformed */
+        static const uint8_t dnr_mandatory_unknown[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x10, /* address list length */
+                DNR_ADDR_BYTES,
+                0x00, 0x00, 0x00, 0x02, 0xff, 0xa4, /* mandatory=key65444 */
+                DNR_ALPN_DOT_BYTES,
+                0xff, 0xa4, 0x00, 0x00, /* key65444 with an empty value */
+        };
+        /* ADN length says 32 bytes, but only 4 bytes follow: malformed */
+        static const uint8_t dnr_truncated_adn[] = {
+                0x00, 0x01, /* service priority */
+                0x00, 0x20, /* ADN length */
+                0x03, 'b', 'a', 'd',
+        };
+        /* Non-empty mandatory listing only a supported key (alpn): the record stays usable */
+        static const uint8_t dnr_mandatory_supported[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x10, /* address list length */
+                DNR_ADDR_BYTES,
+                0x00, 0x00, 0x00, 0x02, 0x00, 0x01, /* mandatory=alpn */
+                DNR_ALPN_DOT_BYTES,
+        };
+        /* alpn (key 1) before mandatory (key 0): SvcParamKeys not in increasing order, malformed */
+        static const uint8_t dnr_out_of_order[] = {
+                0x00, 0x01, /* service priority */
+                DNR_ADN_BYTES,
+                0x00, 0x10, /* address list length */
+                DNR_ADDR_BYTES,
+                DNR_ALPN_DOT_BYTES,
+                0x00, 0x00, 0x00, 0x02, 0x00, 0x01, /* mandatory=alpn: supported, so only the order check can reject */
+        };
+
+        /* A valid DNR is installed. */
+        test_client_parse_message_dnr(dnr_valid, sizeof(dnr_valid), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        test_dnr_verify_valid_dot(lease, /* expected_priority= */ 1);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* ADN-only mode is ignored, the lease survives. */
+        test_client_parse_message_dnr(dnr_adn_only, sizeof(dnr_adn_only), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* The loopback address is silently discarded, the valid one is kept. */
+        test_client_parse_message_dnr(dnr_loopback_valid, sizeof(dnr_loopback_valid), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        test_dnr_verify_valid_dot(lease, /* expected_priority= */ 100);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* All addresses discarded: the instance is dropped, the lease survives. */
+        test_client_parse_message_dnr(dnr_all_loopback, sizeof(dnr_all_loopback), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* Empty mandatory is malformed: the instance is dropped, the lease survives. */
+        test_client_parse_message_dnr(dnr_empty_mandatory, sizeof(dnr_empty_mandatory), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* Mandatory listing an unsupported key: the instance is ignored, the lease survives. */
+        test_client_parse_message_dnr(dnr_mandatory_unknown, sizeof(dnr_mandatory_unknown), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* Truncated ADN is malformed: the instance is dropped, the lease survives. */
+        test_client_parse_message_dnr(dnr_truncated_adn, sizeof(dnr_truncated_adn), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* Mandatory listing only supported keys keeps the record usable. */
+        test_client_parse_message_dnr(dnr_mandatory_supported, sizeof(dnr_mandatory_supported), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        test_dnr_verify_valid_dot(lease, /* expected_priority= */ 1);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* Out-of-order SvcParamKeys are malformed: the instance is dropped, the lease survives. */
+        test_client_parse_message_dnr(dnr_out_of_order, sizeof(dnr_out_of_order), /* dnr2= */ NULL, /* dnr2_len= */ 0, &lease);
+        ASSERT_ERROR(sd_dhcp6_lease_get_dnr(lease, &res), ENODATA);
+        lease = sd_dhcp6_lease_unref(lease);
+
+        /* A malformed instance followed by a valid one: only the valid resolver is kept. */
+        test_client_parse_message_dnr(dnr_truncated_adn, sizeof(dnr_truncated_adn),
+                                      dnr_valid, sizeof(dnr_valid), &lease);
+        test_dnr_verify_valid_dot(lease, /* expected_priority= */ 1);
 }
 
 static const uint8_t msg_information_request[] = {
