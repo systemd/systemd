@@ -1292,7 +1292,13 @@ static int manager_varlink_init(Manager *m, int fd) {
         assert(m);
         assert(!m->varlink_server);
 
-        r = varlink_server_new(&s, SD_VARLINK_SERVER_ACCOUNT_UID|SD_VARLINK_SERVER_INHERIT_USERDATA, m);
+        /* User service managers keep their connection open, and only send a oneway
+         * io.systemd.oom.ReportManagedOOMCGroups() call when the ManagedOOM settings of their units change,
+         * hence don't disconnect them when they are idle. */
+        r = varlink_server_new(
+                        &s,
+                        SD_VARLINK_SERVER_ACCOUNT_UID|SD_VARLINK_SERVER_INHERIT_USERDATA|SD_VARLINK_SERVER_ALLOW_IDLE_CLIENTS,
+                        m);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate varlink server object: %m");
 
