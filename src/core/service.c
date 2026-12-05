@@ -26,6 +26,7 @@
 #include "env-util.h"
 #include "errno-util.h"
 #include "escape.h"
+#include "event-util.h"
 #include "execute.h"
 #include "exec-credential.h"
 #include "exit-status.h"
@@ -35,6 +36,7 @@
 #include "fileio.h"
 #include "format-util.h"
 #include "glyph-util.h"
+#include "health-check.h"
 #include "id128-util.h"
 #include "image-policy.h"
 #include "libaudit-util.h"      /* IWYU pragma: keep */
@@ -145,6 +147,7 @@ static const UnitActiveState state_translation_table_idle[_SERVICE_STATE_MAX] = 
 static int service_dispatch_inotify_io(sd_event_source *source, int fd, uint32_t events, void *userdata);
 static int service_dispatch_timer(sd_event_source *source, usec_t usec, void *userdata);
 static int service_dispatch_watchdog(sd_event_source *source, usec_t usec, void *userdata);
+static int service_dispatch_health_check_timer(sd_event_source *source, usec_t usec, void *userdata);
 static int service_dispatch_exec_io(sd_event_source *source, int fd, uint32_t events, void *userdata);
 static int service_dispatch_bus_name_grace(sd_event_source *source, usec_t usec, void *userdata);
 
@@ -219,6 +222,8 @@ static void service_init(Unit *u) {
         s->watchdog_original_usec = USEC_INFINITY;
 
         s->oom_policy = _OOM_POLICY_INVALID;
+        s->health_check_policy = HEALTH_CHECK_LOG;
+        s->health_check_failure_threshold = 1;
         s->reload_begin_usec = USEC_INFINITY;
         s->revalidate_runtime_begin_usec = USEC_INFINITY;
         s->reload_signal = SIGHUP;
@@ -368,6 +373,61 @@ static void service_start_watchdog(Service *s) {
         }
         if (r < 0)
                 log_unit_warning_errno(UNIT(s), r, "Failed to install watchdog timer: %m");
+}
+
+static bool service_health_check_enabled(Service *s) {
+        assert(s);
+
+        return s->health_check_policy != HEALTH_CHECK_OFF && timestamp_is_set(s->health_check_usec);
+}
+
+static void service_stop_health_check(Service *s) {
+        assert(s);
+
+        s->health_check_event_source = sd_event_source_disable_unref(s->health_check_event_source);
+        s->health_check_pending = false;
+
+        /* The result of a periodic check that is still running must not be counted for a later invocation
+         * of the service. The check is not aborted, because clients that requested a check via D-Bus can
+         * wait for its result too. */
+        UNIT(s)->health_check_periodic = false;
+}
+
+static void service_start_health_check(Service *s, bool resume) {
+        int r;
+
+        assert(s);
+
+        if (!service_health_check_enabled(s) ||
+            freezer_state_objective(UNIT(s)->freezer_state) != FREEZER_RUNNING) {
+                service_stop_health_check(s);
+                return;
+        }
+
+        /* If the periodic checks are resumed, the interval continues from the previous check, or from the
+         * start of the service if there was no check since then. Otherwise a service that is reloaded or
+         * thawed more often than the interval would never be checked. The same applies to a reload of the
+         * service manager. */
+        usec_t base = 0;
+        if (resume || MANAGER_IS_RELOADING(UNIT(s)->manager)) {
+                base = UNIT(s)->active_enter_timestamp.monotonic;
+                if (dual_timestamp_is_set(&UNIT(s)->health_state_timestamp))
+                        base = MAX(base, UNIT(s)->health_state_timestamp.monotonic);
+        }
+        if (base == 0)
+                base = now(CLOCK_MONOTONIC);
+
+        r = event_reset_time(
+                        UNIT(s)->manager->event,
+                        &s->health_check_event_source,
+                        CLOCK_MONOTONIC,
+                        usec_add(base, s->health_check_usec), /* accuracy= */ 0,
+                        service_dispatch_health_check_timer, s,
+                        EVENT_PRIORITY_IPC,
+                        "service-health-check",
+                        /* force_reset= */ true);
+        if (r < 0)
+                log_unit_warning_errno(UNIT(s), r, "Failed to install health check timer: %m");
 }
 
 bool service_restart_backoff_enabled(usec_t restart_usec, usec_t restart_max_delay_usec, unsigned restart_steps) {
@@ -634,6 +694,7 @@ static void service_done(Unit *u) {
         s->timer_event_source = sd_event_source_disable_unref(s->timer_event_source);
         s->bus_name_grace_event_source = sd_event_source_disable_unref(s->bus_name_grace_event_source);
         s->exec_fd_event_source = sd_event_source_disable_unref(s->exec_fd_event_source);
+        s->health_check_event_source = sd_event_source_disable_unref(s->health_check_event_source);
 
         s->bus_name_pid_lookup_slot = sd_bus_slot_unref(s->bus_name_pid_lookup_slot);
 
@@ -1094,6 +1155,17 @@ static int service_verify(Service *s) {
         if (s->type == SERVICE_SIMPLE && s->exec_command[SERVICE_EXEC_START_POST] && exec_context_has_credentials(&s->exec_context))
                 log_unit_warning(UNIT(s), "Service uses a combination of Type=simple, ExecStartPost=, and credentials. This could lead to race conditions. Continuing.");
 
+        if (timestamp_is_set(s->health_check_usec) && s->health_check_usec < HEALTH_CHECK_INTERVAL_MIN_USEC) {
+                log_unit_warning(UNIT(s), "HealthCheckSec= is shorter than the minimum, using %s instead.",
+                                 FORMAT_TIMESPAN(HEALTH_CHECK_INTERVAL_MIN_USEC, 0));
+                s->health_check_usec = HEALTH_CHECK_INTERVAL_MIN_USEC;
+        }
+
+        if (s->health_check_failure_threshold == 0) {
+                log_unit_warning(UNIT(s), "HealthCheckFailureThreshold= is zero, using 1 instead.");
+                s->health_check_failure_threshold = 1;
+        }
+
         if (s->restart_max_delay_usec == USEC_INFINITY && s->restart_steps > 0)
                 log_unit_warning(UNIT(s), "Service has RestartSteps= but no RestartMaxDelaySec= setting. Ignoring.");
 
@@ -1422,7 +1494,10 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 "%sTimeoutStartSec: %s\n"
                 "%sTimeoutStopSec: %s\n"
                 "%sTimeoutStartFailureMode: %s\n"
-                "%sTimeoutStopFailureMode: %s\n",
+                "%sTimeoutStopFailureMode: %s\n"
+                "%sHealthCheckSec: %s\n"
+                "%sHealthCheckPolicy: %s\n"
+                "%sHealthCheckFailureThreshold: %u\n",
                 prefix, FORMAT_TIMESPAN(s->restart_usec, USEC_PER_SEC),
                 prefix, s->restart_steps,
                 prefix, FORMAT_TIMESPAN(s->restart_max_delay_usec, USEC_PER_SEC),
@@ -1430,7 +1505,10 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 prefix, FORMAT_TIMESPAN(s->timeout_start_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_stop_usec, USEC_PER_SEC),
                 prefix, service_timeout_failure_mode_to_string(s->timeout_start_failure_mode),
-                prefix, service_timeout_failure_mode_to_string(s->timeout_stop_failure_mode));
+                prefix, service_timeout_failure_mode_to_string(s->timeout_stop_failure_mode),
+                prefix, FORMAT_TIMESPAN(s->health_check_usec, USEC_PER_SEC),
+                prefix, health_check_policy_to_string(s->health_check_policy),
+                prefix, s->health_check_failure_threshold);
 
         if (s->timeout_abort_set)
                 fprintf(f,
@@ -1726,6 +1804,17 @@ static void service_set_state(Service *s, ServiceState state) {
 
         if (!SERVICE_STATE_WITH_WATCHDOG(state))
                 service_stop_watchdog(s);
+
+        if (state != SERVICE_RUNNING)
+                service_stop_health_check(s);
+        else if (old_state != SERVICE_RUNNING)
+                /* The service returns to the running state after a reload or a refresh. If the service was
+                 * started instead, unit_notify() only updates active_enter_timestamp after this function,
+                 * hence the interval cannot be based on the timestamp then. */
+                service_start_health_check(
+                                s,
+                                /* resume= */ IN_SET(state_translation_table[old_state],
+                                                     UNIT_ACTIVE, UNIT_RELOADING, UNIT_REFRESHING));
 
         if (state != SERVICE_MOUNTING) /* Just in case */
                 s->mount_request = sd_bus_message_unref(s->mount_request);
@@ -3658,6 +3747,10 @@ static int service_start(Unit *u) {
         if (s->state != SERVICE_AUTO_RESTART_QUEUED)
                 s->n_restarts = 0;
 
+        /* A result from an earlier invocation of the service says nothing about the new invocation. */
+        s->n_health_check_failures = 0;
+        unit_health_check_reset(u);
+
         s->result = SERVICE_SUCCESS;
         s->reload_result = SERVICE_SUCCESS;
         s->reload_begin_usec = USEC_INFINITY;
@@ -3924,6 +4017,7 @@ static int service_serialize(Unit *u, FILE *f, FDSet *fds) {
         (void) serialize_bool(f, "bus-name-good", s->bus_name_good);
 
         (void) serialize_item_format(f, "n-restarts", "%u", s->n_restarts);
+        (void) serialize_item_format(f, "n-health-check-failures", "%u", s->n_health_check_failures);
         (void) serialize_usec(f, "restart-randomized-delay-chosen-usec", s->restart_randomized_delay_chosen_usec);
         (void) serialize_bool(f, "forbid-restart", s->forbid_restart);
 
@@ -4378,6 +4472,11 @@ static int service_deserialize_item(Unit *u, const char *key, const char *value,
                 r = safe_atou(value, &s->n_restarts);
                 if (r < 0)
                         log_unit_debug_errno(u, r, "Failed to parse serialized restart counter '%s': %m", value);
+
+        } else if (streq(key, "n-health-check-failures")) {
+                r = safe_atou(value, &s->n_health_check_failures);
+                if (r < 0)
+                        log_unit_debug_errno(u, r, "Failed to parse serialized health check failure counter '%s': %m", value);
 
         } else if (streq(key, "restart-randomized-delay-chosen-usec")) {
                 (void) deserialize_usec(value, &s->restart_randomized_delay_chosen_usec);
@@ -5414,6 +5513,83 @@ static int service_dispatch_watchdog(sd_event_source *source, usec_t usec, void 
                                  FORMAT_TIMESPAN(watchdog_usec, 1));
 
         return 0;
+}
+
+static int service_dispatch_health_check_timer(sd_event_source *source, usec_t usec, void *userdata) {
+        Service *s = ASSERT_PTR(SERVICE(userdata));
+
+        assert(source == s->health_check_event_source);
+
+        /* A check that was requested via D-Bus can have started before the current invocation of the
+         * service. Its result must not count for the periodic checks. service_notify_health_check() starts
+         * the periodic check once the running check finished. If the timer was started again instead, a
+         * client that requests one check after the other could postpone the periodic check forever. */
+        if (unit_health_check_is_running(UNIT(s))) {
+                s->health_check_pending = true;
+                return 0;
+        }
+
+        /* service_notify_health_check() starts the timer again once the check finished. The interval hence
+         * is the time between the end of a check and the start of the next check. */
+        unit_health_check_start(UNIT(s), /* periodic= */ true);
+
+        return 0;
+}
+
+static void service_notify_health_check(Unit *u, HealthState state, bool periodic) {
+        Service *s = ASSERT_PTR(SERVICE(u));
+
+        assert(state >= 0);
+
+        if (!periodic) {
+                /* service_stop_health_check() resets health_check_pending, hence the service is still in
+                 * the running state here. */
+                if (s->health_check_pending) {
+                        s->health_check_pending = false;
+                        unit_health_check_start(u, /* periodic= */ true);
+                }
+
+                return;
+        }
+
+        if (s->state != SERVICE_RUNNING || !service_health_check_enabled(s))
+                return;
+
+        switch (state) {
+
+        case HEALTH_GOOD:
+                s->n_health_check_failures = 0;
+                break;
+
+        case HEALTH_BAD:
+                s->n_health_check_failures++;
+
+                log_unit_struct(u, LOG_WARNING,
+                                LOG_MESSAGE_ID(SD_MESSAGE_UNIT_HEALTH_CHECK_BAD_STR),
+                                LOG_UNIT_INVOCATION_ID(u),
+                                LOG_UNIT_MESSAGE(u, "Health check reported bad health (%u consecutive, threshold %u).",
+                                                 s->n_health_check_failures, s->health_check_failure_threshold),
+                                LOG_ITEM("N_HEALTH_CHECK_FAILURES=%u", s->n_health_check_failures),
+                                LOG_ITEM("HEALTH_CHECK_FAILURE_THRESHOLD=%u", s->health_check_failure_threshold));
+
+                if (s->health_check_policy == HEALTH_CHECK_FAIL &&
+                    s->n_health_check_failures >= s->health_check_failure_threshold) {
+                        log_unit_warning(u, "Health check failure threshold reached. Stopping.");
+                        service_enter_stop(s, SERVICE_FAILURE_HEALTH_CHECK);
+                        return;
+                }
+
+                break;
+
+        case HEALTH_DONT_KNOW:
+                /* A check without a result neither counts as a failure nor ends a series of failures. */
+                break;
+
+        default:
+                assert_not_reached();
+        }
+
+        service_start_health_check(s, /* resume= */ false);
 }
 
 static void service_force_watchdog(Service *s) {
@@ -6543,11 +6719,14 @@ static int service_freezer_action(Unit *u, FreezerAction action) {
          * vice versa. */
 
         if (old_objective != new_objective) {
-                if (new_objective == FREEZER_FROZEN)
+                if (new_objective == FREEZER_FROZEN) {
                         service_stop_watchdog(s);
-                else if (new_objective == FREEZER_RUNNING)
+                        service_stop_health_check(s);
+                } else if (new_objective == FREEZER_RUNNING) {
                         service_reset_watchdog(s);
-                else
+                        if (s->state == SERVICE_RUNNING)
+                                service_start_health_check(s, /* resume= */ true);
+                } else
                         assert_not_reached();
         }
 
@@ -6640,6 +6819,7 @@ static const char* const service_result_table[_SERVICE_RESULT_MAX] = {
         [SERVICE_FAILURE_WATCHDOG]        = "watchdog",
         [SERVICE_FAILURE_START_LIMIT_HIT] = "start-limit-hit",
         [SERVICE_FAILURE_OOM_KILL]        = "oom-kill",
+        [SERVICE_FAILURE_HEALTH_CHECK]    = "health-check",
         [SERVICE_SKIP_CONDITION]          = "exec-condition",
 };
 
@@ -6652,6 +6832,14 @@ static const char* const service_timeout_failure_mode_table[_SERVICE_TIMEOUT_FAI
 };
 
 DEFINE_STRING_TABLE_LOOKUP(service_timeout_failure_mode, ServiceTimeoutFailureMode);
+
+static const char* const health_check_policy_table[_HEALTH_CHECK_POLICY_MAX] = {
+        [HEALTH_CHECK_OFF]  = "off",
+        [HEALTH_CHECK_LOG]  = "log",
+        [HEALTH_CHECK_FAIL] = "fail",
+};
+
+DEFINE_STRING_TABLE_LOOKUP(health_check_policy, HealthCheckPolicy);
 
 static const struct {
         ServiceRefreshOnReload flag;
@@ -6782,6 +6970,7 @@ const UnitVTable service_vtable = {
 
         .notify_cgroup_empty = service_notify_cgroup_empty_event,
         .notify_cgroup_oom = service_notify_cgroup_oom_event,
+        .notify_health_check = service_notify_health_check,
         .notify_message = service_notify_message,
         .notify_handoff_timestamp = service_handoff_timestamp,
         .notify_pidref = service_notify_pidref,
