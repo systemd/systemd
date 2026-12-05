@@ -479,6 +479,28 @@ testcase_exec_sandbox() {
     grep '^PrivateNetwork=yes$'      "$fragment" >/dev/null
     grep '^PrivateUsers=self$'       "$fragment" >/dev/null
 
+    # Exec.ReadWritePaths entries are normalized, and written to the fragment escaped, so that they
+    # survive a daemon-reload. "-" makes a missing path non-fatal.
+    local rw_expected
+    rw_expected='["-/run/varlink-rw/missing","-/run/varlink rw \"q\" \\b %n"]'
+    defer_transient_cleanup varlink-transient-rw-escape.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        "$(jq -cn '{context:{ID:"varlink-transient-rw-escape.service",
+                             Exec:{ReadWritePaths:["-/run/varlink-rw//missing/","-/run/varlink rw \"q\" \\b %n"]},
+                             Service:{Type:"oneshot",RemainAfterExit:true,ExecStart:[{path:"/bin/true"}]}}}')")
+    echo "$result" | jq -e --argjson e "$rw_expected" '.context.Exec.ReadWritePaths == $e'
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-rw-escape.service; do sleep 0.5; done'
+    systemctl daemon-reload
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.List '{"name":"varlink-transient-rw-escape.service"}' \
+        | jq -e --argjson e "$rw_expected" '.context.Exec.ReadWritePaths == $e'
+
+    # An empty list resets the setting
+    defer_transient_cleanup varlink-transient-rw-reset.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-rw-reset.service","Exec":{"ReadWritePaths":[]},"Service":{"Type":"oneshot","RemainAfterExit":true,"ExecStart":[{"path":"/bin/true"}]}}}' >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-rw-reset.service)
+    grep '^ReadWritePaths=$' "$fragment" >/dev/null
+
     # In coverage builds a service.d drop-in sets ProtectSystem=no and ProtectHome=no for all
     # services so gcov can write its *.gcda files. It overrides the transient settings, so the
     # effective values can't be checked there.
@@ -503,6 +525,22 @@ testcase_exec_sandbox() {
     timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-sandbox-live.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
     systemctl show -P Result varlink-transient-sandbox-live.service | grep '^success$' >/dev/null
     test ! -e /usr/varlink-sandbox-canary
+
+    # Exec.ReadWritePaths allow-lists a path below ProtectSystem=strict
+    local rw_dir
+    rw_dir=$(mktemp -d /var/lib/varlink-rw.XXXXXX)
+    defer_transient_cleanup varlink-transient-rw.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        "$(jq -cn --arg d "$rw_dir" \
+              '{context:{ID:"varlink-transient-rw.service",
+                         Exec:{ProtectSystem:"strict",ReadWritePaths:[$d]},
+                         Service:{Type:"oneshot",RemainAfterExit:true,
+                                  ExecStart:[{path:"/bin/sh",arguments:["/bin/sh","-c",("touch " + $d + "/ok && ! touch /var/lib/varlink-rw-canary")]}]}}}')" >/dev/null
+    timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-rw.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
+    systemctl show -P Result varlink-transient-rw.service | grep '^success$' >/dev/null
+    test -e "$rw_dir/ok"
+    test ! -e /var/lib/varlink-rw-canary
+    rm -rf "$rw_dir"
 }
 
 testcase_kill_properties() {
@@ -1057,6 +1095,15 @@ testcase_exec_apply_error_paths() {
     expect_invalid_parameter \
         '{"context":{"ID":"varlink-transient-wd-bad-nice.service","Exec":{"WorkingDirectory":{"path":"/tmp"},"Nice":100}}}' \
         "context.Exec.Nice"
+
+    defer_transient_cleanup varlink-transient-rw-relative.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-rw-relative.service","Exec":{"ReadWritePaths":["/ok","-+relative"]}}}' \
+        "context.Exec.ReadWritePaths"
+    defer_transient_cleanup varlink-transient-rw-newline.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-rw-newline.service","Exec":{"ReadWritePaths":["/ok\nProtectSystem=no"]}}}' \
+        "context.Exec.ReadWritePaths"
 }
 
 testcase_validation() {
