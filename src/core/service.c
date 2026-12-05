@@ -229,6 +229,7 @@ static void service_init(Unit *u) {
 static void service_unwatch_control_pid(Service *s) {
         assert(s);
         unit_unwatch_pidref_done(UNIT(s), &s->control_pid);
+        s->control_pid_sent_signal = false;
 }
 
 static void service_unwatch_main_pid(Service *s) {
@@ -2704,6 +2705,12 @@ static void service_enter_signal(Service *s, ServiceState state, ServiceResult f
                 s->result = f;
 
         kill_operation = state_to_kill_operation(s, state);
+
+        /* Remember that we may have sent a signal to the control process, so that
+         * service_sigchld_event() does not blame it for the death caused by ourselves. */
+        if (pidref_is_set(&s->control_pid))
+                s->control_pid_sent_signal = true;
+
         r = unit_kill_context(UNIT(s), kill_operation);
         if (r < 0) {
                 log_unit_warning_errno(UNIT(s), r, "Failed to kill processes: %m");
@@ -3775,7 +3782,11 @@ static int service_stop(Unit *u) {
                 return 0;
 
         case SERVICE_CLEANING:
-                /* If we are currently cleaning, then abort it, brutally. */
+                /* If we are currently cleaning, then abort it, brutally. As the cleaning is
+                 * aborted in the middle, its result must not be reported as success. */
+                if (s->clean_result == SERVICE_SUCCESS)
+                        s->clean_result = SERVICE_FAILURE_PROTOCOL;
+
                 service_enter_signal(s, SERVICE_FINAL_SIGKILL, SERVICE_SUCCESS);
                 return 0;
 
@@ -3917,6 +3928,8 @@ static int service_serialize(Unit *u, FILE *f, FDSet *fds) {
         (void) serialize_item(f, "live-mount-result", service_result_to_string(s->live_mount_result));
 
         (void) serialize_pidref(f, fds, "control-pid", &s->control_pid);
+        if (s->control_pid_sent_signal)
+                (void) serialize_bool(f, "control-pid-sent-signal", true);
         if (s->main_pid_known)
                 (void) serialize_pidref(f, fds, "main-pid", &s->main_pid);
 
@@ -4208,6 +4221,13 @@ static int service_deserialize_item(Unit *u, const char *key, const char *value,
 
                 if (!pidref_is_set(&s->control_pid))
                         (void) deserialize_pidref(fds, value, &s->control_pid);
+
+        } else if (streq(key, "control-pid-sent-signal")) {
+                r = parse_boolean(value);
+                if (r < 0)
+                        log_unit_debug_errno(u, r, "Failed to parse control-pid-sent-signal value: %s", value);
+                else
+                        s->control_pid_sent_signal = r;
 
         } else if (streq(key, "main-pid")) {
                 PidRef pidref;
@@ -4978,9 +4998,12 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
 
         } else if (s->control_pid.pid == pid) {
                 const char *kind;
-                bool success;
+                bool success, sent_signal;
 
                 pidref_done(&s->control_pid);
+
+                sent_signal = s->control_pid_sent_signal;
+                s->control_pid_sent_signal = false;
 
                 if (s->control_command) {
                         exec_status_exit(&s->control_command->exec_status, &s->exec_context, pid, code, status);
@@ -4988,6 +5011,14 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
                         if (s->control_command->flags & EXEC_COMMAND_IGNORE_FAILURE)
                                 f = SERVICE_SUCCESS;
                 }
+
+                /* A control process may still be running when the service gets stopped, e.g. an
+                 * ExecReload= command that was interrupted by a stop job. In that case we terminate
+                 * it ourselves, hence, like for the main process, let's consider SIGHUP, SIGINT,
+                 * SIGTERM, and SIGPIPE as clean exit. Other signals and core dumps still indicate a
+                 * failure. */
+                if (sent_signal && is_clean_exit(code, status, EXIT_CLEAN_DAEMON, /* success_status= */ NULL))
+                        f = SERVICE_SUCCESS;
 
                 /* ExecCondition= calls that exit with (0, 254] should invoke skip-like behavior instead of failing */
                 if (s->state == SERVICE_CONDITION) {
@@ -5020,7 +5051,8 @@ static void service_sigchld_event(Unit *u, pid_t pid, int code, int status) {
 
                 if (s->control_command &&
                     s->control_command->command_next &&
-                    f == SERVICE_SUCCESS) {
+                    f == SERVICE_SUCCESS &&
+                    !sent_signal) {
 
                         /* There is another command to execute, so let's do that. */
 
@@ -5897,8 +5929,11 @@ static void service_notify_pidref(Unit *u, PidRef *parent_pidref, PidRef *child_
                 if (r < 0)
                         log_unit_warning_errno(u, r, "Failed to watch new main PID " PID_FMT ": %m", s->main_pid.pid);
         } else if (pidref_equal(&s->control_pid, parent_pidref)) {
+                bool sent_signal = s->control_pid_sent_signal;
+
                 service_unwatch_control_pid(s);
                 s->control_pid = TAKE_PIDREF(*child_pidref);
+                s->control_pid_sent_signal = sent_signal;
 
                 r = unit_watch_pidref(u, &s->control_pid, /* exclusive= */ true);
                 if (r < 0)
