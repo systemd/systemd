@@ -541,6 +541,31 @@
   </refsect1>
 
   <refsect1>
+    <title>Updates with systemd-sysupdate</title>
+
+    <para>If <filename>systemd-sysupdate-notify-portable.socket</filename> is enabled,
+    <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    notifies <command>portablectl</command> after each completed update. An attached portable service image
+    is then reattached if the update installed a new version of the image or of one of its extension images:
+    the unit files of the new version replace the unit files of the old version, and the units that are
+    running are restarted. Units that are not running are not started, which includes units that only exist
+    in the new version. The image is reattached with the unit file prefixes, the profile and the options
+    of the command that attached it. The socket unit is not enabled by default, because an update then
+    interrupts the services of the image at a time the administrator did not choose.</para>
+
+    <para>An installed file is taken for a new version of an attached image if it is located in the same
+    directory, is of the same type, and its name is the same up to the first underscore character, for
+    example <filename>foobar_47.12.raw</filename> for an attached <filename>foobar_47.11.raw</filename>. An
+    image that the update replaced in place is reattached too.</para>
+
+    <para><command>systemd-sysupdate</command> waits until the units are restarted. An image that was
+    attached by a version of <command>systemd-portabled</command> that did not record the parameters of the
+    attach command is not reattached automatically, and has to be reattached manually once. If
+    <command>systemd-portabled</command> refuses the new version, for example because of its signature, the
+    old version stays attached.</para>
+  </refsect1>
+
+  <refsect1>
     <title>Exit status</title>
 
     <para>On success, 0 is returned, a non-zero failure code otherwise.</para>

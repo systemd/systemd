@@ -996,6 +996,14 @@ units = [
           'symlinks' : ['sockets.target.wants/'],
         },
         {
+          'file' : 'systemd-sysupdate-notify-portable@.service',
+          'conditions' : ['ENABLE_PORTABLED'],
+        },
+        {
+          'file' : 'systemd-sysupdate-notify-portable.socket',
+          'conditions' : ['ENABLE_PORTABLED'],
+        },
+        {
           'file' : 'systemd-sysupdate-notify-sysext@.service',
           'conditions' : ['ENABLE_SYSEXT'],
         },
