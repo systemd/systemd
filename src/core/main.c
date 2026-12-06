@@ -2896,7 +2896,7 @@ static int initialize_runtime(
                         log_warning_errno(r, "Failed to adjust timer slack, ignoring: %m");
         }
 
-        if (arg_syscall_archs) {
+        if (!skip_setup && arg_syscall_archs) {
                 r = enforce_syscall_archs(arg_syscall_archs);
                 if (r < 0) {
                         *ret_error_message = "Failed to set syscall architectures";
