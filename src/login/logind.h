@@ -7,6 +7,7 @@
 #include "list.h"
 #include "logind-action.h"
 #include "logind-forward.h"
+#include "system-update-util.h"
 
 typedef struct Manager {
         sd_event *event;
@@ -67,6 +68,11 @@ typedef struct Manager {
         /* If a shutdown/suspend is currently executed, then this is the job of it */
         char *action_job;
         sd_event_source *inhibit_timeout_source;
+
+        /* The offline update to apply before the pending shutdown action, if any */
+        SystemUpdateRegistration pending_offline_update;
+        bool offline_update_armed;
+        sd_event_source *system_update_event_source;
 
         HandleAction scheduled_shutdown_action;
         usec_t scheduled_shutdown_timeout;
