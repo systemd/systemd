@@ -842,17 +842,23 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 r = dir_fd_is_root(root_fd);
                 if (r < 0)
                         return r;
-                if (r > 0)
+                if (r > 0) {
+                        if (dir_fd == root_fd)
+                                dir_fd = XAT_FDROOT;
                         root_fd = XAT_FDROOT;
+                }
         }
 
         /* If dir_fd points to the host's root directory and there is no chroot boundary, normalize it
-         * to XAT_FDROOT so the shortcut path can kick in. */
-        r = dir_fd_is_root(dir_fd);
-        if (r < 0)
-                return r;
-        if (r > 0 && root_fd == XAT_FDROOT)
-                dir_fd = XAT_FDROOT;
+         * to XAT_FDROOT so the shortcut path can kick in. chase() passes root_fd as dir_fd too, which we
+         * checked above already. */
+        if (dir_fd != root_fd) {
+                r = dir_fd_is_root(dir_fd);
+                if (r < 0)
+                        return r;
+                if (r > 0 && root_fd == XAT_FDROOT)
+                        dir_fd = XAT_FDROOT;
+        }
 
         /* dir_fd == XAT_FDROOT means "start at root_fd". An absolute path is always resolved relative to
          * root_fd, regardless of what dir_fd points to. */
