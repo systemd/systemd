@@ -1,0 +1,10 @@
+{
+    "type": "devicetree",
+    "name": "Device 10",
+    "compatible": "test,device-10-soc-c-family",
+    "hwids": [
+        "ef0f7549-3a17-5546-a736-58ee1d175a6a",
+        "4542bc7c-5edf-5c93-81e9-9e6af33b1018",
+        "887a023b-f301-5e3f-aadf-6500713f7a44"
+    ]
+}
