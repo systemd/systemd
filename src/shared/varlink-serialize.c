@@ -3,6 +3,7 @@
 #include <sys/mman.h>
 
 #include "alloc-util.h"
+#include "async.h"
 #include "data-fd-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
@@ -107,7 +108,7 @@ int varlink_server_serialize_connections(sd_varlink_server *s, const char *key, 
         if (!s || sd_varlink_server_current_connections(s) == 0)
                 return 0;
 
-        CLEANUP_ARRAY(conn_fds, n_conn_fds, close_many_and_free);
+        CLEANUP_ARRAY(conn_fds, n_conn_fds, s->close_async ? asynchronous_close_many_and_free : close_many_and_free);
 
         r = sd_varlink_server_serialize(s, &data.iov_base, &data.iov_len, &conn_fds, &n_conn_fds);
         if (r < 0)
@@ -129,12 +130,11 @@ int varlink_server_serialize_connections(sd_varlink_server *s, const char *key, 
 
         /* The memfd is followed by the fds referenced by the serialization, in order */
         FOREACH_ARRAY(i, conn_fds, n_conn_fds) {
-                int fd = TAKE_FD(*i);
-
-                r = fdset_consume(fds, fd);
+                r = fdset_put(fds, *i);
                 if (r < 0)
                         return varlink_server_log_errno(s, r, "Failed to add varlink connection fd to fd set: %m");
 
+                int fd = TAKE_FD(*i);
                 if (strextendf(&value, " %i", fd) < 0)
                         return log_oom_debug();
         }
@@ -155,7 +155,7 @@ int varlink_server_deserialize_connections(sd_varlink_server *s, const char *val
         assert(value);
         assert(fds);
 
-        CLEANUP_ARRAY(conn_fds, n_conn_fds, close_many_and_free);
+        CLEANUP_ARRAY(conn_fds, n_conn_fds, s->close_async ? asynchronous_close_many_and_free : close_many_and_free);
 
         for (const char *p = value;;) {
                 _cleanup_free_ char *word = NULL;
@@ -166,19 +166,17 @@ int varlink_server_deserialize_connections(sd_varlink_server *s, const char *val
                 if (r == 0)
                         break;
 
-                _cleanup_close_ int fd = deserialize_fd(fds, word);
+                if (data_fd >= 0 && !GREEDY_REALLOC(conn_fds, n_conn_fds + 1))
+                        return log_oom_debug();
+
+                int fd = deserialize_fd(fds, word);
                 if (fd < 0)
                         return varlink_server_log_errno(s, fd, "Failed to deserialize varlink connection fd: %m");
 
-                if (data_fd < 0) {
-                        data_fd = TAKE_FD(fd);
-                        continue;
-                }
-
-                if (!GREEDY_REALLOC(conn_fds, n_conn_fds + 1))
-                        return log_oom_debug();
-
-                conn_fds[n_conn_fds++] = TAKE_FD(fd);
+                if (data_fd < 0)
+                        data_fd = fd;
+                else
+                        conn_fds[n_conn_fds++] = fd;
         }
 
         if (data_fd < 0)

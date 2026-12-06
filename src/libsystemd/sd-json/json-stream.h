@@ -113,6 +113,7 @@ typedef struct JsonStream {
 
         int *input_fds;
         size_t n_input_fds;
+        bool close_async; /* Applies only to received file descriptors. */
 
         int *output_fds;
         size_t n_output_fds;

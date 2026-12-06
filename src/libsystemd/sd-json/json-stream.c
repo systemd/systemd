@@ -10,6 +10,7 @@
 #include "sd-json.h"
 
 #include "alloc-util.h"
+#include "async.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "hexdecoct.h"
@@ -149,9 +150,7 @@ static void json_stream_clear(JsonStream *s) {
         s->ucred_acquired = s->ucred_overridden = false;
         s->af = -1;
 
-        close_many(s->input_fds, s->n_input_fds);
-        s->input_fds = mfree(s->input_fds);
-        s->n_input_fds = 0;
+        json_stream_close_input_fds(s);
 
         json_stream_free_input_buffer(s);
 
@@ -941,7 +940,11 @@ size_t json_stream_get_n_input_fds(const JsonStream *s) {
 void json_stream_close_input_fds(JsonStream *s) {
         assert(s);
 
-        close_many(s->input_fds, s->n_input_fds);
+        if (s->close_async)
+                asynchronous_close_many(s->input_fds, s->n_input_fds);
+        else
+                close_many(s->input_fds, s->n_input_fds);
+
         s->input_fds = mfree(s->input_fds);
         s->n_input_fds = 0;
 }
@@ -1306,7 +1309,7 @@ int json_stream_read(JsonStream *s) {
 
                 n = RET_NERRNO(recvmsg(s->input_fd, &mh, MSG_DONTWAIT|MSG_CMSG_CLOEXEC));
                 if (n >= 0 && FLAGS_SET(mh.msg_flags, MSG_TRUNC)) {
-                        cmsg_close_all(&mh);
+                        cmsg_close_all_full(&mh, s->close_async);
                         return -EXFULL;
                 }
                 if (n >= 0 && FLAGS_SET(mh.msg_flags, MSG_CTRUNC)) {
@@ -1316,7 +1319,7 @@ int json_stream_read(JsonStream *s) {
                          * peer when it tries to peek the missing fd, instead of us tearing
                          * the connection down silently and leaving the caller waiting. */
                         json_stream_log(s, "SCM_RIGHTS truncated on inbound message, dropping received file descriptors.");
-                        cmsg_close_all(&mh);
+                        cmsg_close_all_full(&mh, s->close_async);
                         mh.msg_controllen = 0;
                 }
         } else if (FLAGS_SET(s->flags, JSON_STREAM_PREFER_READ))
@@ -1338,7 +1341,7 @@ int json_stream_read(JsonStream *s) {
                 return n;
         if (n == 0) { /* EOF */
                 if (FLAGS_SET(s->flags, JSON_STREAM_ALLOW_FD_PASSING_INPUT))
-                        cmsg_close_all(&mh);
+                        cmsg_close_all_full(&mh, s->close_async);
 
                 s->flags |= JSON_STREAM_READ_DISCONNECTED;
                 return 1;
@@ -1354,18 +1357,18 @@ int json_stream_read(JsonStream *s) {
                         /* fds are only allowed with the first byte of a message; receiving them
                          * mid-stream is a protocol violation. */
                         if (s->input_buffer_size != 0) {
-                                cmsg_close_all(&mh);
+                                cmsg_close_all_full(&mh, s->close_async);
                                 return -EPROTO;
                         }
 
                         add = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
                         if (add > INT_MAX - s->n_input_fds) {
-                                cmsg_close_all(&mh);
+                                cmsg_close_all_full(&mh, s->close_async);
                                 return -EBADF;
                         }
 
                         if (!GREEDY_REALLOC(s->input_fds, s->n_input_fds + add)) {
-                                cmsg_close_all(&mh);
+                                cmsg_close_all_full(&mh, s->close_async);
                                 return -ENOMEM;
                         }
 
@@ -1652,7 +1655,14 @@ static int json_stream_deserialize_fd(sd_json_variant *v, const int *fds, size_t
         return 0;
 }
 
-static int json_stream_deserialize_fd_array(sd_json_variant *v, const int *fds, size_t n_fds, int **ret, size_t *ret_n) {
+static int json_stream_deserialize_fd_array(
+                sd_json_variant *v,
+                const int *fds,
+                size_t n_fds,
+                bool close_async,
+                int **ret,
+                size_t *ret_n) {
+
         int *array = NULL;
         size_t n = 0;
         int r;
@@ -1660,7 +1670,7 @@ static int json_stream_deserialize_fd_array(sd_json_variant *v, const int *fds, 
         assert(ret);
         assert(ret_n);
 
-        CLEANUP_ARRAY(array, n, close_many_and_free);
+        CLEANUP_ARRAY(array, n, close_async ? asynchronous_close_many_and_free : close_many_and_free);
 
         if (!v || sd_json_variant_is_blank_array(v)) {
                 *ret = NULL;
@@ -1761,7 +1771,7 @@ static int json_stream_deserialize_queue(JsonStream *s, sd_json_variant *v, cons
                 size_t n_item_fds = 0;
                 CLEANUP_ARRAY(item_fds, n_item_fds, close_many_and_free);
 
-                r = json_stream_deserialize_fd_array(item.fds, fds, n_fds, &item_fds, &n_item_fds);
+                r = json_stream_deserialize_fd_array(item.fds, fds, n_fds, /* close_async= */ false, &item_fds, &n_item_fds);
                 if (r < 0)
                         return r;
 
@@ -1914,11 +1924,11 @@ int json_stream_deserialize(JsonStream *s, sd_json_variant *v, const int *fds, s
                         return r;
         }
 
-        r = json_stream_deserialize_fd_array(p.input_fds, fds, n_fds, &s->input_fds, &s->n_input_fds);
+        r = json_stream_deserialize_fd_array(p.input_fds, fds, n_fds, s->close_async, &s->input_fds, &s->n_input_fds);
         if (r < 0)
                 return r;
 
-        r = json_stream_deserialize_fd_array(p.output_fds, fds, n_fds, &s->output_fds, &s->n_output_fds);
+        r = json_stream_deserialize_fd_array(p.output_fds, fds, n_fds, /* close_async= */ false, &s->output_fds, &s->n_output_fds);
         if (r < 0)
                 return r;
 
