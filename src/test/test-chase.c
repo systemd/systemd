@@ -2991,6 +2991,29 @@ TEST(chase_symlink_nested_limit) {
         ASSERT_NULL(p);
 }
 
+TEST(chaseat_name_max) {
+        /* Components are copied into a buffer of NAME_MAX + 1 bytes. The longest name resolves, in the path and
+         * in a symlink target, and a longer one is refused before it is copied. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *name = NULL, *longer = NULL, *p = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_NOT_NULL(name = strrep("n", NAME_MAX));
+        ASSERT_NOT_NULL(longer = strrep("n", NAME_MAX + 1));
+
+        ASSERT_OK(write_string_file_at(tfd, name, "n", WRITE_STRING_FILE_CREATE));
+        fd = ASSERT_OK(xopenat(tfd, name, O_PATH));
+        ASSERT_OK_ERRNO(symlinkat(name, tfd, "link"));
+        ASSERT_OK_ERRNO(symlinkat(longer, tfd, "too-long"));
+
+        test_chaseat_one(tfd, tfd, name, /* flags= */ 0, name, fd);
+        test_chaseat_one(tfd, tfd, "link", /* flags= */ 0, name, fd);
+
+        ASSERT_ERROR(chaseat(tfd, tfd, longer, /* flags= */ 0, &p, /* ret_fd= */ NULL), EINVAL);
+        ASSERT_ERROR(chaseat(tfd, tfd, "too-long", /* flags= */ 0, &p, /* ret_fd= */ NULL), EINVAL);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
