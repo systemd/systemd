@@ -491,8 +491,10 @@ static int dns_transaction_pick_server(DnsTransaction *t) {
 
         /* If we changed the server invalidate the feature level clamping, as the new server might have completely
          * different properties. */
-        if (server != t->server)
+        if (server != t->server) {
                 t->clamp_feature_level_servfail = _DNS_SERVER_FEATURE_LEVEL_INVALID;
+                t->clamp_feature_level_nxdomain = false;
+        }
 
         /* Use the server's possible feature level, clamped if that is requested. */
         t->current_feature_level = dns_server_possible_feature_level_clamped(server, &t->clamp_feature_level_servfail);
@@ -1251,7 +1253,12 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 (void) dns_packet_ede_rcode(p, &t->answer_ede_rcode, &t->answer_ede_msg);
 
                 if (!t->bypass &&
-                    IN_SET(dns_packet_rcode(p), DNS_RCODE_FORMERR, DNS_RCODE_SERVFAIL, DNS_RCODE_NOTIMP)) {
+                    (IN_SET(dns_packet_rcode(p), DNS_RCODE_FORMERR, DNS_RCODE_SERVFAIL, DNS_RCODE_NOTIMP) ||
+                     (dns_packet_rcode(p) == DNS_RCODE_NXDOMAIN &&
+                      dns_answer_isempty(p->answer) &&
+                      DNS_SERVER_FEATURE_LEVEL_IS_EDNS0(t->current_feature_level) &&
+                      DNS_SERVER_FEATURE_LEVEL_IS_UDP(t->current_feature_level) &&
+                      !t->clamp_feature_level_nxdomain))) {
                         /* If the server has replied with detailed error data, using a degraded feature set
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
@@ -1312,6 +1319,10 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                 break;
                         }
 
+                        /* Remember whether this clamp is due to an NXDOMAIN without a SOA record, so that it
+                         * is only made permanent if the retry at the reduced level succeeds. */
+                        t->clamp_feature_level_nxdomain = dns_packet_rcode(p) == DNS_RCODE_NXDOMAIN;
+
                         /* SERVFAIL can happen for many reasons and may be transient.
                          * To avoid unnecessary downgrades retry once with the initial level.
                          * Check for clamp_feature_level_servfail having an invalid value as a sign that this is the
@@ -1369,7 +1380,8 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 /* Report that we successfully received a valid packet with a good rcode after we initially got a bad
                  * rcode and subsequently downgraded the protocol */
 
-                if (IN_SET(dns_packet_rcode(p), DNS_RCODE_SUCCESS, DNS_RCODE_NXDOMAIN) &&
+                if ((dns_packet_rcode(p) == DNS_RCODE_SUCCESS ||
+                     (dns_packet_rcode(p) == DNS_RCODE_NXDOMAIN && !t->clamp_feature_level_nxdomain)) &&
                     dns_server_feature_level_is_valid(t->clamp_feature_level_servfail))
                         dns_server_packet_rcode_downgrade(t->server, t->clamp_feature_level_servfail);
 
