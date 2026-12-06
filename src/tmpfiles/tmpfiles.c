@@ -2859,7 +2859,8 @@ static int item_do(
                 int fd,
                 const char *path,
                 CreationMode creation,
-                fdaction_t action) {
+                fdaction_t action,
+                int maxdepth) {
 
         struct stat st;
         int r;
@@ -2880,6 +2881,14 @@ static int item_do(
 
         if (S_ISDIR(st.st_mode)) {
                 _cleanup_closedir_ DIR *d = NULL;
+
+                if (maxdepth <= 0) {
+                        RET_GATHER(r, log_warning_errno(SYNTHETIC_ERRNO(ELOOP),
+                                "\"%s\": directory tree too deep (> %i levels), "
+                                "refusing to recurse further to avoid stack exhaustion.",
+                                path, MAX_DEPTH));
+                        goto finish;
+                }
 
                 /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
                  * reading the directory content. */
@@ -2910,7 +2919,7 @@ static int item_do(
                         }
 
                         /* Pass ownership of dirent fd over */
-                        RET_GATHER(r, item_do(c, i, TAKE_FD(de_fd), de_path, CREATION_EXISTING, action));
+                        RET_GATHER(r, item_do(c, i, TAKE_FD(de_fd), de_path, CREATION_EXISTING, action, maxdepth-1));
                 }
         }
 
@@ -2972,7 +2981,7 @@ static int glob_item_recursively(
                         continue;
                 }
 
-                RET_GATHER(r, item_do(c, i, TAKE_FD(fd), *fn, CREATION_EXISTING, action));
+                RET_GATHER(r, item_do(c, i, TAKE_FD(fd), *fn, CREATION_EXISTING, action, MAX_DEPTH));
         }
 
         return r;
