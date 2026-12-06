@@ -880,6 +880,70 @@ int exec_context_apply_set_credential(
         return 0;
 }
 
+int exec_context_apply_namespace_paths(
+                Unit *u,
+                ExecContext *c,
+                const char *name,
+                char **l,
+                UnitWriteFlags flags) {
+
+        char ***dirs;
+        int r;
+
+        assert(u);
+        assert(c);
+        assert(name);
+
+        STRV_FOREACH(p, l) {
+                char *i = *p;
+                size_t offset;
+
+                offset = i[0] == '-';
+                offset += i[offset] == '+';
+                if (!path_is_absolute(i + offset) || string_has_cc(i, /* ok= */ NULL))
+                        return -EINVAL;
+
+                path_simplify(i + offset);
+                if (!path_is_normalized(i + offset))
+                        return -EINVAL;
+        }
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return 0;
+
+        if (STR_IN_SET(name, "ReadWriteDirectories", "ReadWritePaths"))
+                dirs = &c->read_write_paths;
+        else if (STR_IN_SET(name, "ReadOnlyDirectories", "ReadOnlyPaths"))
+                dirs = &c->read_only_paths;
+        else if (streq(name, "ExecPaths"))
+                dirs = &c->exec_paths;
+        else if (streq(name, "NoExecPaths"))
+                dirs = &c->no_exec_paths;
+        else if (streq(name, "ExtensionDirectories"))
+                dirs = &c->extension_directories;
+        else {
+                assert(STR_IN_SET(name, "InaccessibleDirectories", "InaccessiblePaths"));
+                dirs = &c->inaccessible_paths;
+        }
+
+        if (strv_isempty(l)) {
+                *dirs = strv_free(*dirs);
+                unit_write_settingf(u, flags, name, "%s=", name);
+                return 0;
+        }
+
+        _cleanup_free_ char *joined = unit_concat_strv(l, UNIT_ESCAPE_SPECIFIERS|UNIT_ESCAPE_EXEC_SYNTAX);
+        if (!joined)
+                return -ENOMEM;
+
+        r = strv_extend_strv(dirs, l, /* filter_duplicates= */ true);
+        if (r < 0)
+                return r;
+
+        unit_write_settingf(u, flags, name, "%s=%s", name, joined);
+        return 0;
+}
+
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix) {
         assert(c);
 
