@@ -830,11 +830,15 @@
         <varname>$LOGNAME</varname>, and <varname>$SHELL</varname> environment variables. If not set, this
         defaults to true if <varname>User=</varname>, <varname>DynamicUser=</varname> or
         <varname>PAMName=</varname> are set, false otherwise. If set to true, the variables will always be
-        set for system services, i.e. even when the default user <literal>root</literal> is used. If set to
-        false, the mentioned variables are not set by the service manager, no matter whether
-        <varname>User=</varname>, <varname>DynamicUser=</varname>, or <varname>PAMName=</varname> are used or
-        not. This option normally has no effect on services of the per-user service manager, since in that
-        case these variables are typically inherited from user manager's own environment anyway.</para>
+        set for system services, i.e. even when the default user <literal>root</literal> is used. Note that
+        <varname>$HOME</varname> is not set if the home directory of the user is <filename>/</filename>, and
+        <varname>$SHELL</varname> is not set if the login shell of the user is a placeholder such as
+        <filename>/usr/sbin/nologin</filename> or <filename>/bin/false</filename>. This is always the case
+        for users allocated with <varname>DynamicUser=</varname>. If set to false, the mentioned variables
+        are not set by the service manager, no matter whether <varname>User=</varname>,
+        <varname>DynamicUser=</varname>, or <varname>PAMName=</varname> are used or not. This option normally
+        has no effect on services of the per-user service manager, since in that case these variables are
+        typically inherited from user manager's own environment anyway.</para>
 
         <xi:include href="version-info.xml" xpointer="v255"/></listitem>
       </varlistentry>
@@ -4414,9 +4418,14 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
           <term><varname>$SHELL</varname></term>
 
           <listitem><para>User name (twice), home directory, and the login shell. <varname>$USER</varname> is
-          set unconditionally, while <varname>$HOME</varname>, <varname>$LOGNAME</varname>, and <varname>$SHELL</varname>
-          are only set for the units that have <varname>User=</varname> set and <varname>SetLoginEnvironment=</varname>
-          unset or set to true. For user services, these variables are typically inherited from the user manager itself. See
+          set unconditionally, while <varname>$HOME</varname>, <varname>$LOGNAME</varname>, and
+          <varname>$SHELL</varname> are only set if <varname>SetLoginEnvironment=</varname> is enabled, which
+          by default is the case for units that have <varname>User=</varname>,
+          <varname>DynamicUser=</varname>, or <varname>PAMName=</varname> set. <varname>$HOME</varname> is
+          not set if the home directory is <filename>/</filename>, and <varname>$SHELL</varname> is not set
+          if the login shell is a placeholder such as <filename>/usr/sbin/nologin</filename>, which is always
+          the case for <varname>DynamicUser=</varname>. For user services, these variables are typically
+          inherited from the user manager itself. See
           <citerefentry project='die-net'><refentrytitle>passwd</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
           </para>
 
