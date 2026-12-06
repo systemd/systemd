@@ -14,6 +14,7 @@
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         static const struct hw_addr_data hw_addr = {
@@ -57,6 +58,30 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
                 _cleanup_(sd_dhcp_message_unrefp) sd_dhcp_message *m = NULL;
                 ASSERT_OK(dhcp_message_parse_json(v, &m));
+
+                /* Save the lease to a file and load it back. */
+                _cleanup_(unlink_tempfilep) char lease_file[] = "/tmp/fuzz-dhcp-client.XXXXXX";
+                _unused_ _cleanup_close_ int tmp_fd = ASSERT_OK(mkostemp_safe(lease_file));
+
+                /* The lease file stores a realtime timestamp, so make sure one is set, otherwise the
+                 * restore path is never exercised. */
+                dhcp_lease_set_timestamp(lease, /* timestamp= */ NULL);
+
+                ASSERT_OK(dhcp_lease_save_at(lease, AT_FDCWD, lease_file));
+
+                _cleanup_(sd_dhcp_lease_unrefp) sd_dhcp_lease *loaded = NULL;
+                ASSERT_OK(dhcp_lease_load_at(client, AT_FDCWD, lease_file, &loaded));
+
+                ASSERT_EQ(loaded->lifetime, lease->lifetime);
+
+                uint64_t saved_usec, loaded_usec;
+                ASSERT_OK(sd_dhcp_lease_get_timestamp(lease, CLOCK_REALTIME, &saved_usec));
+                ASSERT_OK(sd_dhcp_lease_get_timestamp(loaded, CLOCK_REALTIME, &loaded_usec));
+                ASSERT_EQ(loaded_usec, saved_usec);
+
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *v_loaded = NULL;
+                ASSERT_OK(dhcp_message_build_json(loaded->message, &v_loaded));
+                ASSERT_OK_POSITIVE(sd_json_variant_equal(v, v_loaded));
 
                 /* Build UDP payload and parse it. Note, currently we do not use file and sname overload on
                  * build. Hence, dhcp_message_build() may fail with -E2BIG if the input uses file and/or
