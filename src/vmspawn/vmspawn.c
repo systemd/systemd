@@ -2184,7 +2184,7 @@ static int disk_serial(const char *filename, size_t max_len, char **ret) {
                 return strdup_to(ret, filename);
 
         uint8_t hash[SHA256_DIGEST_SIZE];
-        sha256_direct(filename, strlen(filename), hash);
+        sha256_direct_string(filename, hash);
 
         _cleanup_free_ char *serial = hexmem(hash, max_len / 2);
         if (!serial)

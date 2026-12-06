@@ -16,6 +16,7 @@ bool http_etag_is_valid(const char *etag) _pure_;
 bool http_field_name_is_valid(const char *name) _pure_;
 bool http_field_value_is_valid(const char *value) _pure_;
 bool http_field_name_is_client_owned(const char *name) _pure_;
+const char* http_headers_find_client_owned(char * const *headers) _pure_;
 
 int http_url_get_origin(const char *url, char **ret);
 
@@ -25,4 +26,13 @@ int http_url_get_origin(const char *url, char **ret);
 int http_headers_parse(FILE *f, char ***ret);
 int http_headers_format(char * const *headers, char **ret);
 
+/* Client side: parses the "Content-Range:" header of a 206 response */
 int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, uint64_t *ret_total);
+/* Server side: parses the "Range:" header of a request */
+int parse_http_range(const char *s, uint64_t size, uint64_t *ret_start, uint64_t *ret_length);
+
+/* Writes the string to the stream, escaped for use in HTML text and in quoted HTML attribute values */
+void fputs_html_escaped(const char *s, FILE *f);
+/* Percent-encodes everything except for the unreserved characters of RFC 3986, i.e. escapes the string for
+ * use as a single URL path component or query parameter. NULL is treated like the empty string. */
+char* urlescape(const char *s);
