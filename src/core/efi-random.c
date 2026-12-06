@@ -14,7 +14,8 @@ void lock_down_efi_variables(void) {
         _cleanup_close_ int fd = -EBADF;
         int r;
 
-        fd = xopenat(AT_FDCWD, EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderSystemToken")), O_RDONLY);
+        const char *p = EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderSystemToken"));
+        fd = xopenat(AT_FDCWD, p, O_RDONLY);
         if (fd < 0) {
                 if (fd != -ENOENT)
                         log_warning_errno(fd, "Unable to open LoaderSystemToken EFI variable, ignoring: %m");
