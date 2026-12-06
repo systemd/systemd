@@ -900,10 +900,12 @@ int exec_context_apply_namespace_paths(
 
                 offset = i[0] == '-';
                 offset += i[offset] == '+';
-                if (!path_is_absolute(i + offset))
+                if (!path_is_absolute(i + offset) || string_has_cc(i, /* ok= */ NULL))
                         return -EINVAL;
 
                 path_simplify(i + offset);
+                if (!path_is_normalized(i + offset))
+                        return -EINVAL;
         }
 
         if (UNIT_WRITE_FLAGS_NOOP(flags))
@@ -930,7 +932,7 @@ int exec_context_apply_namespace_paths(
                 return 0;
         }
 
-        _cleanup_free_ char *joined = unit_concat_strv(l, UNIT_ESCAPE_SPECIFIERS);
+        _cleanup_free_ char *joined = unit_concat_strv(l, UNIT_ESCAPE_SPECIFIERS|UNIT_ESCAPE_EXEC_SYNTAX);
         if (!joined)
                 return -ENOMEM;
 
