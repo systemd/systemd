@@ -2695,7 +2695,7 @@ static int prepare_device_info(MachineConfig *c) {
         if (r < 0)
                 return r;
 
-        r = vmspawn_bind_volume_prepare_boot(arg_runtime_scope, &arg_bind_volumes, drives);
+        r = vmspawn_bind_volume_prepare_boot(arg_runtime_scope, &arg_bind_volumes, arg_ephemeral, drives);
         if (r < 0)
                 return r;
 
