@@ -1481,14 +1481,17 @@ static int bump_rlimit_memlock(const struct rlimit *saved_rlimit) {
 
 static int enforce_syscall_archs(Set *archs) {
 #if HAVE_SECCOMP
+        static bool applied = false;
         int r;
 
-        if (!is_seccomp_available())
+        if (!is_seccomp_available() || applied)
                 return 0;
 
         r = seccomp_restrict_archs(arg_syscall_archs);
         if (r < 0)
                 return log_error_errno(r, "Failed to enforce system call architecture restriction: %m");
+
+        applied = true;
 #endif
         return 0;
 }
