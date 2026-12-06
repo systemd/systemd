@@ -1846,6 +1846,43 @@ testcase_dot_strict_per_link_verify() {
         --grep "Failed to invoke SSL_do_handshake.*(certificate verify failed|self[- ]signed certificate|unable to get local issuer)"
 }
 
+testcase_rfc9619_multi_question() {
+    # RFC 9619: queries with OPCODE = 0 and QDCOUNT > 1 must be answered with FORMERR. The query carries an
+    # EDNS OPT RR, which must be reflected in the reply. The questions must not be echoed back.
+    python3 - <<'EOF'
+import socket
+import struct
+
+query = struct.pack(">HHHHHH", 0x4242, 0x0100, 2, 0, 0, 1)
+query += b"\x09localhost\x00" + struct.pack(">HH", 1, 1)     # localhost IN A
+query += b"\x09localhost\x00" + struct.pack(">HH", 28, 1)    # localhost IN AAAA
+query += b"\x00" + struct.pack(">HHIH", 41, 1232, 0, 0)      # OPT
+
+def check(reply):
+    rid, flags, qdcount, ancount, nscount, arcount = struct.unpack(">HHHHHH", reply[:12])
+    assert rid == 0x4242, rid
+    assert flags & 0x8000, flags          # QR
+    assert flags & 0x000f == 1, flags     # FORMERR
+    assert qdcount == 0, qdcount
+    assert ancount == 0, ancount
+    assert arcount == 1, arcount          # OPT
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.settimeout(10)
+    s.sendto(query, ("127.0.0.53", 53))
+    check(s.recv(4096))
+
+with socket.create_connection(("127.0.0.53", 53), timeout=10) as s:
+    s.sendall(struct.pack(">H", len(query)) + query)
+    buf = b""
+    while len(buf) < 2 or len(buf) < 2 + struct.unpack(">H", buf[:2])[0]:
+        data = s.recv(4096)
+        assert data, "connection closed early"
+        buf += data
+    check(buf[2:])
+EOF
+}
+
 testcase_cd_bypass_not_cached() {
     # shellcheck disable=SC2317,SC2329
     cleanup() {
