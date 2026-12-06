@@ -367,10 +367,20 @@ int unit_choose_id(Unit *u, const char *name) {
         return 0;
 }
 
+bool unit_description_is_valid(const char *description) {
+        /* Descriptions are free-form human readable text, but end up in unit files and other line-based
+         * formats. Hence, refuse control characters (newlines in particular) and invalid UTF-8. Empty or
+         * NULL means "unset" and is OK. */
+        return string_is_safe(description, STRING_ALLOW_NULL|STRING_ALLOW_EMPTY|STRING_ALLOW_BACKSLASHES|STRING_ALLOW_QUOTES|STRING_ALLOW_GLOBS);
+}
+
 int unit_set_description(Unit *u, const char *description) {
         int r;
 
         assert(u);
+
+        if (!unit_description_is_valid(description))
+                return -EINVAL;
 
         r = free_and_strdup(&u->description, empty_to_null(description));
         if (r < 0)
@@ -4840,8 +4850,46 @@ char* unit_concat_strv(char **l, UnitWriteFlags flags) {
         return TAKE_PTR(result);
 }
 
+char* unit_escape_line_continuations(const char *s) {
+        size_t n_breaks = 0;
+        bool escaped = false;
+
+        assert(s);
+
+        /* The unit file parser joins a line ending in an unescaped backslash with the next one. The
+         * settings we write are never meant to continue on the next line, hence append a space to such
+         * lines: the parser decides about line continuation before stripping trailing whitespace, hence
+         * the value is read back unmodified. Note that the parser also considers CR a line terminator. */
+
+        for (const char *p = s; *p; p++)
+                if (IN_SET(*p, '\n', '\r'))
+                        n_breaks++;
+
+        /* Worst case, we add one space before each line break and one at the end, plus the trailing NUL
+         * byte. (This overestimates a bit, since CR+LF counts as two breaks here.) */
+        size_t sz = strlen(s) + n_breaks + 2;
+        char *t = new(char, sz);
+        if (!t)
+                return NULL;
+
+        for (char *q = t;; s++) {
+                if (IN_SET(*s, '\n', '\r', 0)) {
+                        if (escaped)
+                                *(q++) = ' ';
+                        escaped = false;
+                } else
+                        escaped = !escaped && *s == '\\';
+
+                *(q++) = *s;
+                if (*s == 0) {
+                        assert((size_t) (q - t) <= sz);
+                        return t;
+                }
+        }
+}
+
 int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const char *data) {
-        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL;
+        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL, *fixed = NULL;
         const char *dir, *wrapped;
         int r;
 
@@ -4853,6 +4901,10 @@ int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const ch
                 return 0;
 
         data = unit_escape_setting(data, flags, &escaped);
+        if (!data)
+                return -ENOMEM;
+
+        data = fixed = unit_escape_line_continuations(data);
         if (!data)
                 return -ENOMEM;
 
