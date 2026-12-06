@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-event.h"
 
 #include "dns-answer.h"
@@ -10,11 +12,12 @@
 #include "resolved-dns-scope.h"
 #include "resolved-dns-server.h"
 #include "resolved-dns-transaction.h"
+#include "resolved-link.h"
 #include "resolved-manager.h"
 #include "set.h"
 #include "tests.h"
 
-/* The levels used here: classic DNS via UDP with EDNS0, and with the DO bit on top */
+/* The levels used here: classic DNS over plain UDP, UDP with EDNS0, and EDNS0 with the DO bit. */
 static const DnsServerFeatureLevel level_edns0 = {
         .transport = DNS_TRANSPORT_DNS, .edns = DNS_SERVER_EDNS_LEVEL_EDNS0, .ipproto = IPPROTO_UDP,
 };
@@ -171,6 +174,115 @@ static void transaction_setup_sent(
 
         *ret_transaction = t;
         *ret_reply = TAKE_PTR(reply);
+}
+
+/* Appends an OPT RR carrying an EDE option, like a filtering resolver would send it. */
+static void append_opt_ede(DnsPacket *p, bool edns0_do, uint16_t ede_code) {
+        size_t saved_size;
+
+        assert(p);
+
+        saved_size = p->size;
+
+        ASSERT_OK(dns_packet_append_uint8(p, 0, /* start= */ NULL)); /* root name */
+        ASSERT_OK(dns_packet_append_uint16(p, DNS_TYPE_OPT, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, DNS_PACKET_UNICAST_SIZE_MAX, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 0, /* start= */ NULL)); /* extended rcode, version */
+        ASSERT_OK(dns_packet_append_uint16(p, edns0_do ? 0x8000 : 0, /* start= */ NULL)); /* DO */
+        ASSERT_OK(dns_packet_append_uint16(p, 6, /* start= */ NULL)); /* RDLENGTH */
+        ASSERT_OK(dns_packet_append_uint16(p, DNS_EDNS_OPT_EXT_ERROR, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(p, 2, /* start= */ NULL)); /* OPTION-LENGTH */
+        ASSERT_OK(dns_packet_append_uint16(p, ede_code, /* start= */ NULL));
+
+        DNS_PACKET_HEADER(p)->arcount = htobe16(DNS_PACKET_ARCOUNT(p) + 1);
+        p->opt_start = saved_size;
+        p->opt_size = p->size - saved_size;
+}
+
+/* Builds a classic DNS reply with independently controlled AA, OPT, SOA, EDE, and positive A answer. The
+ * DO bit of an included OPT RR matches the transaction's feature level. */
+static void make_reply(
+                TransactionEnv *env,
+                DnsTransaction *t,
+                int rcode,
+                bool aa,
+                bool with_opt,
+                bool with_soa,
+                bool with_a,
+                int ede_code,
+                DnsPacket **ret) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL, *soa = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        unsigned n = 0;
+
+        assert(env);
+        assert(t);
+        assert(ret);
+        assert(ede_code < 0 || with_opt);
+
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(key);
+
+        question = dns_question_new(1);
+        ASSERT_NOT_NULL(question);
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+
+        ASSERT_OK(dns_packet_new(&reply, DNS_PROTOCOL_DNS, /* min_alloc_dsize= */ 0, DNS_PACKET_SIZE_MAX));
+        DNS_PACKET_HEADER(reply)->id = t->id;
+        DNS_PACKET_HEADER(reply)->flags = htobe16(DNS_PACKET_MAKE_FLAGS(
+                                                              /* qr= */ 1,
+                                                              /* opcode= */ 0,
+                                                              aa,
+                                                              /* tc= */ 0,
+                                                              /* rd= */ 0,
+                                                              /* ra= */ 0,
+                                                              /* ad= */ 0,
+                                                              /* cd= */ 0,
+                                                              rcode));
+        ASSERT_OK(dns_packet_append_question(reply, question));
+        DNS_PACKET_HEADER(reply)->qdcount = htobe16(1);
+
+        if (with_a) {
+                rr = dns_resource_record_new(key);
+                ASSERT_NOT_NULL(rr);
+                rr->a.in_addr.s_addr = htobe32(0xc0000202); /* 192.0.2.2 */
+                rr->ttl = 3600;
+
+                answer = dns_answer_new(1);
+                ASSERT_NOT_NULL(answer);
+                ASSERT_OK(dns_answer_add(answer, rr, /* ifindex= */ 0, /* flags= */ 0, /* rrsig= */ NULL));
+                ASSERT_OK(dns_packet_append_answer(reply, answer, &n));
+                DNS_PACKET_HEADER(reply)->ancount = htobe16(n);
+        }
+
+        if (with_soa) {
+                soa = dns_answer_new(1);
+                ASSERT_NOT_NULL(soa);
+                ASSERT_OK_POSITIVE(dns_answer_add_soa(soa, "example.com", 3600, /* ifindex= */ 0));
+                n = 0;
+                ASSERT_OK(dns_packet_append_answer(reply, soa, &n));
+                DNS_PACKET_HEADER(reply)->nscount = htobe16(n);
+        }
+
+        if (with_opt) {
+                /* Match the DO bit of the query, so that the reply doesn't look like a dropped DO bit. */
+                bool edns0_do = DNS_SERVER_FEATURE_LEVEL_IS_DNSSEC(t->current_feature_level);
+
+                if (ede_code >= 0)
+                        append_opt_ede(reply, edns0_do, ede_code);
+                else
+                        ASSERT_OK(dns_packet_append_opt(reply, DNS_PACKET_UNICAST_SIZE_MAX, edns0_do,
+                                                        /* include_rfc6975= */ false, /* nsid= */ NULL,
+                                                        /* rcode= */ 0, /* ret_start= */ NULL));
+        }
+        reply->ipproto = IPPROTO_UDP;
+        reply->family = env->server->family;
+        reply->sender = env->server->address;
+
+        *ret = TAKE_PTR(reply);
 }
 
 /* ================================================================
@@ -415,6 +527,425 @@ TEST(dns_transaction_process_reply_wrong_protocol) {
 
         t->block_gc--;
         ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_without_soa) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* A broken server answers EDNS0 queries with an authoritative empty NXDOMAIN that carries OPT but
+         * no SOA record or EDE. This must be retried once at plain UDP, without demoting the server. */
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail,
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_TRUE(t->clamp_feature_level_nxdomain);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+
+        /* The retry at plain UDP returns a real A record. The NXDOMAIN-driven clamp is not made permanent,
+         * so the server stays at EDNS0 and the next lookup starts there again. */
+        t->state = DNS_TRANSACTION_PENDING;
+        t->current_feature_level = DNS_SERVER_FEATURE_LEVEL_UDP;
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, DNS_SERVER_FEATURE_LEVEL_UDP));
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_SUCCESS,
+                   /* aa= */ false, /* with_opt= */ false, /* with_soa= */ false, /* with_a= */ true,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+        ASSERT_EQ(dns_answer_size(t->answer), 1u);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        /* An NXDOMAIN at plain UDP does not trigger another retry or demote the server. */
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+        reply = dns_packet_unref(reply);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail,
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_TRUE(t->clamp_feature_level_nxdomain);
+
+        t->state = DNS_TRANSACTION_PENDING;
+        t->current_feature_level = DNS_SERVER_FEATURE_LEVEL_UDP;
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, DNS_SERVER_FEATURE_LEVEL_UDP));
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ false, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_RCODE_FAILURE);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_without_soa_do) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_ALLOW_DOWNGRADE);
+        env.server->verified_feature_level = level_do;
+        env.server->possible_feature_level = level_do;
+
+        /* At DO the authoritative empty NXDOMAIN with OPT jumps straight to plain UDP, since the clamp
+         * prevents another NXDOMAIN-driven retry. Other retries remain possible. */
+        transaction_setup_sent(&env, level_do, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail,
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_TRUE(t->clamp_feature_level_nxdomain);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server), level_do));
+
+        /* The plain-UDP retry returns an unsigned A record. It is accepted as incompatible with DNSSEC, but
+         * not cached and not made permanent, so the server stays at DO. */
+        t->state = DNS_TRANSACTION_PENDING;
+        t->current_feature_level = DNS_SERVER_FEATURE_LEVEL_UDP;
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, DNS_SERVER_FEATURE_LEVEL_UDP));
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_SUCCESS,
+                   /* aa= */ false, /* with_opt= */ false, /* with_soa= */ false, /* with_a= */ true,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_INCOMPATIBLE_SERVER);
+        ASSERT_EQ(dns_answer_size(t->answer), 1u);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server), level_do));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_do));
+        ASSERT_EQ(dns_cache_size(&env.scope->cache), 0u);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_with_ede) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* Otherwise identical to the positive trigger, but EDE proves EDNS0 works, so the reply must not be
+         * retried over plain UDP, which would lose the EDE. */
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   DNS_EDE_RCODE_BLOCKED, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_FALSE(dns_server_feature_level_is_valid(t->clamp_feature_level_servfail));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+        ASSERT_EQ(t->answer_ede_rcode, DNS_EDE_RCODE_BLOCKED);
+        ASSERT_EQ(t->state, DNS_TRANSACTION_RCODE_FAILURE);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_requires_aa_and_empty_answer) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* An ordinary recursive empty NXDOMAIN has AA clear and must not trigger the authoritative-server
+         * quirk, even when it carries OPT. */
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ false, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_FALSE(dns_server_feature_level_is_valid(t->clamp_feature_level_servfail));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+        ASSERT_EQ(t->state, DNS_TRANSACTION_RCODE_FAILURE);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        /* A SOA record makes the answer nonempty, so this authoritative reply is not retried. */
+        reply = dns_packet_unref(reply);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ true, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_FALSE(dns_server_feature_level_is_valid(t->clamp_feature_level_servfail));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+        ASSERT_EQ(t->state, DNS_TRANSACTION_RCODE_FAILURE);
+        ASSERT_EQ(dns_answer_size(t->answer), 1u);
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_without_opt) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* Without OPT this is not the NXDOMAIN quirk. The existing bad-OPT path downgrades the server and
+         * restarts the transaction instead. */
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ false, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_FALSE(dns_server_feature_level_is_valid(t->clamp_feature_level_servfail));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+        ASSERT_TRUE(env.server->packet_bad_opt);
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level,
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_EQ(t->state, DNS_TRANSACTION_NETWORK_DOWN);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_strict_scope) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_YES);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* Scopes copy the DNSSEC mode at creation, while servers read the manager's current mode. */
+        env.manager.dnssec_mode = DNSSEC_ALLOW_DOWNGRADE;
+        ASSERT_EQ(env.scope->dnssec_mode, DNSSEC_YES);
+        ASSERT_EQ(dns_server_get_dnssec_mode(env.server), DNSSEC_ALLOW_DOWNGRADE);
+
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_FALSE(dns_server_feature_level_is_valid(t->clamp_feature_level_servfail));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+        ASSERT_TRUE(dns_server_feature_level_equal(t->current_feature_level, level_edns0));
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_nxdomain_preserves_earlier_clamp) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_ALLOW_DOWNGRADE);
+        env.server->verified_feature_level = level_do;
+        env.server->possible_feature_level = level_do;
+
+        transaction_setup_sent(&env, level_do, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_SERVFAIL,
+                   /* aa= */ false, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail, level_do));
+
+        t->state = DNS_TRANSACTION_PENDING;
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_SERVFAIL,
+                   /* aa= */ false, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail, level_edns0));
+
+        t->state = DNS_TRANSACTION_PENDING;
+        t->current_feature_level = level_edns0;
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, level_edns0));
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail,
+                                                   DNS_SERVER_FEATURE_LEVEL_UDP));
+        ASSERT_TRUE(t->clamp_feature_level_nxdomain);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        /* An ordinary NXDOMAIN with SOA records the earlier clamp's demotion from DO to EDNS0, without
+         * setting the NXDOMAIN flag. */
+        env.server->verified_feature_level = level_do;
+        env.server->possible_feature_level = level_do;
+        reply = dns_packet_unref(reply);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_SERVFAIL,
+                   /* aa= */ false, /* with_opt= */ true, /* with_soa= */ false, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(t->clamp_feature_level_servfail, level_edns0));
+
+        t->state = DNS_TRANSACTION_PENDING;
+        ASSERT_OK(dns_server_adjust_opt(env.server, t->sent, level_edns0));
+        reply = dns_packet_unref(reply);
+        make_reply(&env, t, DNS_RCODE_NXDOMAIN,
+                   /* aa= */ true, /* with_opt= */ true, /* with_soa= */ true, /* with_a= */ false,
+                   /* ede_code= */ -1, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_TRUE(dns_server_feature_level_equal(env.server->verified_feature_level, level_edns0));
+        ASSERT_TRUE(dns_server_feature_level_equal(dns_server_possible_feature_level(env.server),
+                                                   level_edns0));
+        ASSERT_FALSE(t->clamp_feature_level_nxdomain);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+/* Seeds the scope's cache with a positive entry whose TTL has already lapsed, but which stale
+ * retention keeps around. */
+static void seed_expired_cache_entry(DnsScope *scope, DnsResourceKey *key) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        union in_addr_union owner = { .in.s_addr = htobe32(0xc0000201) };
+
+        assert(scope);
+        assert(key);
+
+        rr = dns_resource_record_new(key);
+        ASSERT_NOT_NULL(rr);
+        rr->ttl = 1;
+        rr->a.in_addr.s_addr = htobe32(0xc0000202);
+
+        answer = dns_answer_new(1);
+        ASSERT_NOT_NULL(answer);
+        ASSERT_OK(dns_answer_add(answer, rr, /* ifindex= */ 0, DNS_ANSWER_CACHEABLE, /* rrsig= */ NULL));
+
+        ASSERT_OK(dns_cache_put(&scope->cache, DNS_CACHE_MODE_YES, DNS_PROTOCOL_DNS, key,
+                                DNS_RCODE_SUCCESS, answer, /* full_packet= */ NULL, /* query_flags= */ 0,
+                                DNSSEC_UNSIGNED, /* nsec_ttl= */ UINT32_MAX, AF_INET, &owner,
+                                /* stale_retention_usec= */ USEC_PER_HOUR));
+}
+
+TEST(dns_transaction_prepare_nxdomain_retry_ignores_stale_cache) {
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        Manager manager = {
+                .enable_cache = DNS_CACHE_MODE_YES,
+                .cache_max[DNS_PROTOCOL_DNS] = DEFAULT_CACHE_MAX,
+                .stale_retention_usec = USEC_PER_HOUR,
+        };
+        Link *link = NULL;
+        DnsScope *scope = NULL;
+        DnsTransaction *t;
+
+        ASSERT_OK(sd_event_new(&manager.event));
+
+        /* A link-backed scope, so that dns_scope_network_good() lets prepare() reach the cache. */
+        ASSERT_OK(link_new(&manager, &link, 1));
+        ASSERT_OK(dns_scope_new(&manager, &scope, DNS_SCOPE_LINK, link, /* delegate= */ NULL,
+                                DNS_PROTOCOL_DNS, AF_INET));
+
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(key);
+
+        seed_expired_cache_entry(scope, key);
+        ASSERT_EQ(dns_cache_size(&scope->cache), 1u);
+        sleep(2);
+
+        /* The retry after an authoritative empty NXDOMAIN with OPT needs a fresh response, whether or not
+         * that response is genuine. Stale cache data must not replace it. */
+        ASSERT_OK(dns_transaction_new(&t, scope, key, /* bypass= */ NULL, SD_RESOLVED_NO_NETWORK));
+        t->block_gc++;
+        t->n_attempts = 1;
+        t->clamp_feature_level_nxdomain = true;
+        ASSERT_OK_ZERO(dns_transaction_go(t));
+        ASSERT_EQ(t->state, DNS_TRANSACTION_NO_SOURCE);
+        ASSERT_NE(t->answer_source, DNS_TRANSACTION_CACHE);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        /* Control: without the NXDOMAIN clamp the stale entry is served, proving the seed is live. */
+        ASSERT_OK(dns_transaction_new(&t, scope, key, /* bypass= */ NULL, SD_RESOLVED_NO_NETWORK));
+        t->block_gc++;
+        t->n_attempts = 1;
+        ASSERT_OK_ZERO(dns_transaction_go(t));
+        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+        ASSERT_EQ(t->answer_source, DNS_TRANSACTION_CACHE);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+
+        dns_scope_free(scope);
+        link = link_free(link);
+        hashmap_free(manager.links);
+        hashmap_free(manager.dns_transactions);
+        sd_event_unref(manager.event);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
