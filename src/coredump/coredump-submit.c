@@ -78,6 +78,37 @@ static int make_filename(const CoredumpContext *context, char **ret) {
         return 0;
 }
 
+static bool may_grant_user_access(const CoredumpContext *context) {
+        assert(context);
+
+        /* Checks whether the user owning the crashed process may get access to the core dump and the
+         * metadata about it, based on what we learnt about the process' credentials at the time of the
+         * crash. This does not include the exec-time checks done in grant_user_access(), since these
+         * require the core file. */
+
+        /* Never grant access to UIDs whose owner might change over time (or that are shared by many
+         * different payloads), such as dynamic users, container UIDs or foreign UIDs. These are the same
+         * UIDs journald won't create per-user journal files for. */
+        if (!uid_is_valid(context->uid) || uid_for_system_journal(context->uid)) {
+                log_debug("Not granting access to core dump to UID " UID_FMT ", as it is a system UID or not stable.", context->uid);
+                return false;
+        }
+
+        if (context->dumpable != SUID_DUMP_USER) {
+                log_debug("Not granting access to core dump to UID " UID_FMT ", as the process was not dumpable for the user (dumpable=%u).",
+                          context->uid, context->dumpable);
+                return false;
+        }
+
+        if (context->credentials_safe <= 0) {
+                log_debug("Not granting access to core dump to UID " UID_FMT ", as the process' credentials at the time of the crash were not uniform and unprivileged, or could not be determined.",
+                          context->uid);
+                return false;
+        }
+
+        return true;
+}
+
 static int grant_user_access(int core_fd, const CoredumpContext *context) {
         int at_secure = -1;
         uid_t uid = UID_INVALID, euid = UID_INVALID;
@@ -86,6 +117,9 @@ static int grant_user_access(int core_fd, const CoredumpContext *context) {
 
         assert(core_fd >= 0);
         assert(context);
+
+        if (!may_grant_user_access(context))
+                return false;
 
         if (!context->auxv)
                 return log_warning_errno(SYNTHETIC_ERRNO(ENODATA), "No auxv data, not adjusting permissions.");
@@ -120,17 +154,20 @@ static int grant_user_access(int core_fd, const CoredumpContext *context) {
         if (r < 0)
                 return r;
 
-        /* We allow access if %d/dumpable on the command line was exactly 1, we got all the data,
-         * at_secure is not set, and the uid/gid match euid/egid. */
+        /* We allow access if %d/dumpable on the command line was exactly 1, we got all the data, at_secure
+         * is not set, and the exec-time uid/gid match euid/egid and match the uid/gid at the time of the
+         * crash, i.e. the process did not change its identity since it was invoked. (Processes in other
+         * user namespaces, whose auxv IDs are relative to that namespace, never get here, as
+         * coredump_context_check_credentials() refuses them.) */
         bool ret =
-                context->dumpable == SUID_DUMP_USER &&
                 at_secure == 0 &&
-                uid != UID_INVALID && euid != UID_INVALID && uid == euid &&
-                gid != GID_INVALID && egid != GID_INVALID && gid == egid;
-        log_debug("Will %s access (dumpable=%u uid="UID_FMT " euid="UID_FMT " gid="GID_FMT " egid="GID_FMT " at_secure=%s)",
+                uid_is_valid(uid) && uid == euid && uid == context->uid &&
+                gid_is_valid(gid) && gid == egid && gid == context->gid;
+        log_debug("Will %s access (dumpable=%u uid="UID_FMT " euid="UID_FMT " gid="GID_FMT " egid="GID_FMT " at_secure=%s, crash-time uid="UID_FMT " gid="GID_FMT ")",
                   ret ? "permit" : "restrict",
                   context->dumpable,
-                  uid, euid, gid, egid, yes_no(at_secure));
+                  uid, euid, gid, egid, yes_no(at_secure),
+                  context->uid, context->gid);
         return ret;
 }
 
@@ -145,7 +182,9 @@ static int fix_acl(int fd, uid_t uid, bool allow_user) {
         if (!allow_user)
                 return 0;
 
-        if (uid_is_system(uid) || uid_is_dynamic(uid) || uid_is_greeter(uid) || uid == UID_NOBODY)
+        /* Paranoia: this is already checked by may_grant_user_access(), but let's make sure we never hand
+         * out access to a UID whose owner might change. */
+        if (uid_for_system_journal(uid))
                 return 0;
 
         /* Make sure normal users can read (but not write or delete) their own coredumps */
@@ -242,7 +281,8 @@ static int save_external_coredump(
                 int *ret_data_fd,
                 uint64_t *ret_size,
                 uint64_t *ret_compressed_size,
-                bool *ret_truncated) {
+                bool *ret_truncated,
+                bool *ret_allow_change_uid_gid) {
 
         _cleanup_(unlink_and_freep) char *tmp = NULL;
         _cleanup_free_ char *fn = NULL;
@@ -261,6 +301,7 @@ static int save_external_coredump(
         assert(ret_size);
         assert(ret_compressed_size);
         assert(ret_truncated);
+        assert(ret_allow_change_uid_gid);
 
         if (context->rlimit < page_size())
                 /* Is coredumping disabled? Then don't bother saving/processing the
@@ -407,6 +448,7 @@ static int save_external_coredump(
                 *ret_size = uncompressed_size;
                 *ret_compressed_size = (uint64_t) st.st_size;  /* compressed */
                 *ret_truncated = truncated;
+                *ret_allow_change_uid_gid = allow_user;
 
                 return 0;
         }
@@ -434,6 +476,7 @@ static int save_external_coredump(
         *ret_size = (uint64_t) st.st_size;
         *ret_compressed_size = UINT64_MAX;
         *ret_truncated = truncated;
+        *ret_allow_change_uid_gid = allow_user;
 
         return 0;
 }
@@ -575,7 +618,7 @@ static int attach_mount_tree(const CoredumpConfig *config, CoredumpContext *cont
         return 0;
 }
 
-static int change_uid_gid(const CoredumpContext *context) {
+static int change_uid_gid(const CoredumpContext *context, bool allow_change_uid_gid) {
         int r;
 
         assert(context);
@@ -583,7 +626,9 @@ static int change_uid_gid(const CoredumpContext *context) {
         uid_t uid = context->uid;
         gid_t gid = context->gid;
 
-        if (uid_is_system(uid)) {
+        /* If the user may not access the core dump, then don't run as the user either: we'd otherwise allocate
+         * the metadata in the user's journal, making it accessible to them. */
+        if (!allow_change_uid_gid || uid_is_system(uid)) {
                 r = get_user_creds("systemd-coredump", /* flags= */ 0, /* ret_username= */ NULL, &uid, &gid, /* ret_home= */ NULL, /* ret_shell= */ NULL);
                 if (r < 0) {
                         log_warning_errno(r, "Cannot resolve systemd-coredump user. Proceeding to dump core as root: %m");
@@ -632,12 +677,15 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         _cleanup_free_ char *filename = NULL, *coredump_data = NULL, *stacktrace = NULL;
         const char *module_name, *root = NULL;
         uint64_t coredump_size = UINT64_MAX, coredump_compressed_size = UINT64_MAX;
-        bool truncated = false, written = false;
+        bool truncated = false, written = false, allow_change_uid_gid = false;
         sd_json_variant *module_json;
         int r;
 
         assert(config);
         assert(context);
+
+        /* Check the credentials of the crashed process now, while it is still around */
+        (void) coredump_context_check_credentials(context);
 
         /* Vacuum before we write anything again */
         (void) coredump_vacuum(-1, config->keep_free, config->max_use);
@@ -646,7 +694,7 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         written = save_external_coredump(
                         config, context,
                         &filename, &coredump_node_fd, &coredump_fd,
-                        &coredump_size, &coredump_compressed_size, &truncated) >= 0;
+                        &coredump_size, &coredump_compressed_size, &truncated, &allow_change_uid_gid) >= 0;
         if (written) {
                 /* If we could write it to disk we can now process it. */
                 /* If we don't want to keep the coredump on disk, remove it now, as later on we
@@ -674,11 +722,17 @@ int coredump_submit(const CoredumpConfig *config, CoredumpContext *context) {
         if (attach_mount_tree(config, context) >= 0)
                 root = MOUNT_TREE_ROOT;
 
-        /* Now, let's drop privileges to become the user who owns the segfaulted process and allocate the
-         * coredump memory under the user's uid. This also ensures that the credentials journald will see are
-         * the ones of the coredumping user, thus making sure the user gets access to the core dump. Let's
-         * also get rid of all capabilities, if we run as root, we won't need them anymore. */
-        r = change_uid_gid(context);
+        /* Now, let's drop privileges and get rid of all capabilities, if we run as root, we won't need them
+         * anymore. If the user owning the crashed process may access the core dump, become that user, and
+         * allocate the coredump memory under the user's uid. This also ensures that the credentials journald
+         * will see are the ones of the coredumping user, thus making sure the user gets access to the
+         * metadata. Otherwise, become the systemd-coredump user, so that the metadata ends up in the system
+         * journal. If we couldn't write the core file, we couldn't do the exec-time checks on it either,
+         * hence only do the crash-time checks in that case. */
+        if (!written)
+                allow_change_uid_gid = may_grant_user_access(context);
+
+        r = change_uid_gid(context, allow_change_uid_gid);
         if (r < 0)
                 return log_error_errno(r, "Failed to drop privileges: %m");
 
