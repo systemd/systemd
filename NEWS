@@ -1,5 +1,15 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Changes in systemd-boot, systemd-stub, bootctl and ukify:
+
+        * UKI profiles gained CONDITION_COCO=, which complements
+          CONDITION_TPM=, CONDITION_SECUREBOOT= and CONDITION_NETBOOT=. It
+          controls whether systemd-boot shows a profile in the menu depending
+          on whether the system is a confidential computing VM. For example,
+          CONDITION_COCO=no hides a profile in confidential VMs.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:

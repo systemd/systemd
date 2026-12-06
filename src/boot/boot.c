@@ -2478,6 +2478,9 @@ static void boot_entry_add_type2(
                                 } else if (streq8(key, "CONDITION_NETBOOT")) {
                                         if (!profile_condition_test(key, value, config->netboot))
                                                 profile_hide = true;
+                                } else if (streq8(key, "CONDITION_COCO")) {
+                                        if (!profile_condition_test(key, value, is_confidential_vm()))
+                                                profile_hide = true;
                                 }
 
                         if (profile_hide) {
