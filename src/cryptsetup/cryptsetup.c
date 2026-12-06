@@ -831,7 +831,7 @@ static char *friendly_disk_name(const char *src, const char *vol) {
         return name_buffer;
 }
 
-static PassphraseType check_registered_passwords(struct crypt_device *cd) {
+static int check_registered_passwords(struct crypt_device *cd) {
         _cleanup_free_ bool *slots = NULL;
         int slot_max;
         PassphraseType passphrase_type = PASSPHRASE_NONE;
@@ -863,12 +863,16 @@ static PassphraseType check_registered_passwords(struct crypt_device *cd) {
                 tk = cryptsetup_get_token_as_json(cd, token, /* verify_type= */ NULL, &v);
                 if (IN_SET(tk, -ENOENT, -EINVAL))
                         continue;
+                if (tk == -ENOMEM)
+                        return log_oom();
                 if (tk < 0) {
                         log_warning_errno(tk, "Failed to read JSON token data, ignoring: %m");
                         continue;
                 }
 
                 tk = cryptsetup_token_parse_common(v, &type, &keyslots, &n_keyslots);
+                if (tk == -ENOMEM)
+                        return log_oom();
                 if (tk < 0) {
                         log_warning_errno(tk, "Token JSON data lacks a valid type or keyslots field, ignoring: %m");
                         continue;
@@ -2894,9 +2898,13 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                                 /* Ask the user for a passphrase or recovery key only as last resort, if we
                                  * have nothing else to check for */
                                 if (passphrase_type == PASSPHRASE_NONE) {
-                                        passphrase_type = check_registered_passwords(cd);
-                                        if (passphrase_type == PASSPHRASE_NONE)
+                                        r = check_registered_passwords(cd);
+                                        if (r < 0)
+                                                return r;
+                                        if (r == PASSPHRASE_NONE)
                                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No passphrase or recovery key registered.");
+
+                                        passphrase_type = r;
                                 }
 
                                 /* Only treat this as a cached attempt if there is actually a key in
