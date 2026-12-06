@@ -26,6 +26,7 @@ __pycache__/
 /install-tree
 /mkosi/mkosi.crt
 /mkosi/mkosi.key
+/mkosi/mkosi.local/
 /mkosi/**/mkosi.local.conf
 /mkosi/mkosi.packages/
 /mkosi/mkosi.tools
