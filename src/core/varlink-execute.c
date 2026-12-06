@@ -632,7 +632,7 @@ static int syscall_log_build_json(sd_json_variant **ret, const char *name, void 
 
         return sd_json_buildo(
                         ret,
-                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->syscall_allow_list),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->log_allow_list),
                         SD_JSON_BUILD_PAIR_STRV("systemCalls", l));
 }
 
