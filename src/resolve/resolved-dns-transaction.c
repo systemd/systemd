@@ -491,8 +491,10 @@ static int dns_transaction_pick_server(DnsTransaction *t) {
 
         /* If we changed the server invalidate the feature level clamping, as the new server might have completely
          * different properties. */
-        if (server != t->server)
+        if (server != t->server) {
                 t->clamp_feature_level_servfail = _DNS_SERVER_FEATURE_LEVEL_INVALID;
+                t->clamp_feature_level_nxdomain = false;
+        }
 
         /* Use the server's possible feature level, clamped if that is requested. */
         t->current_feature_level = dns_server_possible_feature_level_clamped(server, &t->clamp_feature_level_servfail);
@@ -1258,8 +1260,24 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
                 (void) dns_packet_ede_rcode(p, &t->answer_ede_rcode, &t->answer_ede_msg);
 
+                /* An empty NXDOMAIN at an EDNS0 level over UDP suggests the server cannot handle EDNS0,
+                 * but only if it carries no EDE: an EDE proves EDNS0 works, and retrying without it would
+                 * lose the information. Under strict DNSSEC, dropping DO and EDNS0 would pin the server at
+                 * plain UDP and make validation fail until the grace period ends, so don't retry there.
+                 * See [systemd/systemd#45276](https://github.com/systemd/systemd/issues/45276) for the
+                 * report that motivated this quirk. */
+                bool nxdomain_without_soa =
+                        dns_packet_rcode(p) == DNS_RCODE_NXDOMAIN &&
+                        dns_answer_isempty(p->answer) &&
+                        t->answer_ede_rcode < 0 &&
+                        DNS_SERVER_FEATURE_LEVEL_IS_EDNS0(t->current_feature_level) &&
+                        p->ipproto == IPPROTO_UDP &&
+                        dns_server_get_dnssec_mode(t->server) != DNSSEC_YES &&
+                        !t->clamp_feature_level_nxdomain;
+
                 if (!t->bypass &&
-                    IN_SET(dns_packet_rcode(p), DNS_RCODE_FORMERR, DNS_RCODE_SERVFAIL, DNS_RCODE_NOTIMP)) {
+                    (IN_SET(dns_packet_rcode(p), DNS_RCODE_FORMERR, DNS_RCODE_SERVFAIL, DNS_RCODE_NOTIMP) ||
+                     nxdomain_without_soa)) {
                         /* If the server has replied with detailed error data, using a degraded feature set
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
@@ -1320,6 +1338,11 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                 break;
                         }
 
+                        /* Remember whether this clamp is due to an empty NXDOMAIN, so that it is only
+                         * made permanent if the retry at the reduced level succeeds. */
+                        bool previous_clamp_was_nxdomain = t->clamp_feature_level_nxdomain;
+                        t->clamp_feature_level_nxdomain = nxdomain_without_soa;
+
                         /* SERVFAIL can happen for many reasons and may be transient.
                          * To avoid unnecessary downgrades retry once with the initial level.
                          * Check for clamp_feature_level_servfail having an invalid value as a sign that this is the
@@ -1332,8 +1355,21 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                 log_debug("Server returned error %s, retrying transaction.",
                                           FORMAT_DNS_RCODE(dns_packet_rcode(p)));
                         } else {
-                                /* Reduce this feature level by one and try again. */
-                                t->clamp_feature_level_servfail = reduced;
+                                /* An earlier SERVFAIL clamp that is still in effect would be lost when
+                                 * the clamp below replaces it, if the plain UDP retry also fails. Record
+                                 * the demotion it achieved first, like the base code would have. */
+                                if (nxdomain_without_soa &&
+                                    !previous_clamp_was_nxdomain &&
+                                    dns_server_feature_level_is_valid(t->clamp_feature_level_servfail))
+                                        dns_server_packet_rcode_downgrade(
+                                                        t->server, t->clamp_feature_level_servfail);
+
+                                /* Reduce this feature level by one and try again. An empty NXDOMAIN
+                                 * jumps straight to plain UDP: the reply is bogus at every EDNS level,
+                                 * and the guard above allows only a single retry, so stepping one level
+                                 * at a time would never reach plain UDP from DO. */
+                                t->clamp_feature_level_servfail =
+                                        nxdomain_without_soa ? DNS_SERVER_FEATURE_LEVEL_UDP : reduced;
 
                                 log_debug("Server returned error %s, retrying transaction with reduced feature level %s.",
                                           FORMAT_DNS_RCODE(dns_packet_rcode(p)),
@@ -1375,10 +1411,13 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
         if (t->server) {
                 /* Report that we successfully received a valid packet with a good rcode after we initially got a bad
-                 * rcode and subsequently downgraded the protocol */
+                 * rcode and subsequently downgraded the protocol. A clamp caused by an empty NXDOMAIN is
+                 * not made permanent: any authoritative server behind a recursive upstream could otherwise
+                 * pin it at plain UDP for hours by answering empty NXDOMAIN once and NOERROR afterwards. */
 
                 if (IN_SET(dns_packet_rcode(p), DNS_RCODE_SUCCESS, DNS_RCODE_NXDOMAIN) &&
-                    dns_server_feature_level_is_valid(t->clamp_feature_level_servfail))
+                    dns_server_feature_level_is_valid(t->clamp_feature_level_servfail) &&
+                    !t->clamp_feature_level_nxdomain)
                         dns_server_packet_rcode_downgrade(t->server, t->clamp_feature_level_servfail);
 
                 /* Report that the OPT RR was missing */
@@ -1823,11 +1862,14 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
                  * Serving stale data is a fallback for unicast DNS, where a retry means the configured
                  * server did not respond. The link-local protocols have no such server: a retry there
                  * means no peer answered, and for mDNS RFC 6762 treats TTL expiry as a presence signal.
-                 * Hence never serve stale data on those scopes. */
+                 * Hence never serve stale data on those scopes. The retry after an empty NXDOMAIN is not
+                 * a fallback either: the server did answer, and serving stale data would hide the
+                 * NXDOMAIN the caller is entitled to. */
                 uint64_t query_flags = t->query_flags;
                 if (t->n_attempts == 1 ||
                     t->scope->protocol != DNS_PROTOCOL_DNS ||
-                    t->scope->manager->stale_retention_usec == 0)
+                    t->scope->manager->stale_retention_usec == 0 ||
+                    t->clamp_feature_level_nxdomain)
                         query_flags |= SD_RESOLVED_NO_STALE;
 
                 r = dns_cache_lookup(
