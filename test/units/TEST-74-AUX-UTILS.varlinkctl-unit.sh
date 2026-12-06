@@ -112,6 +112,52 @@ testcase_contexts() {
     varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.List "$timer_params" | jq -e '.runtime.Timer'
 }
 
+expect_kill_invalid_parameter() {
+    local payload="$1" field="$2"
+    varlinkctl call --graceful=org.varlink.service.InvalidParameter \
+                    /run/systemd/io.systemd.Manager io.systemd.Unit.Kill "$payload" \
+        | jq -e --arg f "$field" '.parameter == $f' >/dev/null
+}
+
+testcase_kill() {
+    local unit="varlinkctl-kill-$RANDOM.service" marker="/tmp/varlinkctl-kill-$RANDOM"
+
+    # shellcheck disable=SC2064
+    trap "systemctl stop '$unit' || :; rm -f '$marker'.*" RETURN
+
+    varlinkctl call --graceful=io.systemd.Unit.NoSuchUnit /run/systemd/io.systemd.Manager io.systemd.Unit.Kill \
+        "{\"name\": \"non-existent.service\", \"signal\": \"TERM\"}" |& grep "io.systemd.Unit.NoSuchUnit"
+
+    systemd-run --unit="$unit" --service-type=exec \
+        bash -c "trap 'touch $marker.usr1' USR1; trap 'touch $marker.rtmin' RTMIN; touch $marker.ready; while :; do sleep 0.1; done"
+    timeout 10 bash -c "until [[ -e '$marker.ready' ]]; do sleep 0.1; done"
+
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"NOPE\"}" "signal"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"12345\"}" "signal"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"TERM\", \"value\": 1}" "value"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"RTMIN\", \"whom\": \"cgroup\", \"value\": 1}" "value"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"RTMIN\", \"subgroup\": \"foo\", \"value\": 1}" "value"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"TERM\", \"whom\": \"main\", \"subgroup\": \"foo\"}" "subgroup"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"TERM\", \"whom\": \"cgroup\", \"subgroup\": \"../foo\"}" "subgroup"
+    expect_kill_invalid_parameter "{\"name\": \"$unit\", \"signal\": \"TERM\", \"whom\": \"nope\"}" "whom"
+
+    varlinkctl call --graceful=io.systemd.Unit.NoSuchProcess /run/systemd/io.systemd.Manager io.systemd.Unit.Kill \
+        "{\"name\": \"$unit\", \"signal\": \"SIGUSR1\", \"whom\": \"control_fail\"}" |& grep "io.systemd.Unit.NoSuchProcess"
+
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.Kill \
+        "{\"name\": \"$unit\", \"signal\": \"SIGUSR1\", \"whom\": \"main\"}"
+    timeout 10 bash -c "until [[ -e '$marker.usr1' ]]; do sleep 0.1; done"
+
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.Kill \
+        "{\"name\": \"$unit\", \"signal\": \"RTMIN\", \"whom\": \"main_fail\", \"value\": 7}"
+    timeout 10 bash -c "until [[ -e '$marker.rtmin' ]]; do sleep 0.1; done"
+
+    # whom defaults to 'all'
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.Kill \
+        "{\"name\": \"$unit\", \"signal\": \"TERM\"}"
+    timeout 10 bash -c "while systemctl is-active -q '$unit'; do sleep 0.1; done"
+}
+
 testcase_user_manager() {
     # test io.systemd.Unit in user manager
     testuser_uid=$(id -u testuser)

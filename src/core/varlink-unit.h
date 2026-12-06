@@ -12,6 +12,7 @@
 #define VARLINK_ERROR_UNIT_BAD_SETTING "io.systemd.Unit.BadUnitSetting"
 #define VARLINK_ERROR_UNIT_ALREADY_BEING_WATCHED "io.systemd.Unit.AlreadyBeingWatched"
 #define VARLINK_ERROR_UNIT_PID_UNKNOWN "io.systemd.Unit.ProcessIdUnknown"
+#define VARLINK_ERROR_UNIT_NO_SUCH_PROCESS "io.systemd.Unit.NoSuchProcess"
 
 int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
 
@@ -29,6 +30,8 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
 int vl_method_set_unit_properties(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
 
 int vl_method_start_transient_unit(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
+
+int vl_method_kill_unit(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata);
 
 void varlink_unit_send_change_signal(Unit *u);
 void varlink_job_send_change_signal(Job *j);
