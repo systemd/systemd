@@ -49,6 +49,12 @@
 #define CHASE_MUST_BE_ANY \
         (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS)
 
+/* How often to call openat2() when it keeps failing with EAGAIN */
+#define CHASE_OPENAT2_TRIES 8U
+
+/* How many fds to the directories we came from to keep at most, see ChaseLevel */
+#define CHASE_LEVEL_FDS_MAX 64U
+
 static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
         int statx_flags = 0;
 
@@ -76,6 +82,67 @@ static int chase_statx_is_root(const struct statx *stx, const struct statx *root
                 return false;
 
         return statx_mount_same(stx, root_stx);
+}
+
+static bool chase_trailing_slash(const char *path) {
+        return !isempty(path) && ENDSWITH_SET(path, "/", "/.");
+}
+
+static bool chase_nofollow_trailing_slash(const char *path, ChaseFlags flags) {
+        /* The kernel follows a symlink that is the last component of a path ending in a slash, even with
+         * O_NOFOLLOW or AT_SYMLINK_NOFOLLOW. We don't, hence such lookups can't take the shortcuts. */
+        return FLAGS_SET(flags, CHASE_NOFOLLOW) && chase_trailing_slash(path);
+}
+
+static int chase_open_check_directory(ChaseFlags chase_flags, int open_flags, int conflict_error) {
+        /* Like open(), a trailing slash requires a directory, which can't be created as a regular file. */
+        if (chase_flags & (CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET))
+                return conflict_error;
+        if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(open_flags, O_DIRECTORY))
+                return -EISDIR;
+
+        return 0;
+}
+
+static bool chase_strip_trailing_slash(char *p) {
+        char *e;
+
+        assert(p);
+
+        /* chase_and_open*() pass CHASE_TRAIL_SLASH with CHASE_PARENT, which leaves the last component to
+         * them, to learn whether it has to be a directory: because the path ends in a slash, or the target
+         * of a symlink it ends in does. */
+        e = endswith(p, "/");
+        if (!e || e == p)
+                return false;
+
+        *e = 0;
+        return true;
+}
+
+static int chase_unlinkat(int dir_fd, const char *name, int unlink_flags, const char *path) {
+        assert(name);
+
+        /* With CHASE_PARENT chaseat() leaves the last component to us. Like unlink() and rmdir(), refuse to
+         * remove anything named with a trailing slash that isn't a directory, and refuse "." */
+        if (chase_trailing_slash(path)) {
+                if (FLAGS_SET(unlink_flags, AT_REMOVEDIR)) {
+                        /* rmdir() refuses "." as the last component, also when followed by slashes */
+                        const char *e = path + strlen(path);
+                        while (e > path && e[-1] == '/')
+                                e--;
+                        if (e - path >= 2 && e[-1] == '.' && e[-2] == '/')
+                                return -EINVAL;
+                } else {
+                        int r = is_dir_at(dir_fd, name, /* follow= */ false);
+                        if (r < 0)
+                                return r;
+
+                        return r > 0 ? -EISDIR : -ENOTDIR;
+                }
+        }
+
+        return RET_NERRNO(unlinkat(dir_fd, name, unlink_flags));
 }
 
 static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags) {
@@ -131,19 +198,25 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
         if (FLAGS_SET(chase_flags, CHASE_PROHIBIT_SYMLINKS))
                 how.resolve |= RESOLVE_NO_SYMLINKS;
 
-        _cleanup_close_ int fd = openat2(dir_fd, path, &how, sizeof(how));
+        /* EAGAIN: with RESOLVE_IN_ROOT the kernel returns this when a ".." component (typically from
+         * following a symlink like /etc/os-release → ../usr/lib/os-release) is processed and the global
+         * mount_lock or rename_lock seqcount changed during the walk. Any mount activity anywhere in the
+         * system bumps mount_lock, so this fires reliably while we're still setting up a mount tree. Retry a
+         * few times before falling back. */
+        _cleanup_close_ int fd = -EBADF;
+        for (unsigned n_tries = 1;; n_tries++) {
+                fd = openat2(dir_fd, path, &how, sizeof(how));
+                if (fd >= 0 || errno != EAGAIN || n_tries >= CHASE_OPENAT2_TRIES)
+                        break;
+        }
         if (fd < 0) {
                 /* ENOSYS: kernel too old or seccomp filter (systemd's filter returns ENOSYS).
                  * EPERM: Some seccomp profiles of container runtimes use EPERM rather than ENOSYS.
                  * But EPERM might also be returned because we can't access some component of the path. So
                  * we can't cache the result and skip using openat2() if it is blocked with EPERM. Instead
                  * we fall back to userspace chase() if we get EPERM.
-                 * EAGAIN: with RESOLVE_IN_ROOT the kernel returns this when a ".." component
-                 * (typically from following a symlink like /etc/os-release → ../usr/lib/os-release)
-                 * is processed and the global mount_lock or rename_lock seqcount changed during
-                 * the walk. Any mount activity anywhere in the system bumps mount_lock, so this
-                 * fires reliably while we're still setting up a mount tree. Fall back to the
-                 * regular chase loop, which handles root boundaries without openat2(). Don't
+                 * EAGAIN: still racing after the retries above. Fall back to the regular chase loop, which
+                 * keeps ".." inside the root boundary by returning to the directories it came from. Don't
                  * cache this — the condition is per-call, not a kernel/sandbox capability. */
                 if (errno == ENOSYS)
                         can_openat2 = false;
@@ -330,6 +403,201 @@ static int log_prohibited_symlink(int fd, ChaseFlags flags) {
                                  strna(n1));
 }
 
+static int log_dangling_symlink(int fd, const char *name, const char *path, ChaseFlags flags) {
+        _cleanup_free_ char *n1 = NULL;
+
+        if (!FLAGS_SET(flags, CHASE_WARN))
+                return -ENOENT;
+
+        (void) fd_get_path(fd, &n1);
+
+        return log_warning_errno(SYNTHETIC_ERRNO(ENOENT),
+                                 "Refusing to create '%s' in '%s' for the target of a dangling symlink during canonicalization of '%s'.",
+                                 name, strna(n1), path);
+}
+
+/* The path still to walk is kept as a stack of frames, like the kernel's link_path_walk() does: the bottom
+ * frame is the path we were called with, every frame above it is the target of a symlink we are following.
+ * Only the top frame is consumed. A symlink that is the last component of its frame replaces that frame
+ * instead of being pushed on top of it, hence every frame below the top still has components left. */
+typedef struct ChaseFrame {
+        char *body;             /* symlink target, NULL for the path we were called with */
+        const char *next;       /* the part of the path or target that is still to walk */
+} ChaseFrame;
+
+typedef struct ChaseFrames {
+        ChaseFrame frames[CHASE_LINKS_MAX + 1];
+        size_t n;
+} ChaseFrames;
+
+static void chase_frames_done(ChaseFrames *f) {
+        assert(f);
+
+        FOREACH_ARRAY(i, f->frames, f->n)
+                free(i->body);
+}
+
+static int chase_frames_next(ChaseFrames *f, const char **ret) {
+        assert(f);
+        assert(ret);
+
+        /* Like path_find_first_component() on the concatenation of all frames, dropping the symlink
+         * targets we are done with. */
+
+        while (f->n > 0) {
+                int r;
+
+                r = path_find_first_component(&f->frames[f->n - 1].next, /* accept_dot_dot= */ true, ret);
+                if (r != 0)
+                        return r;
+
+                f->n--;
+                f->frames[f->n].body = mfree(f->frames[f->n].body);
+        }
+
+        *ret = NULL;
+        return 0;
+}
+
+static bool chase_frames_in_symlink(const ChaseFrames *f) {
+        assert(f);
+        assert(f->n > 0);
+
+        /* Whether the component chase_frames_next() returned last is part of a symlink target */
+        return f->frames[f->n - 1].body;
+}
+
+static bool chase_frames_last(const ChaseFrames *f) {
+        assert(f);
+
+        /* Whether the component chase_frames_next() returned last is the last one of the whole path */
+        return f->n == 1 && isempty(f->frames[0].next);
+}
+
+static void chase_frames_push(ChaseFrames *f, char *body) {
+        assert(f);
+        assert(f->n > 0);
+        assert(body);
+
+        /* A symlink in tail position replaces its frame, as nothing is left of it */
+        if (isempty(f->frames[f->n - 1].next))
+                free(f->frames[f->n - 1].body);
+        else {
+                /* Every frame but the first one is a symlink counted against CHASE_LINKS_MAX */
+                assert(f->n < ELEMENTSOF(f->frames));
+                f->n++;
+        }
+
+        f->frames[f->n - 1] = (ChaseFrame) {
+                .body = body,
+                .next = body,
+        };
+}
+
+static int chase_frames_rest(const ChaseFrames *f, char **ret) {
+        _cleanup_free_ char *s = NULL;
+
+        assert(f);
+        assert(ret);
+
+        /* Concatenates what is left of all frames, top to bottom */
+        for (size_t i = f->n; i > 0; i--)
+                if (!path_extend(&s, f->frames[i - 1].next))
+                        return -ENOMEM;
+
+        *ret = TAKE_PTR(s);
+        return 0;
+}
+
+/* The directories we descended from, to return to on "..". Under a root boundary we keep fds to the first
+ * CHASE_LEVEL_FDS_MAX of them, and check that ".." still leads to the others. */
+typedef struct ChaseLevel {
+        int fd;
+        struct statx stx;
+        size_t done_len;        /* length of "done" while we were in the directory */
+} ChaseLevel;
+
+typedef struct ChaseLevels {
+        ChaseLevel *levels;
+        size_t n;
+} ChaseLevels;
+
+static void chase_levels_clear(ChaseLevels *l) {
+        assert(l);
+
+        FOREACH_ARRAY(i, l->levels, l->n)
+                safe_close(i->fd);
+        l->n = 0;
+}
+
+static void chase_levels_done(ChaseLevels *l) {
+        assert(l);
+
+        chase_levels_clear(l);
+        l->levels = mfree(l->levels);
+}
+
+static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, size_t done_len) {
+        assert(l);
+        assert(stx);
+
+        /* Takes ownership of fd, also on failure */
+        if (!GREEDY_REALLOC(l->levels, l->n + 1)) {
+                safe_close(fd);
+                return -ENOMEM;
+        }
+
+        l->levels[l->n++] = (ChaseLevel) {
+                .fd = fd,
+                .stx = *stx,
+                .done_len = done_len,
+        };
+
+        return 0;
+}
+
+static void chase_done_truncate(char **done, size_t len) {
+        assert(done);
+
+        if (len == 0)
+                *done = mfree(*done);
+        else {
+                assert(*done);
+                assert(len <= strlen(*done));
+                (*done)[len] = 0;
+        }
+}
+
+static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags flags, struct statx *ret_stx) {
+        _cleanup_close_ int fd_parent = -EBADF;
+        bool held = up && up->fd >= 0;
+        int r;
+
+        assert(fd >= 0);
+        assert(ret_stx);
+
+        /* Under a root boundary we go back to the directory we came from, rather than to what ".." refers to now:
+         * the latter is outside of the root if a directory we walked through was moved out of it meanwhile. That
+         * is only possible below the directory we started from, above it we can only use what ".." is now. */
+        if (held)
+                fd_parent = TAKE_FD(up->fd);
+        else {
+                fd_parent = xopenat(fd, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                if (fd_parent < 0)
+                        return fd_parent;
+        }
+
+        r = chase_statx(fd_parent, flags, ret_stx);
+        if (r < 0)
+                return r;
+
+        if (boundary && up && !held && !(statx_inode_same(ret_stx, &up->stx) && statx_mount_same(ret_stx, &up->stx)))
+                return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
+                                       "\"..\" doesn't lead back to the directory we came from, refusing.");
+
+        return TAKE_FD(fd_parent);
+}
+
 int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **ret_path, int *ret_fd) {
         int r;
 
@@ -391,11 +659,12 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          * ret_path=".", and an fd for that file. The input "." fails with -ENOTDIR because it requires a
          * directory lookup. An empty input path also preserves an O_PATH symlink fd without following it.
          *
-         * Algorithmically this operates on two path buffers: "done" are the components of the path we
-         * already processed and resolved symlinks, "." and ".." of. "todo" are the components of the path we
-         * still need to process. On each iteration, we move one component from "todo" to "done", processing
-         * its special meaning each time. We always keep an O_PATH fd to the component we are currently
-         * processing, thus keeping lookup races to a minimum.
+         * Algorithmically this operates on a path buffer and a stack: "done" are the components of the path
+         * we already processed and resolved symlinks, "." and ".." of. The stack holds the components we
+         * still need to process: the input path at the bottom and the targets of the symlinks we are
+         * following on top of it. On each iteration, we take one component from the top of the stack and
+         * move it to "done", processing its special meaning each time. We always keep an O_PATH fd to the
+         * component we are currently processing, thus keeping lookup races to a minimum.
          *
          * There are five ways to invoke this function:
          *
@@ -412,7 +681,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          *
          * 3. With CHASE_STEP: in this case only a single step of the normalization is executed, i.e. only
          *    the first symlink or ".." component of the path is resolved, and the resulting path is
-         *    returned. This is useful if a caller wants to trace the path through the file system verbosely.
+         *    returned. A ".." leading above the starting directory is kept as it is and is not a step. This
+         *    is useful if a caller wants to trace the path through the file system verbosely.
          *    Returns < 0 on error, > 0 if the path is fully normalized, and == 0 for each normalization
          *    step. This may be combined with CHASE_NONEXISTENT, in which case 1 is returned when a component
          *    is not found.
@@ -455,8 +725,14 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         if (dir_fd == XAT_FDROOT || path_is_absolute(path))
                 dir_fd = root_fd;
 
+        /* The kernel follows a symlink that is the last component of a path ending in a slash despite
+         * O_NOFOLLOW, and fails O_NOFOLLOW|O_DIRECTORY on a symlink with ENOTDIR where we return ELOOP. Hence
+         * no shortcuts for those. */
+        bool shortcut = !FLAGS_SET(flags, CHASE_NOFOLLOW) ||
+                (!FLAGS_SET(flags, CHASE_MUST_BE_DIRECTORY) && !chase_trailing_slash(path));
+
         bool append_trail_slash = false;
-        if (!isempty(path) && ENDSWITH_SET(path, "/", "/.")) {
+        if (chase_trailing_slash(path)) {
                 flags |= CHASE_MUST_BE_DIRECTORY;
                 if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
                         append_trail_slash = true;
@@ -470,7 +746,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         if (FLAGS_SET(flags, CHASE_MUST_BE_DIRECTORY) + FLAGS_SET(flags, CHASE_MUST_BE_REGULAR) + FLAGS_SET(flags, CHASE_MUST_BE_SOCKET) > 1)
                 return -EBADSLT;
 
-        if (!ret_path && !isempty(path)) {
+        if (!ret_path && !isempty(path) && shortcut) {
                 r = chase_openat2(root_fd, dir_fd, path, flags);
                 if (r >= 0) {
                         if (ret_fd)
@@ -484,7 +760,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return r;
         }
 
-        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0) {
+        if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0 && shortcut) {
                 /* Shortcut the common case where we don't have a real root boundary and no fancy features
                  * are requested: open the target directly via xopenat_full() which applies any MUST_BE_*
                  * verification and automount triggering for us. */
@@ -553,24 +829,24 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 }
         }
 
-        _cleanup_free_ char *buffer = strdup(path);
-        if (!buffer)
-                return -ENOMEM;
+        _cleanup_(chase_frames_done) ChaseFrames frames = {
+                .frames[0].next = path,
+                .n = 1,
+        };
+        _cleanup_(chase_levels_done) ChaseLevels levels = {};
 
-        const char *todo = buffer;
         bool exists = true;
-        for (unsigned n_steps = 0;; n_steps++) {
+        for (unsigned n_steps = 0, n_links = 0;; n_steps++) {
                 _cleanup_free_ char *first = NULL;
                 _cleanup_close_ int child = -EBADF;
                 struct statx stx_child;
                 const char *e;
 
-                /* If people change our tree behind our back, they might send us in circles. Put a limit on
-                 * things */
-                if (n_steps > CHASE_MAX)
+                /* Loops are caught by CHASE_LINKS_MAX, this bounds the total work */
+                if (n_steps > CHASE_STEPS_MAX)
                         return -ELOOP;
 
-                r = path_find_first_component(&todo, /* accept_dot_dot= */ true, &e);
+                r = chase_frames_next(&frames, &e);
                 if (r < 0)
                         return r;
                 if (r == 0) /* We reached the end. */
@@ -580,11 +856,16 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 if (!first)
                         return -ENOMEM;
 
+                bool last = chase_frames_last(&frames);
+
                 /* Two dots? Then chop off the last bit of what we already found out. */
                 if (streq(first, "..")) {
-                        _cleanup_free_ char *parent = NULL;
                         _cleanup_close_ int fd_parent = -EBADF;
                         struct statx stx_parent;
+
+                        /* Like any other component ".." can only be looked up in a directory */
+                        if (!S_ISDIR(stx.stx_mode))
+                                return -ENOTDIR;
 
                         /* If we already are at the top, then going up will not change anything. This is
                          * in-line with how the kernel handles this. We check this both by path and by
@@ -595,8 +876,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                          *
                          * The path-based fast path is only valid when the caller started at the root fd:
                          * otherwise 'done' being empty just means we haven't descended past the starting
-                         * dir_fd, not that we're at the chroot boundary. */
-                        if (root_fd != XAT_FDROOT) {
+                         * dir_fd, not that we're at the chroot boundary. Once we descended from the
+                         * starting directory we can't be at the top, see below. */
+                        if (levels.n == 0 && root_fd != XAT_FDROOT) {
                                 bool is_root = root_fd == dir_fd && empty_or_root(done);
                                 if (!is_root) {
                                         r = chase_statx_is_root(&stx, &root_stx);
@@ -612,18 +894,17 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        fd_parent = xopenat(fd, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                        ChaseLevel *up = levels.n > 0 ? levels.levels + levels.n - 1 : NULL;
+                        bool held = up && up->fd >= 0;
+
+                        fd_parent = chase_open_dotdot(fd, up, root_fd != XAT_FDROOT, flags, &stx_parent);
                         if (fd_parent < 0)
                                 return fd_parent;
-
-                        r = chase_statx(fd_parent, flags, &stx_parent);
-                        if (r < 0)
-                                return r;
 
                         /* If we opened the same directory, that _may_ indicate that we're at the host root
                          * directory. Let's confirm that in more detail with dir_fd_is_root(). And if so,
                          * going up won't change anything. */
-                        if (statx_inode_same(&stx_parent, &stx)) {
+                        if (!held && statx_inode_same(&stx_parent, &stx)) {
                                 r = dir_fd_is_root(fd);
                                 if (r < 0)
                                         return r;
@@ -634,34 +915,35 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 }
                         }
 
-                        r = path_extract_directory(done, &parent);
-                        if (r >= 0) {
-                                assert(!need_absolute || path_is_absolute(parent));
-                                free_and_replace(done, parent);
-                        } else if (r == -EDESTADDRREQ) {
-                                /* 'done' contains filename only (i.e. no slash). */
-                                assert(!need_absolute);
-                                done = mfree(done);
-                        } else if (r == -EADDRNOTAVAIL) {
-                                /* 'done' is "/". This branch should already be handled above via the
-                                 * is_root check. */
-                                assert_not_reached();
-                        } else if (r == -EINVAL) {
-                                /* 'done' is empty (we haven't descended past the starting dir_fd yet), or
-                                 * ends with '..'. In both cases we're traversing above the starting point
+                        bool above_start = levels.n == 0;
+                        if (!above_start) {
+                                levels.n--;
+                                chase_done_truncate(&done, levels.levels[levels.n].done_len);
+                        } else if (need_absolute) {
+                                /* 'done' says we are at the root, but ".." led elsewhere, i.e. a directory we
+                                 * walked through was moved meanwhile. Go back to where 'done' says we are. */
+                                safe_close(fd_parent);
+                                fd_parent = fd_reopen(root_fd, O_PATH|O_DIRECTORY);
+                                if (fd_parent < 0)
+                                        return fd_parent;
+
+                                r = chase_statx(fd_parent, flags, &stx_parent);
+                                if (r < 0)
+                                        return r;
+                        } else {
+                                /* We haven't descended past the starting dir_fd yet, or already went above it
                                  * (valid when root_fd is XAT_FDROOT, or when dir_fd was below root_fd to
                                  * start with), so record another '..' in 'done'. */
-                                assert(!need_absolute);
-
                                 if (!isempty(done) && !path_is_valid(done))
                                         return -EINVAL;
 
                                 if (!path_extend(&done, ".."))
                                         return -ENOMEM;
-                        } else
-                                return r;
+                        }
 
-                        if (FLAGS_SET(flags, CHASE_STEP))
+                        /* A ".." above the starting directory stays in the path as it is. That's no step, or
+                         * CHASE_STEP would return the same path over and over again. */
+                        if (FLAGS_SET(flags, CHASE_STEP) && !above_start)
                                 goto chased_one;
 
                         if (FLAGS_SET(flags, CHASE_SAFE)) {
@@ -678,7 +960,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         /* A final ".." leaves fd at the child of the resolved directory. A named result
                          * needs its parent, while a result without a filename needs the directory itself. */
-                        if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
+                        if (FLAGS_SET(flags, CHASE_PARENT) && last) {
                                 _cleanup_close_ int fd_grandparent = -EBADF;
                                 struct statx stx_grandparent;
 
@@ -699,13 +981,13 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         break;
                                 }
 
-                                fd_grandparent = xopenat(fd_parent, "..", O_NOFOLLOW|O_PATH|O_DIRECTORY);
+                                fd_grandparent = chase_open_dotdot(fd_parent,
+                                                                   levels.n > 0 ? levels.levels + levels.n - 1 : NULL,
+                                                                   root_fd != XAT_FDROOT,
+                                                                   flags,
+                                                                   &stx_grandparent);
                                 if (fd_grandparent < 0)
                                         return fd_grandparent;
-
-                                r = chase_statx(fd_grandparent, flags, &stx_grandparent);
-                                if (r < 0)
-                                        return r;
 
                                 if (FLAGS_SET(flags, CHASE_SAFE)) {
                                         r = statx_unsafe_transition(&stx_parent, &stx_grandparent);
@@ -736,19 +1018,35 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                          FLAGS_SET(flags, CHASE_TRIGGER_AUTOFS) ? XO_TRIGGER_AUTOMOUNT : 0,
                                          MODE_INVALID);
                 if (r < 0) {
+                        _cleanup_free_ char *todo = NULL;
+
                         if (r != -ENOENT)
+                                return r;
+                        if ((flags & (CHASE_MKDIR_0755|CHASE_PARENT|CHASE_NONEXISTENT)) == 0)
+                                return -ENOENT;
+
+                        r = chase_frames_rest(&frames, &todo);
+                        if (r < 0)
                                 return r;
 
                         if (!isempty(todo) && !path_is_safe(todo)) /* Refuse parent/mkdir handling if suffix contains ".." or something weird */
-                                return r;
+                                return -ENOENT;
 
-                        if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!isempty(todo) || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                        if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!last || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                                /* Not in the target of a dangling symlink, unless asked to */
+                                if (!FLAGS_SET(flags, CHASE_MKDIR_DANGLING) &&
+                                    chase_frames_in_symlink(&frames))
+                                        return log_dangling_symlink(fd, first, path, flags);
+
                                 child = xopenat(fd,
                                                 first,
                                                 O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH);
                                 if (child < 0)
                                         return child;
-                        } else if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
+                        } else if (FLAGS_SET(flags, CHASE_PARENT) && last) {
+                                if (FLAGS_SET(flags, CHASE_REFUSE_DANGLING) && chase_frames_in_symlink(&frames))
+                                        return -ELOOP;
+
                                 if (!path_extend(&done, first))
                                         return -ENOMEM;
 
@@ -760,7 +1058,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 exists = false;
                                 break;
                         } else
-                                return r;
+                                return -ENOENT;
                 }
 
                 r = chase_statx(child, flags, &stx_child);
@@ -779,13 +1077,16 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                     fd_is_fs_type(child, AUTOFS_SUPER_MAGIC) > 0)
                         return log_autofs_mount_point(child, path, flags);
 
-                if (S_ISLNK(stx_child.stx_mode) && !(FLAGS_SET(flags, CHASE_NOFOLLOW) && isempty(todo))) {
+                if (S_ISLNK(stx_child.stx_mode) && !(FLAGS_SET(flags, CHASE_NOFOLLOW) && last)) {
                         _cleanup_free_ char *destination = NULL;
 
                         if (FLAGS_SET(flags, CHASE_PROHIBIT_SYMLINKS))
                                 return log_prohibited_symlink(child, flags);
 
-                        r = readlinkat_malloc(fd, first, &destination);
+                        if (++n_links > CHASE_LINKS_MAX)
+                                return -ELOOP;
+
+                        r = readlinkat_malloc(child, "", &destination);
                         if (r < 0)
                                 return r;
                         if (isempty(destination))
@@ -823,15 +1124,20 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 r = free_and_strdup(&done, need_absolute ? "/" : NULL);
                                 if (r < 0)
                                         return r;
+
+                                chase_levels_clear(&levels);
                         }
 
-                        /* Prefix what's left to do with what we just read, and start the loop again, but
-                         * remain in the current directory. */
-                        if (!path_extend(&destination, todo))
-                                return -ENOMEM;
+                        /* Like the kernel, require a directory if the target the path ends in ends in a slash,
+                         * and keep the slash like one at the end of the path itself */
+                        if (last && ENDSWITH_SET(destination, "/", "/.")) {
+                                flags |= CHASE_MUST_BE_DIRECTORY;
+                                if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
+                                        append_trail_slash = true;
+                        }
 
-                        free_and_replace(buffer, destination);
-                        todo = buffer;
+                        /* Walk the target next, but remain in the current directory */
+                        chase_frames_push(&frames, TAKE_PTR(destination));
 
                         if (FLAGS_SET(flags, CHASE_STEP))
                                 goto chased_one;
@@ -844,13 +1150,19 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         return r;
 
                 /* If this is not a symlink, then let's just add the name we read to what we already verified. */
+                size_t done_len = strlen_ptr(done);
                 if (!path_extend(&done, first))
                         return -ENOMEM;
 
-                if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo))
+                if (FLAGS_SET(flags, CHASE_PARENT) && last)
                         break;
 
                 /* And iterate again, but go one directory further down. */
+                bool hold = root_fd != XAT_FDROOT && levels.n < CHASE_LEVEL_FDS_MAX;
+                r = chase_levels_push(&levels, hold ? TAKE_FD(fd) : -EBADF, &stx, done_len);
+                if (r < 0)
+                        return r;
+
                 stx = stx_child;
                 close_and_replace(fd, child);
         }
@@ -925,7 +1237,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
 chased_one:
         if (ret_path) {
-                const char *e;
+                _cleanup_free_ char *todo = NULL;
+                const char *e, *p;
 
                 if (!done) {
                         assert(!need_absolute);
@@ -934,8 +1247,13 @@ chased_one:
                                 return -ENOMEM;
                 }
 
+                r = chase_frames_rest(&frames, &todo);
+                if (r < 0)
+                        return r;
+
                 /* todo may contain slashes at the beginning. */
-                r = path_find_first_component(&todo, /* accept_dot_dot= */ true, &e);
+                p = todo;
+                r = path_find_first_component(&p, /* accept_dot_dot= */ true, &e);
                 if (r < 0)
                         return r;
                 if (r == 0)
@@ -1221,14 +1539,31 @@ int chase_and_open(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
+        /* Same as chaseat(): a trailing slash asks for a directory. Check before creating anything. */
+        if (chase_trailing_slash(path)) {
+                r = chase_open_check_directory(chase_flags, open_flags, -EBADSLT);
+                if (r < 0)
+                        return r;
+        }
+
+        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
+        /* The type of the last component is checked when opening it. Like open(), O_CREAT|O_EXCL doesn't
+         * follow a symlink there, and O_CREAT through a dangling one is refused in the walk itself. */
+        ChaseFlags extra = 0;
+        if (FLAGS_SET(open_flags, O_CREAT|O_EXCL))
+                extra = CHASE_NOFOLLOW;
+        else if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags, CHASE_PARENT))
+                extra = CHASE_REFUSE_DANGLING;
+        r = chase(path, root, (CHASE_PARENT|CHASE_TRAIL_SLASH|extra|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
+
+        bool directory = chase_strip_trailing_slash(p);
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
@@ -1241,16 +1576,29 @@ int chase_and_open(
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
                 }
+
+                if (directory && open_name) {
+                        /* A slash in the path was checked above, this one is from a symlink target */
+                        r = chase_open_check_directory(chase_flags, open_flags, -ENOTDIR);
+                        if (r < 0)
+                                return r;
+
+                        chase_flags |= CHASE_MUST_BE_DIRECTORY;
+                }
         }
 
-        r = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        if (fd < 0)
+                return fd;
 
-        if (ret_path)
+        if (ret_path) {
+                if (directory && FLAGS_SET(chase_flags, CHASE_TRAIL_SLASH) && !strextend(&p, "/"))
+                        return -ENOMEM;
+
                 *ret_path = TAKE_PTR(p);
+        }
 
-        return r;
+        return TAKE_FD(fd);
 }
 
 int chase_and_opendir(const char *path, const char *root, ChaseFlags chase_flags, char **ret_path, DIR **ret_dir) {
@@ -1262,8 +1610,10 @@ int chase_and_opendir(const char *path, const char *root, ChaseFlags chase_flags
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)));
         assert(ret_dir);
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0) {
-                /* Shortcut this call if none of the special features of this call are requested */
+        if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !FLAGS_SET(chase_flags, CHASE_NOFOLLOW)) {
+                /* Shortcut this call if none of the special features of this call are requested.
+                 * opendir() always follows symlinks, hence not with CHASE_NOFOLLOW. */
                 d = opendir(path);
                 if (!d)
                         return -errno;
@@ -1297,7 +1647,8 @@ int chase_and_stat(const char *path, const char *root, ChaseFlags chase_flags, c
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
         assert(ret_stat);
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. We can't
                  * take the shortcut if CHASE_MUST_BE_* is set because fstatat() alone does not verify the
                  * inode type. */
@@ -1326,7 +1677,8 @@ int chase_and_access(const char *path, const char *root, ChaseFlags chase_flags,
         assert(path);
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
 
-        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (empty_or_root(root) && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. */
                 return RET_NERRNO(faccessat(AT_FDCWD, path, access_mode,
                                             FLAGS_SET(chase_flags, CHASE_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0));
@@ -1397,8 +1749,9 @@ int chase_and_unlink(const char *path, const char *root, ChaseFlags chase_flags,
         if (r < 0)
                 return r;
 
-        if (unlinkat(fd, fname, unlink_flags) < 0)
-                return -errno;
+        r = chase_unlinkat(fd, fname, unlink_flags, path);
+        if (r < 0)
+                return r;
 
         if (ret_path)
                 *ret_path = TAKE_PTR(p);
@@ -1436,16 +1789,32 @@ int chase_and_openat(
         if (isempty(path) && !FLAGS_SET(chase_flags, CHASE_EMPTY_PATH))
                 return -ENOENT;
 
-        if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0)
+        /* Same as chaseat(): a trailing slash asks for a directory. Check before creating anything. */
+        if (chase_trailing_slash(path)) {
+                r = chase_open_check_directory(chase_flags, open_flags, -EBADSLT);
+                if (r < 0)
+                        return r;
+        }
+
+        if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
 
-        ChaseFlags flags = chase_flags;
+        /* Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end, and O_CREAT through a dangling
+         * one is refused in the walk itself */
+        ChaseFlags flags = chase_flags|CHASE_TRAIL_SLASH;
         if (!isempty(path))
                 flags |= CHASE_PARENT;
+        if (FLAGS_SET(open_flags, O_CREAT|O_EXCL))
+                flags |= CHASE_NOFOLLOW;
+        else if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags, CHASE_PARENT))
+                flags |= CHASE_REFUSE_DANGLING;
         r = chaseat(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
+
+        bool directory = chase_strip_trailing_slash(p);
 
         if (!FLAGS_SET(chase_flags, CHASE_PARENT)) {
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
@@ -1458,16 +1827,29 @@ int chase_and_openat(
                                 return r;
                         open_name = path_equal(fname, ".") ? NULL : fname;
                 }
+
+                if (directory && open_name) {
+                        /* A slash in the path was checked above, this one is from a symlink target */
+                        r = chase_open_check_directory(chase_flags, open_flags, -ENOTDIR);
+                        if (r < 0)
+                                return r;
+
+                        chase_flags |= CHASE_MUST_BE_DIRECTORY;
+                }
         }
 
-        r = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
-        if (r < 0)
-                return r;
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        if (fd < 0)
+                return fd;
 
-        if (ret_path)
+        if (ret_path) {
+                if (directory && FLAGS_SET(chase_flags, CHASE_TRAIL_SLASH) && !strextend(&p, "/"))
+                        return -ENOMEM;
+
                 *ret_path = TAKE_PTR(p);
+        }
 
-        return r;
+        return TAKE_FD(fd);
 }
 
 int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags, char **ret_path, DIR **ret_dir) {
@@ -1479,8 +1861,10 @@ int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags ch
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)));
         assert(ret_dir);
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0) {
-                /* Shortcut this call if none of the special features of this call are requested */
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
+            !FLAGS_SET(chase_flags, CHASE_NOFOLLOW)) {
+                /* Shortcut this call if none of the special features of this call are requested.
+                 * opendir() always follows symlinks, hence not with CHASE_NOFOLLOW. */
                 d = opendir(path);
                 if (!d)
                         return -errno;
@@ -1489,7 +1873,7 @@ int chase_and_opendirat(int root_fd, int dir_fd, const char *path, ChaseFlags ch
                 return 0;
         }
 
-        r = chaseat(root_fd, dir_fd, path, chase_flags, ret_path ? &p : NULL, &path_fd);
+        r = chaseat(root_fd, dir_fd, path, chase_flags|CHASE_MUST_BE_DIRECTORY, ret_path ? &p : NULL, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1514,7 +1898,8 @@ int chase_and_statat(int root_fd, int dir_fd, const char *path, ChaseFlags chase
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
         assert(ret_stat);
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. We can't
                  * take the shortcut if CHASE_MUST_BE_* is set because fstatat() alone does not verify the
                  * inode type. */
@@ -1543,7 +1928,8 @@ int chase_and_accessat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         assert(path);
         assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP)));
 
-        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0)
+        if (!isempty(path) && root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & (CHASE_NO_SHORTCUT_MASK|CHASE_MUST_BE_ANY)) == 0 &&
+            !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested. */
                 return RET_NERRNO(faccessat(AT_FDCWD, path, access_mode,
                                             FLAGS_SET(chase_flags, CHASE_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0));
@@ -1615,8 +2001,9 @@ int chase_and_unlinkat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         if (r < 0)
                 return r;
 
-        if (unlinkat(fd, fname, unlink_flags) < 0)
-                return -errno;
+        r = chase_unlinkat(fd, fname, unlink_flags, path);
+        if (r < 0)
+                return r;
 
         if (ret_path)
                 *ret_path = TAKE_PTR(p);

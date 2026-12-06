@@ -2,6 +2,7 @@
 
 #include <linux/magic.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -9,14 +10,17 @@
 #include "capability-util.h"
 #include "chase.h"
 #include "dirent-util.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
 #include "id128-util.h"
 #include "mkdir.h"
 #include "path-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
 #include "string-util.h"
@@ -1132,6 +1136,449 @@ TEST(chaseat_separate_root_and_dir) {
         ASSERT_ERROR(chaseat(root_fd, XAT_FDROOT, "/nonexistent", /* flags= */ 0, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
 }
 
+static void test_chaseat_one(
+                int root_fd,
+                int dir_fd,
+                const char *path,
+                ChaseFlags flags,
+                const char *expected_path,
+                int expected_fd) {
+
+        _cleanup_close_ int fd = -EBADF, shortcut_fd = -EBADF;
+        _cleanup_free_ char *p = NULL;
+
+        log_debug("/* %s(path=%s, flags=0x%x) */", __func__, path, (unsigned) flags);
+
+        /* ret_path forces the userspace walk, without it openat2() or openat() may resolve the path */
+        ASSERT_OK_POSITIVE(chaseat(root_fd, dir_fd, path, flags, &p, &fd));
+        ASSERT_STREQ(p, expected_path);
+        ASSERT_OK_POSITIVE(fds_inode_and_mount_same(fd, expected_fd));
+
+        ASSERT_OK_POSITIVE(chaseat(root_fd, dir_fd, path, flags, /* ret_path= */ NULL, &shortcut_fd));
+        ASSERT_OK_POSITIVE(fds_inode_and_mount_same(shortcut_fd, expected_fd));
+}
+
+static void test_chaseat_error_one(int root_fd, int dir_fd, const char *path, ChaseFlags flags, int error) {
+        _cleanup_free_ char *p = NULL;
+
+        log_debug("/* %s(path=%s, flags=0x%x) */", __func__, path, (unsigned) flags);
+
+        ASSERT_ERROR(chaseat(root_fd, dir_fd, path, flags, &p, /* ret_fd= */ NULL), error);
+        ASSERT_NULL(p);
+        ASSERT_ERROR(chaseat(root_fd, dir_fd, path, flags, /* ret_path= */ NULL, /* ret_fd= */ NULL), error);
+}
+
+TEST(chaseat_symlink_chains) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, sub_fd = -EBADF, l0_fd = -EBADF, x_fd = -EBADF, xl_fd = -EBADF,
+                m0_fd = -EBADF;
+        const char *abs_x, *abs_m0;
+        unsigned n;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "sub", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "l0", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "l0/x", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("x", tfd, "l0/xl"));
+        ASSERT_OK(write_string_file_at(tfd, "m0", "m", WRITE_STRING_FILE_CREATE));
+
+        /* lN and mN are chains of N links, ending in the directory l0 and the regular file m0 */
+        for (unsigned i = 1; i <= 20; i++) {
+                char name[STRLEN("l") + DECIMAL_STR_MAX(unsigned)], next[STRLEN("l") + DECIMAL_STR_MAX(unsigned)];
+
+                FOREACH_STRING(prefix, "l", "m") {
+                        xsprintf(name, "%s%u", prefix, i);
+                        xsprintf(next, "%s%u", prefix, i - 1);
+                        ASSERT_OK_ERRNO(symlinkat(next, tfd, name));
+                }
+        }
+
+        sub_fd = ASSERT_OK(xopenat(tfd, "sub", O_PATH|O_DIRECTORY));
+        l0_fd = ASSERT_OK(xopenat(tfd, "l0", O_PATH|O_DIRECTORY));
+        x_fd = ASSERT_OK(xopenat(tfd, "l0/x", O_PATH));
+        xl_fd = ASSERT_OK(xopenat(tfd, "l0/xl", O_PATH|O_NOFOLLOW));
+        m0_fd = ASSERT_OK(xopenat(tfd, "m0", O_PATH));
+        abs_x = strjoina(t, "/l0/x");
+        abs_m0 = strjoina(t, "/m0");
+
+        /* At most 20: when the kernel has to restart a lookup, e.g. because a mount changed meanwhile, it counts
+         * the links again, so longer chains can spuriously run into its MAXSYMLINKS of 40 in the shortcuts */
+        FOREACH_ARGUMENT(n, 1U, 2U, 10U, 20U) {
+                char l[STRLEN("l") + DECIMAL_STR_MAX(unsigned)], m[STRLEN("m") + DECIMAL_STR_MAX(unsigned)];
+                _cleanup_free_ char *lx = NULL, *lxl = NULL, *mx = NULL, *up_lx = NULL;
+                _cleanup_free_ char *abs_lx = NULL, *abs_m = NULL;
+                _cleanup_close_ int l_fd = -EBADF;
+
+                xsprintf(l, "l%u", n);
+                xsprintf(m, "m%u", n);
+                ASSERT_NOT_NULL(lx = path_join(l, "x"));
+                ASSERT_NOT_NULL(lxl = path_join(l, "xl"));
+                ASSERT_NOT_NULL(mx = path_join(m, "x"));
+                ASSERT_NOT_NULL(up_lx = path_join("..", lx));
+                ASSERT_NOT_NULL(abs_lx = path_join(t, lx));
+                ASSERT_NOT_NULL(abs_m = path_join(t, m));
+                l_fd = ASSERT_OK(xopenat(tfd, l, O_PATH|O_NOFOLLOW));
+
+                test_chaseat_one(tfd, tfd, l, /* flags= */ 0, "l0", l0_fd);
+                test_chaseat_one(tfd, tfd, lx, /* flags= */ 0, "l0/x", x_fd);
+                test_chaseat_one(tfd, tfd, m, /* flags= */ 0, "m0", m0_fd);
+                test_chaseat_one(tfd, sub_fd, up_lx, /* flags= */ 0, "../l0/x", x_fd);
+                test_chaseat_one(XAT_FDROOT, AT_FDCWD, abs_lx, /* flags= */ 0, abs_x, x_fd);
+                test_chaseat_one(XAT_FDROOT, AT_FDCWD, abs_m, /* flags= */ 0, abs_m0, m0_fd);
+                test_chaseat_one(XAT_FDROOT, tfd, lx, /* flags= */ 0, "l0/x", x_fd);
+
+                test_chaseat_error_one(tfd, tfd, mx, /* flags= */ 0, ENOTDIR);
+                test_chaseat_error_one(tfd, tfd, l, CHASE_MUST_BE_REGULAR, EISDIR);
+                test_chaseat_error_one(tfd, tfd, m, CHASE_MUST_BE_DIRECTORY, ENOTDIR);
+
+                /* CHASE_NOFOLLOW only applies to the final component */
+                test_chaseat_one(tfd, tfd, l, CHASE_NOFOLLOW, l, l_fd);
+                test_chaseat_one(tfd, tfd, lxl, CHASE_NOFOLLOW, "l0/xl", xl_fd);
+                test_chaseat_one(XAT_FDROOT, tfd, lxl, CHASE_NOFOLLOW, "l0/xl", xl_fd);
+
+                test_chaseat_error_one(tfd, tfd, lx, CHASE_PROHIBIT_SYMLINKS, ELOOP);
+                test_chaseat_error_one(XAT_FDROOT, AT_FDCWD, abs_lx, CHASE_PROHIBIT_SYMLINKS, ELOOP);
+                test_chaseat_one(tfd, tfd, l, CHASE_PROHIBIT_SYMLINKS|CHASE_NOFOLLOW, l, l_fd);
+        }
+
+        test_chaseat_one(tfd, tfd, "l0/x", CHASE_PROHIBIT_SYMLINKS, "l0/x", x_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, abs_x, CHASE_PROHIBIT_SYMLINKS, abs_x, x_fd);
+}
+
+static int make_symlink_tree(char **ret_path) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *h = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        FOREACH_STRING(d, "a", "b", "c", "c/deep", "c/target", "p", "q", "q/r", "sub", "x", "x/y")
+                ASSERT_OK_ERRNO(mkdirat(tfd, d, 0755));
+        FOREACH_STRING(f, "c/target/data", "x/y/z", "f")
+                ASSERT_OK(write_string_file_at(tfd, f, "x", WRITE_STRING_FILE_CREATE));
+
+        ASSERT_NOT_NULL(h = path_join(t, "x/y"));
+        const struct {
+                const char *link;
+                const char *target;
+        } links[] = {
+                { "a/L",      "../b/M"              },
+                { "b/M",      "../c/target"         },
+                { "a/N",      "../c/deep/../target" },
+                { "a/O",      "../../../c/target"   },
+                { "a/F",      "../f"                },
+                { "a/A",      "/x/y"                },
+                { "sub/A",    "/x/y"                },
+                { "J",        "/../../x"            },
+                { "K",        "/x/../../../x/y"     },
+                { "h",        h                     },
+                /* Each body ends in the next link, up to c/target */
+                { "t1",       "p/t2"                },
+                { "p/t2",     "../q/t3"             },
+                { "q/t3",     "r/t4"                },
+                { "q/r/t4",   "../../c/target"      },
+                { "nl",       "missing/z"           },
+                { "a/nl",     "../missing/z"        },
+                { "na",       "/missing/w"          },
+                { "sub/na",   "/missing/w"          },
+                { "nu",       "missing/../x"        },
+                { "dangling", "missing"             },
+        };
+
+        FOREACH_ELEMENT(l, links)
+                ASSERT_OK_ERRNO(symlinkat(l->target, tfd, l->link));
+
+        *ret_path = TAKE_PTR(t);
+        return TAKE_FD(tfd);
+}
+
+TEST(chaseat_symlink_bodies) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, a_fd = -EBADF, sub_fd = -EBADF, up_fd = -EBADF, c_fd = -EBADF,
+                target_fd = -EBADF, data_fd = -EBADF, x_fd = -EBADF, y_fd = -EBADF, z_fd = -EBADF;
+
+        tfd = make_symlink_tree(&t);
+        a_fd = ASSERT_OK(xopenat(tfd, "a", O_PATH|O_DIRECTORY));
+        sub_fd = ASSERT_OK(xopenat(tfd, "sub", O_PATH|O_DIRECTORY));
+        up_fd = ASSERT_OK(xopenat(tfd, "..", O_PATH|O_DIRECTORY));
+        c_fd = ASSERT_OK(xopenat(tfd, "c", O_PATH|O_DIRECTORY));
+        target_fd = ASSERT_OK(xopenat(tfd, "c/target", O_PATH|O_DIRECTORY));
+        data_fd = ASSERT_OK(xopenat(tfd, "c/target/data", O_PATH));
+        x_fd = ASSERT_OK(xopenat(tfd, "x", O_PATH|O_DIRECTORY));
+        y_fd = ASSERT_OK(xopenat(tfd, "x/y", O_PATH|O_DIRECTORY));
+        z_fd = ASSERT_OK(xopenat(tfd, "x/y/z", O_PATH));
+
+        test_chaseat_one(tfd, tfd, "t1", /* flags= */ 0, "c/target", target_fd);
+        test_chaseat_one(tfd, tfd, "/t1/data", /* flags= */ 0, "c/target/data", data_fd);
+        test_chaseat_one(tfd, a_fd, "../t1", /* flags= */ 0, "../c/target", target_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/t1/data"), /* flags= */ 0,
+                         strjoina(t, "/c/target/data"), data_fd);
+        test_chaseat_one(XAT_FDROOT, tfd, "t1", /* flags= */ 0, "c/target", target_fd);
+
+        /* ".." in a body is relative to the directory of the link and walks the physical parents */
+        test_chaseat_one(tfd, tfd, "a/L/data", /* flags= */ 0, "c/target/data", data_fd);
+        test_chaseat_one(tfd, tfd, "a/L/..", /* flags= */ 0, "c", c_fd);
+        test_chaseat_one(tfd, tfd, "a/L/../..", /* flags= */ 0, ".", tfd);
+        test_chaseat_one(tfd, tfd, "a/L/../../..", /* flags= */ 0, ".", tfd);
+        test_chaseat_one(tfd, tfd, "a/N", /* flags= */ 0, "c/target", target_fd);
+        test_chaseat_one(tfd, tfd, "a/O/data", /* flags= */ 0, "c/target/data", data_fd);
+        test_chaseat_one(tfd, a_fd, "L/data", /* flags= */ 0, "../c/target/data", data_fd);
+        test_chaseat_one(tfd, a_fd, "O", /* flags= */ 0, "../c/target", target_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/L/.."), /* flags= */ 0, strjoina(t, "/c"), c_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/N"), /* flags= */ 0,
+                         strjoina(t, "/c/target"), target_fd);
+        test_chaseat_one(XAT_FDROOT, tfd, "a/L/../..", /* flags= */ 0, ".", tfd);
+        test_chaseat_one(XAT_FDROOT, tfd, "a/L/../../..", /* flags= */ 0, "..", up_fd);
+
+        /* Absolute bodies start over at the root, ".." never leaves it */
+        test_chaseat_one(tfd, tfd, "a/A", /* flags= */ 0, "x/y", y_fd);
+        test_chaseat_one(tfd, tfd, "a/A/z", /* flags= */ 0, "x/y/z", z_fd);
+        test_chaseat_one(tfd, tfd, "a/A/..", /* flags= */ 0, "x", x_fd);
+        test_chaseat_one(tfd, tfd, "a/A/../../../..", /* flags= */ 0, ".", tfd);
+        test_chaseat_one(tfd, tfd, "a/A/../../../../x/y/z", /* flags= */ 0, "x/y/z", z_fd);
+        test_chaseat_one(tfd, tfd, "../../../../a/A", /* flags= */ 0, "x/y", y_fd);
+        test_chaseat_one(tfd, tfd, "J", /* flags= */ 0, "x", x_fd);
+        test_chaseat_one(tfd, tfd, "K", /* flags= */ 0, "x/y", y_fd);
+        test_chaseat_error_one(tfd, tfd, "h", /* flags= */ 0, ENOENT);
+        test_chaseat_one(tfd, sub_fd, "A", /* flags= */ 0, "/x/y", y_fd);
+        test_chaseat_one(tfd, sub_fd, "A/../../../..", /* flags= */ 0, "/", tfd);
+        test_chaseat_one(tfd, sub_fd, "../a/A/z", /* flags= */ 0, "/x/y/z", z_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/h/z"), /* flags= */ 0, strjoina(t, "/x/y/z"), z_fd);
+        test_chaseat_one(XAT_FDROOT, tfd, "h", /* flags= */ 0, strjoina(t, "/x/y"), y_fd);
+}
+
+static char** chaseat_steps(int root_fd, int dir_fd, const char *path, ChaseFlags flags) {
+        _cleanup_strv_free_ char **steps = NULL;
+        _cleanup_free_ char *p = NULL;
+        int r;
+
+        ASSERT_NOT_NULL(p = strdup(path));
+
+        for (;;) {
+                _cleanup_free_ char *q = NULL;
+
+                ASSERT_LT(strv_length(steps), 16U);
+
+                r = ASSERT_OK(chaseat(root_fd, dir_fd, p, flags|CHASE_STEP, &q, /* ret_fd= */ NULL));
+                ASSERT_OK(strv_extend(&steps, q));
+                if (r > 0)
+                        return TAKE_PTR(steps);
+
+                free_and_replace(p, q);
+        }
+}
+
+TEST(chaseat_symlink_step) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, a_fd = -EBADF, sub_fd = -EBADF;
+        _cleanup_strv_free_ char **steps = NULL;
+        _cleanup_free_ char *p = NULL;
+
+        tfd = make_symlink_tree(&t);
+        a_fd = ASSERT_OK(xopenat(tfd, "a", O_PATH|O_DIRECTORY));
+        sub_fd = ASSERT_OK(xopenat(tfd, "sub", O_PATH|O_DIRECTORY));
+
+        /* Each step replaces one link with its body or drops one ".." */
+        steps = chaseat_steps(tfd, tfd, "a/L/data", /* flags= */ 0);
+        ASSERT_STRV_EQ_SET(steps, "a/../b/M/data", "./b/M/data", "b/../c/target/data", "./c/target/data",
+                           "c/target/data");
+        steps = strv_free(steps);
+
+        steps = chaseat_steps(tfd, tfd, "t1", /* flags= */ 0);
+        ASSERT_STRV_EQ_SET(steps, "./p/t2", "p/../q/t3", "./q/t3", "q/r/t4", "q/r/../../c/target",
+                           "q/../c/target", "./c/target", "c/target");
+        steps = strv_free(steps);
+
+        ASSERT_OK_ZERO(chaseat(tfd, a_fd, "L/data", CHASE_STEP, &p, /* ret_fd= */ NULL));
+        ASSERT_STREQ(p, "./../b/M/data");
+        p = mfree(p);
+
+        steps = chaseat_steps(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/L/data"), /* flags= */ 0);
+        ASSERT_STRV_EQ_SET(steps, strjoina(t, "/a/../b/M/data"), strjoina(t, "/b/M/data"),
+                           strjoina(t, "/b/../c/target/data"), strjoina(t, "/c/target/data"),
+                           strjoina(t, "/c/target/data"));
+        steps = strv_free(steps);
+
+        /* An absolute body restarts at the root, ".." at the root is a step too */
+        steps = chaseat_steps(tfd, tfd, "a/A/z", /* flags= */ 0);
+        ASSERT_STRV_EQ_SET(steps, "./x/y/z", "x/y/z");
+        steps = strv_free(steps);
+
+        steps = chaseat_steps(tfd, tfd, "../x/y", /* flags= */ 0);
+        ASSERT_STRV_EQ_SET(steps, "./x/y", "x/y");
+        steps = strv_free(steps);
+
+        ASSERT_OK_ZERO(chaseat(tfd, sub_fd, "A/z", CHASE_STEP, &p, /* ret_fd= */ NULL));
+        ASSERT_STREQ(p, "/x/y/z");
+        p = mfree(p);
+
+        ASSERT_OK_ZERO(chaseat(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/A/z"), CHASE_STEP, &p, /* ret_fd= */ NULL));
+        ASSERT_STREQ(p, "/x/y/z");
+        p = mfree(p);
+
+        /* A missing component ends the walk with CHASE_NONEXISTENT, and fails it without */
+        steps = chaseat_steps(tfd, tfd, "nl/x", CHASE_NONEXISTENT);
+        ASSERT_STRV_EQ_SET(steps, "./missing/z/x", "missing/z/x");
+        ASSERT_ERROR(chaseat(tfd, tfd, "./missing/z/x", CHASE_STEP, &p, /* ret_fd= */ NULL), ENOENT);
+}
+
+TEST(chaseat_symlink_flags) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, a_fd = -EBADF, sub_fd = -EBADF, c_fd = -EBADF, x_fd = -EBADF,
+                l_fd = -EBADF, fd = -EBADF;
+        _cleanup_free_ char *p = NULL;
+
+        tfd = make_symlink_tree(&t);
+        a_fd = ASSERT_OK(xopenat(tfd, "a", O_PATH|O_DIRECTORY));
+        sub_fd = ASSERT_OK(xopenat(tfd, "sub", O_PATH|O_DIRECTORY));
+        c_fd = ASSERT_OK(xopenat(tfd, "c", O_PATH|O_DIRECTORY));
+        x_fd = ASSERT_OK(xopenat(tfd, "x", O_PATH|O_DIRECTORY));
+        l_fd = ASSERT_OK(xopenat(tfd, "a/L", O_PATH|O_NOFOLLOW));
+
+        /* CHASE_NONEXISTENT appends the rest of the body and of the path to the missing component */
+        const struct {
+                int dir_fd;
+                const char *path;
+                const char *expected;
+        } nonexistent[] = {
+                { tfd,    "nl/x/y",   "missing/z/x/y"  },
+                { tfd,    "a/nl/q",   "missing/z/q"    },
+                { tfd,    "na/v",     "missing/w/v"    },
+                { tfd,    "dangling", "missing"        },
+                { a_fd,   "nl/q",     "../missing/z/q" },
+                { sub_fd, "na",       "/missing/w"     },
+        };
+
+        FOREACH_ELEMENT(c, nonexistent) {
+                ASSERT_OK_ZERO(chaseat(tfd, c->dir_fd, c->path, CHASE_NONEXISTENT, &p, &fd));
+                ASSERT_STREQ(p, c->expected);
+                ASSERT_EQ(fd, -EBADF);
+                p = mfree(p);
+        }
+
+        ASSERT_OK_ZERO(chaseat(XAT_FDROOT, AT_FDCWD, strjoina(t, "/nl/x/y"), CHASE_NONEXISTENT, &p, &fd));
+        ASSERT_STREQ(p, strjoina(t, "/missing/z/x/y"));
+        ASSERT_EQ(fd, -EBADF);
+        p = mfree(p);
+
+        ASSERT_ERROR(chaseat(tfd, tfd, "nu", CHASE_NONEXISTENT, &p, /* ret_fd= */ NULL), ENOENT);
+        test_chaseat_error_one(tfd, tfd, "nl/x/y", /* flags= */ 0, ENOENT);
+
+        /* CHASE_PARENT follows a final link and returns the directory of its target */
+        test_chaseat_one(tfd, tfd, "a/L", CHASE_PARENT, "c/target", c_fd);
+        test_chaseat_one(tfd, tfd, "a/L", CHASE_PARENT|CHASE_EXTRACT_FILENAME, "target", c_fd);
+        test_chaseat_one(tfd, tfd, "t1", CHASE_PARENT, "c/target", c_fd);
+        test_chaseat_one(tfd, tfd, "a/L/..", CHASE_PARENT, "c", tfd);
+        test_chaseat_one(tfd, tfd, "a/F", CHASE_PARENT, "f", tfd);
+        test_chaseat_one(tfd, tfd, "dangling", CHASE_PARENT, "missing", tfd);
+        test_chaseat_one(tfd, tfd, "a/A", CHASE_PARENT, "x/y", x_fd);
+        test_chaseat_one(tfd, tfd, "a/A", CHASE_PARENT|CHASE_EXTRACT_FILENAME, "y", x_fd);
+        test_chaseat_one(tfd, sub_fd, "A", CHASE_PARENT, "/x/y", x_fd);
+        test_chaseat_one(tfd, sub_fd, "A", CHASE_PARENT|CHASE_EXTRACT_FILENAME, "y", x_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/L"), CHASE_PARENT, strjoina(t, "/c/target"), c_fd);
+        test_chaseat_one(tfd, tfd, "a/L", CHASE_PARENT|CHASE_NOFOLLOW, "a/L", a_fd);
+
+        /* CHASE_NOFOLLOW returns the final link itself */
+        test_chaseat_one(tfd, tfd, "a/L", CHASE_NOFOLLOW, "a/L", l_fd);
+        test_chaseat_one(tfd, a_fd, "L", CHASE_NOFOLLOW, "L", l_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, strjoina(t, "/a/L"), CHASE_NOFOLLOW, strjoina(t, "/a/L"), l_fd);
+        test_chaseat_error_one(tfd, tfd, "a/F", CHASE_NOFOLLOW|CHASE_MUST_BE_REGULAR, ELOOP);
+}
+
+TEST(chaseat_deep_path) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *deep = NULL, *deep_f = NULL, *abs_f = NULL, *up = NULL, *up_more = NULL, *down_up = NULL;
+        _cleanup_close_ int tfd = -EBADF, bottom_fd = -EBADF, f_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* 100 nested directories, below CHASE_STEPS_MAX */
+        for (unsigned i = 0; i < 100; i++) {
+                ASSERT_NOT_NULL(path_extend(&deep, "n"));
+                ASSERT_NOT_NULL(path_extend(&up, ".."));
+        }
+        ASSERT_NOT_NULL(deep_f = path_join(deep, "f"));
+        ASSERT_NOT_NULL(abs_f = path_join(t, deep_f));
+        ASSERT_NOT_NULL(up_more = path_join(up, ".."));
+        ASSERT_NOT_NULL(down_up = path_join(deep, up));
+
+        ASSERT_OK(mkdir_p(strjoina(t, "/", deep), 0755));
+        ASSERT_OK(write_string_file_at(tfd, deep_f, "f", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat(deep_f, tfd, "dl"));
+        bottom_fd = ASSERT_OK(xopenat(tfd, deep, O_PATH|O_DIRECTORY));
+        f_fd = ASSERT_OK(xopenat(tfd, deep_f, O_PATH));
+
+        test_chaseat_one(tfd, tfd, deep, /* flags= */ 0, deep, bottom_fd);
+        test_chaseat_one(tfd, tfd, deep_f, /* flags= */ 0, deep_f, f_fd);
+        test_chaseat_one(tfd, tfd, "dl", /* flags= */ 0, deep_f, f_fd);
+        test_chaseat_one(XAT_FDROOT, AT_FDCWD, abs_f, /* flags= */ 0, abs_f, f_fd);
+        test_chaseat_one(XAT_FDROOT, tfd, deep_f, /* flags= */ 0, deep_f, f_fd);
+
+        /* All the way back up from the bottom, the last ".." stays at the root */
+        test_chaseat_one(XAT_FDROOT, bottom_fd, up, /* flags= */ 0, up, tfd);
+        test_chaseat_one(tfd, bottom_fd, up, /* flags= */ 0, up, tfd);
+        test_chaseat_one(tfd, bottom_fd, up_more, /* flags= */ 0, up, tfd);
+
+        /* All the way down and back up again, past the levels whose fds are kept under a root */
+        test_chaseat_one(tfd, tfd, down_up, /* flags= */ 0, ".", tfd);
+        test_chaseat_one(XAT_FDROOT, tfd, down_up, /* flags= */ 0, ".", tfd);
+}
+
+TEST(chaseat_symlink_safe) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, u_fd = -EBADF, w_fd = -EBADF;
+
+        if (geteuid() != 0 || userns_has_single_user())
+                return (void) log_tests_skipped("not root or only a single user mapped");
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "u", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "u/v", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "u/v/w", "w", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(tfd, "f", "f", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("v/w", tfd, "u/rl"));
+        ASSERT_OK_ERRNO(symlinkat("..", tfd, "u/up"));
+        ASSERT_OK_ERRNO(symlinkat("/v/w", tfd, "u/al"));
+        FOREACH_STRING(path, "u", "u/v", "u/v/w", "u/rl", "u/up", "u/al")
+                ASSERT_OK_ERRNO(fchownat(tfd, path, UID_NOBODY, GID_NOBODY, AT_SYMLINK_NOFOLLOW));
+        ASSERT_OK_ERRNO(symlinkat("v/w", tfd, "u/rootl"));
+
+        u_fd = ASSERT_OK(xopenat(tfd, "u", O_PATH|O_DIRECTORY));
+        w_fd = ASSERT_OK(xopenat(tfd, "u/v/w", O_PATH));
+
+        /* The link itself, its body and an absolute jump to the root all count as transitions */
+        test_chaseat_one(tfd, tfd, "u/rl", CHASE_SAFE, "u/v/w", w_fd);
+        test_chaseat_error_one(tfd, tfd, "u/rootl", CHASE_SAFE, ENOLINK);
+        test_chaseat_error_one(tfd, tfd, "u/up/f", CHASE_SAFE, ENOLINK);
+        test_chaseat_error_one(tfd, tfd, "u/al", CHASE_SAFE, ENOLINK);
+
+        /* Not if the root has the same owner, and ".." at the root is no transition */
+        test_chaseat_one(u_fd, u_fd, "al", CHASE_SAFE, "v/w", w_fd);
+        test_chaseat_one(u_fd, u_fd, "up/v/w", CHASE_SAFE, "v/w", w_fd);
+}
+
+TEST(chaseat_symlink_max_mode) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, k_fd = -EBADF, f_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "s", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "s/k", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "s/k/f", "f", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("../k/f", tfd, "s/k/ul"));
+        ASSERT_OK_ERRNO(symlinkat("s/k/f", tfd, "lw"));
+        k_fd = ASSERT_OK(xopenat(tfd, "s/k", O_PATH|O_DIRECTORY));
+        f_fd = ASSERT_OK(xopenat(tfd, "s/k/f", O_PATH));
+
+        test_chaseat_one(tfd, k_fd, "ul", CHASE_MAX_MODE, "../k/f", f_fd);
+        test_chaseat_one(tfd, tfd, "lw", CHASE_MAX_MODE, "s/k/f", f_fd);
+
+        /* A directory only entered by a link body is checked too */
+        ASSERT_OK_ERRNO(fchmodat(tfd, "s", 0777, 0));
+        test_chaseat_one(tfd, k_fd, "f", CHASE_MAX_MODE, "f", f_fd);
+        test_chaseat_error_one(tfd, k_fd, "ul", CHASE_MAX_MODE, ENOLINK);
+        test_chaseat_error_one(tfd, tfd, "lw", CHASE_MAX_MODE, ENOLINK);
+}
+
 TEST(chaseat_make_absolute) {
         /* Absolute results must stay unchanged. Relative results must use an absolute or cwd-relative
          * base while preserving unresolved interior ".." components. */
@@ -1720,6 +2167,736 @@ TEST(chase_must_be_regular_fs) {
 
         if (path_is_fs_type("/sys", SYSFS_MAGIC) > 0)
                 ASSERT_ERROR(chase("/sys", /* root= */ NULL, CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, /* ret_fd= */ NULL), EMEDIUMTYPE);
+}
+
+TEST(chase_symlink_limits) {
+        /* Symlinks count against the kernel's MAXSYMLINKS, in the loop and in openat2(). Other components don't,
+         * only their total number is bounded. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *deep = NULL, *updown = NULL, *l1 = NULL, *l2 = NULL;
+        _cleanup_close_ int tfd = -EBADF, target_fd = -EBADF, deep_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "target", 0755));
+        target_fd = ASSERT_OK(xopenat(tfd, "target", O_PATH|O_DIRECTORY));
+
+        /* l1 → l2 → … → l41 → target */
+        for (unsigned i = 1; i <= 41; i++) {
+                _cleanup_free_ char *name = NULL, *next = NULL;
+
+                ASSERT_OK_ERRNO(asprintf(&name, "l%u", i));
+                if (i < 41)
+                        ASSERT_OK_ERRNO(asprintf(&next, "l%u", i + 1));
+                ASSERT_OK_ERRNO(symlinkat(next ?: "target", tfd, name));
+        }
+
+        ASSERT_NOT_NULL(l1 = path_join(t, "l1"));
+        ASSERT_NOT_NULL(l2 = path_join(t, "l2"));
+
+        /* 40 symlinks resolve, below a root and without one. Only in the loop: when the kernel has to restart a
+         * lookup, e.g. because a mount changed meanwhile, it counts the links again, so openat2() can fail
+         * spuriously right at the limit. */
+        _cleanup_free_ char *q = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        FOREACH_STRING(p, "l2", "/l2", "l2/", "l2/.") {
+                q = mfree(q);
+                ASSERT_OK_POSITIVE(chaseat(tfd, tfd, p, /* flags= */ 0, &q, &fd));
+                ASSERT_STREQ(q, "target");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, target_fd));
+                fd = safe_close(fd);
+        }
+
+        q = mfree(q);
+        ASSERT_OK(chase(l2, /* root= */ NULL, /* flags= */ 0, &q, &fd));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, target_fd));
+        fd = safe_close(fd);
+
+        /* 41 don't, wherever they are in the path */
+        FOREACH_STRING(p, "l1", "/l1", "l1/x", "target/../l1")
+                test_chaseat_error_one(tfd, tfd, p, /* flags= */ 0, ELOOP);
+        ASSERT_ERROR(chase(l1, /* root= */ NULL, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chase(l1, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, &fd), ELOOP);
+
+        /* Deeper than the 128 steps the loop used to allow */
+        deep_fd = ASSERT_OK(fd_reopen(tfd, O_PATH|O_DIRECTORY));
+        for (unsigned i = 0; i < 200; i++) {
+                _cleanup_close_ int sub_fd = ASSERT_OK(open_mkdir_at(deep_fd, "d", O_PATH|O_EXCL|O_CLOEXEC, 0755));
+
+                close_and_replace(deep_fd, sub_fd);
+                ASSERT_NOT_NULL(path_extend(&deep, "d"));
+        }
+
+        q = mfree(q);
+        ASSERT_OK(chaseat(tfd, tfd, deep, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, deep);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        ASSERT_OK(chaseat(XAT_FDROOT, tfd, deep, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, deep);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+        fd = safe_close(fd);
+
+        /* The total number of components is bounded though */
+        for (unsigned i = 0; i < CHASE_STEPS_MAX / 2; i++)
+                ASSERT_NOT_NULL(path_extend(&updown, "d", ".."));
+
+        q = mfree(q);
+        ASSERT_OK(chaseat(tfd, tfd, updown, /* flags= */ 0, &q, &fd));
+        ASSERT_STREQ(q, ".");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, tfd));
+        fd = safe_close(fd);
+
+        ASSERT_NOT_NULL(path_extend(&updown, "d"));
+        ASSERT_ERROR(chaseat(tfd, tfd, updown, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chaseat(XAT_FDROOT, tfd, updown, /* flags= */ 0, &q, /* ret_fd= */ NULL), ELOOP);
+
+        /* Below a root only some of the directories we came from are kept open, so deep paths don't run out of
+         * fds */
+        int r = ASSERT_OK(pidref_safe_fork("(chase-nofile)", FORK_WAIT|FORK_LOG|FORK_DEATHSIG_SIGKILL, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK_ERRNO(setrlimit(RLIMIT_NOFILE, &RLIMIT_MAKE_CONST(100)));
+
+                q = mfree(q);
+                ASSERT_OK(chaseat(tfd, tfd, deep, /* flags= */ 0, &q, &fd));
+                ASSERT_STREQ(q, deep);
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, deep_fd));
+                _exit(EXIT_SUCCESS);
+        }
+}
+
+TEST(chaseat_dotdot_stays_below_root) {
+        /* A directory the walk went through is moved out of the root and back all the time. ".." must take the
+         * walk back to where it came from and never to wherever the directory is right now. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, root_fd = -EBADF, outside_fd = -EBADF, marker_fd = -EBADF;
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        unsigned n_found = 0;
+        int r;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "root", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "outside", 0755));
+        root_fd = ASSERT_OK(xopenat(tfd, "root", O_PATH|O_DIRECTORY));
+        outside_fd = ASSERT_OK(xopenat(tfd, "outside", O_PATH|O_DIRECTORY));
+        ASSERT_OK_ERRNO(mkdirat(root_fd, "d1", 0755));
+        ASSERT_OK_ERRNO(mkdirat(root_fd, "d1/d2", 0755));
+        ASSERT_OK(write_string_file_at(root_fd, "marker", "inside", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file_at(outside_fd, "marker", "outside", WRITE_STRING_FILE_CREATE));
+        marker_fd = ASSERT_OK(xopenat(root_fd, "marker", O_PATH));
+
+        r = ASSERT_OK(pidref_safe_fork("(rename)", FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref));
+        if (r == 0) {
+                for (;;) {
+                        (void) renameat(root_fd, "d1", outside_fd, "d1");
+                        (void) renameat(outside_fd, "d1", root_fd, "d1");
+                }
+        }
+
+        for (unsigned i = 0; i < 20000; i++) {
+                _cleanup_free_ char *p = NULL;
+                _cleanup_close_ int fd = -EBADF;
+
+                r = chaseat(root_fd, root_fd, "d1/d2/../../marker", /* flags= */ 0, &p, &fd);
+                if (r == -ENOENT) /* d1 was outside of the root when we looked */
+                        continue;
+                ASSERT_OK(r);
+                ASSERT_STREQ(p, "marker");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, marker_fd));
+                n_found++;
+        }
+
+        log_debug("Resolved %u of 20000 lookups.", n_found);
+
+        /* The same with the moving directory below the directories we keep fds to, where going up is checked
+         * instead: that may fail, but never leaves the root */
+        _cleanup_free_ char *deep = NULL;
+        _cleanup_close_ int bottom_fd = ASSERT_OK(fd_reopen(root_fd, O_PATH|O_DIRECTORY));
+
+        for (unsigned i = 0; i < 70; i++) {
+                _cleanup_close_ int sub_fd = ASSERT_OK(open_mkdir_at(bottom_fd, "x", O_PATH|O_EXCL|O_CLOEXEC, 0755));
+
+                close_and_replace(bottom_fd, sub_fd);
+                ASSERT_NOT_NULL(path_extend(&deep, "x"));
+        }
+        ASSERT_OK_ERRNO(mkdirat(bottom_fd, "d1", 0755));
+        ASSERT_OK_ERRNO(mkdirat(bottom_fd, "d1/d2", 0755));
+        ASSERT_NOT_NULL(path_extend(&deep, "d1", "d2"));
+        for (unsigned i = 0; i < 72; i++)
+                ASSERT_NOT_NULL(path_extend(&deep, ".."));
+        ASSERT_NOT_NULL(path_extend(&deep, "marker"));
+
+        pidref_done_sigkill_wait(&pidref);
+        r = ASSERT_OK(pidref_safe_fork("(rename)", FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref));
+        if (r == 0) {
+                for (;;) {
+                        (void) renameat(bottom_fd, "d1", outside_fd, "d1");
+                        (void) renameat(outside_fd, "d1", bottom_fd, "d1");
+                }
+        }
+
+        n_found = 0;
+        for (unsigned i = 0; i < 5000; i++) {
+                _cleanup_free_ char *p = NULL;
+                _cleanup_close_ int fd = -EBADF;
+
+                r = chaseat(root_fd, root_fd, deep, /* flags= */ 0, &p, &fd);
+                if (IN_SET(r, -ENOENT, -EAGAIN))
+                        continue;
+                ASSERT_OK(r);
+                ASSERT_STREQ(p, "marker");
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, marker_fd));
+                n_found++;
+        }
+
+        log_debug("Resolved %u of 5000 deep lookups.", n_found);
+}
+
+TEST(chase_nofollow_trailing_slash) {
+        /* CHASE_NOFOLLOW wins over a trailing slash: the symlink is not followed, and a symlink where a directory
+         * is required fails with ELOOP. The kernel follows it even with O_NOFOLLOW and AT_SYMLINK_NOFOLLOW, hence
+         * no shortcut may be taken. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+
+        FOREACH_STRING(p, "link/", "link/.", "/link/") {
+                _cleanup_free_ char *abs = NULL, *q = NULL;
+                _cleanup_close_ int fd = -EBADF;
+                struct stat st;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_NOFOLLOW, &q, /* ret_fd= */ NULL), ELOOP);
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd), ELOOP);
+                ASSERT_ERROR(chase(abs, /* root= */ NULL, CHASE_NOFOLLOW, &q, /* ret_fd= */ NULL), ELOOP);
+                ASSERT_ERROR(chase(abs, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd), ELOOP);
+                ASSERT_ERROR(chase_and_stat(abs, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &st), ELOOP);
+                ASSERT_ERROR(chase_and_access(abs, /* root= */ NULL, CHASE_NOFOLLOW, F_OK, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_statat(XAT_FDROOT, AT_FDCWD, abs, CHASE_NOFOLLOW, /* ret_path= */ NULL, &st), ELOOP);
+                ASSERT_ERROR(chase_and_accessat(XAT_FDROOT, AT_FDCWD, abs, CHASE_NOFOLLOW, F_OK, /* ret_path= */ NULL), ELOOP);
+
+                /* Without CHASE_NOFOLLOW the trailing slash follows the symlink */
+                ASSERT_OK(chaseat(tfd, tfd, p, /* flags= */ 0, /* ret_path= */ NULL, &fd));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                ASSERT_OK(chase(abs, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, &fd));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        }
+
+        /* Without a trailing slash CHASE_NOFOLLOW returns the symlink itself */
+        _cleanup_free_ char *link = NULL;
+        _cleanup_close_ int fd = -EBADF;
+
+        ASSERT_NOT_NULL(link = path_join(t, "link"));
+        ASSERT_OK(chase(link, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &fd));
+        ASSERT_OK_POSITIVE(is_symlink_at(fd, /* path= */ NULL));
+        fd = safe_close(fd);
+
+        /* An explicit CHASE_MUST_BE_DIRECTORY fails the same way, with and without the shortcuts */
+        ASSERT_ERROR(chaseat(tfd, tfd, "link", CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_ERROR(chaseat(tfd, tfd, "link", CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &fd), ELOOP);
+        ASSERT_ERROR(chase(link, /* root= */ NULL, CHASE_NOFOLLOW|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &fd), ELOOP);
+
+        /* opendir() always follows symlinks, so CHASE_NOFOLLOW never takes the opendir() shortcut */
+        _cleanup_closedir_ DIR *d = NULL;
+        ASSERT_ERROR(chase_and_opendir(link, /* root= */ NULL, CHASE_NOFOLLOW, /* ret_path= */ NULL, &d), ELOOP);
+        ASSERT_ERROR(chase_and_opendirat(XAT_FDROOT, AT_FDCWD, link, CHASE_NOFOLLOW, /* ret_path= */ NULL, &d), ELOOP);
+        ASSERT_OK(chase_and_opendir(link, /* root= */ NULL, /* chase_flags= */ 0, /* ret_path= */ NULL, &d));
+}
+
+TEST(chase_symlink_target_trailing_slash) {
+        /* Like a trailing slash in the path, a trailing slash in the target of a symlink the path ends in
+         * requires a directory, in the loop and in openat2(). */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF, file_fd = -EBADF, lfile_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+        file_fd = ASSERT_OK(xopenat(tfd, "file", O_PATH));
+        ASSERT_OK_ERRNO(symlinkat("dir/", tfd, "ldir"));
+        ASSERT_OK_ERRNO(symlinkat("ldir", tfd, "lldir"));
+        ASSERT_OK_ERRNO(symlinkat("file/", tfd, "lfile"));
+        ASSERT_OK_ERRNO(symlinkat("file/.", tfd, "lfiledot"));
+        ASSERT_OK_ERRNO(symlinkat("/file/", tfd, "afile"));
+        ASSERT_OK_ERRNO(symlinkat("lfile", tfd, "llfile"));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "lfileok"));
+        lfile_fd = ASSERT_OK(xopenat(tfd, "lfile", O_PATH|O_NOFOLLOW));
+
+        FOREACH_STRING(p, "ldir", "lldir", "/ldir")
+                test_chaseat_one(tfd, tfd, p, /* flags= */ 0, "dir", dir_fd);
+
+        FOREACH_STRING(p, "lfile", "lfiledot", "afile", "llfile") {
+                test_chaseat_error_one(tfd, tfd, p, /* flags= */ 0, ENOTDIR);
+                test_chaseat_error_one(tfd, tfd, p, CHASE_MUST_BE_REGULAR, ENOTDIR);
+        }
+
+        /* Without the slash a file is fine */
+        test_chaseat_one(tfd, tfd, "lfileok", CHASE_MUST_BE_REGULAR, "file", file_fd);
+
+        /* Within a path the target has to be a directory anyway */
+        test_chaseat_error_one(tfd, tfd, "lfile/x", /* flags= */ 0, ENOTDIR);
+        test_chaseat_error_one(tfd, tfd, "lfile/..", /* flags= */ 0, ENOTDIR);
+
+        /* CHASE_PARENT doesn't look at the last component, and CHASE_NOFOLLOW doesn't follow the symlink */
+        test_chaseat_one(tfd, tfd, "lfile", CHASE_PARENT, "file", tfd);
+        test_chaseat_one(tfd, tfd, "lfile", CHASE_NOFOLLOW, "lfile", lfile_fd);
+}
+
+TEST(chase_mkdir_dangling_symlink) {
+        /* CHASE_MKDIR_0755 only creates what the path names and never the target of a dangling symlink, wherever
+         * it points to. Below a symlink whose target exists directories are still created. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK_ERRNO(symlinkat("missing/sub", tfd, "dangling"));
+        ASSERT_OK_ERRNO(symlinkat("/amissing/sub", tfd, "adangling"));
+        ASSERT_OK_ERRNO(symlinkat("single", tfd, "dsingle"));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+
+        FOREACH_STRING(p, "dangling", "dangling/x", "adangling", "adangling/x", "dsingle", "dsingle/x", "link/../dangling/x") {
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_MKDIR_0755|CHASE_WARN, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+                ASSERT_ERROR(chase(p, t, CHASE_PREFIX_ROOT|CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+        }
+
+        /* Without a root boundary too, only with relative targets though, absolute ones point to the host */
+        FOREACH_STRING(p, "dangling", "dangling/x", "dsingle", "dsingle/x", "link/../dangling/x")
+                ASSERT_ERROR(chaseat(XAT_FDROOT, tfd, p, CHASE_MKDIR_0755, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOENT);
+
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "missing", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "amissing", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "single", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* With CHASE_PARENT the last component is left to the caller, also when it is part of a symlink target */
+        _cleanup_free_ char *q = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        test_chaseat_one(tfd, tfd, "dsingle", CHASE_MKDIR_0755|CHASE_PARENT, "single", tfd);
+        ASSERT_ERROR(chaseat(tfd, tfd, "dangling", CHASE_MKDIR_0755|CHASE_PARENT, &q, &fd), ENOENT);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "single", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* Below a symlink whose target exists missing directories are created */
+        ASSERT_OK(chaseat(tfd, tfd, "link/x/y", CHASE_MKDIR_0755, &q, &fd));
+        ASSERT_STREQ(q, "dir/x/y");
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "dir/x/y", /* follow= */ false));
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, tfd, "dir/x/y", AT_EMPTY_PATH));
+
+        /* With CHASE_MKDIR_DANGLING the targets of dangling symlinks are created too */
+        _cleanup_free_ char *dq = NULL, *aq = NULL, *aexpected = NULL;
+        _cleanup_close_ int dfd = -EBADF;
+        ASSERT_OK(chaseat(tfd, tfd, "dangling/x", CHASE_MKDIR_0755|CHASE_MKDIR_DANGLING, &dq, &dfd));
+        ASSERT_STREQ(dq, "missing/sub/x");
+        ASSERT_OK_POSITIVE(inode_same_at(dfd, /* filea= */ NULL, tfd, "missing/sub/x", AT_EMPTY_PATH));
+
+        ASSERT_OK(chase("adangling", t, CHASE_PREFIX_ROOT|CHASE_MKDIR_0755|CHASE_MKDIR_DANGLING, &aq, /* ret_fd= */ NULL));
+        ASSERT_NOT_NULL(aexpected = path_join(t, "amissing/sub"));
+        ASSERT_STREQ(aq, aexpected);
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "amissing/sub", /* follow= */ false));
+}
+
+TEST(chase_and_open_trailing_slash) {
+        /* Like open(), a trailing slash requires a directory, both on the shortcut and on the full chase, which
+         * opens the last component itself. A regular file can't be created that way, a directory can. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, dir_fd = -EBADF, fd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "flink"));
+        dir_fd = ASSERT_OK(xopenat(tfd, "dir", O_PATH|O_DIRECTORY));
+
+        FOREACH_STRING(p, "file/", "file/.", "flink/") {
+                _cleanup_free_ char *abs = NULL;
+                _cleanup_fclose_ FILE *f = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+                ASSERT_ERROR(chase_and_fopen_unlocked(p, t, CHASE_PREFIX_ROOT, "re", /* ret_path= */ NULL, &f), ENOTDIR);
+
+                /* A directory and a regular file at once can't be had */
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), EBADSLT);
+        }
+
+        FOREACH_STRING(p, "dir/", "dir/.", "link/") {
+                _cleanup_free_ char *abs = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                fd = ASSERT_OK(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                fd = ASSERT_OK(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+                fd = ASSERT_OK(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+                ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+                fd = safe_close(fd);
+        }
+
+        /* CHASE_NOFOLLOW doesn't follow "link/", and the symlink is no directory */
+        _cleanup_free_ char *link = NULL;
+        ASSERT_NOT_NULL(link = path_join(t, "link/"));
+        ASSERT_ERROR(chase_and_open("link/", t, CHASE_PREFIX_ROOT|CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_open(link, /* root= */ NULL, CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "link/", CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, link, CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+
+        /* No regular file is created for a trailing slash */
+        _cleanup_free_ char *new = NULL;
+        ASSERT_NOT_NULL(new = path_join(t, "new/"));
+        ASSERT_ERROR(chase_and_open("new/", t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_open(new, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "new/", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR_ERRNO(fstatat(tfd, "new", &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* But a directory is */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "newdir/", /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(is_dir_at(tfd, "newdir", /* follow= */ false));
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, tfd, "newdir", AT_EMPTY_PATH));
+
+        /* So does a slash at the end of the target of a symlink the path ends in */
+        _cleanup_free_ char *lfile = NULL, *ldir = NULL, *q = NULL;
+        ASSERT_OK_ERRNO(symlinkat("file/", tfd, "lfile"));
+        ASSERT_OK_ERRNO(symlinkat("dir/", tfd, "ldir"));
+        ASSERT_NOT_NULL(lfile = path_join(t, "lfile"));
+        ASSERT_NOT_NULL(ldir = path_join(t, "ldir"));
+
+        ASSERT_ERROR(chase_and_open("lfile", t, CHASE_PREFIX_ROOT, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_open(lfile, /* root= */ NULL, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "lfile", /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, lfile, /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "lfile", CHASE_MUST_BE_REGULAR, O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ENOTDIR);
+
+        /* Nor can a regular file be opened for writing with O_CREAT where a directory is required */
+        ASSERT_ERROR(chase_and_open("ldir", t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_open(ldir, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "ldir", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EISDIR);
+
+        /* The returned path only has the slash with CHASE_TRAIL_SLASH */
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", /* chase_flags= */ 0, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", CHASE_TRAIL_SLASH, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir/");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "ldir", CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH, O_RDONLY|O_CLOEXEC, &q));
+        ASSERT_STREQ(q, "dir/");
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, dir_fd));
+        fd = safe_close(fd);
+        q = mfree(q);
+
+        /* And the slash in the returned name doesn't make the last open follow the symlink after all */
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "link/", CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH|CHASE_NOFOLLOW, O_PATH|O_CLOEXEC, &q), ENOTDIR);
+}
+
+TEST(chase_and_unlink_trailing_slash) {
+        /* Like unlink() and rmdir(): a trailing slash never removes anything but a directory, and "dir/." can't
+         * be removed. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("dir", tfd, "link"));
+
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "file/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "file/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "link/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "link/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), EISDIR);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/.", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "missing/", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOENT);
+        ASSERT_ERROR(chase_and_unlink("file/", t, CHASE_PREFIX_ROOT, /* unlink_flags= */ 0, /* ret_path= */ NULL), ENOTDIR);
+        ASSERT_ERROR(chase_and_unlink("dir/.", t, CHASE_PREFIX_ROOT, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+
+        FOREACH_STRING(p, "dir", "file", "link")
+                ASSERT_OK_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW));
+
+        /* Without the slash, or removing a directory, things work as before */
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "link", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL));
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "file", /* chase_flags= */ 0, /* unlink_flags= */ 0, /* ret_path= */ NULL));
+        ASSERT_OK(chase_and_unlinkat(tfd, tfd, "dir/", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL));
+
+        FOREACH_STRING(p, "dir", "file", "link")
+                ASSERT_ERROR_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* "." is the last component also when more slashes follow */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/./", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_ERROR(chase_and_unlinkat(tfd, tfd, "dir/.//", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
+        ASSERT_OK_ERRNO(fstatat(tfd, "dir", &st, AT_SYMLINK_NOFOLLOW));
+}
+
+static uint64_t test_rand(uint64_t *state) {
+        /* xorshift64, so that a failing seed reproduces */
+        uint64_t x = *state;
+
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+
+        return (*state = x);
+}
+
+static char* random_path(uint64_t *state, bool absolute) {
+        static const char *const tokens[] = { "a", "b", "c", "..", ".", "" };
+        _cleanup_free_ char *s = NULL;
+
+        if (absolute)
+                ASSERT_NOT_NULL(s = strdup("/"));
+
+        for (unsigned n = 1 + test_rand(state) % 5; n > 0; n--)
+                ASSERT_NOT_NULL(strextend_with_separator(&s, "/", tokens[test_rand(state) % ELEMENTSOF(tokens)]));
+
+        if (test_rand(state) % 4 == 0)
+                ASSERT_NOT_NULL(strextend(&s, "/"));
+
+        if (isempty(s))
+                ASSERT_OK(free_and_strdup(&s, "."));
+
+        return TAKE_PTR(s);
+}
+
+static void make_random_tree(int dir_fd, unsigned depth, uint64_t *state) {
+        FOREACH_STRING(name, "a", "b", "c") {
+                uint64_t k = test_rand(state) % 5;
+
+                if (k == 1)
+                        ASSERT_OK(write_string_file_at(dir_fd, name, "x", WRITE_STRING_FILE_CREATE));
+                else if (k == 2) {
+                        _cleanup_close_ int fd = -EBADF;
+
+                        ASSERT_OK_ERRNO(mkdirat(dir_fd, name, 0755));
+                        if (depth < 3) {
+                                fd = ASSERT_OK(xopenat(dir_fd, name, O_PATH|O_DIRECTORY));
+                                make_random_tree(fd, depth + 1, state);
+                        }
+                } else if (k >= 3) {
+                        _cleanup_free_ char *target = random_path(state, /* absolute= */ k == 4);
+
+                        ASSERT_OK_ERRNO(symlinkat(target, dir_fd, name));
+                }
+        }
+}
+
+static void test_chaseat_matches_openat2_one(int root_fd, const char *path, ChaseFlags flags, uint64_t seed) {
+        _cleanup_close_ int fd = -EBADF, fd2 = -EBADF;
+        _cleanup_free_ char *p = NULL;
+        struct open_how how = {
+                .flags = O_PATH|O_CLOEXEC|(FLAGS_SET(flags, CHASE_NOFOLLOW) ? O_NOFOLLOW : 0),
+                .resolve = RESOLVE_IN_ROOT|RESOLVE_NO_MAGICLINKS,
+        };
+        int r, r2;
+
+        log_debug("/* %s(seed=%" PRIu64 ", path=%s, flags=%x) */", __func__, seed, path, (unsigned) flags);
+
+        /* Asking for the path forces the userspace walk */
+        r = chaseat(root_fd, root_fd, path, flags, &p, &fd);
+
+        /* EAGAIN: something was renamed or mounted meanwhile. ELOOP where the loop succeeded: the kernel counts
+         * the links of a lookup it has to restart again, so try once more. */
+        for (unsigned n_tries = 1;; n_tries++) {
+                fd2 = openat2(root_fd, path, &how, sizeof(how));
+                if (fd2 >= 0)
+                        break;
+                if (errno == EAGAIN)
+                        continue;
+                if (errno == ELOOP && r >= 0 && n_tries < 10)
+                        continue;
+                break;
+        }
+        r2 = fd2 < 0 ? -errno : 0;
+
+        if (r < 0 || r2 < 0) {
+                if (r != r2)
+                        log_error("seed=%" PRIu64 " path=%s flags=%x: chaseat() %i, openat2() %i",
+                                  seed, path, (unsigned) flags, r, r2);
+                ASSERT_EQ(r, r2);
+                return;
+        }
+
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, fd2));
+}
+
+TEST(chaseat_matches_openat2) {
+        /* Resolve random paths in random trees of files, directories and symlinks (relative, absolute,
+         * dangling, looping, with "..") with the userspace walk and with openat2(RESOLVE_IN_ROOT). Both must
+         * end up at the same inode or fail the same way. */
+        struct open_how how = {
+                .flags = O_PATH|O_CLOEXEC,
+                .resolve = RESOLVE_IN_ROOT,
+        };
+        _cleanup_close_ int probe_fd = openat2(AT_FDCWD, ".", &how, sizeof(how));
+        if (probe_fd < 0 && (ERRNO_IS_NOT_SUPPORTED(errno) || ERRNO_IS_PRIVILEGE(errno)))
+                return (void) log_tests_skipped_errno(errno, "openat2() not available");
+        ASSERT_OK_ERRNO(probe_fd);
+
+        for (uint64_t seed = 1; seed <= 25; seed++) {
+                _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+                _cleanup_close_ int tfd = -EBADF;
+                uint64_t state = seed;
+
+                tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+                make_random_tree(tfd, /* depth= */ 0, &state);
+
+                for (unsigned i = 0; i < 500; i++) {
+                        _cleanup_free_ char *p = random_path(&state, /* absolute= */ test_rand(&state) % 2);
+
+                        test_chaseat_matches_openat2_one(tfd, p, /* flags= */ 0, seed);
+
+                        /* The kernel follows a final symlink before a trailing slash even with O_NOFOLLOW, we
+                         * don't */
+                        if (!ENDSWITH_SET(p, "/", "/."))
+                                test_chaseat_matches_openat2_one(tfd, p, CHASE_NOFOLLOW, seed);
+                }
+        }
+}
+
+TEST(chase_step_above_start) {
+        /* A ".." above the starting directory stays in the path as it is. Stepping through such a path with
+         * CHASE_STEP has to make progress nonetheless and end at the same path a full chase returns. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, a_fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "a", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "b", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "c", 0755));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "c/target", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "c/target/data", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("../c/target", tfd, "b/M"));
+        a_fd = ASSERT_OK(xopenat(tfd, "a", O_PATH|O_DIRECTORY));
+
+        int root_fd;
+        FOREACH_ARGUMENT(root_fd, tfd, XAT_FDROOT) {
+                _cleanup_strv_free_ char **steps = NULL;
+                _cleanup_free_ char *full = NULL;
+
+                steps = chaseat_steps(root_fd, a_fd, "../b/M/data", /* flags= */ 0);
+                ASSERT_STRV_EQ_SET(steps, "../b/../c/target/data", "../c/target/data", "../c/target/data");
+
+                ASSERT_OK(chaseat(root_fd, a_fd, "../b/M/data", /* flags= */ 0, &full, /* ret_fd= */ NULL));
+                ASSERT_STREQ(full, "../c/target/data");
+        }
+
+        /* At the root a ".." disappears, which is progress */
+        _cleanup_free_ char *q = NULL;
+        ASSERT_OK_ZERO(chaseat(tfd, tfd, "../c/target", CHASE_STEP, &q, /* ret_fd= */ NULL));
+        ASSERT_STREQ(q, "./c/target");
+}
+
+TEST(chase_and_open_socket) {
+        /* CHASE_MUST_BE_SOCKET works on the full chase, which opens the last component itself, as it does on
+         * the shortcut */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *sock = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mknodat(tfd, "sock", S_IFSOCK|0600, 0));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        ASSERT_NOT_NULL(sock = path_join(t, "sock"));
+
+        fd = ASSERT_OK(chase_and_open("sock", t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_open(sock, /* root= */ NULL, CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_ERROR(chase_and_open("file", t, CHASE_PREFIX_ROOT|CHASE_MUST_BE_SOCKET, O_PATH|O_CLOEXEC, /* ret_path= */ NULL), ENOTSOCK);
+}
+
+TEST(chase_and_open_dangling) {
+        /* Like xopenat_full() on the shortcuts, the full chase doesn't create the last component through a
+         * dangling symlink. Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end at all. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *flink = NULL;
+        _cleanup_close_ int tfd = -EBADF, file_fd = -EBADF, fd = -EBADF;
+        struct stat st;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK(write_string_file_at(tfd, "file", "x", WRITE_STRING_FILE_CREATE));
+        file_fd = ASSERT_OK(xopenat(tfd, "file", O_PATH));
+        ASSERT_OK_ERRNO(symlinkat("file", tfd, "flink"));
+        ASSERT_OK_ERRNO(symlinkat("missing", tfd, "dangling"));
+        ASSERT_OK_ERRNO(symlinkat("missing2/", tfd, "dangling-slash"));
+        ASSERT_NOT_NULL(flink = path_join(t, "flink"));
+
+        FOREACH_STRING(p, "dangling", "dangling-slash") {
+                _cleanup_free_ char *abs = NULL;
+
+                log_debug("/* %s(%s) */", __func__, p);
+
+                ASSERT_NOT_NULL(abs = path_join(t, p));
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_DIRECTORY|O_RDONLY|O_CLOEXEC, /* ret_path= */ NULL), ELOOP);
+
+                ASSERT_ERROR(chase_and_open(p, t, CHASE_PREFIX_ROOT, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_open(abs, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_openat(tfd, tfd, p, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+                ASSERT_ERROR(chase_and_openat(XAT_FDROOT, AT_FDCWD, abs, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+        }
+
+        FOREACH_STRING(p, "missing", "missing2")
+                ASSERT_ERROR_ERRNO(fstatat(tfd, p, &st, AT_SYMLINK_NOFOLLOW), ENOENT);
+
+        /* A symlink to an existing file is followed with O_CREAT, but not with O_CREAT|O_EXCL */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "flink", /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, file_fd));
+        fd = safe_close(fd);
+        fd = ASSERT_OK(chase_and_open(flink, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, file_fd));
+        fd = safe_close(fd);
+        ASSERT_ERROR(chase_and_openat(tfd, tfd, "flink", /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+        ASSERT_ERROR(chase_and_open(flink, /* root= */ NULL, /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL), EEXIST);
+
+        /* Creating a new file works of course */
+        fd = ASSERT_OK(chase_and_openat(tfd, tfd, "new", /* chase_flags= */ 0, O_CREAT|O_EXCL|O_WRONLY|O_CLOEXEC, /* ret_path= */ NULL));
+        fd = safe_close(fd);
+        ASSERT_OK(verify_regular_at(tfd, "new", /* follow= */ false));
+
+        /* chaseat() refuses the dangling ones itself with CHASE_REFUSE_DANGLING, and still leaves a missing
+         * last component the path names to the caller */
+        FOREACH_STRING(p, "dangling", "dangling-slash")
+                ASSERT_ERROR(chaseat(tfd, tfd, p, CHASE_PARENT|CHASE_REFUSE_DANGLING, /* ret_path= */ NULL, /* ret_fd= */ NULL), ELOOP);
+        test_chaseat_one(tfd, tfd, "missing", CHASE_PARENT|CHASE_REFUSE_DANGLING, "missing", tfd);
+        test_chaseat_one(tfd, tfd, "flink", CHASE_PARENT|CHASE_REFUSE_DANGLING, "file", tfd);
 }
 
 static int intro(void) {
