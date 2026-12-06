@@ -1477,11 +1477,6 @@ def make_uki(opts: UkifyConfig) -> None:
         elif opts.pcr_private_keys and len(opts.pcr_private_keys) == 1:
             cmd += ['--private-key', Path(opts.pcr_private_keys[0])]
 
-            if opts.signing_engine:
-                cmd += ['--private-key-source', f'engine:{opts.signing_engine}']
-            if opts.signing_provider:
-                cmd += ['--private-key-source', f'provider:{opts.signing_provider}']
-
             print('+', shell_join(cmd), file=sys.stderr)
             pcrpkey = subprocess.check_output(cmd)
 
