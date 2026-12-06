@@ -260,7 +260,10 @@ executables += [
                         libcore,
                         libshared,
                 ],
-                'dependencies' : libmount_cflags,
+                'dependencies' : [
+                        libmount_cflags,
+                        libseccomp_cflags,
+                ],
         },
         fuzz_template + {
                 'sources' : files('fuzz-manager-serialize.c'),
@@ -268,6 +271,7 @@ executables += [
                         libcore,
                         libshared,
                 ],
+                'dependencies' : libseccomp_cflags,
         },
         fuzz_template + {
                 'sources' : files('fuzz-execute-serialize.c'),
@@ -275,6 +279,7 @@ executables += [
                         libcore,
                         libshared,
                 ],
+                'dependencies' : libseccomp_cflags,
         },
 ]
 
