@@ -141,6 +141,7 @@ executables += [
         },
         resolve_test_template + {
                 'sources' : files('test-dnssec.c'),
+                'export' : files('test-dns-dnssec-util.c'),
                 'conditions' : ['HAVE_OPENSSL'],
         },
         resolve_test_template + {
@@ -185,6 +186,7 @@ executables += [
         },
         resolve_test_template + {
                 'sources' : files('test-dns-transaction.c'),
+                'import' : ['systemd-resolved', 'test-dnssec'],
                 'conditions' : ['HAVE_OPENSSL'],
         },
         resolve_test_template + {
