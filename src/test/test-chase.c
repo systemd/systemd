@@ -2899,6 +2899,121 @@ TEST(chase_and_open_dangling) {
         test_chaseat_one(tfd, tfd, "flink", CHASE_PARENT|CHASE_REFUSE_DANGLING, "file", tfd);
 }
 
+static int make_dir_chain(int tfd, const char *dir, const char *name, unsigned n, char **ret_path) {
+        _cleanup_free_ char *p = NULL;
+        _cleanup_close_ int fd = -EBADF;
+
+        /* Creates dir/name/…/name with n levels of name, returns its path and an fd to the bottom */
+        fd = ASSERT_OK(open_mkdir_at(tfd, dir, O_PATH|O_EXCL|O_CLOEXEC, 0755));
+        ASSERT_NOT_NULL(p = strdup(dir));
+        for (unsigned i = 0; i < n; i++) {
+                _cleanup_close_ int sub_fd = ASSERT_OK(open_mkdir_at(fd, name, O_PATH|O_EXCL|O_CLOEXEC, 0755));
+
+                close_and_replace(fd, sub_fd);
+                ASSERT_NOT_NULL(path_extend(&p, name));
+        }
+
+        *ret_path = TAKE_PTR(p);
+        return TAKE_FD(fd);
+}
+
+TEST(chase_symlink_long_targets) {
+        /* The targets of the symlinks we are following share one buffer. Follow nested targets close to
+         * PATH_MAX, so that it has to grow and move while the frames below the top still refer to it. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, bottom_fd = -EBADF;
+        _cleanup_free_ char *expected = NULL;
+        const unsigned n = 20;
+        int r;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        bottom_fd = make_dir_chain(tfd, "dir", "sub", n - 1, &expected);
+
+        /* lI points to lI+1/sub, padded with "./" to just below PATH_MAX, the last one to dir. So every symlink
+         * but the last one is followed while "sub" is still left in the target it is in. */
+        for (unsigned i = 1; i <= n; i++) {
+                char name[STRLEN("l") + DECIMAL_STR_MAX(unsigned)], last[STRLEN("l/sub") + DECIMAL_STR_MAX(unsigned)];
+                _cleanup_free_ char *target = NULL;
+
+                xsprintf(name, "l%u", i);
+                if (i < n)
+                        xsprintf(last, "l%u/sub", i + 1);
+                else
+                        xsprintf(last, "dir");
+
+                ASSERT_NOT_NULL(target = strrep("./", (PATH_MAX - 1 - strlen(last)) / 2));
+                ASSERT_NOT_NULL(strextend(&target, last));
+
+                r = RET_NERRNO(symlinkat(target, tfd, name));
+                if (r == -ENAMETOOLONG) /* XFS refuses targets of 1024 bytes or more */
+                        return (void) log_tests_skipped_errno(r, "Symlink targets close to PATH_MAX not supported");
+                ASSERT_OK(r);
+        }
+
+        test_chaseat_one(tfd, tfd, "l1", /* flags= */ 0, expected, bottom_fd);
+        test_chaseat_one(tfd, tfd, "l1/", /* flags= */ 0, expected, bottom_fd);
+        test_chaseat_one(XAT_FDROOT, tfd, "l1", /* flags= */ 0, expected, bottom_fd);
+}
+
+TEST(chase_symlink_nested_limit) {
+        /* Symlinks followed while their frame still has components left nest. The loop can nest as many as it
+         * follows, i.e. 40, on top of the frame of the path, which "m1/x" fills up. Only in the loop: the kernel
+         * may count links twice when it restarts a lookup. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, bottom_fd = -EBADF, fd = -EBADF;
+        _cleanup_free_ char *expected = NULL, *p = NULL;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        bottom_fd = make_dir_chain(tfd, "dir", "x", 40, &expected);
+
+        /* mI points to mI+1/x and m40 to dir, nI likewise up to n41 */
+        FOREACH_STRING(prefix, "m", "n") {
+                unsigned links = streq(prefix, "m") ? 40 : 41;
+
+                for (unsigned i = 1; i <= links; i++) {
+                        char name[STRLEN("m") + DECIMAL_STR_MAX(unsigned)], target[STRLEN("m/x") + DECIMAL_STR_MAX(unsigned)];
+
+                        xsprintf(name, "%s%u", prefix, i);
+                        if (i < links)
+                                xsprintf(target, "%s%u/x", prefix, i + 1);
+                        else
+                                xsprintf(target, "dir");
+                        ASSERT_OK_ERRNO(symlinkat(target, tfd, name));
+                }
+        }
+
+        ASSERT_OK_POSITIVE(chaseat(tfd, tfd, "m1/x", /* flags= */ 0, &p, &fd));
+        ASSERT_STREQ(p, expected);
+        ASSERT_OK_POSITIVE(fds_inode_and_mount_same(fd, bottom_fd));
+
+        p = mfree(p);
+        ASSERT_ERROR(chaseat(tfd, tfd, "n1/x", /* flags= */ 0, &p, /* ret_fd= */ NULL), ELOOP);
+        ASSERT_NULL(p);
+}
+
+TEST(chaseat_name_max) {
+        /* Components are copied into a buffer of NAME_MAX + 1 bytes. The longest name resolves, in the path and
+         * in a symlink target, and a longer one is refused before it is copied. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *name = NULL, *longer = NULL, *p = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_NOT_NULL(name = strrep("n", NAME_MAX));
+        ASSERT_NOT_NULL(longer = strrep("n", NAME_MAX + 1));
+
+        ASSERT_OK(write_string_file_at(tfd, name, "n", WRITE_STRING_FILE_CREATE));
+        fd = ASSERT_OK(xopenat(tfd, name, O_PATH));
+        ASSERT_OK_ERRNO(symlinkat(name, tfd, "link"));
+        ASSERT_OK_ERRNO(symlinkat(longer, tfd, "too-long"));
+
+        test_chaseat_one(tfd, tfd, name, /* flags= */ 0, name, fd);
+        test_chaseat_one(tfd, tfd, "link", /* flags= */ 0, name, fd);
+
+        ASSERT_ERROR(chaseat(tfd, tfd, longer, /* flags= */ 0, &p, /* ret_fd= */ NULL), EINVAL);
+        ASSERT_ERROR(chaseat(tfd, tfd, "too-long", /* flags= */ 0, &p, /* ret_fd= */ NULL), EINVAL);
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
