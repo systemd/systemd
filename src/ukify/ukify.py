@@ -2909,12 +2909,6 @@ def finalize_options(opts: argparse.Namespace) -> None:
     if opts.signing_engine and opts.signing_provider:
         raise ValueError('Only one of --signing-engine= and --signing-provider= may be specified')
 
-    if opts.signing_engine is None and opts.signing_provider is None and opts.sb_key:
-        opts.sb_key = Path(opts.sb_key)
-
-    if opts.certificate_provider is None and opts.sb_cert:
-        opts.sb_cert = Path(opts.sb_cert)
-
     if bool(opts.sb_key) ^ bool(opts.sb_cert):
         # one param only given, sbsign needs both
         raise ValueError(
@@ -2936,11 +2930,60 @@ def finalize_options(opts: argparse.Namespace) -> None:
             )
         opts.signtool = 'pesign'
 
-    if opts.signing_provider and opts.signtool != 'systemd-sbsign':
-        raise ValueError('--signing-provider= can only be used with --signtool=systemd-sbsign')
+    if (
+        opts.signing_provider
+        and opts.signtool != 'systemd-sbsign'
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+    ):
+        raise ValueError(
+            '--signing-provider= can only be used with either: --signtool=systemd-sbsign, or when --pcr-private-key is provided as many times as --pcr-certificate or --pcr-public-key.'
+        )
+    elif opts.signing_provider and opts.signtool and opts.signtool != 'systemd-sbsign':
+        print(
+            f'--signing-provider is incompatible with --signtool={opts.signtool}, but PCR signature options are provided, hence --secureboot-private-key will be treated as Path.',
+            file=sys.stderr,
+        )
 
-    if opts.certificate_provider and opts.signtool != 'systemd-sbsign':
-        raise ValueError('--certificate-provider= can only be used with --signtool=systemd-sbsign')
+    if (
+        opts.signing_engine
+        and opts.signtool not in ('systemd-sbsign', 'sbsign')
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+    ):
+        raise ValueError(
+            '--signing-provider= can only be used with either: --signtool=systemd-sbsign, --signtool=sbsign, when --pcr-private-key is used provided as many times as --pcr-certificate or --pcr-public-key'
+        )
+    elif opts.signing_engine and opts.signtool and opts.signtool not in ('systemd-sbsign', 'sbsign'):
+        print(
+            f'--signing-engine is incompatible with --signtool={opts.signtool}, but PCR options are provided, hence --secureboot-private-key will be treated as Path.',
+            file=sys.stderr,
+        )
+
+    if (
+        opts.certificate_provider
+        and opts.signtool != 'systemd-sbsign'
+        and not (opts.policy_digest and n_pcr_cert)
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+    ):
+        raise ValueError(
+            '--certificate-provider= can only be used with either: --signtool=systemd-sbsign, --policy-digest with at least one --pcr-certificate, or when --pcr-private-key is used provided as many times as --pcr-certificate'
+        )
+    elif opts.certificate_provider and opts.signtool and opts.signtool != 'systemd-sbsign':
+        print(
+            f'--certificate-provider is incompatible with --signtool={opts.signtool}, but PCR options are provided, hence --secureboot-certificate will be treated as Path.',
+            file=sys.stderr,
+        )
+
+    if opts.sb_key and (
+        (not opts.signing_engine and not opts.signing_provider)
+        or (opts.signing_engine and opts.signtool not in ('systemd-sbsign', 'sbsign'))
+        or (opts.signing_provider and opts.signtool != 'systemd-sbsign')
+    ):
+        opts.sb_key = Path(opts.sb_key)
+
+    if opts.sb_cert and (
+        not opts.certificate_provider or (opts.certificate_provider and opts.signtool != 'systemd-sbsign')
+    ):
+        opts.sb_cert = Path(opts.sb_cert)
 
     if opts.sign_kernel and not opts.sb_key and not opts.sb_cert_name:
         raise ValueError(
