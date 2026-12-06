@@ -105,6 +105,10 @@ typedef struct DnsTransaction {
 
         bool seen_timeout:1;
 
+        /* Set when clamp_feature_level_servfail was applied because of an empty NXDOMAIN reply, rather
+         * than a SERVFAIL. Such a clamp is only made permanent if the retry succeeds. */
+        bool clamp_feature_level_nxdomain:1;
+
         /* Query candidates this transaction is referenced by and that
          * shall be notified about this specific transaction
          * completing. */
