@@ -623,10 +623,27 @@ static ChaseLevel* chase_levels_top(ChaseLevels *l) {
 }
 
 static void chase_levels_clear(ChaseLevels *l) {
+        ChaseLevel *levels;
+        size_t i = 0;
+
         assert(l);
 
-        FOREACH_ARRAY(i, chase_levels_get(l), l->n)
-                safe_close(i->fd);
+        /* The fds were opened one after the other, hence close each run of consecutive ones in one go */
+        levels = chase_levels_get(l);
+        while (i < l->n) {
+                size_t j = i + 1;
+
+                if (levels[i].fd >= 0)
+                        while (j < l->n && levels[j].fd == levels[j - 1].fd + 1)
+                                j++;
+
+                if (j - i == 1 || close_range(levels[i].fd, levels[j - 1].fd, 0) < 0)
+                        for (size_t k = i; k < j; k++)
+                                safe_close(levels[k].fd);
+
+                i = j;
+        }
+
         l->n = 0;
 }
 
