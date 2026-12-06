@@ -16,6 +16,7 @@ at_exit() {
     mountpoint -q /var/lib/machines && timeout 30 bash -c "until umount /var/lib/machines; do sleep .5; done"
     [[ -n "${NSPAWN_FRAGMENT:-}" ]] && rm -f "/etc/systemd/nspawn/$NSPAWN_FRAGMENT" "/var/lib/machines/$NSPAWN_FRAGMENT"
     rm -f /run/systemd/nspawn/*.nspawn
+    rm -rf /run/machines/container-broken
 }
 
 trap at_exit EXIT
@@ -35,6 +36,11 @@ for i in {0..4}; do
     create_dummy_container "/var/lib/machines/container$i"
     machinectl start "container$i"
 done
+
+# A container that fails to start must make machinectl start fail and log the job failure
+mkdir -p /run/machines/container-broken
+(! machinectl start container-broken) |& grep -F "Job for systemd-nspawn@container-broken.service failed" >/dev/null
+
 # Create one "long running" container with some basic signal handling
 create_dummy_container /var/lib/machines/long-running
 cat >/var/lib/machines/long-running/sbin/init <<'EOF'
