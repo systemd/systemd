@@ -1654,7 +1654,7 @@ TEST(str_common_prefix) {
 }
 
 TEST(string_is_safe) {
-        /* NULL is always rejected, regardless of flags. */
+        /* NULL is rejected unless STRING_ALLOW_NULL is set. */
         ASSERT_FALSE(string_is_safe(NULL, /* flags= */ 0));
         ASSERT_FALSE(string_is_safe(NULL, STRING_ALLOW_EMPTY));
         ASSERT_FALSE(string_is_safe(NULL, STRING_ASCII));
@@ -1690,6 +1690,17 @@ TEST(string_is_safe) {
         ASSERT_TRUE(string_is_safe("x", STRING_ALLOW_EMPTY));
         ASSERT_TRUE(string_is_safe("hello", STRING_ALLOW_EMPTY));
         ASSERT_FALSE(string_is_safe(NULL, STRING_ALLOW_EMPTY));
+
+        /* STRING_ALLOW_NULL: NULL accepted, empty string still rejected unless STRING_ALLOW_EMPTY is set too,
+         * all other checks still apply to non-NULL strings. */
+        ASSERT_TRUE(string_is_safe(NULL, STRING_ALLOW_NULL));
+        ASSERT_TRUE(string_is_safe(NULL, STRING_ALLOW_NULL|STRING_ALLOW_EMPTY));
+        ASSERT_TRUE(string_is_safe(NULL, STRING_ALLOW_NULL|STRING_FILENAME));
+        ASSERT_TRUE(string_is_safe("hello", STRING_ALLOW_NULL));
+        ASSERT_TRUE(string_is_safe("", STRING_ALLOW_NULL|STRING_ALLOW_EMPTY));
+        ASSERT_FALSE(string_is_safe("", STRING_ALLOW_NULL));
+        ASSERT_FALSE(string_is_safe("a\nb", STRING_ALLOW_NULL));
+        ASSERT_FALSE(string_is_safe("a\\b", STRING_ALLOW_NULL));
 
         /* STRING_ASCII: high bytes rejected, low ASCII accepted, control chars still rejected.
          * Empty is still rejected by default; backslashes/quotes/globs still rejected by default. */

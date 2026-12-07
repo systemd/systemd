@@ -223,6 +223,7 @@ typedef enum StringSafeFlags {
         STRING_FILENAME            = 1 << 6, /* Verify the string is valid as regular filename */
         STRING_FILENAME_PART       = 1 << 7, /* Verify the string is valid as part of a regular filename */
         STRING_DISALLOW_WHITESPACE = 1 << 8, /* Refuse whitespace (space, tab, newline, …) */
+        STRING_ALLOW_NULL          = 1 << 9, /* Allow NULL strings */
 } StringSafeFlags;
 
 bool string_is_safe(const char *p, StringSafeFlags flags) _pure_;

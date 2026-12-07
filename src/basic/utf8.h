@@ -24,9 +24,14 @@ bool utf8_is_printable_newline(const char* str, size_t length, bool allow_newlin
 #define utf8_is_printable(str, length) utf8_is_printable_newline(str, length, true)
 
 char* utf8_escape_invalid(const char *s);
-char* utf8_escape_non_printable_full(const char *str, size_t console_width, bool force_ellipsis);
+typedef enum Utf8EscapeFlags {
+        UTF8_ESCAPE_FORCE_ELLIPSIS = 1 << 0, /* Always append "…", even if the string wasn't truncated */
+        UTF8_ESCAPE_TAB_NEWLINE    = 1 << 1, /* Escape TAB and LF too, rather than passing them through */
+} Utf8EscapeFlags;
+
+char* utf8_escape_non_printable_full(const char *str, size_t console_width, Utf8EscapeFlags flags);
 static inline char* utf8_escape_non_printable(const char *str) {
-        return utf8_escape_non_printable_full(str, SIZE_MAX, /* force_ellipsis= */ false);
+        return utf8_escape_non_printable_full(str, SIZE_MAX, /* flags= */ 0);
 }
 
 size_t utf8_encode_unichar(char *out_utf8, char32_t g);

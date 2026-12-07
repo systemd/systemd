@@ -249,6 +249,18 @@ systemctl show -P Wants "$UNIT_NAME" | grep "systemd-journald.service"
 systemctl add-requires "$UNIT_NAME" "systemd-journald.service"
 systemctl show -P Requires "$UNIT_NAME" | grep "systemd-journald.service"
 
+# Settings ending in a backslash are not mistaken as line continuation when written out
+systemctl set-property --runtime "$UNIT_NAME" Description="foo\\"
+systemctl daemon-reload
+assert_eq "$(systemctl show -P Description "$UNIT_NAME")" "foo\\"
+systemctl revert "$UNIT_NAME"
+systemd-run --unit=test-trailing-backslash.service -p Description="bar\\" -p Documentation='man:true' -p Environment=FOO=quux -p RemainAfterExit=yes true
+systemctl daemon-reload
+assert_eq "$(systemctl show -P Description test-trailing-backslash.service)" "bar\\"
+assert_eq "$(systemctl show -P Documentation test-trailing-backslash.service)" 'man:true'
+assert_eq "$(systemctl show -P Environment test-trailing-backslash.service)" 'FOO=quux'
+systemctl stop test-trailing-backslash.service
+
 # set-property
 systemctl set-property "$UNIT_NAME" IPAccounting=yes MemoryMax=1234567
 systemctl cat "$UNIT_NAME"
@@ -266,6 +278,29 @@ grep -r "CPUQuota=10.00%" "/run/systemd/system.control/${UNIT_NAME}.d/"
 systemctl revert "$UNIT_NAME"
 (! grep -r "IOAccounting=" "/run/systemd/system.control/${UNIT_NAME}.d/")
 (! grep -r "CPUQuota=" "/run/systemd/system.control/${UNIT_NAME}.d/")
+# Control characters in free-form strings are refused, and nothing is written to disk
+(! systemctl set-property "$UNIT_NAME" Description=$'foo\nbar')
+(! systemctl set-property --runtime "$UNIT_NAME" Description=$'foo\tbar')
+(! busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        SetUnitProperties 'sba(sv)' "$UNIT_NAME" false 1 IOReadBandwidthMax 'a(st)' 1 $'/dev/null\nfoo' 1000000)
+(! busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        SetUnitProperties 'sba(sv)' "$UNIT_NAME" false 1 IODeviceWeight 'a(st)' 1 $'/dev/null\r' 100)
+(! busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+        SetUnitProperties 'sba(sv)' "$UNIT_NAME" false 1 IODeviceLatencyTargetUSec 'a(st)' 1 $'/dev/null\nfoo' 1000)
+(! systemd-run --wait -p IPIngressFilterPath=$'/sys/fs/bpf/a\nb' true)
+(! systemd-run --wait -p IPEgressFilterPath=$'/sys/fs/bpf/a\tb' true)
+(! systemd-run --wait -p BPFProgram=ingress:$'/sys/fs/bpf/a\nb' true)
+(! grep -r "Description=" "/etc/systemd/system.control/${UNIT_NAME}.d/")
+(! grep -r "IOReadBandwidthMax=" "/etc/systemd/system.control/${UNIT_NAME}.d/")
+(! grep -r "IODeviceWeight=" "/etc/systemd/system.control/${UNIT_NAME}.d/")
+(! grep -r "IODeviceLatencyTargetSec=" "/etc/systemd/system.control/${UNIT_NAME}.d/")
+(! grep -r "Description=" "/run/systemd/system.control/${UNIT_NAME}.d/")
+(! systemd-run --wait -p Description=$'foo\nbar' true)
+# Quotes, backslashes and non-ASCII characters remain fine
+systemctl set-property --runtime "$UNIT_NAME" Description='"foo" \bar\ – baz'
+systemctl daemon-reload
+assert_eq "$(systemctl show -P Description "$UNIT_NAME")" '"foo" \bar\ – baz'
+systemctl revert "$UNIT_NAME"
 
 # Failed-unit related tests
 (! systemd-run --wait --unit "failed.service" false)
