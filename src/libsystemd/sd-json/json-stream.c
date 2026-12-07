@@ -27,10 +27,11 @@
 #include "time-util.h"
 #include "user-util.h"
 
-#define JSON_STREAM_BUFFER_MAX_DEFAULT (16U * 1024U * 1024U)
-#define JSON_STREAM_READ_SIZE_DEFAULT  (64U * 1024U)
-#define JSON_STREAM_QUEUE_MAX_DEFAULT  (64U * 1024U)
-#define JSON_STREAM_FDS_MAX            (16U * 1024U)
+#define JSON_STREAM_BUFFER_MAX_DEFAULT          (16U * 1024U * 1024U)
+#define JSON_STREAM_READ_SIZE_DEFAULT           (64U * 1024U)
+#define JSON_STREAM_QUEUE_MAX_DEFAULT           (64U * 1024U)
+#define JSON_STREAM_FDS_MAX                     (16U * 1024U)
+#define JSON_STREAM_IDLE_SERVER_RECEIVE_TIMEOUT (45U * USEC_PER_SEC)
 
 struct JsonStreamQueueItem {
         LIST_FIELDS(JsonStreamQueueItem, queue);
@@ -113,6 +114,7 @@ int json_stream_init(JsonStream *s, const JsonStreamParams *params) {
                 .input_fd = -EBADF,
                 .output_fd = -EBADF,
                 .timeout = USEC_INFINITY,
+                .idle_server_timeout = USEC_INFINITY,
                 .last_activity = USEC_INFINITY,
                 .ucred = UCRED_INVALID,
                 .peer_pidfd = -EBADF,
@@ -329,10 +331,13 @@ static JsonStreamPhase json_stream_current_phase(const JsonStream *s) {
         return s->phase_cb(s->userdata);
 }
 
-/* Both READING and AWAITING_REPLY mean "we want POLLIN and would lose if the read side
- * died" — they only differ in whether the idle timeout is in force. */
+/* READING, AWAITING_REPLY, and IDLE_SERVER mean "we want POLLIN and would lose if the read side
+ * died". */
 static bool phase_is_reading(JsonStreamPhase p) {
-        return IN_SET(p, JSON_STREAM_PHASE_READING, JSON_STREAM_PHASE_AWAITING_REPLY);
+        return IN_SET(p,
+                      JSON_STREAM_PHASE_READING,
+                      JSON_STREAM_PHASE_AWAITING_REPLY,
+                      JSON_STREAM_PHASE_IDLE_SERVER);
 }
 
 bool json_stream_should_disconnect(const JsonStream *s) {
@@ -483,16 +488,36 @@ static usec_t json_stream_get_deadline(const JsonStream *s) {
         return usec_add(s->last_activity, s->timeout);
 }
 
+static usec_t json_stream_get_idle_server_deadline(const JsonStream *s) {
+        assert(s);
+
+        usec_t timeout = s->idle_server_timeout;
+
+        /* When there is buffered input, enforce a deadline no matter what. If
+         * the server timeout is otherwise disabled, use a default timeout. */
+        if (json_stream_has_buffered_input(s) && timeout == USEC_INFINITY)
+                timeout = JSON_STREAM_IDLE_SERVER_RECEIVE_TIMEOUT;
+
+        return usec_add(s->last_activity, timeout);
+}
+
 usec_t json_stream_get_timeout(const JsonStream *s) {
         assert(s);
 
-        /* The deadline is in force only when the consumer is in PHASE_AWAITING_REPLY. In
-         * other phases (idle server, between operations) we ignore the cached deadline even
-         * if it's still set from a previous operation. */
-        if (json_stream_current_phase(s) != JSON_STREAM_PHASE_AWAITING_REPLY)
-                return USEC_INFINITY;
+        /* The deadline is in force only when the consumer is in PHASE_AWAITING_REPLY or
+         * PHASE_IDLE_SERVER. In other phases (between operations, or reading without a deadline)
+         * we ignore the cached deadline even if it's still set from a previous operation. */
+        switch (json_stream_current_phase(s)) {
 
-        return json_stream_get_deadline(s);
+        case JSON_STREAM_PHASE_AWAITING_REPLY:
+                return json_stream_get_deadline(s);
+
+        case JSON_STREAM_PHASE_IDLE_SERVER:
+                return json_stream_get_idle_server_deadline(s);
+
+        default:
+                return USEC_INFINITY;
+        }
 }
 
 static void json_stream_rearm_time_source(JsonStream *s) {
@@ -520,6 +545,17 @@ void json_stream_set_timeout(JsonStream *s, usec_t timeout) {
         assert(s);
 
         s->timeout = timeout;
+
+        /* If the configured timeout changes mid-flight, rearm the time source so the new
+         * deadline takes effect immediately rather than waiting for the next mark_activity
+         * or successful write. */
+        json_stream_rearm_time_source(s);
+}
+
+void json_stream_set_idle_server_timeout(JsonStream *s, usec_t timeout) {
+        assert(s);
+
+        s->idle_server_timeout = timeout;
 
         /* If the configured timeout changes mid-flight, rearm the time source so the new
          * deadline takes effect immediately rather than waiting for the next mark_activity
