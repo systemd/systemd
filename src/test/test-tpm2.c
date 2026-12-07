@@ -4,6 +4,7 @@
 
 #include "alloc-util.h"
 #include "architecture.h"
+#include "efi-api.h"
 #include "hexdecoct.h"
 #include "tests.h"
 #include "tpm2-util.h"
@@ -1265,12 +1266,12 @@ static int check_calculate_seal(Tpm2Context *c) {
 }
 #endif /* HAVE_OPENSSL */
 
-static void check_seal_unseal_for_handle(Tpm2Context *c, TPM2_HANDLE handle) {
+static void check_seal_unseal_for_handle(Tpm2Context *c, TPM2_HANDLE handle, uint16_t pcr_bank) {
         TPM2B_DIGEST policy = TPM2B_DIGEST_MAKE(NULL, TPM2_SHA256_DIGEST_SIZE);
 
         assert(c);
 
-        log_debug("Check seal/unseal for handle 0x%" PRIx32, handle);
+        log_debug("Check seal/unseal for handle 0x%" PRIx32 " and PCR bank 0x%" PRIx16, handle, pcr_bank);
 
         _cleanup_(iovec_done) struct iovec secret = {}, srk = {}, unsealed_secret = {};
         struct iovec *blobs = NULL;
@@ -1292,7 +1293,7 @@ static void check_seal_unseal_for_handle(Tpm2Context *c, TPM2_HANDLE handle) {
         assert_se(tpm2_unseal(
                         c,
                         /* hash_pcr_mask= */ 0,
-                        /* pcr_bank= */ 0,
+                        pcr_bank,
                         /* pubkey= */ NULL,
                         /* pubkey_pcr_mask= */ 0,
                         /* signature= */ NULL,
@@ -1321,8 +1322,17 @@ static void check_seal_unseal(Tpm2Context *c) {
 
         TEST_LOG_FUNC();
 
-        check_seal_unseal_for_handle(c, 0);
-        check_seal_unseal_for_handle(c, TPM2_SRK_HANDLE);
+        check_seal_unseal_for_handle(c, /* handle= */ 0, /* pcr_bank= */ 0);
+        check_seal_unseal_for_handle(c, TPM2_SRK_HANDLE, /* pcr_bank= */ 0);
+
+#if ENABLE_EFI
+        /* A token enrolled without PCRs records no PCR bank, which tpm2_unseal() gets as UINT16_MAX. Check
+         * that it unseals if the firmware only reports SHA384, which the legacy bank detection rejects. */
+        uint32_t banks = UINT32_C(1) << TPM2_ALG_SHA384;
+        efi_set_active_pcr_banks_cache(&banks);
+        check_seal_unseal_for_handle(c, /* handle= */ 0, /* pcr_bank= */ UINT16_MAX);
+        efi_set_active_pcr_banks_cache(/* banks= */ NULL);
+#endif
 
         FOREACH_ELEMENT(template, test_templates) {
                 TPM2B_PUBLIC public = {
@@ -1347,7 +1357,7 @@ static void check_seal_unseal(Tpm2Context *c) {
                 }
                 assert_se(r >= 0);
 
-                check_seal_unseal_for_handle(c, transient_handle_index);
+                check_seal_unseal_for_handle(c, transient_handle_index, /* pcr_bank= */ 0);
         }
 }
 
