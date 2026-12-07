@@ -593,6 +593,100 @@ TEST(listen_address_long_path) {
         ASSERT_OK(sd_event_loop(e));
 }
 
+#define NOTIFY_FOREVER_INTERVAL_USEC (20U * USEC_PER_MSEC)
+#define NOTIFY_FOREVER_TIMEOUT_USEC (200U * USEC_PER_MSEC)
+
+typedef struct NotifyForeverTest {
+        sd_varlink *server_link;
+        sd_event_source *notify_source;
+        unsigned n_notifications;
+        usec_t timed_out;
+} NotifyForeverTest;
+
+static int on_notify_forever(sd_event_source *s, uint64_t usec, void *userdata) {
+        NotifyForeverTest *t = ASSERT_PTR(userdata);
+
+        ASSERT_OK(sd_varlink_notifybo(t->server_link, SD_JSON_BUILD_PAIR_BOOLEAN("ping", true)));
+
+        ASSERT_OK(sd_event_source_set_time_relative(s, NOTIFY_FOREVER_INTERVAL_USEC));
+        ASSERT_OK(sd_event_source_set_enabled(s, SD_EVENT_ONESHOT));
+        return 0;
+}
+
+static int method_notify_forever(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        NotifyForeverTest *t = ASSERT_PTR(userdata);
+
+        /* Send a notification more often than the client's timeout, but never complete the call */
+        ASSERT_TRUE(FLAGS_SET(flags, SD_VARLINK_METHOD_MORE));
+        ASSERT_NULL(t->server_link);
+        t->server_link = sd_varlink_ref(link);
+
+        return sd_event_add_time_relative(sd_varlink_get_event(link), &t->notify_source, CLOCK_MONOTONIC,
+                                          NOTIFY_FOREVER_INTERVAL_USEC, /* accuracy= */ 1,
+                                          on_notify_forever, t);
+}
+
+static int reply_notify_forever(sd_varlink *link, sd_json_variant *parameters, const char *error_id, sd_varlink_reply_flags_t flags, void *userdata) {
+        NotifyForeverTest *t = ASSERT_PTR(userdata);
+
+        if (!error_id) {
+                ASSERT_TRUE(FLAGS_SET(flags, SD_VARLINK_REPLY_CONTINUES));
+                t->n_notifications++;
+                return 0;
+        }
+
+        ASSERT_STREQ(error_id, SD_VARLINK_ERROR_TIMEOUT);
+        t->timed_out = now(CLOCK_MONOTONIC);
+        return sd_event_exit(sd_varlink_get_event(link), EXIT_SUCCESS);
+}
+
+static int on_notify_forever_no_timeout(sd_event_source *s, uint64_t usec, void *userdata) {
+        return sd_event_exit(sd_event_source_get_event(s), EXIT_FAILURE);
+}
+
+TEST(client_timeout_not_extended_by_replies) {
+        /* On the client side, the timeout applies to the method call as a whole. Replies that continue the
+         * call don't extend it, hence a call whose server keeps sending notifications without ever
+         * completing it must still time out. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        ASSERT_OK(sd_event_new(&e));
+
+        /* If the call never times out, fail instead of hanging */
+        ASSERT_OK(sd_event_add_time_relative(e, /* ret= */ NULL, CLOCK_MONOTONIC, 50 * NOTIFY_FOREVER_TIMEOUT_USEC,
+                                             /* accuracy= */ 0, on_notify_forever_no_timeout, /* userdata= */ NULL));
+
+        NotifyForeverTest t = {
+                .timed_out = USEC_INFINITY,
+        };
+
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        ASSERT_OK(sd_varlink_server_new(&s, SD_VARLINK_SERVER_INHERIT_USERDATA));
+        sd_varlink_server_set_userdata(s, &t);
+        ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.NotifyForever", method_notify_forever));
+        ASSERT_OK(sd_varlink_server_attach_event(s, e, /* priority= */ 0));
+
+        int connfd[2];
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
+
+        _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
+        ASSERT_OK(sd_varlink_connect_fd(&c, connfd[1]));
+        ASSERT_OK(sd_varlink_set_relative_timeout(c, NOTIFY_FOREVER_TIMEOUT_USEC));
+        ASSERT_OK(sd_varlink_attach_event(c, e, /* priority= */ 0));
+        sd_varlink_set_userdata(c, &t);
+        ASSERT_OK(sd_varlink_bind_reply(c, reply_notify_forever));
+
+        usec_t start = now(CLOCK_MONOTONIC);
+        ASSERT_OK(sd_varlink_observe(c, "io.test.NotifyForever", /* parameters= */ NULL));
+
+        ASSERT_OK_ZERO(sd_event_loop(e));
+        ASSERT_GE(t.timed_out, start + NOTIFY_FOREVER_TIMEOUT_USEC);
+        ASSERT_GT(t.n_notifications, 0U);
+
+        t.notify_source = sd_event_source_disable_unref(t.notify_source);
+        t.server_link = sd_varlink_close_unref(t.server_link);
+}
+
 typedef struct MandatoryTypeWithOptionalField {
         const char *mandatory;
         const char *optional;
