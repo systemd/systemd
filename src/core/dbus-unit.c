@@ -18,6 +18,7 @@
 #include "dbus-util.h"
 #include "fd-util.h"
 #include "format-util.h"
+#include "health-check.h"
 #include "install.h"
 #include "locale-util.h"
 #include "log.h"
@@ -27,6 +28,7 @@
 #include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "ratelimit.h"
 #include "selinux-access.h"
 #include "set.h"
 #include "signal-util.h"
@@ -42,6 +44,7 @@ static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_collect_mode, collect_mode, Col
 static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_load_state, unit_load_state, UnitLoadState);
 static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_job_mode, job_mode, JobMode);
 static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_freezer_state, freezer_state, FreezerState);
+static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_health_state, health_state, HealthState);
 static BUS_DEFINE_PROPERTY_GET(property_get_description, "s", Unit, unit_description);
 static BUS_DEFINE_PROPERTY_GET2(property_get_active_state, "s", Unit, unit_active_state, unit_active_state_to_string);
 static BUS_DEFINE_PROPERTY_GET(property_get_sub_state, "s", Unit, unit_sub_state_to_string);
@@ -876,6 +879,57 @@ static int bus_unit_method_freezer_generic(sd_bus_message *message, void *userda
         return 1;
 }
 
+/* CheckHealth() of a client without privileges fails if this number of D-Bus requests already waits for the
+ * running health check of the unit. */
+#define HEALTH_CHECK_REQUESTS_MAX 16U
+
+int bus_unit_method_check_health(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
+        Unit *u = ASSERT_PTR(userdata);
+        int r;
+
+        assert(message);
+
+        r = mac_selinux_unit_access_check(u, message, "status", reterr_error);
+        if (r < 0)
+                return r;
+
+        r = bus_unit_validate_load_state(u, reterr_error);
+        if (r < 0)
+                return r;
+
+        /* The limits only apply to clients without privileges. Otherwise such clients could make the
+         * requests of root fail. */
+        r = sd_bus_query_sender_privilege(message, /* capability= */ -1);
+        if (r < 0)
+                return r;
+        if (r == 0) {
+                if (u->n_health_check_requests >= HEALTH_CHECK_REQUESTS_MAX)
+                        return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                                 "Too many clients wait for the health check of unit %s.", u->id);
+
+                /* A new check connects to every backend, and a socket-activated backend starts an instance
+                 * for each connection. A socket unit fails if TriggerLimitBurst= is exceeded, and the
+                 * checks of all units that use the socket have no result then. A request that waits for a
+                 * running check does not connect to the backends. */
+                if (!unit_health_check_is_running(u) && !ratelimit_below(&u->manager->health_check_ratelimit))
+                        return sd_bus_error_set(
+                                        reterr_error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                        "Too many health checks were requested without privileges, try again later.");
+        }
+
+        if (!GREEDY_REALLOC(u->health_check_requests, u->n_health_check_requests + 1))
+                return -ENOMEM;
+
+        u->health_check_requests[u->n_health_check_requests++] = sd_bus_message_ref(message);
+
+        /* The reply is sent by bus_unit_send_pending_health_check_messages() once every backend replied or
+         * timed out. This can happen before unit_health_check_start() returns, if the unit has no
+         * backends. */
+        unit_health_check_start(u, /* periodic= */ false);
+
+        return 1;
+}
+
 int bus_unit_method_thaw(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
         return bus_unit_method_freezer_generic(message, userdata, reterr_error, FREEZER_THAW);
 }
@@ -964,6 +1018,8 @@ const sd_bus_vtable bus_unit_vtable[] = {
         SD_BUS_PROPERTY("LoadState", "s", property_get_load_state, offsetof(Unit, load_state), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("ActiveState", "s", property_get_active_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("FreezerState", "s", property_get_freezer_state, offsetof(Unit, freezer_state), SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+        SD_BUS_PROPERTY("HealthState", "s", property_get_health_state, offsetof(Unit, health_state), SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
+        BUS_PROPERTY_DUAL_TIMESTAMP("HealthStateTimestamp", offsetof(Unit, health_state_timestamp), 0),
         SD_BUS_PROPERTY("SubState", "s", property_get_sub_state, 0, SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("FragmentPath", "s", NULL, offsetof(Unit, fragment_path), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("SourcePath", "s", NULL, offsetof(Unit, source_path), SD_BUS_VTABLE_PROPERTY_CONST),
@@ -1101,6 +1157,11 @@ const sd_bus_vtable bus_unit_vtable[] = {
                                 SD_BUS_ARGS("as", mask),
                                 SD_BUS_NO_RESULT,
                                 bus_unit_method_clean,
+                                SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD_WITH_ARGS("CheckHealth",
+                                SD_BUS_NO_ARGS,
+                                SD_BUS_RESULT("s", health),
+                                bus_unit_method_check_health,
                                 SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD("Freeze",
                       NULL,
@@ -1934,6 +1995,59 @@ int bus_unit_send_pending_freezer_message(Unit *u, bool canceled) {
         u->pending_freezer_invocation = sd_bus_message_unref(u->pending_freezer_invocation);
 
         return 0;
+}
+
+void bus_unit_send_pending_health_check_messages(Unit *u, HealthState state, bool started) {
+        bool canceled = state < 0;
+        int r;
+
+        assert(u);
+        assert(canceled || !started);
+
+        FOREACH_ARRAY(m, u->health_check_requests, u->n_health_check_requests) {
+                if (started)
+                        r = sd_bus_reply_method_errnof(
+                                        *m,
+                                        EAGAIN,
+                                        "Unit %s was started again before its health check finished.", u->id);
+                else if (canceled && MANAGER_IS_RELOADING(u->manager))
+                        /* A reload or a reexecution of the service manager frees all units and loads them
+                         * again. The unit still exists afterwards, hence the client can repeat the
+                         * request. */
+                        r = sd_bus_reply_method_errnof(
+                                        *m,
+                                        EAGAIN,
+                                        "The service manager was reloaded or reexecuted before the health check of unit %s finished.", u->id);
+                else if (canceled)
+                        r = sd_bus_reply_method_errorf(
+                                        *m,
+                                        BUS_ERROR_NO_SUCH_UNIT,
+                                        "Unit %s was unloaded before its health check finished.", u->id);
+                else
+                        r = sd_bus_reply_method_return(*m, "s", health_state_to_string(state));
+                if (r < 0)
+                        log_unit_warning_errno(u, r, "Failed to send reply to health check request, ignoring: %m");
+
+                sd_bus_message_unref(*m);
+        }
+
+        u->health_check_requests = mfree(u->health_check_requests);
+        u->n_health_check_requests = 0;
+}
+
+void bus_unit_drop_health_check_requests(Unit *u, sd_bus *bus) {
+        size_t n = 0;
+
+        assert(u);
+        assert(bus);
+
+        FOREACH_ARRAY(m, u->health_check_requests, u->n_health_check_requests)
+                if (sd_bus_message_get_bus(*m) == bus)
+                        sd_bus_message_unref(*m);
+                else
+                        u->health_check_requests[n++] = *m;
+
+        u->n_health_check_requests = n;
 }
 
 static int send_removed_signal(sd_bus *bus, void *userdata) {
