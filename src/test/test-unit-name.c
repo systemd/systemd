@@ -450,6 +450,13 @@ TEST_RET(unit_printf, .sd_booted = true) {
         expect(u, "%r", "/cgroup-root/app.slice");
         expect(u, "%R", "/cgroup-root");
 
+        /* empty last component */
+        ASSERT_NOT_NULL(u = unit_new(m, sizeof(Service)));
+        ASSERT_OK_ZERO(unit_add_name(u, "-.service"));
+
+        expect(u, "%j", "");
+        expect(u, "%J", "");
+
         /* templated */
         ASSERT_NOT_NULL(u = unit_new(m, sizeof(Service)));
         ASSERT_OK_ZERO(unit_add_name(u, "blah@foo-foo.service"));
