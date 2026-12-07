@@ -40,6 +40,7 @@ typedef enum JsonStreamPhase {
         JSON_STREAM_PHASE_AWAITING_REPLY,  /* waiting for a reply with the idle timeout deadline */
         JSON_STREAM_PHASE_IDLE_CLIENT,     /* idle client, no in-flight call */
         JSON_STREAM_PHASE_PENDING_OUTPUT,  /* has more output queued, waiting to send */
+        JSON_STREAM_PHASE_IDLE_SERVER,     /* idle server, idle timeout applies */
         JSON_STREAM_PHASE_OTHER,           /* none of the above */
 } JsonStreamPhase;
 
@@ -77,8 +78,9 @@ typedef struct JsonStream {
         int output_fd;
         int input_socket_type; /* Cached SO_TYPE, or 0 for non-socket input. */
 
-        usec_t timeout;          /* relative; USEC_INFINITY = no timeout */
-        usec_t last_activity;    /* CLOCK_MONOTONIC */
+        usec_t timeout;                 /* relative; USEC_INFINITY = no timeout */
+        usec_t idle_server_timeout;     /* relative; USEC_INFINITY = no timeout */
+        usec_t last_activity;           /* CLOCK_MONOTONIC */
 
         /* Cached peer credentials */
         struct ucred ucred;
@@ -259,9 +261,17 @@ void json_stream_set_peer_ucred(JsonStream *s, const struct ucred *ucred, bool o
 void json_stream_set_timeout(JsonStream *s, usec_t timeout);
 void json_stream_mark_activity(JsonStream *s);
 
+/* Idle server timeout, i.e. the timeout that applies during JSON_STREAM_PHASE_IDLE_SERVER.
+ * The configured value is separate than the above timeout, but the last activity is tracked
+ * the same.
+ *
+ * When an idle server has buffered input, a deadline is enforced with a default timeout if
+ * this was otherwise disabled. */
+void json_stream_set_idle_server_timeout(JsonStream *s, usec_t timeout);
+
 /* Returns the absolute deadline (in CLOCK_MONOTONIC microseconds) currently in force for
  * the consumer's phase, or USEC_INFINITY if no timeout applies (no timeout configured, no
- * activity yet, or the current phase isn't AWAITING_REPLY). */
+ * activity yet, or the current phase isn't one of AWAITING_REPLY, IDLE_SERVER). */
 usec_t json_stream_get_timeout(const JsonStream *s);
 
 /* sd-event integration. JsonStream owns the input/output io event sources and the time

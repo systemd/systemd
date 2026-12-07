@@ -117,9 +117,8 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
         if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+                return JSON_STREAM_PHASE_IDLE_SERVER;
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -162,6 +161,7 @@ static int varlink_new(sd_varlink **ret) {
                 return r;
 
         json_stream_set_timeout(&v->stream, VARLINK_DEFAULT_TIMEOUT_USEC);
+        json_stream_set_idle_server_timeout(&v->stream, VARLINK_DEFAULT_TIMEOUT_USEC);
 
         *ret = TAKE_PTR(v);
         return 0;
@@ -773,6 +773,8 @@ static int varlink_write(sd_varlink *v) {
 }
 
 static int varlink_read(sd_varlink *v) {
+        int r;
+
         assert(v);
 
         if (!IN_SET(v->state, VARLINK_AWAITING_REPLY, VARLINK_AWAITING_REPLY_MORE, VARLINK_AWAITING_REPLY_UPGRADE, VARLINK_CALLING, VARLINK_COLLECTING, VARLINK_IDLE_SERVER))
@@ -780,7 +782,15 @@ static int varlink_read(sd_varlink *v) {
         if (v->current)
                 return 0;
 
-        return json_stream_read(&v->stream);
+        bool had_buffered_input = json_stream_has_buffered_input(&v->stream);
+
+        r = json_stream_read(&v->stream);
+        if (r > 0 && v->state == VARLINK_IDLE_SERVER && !had_buffered_input)
+                /* For servers, the beginning of a new message marks activity.
+                 * But, the complete message must be received within the idle timeout. */
+                json_stream_mark_activity(&v->stream);
+
+        return r;
 }
 
 static int varlink_parse_message(sd_varlink *v) {
@@ -3266,6 +3276,14 @@ _public_ int sd_varlink_set_relative_timeout(sd_varlink *v, uint64_t timeout) {
         return 0;
 }
 
+_public_ int sd_varlink_set_idle_server_relative_timeout(sd_varlink *v, uint64_t timeout) {
+        assert_return(v, -EINVAL);
+
+        /* If set to 0, reset to default value */
+        json_stream_set_idle_server_timeout(&v->stream, timeout == 0 ? VARLINK_DEFAULT_TIMEOUT_USEC : timeout);
+        return 0;
+}
+
 _public_ sd_varlink_server *sd_varlink_get_server(sd_varlink *v) {
         assert_return(v, NULL);
 
@@ -3786,6 +3804,7 @@ _public_ int sd_varlink_server_add_connection_pair(
         }
 
         varlink_set_state(v, VARLINK_IDLE_SERVER);
+        json_stream_mark_activity(&v->stream);
 
         (void) mark_varlink_socket(input_fd, /* path= */ NULL, "server");
 

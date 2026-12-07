@@ -266,6 +266,7 @@ int sd_varlink_get_peer_pid(sd_varlink *v, pid_t *ret);
 int sd_varlink_get_peer_pidfd(sd_varlink *v);
 
 int sd_varlink_set_relative_timeout(sd_varlink *v, uint64_t timeout);
+int sd_varlink_set_idle_server_relative_timeout(sd_varlink *v, uint64_t timeout);
 
 sd_varlink_server* sd_varlink_get_server(sd_varlink *v);
 
