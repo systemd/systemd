@@ -126,7 +126,7 @@ units = [
         },
         { 'file' : 'kexec.target' },
         {
-          'file' : 'kmod-static-nodes.service.in',
+          'file' : 'kmod-static-nodes.service',
           'conditions' : ['HAVE_KMOD', 'ENABLE_TMPFILES'],
           'symlinks' : ['sysinit.target.wants/'],
         },
@@ -180,11 +180,11 @@ units = [
           'conditions' : ['ENABLE_BINFMT'],
         },
         {
-          'file' : 'quotaon@.service.in',
+          'file' : 'quotaon@.service',
           'conditions' : ['ENABLE_QUOTACHECK'],
         },
         {
-          'file' : 'quotaon-root.service.in',
+          'file' : 'quotaon-root.service',
           'conditions' : ['ENABLE_QUOTACHECK'],
         },
         {
@@ -397,6 +397,15 @@ units = [
           'conditions' : ['ENABLE_FIRSTBOOT'],
           'symlinks' : ['sysinit.target.wants/'],
         },
+        {
+          'file' : 'systemd-firstboot.socket',
+          'conditions' : ['ENABLE_FIRSTBOOT'],
+          'symlinks' : ['sockets.target.wants/'],
+        },
+        {
+          'file' : 'systemd-firstboot@.service',
+          'conditions' : ['ENABLE_FIRSTBOOT'],
+        },
         { 'file' : 'systemd-fsck-root.service.in' },
         { 'file' : 'systemd-fsck@.service.in' },
         {
@@ -467,6 +476,10 @@ units = [
         },
         {
           'file' : 'systemd-imds-import.service.in',
+          'conditions' : ['ENABLE_IMDS'],
+        },
+        {
+          'file' : 'systemd-imds-import-initrd.service.in',
           'conditions' : ['ENABLE_IMDS'],
         },
         {
@@ -553,7 +566,6 @@ units = [
         {
           'file' : 'systemd-keyring-setup.service.in',
           'conditions' : ['HAVE_OPENSSL', 'HAVE_RUST'],
-          'symlinks' : ['sysinit.target.wants/'],
         },
         {
           'file' : 'systemd-localed.service.in',
@@ -807,8 +819,14 @@ units = [
           'file' : 'systemd-pstore.service.in',
           'conditions' : ['ENABLE_PSTORE'],
         },
-        { 'file' : 'systemd-ptybrokerd.service.in' },
-        { 'file' : 'systemd-ptybrokerd.socket' },
+        {
+          'file' : 'systemd-ptybrokerd.service.in',
+          'conditions' : ['ENABLE_PTYBROKER'],
+        },
+        {
+          'file' : 'systemd-ptybrokerd.socket',
+          'conditions' : ['ENABLE_PTYBROKER'],
+        },
         {
           'file' : 'systemd-quotacheck@.service.in',
           'conditions' : ['ENABLE_QUOTACHECK'],
@@ -892,6 +910,14 @@ units = [
         },
         {
           'file' : 'systemd-report-netstat@.service.in',
+          'conditions' : ['ENABLE_REPORT'],
+        },
+        {
+          'file' : 'systemd-report-power-source.socket',
+          'conditions' : ['ENABLE_REPORT'],
+        },
+        {
+          'file' : 'systemd-report-power-source@.service.in',
           'conditions' : ['ENABLE_REPORT'],
         },
         {
@@ -1070,6 +1096,11 @@ units = [
           'file' : 'systemd-timedated.service.in',
           'conditions' : ['ENABLE_TIMEDATED'],
           'symlinks' : ['dbus-org.freedesktop.timedate1.service'],
+        },
+        {
+          'file' : 'systemd-timedated.socket',
+          'conditions' : ['ENABLE_TIMEDATED'],
+          'symlinks' : ['sockets.target.wants/'],
         },
         {
           'file' : 'systemd-timesyncd.service.in',

@@ -6,6 +6,7 @@
 #include "creds-util.h"
 #include "log.h"
 #include "main-func.h"
+#include "path-util.h"
 #include "proc-cmdline.h"
 #include "process-util.h"
 #include "string-table.h"
@@ -16,7 +17,7 @@ COMMAND(
         "systemd-quotacheck\0",
         "Check file system quotas.",
         .argspec = "[PATH]\0",
-        .man_pages = "systemd-quotacheck@.service(8)\0",
+        .man_page = "systemd-quotacheck@.service(8)",
         .option_namespace = "common",
 );
 
@@ -106,6 +107,11 @@ static int run(int argc, char *argv[]) {
                 }
         }
 
+        _cleanup_free_ char *quotacheck = NULL;
+        r = find_executable("quotacheck", &quotacheck);
+        if (r < 0)
+                return log_error_errno(r, "quotacheck binary is not available: %m");
+
         _cleanup_free_ char *path = NULL;
         if (args[0]) {
                 path = strdup(args[0]);
@@ -121,7 +127,7 @@ static int run(int argc, char *argv[]) {
                 return r;
         if (r == 0) {
                 const char *cmdline[] = {
-                        QUOTACHECK,
+                        quotacheck,
                         path ? "-nug" : "-anug", /* Check all file systems if path isn't specified */
                         path,
                         NULL

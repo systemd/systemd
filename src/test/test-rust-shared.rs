@@ -341,8 +341,9 @@ fn test_alloc() {
         Vec::<u8>::with_capacity(core::hint::black_box(usize::MAX)).unwrap_err(),
         AllocError
     );
-    // ASan aborts instead of failing the allocation.
-    #[cfg(not(HAS_FEATURE_ADDRESS_SANITIZER))]
+    // ASan aborts instead of failing the allocation. And on 32-bit, half the address space is a plain 2GiB
+    // allocation, which overcommit may well grant, so there is no size malloc() deterministically refuses.
+    #[cfg(all(not(HAS_FEATURE_ADDRESS_SANITIZER), target_pointer_width = "64"))]
     assert_eq!(
         Vec::<u8>::with_capacity(core::hint::black_box(usize::MAX / 2)).unwrap_err(),
         AllocError

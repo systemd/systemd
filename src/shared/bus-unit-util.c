@@ -34,6 +34,7 @@
 #include "mountpoint-util.h"
 #include "nsflags.h"
 #include "numa-util.h"
+#include "object-tags.h"
 #include "open-file.h"
 #include "parse-helpers.h"
 #include "parse-util.h"
@@ -136,7 +137,7 @@ DEFINE_BUS_APPEND_PARSE("i", seccomp_parse_errno_or_action);
 DEFINE_BUS_APPEND_PARSE("i", sched_policy_from_string);
 DEFINE_BUS_APPEND_PARSE("i", secure_bits_from_string);
 DEFINE_BUS_APPEND_PARSE("i", signal_from_string);
-DEFINE_BUS_APPEND_PARSE("i", parse_ip_protocol);
+DEFINE_BUS_APPEND_PARSE("i", socket_protocol_from_string);
 DEFINE_BUS_APPEND_PARSE("i", mpol_from_string);
 DEFINE_BUS_APPEND_PARSE_PTR("i", int32_t, int, ioprio_parse_priority);
 DEFINE_BUS_APPEND_PARSE_PTR("i", int32_t, int, parse_nice);
@@ -1501,7 +1502,7 @@ static int bus_append_numa_mask(sd_bus_message *m, const char *field, const char
         size_t allocated;
         int r;
 
-        if (eq && streq(eq, "all")) {
+        if (streq_ptr(eq, "all")) {
                 r = numa_mask_add_all(&nodes);
                 if (r < 0)
                         return log_error_errno(r, "Failed to create NUMA mask representing \"all\" NUMA nodes: %m");
@@ -2095,7 +2096,7 @@ static int bus_append_directory(sd_bus_message *m, const char *field, const char
         const char *p = eq;
         int r;
 
-        assert_se((type = exec_directory_type_from_string(field)) >= 0);
+        type = ASSERT_SE_NONNEG(exec_directory_type_from_string(field));
 
         /* Adding new directories is supported from both *DirectorySymlink methods and the
          * older ones, so first parse the input, and if we are given a new-style src:dst
@@ -2488,6 +2489,44 @@ static int bus_try_append_unit_dependency(sd_bus_message *m, const char *field, 
                 return 0;
 
         return bus_append_strv(m, field, eq);
+}
+
+static int bus_append_tags(sd_bus_message *m, const char *field, const char *eq) {
+        int r;
+
+        assert(m);
+        assert(field);
+
+        r = sd_bus_message_open_container(m, SD_BUS_TYPE_STRUCT, "sv");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_basic(m, SD_BUS_TYPE_STRING, field);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_open_container(m, 'v', "as");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        _cleanup_strv_free_ char **tags = NULL;
+        r = object_tags_from_string(eq, /* separators= */ NULL, /* graceful= */ false, &tags);
+        if (r < 0)
+                return parse_log_error(r, field, eq);
+
+        r = sd_bus_message_append_strv(m, tags);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_close_container(m);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_close_container(m);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        return 1;
 }
 
 typedef struct BusProperty {
@@ -2908,7 +2947,7 @@ static const BusProperty socket_properties[] = {
         { "XAttrEntryPoint",                       bus_append_xattr                              },
         { "XAttrListen",                           bus_append_xattr                              },
         { "XAttrAccept",                           bus_append_xattr                              },
-        { "SocketProtocol",                        bus_append_parse_ip_protocol                  },
+        { "SocketProtocol",                        bus_append_socket_protocol_from_string        },
         { "ListenStream",                          bus_append_listen                             },
         { "ListenDatagram",                        bus_append_listen                             },
         { "ListenSequentialPacket",                bus_append_listen                             },
@@ -2965,6 +3004,7 @@ static const BusProperty unit_properties[] = {
         { "SuccessActionExitStatus",               bus_append_action_exit_status                 },
         { "FailureActionExitStatus",               bus_append_action_exit_status                 },
         { "Documentation",                         bus_append_strv                               },
+        { "Tags",                                  bus_append_tags                               },
         { "RequiresMountsFor",                     bus_append_strv                               },
         { "WantsMountsFor",                        bus_append_strv                               },
         { "Markers",                               bus_append_strv                               },

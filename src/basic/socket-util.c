@@ -236,7 +236,8 @@ bool socket_address_equal(const SocketAddress *a, const SocketAddress *b) {
                         if (a->size != b->size)
                                 return false;
 
-                        if (memcmp(a->sockaddr.un.sun_path, b->sockaddr.un.sun_path, a->size) != 0)
+                        if (memcmp(a->sockaddr.un.sun_path, b->sockaddr.un.sun_path,
+                                   a->size - offsetof(struct sockaddr_un, sun_path)) != 0)
                                 return false;
                 }
 
@@ -331,7 +332,6 @@ bool socket_ipv6_is_enabled(void) {
 
 bool socket_address_matches_fd(const SocketAddress *a, int fd) {
         SocketAddress b;
-        socklen_t solen;
 
         assert(a);
         assert(fd >= 0);
@@ -343,16 +343,14 @@ bool socket_address_matches_fd(const SocketAddress *a, int fd) {
         if (b.sockaddr.sa.sa_family != a->sockaddr.sa.sa_family)
                 return false;
 
-        solen = sizeof(b.type);
-        if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &b.type, &solen) < 0)
+        if (getsockopt_int(fd, SOL_SOCKET, SO_TYPE, &b.type) < 0)
                 return false;
 
         if (b.type != a->type)
                 return false;
 
         if (a->protocol != 0)  {
-                solen = sizeof(b.protocol);
-                if (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &b.protocol, &solen) < 0)
+                if (getsockopt_int(fd, SOL_SOCKET, SO_PROTOCOL, &b.protocol) < 0)
                         return false;
 
                 if (b.protocol != a->protocol)
@@ -686,26 +684,28 @@ bool sockaddr_equal(const union sockaddr_union *a, const union sockaddr_union *b
                 return false;
 
         if (a->sa.sa_family == AF_INET)
-                return a->in.sin_addr.s_addr == b->in.sin_addr.s_addr;
+                return a->in.sin_addr.s_addr == b->in.sin_addr.s_addr &&
+                        a->in.sin_port == b->in.sin_port;
 
         if (a->sa.sa_family == AF_INET6)
-                return memcmp(&a->in6.sin6_addr, &b->in6.sin6_addr, sizeof(a->in6.sin6_addr)) == 0;
+                return in6_addr_equal(&a->in6.sin6_addr, &b->in6.sin6_addr) &&
+                        a->in6.sin6_port == b->in6.sin6_port;
 
         if (a->sa.sa_family == AF_VSOCK)
-                return a->vm.svm_cid == b->vm.svm_cid;
+                return a->vm.svm_cid == b->vm.svm_cid &&
+                        a->vm.svm_port == b->vm.svm_port;
 
         return false;
 }
 
 int fd_set_sndbuf(int fd, size_t n, bool increase) {
         int r, value;
-        socklen_t l = sizeof(value);
 
         if (n > INT_MAX)
                 return -ERANGE;
 
-        r = getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, &l);
-        if (r >= 0 && l == sizeof(value) && increase ? (size_t) value >= n*2 : (size_t) value == n*2)
+        if (getsockopt_int(fd, SOL_SOCKET, SO_SNDBUF, &value) >= 0 &&
+            (increase ? (size_t) value >= n*2 : (size_t) value == n*2))
                 return 0;
 
         /* First, try to set the buffer size with SO_SNDBUF. */
@@ -715,9 +715,8 @@ int fd_set_sndbuf(int fd, size_t n, bool increase) {
 
         /* SO_SNDBUF above may set to the kernel limit, instead of the requested size.
          * So, we need to check the actual buffer size here. */
-        l = sizeof(value);
-        r = getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, &l);
-        if (r >= 0 && l == sizeof(value) && increase ? (size_t) value >= n*2 : (size_t) value == n*2)
+        if (getsockopt_int(fd, SOL_SOCKET, SO_SNDBUF, &value) >= 0 &&
+            (increase ? (size_t) value >= n*2 : (size_t) value == n*2))
                 return 1;
 
         /* If we have the privileges we will ignore the kernel limit. */
@@ -730,13 +729,12 @@ int fd_set_sndbuf(int fd, size_t n, bool increase) {
 
 int fd_set_rcvbuf(int fd, size_t n, bool increase) {
         int r, value;
-        socklen_t l = sizeof(value);
 
         if (n > INT_MAX)
                 return -ERANGE;
 
-        r = getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &value, &l);
-        if (r >= 0 && l == sizeof(value) && increase ? (size_t) value >= n*2 : (size_t) value == n*2)
+        if (getsockopt_int(fd, SOL_SOCKET, SO_RCVBUF, &value) >= 0 &&
+            (increase ? (size_t) value >= n*2 : (size_t) value == n*2))
                 return 0;
 
         /* First, try to set the buffer size with SO_RCVBUF. */
@@ -746,9 +744,8 @@ int fd_set_rcvbuf(int fd, size_t n, bool increase) {
 
         /* SO_RCVBUF above may set to the kernel limit, instead of the requested size.
          * So, we need to check the actual buffer size here. */
-        l = sizeof(value);
-        r = getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &value, &l);
-        if (r >= 0 && l == sizeof(value) && increase ? (size_t) value >= n*2 : (size_t) value == n*2)
+        if (getsockopt_int(fd, SOL_SOCKET, SO_RCVBUF, &value) >= 0 &&
+            (increase ? (size_t) value >= n*2 : (size_t) value == n*2))
                 return 1;
 
         /* If we have the privileges we will ignore the kernel limit. */
@@ -1141,15 +1138,13 @@ fallback:
 int flush_accept(int fd) {
 
         int r, b;
-        socklen_t l = sizeof(b);
 
         /* Similar to flush_fd() but flushes all incoming connections by accepting and immediately closing
          * them. */
 
-        if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &b, &l) < 0)
-                return -errno;
-
-        assert(l == sizeof(b));
+        r = getsockopt_int(fd, SOL_SOCKET, SO_ACCEPTCONN, &b);
+        if (r < 0)
+                return r;
         if (!b) /* Let's check if this socket accepts connections before calling accept(). accept4() can
                  * return EOPNOTSUPP if the fd is not a listening socket, which we should treat as a fatal
                  * error, or in case the incoming TCP connection triggered a network issue, which we want to
@@ -1269,6 +1264,7 @@ size_t sockaddr_ll_len(const struct sockaddr_ll *sa) {
          * must be passed to kernel. */
 
         assert(sa->sll_family == AF_PACKET);
+        assert(sa->sll_halen <= HW_ADDR_MAX_SIZE);
 
         size_t mac_len = sizeof(sa->sll_addr);
 
@@ -1276,6 +1272,11 @@ size_t sockaddr_ll_len(const struct sockaddr_ll *sa) {
                 mac_len = MAX(mac_len, (size_t) ETH_ALEN);
         if (be16toh(sa->sll_hatype) == ARPHRD_INFINIBAND)
                 mac_len = MAX(mac_len, (size_t) INFINIBAND_ALEN);
+
+        /* The kernel ignores sll_hatype when sending, and only requires the address length to cover
+         * sll_halen bytes. Hence also honor sll_halen, so that a sockaddr filled with a long address
+         * but without a hardware type is sized correctly. */
+        mac_len = MAX(mac_len, (size_t) sa->sll_halen);
 
         return offsetof(struct sockaddr_ll, sll_addr) + mac_len;
 }
@@ -1462,18 +1463,80 @@ int socket_autobind(int fd, char **ret_name) {
         return 0;
 }
 
-ssize_t recvmsg_safe(int sockfd, struct msghdr *msg, int flags) {
-        ssize_t n;
+static int validate_source_port(const struct msghdr *msg, RecvMsgSafeFlags safe_flags) {
+        assert(msg);
 
-        /* A wrapper around recvmsg() that checks for MSG_CTRUNC and MSG_TRUNC, and turns them into an error,
-         * in a reasonably safe way, closing any received fds in the error path.
+        /* UDP (and similar) datagrams originating from port 0 are never legitimate: nobody can reply to
+         * them (the kernel refuses sending to port 0), and code processing them tends to get confused by
+         * the zero port. Returns 0 if the source address of the message is an AF_INET/AF_INET6 one with
+         * port 0, > 0 otherwise (including if the caller didn't ask for the source address), and -ENOTNAM
+         * if the source address is too short for its address family. If RECVMSG_SAFE_ALLOW_PORT_ZERO is
+         * set in safe_flags, nothing is checked. */
+
+        /* Caller didn't ask for the source address, or none is known (e.g. unbound AF_UNIX peer) */
+        if (msg->msg_namelen == 0)
+                return 1;
+
+        assert(msg->msg_name);
+        assert(msg->msg_namelen >= endoffsetof_field(struct sockaddr, sa_family)); /* Already checked by caller */
+
+        /* Caller explicitly wants port 0 (e.g. for raw IP sockets, which have no ports) */
+        if (FLAGS_SET(safe_flags, RECVMSG_SAFE_ALLOW_PORT_ZERO))
+                return 1;
+
+        switch (((const struct sockaddr*) msg->msg_name)->sa_family) {
+
+        case AF_INET: {
+                if (msg->msg_namelen < sizeof(struct sockaddr_in))
+                        return -ENOTNAM;
+
+                const struct sockaddr_in *sin = msg->msg_name;
+                return sin->sin_port != 0;
+        }
+
+        case AF_INET6: {
+                if (msg->msg_namelen < sizeof(struct sockaddr_in6))
+                        return -ENOTNAM;
+
+                const struct sockaddr_in6 *sin6 = msg->msg_name;
+                return sin6->sin6_port != 0;
+        }
+
+        case AF_VSOCK:
+                /* No port check on AF_VSOCK: port 0 is apparently a valid port number there (unlike
+                 * VMADDR_PORT_ANY, which is -1U). */
+                return 1;
+
+        default:
+                return 1;
+        }
+}
+
+ssize_t recvmsg_safe_full(int sockfd, struct msghdr *msg, int flags, RecvMsgSafeFlags safe_flags) {
+        ssize_t n;
+        int r;
+
+        /* A wrapper around recvmsg() that checks for MSG_CTRUNC and MSG_TRUNC, as well as for a truncated
+         * source address, and turns them into an error, in a reasonably safe way, closing any received fds
+         * in the error path.
          *
          * Note that unlike our usual coding style this might modify *msg on failure.
          *
-         * Received fds always get O_CLOEXEC. */
+         * Received fds always get O_CLOEXEC.
+         *
+         * Datagrams from source port 0 are suppressed, unless RECVMSG_SAFE_ALLOW_PORT_ZERO is set, see
+         * validate_source_port(). */
 
         assert(sockfd >= 0);
         assert(msg);
+
+        /* Passing a non-zero size along with a NULL pointer would be very weird (the kernel will e.g. ignore
+         * .msg_namelen if .msg_name is NULL), and probably a programming error, hence let's assert on it. */
+        assert(msg->msg_namelen == 0 || msg->msg_name);
+        assert(msg->msg_iovlen == 0 || msg->msg_iov);
+        assert(msg->msg_controllen == 0 || msg->msg_control);
+
+        socklen_t name_size = msg->msg_namelen;
 
         /* Fds can only be received into a control buffer. Protocols that can't pass fds might refuse
          * MSG_CMSG_CLOEXEC, AF_PACKET does with EINVAL, MCTP with EOPNOTSUPP. Retry without it then. */
@@ -1489,18 +1552,37 @@ ssize_t recvmsg_safe(int sockfd, struct msghdr *msg, int flags) {
                 return FLAGS_SET(msg->msg_flags, MSG_CTRUNC) ? -ECHRNG : -EXFULL;
         }
 
+        /* If the source address doesn't fit into the buffer the kernel silently truncates it, but reports
+         * its full size in msg_namelen, without setting any flag. Refuse that too. Also refuse source
+         * addresses that are too short to even carry the address family, that's just broken. */
+        if (msg->msg_namelen > name_size ||
+            (msg->msg_namelen > 0 && msg->msg_namelen < endoffsetof_field(struct sockaddr, sa_family))) {
+                cmsg_close_all(msg);
+                return -ENOTNAM;
+        }
+
+        /* Suppress datagrams from port 0 early on, and make them look like a spurious wakeup */
+        r = validate_source_port(msg, safe_flags);
+        if (r <= 0) {
+                cmsg_close_all(msg);
+
+                /* If we only peeked, the datagram is still queued, and we'd see it again and again.
+                 * Hence, drop it from the queue. */
+                if (FLAGS_SET(flags, MSG_PEEK))
+                        (void) recv(sockfd, /* buf= */ NULL, /* size= */ 0, MSG_DONTWAIT);
+
+                return r < 0 ? r : -EAGAIN;
+        }
+
         return n;
 }
 
 int socket_get_family(int fd) {
-        int af;
-        socklen_t sl = sizeof(af);
+        int af, r;
 
-        if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &af, &sl) < 0)
-                return -errno;
-
-        if (sl != sizeof(af))
-                return -EINVAL;
+        r = getsockopt_int(fd, SOL_SOCKET, SO_DOMAIN, &af);
+        if (r < 0)
+                return r;
 
         return af;
 }
@@ -1666,6 +1748,58 @@ int connect_unix_path(int fd, int dir_fd, const char *path) {
                 return inode_fd;
 
         return connect_unix_inode(fd, inode_fd);
+}
+
+static int bind_unix_path_simple(int fd, const char *path) {
+        union sockaddr_union sa = {
+                .un.sun_family = AF_UNIX,
+        };
+        size_t l;
+
+        assert(fd >= 0);
+        assert(path);
+
+        l = strlen(path);
+        assert(l > 0);
+        if (l >= sizeof(sa.un.sun_path))
+                return -ENAMETOOLONG;
+
+        memcpy(sa.un.sun_path, path, l + 1);
+        return RET_NERRNO(bind(fd, &sa.sa, offsetof(struct sockaddr_un, sun_path) + l + 1));
+}
+
+int bind_unix_path(int fd, int dir_fd, const char *path) {
+        _cleanup_free_ char *parent = NULL, *filename = NULL;
+        _cleanup_close_ int parent_fd = -EBADF;
+        int r;
+
+        assert(fd >= 0);
+        assert(wildcard_fd_is_valid(dir_fd));
+        assert(path);
+
+        /* An empty path would make the kernel bind the socket to an abstract namespace address. */
+        if (isempty(path))
+                return -EINVAL;
+
+        if (dir_fd == AT_FDCWD && strlen(path) < sizeof_field(struct sockaddr_un, sun_path))
+                return bind_unix_path_simple(fd, path);
+
+        /* The path doesn't fit into sun_path, or it is relative to dir_fd, which bind() can't take. bind()
+         * creates the socket inode, so we can't open the inode via O_PATH first like connect_unix_path()
+         * does. Instead we bind to the filename below the /proc/self/fd/ path of the parent directory. Then
+         * only the /proc/self/fd/ path and the filename have to fit into sun_path. */
+        r = path_split_prefix_filename(path, &parent, &filename);
+        if (r < 0)
+                return r;
+        if (r == O_DIRECTORY)
+                return -EISDIR;
+
+        parent_fd = xopenat(dir_fd, parent ?: ".", O_PATH|O_DIRECTORY);
+        if (parent_fd < 0)
+                return parent_fd;
+
+        const char *p = strjoina(FORMAT_PROC_FD_PATH(parent_fd), "/", filename);
+        return bind_unix_path_simple(fd, p);
 }
 
 int socket_address_parse_unix(SocketAddress *ret_address, const char *s) {

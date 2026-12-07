@@ -122,7 +122,7 @@ static int dynamic_user_acquire(Manager *m, const char *name, DynamicUser** ret)
         if (d) {
                 if (ret) {
                         /* We already have a structure for the dynamic user, let's increase the ref count and reuse it */
-                        d->n_ref++;
+                        ref_counter_inc(&d->n_ref);
                         *ret = d;
                 }
                 return 0;
@@ -141,7 +141,7 @@ static int dynamic_user_acquire(Manager *m, const char *name, DynamicUser** ret)
         storage_socket[0] = storage_socket[1] = -EBADF;
 
         if (ret) {
-                d->n_ref++;
+                ref_counter_inc(&d->n_ref);
                 *ret = d;
         }
 
@@ -259,7 +259,7 @@ static int pick_uid(char **suggested_paths, const char *name, uid_t *ret_uid) {
                 r = pwritev_full(lock_fd,
                                  (struct iovec[2]) {
                                          IOVEC_MAKE_STRING(name),
-                                         IOVEC_MAKE((char[1]) { '\n' }, 1),
+                                         IOVEC_MAKE_BYTE('\n'),
                                  }, 2, /* offset= */ 0, &written);
                 if (r < 0) {
                         (void) unlink(lock_path);
@@ -488,8 +488,7 @@ static DynamicUser* dynamic_user_unref(DynamicUser *d) {
          * destroyed and its UID released, use dynamic_user_destroy() instead. NB: the dynamic user table may
          * contain entries with no references, which is commonly the case right before a daemon reload. */
 
-        assert(d->n_ref > 0);
-        d->n_ref--;
+        ref_counter_dec(&d->n_ref);
 
         return NULL;
 }
@@ -589,10 +588,8 @@ void dynamic_user_deserialize_one(Manager *m, const char *value, FDSet *fds, Dyn
         /* Parse the serialization again, after a daemon reload */
 
         r = extract_many_words(&value, NULL, 0, &name, &s0, &s1);
-        if (r != 3 || !isempty(value)) {
-                log_debug("Unable to parse dynamic user line.");
-                return;
-        }
+        if (r != 3 || !isempty(value))
+                return (void) log_debug("Unable to parse dynamic user line.");
 
         fd0 = deserialize_fd(fds, s0);
         if (fd0 < 0)
@@ -603,16 +600,14 @@ void dynamic_user_deserialize_one(Manager *m, const char *value, FDSet *fds, Dyn
                 return;
 
         r = dynamic_user_add(m, name, (int[]) { fd0, fd1 }, ret);
-        if (r < 0) {
-                log_debug_errno(r, "Failed to add dynamic user: %m");
-                return;
-        }
+        if (r < 0)
+                return (void) log_debug_errno(r, "Failed to add dynamic user: %m");
 
         TAKE_FD(fd0);
         TAKE_FD(fd1);
 
         if (ret) /* If the caller uses it directly, increment the refcount */
-                (*ret)->n_ref++;
+                ref_counter_inc(&(*ret)->n_ref);
 }
 
 void dynamic_user_vacuum(Manager *m, bool close_user) {

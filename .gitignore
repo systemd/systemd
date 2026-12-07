@@ -27,6 +27,7 @@ __pycache__/
 /mkosi/mkosi.crt
 /mkosi/mkosi.key
 /mkosi/**/mkosi.local.conf
+/mkosi/mkosi.packages/
 /mkosi/mkosi.tools
 /mkosi/mkosi.tools.manifest
 /mkosi.tools/
@@ -35,7 +36,47 @@ __pycache__/
 .dir-locals-2.el
 .vscode/
 /pkg/
-.aider*
 /worktrees
+.env
 .envrc
 .direnv/
+
+# AI tools
+.aider*
+.claude/
+.clinerules
+.codeium/
+.codex/
+.continue/
+.copilot/
+.cursor/
+.cursorrules
+.gemini/
+.junie/
+.kiro/
+.mcp.json
+.opencode/
+.openhands/
+.qwen/
+.roo/
+.roomodes
+.specstory/
+.windsurf/
+.windsurfrules
+opencode.json
+opencode.jsonc
+repomix-output.*
+
+# tine
+/.buck
+/.buckconfig.*.tmp
+/.buckconfig.local
+/.buckconfig.local.*
+/.tine.local.toml
+/.tine.local.toml.*.tmp
+/tine/tine.local.toml
+/tine/tine.local.toml.*.tmp
+**/buck-out
+
+# tine/bin/tine keeps the tine checkout at the commit that tine/tine.lock.json pins.
+/tine/tine/

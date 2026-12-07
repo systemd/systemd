@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/personality.h>
 #include <sys/ptrace.h>
 #include <sys/shm.h>
@@ -376,6 +377,39 @@ TEST(restrict_namespace) {
                 ASSERT_ERROR_ERRNO(raw_clone(CLONE_NEWIPC), EPERM);
                 ASSERT_ERROR_ERRNO(raw_clone(CLONE_NEWNET|CLONE_NEWUTS), EPERM);
 
+                /* Mount namespaces are retained, hence the mount API is not restricted: the kernel refuses
+                 * the invalid file descriptors with EBADF, while the filter would refuse them with EPERM. */
+                ASSERT_ERROR_ERRNO(open_tree(-EBADF, "x", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC), EBADF);
+                ASSERT_ERROR_ERRNO(fsmount(-EBADF, /* flags= */ 0, /* attr_flags= */ 0), EBADF);
+
+                /* Neither are empty mount namespaces (EINVAL on kernels not supporting them). This moves us
+                 * into a new mount namespace, hence do it last. */
+                ASSERT_OK_OR(RET_NERRNO(unshare(UNSHARE_EMPTY_MNTNS)), -EINVAL);
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        r = ASSERT_OK(pidref_safe_fork("(restrict-namespace-mount-api)", FORK_LOG|FORK_WAIT, /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK(seccomp_restrict_namespaces(CLONE_NEWNET));
+
+                /* open_tree() without OPEN_TREE_CLONE does not create a mount namespace. */
+                safe_close(ASSERT_OK_ERRNO(open_tree(AT_FDCWD, "/", OPEN_TREE_CLOEXEC)));
+
+                /* Anonymous and regular mount namespaces are prohibited. Without the filter, the kernel
+                 * would refuse the invalid file descriptors with EBADF. */
+                ASSERT_ERROR_ERRNO(open_tree(-EBADF, "x", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC), EPERM);
+                ASSERT_ERROR_ERRNO(open_tree(-EBADF, "x", OPEN_TREE_NAMESPACE|OPEN_TREE_CLOEXEC), EPERM);
+                ASSERT_ERROR_ERRNO(open_tree_attr(-EBADF, "x", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC,
+                                                  /* attr= */ NULL, /* size= */ 0),
+                                   EPERM);
+                ASSERT_ERROR_ERRNO(open_tree_attr(-EBADF, "x", OPEN_TREE_NAMESPACE|OPEN_TREE_CLOEXEC,
+                                                  /* attr= */ NULL, /* size= */ 0),
+                                   EPERM);
+                ASSERT_ERROR_ERRNO(fsmount(-EBADF, /* flags= */ 0, /* attr_flags= */ 0), EPERM);
+                ASSERT_ERROR_ERRNO(fsmount(-EBADF, FSMOUNT_NAMESPACE, /* attr_flags= */ 0), EPERM);
+                ASSERT_ERROR_ERRNO(unshare(UNSHARE_EMPTY_MNTNS), EPERM);
+
                 _exit(EXIT_SUCCESS);
         }
 }
@@ -585,10 +619,8 @@ TEST(memory_deny_write_execute_mmap) {
         CHECK_SECCOMP(/* skip_container= */ false);
 
 #if HAVE_VALGRIND_VALGRIND_H
-        if (RUNNING_ON_VALGRIND) {
-                log_notice("Running on valgrind, skipping %s", __func__);
-                return;
-        }
+        if (RUNNING_ON_VALGRIND)
+                return (void) log_notice("Running on valgrind, skipping %s", __func__);
 #endif
 #if HAS_FEATURE_ADDRESS_SANITIZER
         log_notice("Running on address sanitizer, skipping %s", __func__);
@@ -645,10 +677,8 @@ TEST(memory_deny_write_execute_shmat) {
         CHECK_SECCOMP(/* skip_container= */ false);
 
 #if HAVE_VALGRIND_VALGRIND_H
-        if (RUNNING_ON_VALGRIND) {
-                log_notice("Running on valgrind, skipping %s", __func__);
-                return;
-        }
+        if (RUNNING_ON_VALGRIND)
+                return (void) log_notice("Running on valgrind, skipping %s", __func__);
 #endif
 #if HAS_FEATURE_ADDRESS_SANITIZER
         log_notice("Running on address sanitizer, skipping %s", __func__);
@@ -1077,6 +1107,7 @@ TEST(restrict_suid_sgid) {
         if (r == 0) {
                 char path[] = "/tmp/suidsgidXXXXXX", dir[] = "/tmp/suidsgiddirXXXXXX";
                 int fd = -EBADF, k = -EBADF;
+                bool tmpfile_supported;
                 const char *z;
 
                 fd = ASSERT_OK(mkostemp_safe(path));
@@ -1188,6 +1219,15 @@ TEST(restrict_suid_sgid) {
                 ASSERT_OK_ERRNO(mknodat(AT_FDCWD, z, S_IFREG | 0755, 0));
                 ASSERT_OK_ERRNO(unlink(z));
 
+                /* O_TMPFILE creates an unnamed file with the given mode, which can be linked into place. */
+                k = RET_NERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID));
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(k) || k == -EISDIR)
+                        log_notice_errno(k, "O_TMPFILE not supported on /tmp/, skipping its checks: %m");
+                else
+                        ASSERT_OK(k);
+                tmpfile_supported = k >= 0;
+                k = safe_close(k);
+
                 ASSERT_OK(seccomp_restrict_suid_sgid());
 
                 ASSERT_ERROR_ERRNO(chmod(path, 0775 | S_ISUID), EPERM);
@@ -1230,6 +1270,20 @@ TEST(restrict_suid_sgid) {
                 k = openat(AT_FDCWD, z, O_CREAT|O_RDWR|O_CLOEXEC|O_EXCL, 0644);
                 k = safe_close(k);
                 ASSERT_OK_ERRNO(unlink(z));
+
+                if (tmpfile_supported) {
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID), EPERM);
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISGID), EPERM);
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID | S_ISGID), EPERM);
+                        k = ASSERT_OK_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644));
+                        k = safe_close(k);
+
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID), EPERM);
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISGID), EPERM);
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID | S_ISGID), EPERM);
+                        k = ASSERT_OK_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644));
+                        k = safe_close(k);
+                }
 
                 ASSERT_ERROR_ERRNO(mkdir(z, 0755 | S_ISUID), EPERM);
                 ASSERT_ERROR_ERRNO(mkdir(z, 0755 | S_ISGID), EPERM);
@@ -1281,6 +1335,14 @@ static void test_seccomp_suppress_sync_child(void) {
                 ASSERT_ERROR_ERRNO(fdatasync(INT_MAX), EBADF);
                 ASSERT_ERROR_ERRNO(fsync(INT_MAX), EBADF);
                 ASSERT_ERROR_ERRNO(syncfs(INT_MAX), EBADF);
+
+                if (sizeof(long) == 8) {
+                        uint64_t big = INT_MAX | (UINT64_C(1) << 32);
+
+                        ASSERT_ERROR_ERRNO(syscall(__NR_fdatasync, big), EBADF);
+                        ASSERT_ERROR_ERRNO(syscall(__NR_fsync, big), EBADF);
+                        ASSERT_ERROR_ERRNO(syscall(__NR_syncfs, big), EBADF);
+                }
         } else if (errno != EINVAL)
                 ASSERT_OK_ERRNO(fd);
 
@@ -1296,6 +1358,22 @@ static void test_seccomp_suppress_sync_child(void) {
         ASSERT_ERROR_ERRNO(fdatasync(-1), EBADF);
         ASSERT_ERROR_ERRNO(fsync(-1), EBADF);
         ASSERT_ERROR_ERRNO(syncfs(-1), EBADF);
+
+        /* The kernel truncates the fd to 32 bits, make sure setting upper bits doesn't bypass the filter.
+         * Without the filter, these reach the kernel and fail with EBADF, see above. */
+        if (sizeof(long) == 8) {
+                uint64_t big = INT_MAX | (UINT64_C(1) << 32);
+                uint64_t big_neg = UINT32_MAX | (UINT64_C(1) << 32);
+
+                ASSERT_OK_ERRNO(syscall(__NR_fdatasync, big));
+                ASSERT_OK_ERRNO(syscall(__NR_fsync, big));
+                ASSERT_OK_ERRNO(syscall(__NR_syncfs, big));
+
+                /* A negative fd must still not be suppressed, whatever the upper bits are. */
+                ASSERT_ERROR_ERRNO(syscall(__NR_fdatasync, big_neg), EBADF);
+                ASSERT_ERROR_ERRNO(syscall(__NR_fsync, big_neg), EBADF);
+                ASSERT_ERROR_ERRNO(syscall(__NR_syncfs, big_neg), EBADF);
+        }
 }
 /* NOLINTEND(bugprone-unsafe-functions) */
 

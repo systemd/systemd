@@ -155,10 +155,8 @@ TEST(config_parse_exec) {
         _cleanup_(unit_freep) Unit *u = NULL;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -465,10 +463,8 @@ TEST(config_parse_bind_paths) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -530,10 +526,8 @@ TEST(config_parse_log_extra_fields) {
         ExecContext c = {};
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -644,13 +638,12 @@ TEST(install_printf, .sd_booted = true) {
 
         /* gcc-12.0.1-0.9.fc36.x86_64 insist that streq(…, NULL) is called,
          * even though the call is inside of a conditional where the pointer is checked. :( */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wnonnull"
+        DISABLE_WARNING_NONNULL;
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%g", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%G", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%u", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%U", NULL);
-#pragma GCC diagnostic pop
+        REENABLE_WARNING;
 
         expect(RUNTIME_SCOPE_SYSTEM, i3, "%n", "name@inst.service");
         expect(RUNTIME_SCOPE_SYSTEM, i3, "%N", "name@inst");
@@ -918,10 +911,8 @@ TEST(config_parse_unit_env_file) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1098,10 +1089,8 @@ TEST(unit_is_recursive_template_dependency) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1192,10 +1181,8 @@ TEST(config_parse_open_file) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1251,10 +1238,8 @@ TEST(config_parse_service_refresh_on_reload) {
         _cleanup_(unit_freep) Unit *u = NULL;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));

@@ -30,6 +30,7 @@
 #include "recurse-dir.h"
 #include "set.h"
 #include "signal-util.h"
+#include "socket-label.h"
 #include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
@@ -39,7 +40,6 @@
 #include "unaligned.h"
 #include "userns-registry.h"
 #include "userns-restrict.h"
-#include "xattr-util.h"
 
 #define LISTEN_TIMEOUT_USEC (25 * USEC_PER_SEC)
 
@@ -356,11 +356,10 @@ static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) 
          * clobber the new namespace's BPF allowlist, fdstore fd and registry entry. */
         if (info->userns_id != 0) {
                 _cleanup_close_ int probe_fd = namespace_open_by_id(info->userns_id);
-                if (probe_fd >= 0) {
-                        log_warning("Refusing to release user namespace %" PRIu64 " (id %" PRIu64 "): the namespace is still alive.",
-                                    info->userns_inode, info->userns_id);
-                        return;
-                }
+                if (probe_fd >= 0)
+                        return (void) log_warning("Refusing to release user namespace %" PRIu64 " (id %" PRIu64 "): the namespace is still alive.",
+                                                  info->userns_inode, info->userns_id);
+
                 if (probe_fd != -ESTALE &&
                     !ERRNO_IS_NEG_PRIVILEGE(probe_fd) &&
                     !ERRNO_IS_NEG_NOT_SUPPORTED(probe_fd))
@@ -520,12 +519,15 @@ static int manager_make_listen_socket(Manager *m) {
         xsprintf(text, UID_FMT "-" UID_FMT "," UID_FMT "-" UID_FMT,
                  CONTAINER_UID_MIN, CONTAINER_UID_MAX,
                  (uid_t) DYNAMIC_UID_MIN, (uid_t) DYNAMIC_UID_MAX);
-        FOREACH_STRING(xattr, "user.userdb.uid", "user.userdb.gid")
-                (void) xsetxattr(AT_FDCWD, sockaddr.un.sun_path, /* at_flags= */ 0, xattr, text);
-        (void) xsetxattr(AT_FDCWD, sockaddr.un.sun_path, /* at_flags= */ 0, "user.userdb.username", "ns-*");
-        (void) xsetxattr(AT_FDCWD, sockaddr.un.sun_path, /* at_flags= */ 0, "user.userdb.groupname", "ns-*");
+        (void) socket_set_xattrs(
+                        AT_FDCWD,
+                        sockaddr.un.sun_path,
+                        STRV_MAKE("user.userdb.uid",       text,
+                                  "user.userdb.gid",       text,
+                                  "user.userdb.username",  "ns-*",
+                                  "user.userdb.groupname", "ns-*"));
 
-        if (listen(m->listen_fd, SOMAXCONN) < 0)
+        if (listen(m->listen_fd, SOMAXCONN_DELUXE) < 0)
                 return log_error_errno(errno, "Failed to listen on socket: %m");
 
         return 1;

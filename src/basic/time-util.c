@@ -166,25 +166,6 @@ triple_timestamp* triple_timestamp_from_realtime(triple_timestamp *ts, usec_t u)
         return ts;
 }
 
-triple_timestamp* triple_timestamp_from_boottime(triple_timestamp *ts, usec_t u) {
-        usec_t nowb;
-
-        assert(ts);
-
-        if (u == USEC_INFINITY) {
-                ts->realtime = ts->monotonic = ts->boottime = u;
-                return ts;
-        }
-
-        nowb = now(CLOCK_BOOTTIME);
-
-        ts->boottime = u;
-        ts->monotonic = map_clock_usec_raw(u, nowb, now(CLOCK_MONOTONIC));
-        ts->realtime = map_clock_usec_raw(u, nowb, now(CLOCK_REALTIME));
-
-        return ts;
-}
-
 dual_timestamp* dual_timestamp_from_monotonic(dual_timestamp *ts, usec_t u) {
         assert(ts);
 
@@ -372,18 +353,6 @@ char* format_timestamp_style(
                 return snprintf_ok(buf, l, "@" USEC_FMT, t / USEC_PER_SEC);  /* round down μs → s */
         }
 
-        utc = IN_SET(style, TIMESTAMP_UTC, TIMESTAMP_US_UTC, TIMESTAMP_DATE);
-        us = IN_SET(style, TIMESTAMP_US, TIMESTAMP_US_UTC);
-
-        if (l < (size_t) (3 +                   /* week day */
-                          1 + 10 +              /* space and date */
-                          style == TIMESTAMP_DATE ? 0 :
-                          (1 + 8 +              /* space and time */
-                           (us ? 1 + 6 : 0) +   /* "." and microsecond part */
-                           1 + (utc ? 3 : 1)) + /* space and shortest possible zone */
-                          1))
-                return NULL; /* Not enough space even for the shortest form. */
-
         /* Let's not format times with years > 9999 */
         if (t > USEC_TIMESTAMP_FORMATTABLE_MAX) {
                 static const char* const xxx[_TIMESTAMP_STYLE_MAX] = {
@@ -394,9 +363,22 @@ char* format_timestamp_style(
                         [TIMESTAMP_DATE]   = "--- XXXX-XX-XX",
                 };
 
-                assert(l >= strlen(xxx[style]) + 1);
+                if (l < strlen(xxx[style]) + 1)
+                        return NULL;
                 return strcpy(buf, xxx[style]);
         }
+
+        utc = IN_SET(style, TIMESTAMP_UTC, TIMESTAMP_US_UTC, TIMESTAMP_DATE);
+        us = IN_SET(style, TIMESTAMP_US, TIMESTAMP_US_UTC);
+
+        if (l < (size_t) (3 +                     /* week day */
+                          1 + 10 +                /* space and date */
+                          (style == TIMESTAMP_DATE ? 0 :
+                           (1 + 8 +               /* space and time */
+                            (us ? 1 + 6 : 0) +    /* "." and microsecond part */
+                            1 + (utc ? 3 : 1))) + /* space and shortest possible zone */
+                          1))
+                return NULL; /* Not enough space even for the shortest form. */
 
         if (localtime_or_gmtime_usec(t, utc, &tm) < 0)
                 return NULL;
@@ -1245,7 +1227,7 @@ int parse_time(const char *t, usec_t *ret, usec_t default_unit) {
                 else
                         p = e;
 
-                s = extract_multiplier(p + strspn(p, WHITESPACE), &multiplier);
+                s = extract_multiplier(skip_leading_chars(p, WHITESPACE), &multiplier);
                 if (s == p && *s != '\0')
                         /* Don't allow '12.34.56', but accept '12.34 .56' or '12.34s.56' */
                         return -EINVAL;
@@ -1424,7 +1406,7 @@ int parse_nsec(const char *t, nsec_t *ret) {
                 else
                         p = e;
 
-                s = extract_nsec_multiplier(p + strspn(p, WHITESPACE), &multiplier);
+                s = extract_nsec_multiplier(skip_leading_chars(p, WHITESPACE), &multiplier);
                 if (s == p && *s != '\0')
                         /* Don't allow '12.34.56', but accept '12.34 .56' or '12.34s.56' */
                         return -EINVAL;

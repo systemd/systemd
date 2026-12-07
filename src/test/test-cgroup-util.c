@@ -9,6 +9,7 @@
 #include "format-util.h"
 #include "mountpoint-util.h"
 #include "path-util.h"
+#include "pidfd-util.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "special.h"
@@ -146,6 +147,33 @@ TEST(path_get_user_unit) {
         check_p_g_u_u("/capsule.slice/capsule@test.service/app.slice/run-p9-i1.service", /* code= */ 0, "run-p9-i1.service");
         check_p_g_u_u("/capsule.slice/capsule@usr-joe.service/foo.slice/foo-bar.slice/run-p9-i1.service", /* code= */ 0, "run-p9-i1.service");
         check_p_g_u_u("/capsule.slice/capsule@#.service/foo.slice/foo-bar.slice/run-p9-i1.service", -ENXIO, /* result= */ NULL);
+}
+
+static void check_p_g_u_u_p(const char *path, int code, const char *result) {
+        _cleanup_free_ char *unit_path = NULL;
+        int r;
+
+        r = cg_path_get_user_unit_path(path, &unit_path);
+        printf("%s: %s → %s %d expected %s %d\n", __func__, path, unit_path, r, strnull(result), code);
+        ASSERT_EQ(r, code);
+        ASSERT_STREQ(unit_path, result);
+}
+
+TEST(path_get_user_unit_path) {
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service/", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service/asdf", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/foobar.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar@baz.service", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/foobar@baz.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar@baz.service/asdf", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/foobar@baz.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/_cpu.service", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/_cpu.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/_cpu.service/asdf", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/_cpu.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/example.slice/foobar.service", /* code= */ 0, "/user.slice/user-1000.slice/user@1000.service/app.slice/example.slice/foobar.service");
+        check_p_g_u_u_p("/capsule.slice/capsule@test.service/app.slice/foobar.service", /* code= */ 0, "/capsule.slice/capsule@test.service/app.slice/foobar.service");
+        check_p_g_u_u_p("/user.slice/user-1000.slice/session-2.scope/foobar.service", /* code= */ 0, "/user.slice/user-1000.slice/session-2.scope/foobar.service");
+        check_p_g_u_u_p("sadfdsafsda", -ENXIO, /* result= */ NULL);
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foo###bar.service", -ENXIO, /* result= */ NULL);
+        check_p_g_u_u_p("/user.slice/user-1000.slice/user@1000.service/app.slice/foobar@.service", -ENXIO, /* result= */ NULL);
+        check_p_g_u_u_p("/system.slice/foobar.service", -ENXIO, /* result= */ NULL);
 }
 
 static void check_p_g_s(const char *path, int code, const char *result) {
@@ -519,6 +547,36 @@ TEST(cgroupid) {
 
                 ASSERT_OK_EQ(inode_same_at(fd, /* filea= */ NULL, fd2, /* fileb= */ NULL, AT_EMPTY_PATH), true);
         }
+}
+
+TEST(pidref_get_cgroupid) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL, child = PIDREF_NULL;
+        uint64_t expected, id = UINT64_MAX;
+        int r;
+
+        ASSERT_ERROR(cg_pidref_get_cgroupid(&PIDREF_NULL, &id), ESRCH);
+        ASSERT_ERROR(cg_pidref_get_cgroupid(&(PidRef) { .pid = 1, .fd = -EREMOTE }, &id), EREMOTE);
+        ASSERT_ERROR(cg_pidref_get_cgroupid(&PIDREF_MAKE_FROM_PID(getpid_cached()), &id), ENOMEDIUM);
+        ASSERT_EQ(id, UINT64_MAX);
+
+        ASSERT_OK(pidref_set_self(&self));
+        if (self.fd < 0)
+                return (void) log_tests_skipped("pidfds are not supported");
+        r = pidfd_get_cgroupid(self.fd, &expected);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r)) {
+                ASSERT_ERROR(cg_pidref_get_cgroupid(&self, &id), EOPNOTSUPP);
+                ASSERT_EQ(id, UINT64_MAX);
+                return;
+        }
+        ASSERT_OK(r);
+        ASSERT_OK(cg_pidref_get_cgroupid(&self, &id));
+        ASSERT_EQ(id, expected);
+
+        ASSERT_OK_POSITIVE(pidref_safe_fork("(test-cgroupid)", FORK_DEATHSIG_SIGKILL|FORK_FREEZE, &child));
+        ASSERT_OK(pidref_kill(&child, SIGKILL));
+        ASSERT_OK(pidref_wait_for_terminate(&child, /* ret_si= */ NULL));
+        if (child.fd >= 0)
+                ASSERT_ERROR(cg_pidref_get_cgroupid(&child, &id), ESRCH);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

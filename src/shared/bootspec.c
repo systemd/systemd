@@ -146,6 +146,7 @@ static void boot_entry_free(BootEntry *entry) {
         boot_entry_extras_done(&entry->local_extras);
         free(entry->kernel);
         free(entry->efi);
+        free(entry->efi_next_boot);
         free(entry->uki);
         free(entry->uki_url);
         strv_free(entry->initrd);
@@ -172,8 +173,8 @@ static int mangle_path(
                 return -ENOMEM;
 
         /* We only reference files, never directories */
-        if (endswith(c, "/")) {
-                log_syntax(NULL, LOG_WARNING, fname, line, 0, "Path in field '%s' has trailing slash, ignoring: %s", field, c);
+        if (path_implies_directory(c)) {
+                log_syntax(NULL, LOG_WARNING, fname, line, 0, "Path in field '%s' refers to a directory, ignoring: %s", field, c);
                 *ret = NULL;
                 return 0;
         }
@@ -294,13 +295,6 @@ static int parse_extra(
                         continue;
                 }
 
-                /* Let's filter out EFI addons for now. We have no protocol for passing them from sd-boot to
-                 * sd-stub, hence supporting them would require major plumbing first. */
-                if (type == BOOT_ENTRY_ADDON) {
-                        log_debug("EFI addons are currently not supported for Type #1 entries, skipping '%s'.", c);
-                        continue;
-                }
-
                 r = boot_entry_extras_add(extras, type, c, /* cmdline= */ NULL);
                 if (r < 0)
                         return r;
@@ -413,6 +407,40 @@ nothing:
         return 0;
 }
 
+static int pe_find_addon_sections(int fd, const char *path, char **ret_cmdline);
+
+static void boot_entry_load_type1_addon_cmdlines(BootEntry *entry) {
+        assert(entry);
+
+        FOREACH_ARRAY(extra, entry->local_extras.items, entry->local_extras.n_items) {
+                if (extra->type != BOOT_ENTRY_ADDON)
+                        continue;
+
+                /* systemd-boot only passes addons listed in "extra" lines to UKIs referenced via "uki" */
+                if (!entry->uki) {
+                        log_syntax(/* unit= */ NULL, LOG_WARNING, entry->path, /* config_line= */ 0, /* error= */ 0,
+                                   "Addon '%s' is only supported for entries with a 'uki' key, ignoring.",
+                                   extra->location);
+                        continue;
+                }
+
+                _cleanup_close_ int fd = chase_and_open(
+                                extra->location,
+                                entry->root,
+                                CHASE_PREFIX_ROOT|CHASE_PROHIBIT_SYMLINKS|CHASE_MUST_BE_REGULAR,
+                                O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOCTTY,
+                                /* ret_path= */ NULL);
+                if (fd < 0) {
+                        log_debug_errno(fd, "Failed to open '%s', ignoring: %m", extra->location);
+                        continue;
+                }
+
+                /* Try to extract the command line, but let's handle any failures gracefully, but still
+                 * mention the extra file exists. */
+                (void) pe_find_addon_sections(fd, extra->location, &extra->cmdline);
+        }
+}
+
 static int boot_entry_load_type1(
                 FILE *f,
                 const char *root,
@@ -508,12 +536,22 @@ static int boot_entry_load_type1(
                         r = parse_path_one(tmp.path, line, field, &tmp.kernel, p);
                 else if (streq(field, "efi"))
                         r = parse_path_one(tmp.path, line, field, &tmp.efi, p);
+                else if (streq(field, "efi-next-boot"))
+                        r = parse_path_one(tmp.path, line, field, &tmp.efi_next_boot, p);
                 else if (streq(field, "uki"))
                         r = parse_path_one(tmp.path, line, field, &tmp.uki, p);
                 else if (streq(field, "uki-url"))
                         r = free_and_strdup(&tmp.uki_url, p);
-                else if (streq(field, "profile"))
-                        r = safe_atou_full(p, 10, &tmp.profile);
+                else if (streq(field, "profile")) {
+                        unsigned u;
+                        r = safe_atou_full(p, 10, &u);
+                        if (r >= 0) {
+                                if (u == UINT_MAX)
+                                        r = -ERANGE;
+                                else
+                                        tmp.profile = u;
+                        }
+                }
                 else if (streq(field, "initrd"))
                         r = parse_path_strv(tmp.path, line, field, &tmp.initrd, p);
                 else if (streq(field, "devicetree"))
@@ -529,6 +567,8 @@ static int boot_entry_load_type1(
                 if (r < 0)
                         return log_syntax(NULL, LOG_ERR, tmp.path, line, r, "Error while parsing: %m");
         }
+
+        boot_entry_load_type1_addon_cmdlines(&tmp);
 
         *ret = TAKE_STRUCT(tmp);
         return 0;
@@ -627,7 +667,8 @@ int boot_loader_read_conf(BootConfig *config, FILE *file, const char *path) {
                 else if (streq(field, "default"))
                         r = free_and_strdup(&config->default_pattern, p);
                 else if (STR_IN_SET(field, "timeout", "editor", "auto-entries", "auto-firmware",
-                                    "auto-poweroff", "auto-reboot", "beep", "reboot-for-bitlocker",
+                                    "auto-poweroff", "auto-reboot", "beep",
+                                    "reboot-for-bitlocker", /* obsolete no-op, dropped in v263 */
                                     "reboot-on-error", "secure-boot-enroll", "secure-boot-enroll-action",
                                     "secure-boot-enroll-timeout-sec", "console-mode", "log-level"))
                         r = 0; /* we don't parse these in userspace, but they are OK */
@@ -1045,60 +1086,6 @@ static int boot_entry_load_unified(
         return 0;
 }
 
-static const IMAGE_SECTION_HEADER* pe_find_profile_section_table(
-                const PeHeader *pe_header,
-                const IMAGE_SECTION_HEADER *sections,
-                unsigned profile,
-                size_t *ret_n_sections) {
-
-        assert(pe_header);
-
-        /* Looks for the part of the section table that defines the specified profile. If 'profile' is
-         * specified as UINT_MAX this will look for the base profile. */
-
-        if (le16toh(pe_header->pe.NumberOfSections) == 0)
-                return NULL;
-
-        assert(sections);
-
-        const IMAGE_SECTION_HEADER
-                *p = sections,
-                *e = sections + le16toh(pe_header->pe.NumberOfSections),
-                *start = profile == UINT_MAX ? sections : NULL,
-                *end;
-        unsigned current_profile = UINT_MAX;
-
-        for (;;) {
-                p = pe_section_table_find(p, e - p, ".profile");
-                if (!p) {
-                        end = e;
-                        break;
-                }
-                if (current_profile == profile) {
-                        end = p;
-                        break;
-                }
-
-                if (current_profile == UINT_MAX)
-                        current_profile = 0;
-                else
-                        current_profile++;
-
-                if (current_profile == profile)
-                        start = p;
-
-                p++; /* Continue scanning after the .profile entry we just found */
-        }
-
-        if (!start)
-                return NULL;
-
-        if (ret_n_sections)
-                *ret_n_sections = end - start;
-
-        return start;
-}
-
 static int trim_cmdline(char **cmdline) {
         assert(cmdline);
 
@@ -1125,10 +1112,6 @@ static int trim_cmdline(char **cmdline) {
         delete_trailing_chars(*cmdline, WHITESPACE);
         return 1;
 }
-
-/* Maximum PE section we are willing to load (Note that sections we are not interested in may be larger, but
- * the ones we do care about and we are willing to load into memory have this size limit.) */
-#define PE_SECTION_SIZE_MAX (4U*1024U*1024U)
 
 int pe_find_uki_sections(
                 int fd,
@@ -1181,16 +1164,8 @@ int pe_find_uki_sections(
         FOREACH_ELEMENT(t, table) {
                 const IMAGE_SECTION_HEADER *found;
 
-                /* First look in the profile part of the section table, and if we don't find anything there, look into the base part */
-                found = pe_section_table_find(psections, n_psections, t->name);
-                if (!found) {
-                        found = pe_section_table_find(bsections, n_bsections, t->name);
-                        if (!found)
-                                continue;
-                }
-
-                /* Permit "masking" of sections in the base profile */
-                if (le32toh(found->VirtualSize) == 0)
+                found = pe_find_profile_section(psections, n_psections, bsections, n_bsections, t->name, /* ret_duplicate= */ NULL);
+                if (!found)
                         continue;
 
                 r = pe_read_section_data(fd, found, PE_SECTION_SIZE_MAX, (void**) t->data, /* ret_size= */ NULL);
@@ -2198,6 +2173,8 @@ int show_boot_entry(
                 boot_entry_file_list("linux", e->root, e->kernel, &status);
         if (e->efi)
                 boot_entry_file_list("efi", e->root, e->efi, &status);
+        if (e->efi_next_boot)
+                boot_entry_file_list("efi-next-boot", e->root, e->efi_next_boot, &status);
         if (e->uki)
                 boot_entry_file_list("uki", e->root, e->uki, &status);
         if (e->uki_url)
@@ -2266,6 +2243,7 @@ int boot_entry_to_json(const BootConfig *c, size_t i, sd_json_variant **ret) {
                         SD_JSON_BUILD_PAIR_CONDITION(!!opts, "options", SD_JSON_BUILD_STRING(opts)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!e->kernel, "linux", SD_JSON_BUILD_STRING(e->kernel)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!e->efi, "efi", SD_JSON_BUILD_STRING(e->efi)),
+                        SD_JSON_BUILD_PAIR_CONDITION(!!e->efi_next_boot, "efiNextBoot", SD_JSON_BUILD_STRING(e->efi_next_boot)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!e->uki, "uki", SD_JSON_BUILD_STRING(e->uki)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!e->uki_url, "ukiUrl", SD_JSON_BUILD_STRING(e->uki_url)),
                         SD_JSON_BUILD_PAIR_CONDITION(e->profile != UINT_MAX, "profile", SD_JSON_BUILD_UNSIGNED(e->profile)),

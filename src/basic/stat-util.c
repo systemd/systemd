@@ -657,11 +657,37 @@ fallback:
         return stat_inode_same(&sta, &stb);
 }
 
+int fd_is_dev_null(int fd) {
+        struct stat st, null_st;
+
+        /* Note: do not log in this function, as the color mode logic of the log functions calls it via
+         * on_dev_null(). This is why this doesn't use inode_same_at(). */
+
+        if (fstat(fd, &st) < 0)
+                return -errno;
+
+        if (stat("/dev/null", &null_st) < 0)
+                return -errno;
+
+        return stat_inode_same(&st, &null_st);
+}
+
 bool is_fs_type(const struct statfs *s, statfs_f_type_t magic_value) {
         assert(s);
         assert_cc(sizeof(statfs_f_type_t) >= sizeof(s->f_type));
 
         return F_TYPE_EQUAL(s->f_type, magic_value);
+}
+
+bool _is_fs_types(const struct statfs *s, const statfs_f_type_t magic_values[], size_t n_magic_values) {
+        assert(s);
+        assert(magic_values || n_magic_values == 0);
+
+        FOREACH_ARRAY(m, magic_values, n_magic_values)
+                if (is_fs_type(s, *m))
+                        return true;
+
+        return false;
 }
 
 int is_fs_type_at(int dir_fd, const char *path, statfs_f_type_t magic_value) {
@@ -681,6 +707,22 @@ bool is_temporary_fs(const struct statfs *s) {
 
 bool is_network_fs(const struct statfs *s) {
         return fs_in_group(s, FILESYSTEM_SET_NETWORK);
+}
+
+bool is_regular_fs(const struct statfs *s) {
+        assert(s);
+
+        /* Temporary filesystems (tmpfs, ramfs) are regular storage filesystems, so check them first because
+         * devtmpfs shares TMPFS_MAGIC in FILESYSTEM_SET_BASIC_API. */
+        if (is_temporary_fs(s))
+                return true;
+
+        return !(fs_in_group(s, FILESYSTEM_SET_BASIC_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_ANONYMOUS) ||
+                 fs_in_group(s, FILESYSTEM_SET_AUXILIARY_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_PRIVILEGED_API) ||
+                 fs_in_group(s, FILESYSTEM_SET_SECURITY) ||
+                 is_fs_types(s, NSFS_MAGIC, PID_FS_MAGIC));
 }
 
 int fd_is_temporary_fs(int fd) {
@@ -705,6 +747,29 @@ int fd_is_network_fs(int fd) {
         return is_network_fs(&s);
 }
 
+int fd_is_regular_fs(int fd) {
+        struct statfs s;
+        int r;
+
+        r = xfstatfs(fd, &s);
+        if (r < 0)
+                return r;
+
+        return is_regular_fs(&s);
+}
+
+int fd_verify_regular_fs(int fd) {
+        int r;
+
+        r = fd_is_regular_fs(fd);
+        if (r < 0)
+                return r;
+        if (r == 0)
+                return -EMEDIUMTYPE;
+
+        return 0;
+}
+
 int path_is_temporary_fs(const char *path) {
         struct statfs s;
 
@@ -712,15 +777,6 @@ int path_is_temporary_fs(const char *path) {
                 return -errno;
 
         return is_temporary_fs(&s);
-}
-
-int path_is_network_fs(const char *path) {
-        struct statfs s;
-
-        if (statfs(path, &s) < 0)
-                return -errno;
-
-        return is_network_fs(&s);
 }
 
 int proc_mounted(void) {

@@ -35,6 +35,7 @@ rules = [
                '75-probe_mtd.rules',
                '78-sound-card.rules',
                '80-net-setup-link.rules',
+               '80-thunderbolt.rules',
                '81-net-bridge.rules',
                '81-net-dhcp.rules',
                '82-net-auto-link-local.rules',

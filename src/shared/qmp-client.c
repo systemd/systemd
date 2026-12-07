@@ -385,10 +385,8 @@ static void qmp_client_emit_synthetic_shutdown(QmpClient *c) {
                         &data,
                         SD_JSON_BUILD_PAIR_BOOLEAN("guest", false),
                         SD_JSON_BUILD_PAIR_STRING("reason", "disconnected"));
-        if (r < 0) {
-                json_stream_log_errno(&c->stream, r, "Failed to build synthetic SHUTDOWN event data, skipping: %m");
-                return;
-        }
+        if (r < 0)
+                return (void) json_stream_log_errno(&c->stream, r, "Failed to build synthetic SHUTDOWN event data, skipping: %m");
 
         r = c->event_callback(c, "SHUTDOWN", data, c->event_userdata);
         if (r < 0)
@@ -1054,27 +1052,6 @@ int qmp_client_call(
                 *reterr_error_desc = NULL;
 
         return 1;
-}
-
-int qmp_client_call_and_log(
-                QmpClient *c,
-                const char *command,
-                QmpClientArgs *args,
-                sd_json_variant **ret_result) {
-
-        _cleanup_free_ char *desc = NULL;
-        int r;
-
-        assert(c);
-        assert(command);
-
-        r = qmp_client_call(c, command, args, ret_result, &desc);
-        if (r == -EIO && desc)
-                return log_error_errno(r, "QMP command %s failed: %s", command, desc);
-        if (r < 0)
-                return log_error_errno(r, "Failed to issue QMP command %s: %m", command);
-
-        return 0;
 }
 
 void qmp_client_bind_event(QmpClient *c, qmp_event_callback_t callback, void *userdata) {

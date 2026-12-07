@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fnmatch.h>
+#include <linux/dm-ioctl.h>
 #include <linux/loop.h>
 #include <sys/file.h>
 #include <sys/mount.h>
@@ -65,6 +66,7 @@
 #include "resize-fs.h"
 #include "rm-rf.h"
 #include "runtime-scope.h"
+#include "sha256.h"
 #include "siphash24.h"
 #include "socket-util.h"
 #include "stat-util.h"
@@ -538,14 +540,21 @@ static int partition_is_luks2_integrity(int part_fd, uint64_t offset, uint64_t s
         if (r < 0)
                 return log_error_errno(r, "Failed to parse LUKS JSON header.");
 
-        v = sd_json_variant_by_key(v, "segments");
-        if (!v || !sd_json_variant_is_object(v)) {
+        sd_json_variant *segments = NULL;
+
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "segments", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_variant_noref, 0, 0 },
+                {}
+        };
+
+        r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &segments);
+        if (r < 0 || !segments || !sd_json_variant_is_object(segments)) {
                 log_debug("LUKS JSON header lacks 'segments' information, assuming no integrity.");
                 return 0;
         }
 
         /* Verify that all segments have integrity protection */
-        JSON_VARIANT_OBJECT_FOREACH(key, w, v) {
+        JSON_VARIANT_OBJECT_FOREACH(key, w, segments) {
                 struct luks_integrity_data data = {};
 
                 static const sd_json_dispatch_field dispatch_segment[] = {
@@ -812,29 +821,27 @@ static int acquire_sig_for_roothash(
         if (r < 0)
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Failed to parse signature JSON data: %s", STRERROR(r));
 
-        sd_json_variant *rh = sd_json_variant_by_key(v, "rootHash");
-        if (!rh)
-                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Signature JSON object lacks 'rootHash' field.");
+        struct {
+                struct iovec root_hash;
+                struct iovec signature;
+        } p = {};
 
-        _cleanup_(iovec_done) struct iovec root_hash = {};
-        r = sd_json_variant_unhex(rh, &root_hash.iov_base, &root_hash.iov_len);
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "rootHash",  SD_JSON_VARIANT_STRING, json_dispatch_unhex_iovec,    voffsetof(p, root_hash), SD_JSON_MANDATORY },
+                { "signature", SD_JSON_VARIANT_STRING, json_dispatch_unbase64_iovec, voffsetof(p, signature), SD_JSON_MANDATORY },
+                {}
+        };
+
+        r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &p);
+
+        /* Take ownership right away, so that a field decoded before a failure is freed too */
+        _cleanup_(iovec_done) struct iovec root_hash = TAKE_STRUCT(p.root_hash), root_hash_sig = TAKE_STRUCT(p.signature);
         if (r == -ENOMEM)
                 return r;
         if (r < 0)
-                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Failed to parse root hash field: %s", STRERROR(r));
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Failed to parse signature JSON data: %s", STRERROR(r));
         if (root_hash.iov_len < sizeof(sd_id128_t))
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Root hash field is too short.");
-
-        sd_json_variant *sig = sd_json_variant_by_key(v, "signature");
-        if (!sig)
-                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Signature JSON object lacks 'signature' field.");
-
-        _cleanup_(iovec_done) struct iovec root_hash_sig = {};
-        r = sd_json_variant_unbase64(sig, &root_hash_sig.iov_base, &root_hash_sig.iov_len);
-        if (r == -ENOMEM)
-                return r;
-        if (r < 0)
-                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Failed to parse signature field: %s", STRERROR(r));
 
         if (ret_root_hash)
                 *ret_root_hash = TAKE_STRUCT(root_hash);
@@ -1987,6 +1994,29 @@ static int dissect_image(
                 }
 
                 r = image_policy_check_protection(policy, di, found_flags);
+                if (r == -ERFKILL) {
+                        /* If the partition is protected by Verity without a signature, the policy requires
+                         * a signature, and the kernel refuses Verity volumes without one
+                         * (dm_verity.require_signatures=1), then no image policy could allow the volume,
+                         * only a key in a kernel keyring could. Report the missing signature instead of a
+                         * policy mismatch, so that callers don't suggest a policy change, or ask for a
+                         * stronger authorization that cannot change the result, like mountfsd does with
+                         * polkit. Check that the policy really demands a signature: the flags don't
+                         * overlap for other mismatches too, for example a policy that demands the
+                         * partition be absent, where a signature wouldn't help. A signature supplied by
+                         * the client may still be validated by the kernel, hence keep the policy mismatch
+                         * in that case too. */
+                        PartitionPolicyFlags policy_flags = image_policy_get_exhaustively(policy, di);
+                        if (policy_flags >= 0 &&
+                            FLAGS_SET(policy_flags, PARTITION_POLICY_SIGNED) &&
+                            FLAGS_SET(found_flags, PARTITION_POLICY_VERITY) &&
+                            !FLAGS_SET(found_flags, PARTITION_POLICY_SIGNED) &&
+                            (!verity || !iovec_is_set(&verity->root_hash_sig)) &&
+                            dm_verity_require_signatures())
+                                return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                                       "Partition %s is protected by Verity without a signature, and the kernel requires signatures, refusing.",
+                                                       partition_designator_to_string(di));
+                }
                 if (r < 0)
                         return r;
 
@@ -2008,6 +2038,37 @@ static int dissect_image(
 }
 #endif
 
+#if HAVE_BLKID || HAVE_LIBCRYPTSETUP
+/* The device-mapper UUID that libcryptsetup composes for a verity device is
+ * "CRYPT-VERITY-<superblock uuid>-<name>", and it is truncated, with an error logged, when it
+ * doesn't fit in DM_UUID_LEN-1 characters. With the 32 hex characters of the superblock UUID that
+ * leaves 82 characters for the device name, which is below the DM_NAME_LEN-1 character limit on
+ * the name itself. */
+#define VERITY_DM_NAME_MAX (DM_UUID_LEN - 1 - strlen("CRYPT-VERITY-") - 32 - 1)
+
+/* Encode the root hash for the name of a shared verity device, which is derived from the root
+ * hash so that the device can be reused for identical images. Keep the hex encoding when it fits,
+ * so that the names of existing setups do not change, and hash the root hash with SHA-256
+ * otherwise, which always fits. The naming is shared with the verity hook of libmount in
+ * util-linux, to deduplicate devices across the whole system, so keep them in sync. */
+static int verity_dm_name_base(const struct iovec *root_hash, char **ret) {
+        _cleanup_free_ char *hex = NULL;
+
+        assert(iovec_is_set(root_hash));
+        assert(ret);
+
+        if (root_hash->iov_len * 2 > VERITY_DM_NAME_MAX - strlen("-verity"))
+                hex = sha256_direct_hex(root_hash->iov_base, root_hash->iov_len);
+        else
+                hex = hexmem(root_hash->iov_base, root_hash->iov_len);
+        if (!hex)
+                return -ENOMEM;
+
+        *ret = TAKE_PTR(hex);
+        return 0;
+}
+#endif
+
 #if HAVE_LIBCRYPTSETUP
 static bool verity_use_signature(const VeritySettings *verity, PartitionPolicyFlags policy_flags) {
         int r;
@@ -2022,6 +2083,33 @@ static bool verity_use_signature(const VeritySettings *verity, PartitionPolicyFl
                 log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VERITY_SIGNATURE, ignoring: %m");
 
         return r != 0;
+}
+#endif
+
+#if HAVE_BLKID
+static int verity_device_signed(int fd, const char *root_hash) {
+        _cleanup_free_ char *target_type = NULL, *params = NULL;
+        struct stat st;
+        int r;
+
+        assert(fd >= 0);
+        assert(root_hash);
+
+        if (fstat(fd, &st) < 0)
+                return -errno;
+
+        r = stat_verify_block(&st);
+        if (r < 0)
+                return r;
+
+        r = dm_table_status(st.st_rdev, &target_type, &params);
+        if (r < 0)
+                return r;
+
+        if (!streq(target_type, "verity"))
+                return -EMEDIUMTYPE;
+
+        return dm_verity_table_signed(params, root_hash);
 }
 #endif
 
@@ -2070,17 +2158,17 @@ int dissected_image_new_from_existing_verity(
         if (!root_fstype_string)
                 return -ENOPKG;
 
-        /* We don't query the existing device, so we don't know whether the kernel validated a signature for
-         * it. We only know that the device is protected by verity. If the image policy requires a signature,
-         * we dissect the image the full way, which checks the device before it reuses it. */
+        /* If the image policy requires a signature, we only reuse the existing device if the kernel validated
+         * a signature for it, which we check below. */
         PartitionPolicyFlags root_flags = image_policy_get_exhaustively(image_policy, PARTITION_ROOT);
         if (root_flags < 0)
                 return root_flags;
-        if (!FLAGS_SET(root_flags, PARTITION_POLICY_VERITY))
-                return log_debug_errno(SYNTHETIC_ERRNO(ENOPKG), "Image policy requires a signature, skipping verity shortcut.");
+        bool need_signature = !FLAGS_SET(root_flags, PARTITION_POLICY_VERITY);
+        if (need_signature && !FLAGS_SET(root_flags, PARTITION_POLICY_SIGNED))
+                return log_debug_errno(SYNTHETIC_ERRNO(ENOPKG), "Image policy doesn't allow verity, skipping verity shortcut.");
 
         if (verity_settings_data_covers(verity, PARTITION_ROOT))
-                found_flags = PARTITION_POLICY_VERITY;
+                found_flags = need_signature ? PARTITION_POLICY_SIGNED : PARTITION_POLICY_VERITY;
         else
                 found_flags = encrypted ? PARTITION_POLICY_ENCRYPTED : PARTITION_POLICY_UNPROTECTED;
 
@@ -2088,7 +2176,13 @@ int dissected_image_new_from_existing_verity(
         if (!root_hash_encoded)
                 return -ENOMEM;
 
-        node = strjoin("/dev/mapper/", root_hash_encoded, "-verity");
+        _cleanup_free_ char *root_hash_dm_name = NULL;
+
+        r = verity_dm_name_base(&verity->root_hash, &root_hash_dm_name);
+        if (r < 0)
+                return r;
+
+        node = strjoin("/dev/mapper/", root_hash_dm_name, "-verity");
         if (!node)
                 return -ENOMEM;
 
@@ -2099,6 +2193,16 @@ int dissected_image_new_from_existing_verity(
         mount_node_fd = open_partition(node, /* is_partition= */ false, /* loop= */ NULL);
         if (mount_node_fd < 0)
                 return mount_node_fd;
+
+        if (need_signature) {
+                r = verity_device_signed(mount_node_fd, root_hash_encoded);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to check the signature of verity device %s, skipping verity shortcut: %m", node);
+                else if (r == 0)
+                        log_debug("Verity device %s has no validated signature, skipping verity shortcut.", node);
+                if (r <= 0)
+                        return -ENOPKG;
+        }
 
         r = dissect_image_from_unpartitioned(
                         node,
@@ -2216,6 +2320,9 @@ int dissect_log_error(int log_level, int r, const char *name, const VeritySettin
                                       "Combining partitioned images (such as '%s') with external Verity data (such as '%s') not supported. "
                                       "(Consider setting $SYSTEMD_DISSECT_VERITY_SIDECAR=0 to disable automatic discovery of external Verity data.)",
                                       name, strna(verity ? verity->data_path : NULL));
+
+        case -EDESTADDRREQ:
+                return log_full_errno(log_level, r, "%s: Image lacks recognized signature.", name);
 
         case -ERFKILL:
                 return log_full_errno(log_level, r, "%s: Image does not match image policy.", name);
@@ -3143,7 +3250,7 @@ static DecryptedImage* decrypted_image_free(DecryptedImage *d) {
         return NULL;
 }
 
-DEFINE_TRIVIAL_REF_UNREF_FUNC(DecryptedImage, decrypted_image, decrypted_image_free);
+DEFINE_TRIVIAL_UNREF_FUNC(DecryptedImage, decrypted_image, decrypted_image_free);
 
 int verity_validate_signature_userspace(const struct iovec *root_hash, const struct iovec *root_hash_sig, const char *root) {
         int r;
@@ -3294,6 +3401,10 @@ static int make_dm_name_and_node(
                 return -ENOMEM;
         if (!filename_is_valid(name))
                 return -EINVAL;
+        /* The device-mapper interface is stricter than filename_is_valid() above: it also rejects
+         * names longer than DM_NAME_LEN-1 characters. */
+        if (strlen(name) >= DM_NAME_LEN)
+                return -ENAMETOOLONG;
 
         _cleanup_free_ char *node = path_join(sym_crypt_get_dir(), name);
         if (!node)
@@ -3622,10 +3733,16 @@ static int do_crypt_activate_verity(
                         log_debug("Verity activation via userspace signature logic worked, activating by root hash.");
                         measure_signature = true;
                 }
-        } else if (!FLAGS_SET(policy_flags, PARTITION_POLICY_VERITY))
+        } else if (!FLAGS_SET(policy_flags, PARTITION_POLICY_VERITY)) {
+                /* No signature is available, and the policy requires one. If the kernel refuses Verity
+                 * volumes without a signature too, no image policy could allow the volume, so report the
+                 * missing signature instead of a policy mismatch, like in dissect_image() above. */
+                if (dm_verity_require_signatures())
+                        return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                               "No-signature activation of Verity volume not allowed by policy, and the kernel requires signatures, refusing.");
                 return log_debug_errno(SYNTHETIC_ERRNO(ERFKILL),
                                        "No-signature activation of Verity volume not allowed by policy, refusing.");
-        else
+        } else
                 measure_signature = false;
 
         r = sym_crypt_activate_by_volume_key(
@@ -3634,6 +3751,13 @@ static int do_crypt_activate_verity(
                         verity->root_hash.iov_base,
                         verity->root_hash.iov_len,
                         CRYPT_ACTIVATE_READONLY);
+        /* With dm_verity.require_signatures=1, the kernel refuses a volume without a signature that a key in
+         * its keyrings validates, and libcryptsetup returns -ENOKEY. Callers read -ENOKEY as a missing
+         * password, so we return -EDESTADDRREQ instead, like for a signature that no trusted key validates
+         * above. */
+        if (r == -ENOKEY)
+                return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                       "The kernel refuses Verity volume %s without a validated signature.", name);
         if (r < 0)
                 return log_debug_errno(r, "Activation of Verity via root hash failed: %m");
 
@@ -3641,6 +3765,7 @@ static int do_crypt_activate_verity(
 
 done:
         (void) pcrextend_verity_now(
+                        "verity",
                         name,
                         &verity->root_hash,
                         measure_signature ? &verity->root_hash_sig : NULL);
@@ -3718,13 +3843,13 @@ static int verity_partition(
 
         if (FLAGS_SET(flags, DISSECT_IMAGE_VERITY_SHARE)) {
                 /* Use the roothash, which is unique per volume, as the device node name, so that it can be reused */
-                _cleanup_free_ char *root_hash_encoded = NULL;
+                _cleanup_free_ char *root_hash_dm_name = NULL;
 
-                root_hash_encoded = hexmem(verity->root_hash.iov_base, verity->root_hash.iov_len);
-                if (!root_hash_encoded)
-                        return -ENOMEM;
+                r = verity_dm_name_base(&verity->root_hash, &root_hash_dm_name);
+                if (r < 0)
+                        return r;
 
-                r = make_dm_name_and_node(root_hash_encoded, /* diskseq= */ 0, "-verity", &name, &node);
+                r = make_dm_name_and_node(root_hash_dm_name, /* diskseq= */ 0, "-verity", &name, &node);
         } else
                 r = make_dm_name_and_node_from_node(m->node, dissected_image_diskseq(di), "-verity", &name, &node);
         if (r < 0)
@@ -4004,7 +4129,8 @@ int dissected_image_decrypt(
          *      -ENOKEY       → dm-crypt: there's something to decrypt but no decryption key was supplied (or
          *                      TPM2 unlocking was requested via DISSECT_IMAGE_TPM2_UNLOCK, but didn't succeed)
          *      -EKEYREJECTED → dm-crypt: Passed key was not correct
-         *      -EDESTADDRREQ → dm-verity: the image policy requires a signature that no trusted key validates
+         *      -EDESTADDRREQ → dm-verity: the image policy requires a signature that no trusted key validates,
+         *                      or the kernel requires signatures (dm_verity.require_signatures=1) and the image has none
          *      -EBUSY        → dm-verity: Generic Verity error (kernel is not very explanatory)
          *      -ERFKILL      → image policy not compatible with request
          *      -EEXIST       → DM device already exists under the specified name
@@ -4122,6 +4248,8 @@ int dissected_image_decrypt_interactively(
                 };
 
                 r = ask_password_auto(&req, /* flags= */ ask_password_flags, &z);
+                if (r == -ENOEXEC)
+                        return log_error_errno(r, "Image is encrypted, but no passphrase was supplied and running headless.");
                 if (r < 0)
                         return log_error_errno(r, "Failed to query for passphrase: %m");
 
@@ -4285,6 +4413,19 @@ int verity_settings_compare_func(const VeritySettings *x, const VeritySettings *
 }
 
 DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(verity_settings_hash_ops, VeritySettings, verity_settings_hash_func, verity_settings_compare_func, VeritySettings, verity_settings_free);
+
+bool dm_verity_require_signatures(void) {
+        int r;
+
+        r = read_boolean_file("/sys/module/dm_verity/parameters/require_signatures");
+        if (r < 0) {
+                if (r != -ENOENT)
+                        log_warning_errno(r, "Failed to read dm_verity.require_signatures kernel module parameter, assuming it is off: %m");
+                return false;
+        }
+
+        return r > 0;
+}
 
 int verity_settings_load(
                 VeritySettings *verity,
@@ -5596,6 +5737,7 @@ typedef struct MountImageReplyParameters {
         sd_json_variant *partitions;
         bool single_file_system;
         char *image_policy;
+        char *pinned_image_policy;
         uint64_t image_size;
         uint32_t sector_size;
         sd_id128_t image_uuid;
@@ -5605,6 +5747,7 @@ static void mount_image_reply_parameters_done(MountImageReplyParameters *p) {
         assert(p);
 
         p->image_policy = mfree(p->image_policy);
+        p->pinned_image_policy = mfree(p->pinned_image_policy);
         p->partitions = sd_json_variant_unref(p->partitions);
 }
 
@@ -5632,7 +5775,7 @@ int mountfsd_connect(sd_varlink **ret) {
         return 0;
 }
 
-int mountfsd_mount_image_fd(
+int mountfsd_mount_image_fd_full(
                 sd_varlink *vl,
                 int image_fd,
                 int userns_fd,
@@ -5640,18 +5783,21 @@ int mountfsd_mount_image_fd(
                 const ImagePolicy *image_policy,
                 const VeritySettings *verity,
                 DissectImageFlags flags,
-                DissectedImage **ret) {
+                bool pin_image_policy,
+                DissectedImage **ret,
+                ImagePolicy **ret_pinned_image_policy) {
 
 #if HAVE_BLKID
         _cleanup_(mount_image_reply_parameters_done) MountImageReplyParameters p = {};
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "partitions",         SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_variant, offsetof(struct MountImageReplyParameters, partitions),         SD_JSON_MANDATORY },
-                { "singleFileSystem",   SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_stdbool, offsetof(struct MountImageReplyParameters, single_file_system), 0                 },
-                { "imagePolicy",        SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,  offsetof(struct MountImageReplyParameters, image_policy),       0                 },
-                { "imageSize",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,  offsetof(struct MountImageReplyParameters, image_size),         SD_JSON_MANDATORY },
-                { "sectorSize",         _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint32,  offsetof(struct MountImageReplyParameters, sector_size),        SD_JSON_MANDATORY },
-                { "imageUuid",          SD_JSON_VARIANT_STRING,        sd_json_dispatch_id128,   offsetof(struct MountImageReplyParameters, image_uuid),         0                 },
+                { "partitions",        SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_variant, offsetof(struct MountImageReplyParameters, partitions),          SD_JSON_MANDATORY },
+                { "singleFileSystem",  SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_stdbool, offsetof(struct MountImageReplyParameters, single_file_system),  0                 },
+                { "imagePolicy",       SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,  offsetof(struct MountImageReplyParameters, image_policy),        0                 },
+                { "pinnedImagePolicy", SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,  offsetof(struct MountImageReplyParameters, pinned_image_policy), 0                 },
+                { "imageSize",         _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,  offsetof(struct MountImageReplyParameters, image_size),          SD_JSON_MANDATORY },
+                { "sectorSize",        _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint32,  offsetof(struct MountImageReplyParameters, sector_size),         SD_JSON_MANDATORY },
+                { "imageUuid",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_id128,   offsetof(struct MountImageReplyParameters, image_uuid),          0                 },
                 {}
         };
 
@@ -5754,6 +5900,7 @@ int mountfsd_mount_image_fd(
                         SD_JSON_BUILD_PAIR_CONDITION(verity_data_fd >= 0, "verityDataFileDescriptor", SD_JSON_BUILD_UNSIGNED(userns_fd >= 0 ? 2 : 1)),
                         SD_JSON_BUILD_PAIR_CONDITION(verity && iovec_is_set(&verity->root_hash), "verityRootHash", JSON_BUILD_IOVEC_HEX(&verity->root_hash)),
                         SD_JSON_BUILD_PAIR_CONDITION(verity && iovec_is_set(&verity->root_hash_sig), "verityRootHashSignature", JSON_BUILD_IOVEC_BASE64(&verity->root_hash_sig)),
+                        SD_JSON_BUILD_PAIR_CONDITION(pin_image_policy, "pinImagePolicy", SD_JSON_BUILD_BOOLEAN(true)),
                         SD_JSON_BUILD_PAIR_BOOLEAN("allowInteractiveAuthentication", FLAGS_SET(flags, DISSECT_IMAGE_ALLOW_INTERACTIVE_AUTH)));
         if (r < 0)
                 return log_error_errno(r, "Failed to issue MountImage() varlink call: %m");
@@ -5851,6 +5998,25 @@ int mountfsd_mount_image_fd(
         di->image_size = p.image_size;
         di->sector_size = p.sector_size;
         di->image_uuid = p.image_uuid;
+
+        if (ret_pinned_image_policy) {
+                _cleanup_(image_policy_freep) ImagePolicy *pinned = NULL;
+
+                if (p.pinned_image_policy) {
+                        r = image_policy_from_string(p.pinned_image_policy, /* graceful= */ false, &pinned);
+                        if (r < 0)
+                                return log_debug_errno(r, "Failed to parse pinned image policy '%s': %m", p.pinned_image_policy);
+                } else {
+                        /* Older versions of mountfsd don't return the pinned image policy. The reply only
+                         * lists the partitions that mountfsd mounted. The policy that we derive from the reply
+                         * therefore lacks the verity and signature partitions. */
+                        pinned = image_policy_new_from_dissected(di, verity);
+                        if (!pinned)
+                                return -ENOMEM;
+                }
+
+                *ret_pinned_image_policy = TAKE_PTR(pinned);
+        }
 
         *ret = TAKE_PTR(di);
         return 0;

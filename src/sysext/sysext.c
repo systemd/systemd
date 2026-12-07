@@ -72,6 +72,7 @@
 #include "varlink-util.h"
 #include "verbs.h"
 #include "xattr-match.h"
+#include "xattr-util.h"
 
 typedef enum MutableMode {
         MUTABLE_NO,
@@ -135,14 +136,14 @@ STATIC_DESTRUCTOR_REGISTER(arg_image_policy, image_policy_freep);
 COMMAND(
         "systemd-sysext\0",
         "Merge system extension images into /usr/ and /opt/.",
-        .man_pages = "systemd-sysext(8)\0",
+        .man_page = "systemd-sysext(8)",
         .flags = COMMAND_VERBS_SHARED,
         .pager_flags = &arg_pager_flags,
 );
 COMMAND(
         "systemd-confext\0",
         "Merge configuration extension images into /etc/.",
-        .man_pages = "systemd-confext(8)\0",
+        .man_page = "systemd-confext(8)",
         .flags = COMMAND_VERBS_SHARED,
         .pager_flags = &arg_pager_flags,
 );
@@ -193,10 +194,6 @@ static const struct {
         }
 };
 
-static int parse_mutable_mode(const char *p) {
-        return mutable_mode_from_string(p);
-}
-
 static DEFINE_CONFIG_PARSE_ENUM(config_parse_mutable_mode, mutable_mode, MutableMode);
 
 typedef struct Context {
@@ -242,10 +239,10 @@ static void parse_env_image_class_config(Context *c) {
 
         env_var = secure_getenv(image_class_info[c->image_class].mode_env);
         if (env_var) {
-                r = parse_mutable_mode(env_var);
+                r = mutable_mode_from_string(env_var);
                 if (r < 0)
-                        log_warning("Failed to parse %s environment variable value '%s'. Ignoring.",
-                                    image_class_info[c->image_class].mode_env, env_var);
+                        log_warning_errno(r, "Failed to parse %s environment variable value '%s', ignoring: %m",
+                                          image_class_info[c->image_class].mode_env, env_var);
                 else {
                         c->mutable = r;
                         c->mutable_set = true;
@@ -436,31 +433,26 @@ static int split_unit_string(const char *s, const char *field, const char *exten
         return 0;
 }
 
-static int get_extension_release_metadata(
+static int load_extension_release_metadata(
                 const Context *c,
-                bool *ret_need_reload,
-                Set **ret_restart_units,
-                Set **ret_reload_or_restart_units) {
+                bool *need_reload,
+                Set **restart_units,
+                Set **reload_or_restart_units) {
 
         /* Parse the mounted images to find out if we need to reload the daemon, and which units to
-         * restart or reload-or-restart afterwards. */
-        _cleanup_set_free_ Set *restart_units = NULL, *reload_or_restart_units = NULL;
-        bool need_to_reload = false;
+         * restart or reload-or-restart afterwards. The results are added to what the caller passes in, so
+         * that a refresh can combine the metadata of the extensions merged before and after it. */
         int r;
 
         assert(c);
+        assert(need_reload);
+        assert(restart_units);
+        assert(reload_or_restart_units);
 
-        if (c->no_reload || !isempty(c->root)) {
+        if (c->no_reload || !isempty(c->root))
                 /* With --root= we'd be talking to the host service manager about extensions merged
                  * into a foreign root, which is never what we want. */
-                if (ret_need_reload)
-                        *ret_need_reload = false;
-                if (ret_restart_units)
-                        *ret_restart_units = NULL;
-                if (ret_reload_or_restart_units)
-                        *ret_reload_or_restart_units = NULL;
                 return 0;
-        }
 
         STRV_FOREACH(p, c->hierarchies) {
                 _cleanup_free_ char *f = NULL, *buf = NULL, *resolved = NULL;
@@ -510,43 +502,39 @@ static int get_extension_release_metadata(
                                 if (b < 0)
                                         log_warning_errno(b, "Failed to parse EXTENSION_RELOAD_MANAGER= of %s, ignoring: %m", *extension);
                                 else if (b)
-                                        need_to_reload = true;
+                                        *need_reload = true;
                         }
 
-                        if (ret_restart_units) {
-                                value = strv_env_pairs_get(extension_release, "EXTENSION_RESTART_UNITS");
-                                r = split_unit_string(value, "EXTENSION_RESTART_UNITS", *extension, &restart_units);
-                                if (r < 0)
-                                        return r;
-                                if (!isempty(value))
-                                        /* Listing units to restart implies a manager reload because a unit
-                                         * shipped (and later removed) by the extension would otherwise not
-                                         * be visible to the manager when RestartUnit/StopUnit is issued. */
-                                        need_to_reload = true;
-                        }
+                        value = strv_env_pairs_get(extension_release, "EXTENSION_RESTART_UNITS");
+                        r = split_unit_string(value, "EXTENSION_RESTART_UNITS", *extension, restart_units);
+                        if (r < 0)
+                                return r;
+                        if (!isempty(value))
+                                /* Listing units to restart implies a manager reload because a unit
+                                 * shipped (and later removed) by the extension would otherwise not
+                                 * be visible to the manager when RestartUnit/StopUnit is issued. */
+                                *need_reload = true;
 
-                        if (ret_reload_or_restart_units) {
-                                value = strv_env_pairs_get(extension_release, "EXTENSION_RELOAD_OR_RESTART_UNITS");
-                                r = split_unit_string(value, "EXTENSION_RELOAD_OR_RESTART_UNITS", *extension, &reload_or_restart_units);
-                                if (r < 0)
-                                        return r;
-                                if (!isempty(value))
-                                        need_to_reload = true;
-                        }
+                        value = strv_env_pairs_get(extension_release, "EXTENSION_RELOAD_OR_RESTART_UNITS");
+                        r = split_unit_string(
+                                        value,
+                                        "EXTENSION_RELOAD_OR_RESTART_UNITS",
+                                        *extension,
+                                        reload_or_restart_units);
+                        if (r < 0)
+                                return r;
+                        if (!isempty(value))
+                                *need_reload = true;
                 }
         }
 
-        /* If a unit is listed in both, restart takes precedence over reload-or-restart. */
+        /* If a unit is listed in both, restart takes precedence over reload-or-restart. This also holds for
+         * a unit that the extensions merged before and after a refresh list differently, because a binary
+         * that the old extension shipped is gone or replaced either way. */
         const char *u;
-        SET_FOREACH(u, restart_units)
-                free(set_remove(reload_or_restart_units, u));
+        SET_FOREACH(u, *restart_units)
+                free(set_remove(*reload_or_restart_units, u));
 
-        if (ret_need_reload)
-                *ret_need_reload = need_to_reload;
-        if (ret_restart_units)
-                *ret_restart_units = TAKE_PTR(restart_units);
-        if (ret_reload_or_restart_units)
-                *ret_reload_or_restart_units = TAKE_PTR(reload_or_restart_units);
         return 0;
 }
 
@@ -617,6 +605,19 @@ static int daemon_reload(void) {
         return bus_service_manager_reload(bus);
 }
 
+static bool unit_is_masked(sd_bus *bus, const char *unit) {
+        _cleanup_free_ char *load_state = NULL;
+        int r;
+
+        r = unit_load_state(bus, unit, &load_state);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to check whether unit '%s' is masked, assuming it is not: %m", unit);
+                return false;
+        }
+
+        return streq(load_state, "masked");
+}
+
 static int dispatch_unit_method(sd_bus *bus, BusWaitForJobs *w, Set *units, const char *method) {
         const char *unit;
         int r;
@@ -625,9 +626,13 @@ static int dispatch_unit_method(sd_bus *bus, BusWaitForJobs *w, Set *units, cons
         assert(w);
         assert(method);
 
-        /* Issue the given method for each unit and wait for the jobs to complete. Fall back to StopUnit
-         * when the call reports that the unit's file is gone, e.g., on unmerge when the unit was part of
-         * the extension, because otherwise the running service is leaked. */
+        /* Issue the given method for each unit and wait for the jobs to complete. Fall back to StopUnit when
+         * the call reports that the unit's file is gone, e.g., on unmerge when the unit was part of the
+         * extension, because otherwise the running service is leaked. The same holds for a masked unit,
+         * which the service manager otherwise keeps running across the reload. Only stop the unit when it is
+         * masked itself. Do not stop it when the job was only refused because one of its dependencies is
+         * masked. It keeps running in that case. The service manager returns the UnitMasked error in both
+         * cases, so in unit_is_masked() the LoadState of the unit is checked to tell them apart. */
 
         SET_FOREACH(unit, units) {
                 _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
@@ -635,7 +640,9 @@ static int dispatch_unit_method(sd_bus *bus, BusWaitForJobs *w, Set *units, cons
                 const char *m = method, *job;
 
                 r = bus_call_method(bus, bus_systemd_mgr, m, &error, &reply, "ss", unit, "replace");
-                if (r < 0 && sd_bus_error_has_names(&error, BUS_ERROR_NO_SUCH_UNIT, BUS_ERROR_LOAD_FAILED)) {
+                if (r < 0 &&
+                    (sd_bus_error_has_names(&error, BUS_ERROR_NO_SUCH_UNIT, BUS_ERROR_LOAD_FAILED) ||
+                     (sd_bus_error_has_name(&error, BUS_ERROR_UNIT_MASKED) && unit_is_masked(bus, unit)))) {
                         sd_bus_error_free(&error);
                         m = "StopUnit";
                         r = bus_call_method(bus, bus_systemd_mgr, m, &error, &reply, "ss", unit, "replace");
@@ -1358,6 +1365,64 @@ static int determine_work_dir(const Context *c, OverlayFSPaths *op) {
         return 0;
 }
 
+static int upper_dir_check_no_meta_directory(ImageClass image_class, const char *upper_dir) {
+        int r;
+
+        assert(upper_dir);
+
+        /* The upper directory is placed above our meta layer, hence a metadata directory in it would be
+         * merged on top of ours, and we cannot hide it. Refuse it, so that nobody can make the merged
+         * hierarchy show files in it that we did not place there ourselves. */
+
+        _cleanup_free_ char *j = path_join(upper_dir, image_class_info[image_class].dot_directory_name);
+        if (!j)
+                return log_oom();
+
+        r = access_nofollow(j, F_OK);
+        if (r == -ENOENT)
+                return 0;
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if '%s' exists: %m", j);
+
+        return log_error_errno(SYNTHETIC_ERRNO(EBUSY),
+                               "Upper directory '%s' contains '%s', refusing.",
+                               upper_dir, image_class_info[image_class].dot_directory_name);
+}
+
+static int extension_has_meta_directory(const Context *c, const char *extension_root) {
+        int r;
+
+        assert(c);
+        assert(extension_root);
+
+        /* Checks if any of the hierarchies of the extension carries our metadata directory. Returns > 0 if
+         * so, in which case the extension shall be skipped. */
+
+        STRV_FOREACH(h, c->hierarchies) {
+                _cleanup_free_ char *resolved = NULL;
+
+                r = chase(*h, extension_root, CHASE_PREFIX_ROOT, &resolved, /* ret_fd= */ NULL);
+                if (r == -ENOENT)
+                        continue;
+                if (r < 0)
+                        return log_error_errno(r, "Failed to resolve hierarchy '%s' in extension '%s': %m", *h, extension_root);
+
+                _cleanup_free_ char *j = path_join(resolved, image_class_info[c->image_class].dot_directory_name);
+                if (!j)
+                        return log_oom();
+
+                r = access_nofollow(j, F_OK);
+                if (r == -ENOENT)
+                        continue;
+                if (r < 0)
+                        return log_error_errno(r, "Failed to check if '%s' exists: %m", j);
+
+                return true;
+        }
+
+        return false;
+}
+
 static int mount_overlayfs_with_op(
                 OverlayFSPaths *op,
                 ImageClass image_class,
@@ -1371,6 +1436,13 @@ static int mount_overlayfs_with_op(
 
         assert(op);
         assert(overlay_path);
+        assert(meta_path);
+
+        if (op->upper_dir) {
+                r = upper_dir_check_no_meta_directory(image_class, op->upper_dir);
+                if (r < 0)
+                        return r;
+        }
 
         r = mkdir_p(overlay_path, 0700);
         if (r < 0)
@@ -1387,6 +1459,30 @@ static int mount_overlayfs_with_op(
         r = mac_selinux_fix_full(atfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
         if (r < 0)
                 return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", meta_path);
+
+        /* Create the metadata directory in our meta layer already now, and mark it opaque, so that
+         * overlayfs does not merge it with directories of the same name in the layers below (i.e. the
+         * extensions and the host hierarchy), and only the files we place there show up in it. */
+        const char *dot_dir = image_class_info[image_class].dot_directory_name;
+        if (mkdirat(atfd, dot_dir, 0755) < 0 && errno != EEXIST)
+                return log_error_errno(errno, "Failed to create directory '%s/%s': %m", meta_path, dot_dir);
+
+        _cleanup_close_ int dot_fd = xopenat(atfd, dot_dir, O_DIRECTORY|O_NOFOLLOW);
+        if (dot_fd < 0)
+                return log_error_errno(dot_fd, "Failed to open directory '%s/%s': %m", meta_path, dot_dir);
+
+        r = mac_selinux_fix_full(dot_fd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to fix SELinux label for '%s/%s': %m", meta_path, dot_dir);
+
+        r = xsetxattr(dot_fd, /* path= */ NULL, AT_EMPTY_PATH, "trusted.overlay.opaque", "y");
+        if (ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                /* Setting trusted.* xattrs requires privileges in the initial user namespace. Extensions
+                 * carrying a metadata directory are refused anyway, hence this only means that the
+                 * contents of a stale metadata directory in the host hierarchy might show through. */
+                log_debug_errno(r, "Failed to mark '%s/%s' as opaque, ignoring: %m", meta_path, dot_dir);
+        else if (r < 0)
+                return log_error_errno(r, "Failed to mark '%s/%s' as opaque: %m", meta_path, dot_dir);
 
         if (op->upper_dir && op->work_dir) {
                 r = mkdir_p(op->work_dir, 0700);
@@ -1597,21 +1693,7 @@ static int store_info_in_meta(
         assert(overlay_path);
         /* work_dir may be NULL */
 
-        _cleanup_free_ char *f = path_join(meta_path, image_class_info[c->image_class].dot_directory_name);
-        if (!f)
-                return log_oom();
-
-        r = mkdir_p(f, 0755);
-        if (r < 0)
-                return log_error_errno(r, "Failed to create directory '%s': %m", f);
-
-        _cleanup_close_ int atfd = xopenat(AT_FDCWD, f, O_DIRECTORY);
-        if (atfd < 0)
-                return log_error_errno(atfd, "Failed to open directory '%s': %m", f);
-
-        r = mac_selinux_fix_full(atfd, /* inode_path= */ NULL, hierarchy, /* flags= */ 0, /* label_context= */ NULL);
-        if (r < 0)
-                return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", hierarchy);
+        /* The metadata directory itself has already been created by mount_overlayfs_with_op() */
 
         r = write_extensions_file(c->image_class, extensions, meta_path, hierarchy);
         if (r < 0)
@@ -1917,14 +1999,18 @@ static int unmerge_subprocess(
 static int unmerge(const Context *c) {
 
         _cleanup_set_free_ Set *units_to_restart = NULL, *units_to_reload_or_restart = NULL;
-        bool need_to_reload;
+        bool need_to_reload = false;
         int r;
 
         assert(c);
 
         (void) dlopen_libmount(LOG_DEBUG);
 
-        r = get_extension_release_metadata(c, &need_to_reload, &units_to_restart, &units_to_reload_or_restart);
+        r = load_extension_release_metadata(
+                        c,
+                        &need_to_reload,
+                        &units_to_restart,
+                        &units_to_reload_or_restart);
         if (r < 0)
                 return r;
 
@@ -1957,6 +2043,12 @@ static int unmerge(const Context *c) {
                 return r;
 
         return 0;
+}
+
+static bool image_type_supported(ImageType t) {
+        /* The image types we know how to merge into a hierarchy. Others (i.e. .mstack/ directories) are
+         * found by image_discover() too, but are skipped. */
+        return IN_SET(t, IMAGE_DIRECTORY, IMAGE_SUBVOLUME, IMAGE_RAW, IMAGE_BLOCK);
 }
 
 static int merge_subprocess(
@@ -2027,6 +2119,13 @@ static int merge_subprocess(
         HASHMAP_FOREACH(img, images) {
                 _cleanup_free_ char *p = NULL, *path_without_root = NULL;
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *verity_hash = NULL;
+
+                if (!image_type_supported(img->type)) {
+                        log_warning("Image '%s' is of type '%s', which is not supported for %s images, ignoring.",
+                                    img->path, image_type_to_string(img->type), image_class_info[c->image_class].short_identifier);
+                        n_ignored++;
+                        continue;
+                }
 
                 p = path_join(workspace, image_class_info[c->image_class].short_identifier_plural, img->name);
                 if (!p)
@@ -2215,6 +2314,19 @@ static int merge_subprocess(
                                 n_ignored++;
                                 continue;
                         }
+                }
+
+                /* Only our own meta layer may carry the metadata directory. Its contents would be hidden by
+                 * our own (opaque) one anyway, but an extension shipping it is bogus, hence skip it, even in
+                 * force mode. */
+                r = extension_has_meta_directory(c, p);
+                if (r < 0)
+                        return r;
+                if (r > 0) {
+                        log_warning("Extension '%s' contains '%s', ignoring.",
+                                    img->name, image_class_info[c->image_class].dot_directory_name);
+                        n_ignored++;
+                        continue;
                 }
 
                 /* Nice! This one is an extension we want. */
@@ -2541,6 +2653,21 @@ static int merge(const Context *c, Hashmap *images) {
         (void) dlopen_libblkid(LOG_DEBUG);
         (void) dlopen_libmount(LOG_DEBUG);
 
+        /* On refresh, first look at the extensions that are merged right now. A unit that only they list
+         * has to be handled as well, e.g., stopped when it was part of an extension that is gone or
+         * replaced afterwards. */
+        _cleanup_set_free_ Set *units_to_restart = NULL, *units_to_reload_or_restart = NULL;
+        bool need_to_reload = false;
+        r = load_extension_release_metadata(
+                        c,
+                        &need_to_reload,
+                        &units_to_restart,
+                        &units_to_reload_or_restart);
+        if (r == -ENOMEM)
+                return r;
+        if (r < 0)
+                log_warning_errno(r, "Failed to read metadata of the merged extensions, ignoring: %m");
+
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
         r = pidref_safe_fork("(sd-merge)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
         if (r < 0)
@@ -2571,13 +2698,19 @@ static int merge(const Context *c, Hashmap *images) {
         if (r == MERGE_EXIT_SKIP_REFRESH)
                 return 1; /* Same return code as below when we have merged new */
         if (r > 0)
+                /* The old extensions may be unmerged already at this point, without their units being
+                 * handled. The atomic refresh will solve this by leaving the old extensions alive. */
                 return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "Failed to merge hierarchies");
 
-        _cleanup_set_free_ Set *units_to_restart = NULL, *units_to_reload_or_restart = NULL;
-        bool need_to_reload;
-        r = get_extension_release_metadata(c, &need_to_reload, &units_to_restart, &units_to_reload_or_restart);
-        if (r < 0)
-                return r;
+        /* Add what the extensions that are merged now ask for. On failure we still handle what we got
+         * so far, because the metadata of the replaced extensions is gone by now. */
+        int ret = load_extension_release_metadata(
+                        c,
+                        &need_to_reload,
+                        &units_to_restart,
+                        &units_to_reload_or_restart);
+        if (ret == -ENOMEM)
+                return ret;
         if (need_to_reload) {
                 r = daemon_reload();
                 if (r < 0)
@@ -2588,6 +2721,8 @@ static int merge(const Context *c, Hashmap *images) {
         r = restart_units(units_to_restart, units_to_reload_or_restart);
         if (r < 0)
                 return r;
+        if (ret < 0)
+                return ret;
 
         return 1;
 }
@@ -2690,6 +2825,9 @@ static int image_discover_and_read_metadata(const Context *c, Hashmap **ret_imag
                 return log_error_errno(r, "Failed to discover images: %m");
 
         HASHMAP_FOREACH(img, images) {
+                if (!image_type_supported(img->type))
+                        continue; /* Skipped with a warning in merge_subprocess() */
+
                 r = image_read_metadata(img, c->root, image_class_info[c->image_class].default_image_policy, RUNTIME_SCOPE_SYSTEM, DISSECT_IMAGE_TPM2_UNLOCK);
                 if (r < 0)
                         return log_error_errno(r, "Failed to read metadata for image %s: %m", img->name);
@@ -3215,7 +3353,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                                 return DUMP_STRING_TABLE(mutable_mode, MutableMode, _MUTABLE_MAX);
                         }
 
-                        r = parse_mutable_mode(opts.arg);
+                        r = mutable_mode_from_string(opts.arg);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse argument to --mutable=: %s", opts.arg);
                         arg_mutable = r;

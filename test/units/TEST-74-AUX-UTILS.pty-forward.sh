@@ -6,7 +6,7 @@ set -o pipefail
 systemd-pty-forward --background 41 --title test echo foobar
 
 # Test that signals are forwarded to the systemd-pty-forward child process.
-cat >/tmp/child <<\EOF
+cat >/tmp/child <<'EOF'
 #!/usr/bin/env bash
 set -x
 

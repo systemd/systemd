@@ -187,8 +187,30 @@ below for details on PE section measurements done by `systemd-stub`.)
 → **Description** in the event log record is the literal kernel command line in
 UTF-16.
 
-→ **Measured hash** covers the literal kernel command line in UTF-16 (without any
-trailing NUL bytes).
+→ **Measured hash** covers the literal kernel command line in UTF-16LE, *including*
+its single terminating U+0000 character (i.e. the hashed data ends in exactly
+two 0x00 bytes). The event log record data is identical.
+
+### PCR 12, `EV_EVENT_TAG`, Type #1 DeviceTree
+
+When Secure Boot is disabled and a Boot Loader Specification Type #1 entry
+specifies a DeviceTree with the `devicetree` field, the DeviceTree is measured as
+a tagged event after it is read and before it is installed. If the measurement
+fails, the DeviceTree is not installed and the entry is not booted.
+
+This is about DeviceTrees referenced directly by the boot entry, not about
+DeviceTree addons (see below). Unlike addons, these DeviceTrees are not
+authenticated, hence they are measured with an event tag of their own, so that
+the two can be told apart in the event log.
+
+→ **Event Tag** `0x37c1e1f3`
+
+→ **Description** is the DeviceTree path from the Type #1 entry, in UTF-16,
+normalized to an EFI-style path with backslash separators and duplicate
+separators collapsed.
+
+→ **Measured hash** covers the content of the DeviceTree exactly as read from
+disk, before any firmware fixups are applied.
 
 ## PCR Measurements Made by `systemd-stub` (UEFI)
 
@@ -237,8 +259,9 @@ Might happen up to three times, for kernel command lines from:
 → **Description** in the event log record is the literal kernel command line in
 UTF-16.
 
-→ **Measured hash** covers the literal kernel command line in UTF-16 (without any
-trailing NUL bytes).
+→ **Measured hash** covers the literal kernel command line in UTF-16LE, *including*
+its single terminating U+0000 character (i.e. the hashed data ends in exactly
+two 0x00 bytes). The event log record data is identical.
 
 ### PCR 12, `EV_EVENT_TAG`, DeviceTrees
 
@@ -269,6 +292,22 @@ Ucode addons are measured individually as a tagged event.
 → **Description** is the addon filename.
 
 → **Measured hash** covers the contents of the ucode initrd.
+
+### PCR 12, `EV_EVENT_TAG`, addons trusted on first use
+
+Addons that the firmware refused to load, and that systemd-stub trusted on first
+use instead (see the "Trusting Addons On First Use" section of
+[systemd-stub(7)](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html)),
+are measured as a whole, as a tagged event, before the sections taken from them
+are measured as described above. The firmware does not measure them into PCR 4,
+as it never loaded them. Every addon that is trusted on first use is measured,
+even if it is then ignored.
+
+→ **Event Tag** `0x7a0f3b51`
+
+→ **Description** is the addon filename.
+
+→ **Measured hash** covers the contents of the addon PE file.
 
 ### PCR 12, `EV_IPL`, per-uki credentials initrd
 

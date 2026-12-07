@@ -66,6 +66,7 @@ at_exit() {
     set +e
 
     systemctl stop test-sysupdate-notify-recorder.socket
+    systemctl stop test-72-http-a.service test-72-http-b.service
     rm -f /run/systemd/system/test-sysupdate-notify-recorder.socket \
           /run/systemd/system/test-sysupdate-notify-recorder@.service
 
@@ -104,6 +105,12 @@ at_exit() {
 }
 
 trap at_exit EXIT
+
+# Don't crash when no targets are defined
+if [[ -x "$UPDATECTL" ]]; then
+    (! "$UPDATECTL" update |& tee "$WORKDIR"/updatectl-update-no-targets)
+    grep "No targets found" "$WORKDIR"/updatectl-update-no-targets >/dev/null
+fi
 
 update_checksums() {
     (cd "$WORKDIR/source" && rm -f BEST-BEFORE-* && sha256sum uki* part* dir-*.tar.gz linux* >SHA256SUMS)
@@ -1022,15 +1029,491 @@ cmp "$MP/payload/mp-v1.bin" "$MP/target/mp-v1.bin"
 # there is none
 sed 's|^ManifestPath=.*|&\nManifestPath=|' "$MP/definitions/01-mp.transfer" >"$MP/bad-definitions/01-mp.transfer"
 (! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list)
-# Only SHA256SUMS manifests are supported for now
-sed 's|^ManifestFormat=.*|ManifestFormat=uapi16|' "$MP/definitions/01-mp.transfer" >"$MP/bad-definitions/01-mp.transfer"
-(! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list) |& grep -F "Manifest format 'uapi16' not supported" >/dev/null
+# Only SHA256SUMS and UAPI.16 manifests are supported
+sed 's|^ManifestFormat=.*|ManifestFormat=mtree|' "$MP/definitions/01-mp.transfer" >"$MP/bad-definitions/01-mp.transfer"
+(! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list) |& grep -F "Manifest format 'mtree' not supported" >/dev/null
 # ManifestPath= must be a URL, and is only supported for URL sources
 sed 's|^ManifestPath=.*|ManifestPath=/foo/SHA256SUMS|' "$MP/definitions/01-mp.transfer" >"$MP/bad-definitions/01-mp.transfer"
 (! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list) |& grep -F "Manifest path is not a valid" >/dev/null
 sed -e 's|^Type=url-file|Type=regular-file|' -e "s|^Path=file://|Path=|" "$MP/definitions/01-mp.transfer" >"$MP/bad-definitions/01-mp.transfer"
 (! "$SYSUPDATE" --definitions="$MP/bad-definitions" --verify=no list) |& grep -F "ManifestPath= is only supported for URL sources" >/dev/null
 rm -rf "$MP"
+
+# Check that the sources listed in the "contents" arrays of a UAPI.16 manifest are honoured: "file"
+# entries are fetched relative to Path= (not relative to ManifestPath=), "url" entries from the specified
+# URL, "literal" and "url" entries may carry the file embedded in more data (at "offset"), and alternative
+# sources are tried in order. Entries without "file", "url" and "literal" refer to a file of the object's
+# name relative to Path=, and an empty "literal" makes an empty file. Files without "contents" are
+# acquired by name, as they are, i.e. without decompression.
+rm -rf "$WORKDIR/uapi16"
+mkdir -p "$WORKDIR/uapi16/payload/blobs" "$WORKDIR/uapi16/manifest/blobs" "$WORKDIR/uapi16/remote" "$WORKDIR/uapi16/target"
+head -c 3000 /dev/urandom >"$WORKDIR/uapi16/alt-v1.bin"
+cp "$WORKDIR/uapi16/alt-v1.bin" "$WORKDIR/uapi16/payload/blobs/alt-v1.bin"
+# A decoy next to the manifest, which must not be used, as "file" entries are not relative to ManifestPath=
+head -c 3000 /dev/urandom >"$WORKDIR/uapi16/manifest/blobs/alt-v1.bin"
+head -c 2000 /dev/urandom >"$WORKDIR/uapi16/implied-v1.bin"
+cp "$WORKDIR/uapi16/implied-v1.bin" "$WORKDIR/uapi16/payload/implied-v1.bin"
+: >"$WORKDIR/uapi16/empty-v1.bin"
+head -c 5000 /dev/urandom >"$WORKDIR/uapi16/remote-v1.bin"
+gzip -k -f "$WORKDIR/uapi16/remote-v1.bin"
+mv "$WORKDIR/uapi16/remote-v1.bin.gz" "$WORKDIR/uapi16/remote/"
+printf 'inline payload\n' >"$WORKDIR/uapi16/inline-v1.bin"
+{ printf 'garbage'; cat "$WORKDIR/uapi16/inline-v1.bin"; printf 'trailing garbage'; } >"$WORKDIR/uapi16/inline-v1.literal"
+head -c 4000 /dev/urandom | gzip >"$WORKDIR/uapi16/plain-v1.bin"
+cp "$WORKDIR/uapi16/plain-v1.bin" "$WORKDIR/uapi16/payload/plain-v1.bin"
+# A disk image like source, which carries the file at an offset, followed by more data
+head -c 6000 /dev/urandom >"$WORKDIR/uapi16/slice-v1.bin"
+cp "$WORKDIR/uapi16/slice-v1.bin" "$WORKDIR/uapi16/rawslice-v1.bin"
+{ head -c 1000 /dev/urandom; cat "$WORKDIR/uapi16/slice-v1.bin"; head -c 2000 /dev/urandom; } >"$WORKDIR/uapi16/remote/disk.raw"
+gzip -k -f "$WORKDIR/uapi16/remote/disk.raw"
+sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
+{
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest"}\n'
+    # The first source does not exist, the second one is found relative to Path=
+    printf '\036{"name":"alt-v1.bin","size":%s,"sha256":"%s","contents":[{"file":"blobs/missing-v1.bin"},{"file":"blobs/alt-v1.bin"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/alt-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/alt-v1.bin")"
+    # The source refers to the file of the object's name relative to Path= implicitly
+    printf '\036{"name":"implied-v1.bin","size":%s,"sha256":"%s","contents":[{}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/implied-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/implied-v1.bin")"
+    # An empty file carried inline
+    printf '\036{"name":"empty-v1.bin","size":0,"sha256":"%s","contents":[{"literal":""}]}\n' \
+        "$(sha256_of "$WORKDIR/uapi16/empty-v1.bin")"
+    printf '\036{"name":"remote-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/remote/remote-v1.bin.gz","encoding":"gzip","encodedSize":%s,"encodedSha256":"%s","originalSize":%s,"originalSha256":"%s"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/remote-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/remote-v1.bin")" "$WORKDIR" \
+        "$(stat -c %s "$WORKDIR/uapi16/remote/remote-v1.bin.gz")" "$(sha256_of "$WORKDIR/uapi16/remote/remote-v1.bin.gz")" \
+        "$(stat -c %s "$WORKDIR/uapi16/remote-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/remote-v1.bin")"
+    # The file sits at an offset inside the inline data
+    printf '\036{"name":"inline-v1.bin","size":%s,"sha256":"%s","contents":[{"literal":"%s","offset":7,"originalSize":%s,"originalSha256":"%s"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/inline-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/inline-v1.bin")" "$(base64 -w0 "$WORKDIR/uapi16/inline-v1.literal")" \
+        "$(stat -c %s "$WORKDIR/uapi16/inline-v1.literal")" "$(sha256_of "$WORKDIR/uapi16/inline-v1.literal")"
+    # No sources listed: acquired by name relative to Path=, and must not be decompressed even though it is
+    # gzip data, as the digest covers the file as it is
+    printf '\036{"name":"plain-v1.bin","size":%s,"sha256":"%s"}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/plain-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/plain-v1.bin")"
+    # The file is a range of the decoded data of a source that is verified as a whole
+    printf '\036{"name":"slice-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/remote/disk.raw.gz","encoding":"gzip","encodedSha256":"%s","originalSize":%s,"offset":1000}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/slice-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/slice-v1.bin")" "$WORKDIR" \
+        "$(sha256_of "$WORKDIR/uapi16/remote/disk.raw.gz")" "$(stat -c %s "$WORKDIR/uapi16/remote/disk.raw")"
+    # The same, but without a digest of the source, hence only verified against the file's digest
+    printf '\036{"name":"rawslice-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/remote/disk.raw","originalSize":%s,"offset":1000}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/slice-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/slice-v1.bin")" "$WORKDIR" \
+        "$(stat -c %s "$WORKDIR/uapi16/remote/disk.raw")"
+    # The source matches its digest, but the range at the offset is not the file
+    printf '\036{"name":"badslice-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/remote/disk.raw.gz","encoding":"gzip","encodedSha256":"%s","originalSize":%s,"offset":999}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/slice-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/slice-v1.bin")" "$WORKDIR" \
+        "$(sha256_of "$WORKDIR/uapi16/remote/disk.raw.gz")" "$(stat -c %s "$WORKDIR/uapi16/remote/disk.raw")"
+    # The encoded data matches its digest, but does not decode to the file
+    printf '\036{"name":"bad-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/remote/remote-v1.bin.gz","encoding":"gzip","encodedSha256":"%s"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/remote-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/alt-v1.bin")" "$WORKDIR" \
+        "$(sha256_of "$WORKDIR/uapi16/remote/remote-v1.bin.gz")"
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$WORKDIR/uapi16/manifest/Uapi16Manifest"
+for f in alt implied empty remote inline plain slice rawslice; do
+    cat >"$CONFIGDIR/01-uapi16-$f.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$WORKDIR/uapi16/payload
+ManifestFormat=uapi16
+ManifestPath=file://$WORKDIR/uapi16/manifest/Uapi16Manifest
+MatchPattern=$f-@v.bin
+
+[Target]
+Type=regular-file
+Path=$WORKDIR/uapi16/target
+MatchPattern=$f-@v.bin
+InstancesMax=2
+EOF
+done
+"$SYSUPDATE" --verify=no update
+for f in alt implied empty remote inline plain slice rawslice; do
+    cmp "$WORKDIR/uapi16/$f-v1.bin" "$WORKDIR/uapi16/target/$f-v1.bin"
+done
+
+# The decoded data is verified against the file's digest, not just the encoded data against its own
+mkdir -p "$WORKDIR/uapi16/bad-definitions"
+sed 's/^MatchPattern=alt-/MatchPattern=bad-/' "$CONFIGDIR/01-uapi16-alt.transfer" >"$WORKDIR/uapi16/bad-definitions/bad.transfer"
+(! "$SYSUPDATE" --definitions="$WORKDIR/uapi16/bad-definitions" --verify=no update)
+[[ ! -e "$WORKDIR/uapi16/target/bad-v1.bin" ]]
+sed -i 's/^MatchPattern=bad-/MatchPattern=badslice-/' "$WORKDIR/uapi16/bad-definitions/bad.transfer"
+(! "$SYSUPDATE" --definitions="$WORKDIR/uapi16/bad-definitions" --verify=no update)
+[[ ! -e "$WORKDIR/uapi16/target/badslice-v1.bin" ]]
+
+# systemd-pull cannot acquire a tarball that is embedded in a larger source, and we cannot cut into encoded
+# inline data, hence such sources are ignored, and the next source listed is used instead
+mkdir -p "$WORKDIR/uapi16/ranged/definitions" "$WORKDIR/uapi16/ranged/tree" "$WORKDIR/uapi16/ranged/dirs" "$WORKDIR/uapi16/ranged/target"
+printf 'tarball payload\n' >"$WORKDIR/uapi16/ranged/tree/file.txt"
+tar -C "$WORKDIR/uapi16/ranged/tree" -cf "$WORKDIR/uapi16/ranged/tree-v1.tar" .
+{ head -c 512 /dev/zero; cat "$WORKDIR/uapi16/ranged/tree-v1.tar"; } >"$WORKDIR/uapi16/ranged/embedded.raw"
+printf 'encoded inline payload\n' >"$WORKDIR/uapi16/ranged/enc-v1.bin"
+{ printf 'garbage'; cat "$WORKDIR/uapi16/ranged/enc-v1.bin"; } | gzip >"$WORKDIR/uapi16/ranged/enc-v1.literal.gz"
+{
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest"}\n'
+    printf '\036{"name":"tree-v1.tar","size":%s,"sha256":"%s","contents":[{"url":"file://%s/uapi16/ranged/embedded.raw","offset":512},{"url":"file://%s/uapi16/ranged/tree-v1.tar"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/ranged/tree-v1.tar")" "$(sha256_of "$WORKDIR/uapi16/ranged/tree-v1.tar")" "$WORKDIR" "$WORKDIR"
+    printf '\036{"name":"enc-v1.bin","size":%s,"sha256":"%s","contents":[{"literal":"%s","encoding":"gzip","offset":7},{"literal":"%s"}]}\n' \
+        "$(stat -c %s "$WORKDIR/uapi16/ranged/enc-v1.bin")" "$(sha256_of "$WORKDIR/uapi16/ranged/enc-v1.bin")" \
+        "$(base64 -w0 "$WORKDIR/uapi16/ranged/enc-v1.literal.gz")" "$(base64 -w0 "$WORKDIR/uapi16/ranged/enc-v1.bin")"
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$WORKDIR/uapi16/ranged/Uapi16Manifest"
+cat >"$WORKDIR/uapi16/ranged/definitions/01-tree.transfer" <<EOF
+[Source]
+Type=url-tar
+Path=file://$WORKDIR/uapi16/ranged
+ManifestFormat=uapi16
+ManifestPath=file://$WORKDIR/uapi16/ranged/Uapi16Manifest
+MatchPattern=tree-@v.tar
+
+[Target]
+Type=directory
+Path=$WORKDIR/uapi16/ranged/dirs
+MatchPattern=tree-@v
+EOF
+cat >"$WORKDIR/uapi16/ranged/definitions/02-enc.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$WORKDIR/uapi16/ranged
+ManifestFormat=uapi16
+ManifestPath=file://$WORKDIR/uapi16/ranged/Uapi16Manifest
+MatchPattern=enc-@v.bin
+
+[Target]
+Type=regular-file
+Path=$WORKDIR/uapi16/ranged/target
+MatchPattern=enc-@v.bin
+EOF
+"$SYSUPDATE" --definitions="$WORKDIR/uapi16/ranged/definitions" --verify=no update &>"$WORKDIR/uapi16/ranged/update.log"
+grep -F "File 'tree-v1.tar' has a source that carries more than the file, which is not supported for tarballs, ignoring source." "$WORKDIR/uapi16/ranged/update.log" >/dev/null
+grep -F "File 'enc-v1.bin' has encoded inline data that carries more than the file, ignoring source." "$WORKDIR/uapi16/ranged/update.log" >/dev/null
+cmp "$WORKDIR/uapi16/ranged/tree/file.txt" "$WORKDIR/uapi16/ranged/dirs/tree-v1/file.txt"
+cmp "$WORKDIR/uapi16/ranged/enc-v1.bin" "$WORKDIR/uapi16/ranged/target/enc-v1.bin"
+
+# The "httpHeaders" field of "contents" entries lists additional HTTP header fields to send when acquiring
+# the "url", but only to its origin, i.e. never to wherever a redirect to another origin points to. Two
+# minimal HTTP servers (i.e. two origins, as they listen on different ports), where the first path component
+# selects the behaviour: "auth" serves the file only if the expected header fields are sent, "same"
+# requires them too and redirects to "auth" on the same origin, "cross" requires them too and redirects to
+# "open" on the other origin, "open" serves the file unconditionally, "hop" redirects to "open" on the other
+# origin unconditionally, and "loop" redirects to itself forever. Each request is logged with its
+# "Authorization:" and "X-Test:" headers.
+HH="$WORKDIR/uapi16/http-headers"
+mkdir -p "$HH/srv" "$HH/target" "$HH/definitions" "$HH/bad-definitions"
+cat >"$HH/server.py" <<'EOF'
+import http.server, os, socketserver, sys
+
+port, root, log, peer = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        mode, _, name = self.path.lstrip('/').partition('/')
+        auth = self.headers.get('Authorization')
+        xtest = self.headers.get('X-Test')
+        with open(log, 'a') as f:
+            print(port, mode, name, auth or '-', xtest or '-', file=f)
+
+        if mode not in ('open', 'hop', 'loop') and (auth != 'Bearer s3cret' or xtest != 'foo'):
+            self.send_error(401)
+            return
+
+        location = {
+            'same': f'/auth/{name}',
+            'cross': f'{peer}/open/{name}',
+            'hop': f'{peer}/open/{name}',
+            'loop': f'/loop/{name}',
+        }.get(mode)
+        if location:
+            # Send a body, which must not end up in the downloaded file
+            body = b'<html>Moved</html>'
+            self.send_response(301 if mode == 'hop' else 302)
+            self.send_header('Location', location)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        try:
+            with open(os.path.join(root, os.path.basename(name)), 'rb') as f:
+                data = f.read()
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+# See TEST-25-IMPORT for why we use TCPServer with SO_REUSEADDR rather than HTTPServer
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+Server(('127.0.0.1', port), Handler).serve_forever()
+EOF
+systemd-run --unit=test-72-http-a -p Type=exec python3 "$HH/server.py" 8072 "$HH/srv" "$HH/requests.log" http://127.0.0.1:8073
+systemd-run --unit=test-72-http-b -p Type=exec python3 "$HH/server.py" 8073 "$HH/srv" "$HH/requests.log" http://127.0.0.1:8072
+head -c 3000 /dev/urandom >"$HH/srv/probe"
+for port in 8072 8073; do
+    timeout 30 bash -c "until curl -sf -o /dev/null http://127.0.0.1:$port/open/probe; do sleep .5; done"
+done
+
+HH_HEADERS='{"Authorization":"Bearer s3cret","X-Test":"foo"}'
+for f in auth same cross noauth; do
+    head -c 3000 /dev/urandom >"$HH/srv/hh$f-v1.bin"
+done
+{
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest"}\n'
+    # The first source asks for a header field we manage ourselves, and hence is ignored
+    printf '\036{"name":"hhauth-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"http://127.0.0.1:8072/never/hhauth-v1.bin","httpHeaders":{"Range":"bytes=0-"}},{"url":"http://127.0.0.1:8072/auth/hhauth-v1.bin","httpHeaders":%s}]}\n' \
+        "$(stat -c %s "$HH/srv/hhauth-v1.bin")" "$(sha256_of "$HH/srv/hhauth-v1.bin")" "$HH_HEADERS"
+    for f in same cross; do
+        printf '\036{"name":"hh%s-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"http://127.0.0.1:8072/%s/hh%s-v1.bin","httpHeaders":%s}]}\n' \
+            "$f" "$(stat -c %s "$HH/srv/hh$f-v1.bin")" "$(sha256_of "$HH/srv/hh$f-v1.bin")" "$f" "$f" "$HH_HEADERS"
+    done
+    # Without the header fields the server refuses access
+    printf '\036{"name":"hhnoauth-v1.bin","size":%s,"sha256":"%s","contents":[{"url":"http://127.0.0.1:8072/auth/hhnoauth-v1.bin"}]}\n' \
+        "$(stat -c %s "$HH/srv/hhnoauth-v1.bin")" "$(sha256_of "$HH/srv/hhnoauth-v1.bin")"
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$HH/Uapi16Manifest"
+for f in auth same cross noauth; do
+    cat >"$HH/definitions/01-hh$f.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$HH/srv
+ManifestFormat=uapi16
+ManifestPath=file://$HH/Uapi16Manifest
+MatchPattern=hh$f-@v.bin
+
+[Target]
+Type=regular-file
+Path=$HH/target
+MatchPattern=hh$f-@v.bin
+EOF
+done
+mv "$HH/definitions/01-hhnoauth.transfer" "$HH/bad-definitions/"
+
+: >"$HH/requests.log"
+"$SYSUPDATE" --definitions="$HH/definitions" --verify=no update &>"$HH/update.log"
+for f in auth same cross; do
+    cmp "$HH/srv/hh$f-v1.bin" "$HH/target/hh$f-v1.bin"
+done
+grep -F "File 'hhauth-v1.bin' has a source with HTTP header field 'Range' we manage ourselves, ignoring source." "$HH/update.log" >/dev/null
+# The ignored source is never requested
+(! grep -F ' never ' "$HH/requests.log")
+grep -x '8072 auth hhauth-v1.bin Bearer s3cret foo' "$HH/requests.log" >/dev/null
+# Redirects to the same origin keep the header fields…
+grep -x '8072 same hhsame-v1.bin Bearer s3cret foo' "$HH/requests.log" >/dev/null
+grep -x '8072 auth hhsame-v1.bin Bearer s3cret foo' "$HH/requests.log" >/dev/null
+# …but redirects to another origin do not
+grep -x '8072 cross hhcross-v1.bin Bearer s3cret foo' "$HH/requests.log" >/dev/null
+grep -x '8073 open hhcross-v1.bin - -' "$HH/requests.log" >/dev/null
+(! grep -E 's3cret|foo' <(grep '^8073 ' "$HH/requests.log"))
+
+: >"$HH/requests.log"
+(! "$SYSUPDATE" --definitions="$HH/bad-definitions" --verify=no update)
+test ! -e "$HH/target/hhnoauth-v1.bin"
+grep -x '8072 auth hhnoauth-v1.bin - -' "$HH/requests.log" >/dev/null
+
+PULL=/usr/lib/systemd/systemd-pull
+
+# systemd-pull reads the header fields in HTTP's own format (one "Name: value" line each) from a file (or
+# from a file descriptor passed in via the socket activation protocol, which is how sysupdate does it)
+printf 'Authorization: Bearer s3cret\r\nX-Test:   foo \n\n' >"$HH/headers"
+: >"$HH/requests.log"
+"$PULL" raw --verify=no --direct --http-headers="$HH/headers" http://127.0.0.1:8072/cross/hhauth-v1.bin "$HH/pulled.bin"
+cmp "$HH/srv/hhauth-v1.bin" "$HH/pulled.bin"
+grep -x '8072 cross hhauth-v1.bin Bearer s3cret foo' "$HH/requests.log" >/dev/null
+grep -x '8073 open hhauth-v1.bin - -' "$HH/requests.log" >/dev/null
+printf 'Host: example.com\n' >"$HH/bad-headers"
+(! "$PULL" raw --verify=no --direct --http-headers="$HH/bad-headers" http://127.0.0.1:8072/auth/hhauth-v1.bin "$HH/pulled2.bin") |& \
+    grep -F "HTTP header field 'Host' is managed by systemd-pull itself, refusing." >/dev/null
+printf 'X-Foo: a\nx-foo: b\n' >"$HH/bad-headers"
+(! "$PULL" raw --verify=no --direct --http-headers="$HH/bad-headers" http://127.0.0.1:8072/auth/hhauth-v1.bin "$HH/pulled2.bin") |& \
+    grep -F "contain duplicate fields" >/dev/null
+test ! -e "$HH/pulled2.bin"
+
+# systemd-pull always follows redirects itself, also if there are no header fields to send…
+: >"$HH/requests.log"
+"$PULL" raw --verify=no --direct http://127.0.0.1:8072/hop/hhauth-v1.bin "$HH/pulled3.bin"
+cmp "$HH/srv/hhauth-v1.bin" "$HH/pulled3.bin"
+grep -x '8072 hop hhauth-v1.bin - -' "$HH/requests.log" >/dev/null
+grep -x '8073 open hhauth-v1.bin - -' "$HH/requests.log" >/dev/null
+# …and gives up eventually
+(! "$PULL" raw --verify=no --direct http://127.0.0.1:8072/loop/hhauth-v1.bin "$HH/pulled4.bin") |& \
+    grep -F "Too many HTTP redirects" >/dev/null
+
+systemctl stop test-72-http-a.service test-72-http-b.service
+
+# UAPI.16 manifests carry their signature inline, which is verified against the certificates in the VOA
+# hierarchy (role "manifest", context "sysupdate") if verification is enabled
+if command -v openssl >/dev/null; then
+    VOA_OS="$(. /etc/os-release; echo "${ID:-linux}")"
+    VOA_DIR="/run/voa/$VOA_OS/manifest/sysupdate/x509"
+    S="$WORKDIR/uapi16/signed"
+    mkdir -p "$S/payload" "$S/target" "$S/definitions"
+    head -c 2000 /dev/urandom >"$S/payload/signed-v1.bin"
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$S/good.key" -out "$S/good.crt" -subj /CN=good -days 2 2>/dev/null
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$S/other.key" -out "$S/other.crt" -subj /CN=other -days 2 2>/dev/null
+    systemd-manifest make --private-key="$S/good.key" --certificate="$S/good.crt" "$S/payload" >"$S/Uapi16Manifest"
+    systemd-manifest make "$S/payload" >"$S/Unsigned.Uapi16Manifest"
+    cat >"$S/definitions/signed.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$S/payload
+ManifestFormat=uapi16
+ManifestPath=file://$S/Uapi16Manifest
+MatchPattern=signed-@v.bin
+
+[Target]
+Type=regular-file
+Path=$S/target
+MatchPattern=signed-@v.bin
+EOF
+    sed "s|^ManifestPath=.*|ManifestPath=file://$S/Unsigned.Uapi16Manifest|" "$S/definitions/signed.transfer" >"$S/unsigned.transfer"
+
+    # No certificates installed: refused
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    # Only a different certificate installed: refused
+    mkdir -p "$VOA_DIR"
+    cp "$S/other.crt" "$VOA_DIR/test-72-other-certificate.pem"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
+    # The right certificate in a different VOA context: refused
+    mkdir -p "/run/voa/$VOA_OS/manifest/default/x509"
+    cp "$S/good.crt" "/run/voa/$VOA_OS/manifest/default/x509/test-72-good-certificate.pem"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
+    rm -r "/run/voa/$VOA_OS/manifest/default"
+    # The right certificate installed too, but masked: refused
+    cp "$S/good.crt" "$VOA_DIR/test-72-good-certificate.pem"
+    mkdir -p "/etc/voa/$VOA_OS/manifest/sysupdate/x509"
+    ln -s /dev/null "/etc/voa/$VOA_OS/manifest/sysupdate/x509/test-72-good-certificate.pem"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
+    rm -r "/etc/voa/$VOA_OS/manifest"
+    # Not masked anymore: works
+    "$SYSUPDATE" --definitions="$S/definitions" update
+    cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    # systemd-manifest can check against the same certificates
+    systemd-manifest verify --voa-context=sysupdate --field=size,hash "$S/payload" "$S/Uapi16Manifest"
+    (! systemd-manifest verify --field=size,hash "$S/payload" "$S/Uapi16Manifest")
+    # An unsigned manifest is refused, unless verification is turned off
+    rm "$S/target/signed-v1.bin"
+    mv "$S/unsigned.transfer" "$S/definitions/signed.transfer"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
+    "$SYSUPDATE" --definitions="$S/definitions" --verify=no update
+    cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    rm -r "/run/voa/$VOA_OS/manifest"
+fi
+
+# The download tools decode strictly with the declared algorithm if one is passed to them
+PULL=/usr/lib/systemd/systemd-pull
+IMPORT=/usr/lib/systemd/systemd-import
+"$PULL" raw --direct --verify=no --compression=gzip "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-gzip.bin"
+cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/pull-gzip.bin"
+"$PULL" raw --direct --verify=no --compression=auto "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-auto.bin"
+cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/pull-auto.bin"
+"$PULL" raw --direct --verify=no --compression=none "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-none.bin"
+cmp "$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-none.bin"
+(! "$PULL" raw --direct --verify=no --compression=xz "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-xz.bin")
+(! "$PULL" raw --direct --verify=no --compression=foobar "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-foobar.bin")
+"$IMPORT" raw --direct --compression=gzip - "$WORKDIR/uapi16/import-gzip.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz"
+cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/import-gzip.bin"
+(! "$IMPORT" raw --direct --compression=xz - "$WORKDIR/uapi16/import-xz.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz")
+
+# … and optionally verify the decoded data
+"$PULL" raw --direct --verify=no --compression=gzip --verify-decoded="$(sha256_of "$WORKDIR/uapi16/remote-v1.bin")" \
+        "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-decoded.bin"
+cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/pull-decoded.bin"
+(! "$PULL" raw --direct --verify=no --compression=gzip --verify-decoded="$(sha256_of "$WORKDIR/uapi16/alt-v1.bin")" \
+        "file://$WORKDIR/uapi16/remote/remote-v1.bin.gz" "$WORKDIR/uapi16/pull-decoded-bad.bin")
+"$IMPORT" raw --direct --compression=gzip --verify-decoded="$(sha256_of "$WORKDIR/uapi16/remote-v1.bin")" \
+        - "$WORKDIR/uapi16/import-decoded.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz"
+cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/import-decoded.bin"
+(! "$IMPORT" raw --direct --compression=gzip --verify-decoded="$(sha256_of "$WORKDIR/uapi16/alt-v1.bin")" \
+        - "$WORKDIR/uapi16/import-decoded-bad.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz")
+(! "$IMPORT" raw --direct --verify-decoded=foobar - "$WORKDIR/uapi16/import-decoded-invalid.bin" <"$WORKDIR/uapi16/remote-v1.bin")
+
+rm -f "$CONFIGDIR"/01-uapi16-*.transfer
+rm -rf "$WORKDIR/uapi16"
+
+# Check MatchXAttr=: instances restricted to other systems via "user.uapi.match_…" extended attributes are
+# ignored, both when listed in UAPI.16 manifests and when found on disk, and the extended attributes listed
+# in the manifest are applied to the installed instance.
+XM="$WORKDIR/xattr-match"
+rm -rf "$XM"
+mkdir -p "$XM/definitions" "$XM/definitions-all" "$XM/definitions-target" "$XM/payload/blobs" "$XM/manifest" "$XM/target"
+for v in 1 2 3; do
+    echo "xattr match payload v$v" >"$XM/payload/blobs/xm-v$v.bin"
+done
+XM_MID="$(cat /etc/machine-id)"
+XM_OSID="$(. /etc/os-release; echo "$ID")"
+XM_OTHER=0123456789abcdef0123456789abcdef
+xm_object() {
+    local v="${1:?}" xattrs=""
+
+    [[ -n "${2:-}" ]] && xattrs=",\"extendedAttributes\":{\"user\":{$2}}"
+    printf '\036{"name":"xm-v%s.bin","size":%s,"sha256":"%s","contents":[{"file":"blobs/xm-v%s.bin"}]%s}\n' \
+        "$v" "$(stat -c %s "$XM/payload/blobs/xm-v$v.bin")" "$(sha256_of "$XM/payload/blobs/xm-v$v.bin")" "$v" "$xattrs"
+}
+{
+    # Extended attributes may only be listed if the manifest declares the "user-xattr" feature
+    printf '\036{"mediaType":"application/vnd.uapi.16.manifest","features":["sha256","size","user-xattr"]}\n'
+    # Not restricted in any way
+    xm_object 1
+    # Restricted to two machines, one of which is us, and to our OS. Also carries an unrelated attribute.
+    xm_object 2 "$(printf '"uapi.match_machine_id":{"base64":"%s"},"uapi.match_os_id":{"text":"%s"},"foo":{"text":"bar"}' \
+        "$(printf '%s\0%s\0' "$XM_OTHER" "$XM_MID" | base64 -w0)" "$XM_OSID")"
+    # Restricted to some other machine
+    xm_object 3 "$(printf '"uapi.match_machine_id":{"text":"%s"}' "$XM_OTHER")"
+    printf '\036{"mediaType":"application/vnd.uapi.16.trailer"}\n'
+} >"$XM/manifest/Uapi16Manifest"
+for d in definitions definitions-all definitions-target; do
+    cat >"$XM/$d/xm.transfer" <<EOF
+[Source]
+Type=url-file
+Path=file://$XM/payload
+ManifestFormat=uapi16
+ManifestPath=file://$XM/manifest/Uapi16Manifest
+MatchPattern=xm-@v.bin
+
+[Target]
+Type=regular-file
+Path=$XM/target
+MatchPattern=xm-@v.bin
+InstancesMax=1
+EOF
+done
+# MatchXAttr= is enabled by default in the [Source] section, turn it off for "definitions-all"
+cat >>"$XM/definitions-all/xm.transfer" <<EOF
+
+[Source]
+MatchXAttr=no
+EOF
+cat >>"$XM/definitions-target/xm.transfer" <<EOF
+
+[Target]
+MatchXAttr=yes
+EOF
+[[ $("$SYSUPDATE" --definitions="$XM/definitions-all" --verify=no --json=short list | jq -cr '.all') == '["v3","v2","v1"]' ]]
+[[ $("$SYSUPDATE" --definitions="$XM/definitions" --verify=no --json=short list | jq -cr '.all') == '["v2","v1"]' ]]
+"$SYSUPDATE" --definitions="$XM/definitions" --verify=no update
+cmp "$XM/payload/blobs/xm-v2.bin" "$XM/target/xm-v2.bin"
+[[ ! -e "$XM/target/xm-v3.bin" ]]
+# The extended attributes from the manifest have been applied
+[[ "$(getfattr --absolute-names --only-values -n user.foo "$XM/target/xm-v2.bin")" == bar ]]
+[[ "$(getfattr --absolute-names --only-values -n user.uapi.match_os_id "$XM/target/xm-v2.bin")" == "$XM_OSID" ]]
+cmp <(getfattr --absolute-names --only-values -n user.uapi.match_machine_id "$XM/target/xm-v2.bin") <(printf '%s\0%s\0' "$XM_OTHER" "$XM_MID")
+# Installed instances are only filtered if MatchXAttr= is enabled in the [Target] section too (it is off by
+# default there): an installed instance restricted to some other machine is then neither listed nor vacuumed
+echo foreign >"$XM/target/xm-v4.bin"
+setfattr -n user.uapi.match_machine_id -v "$XM_OTHER" "$XM/target/xm-v4.bin"
+[[ $("$SYSUPDATE" --definitions="$XM/definitions-all" --verify=no --offline --json=short list | jq -cr '.all') == '["v4","v2"]' ]]
+[[ $("$SYSUPDATE" --definitions="$XM/definitions" --verify=no --offline --json=short list | jq -cr '.all') == '["v4","v2"]' ]]
+[[ $("$SYSUPDATE" --definitions="$XM/definitions-target" --verify=no --offline --json=short list | jq -cr '.all') == '["v2"]' ]]
+"$SYSUPDATE" --definitions="$XM/definitions-target" --verify=no vacuum
+[[ -e "$XM/target/xm-v2.bin" ]]
+[[ -e "$XM/target/xm-v4.bin" ]]
+rm -rf "$XM"
 
 # Check that malformed manifest hashes are rejected without aborting.
 rm -rf "$WORKDIR/malformed-manifest"
@@ -1529,7 +2012,7 @@ test_zero_fill_partition() {
     local defdir="$WORKDIR/zerofill-defs"
     local backing="$WORKDIR/zerofill-disk.raw"
     local backing_size=4M
-    local -a losetup_args=()
+    local -a losetup_args=() lock=()
     local blockdev source_path
 
     rm -rf "$sigdir" "$defdir" "$backing"
@@ -1543,11 +2026,15 @@ test_zero_fill_partition() {
     if [[ -e /dev/loop-control ]]; then
         blockdev="$(losetup --find --show "${losetup_args[@]}" "$backing")"
         ZEROFILL_LOOP="$blockdev"
+        # Take the udev lock on the block device while repartitioning, so that udev doesn't probe the
+        # partitions of the previous sfdisk invocation while the next one asks the kernel to re-read the
+        # partition table, which would fail with EBUSY then.
+        lock=(udevadm lock --timeout=30 --device="$blockdev")
     else
         blockdev="$backing"
     fi
 
-    sfdisk "$blockdev" <<EOF
+    "${lock[@]}" sfdisk "$blockdev" <<EOF
 label: gpt
 unit: sectors
 
@@ -1556,7 +2043,7 @@ size=64, type=$ptype_uuid, name=_empty
 EOF
 
     if [[ "$in_use" == yes ]]; then
-        sfdisk --append "$blockdev" <<EOF
+        "${lock[@]}" sfdisk --append "$blockdev" <<EOF
 size=16384, type=0fc63daf-8483-4772-8e79-3d69d8477de4, name=mounted
 EOF
         udevadm wait --timeout=30 --settle "${blockdev}p3"
@@ -1663,19 +2150,24 @@ test_zero_fill() {
     fi
 }
 
+gpg_has_working_merge_only() {
+    # Older gpg accepts embedded keys missing from the keyring despite merge-only with --auto-key-import.
+    # Fixed in 2.4.8 and 2.5.5.
+    systemd-analyze compare-versions "$1" ge 2.4.8 &&
+        { systemd-analyze compare-versions "$1" lt 2.5 ||
+          systemd-analyze compare-versions "$1" ge 2.5.5; }
+}
+
 test_signature_verification() {
     if ! command -v gpg >/dev/null; then
         echo "gpg not available, skipping signature verification test"
         return 0
     fi
 
-    # Checking for --auto-key-import is not enough because the merge-only/import-clean guarantee we rely on
-    # only works correctly with gpg 2.4
-    local gpg_version gpg_rest
+    local gpg_version
     gpg_version="$(gpg --version | sed -n '1p' | awk '{print $NF}')"
-    gpg_rest="${gpg_version#*.}"
-    if [ "${gpg_version%%.*}" -lt 2 ] || { [ "${gpg_version%%.*}" -eq 2 ] && [ "${gpg_rest%%.*}" -lt 4 ]; }; then
-        echo "gpg $gpg_version too old (need >= 2.4), skipping signature verification test"
+    if ! gpg_has_working_merge_only "$gpg_version"; then
+        echo "gpg $gpg_version has broken merge-only support, skipping signature verification test"
         return 0
     fi
 
@@ -1788,11 +2280,10 @@ test_signature_keyring_overlay() (
         exit 0
     fi
 
-    local gpg_version gpg_rest
+    local gpg_version
     gpg_version="$(gpg --version | sed -n '1p' | awk '{print $NF}')"
-    gpg_rest="${gpg_version#*.}"
-    if [ "${gpg_version%%.*}" -lt 2 ] || { [ "${gpg_version%%.*}" -eq 2 ] && [ "${gpg_rest%%.*}" -lt 4 ]; }; then
-        echo "gpg $gpg_version too old (need >= 2.4), skipping signature overlay test"
+    if ! gpg_has_working_merge_only "$gpg_version"; then
+        echo "gpg $gpg_version has broken merge-only support, skipping signature overlay test"
         exit 0
     fi
 

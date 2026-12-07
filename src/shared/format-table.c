@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <ctype.h>
 #include <unistd.h>
 
 #include "sd-id128.h"
@@ -1710,7 +1709,7 @@ static const char* table_data_format(
 
                         char *q = d->formatted;
                         for (const char *p = s; *p; p++)
-                                *(q++) = (char) toupper((unsigned char) *p);
+                                *(q++) = ascii_toupper(*p);
 
                         if (d->type == TABLE_FIELD)
                                 *(q++) = ':';
@@ -2725,7 +2724,9 @@ int table_print_full(Table *t, FILE *f, bool flush) {
 int table_print_or_warn(Table *t) {
         int r;
 
-        r = table_print(t);
+        /* Flush, so that the table is not reordered with log messages written to stderr afterwards, if both
+         * end up in the same place (e.g. the pager). */
+        r = table_print_full(t, /* f= */ NULL, /* flush= */ true);
         if (r < 0)
                 return table_log_print_error(r);
         return 0;

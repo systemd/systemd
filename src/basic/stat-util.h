@@ -90,12 +90,21 @@ static inline int inode_same(const char *filea, const char *fileb, int flags) {
 static inline int fd_inode_same(int fda, int fdb) {
         return inode_same_at(fda, /* filea= */ NULL, fdb, /* fileb= */ NULL, AT_EMPTY_PATH);
 }
+int fd_is_dev_null(int fd);
 
 /* The .f_type field of struct statfs is really weird defined on
  * different archs. Let's give its type a name. */
 typedef typeof_field(struct statfs, f_type) statfs_f_type_t;
 
 bool is_fs_type(const struct statfs *s, statfs_f_type_t magic_value) _pure_;
+bool _is_fs_types(const struct statfs *s, const statfs_f_type_t magic_values[], size_t n_magic_values) _pure_;
+/* Checks whether the file system matches any of the listed magic values. The values are converted to
+ * statfs_f_type_t at the call site, the same way they are when passed to is_fs_type(). */
+#define is_fs_types(s, first, ...)                                      \
+        _is_fs_types(                                                   \
+                        (s),                                            \
+                        (const statfs_f_type_t[]) { first, __VA_ARGS__ }, \
+                        1 + ELEMENTSOF(((const statfs_f_type_t[]) { __VA_ARGS__ })))
 int is_fs_type_at(int dir_fd, const char *path, statfs_f_type_t magic_value);
 static inline int fd_is_fs_type(int fd, statfs_f_type_t magic_value) {
         return is_fs_type_at(fd, /* path= */ NULL, magic_value);
@@ -106,12 +115,14 @@ static inline int path_is_fs_type(const char *path, statfs_f_type_t magic_value)
 
 bool is_temporary_fs(const struct statfs *s) _pure_;
 bool is_network_fs(const struct statfs *s) _pure_;
+bool is_regular_fs(const struct statfs *s) _pure_;
 
 int fd_is_temporary_fs(int fd);
 int fd_is_network_fs(int fd);
+int fd_is_regular_fs(int fd);
+int fd_verify_regular_fs(int fd);
 
 int path_is_temporary_fs(const char *path);
-int path_is_network_fs(const char *path);
 
 /* Because statfs.t_type can be int on some architectures, we have to cast
  * the const magic to the type, otherwise the compiler warns about
@@ -165,6 +176,11 @@ static inline bool inode_type_can_hardlink(mode_t m) {
          * inode types except for directories (and those weird misc fds such as eventfds() that have no inode
          * type). */
         return IN_SET(m & S_IFMT, S_IFSOCK, S_IFLNK, S_IFREG, S_IFBLK, S_IFCHR, S_IFIFO);
+}
+
+static inline bool mode_has_negative_permissions(mode_t m) {
+        /* The group class lacks a permission the other class has. */
+        return (m & S_IRWXO) & ~((m & S_IRWXG) >> 3);
 }
 
 int vfs_free_bytes(int fd, uint64_t *ret);

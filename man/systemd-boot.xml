@@ -456,6 +456,18 @@
       <citerefentry><refentrytitle>systemd-confext</refentrytitle><manvolnum>8</manvolnum></citerefentry>
       for details on configuration extension images. The generated <command>cpio</command> archive is
       measured into TPM PCR 12 (if a TPM is present).</para></listitem>
+
+      <listitem><para>Files with the <filename>.addon.efi</filename> suffix are not packed into a
+      <command>cpio</command> archive. Instead, each of them is passed to the UKI as a separate
+      <constant>LoadFile2</constant> object, see the
+      <ulink url="https://systemd.io/BOOT_LOADER_INTERFACE">Boot Loader Interface</ulink>. The
+      <command>systemd-stub</command> UEFI stub embedded in the UKI will then load, verify and measure them
+      like any other addon, allowing to pass additional kernel command line parameters,
+      DeviceTree blobs, initrds and microcode updates specific to this entry. This means the same UKI may be
+      shared by multiple entries, each with its own set of addons. See
+      <citerefentry><refentrytitle>systemd-stub</refentrytitle><manvolnum>7</manvolnum></citerefentry> for
+      details on addons. This is only supported for entries using the <literal>uki</literal> key, not for
+      <literal>uki-url</literal>.</para></listitem>
     </itemizedlist>
 
     <para>When the booted kernel is a UKI, the <command>systemd-stub</command> UEFI stub embedded in it will
@@ -474,7 +486,45 @@ machine-id  6a9857a393724b7a981ebb5b8495b9ea
 uki         /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/img.efi
 extra       /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/foo.cred
 extra       /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/bar.sysext.raw
-extra       /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/baz.confext.raw</programlisting>
+extra       /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/baz.confext.raw
+extra       /6a9857a393724b7a981ebb5b8495b9ea/1.2.3/debug.addon.efi</programlisting>
+  </refsect1>
+
+  <refsect1>
+    <title>Invoking EFI Binaries via <varname>BootNext</varname></title>
+
+    <para>In addition to the keys defined by the <ulink
+    url="https://uapi-group.org/specifications/specs/boot_loader_specification">UAPI.1 Boot Loader
+    Specification</ulink>, <command>systemd-boot</command> supports an <literal>efi-next-boot</literal> key
+    in Type #1 boot loader entries. It takes a path to an EFI binary, relative to the root of the file
+    system containing the entry snippet, similar to the <literal>efi</literal> key. However, instead of
+    chainloading the binary directly, <command>systemd-boot</command> will look for a firmware boot option
+    (i.e. a <varname>Boot<replaceable>XXXX</replaceable></varname> EFI variable) referencing the same file on
+    the same partition, set the <varname>BootNext</varname> EFI variable to it, and reboot the system. The
+    firmware will then invoke the EFI binary directly. If no matching firmware boot option exists yet,
+    <command>systemd-boot</command> will overwrite a firmware boot option it created earlier, or create a new
+    one if there is none. Firmware boot options created this way carry a description consisting of the
+    <literal>[Next] </literal> prefix followed by the entry title, by which they are recognized. They are
+    marked hidden (i.e. they have the <constant>LOAD_OPTION_HIDDEN</constant> attribute set) and not added to
+    <varname>BootOrder</varname>, as they are only intended to be used via
+    <varname>BootNext</varname>.</para>
+
+    <para>This is useful for operating systems that bind their disk encryption keys to TPM PCR 4 (which
+    covers all EFI binaries invoked during boot, including <command>systemd-boot</command> itself), as it
+    ensures the PCR state they see does not change whenever <command>systemd-boot</command> is updated.
+    If the <literal>options</literal> key is used, the specified options are stored as optional data in the
+    firmware boot option, which the firmware passes to the binary as load options, and only an active
+    firmware boot option with matching optional data is reused. If it is not used, any active firmware boot
+    option referencing the file is reused regardless of its optional data, except for ones created by
+    <command>systemd-boot</command> itself, which are only reused if they carry no optional data. If
+    setting up the firmware boot option fails, the binary is chainloaded directly, as a fallback.</para>
+
+    <para>Example:</para>
+
+    <programlisting>title Some Other OS
+efi-next-boot /EFI/someotheros/loader.efi</programlisting>
+
+    <xi:include href="version-info.xml" xpointer="v263"/>
   </refsect1>
 
   <refsect1>

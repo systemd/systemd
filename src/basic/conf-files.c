@@ -108,17 +108,17 @@ static int conf_file_prefix_root(ConfFile *c, const char *root, ConfFilesFlags f
 
         int log_level = conf_files_log_level(flags);
 
-        r = chaseat_prefix_root(c->result, root, &p);
+        r = chaseat_make_absolute(c->result, root, &p);
         if (r < 0)
                 return log_full_errno(log_level, r, "Failed to prefix '%s' with root '%s': %m", c->result, root);
         free_and_replace(c->result, p);
 
-        r = chaseat_prefix_root(c->resolved_path, root, &p);
+        r = chaseat_make_absolute(c->resolved_path, root, &p);
         if (r < 0)
                 return log_full_errno(log_level, r, "Failed to prefix '%s' with root '%s': %m", c->resolved_path, root);
         free_and_replace(c->resolved_path, p);
 
-        /* Do not use chaseat_prefix_root(), as it is for the result of chaseat(), but the path is not chased. */
+        /* An absolute c->original_path refers to root, so it still needs the root prefix. */
         p = path_join(empty_to_root(root), skip_leading_slash(c->original_path));
         if (!p)
                 return log_oom_full(log_level);
@@ -548,7 +548,7 @@ static int copy_and_sort_files_from_hashmap(
                 else if (root && !FLAGS_SET(flags, CONF_FILES_DONT_PREFIX_ROOT)) {
                         _cleanup_free_ char *p = NULL;
 
-                        r = chaseat_prefix_root(c->result, root, &p);
+                        r = chaseat_make_absolute(c->result, root, &p);
                         if (r < 0)
                                 return log_full_errno(log_level, r, "Failed to prefix '%s' with root '%s': %m", c->result, root);
 
@@ -760,32 +760,6 @@ int conf_files_list_strv_at(
         return copy_and_sort_files_from_hashmap(fh, suffix, /* root= */ NULL, flags, ret);
 }
 
-int conf_files_list_strv_at_full(
-                const char *suffix,
-                int rfd,
-                ConfFilesFlags flags,
-                const char * const *dirs,
-                ConfFile ***ret_files,
-                size_t *ret_n_files) {
-
-        _cleanup_hashmap_free_ Hashmap *fh = NULL;
-        _cleanup_free_ char *root = NULL;
-        int r;
-
-        assert(wildcard_fd_is_valid(rfd));
-        assert(ret_files);
-        assert(ret_n_files);
-
-        if (DEBUG_LOGGING)
-                (void) fd_get_path(rfd, &root); /* for logging */
-
-        r = conf_files_list_impl(suffix, root, rfd, flags, dirs, /* replacement= */ NULL, &fh, /* ret_inserted= */ NULL);
-        if (r < 0)
-                return r;
-
-        return dump_files(fh, /* root= */ NULL, flags, ret_files, ret_n_files);
-}
-
 int conf_files_list(char ***ret, const char *suffix, const char *root, ConfFilesFlags flags, const char *dir) {
         return conf_files_list_strv(ret, suffix, root, flags, STRV_MAKE_CONST(dir));
 }
@@ -796,10 +770,6 @@ int conf_files_list_full(const char *suffix, const char *root, ConfFilesFlags fl
 
 int conf_files_list_at(char ***ret, const char *suffix, int rfd, ConfFilesFlags flags, const char *dir) {
         return conf_files_list_strv_at(ret, suffix, rfd, flags, STRV_MAKE_CONST(dir));
-}
-
-int conf_files_list_at_full(const char *suffix, int rfd, ConfFilesFlags flags, const char *dir, ConfFile ***ret_files, size_t *ret_n_files) {
-        return conf_files_list_strv_at_full(suffix, rfd, flags, STRV_MAKE_CONST(dir), ret_files, ret_n_files);
 }
 
 int conf_files_list_nulstr(char ***ret, const char *suffix, const char *root, ConfFilesFlags flags, const char *dirs) {
@@ -825,31 +795,6 @@ int conf_files_list_nulstr_full(const char *suffix, const char *root, ConfFilesF
                 return log_oom_full(conf_files_log_level(flags));
 
         return conf_files_list_strv_full(suffix, root, flags, (const char**) d, ret_files, ret_n_files);
-}
-
-int conf_files_list_nulstr_at(char ***ret, const char *suffix, int rfd, ConfFilesFlags flags, const char *dirs) {
-        _cleanup_strv_free_ char **d = NULL;
-
-        assert(ret);
-
-        d = strv_split_nulstr(dirs);
-        if (!d)
-                return log_oom_full(conf_files_log_level(flags));
-
-        return conf_files_list_strv_at(ret, suffix, rfd, flags, (const char**) d);
-}
-
-int conf_files_list_nulstr_at_full(const char *suffix, int rfd, ConfFilesFlags flags, const char *dirs, ConfFile ***ret_files, size_t *ret_n_files) {
-        _cleanup_strv_free_ char **d = NULL;
-
-        assert(ret_files);
-        assert(ret_n_files);
-
-        d = strv_split_nulstr(dirs);
-        if (!d)
-                return log_oom_full(conf_files_log_level(flags));
-
-        return conf_files_list_strv_at_full(suffix, rfd, flags, (const char**) d, ret_files, ret_n_files);
 }
 
 int conf_files_list_with_replacement(
@@ -880,7 +825,7 @@ int conf_files_list_with_replacement(
                 return r;
 
         if (c) {
-                r = chaseat_prefix_root(c->result, root_abs, &inserted);
+                r = chaseat_make_absolute(c->result, root_abs, &inserted);
                 if (r < 0)
                         return log_full_errno(conf_files_log_level(flags), r,
                                               "Failed to prefix '%s' with root '%s': %m",
@@ -936,7 +881,7 @@ int conf_file_read(
                 const char *fn,
                 parse_line_t parse_line,
                 void *userdata,
-                bool ignore_enoent,
+                ConfFileReadFlags flags,
                 bool *invalid_config) {
 
         _cleanup_fclose_ FILE *_f = NULL;
@@ -974,7 +919,7 @@ int conf_file_read(
                 }
         }
 
-        if (r == -ENOENT && ignore_enoent) {
+        if (r == -ENOENT && FLAGS_SET(flags, CONF_FILE_READ_IGNORE_ENOENT)) {
                 log_debug_errno(r, "Failed to open \"%s\", ignoring: %m", fn);
                 return 0; /* No error, but nothing happened. */
         }
@@ -996,7 +941,8 @@ int conf_file_read(
 
                 v++;
 
-                if (IN_SET(line[0], 0, '#'))
+                if (IN_SET(line[0], 0, '#') ||
+                    (line[0] == ';' && FLAGS_SET(flags, CONF_FILE_READ_SEMICOLON_COMMENTS)))
                         continue;
 
                 k = parse_line(fn, v, line, invalid_config ? &invalid_line : NULL, userdata);

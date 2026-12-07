@@ -1126,7 +1126,7 @@ static int mount_in_namespace_legacy(
 
                 _cleanup_close_ int dest_fd = -EBADF;
                 _cleanup_free_ char *dest_fn = NULL;
-                r = chase(dest, /* root= */ NULL, CHASE_PARENT|CHASE_EXTRACT_FILENAME|((flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) ? CHASE_MKDIR_0755 : 0), &dest_fn, &dest_fd);
+                r = chase(dest, /* root= */ NULL, CHASE_PARENT|CHASE_EXTRACT_FILENAME_HARDER|((flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) ? CHASE_MKDIR_0755 : 0), &dest_fn, &dest_fd);
                 if (r < 0)
                         log_debug_errno(r, "Failed to pin parent directory of mount '%s', ignoring: %m", dest);
                 else if (flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) {
@@ -1316,7 +1316,7 @@ static int mount_in_namespace(
 
                 _cleanup_close_ int dest_fd = -EBADF;
                 _cleanup_free_ char *dest_fn = NULL;
-                r = chase(dest, /* root= */ NULL, CHASE_PARENT|CHASE_EXTRACT_FILENAME|((flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) ? CHASE_MKDIR_0755 : 0), &dest_fn, &dest_fd);
+                r = chase(dest, /* root= */ NULL, CHASE_PARENT|CHASE_EXTRACT_FILENAME_HARDER|((flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) ? CHASE_MKDIR_0755 : 0), &dest_fn, &dest_fd);
                 if (r < 0)
                         report_errno_and_exit(errno_pipe_fd[1], r);
 
@@ -1984,20 +1984,6 @@ int make_mount_point_inode_from_path(const char *source, const char *dest, mode_
                 return -errno;
 
         return make_mount_point_inode_from_mode(AT_FDCWD, dest, st.st_mode, access_mode);
-}
-
-int trigger_automount_at(int dir_fd, const char *path) {
-        _cleanup_free_ char *nested = NULL;
-
-        assert(dir_fd >= 0 || dir_fd == AT_FDCWD);
-
-        nested = path_join(path, "a");
-        if (!nested)
-                return -ENOMEM;
-
-        (void) faccessat(dir_fd, nested, F_OK, 0);
-
-        return 0;
 }
 
 unsigned long credentials_fs_mount_flags(bool ro) {

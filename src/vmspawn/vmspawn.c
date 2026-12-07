@@ -69,6 +69,7 @@
 #include "pidref.h"
 #include "polkit-agent.h"
 #include "pretty-print.h"
+#include "proc-cmdline.h"
 #include "process-util.h"
 #include "ptybroker-client.h"
 #include "ptyfwd.h"
@@ -79,6 +80,7 @@
 #include "signal-util.h"
 #include "snapshot-util.h"
 #include "socket-util.h"
+#include "ssh-util.h"
 #include "stat-util.h"
 #include "stdio-util.h"
 #include "string-table.h"
@@ -173,6 +175,7 @@ static RuntimeMountContext arg_runtime_mounts = {};
 static char *arg_firmware = NULL;
 static Firmware arg_firmware_type = _FIRMWARE_INVALID;
 static bool arg_firmware_describe = false;
+static bool arg_firmware_list = false;
 static Set *arg_firmware_features_include = NULL;
 static Set *arg_firmware_features_exclude = NULL;
 static ConfidentialComputing arg_confidential_computing = COCO_NO;
@@ -189,7 +192,7 @@ static ExtraDriveContext arg_extra_drives = {};
 static BindVolumes arg_bind_volumes = {};
 static char *arg_background = NULL;
 static bool arg_pass_ssh_key = true;
-static char *arg_ssh_key_type = NULL;
+static OpenSSHKeyType arg_ssh_key_type = OPENSSH_KEY_TYPE_ED25519;
 static bool arg_discard_disk = true;
 static DiskType arg_image_disk_type = DISK_TYPE_VIRTIO_BLK;
 static struct ether_addr arg_network_provided_mac = {};
@@ -226,7 +229,6 @@ STATIC_DESTRUCTOR_REGISTER(arg_kernel_cmdline_extra, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_extra_drives, extra_drive_context_done);
 STATIC_DESTRUCTOR_REGISTER(arg_bind_volumes, bind_volumes_done);
 STATIC_DESTRUCTOR_REGISTER(arg_background, freep);
-STATIC_DESTRUCTOR_REGISTER(arg_ssh_key_type, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_smbios11, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_tpm_state_path, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_efi_nvram_template, freep);
@@ -240,7 +242,7 @@ COMMAND(
         "systemd-vmspawn\0",
         "Spawn a command or OS in a virtual machine.",
         .argspec = "[ARGUMENTS…]\0",
-        .man_pages = "systemd-vmspawn(1)\0",
+        .man_page = "systemd-vmspawn(1)",
         .pager_flags = &arg_pager_flags,
         .flags = COMMAND_EXPERIMENTAL,
 );
@@ -534,32 +536,26 @@ static int parse_argv(int argc, char *argv[]) {
                         if (isempty(opts.arg) || streq(opts.arg, "auto")) {
                                 arg_firmware = mfree(arg_firmware);
                                 arg_firmware_type = _FIRMWARE_INVALID;
-                                arg_firmware_describe = false;
+                                arg_firmware_describe = arg_firmware_list = false;
                                 break;
                         }
 
+                        /* "list" and "describe" are handled after argument parsing so that the options
+                         * that narrow down the firmware search are taken into account. Both only look
+                         * for UEFI firmware. */
                         if (streq(opts.arg, "list")) {
-                                _cleanup_strv_free_ char **l = NULL;
-
-                                r = list_ovmf_config(&l);
-                                if (r < 0)
-                                        return log_error_errno(r, "Failed to list firmwares: %m");
-
-                                bool nl = false;
-                                fputstrv(stdout, l, "\n", &nl);
-                                if (nl)
-                                        putchar('\n');
-
-                                return 0;
+                                arg_firmware = mfree(arg_firmware);
+                                arg_firmware_type = FIRMWARE_UEFI;
+                                arg_firmware_describe = false;
+                                arg_firmware_list = true;
+                                break;
                         }
 
                         if (streq(opts.arg, "describe")) {
-                                /* Handled after argument parsing so that --firmware-features= is
-                                 * taken into account. */
                                 arg_firmware = mfree(arg_firmware);
-                                /* We only look for UEFI firmware when "describe" is specified. */
                                 arg_firmware_type = FIRMWARE_UEFI;
                                 arg_firmware_describe = true;
+                                arg_firmware_list = false;
                                 break;
                         }
 
@@ -567,7 +563,7 @@ static int parse_argv(int argc, char *argv[]) {
                         if (f >= 0) {
                                 arg_firmware = mfree(arg_firmware);
                                 arg_firmware_type = f;
-                                arg_firmware_describe = false;
+                                arg_firmware_describe = arg_firmware_list = false;
                                 break;
                         }
 
@@ -581,7 +577,7 @@ static int parse_argv(int argc, char *argv[]) {
                                 return r;
 
                         arg_firmware_type = FIRMWARE_UEFI;
-                        arg_firmware_describe = false;
+                        arg_firmware_describe = arg_firmware_list = false;
                         break;
                 }
 
@@ -877,16 +873,13 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("ssh-key-type", "TYPE", "Choose what type of SSH key to pass"):
                         if (isempty(opts.arg)) {
-                                arg_ssh_key_type = mfree(arg_ssh_key_type);
+                                arg_ssh_key_type = OPENSSH_KEY_TYPE_ED25519;
                                 break;
                         }
 
-                        if (!string_is_safe(opts.arg, STRING_ALLOW_GLOBS))
+                        arg_ssh_key_type = openssh_key_keygen_type_from_string(opts.arg);
+                        if (arg_ssh_key_type < 0)
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid value for --ssh-key-type=: %s", opts.arg);
-
-                        r = free_and_strdup_warn(&arg_ssh_key_type, opts.arg);
-                        if (r < 0)
-                                return r;
                         break;
 
                 OPTION_GROUP("Input/Output"): {}
@@ -1612,28 +1605,36 @@ static int cmdline_add_smbios11(char ***cmdline, int smbios_dir_fd, const char *
         return 0;
 }
 
+static int cmdline_add_smbios1(char ***cmdline) {
+        assert(cmdline);
+
+        if (!smbios_supported())
+                return 0;
+
+        /* Make ourselves identifiable to the VM payload via the SMBIOS Type #1 "System Information"
+         * structure, similar to what OpenStack Nova or RHV do. We leave the manufacturer ("QEMU") and
+         * the product name (e.g. "Standard PC (Q35 + ICH9, 2009)" or "KVM Virtual Machine") at QEMU's
+         * defaults though, since payloads (including systemd-detect-virt) look at these to recognize QEMU
+         * and KVM. Instead, we only set the family field, which QEMU leaves empty by default, and which
+         * the guest kernel exposes in /sys/class/dmi/id/product_family. */
+        if (strv_extend_many(cmdline, "-smbios", "type=1,family=systemd-vmspawn") < 0)
+                return log_oom();
+
+        return 0;
+}
+
 static int start_tpm(
                 const char *swtpm,
                 const char *runtime_dir,
-                const char *sd_socket_activate,
-                char **ret_listen_address,
+                int *ret_fd,
                 PidRef *ret_pidref) {
 
         int r;
 
         assert(swtpm);
         assert(runtime_dir);
-        assert(sd_socket_activate);
-
-        _cleanup_free_ char *listen_address = path_join(runtime_dir, "tpm.sock");
-        if (!listen_address)
-                return log_oom();
-
-        /* Validate socket path length up front instead of a failure in swtpm */
-        union sockaddr_union sa;
-        r = sockaddr_un_set_path(&sa.un, listen_address);
-        if (r < 0)
-                return log_error_errno(r, "TPM socket path '%s' is too long: %m", listen_address);
+        assert(ret_fd);
+        assert(ret_pidref);
 
         _cleanup_free_ char *transient_state_dir = NULL;
         const char *state_dir;
@@ -1655,8 +1656,12 @@ static int start_tpm(
         if (r < 0)
                 return r;
 
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair) < 0)
+                return log_error_errno(errno, "Failed to create TPM socketpair: %m");
+
         _cleanup_strv_free_ char **argv = NULL;
-        argv = strv_new(sd_socket_activate, "--listen", listen_address, swtpm, "socket", "--tpm2", "--tpmstate");
+        argv = strv_new(swtpm, "socket", "--tpm2", "--tpmstate");
         if (!argv)
                 return log_oom();
 
@@ -1664,16 +1669,26 @@ static int start_tpm(
         if (r < 0)
                 return log_oom();
 
-        r = strv_extend_many(&argv, "--ctrl", "type=unixio,fd=3");
+        r = strv_extend_many(&argv, "--ctrl", "type=unixio,clientfd=3");
         if (r < 0)
                 return log_oom();
 
-        r = fork_notify(argv, /* child_handler= */ NULL, /* child_userdata= */ NULL, ret_pidref);
+        r = pidref_safe_fork_full(
+                        "(swtpm)",
+                        (const int[3]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
+                        (int[]) { pair[0] }, 1,
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG|FORK_REARRANGE_STDIO|FORK_PACK_FDS|FORK_CLOEXEC_OFF,
+                        ret_pidref);
         if (r < 0)
                 return r;
+        if (r == 0) {
+                /* Child */
+                execv(argv[0], argv);
+                log_error_errno(errno, "Failed to execute '%s': %m", argv[0]);
+                _exit(EXIT_FAILURE);
+        }
 
-        if (ret_listen_address)
-                *ret_listen_address = TAKE_PTR(listen_address);
+        *ret_fd = TAKE_FD(pair[1]);
 
         return 0;
 }
@@ -1744,13 +1759,14 @@ static int start_virtiofsd(
                 uid_t target_uid,
                 uid_t uid_range,
                 const char *runtime_dir,
-                char **ret_listen_address,
+                int *ret_fd,
                 PidRef *ret_pidref) {
 
         int r;
 
         assert(directory);
         assert(runtime_dir);
+        assert(ret_fd);
 
         _cleanup_free_ char *virtiofsd = NULL;
         r = find_virtiofsd(&virtiofsd);
@@ -1763,20 +1779,27 @@ static int start_virtiofsd(
         if (asprintf(&listen_address, "%s/sock-%"PRIx64, runtime_dir, random_u64()) < 0)
                 return log_oom();
 
-        union sockaddr_union su;
-        r = sockaddr_un_set_path(&su.un, listen_address);
-        if (r < 0)
-                return log_error_errno(r, "Failed to prepare unix socket '%s': %m", listen_address);
-
         _cleanup_close_ int sock = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
         if (sock < 0)
                 return log_error_errno(errno, "Failed to create unix socket: %m");
 
-        if (bind(sock, &su.sa, r) < 0)
-                return log_error_errno(errno, "Failed to bind unix socket to '%s': %m", listen_address);
+        r = bind_unix_path(sock, AT_FDCWD, listen_address);
+        if (r < 0)
+                return log_error_errno(r, "Failed to bind unix socket to '%s': %m", listen_address);
 
         if (listen(sock, SOMAXCONN_DELUXE) < 0)
                 return log_error_errno(errno, "Failed to listen on unix socket '%s': %m", listen_address);
+
+        /* The socket path contains the machine name and doesn't fit into sun_path if the name is long. QEMU
+         * can only connect to paths that fit, so we connect to virtiofsd ourselves and pass the connected
+         * socket to QEMU. */
+        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        if (fd < 0)
+                return log_error_errno(errno, "Failed to create unix socket: %m");
+
+        r = connect_unix_path(fd, AT_FDCWD, listen_address);
+        if (r < 0)
+                return log_error_errno(r, "Failed to connect to unix socket '%s': %m", listen_address);
 
         _cleanup_free_ char *sockstr = NULL;
         if (asprintf(&sockstr, "%i", sock) < 0)
@@ -1875,8 +1898,7 @@ static int start_virtiofsd(
                 _exit(EXIT_FAILURE);
         }
 
-        if (ret_listen_address)
-                *ret_listen_address = TAKE_PTR(listen_address);
+        *ret_fd = TAKE_FD(fd);
 
         return 0;
 }
@@ -1938,6 +1960,21 @@ static int bind_user_setup(
         }
 
         return 0;
+}
+
+static int kernel_cmdline_extra_has_key(const char *key) {
+        assert(key);
+
+        /* Checks whether the extra kernel command line contains the given key, with or without a value. Note
+         * that a single entry might contain multiple words, hence parse the joined command line, just like
+         * the kernel will see it. */
+
+        _cleanup_free_ char *cmdline = strv_join(arg_kernel_cmdline_extra, " ");
+        if (!cmdline)
+                return -ENOMEM;
+
+        _cleanup_free_ char *value = NULL;
+        return cmdline_get_key(cmdline, key, PROC_CMDLINE_VALUE_OPTIONAL, &value);
 }
 
 static int kernel_cmdline_maybe_append_root(void) {
@@ -2056,76 +2093,11 @@ static int merge_initrds(char **ret) {
         if (ofd < 0)
                 return log_error_errno(ofd, "Failed to create regular file %s: %m", merged_initrd);
 
-        STRV_FOREACH(i, arg_initrds) {
-                _cleanup_close_ int ifd = -EBADF;
-                off_t off, to_seek;
-
-                off = lseek(ofd, 0, SEEK_CUR);
-                if (off < 0)
-                        return log_error_errno(errno, "Failed to get file offset of %s: %m", merged_initrd);
-
-                to_seek = (4 - (off % 4)) % 4;
-
-                /* seek to assure 4 byte alignment for each initrd */
-                if (to_seek != 0 && lseek(ofd, to_seek, SEEK_CUR) < 0)
-                        return log_error_errno(errno, "Failed to seek %s: %m", merged_initrd);
-
-                ifd = xopenat(AT_FDCWD, *i, O_RDONLY);
-                if (ifd < 0)
-                        return log_error_errno(ifd, "Failed to open %s: %m", *i);
-
-                r = copy_bytes(ifd, ofd, UINT64_MAX, /* copy_flags= */ 0);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to copy bytes from %s to %s: %m", *i, merged_initrd);
-        }
+        r = initrd_concatenate(arg_initrds, ofd);
+        if (r < 0)
+                return log_error_errno(r, "Failed to merge initrds into %s: %m", merged_initrd);
 
         *ret = TAKE_PTR(merged_initrd);
-        return 0;
-}
-
-static int generate_ssh_keypair(const char *key_path, const char *key_type) {
-        _cleanup_free_ char *ssh_keygen = NULL;
-        _cleanup_strv_free_ char **cmdline = NULL;
-        int r;
-
-        assert(key_path);
-
-        r = find_executable("ssh-keygen", &ssh_keygen);
-        if (r < 0)
-                return log_error_errno(r, "Failed to find ssh-keygen: %m");
-
-        cmdline = strv_new(ssh_keygen, "-f", key_path, /* don't encrypt the key */ "-N", "");
-        if (!cmdline)
-                return log_oom();
-
-        if (key_type) {
-                r = strv_extend_many(&cmdline, "-t", key_type);
-                if (r < 0)
-                        return log_oom();
-        }
-
-        if (DEBUG_LOGGING) {
-                _cleanup_free_ char *joined = quote_command_line(cmdline, SHELL_ESCAPE_EMPTY);
-                if (!joined)
-                        return log_oom();
-
-                log_debug("Executing: %s", joined);
-        }
-
-        r = pidref_safe_fork_full(
-                        ssh_keygen,
-                        (int[]) { -EBADF, -EBADF, STDERR_FILENO },
-                        /* except_fds= */ NULL, /* n_except_fds= */ 0,
-                        FORK_WAIT|FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_RLIMIT_NOFILE_SAFE|FORK_REARRANGE_STDIO|FORK_REOPEN_LOG,
-                        /* ret= */ NULL);
-        if (r < 0)
-                return r;
-        if (r == 0) {
-                execv(ssh_keygen, cmdline);
-                log_error_errno(errno, "Failed to execve %s: %m", ssh_keygen);
-                _exit(EXIT_FAILURE);
-        }
-
         return 0;
 }
 
@@ -2741,10 +2713,12 @@ static const char* const coco_firmware_feature_table[_COCO_MAX] = {
 
 DEFINE_PRIVATE_STRING_TABLE_LOOKUP_TO_STRING(coco_firmware_feature, ConfidentialComputing);
 
-static int discover_ovmf_config(OvmfConfig **ret, sd_json_variant **ret_firmware_json) {
+/* Adds what the other options require of the firmware to the requested firmware features, and
+ * returns the matching search flags. */
+static int ovmf_search_criteria(FindOvmfConfigFlags *ret_flags) {
         int r;
 
-        assert(ret);
+        assert(ret_flags);
 
         const char *coco_feature = coco_firmware_feature_to_string(arg_confidential_computing);
         if (coco_feature) {
@@ -2761,17 +2735,56 @@ static int discover_ovmf_config(OvmfConfig **ret, sd_json_variant **ret_firmware
                 }
         }
 
-        FindOvmfConfigFlags flags =
-                arg_confidential_computing != COCO_NO ? FIND_OVMF_STATELESS|FIND_OVMF_REQUIRE_RAW :
-                                                        0;
+        *ret_flags = arg_confidential_computing != COCO_NO ? FIND_OVMF_STATELESS|FIND_OVMF_REQUIRE_RAW : 0;
+        return 0;
+}
 
-        r = find_ovmf_config(arg_firmware_features_include, arg_firmware_features_exclude, flags, ret, ret_firmware_json);
-        if (r == -ENOENT && coco_feature)
-                return log_error_errno(r, "No suitable firmware descriptor found for --coco=%s "
-                                       "(requires stateless firmware in raw format with the '%s' firmware feature). "
-                                       "Install a suitable firmware, select a firmware descriptor with --firmware=, or "
-                                       "opt in with --secure-boot=yes if the installed firmware enforces Secure Boot.",
-                                       confidential_computing_to_string(arg_confidential_computing), coco_feature);
+static int list_firmware(void) {
+        _cleanup_strv_free_ char **l = NULL;
+        FindOvmfConfigFlags flags = 0;
+        int r;
+
+        r = ovmf_search_criteria(&flags);
+        if (r < 0)
+                return r;
+
+        r = list_eligible_ovmf_config(arg_firmware_features_include, arg_firmware_features_exclude, flags,
+                                      &l, /* ret_first= */ NULL, /* ret_first_json= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to list firmwares: %m");
+
+        bool nl = false;
+        fputstrv(stdout, l, "\n", &nl);
+        if (nl)
+                putchar('\n');
+
+        return 0;
+}
+
+/* The coco firmware features only declare that firmware can run in a confidential VM, not that it is a
+ * build whose measurements can be relied upon: generic OVMF builds declare them too, but don't verify the
+ * kernel hashes under SEV-SNP, and carry a TPM driver that may divert measurements away from the RTMRs
+ * under TDX. Since the descriptors can't tell these apart, leave the choice to the user rather than
+ * guessing. */
+static int log_coco_requires_firmware(void) {
+        const char *coco = confidential_computing_to_string(arg_confidential_computing);
+
+        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                               "--coco=%s requires a firmware descriptor selected with --firmware=PATH, "
+                               "as firmware descriptors don't declare whether a firmware build is suitable for attestation. "
+                               "Use --coco=%s --firmware=list to list candidates.",
+                               coco, coco);
+}
+
+static int discover_ovmf_config(OvmfConfig **ret, sd_json_variant **ret_firmware_json) {
+        int r;
+
+        assert(ret);
+
+        if (arg_confidential_computing != COCO_NO)
+                return log_coco_requires_firmware();
+
+        r = find_ovmf_config(arg_firmware_features_include, arg_firmware_features_exclude, /* flags= */ 0, ret, ret_firmware_json);
         if (r < 0)
                 return log_error_errno(r, "Failed to find OVMF config: %m");
 
@@ -2882,6 +2895,11 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                                        arg_firmware ?: ovmf_config->path);
                 }
 
+                bool sb = ovmf_config_has_feature(ovmf_config, "secure-boot");
+                if (set_contains(arg_firmware_features_include, "secure-boot") && !sb)
+                        return log_error_errno(SYNTHETIC_ERRNO(EMEDIUMTYPE),
+                                               "Secure Boot requested, but selected OVMF firmware doesn't support it.");
+
                 if (arg_confidential_computing != COCO_NO) {
                         const char *coco_feature = coco_firmware_feature_to_string(arg_confidential_computing);
 
@@ -2903,12 +2921,15 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                                        "but --coco=%s requires a raw image.",
                                                        ovmf_config->path, ovmf_config_format(ovmf_config),
                                                        confidential_computing_to_string(arg_confidential_computing));
+                        /* Secure Boot keys can't be enrolled at runtime, see ovmf_search_criteria(). */
+                        if (set_contains(arg_firmware_features_include, "secure-boot") &&
+                            !ovmf_config_has_feature(ovmf_config, "enrolled-keys"))
+                                return log_error_errno(SYNTHETIC_ERRNO(EMEDIUMTYPE),
+                                                       "Secure Boot requested, but firmware descriptor '%s' does not declare the 'enrolled-keys' feature, "
+                                                       "which --coco=%s requires as keys cannot be enrolled at runtime in stateless firmware.",
+                                                       arg_firmware ?: ovmf_config->path,
+                                                       confidential_computing_to_string(arg_confidential_computing));
                 }
-
-                bool sb = ovmf_config_has_feature(ovmf_config, "secure-boot");
-                if (set_contains(arg_firmware_features_include, "secure-boot") && !sb)
-                        return log_error_errno(SYNTHETIC_ERRNO(EMEDIUMTYPE),
-                                               "Secure Boot requested, but selected OVMF firmware doesn't support it.");
 
                 log_debug("Using OVMF firmware %s Secure Boot support.", sb ? "with" : "without");
         }
@@ -3290,7 +3311,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         case CONSOLE_READ_ONLY:
                 if (arg_console_mode == CONSOLE_READ_ONLY)
-                        ptyfwd_flags |= PTY_FORWARD_READ_ONLY;
+                        /* Nothing can answer terminal queries in read-only mode, hence do so ourselves */
+                        ptyfwd_flags |= PTY_FORWARD_READ_ONLY|PTY_FORWARD_ANSWER_QUERIES;
 
                 _fallthrough_;
 
@@ -3522,13 +3544,8 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         if (r < 0)
                 return log_error_errno(r, "Failed to mangle scope name: %m");
 
-        _cleanup_free_ char *sd_socket_activate = NULL;
-        r = find_executable("systemd-socket-activate", &sd_socket_activate);
-        if (r < 0)
-                return log_error_errno(r, "Failed to find systemd-socket-activate binary: %m");
-
         if (arg_directory) {
-                _cleanup_free_ char *listen_address = NULL;
+                _cleanup_close_ int virtiofsd_fd = -EBADF;
                 _cleanup_(fork_notify_terminate) PidRef child = PIDREF_NULL;
 
                 if (!GREEDY_REALLOC(children, n_children + 1))
@@ -3555,7 +3572,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 /* target_uid= */ 0,
                                 /* uid_range= */ arg_uid_range,
                                 runtime_dir,
-                                &listen_address,
+                                &virtiofsd_fd,
                                 &child);
                 if (r < 0)
                         return r;
@@ -3576,9 +3593,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return log_oom();
 
                 config.virtiofs.entries[config.virtiofs.n_entries++] = (VirtiofsInfo) {
-                        .id          = TAKE_PTR(id),
-                        .socket_path = TAKE_PTR(listen_address),
-                        .tag         = TAKE_PTR(tag),
+                        .id  = TAKE_PTR(id),
+                        .fd  = TAKE_FD(virtiofsd_fd),
+                        .tag = TAKE_PTR(tag),
                 };
 
                 if (strv_extend(&arg_kernel_cmdline_extra, "root=root rootfstype=virtiofs rw") < 0)
@@ -3589,36 +3606,62 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
          * to avoid stat()'ing each drive twice. */
 
         if (!IN_SET(arg_console_mode, CONSOLE_GUI, CONSOLE_HEADLESS)) {
-                r = strv_prepend(&arg_kernel_cmdline_extra,
-                                 arg_console_transport == CONSOLE_TRANSPORT_SERIAL ?
-                                 "console=" QEMU_SERIAL_CONSOLE_NAME : "console=hvc0");
-                if (r < 0)
-                        return log_oom();
+                const char *tty = arg_console_transport == CONSOLE_TRANSPORT_SERIAL ? QEMU_SERIAL_CONSOLE_NAME : "hvc0";
 
                 /* Propagate the host's $TERM into the VM via the kernel command line. TERM= is
                  * picked up by PID 1 and inherited by services on /dev/console, and
-                 * systemd.tty.term.hvc0= is used by services directly attached to /dev/hvc0 (such
-                 * as serial-getty). While systemd can auto-detect the terminal type via DCS
+                 * systemd.tty.term.<tty>= is used by services directly attached to the console tty
+                 * (such as serial-getty). While systemd can auto-detect the terminal type via DCS
                  * XTGETTCAP, not all terminal emulators implement this, so let's always propagate
-                 * $TERM if we have it. */
-                const char *term = getenv("TERM");
-                if (term_env_valid(term)) {
-                        FOREACH_STRING(tty_key, "systemd.tty.term.hvc0", "TERM") {
-                                _cleanup_free_ char *p = strjoin(tty_key, "=", term);
+                 * $TERM if we have it. If we are not connected to a capable terminal (for example,
+                 * because we are invoked as a service with output going to the journal), pass
+                 * TERM=dumb, just like nspawn does. Except in broker mode: there real terminals
+                 * attach later via ptybrokerd, hence let the guest auto-detect in that case. Don't
+                 * propagate any key the user explicitly configured on the kernel command line. */
+                _cleanup_free_ char *tty_term_key = strjoin("systemd.tty.term.", tty);
+                if (!tty_term_key)
+                        return log_oom();
+
+                const char *term;
+                if (!terminal_is_dumb())
+                        term = getenv("TERM");
+                else if (IN_SET(arg_console_mode, CONSOLE_BROKER, CONSOLE_BROKER_LOG))
+                        term = NULL;
+                else
+                        term = "dumb";
+
+                if (term_env_valid(term))
+                        FOREACH_STRING(key, tty_term_key, "TERM") {
+                                r = kernel_cmdline_extra_has_key(key);
+                                if (r < 0)
+                                        return log_error_errno(r, "Failed to parse extra kernel command line: %m");
+                                if (r > 0) {
+                                        log_debug("%s= explicitly configured on kernel command line, not propagating $TERM.", key);
+                                        continue;
+                                }
+
+                                _cleanup_free_ char *p = strjoin(key, "=", term);
                                 if (!p)
                                         return log_oom();
 
                                 if (strv_consume_prepend(&arg_kernel_cmdline_extra, TAKE_PTR(p)) < 0)
                                         return log_oom();
                         }
-                }
+
+                _cleanup_free_ char *console = strjoin("console=", tty);
+                if (!console)
+                        return log_oom();
+
+                if (strv_consume_prepend(&arg_kernel_cmdline_extra, TAKE_PTR(console)) < 0)
+                        return log_oom();
         }
 
         _cleanup_free_ char *fstab_extra = NULL, *fstab_extra_initrd = NULL;
 
         for (size_t j = 0; j < arg_runtime_mounts.n_mounts; j++) {
                 RuntimeMount *m = arg_runtime_mounts.mounts + j;
-                _cleanup_free_ char *listen_address = NULL, *id = NULL, *tag = NULL;
+                _cleanup_free_ char *id = NULL, *tag = NULL;
+                _cleanup_close_ int virtiofsd_fd = -EBADF;
                 _cleanup_(fork_notify_terminate) PidRef child = PIDREF_NULL;
 
                 if (!GREEDY_REALLOC(children, n_children + 1))
@@ -3630,7 +3673,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                                 /* target_uid= */ m->target_uid,
                                 /* uid_range= */ 1U,
                                 runtime_dir,
-                                &listen_address,
+                                &virtiofsd_fd,
                                 &child);
                 if (r < 0)
                         return r;
@@ -3679,9 +3722,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return log_oom();
 
                 config.virtiofs.entries[config.virtiofs.n_entries++] = (VirtiofsInfo) {
-                        .id          = TAKE_PTR(id),
-                        .socket_path = TAKE_PTR(listen_address),
-                        .tag         = TAKE_PTR(tag),
+                        .id  = TAKE_PTR(id),
+                        .fd  = TAKE_FD(virtiofsd_fd),
+                        .tag = TAKE_PTR(tag),
                 };
         }
 
@@ -3701,6 +3744,10 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         _cleanup_close_ int smbios_dir_fd = mkdtemp_open("/var/tmp/vmspawn-smbios-XXXXXX", /* flags= */ 0, &smbios_dir);
         if (smbios_dir_fd < 0)
                 return log_error_errno(smbios_dir_fd, "Failed to create temporary directory: %m");
+
+        r = cmdline_add_smbios1(&cmdline);
+        if (r < 0)
+                return r;
 
         r = cmdline_add_smbios11(&cmdline, smbios_dir_fd, smbios_dir);
         if (r < 0)
@@ -3739,14 +3786,14 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 }
         }
 
-        _cleanup_free_ char *tpm_socket_address = NULL;
+        _cleanup_close_ int tpm_fd = -EBADF;
         if (swtpm) {
                 _cleanup_(fork_notify_terminate) PidRef child = PIDREF_NULL;
 
                 if (!GREEDY_REALLOC(children, n_children + 1))
                         return log_oom();
 
-                r = start_tpm(swtpm, runtime_dir, sd_socket_activate, &tpm_socket_address, &child);
+                r = start_tpm(swtpm, runtime_dir, &tpm_fd, &child);
                 if (r < 0) {
                         /* only bail if the user asked for a tpm */
                         if (arg_tpm > 0)
@@ -3764,10 +3811,18 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 }
         }
 
-        if (tpm_socket_address) {
+        if (tpm_fd >= 0) {
+                if (!GREEDY_REALLOC(pass_fds, n_pass_fds + 1))
+                        return log_oom();
+
+                pass_fds[n_pass_fds++] = tpm_fd;
+
                 r = qemu_config_section(config_file, "chardev", "chrtpm",
-                                        "backend", "socket",
-                                        "path", tpm_socket_address);
+                                        "backend", "socket");
+                if (r < 0)
+                        return r;
+
+                r = qemu_config_keyf(config_file, "fd", "%d", tpm_fd);
                 if (r < 0)
                         return r;
 
@@ -3829,7 +3884,7 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
 
         if (arg_pass_ssh_key) {
                 _cleanup_free_ char *privkey_path = NULL, *pubkey_path = NULL;
-                const char *key_type = arg_ssh_key_type ?: "ed25519";
+                const char *key_type = openssh_key_keygen_type_to_string(arg_ssh_key_type);
 
                 privkey_path = path_join(runtime_dir, key_type);
                 if (!privkey_path)
@@ -3839,9 +3894,9 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 if (!pubkey_path)
                         return log_oom();
 
-                r = generate_ssh_keypair(privkey_path, key_type);
+                r = openssh_key_generate(privkey_path, arg_ssh_key_type);
                 if (r < 0)
-                        return r;
+                        return log_error_errno(r, "Failed to generate SSH keypair at %s: %m", privkey_path);
 
                 ssh_private_key_path = TAKE_PTR(privkey_path);
                 ssh_public_key_path = TAKE_PTR(pubkey_path);
@@ -4119,6 +4174,10 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         /* Close QEMU's end of the QMP socketpair in the parent. We don't need it anymore. */
         child_pty = safe_close(child_pty);
         bridge_fds[1] = safe_close(bridge_fds[1]);
+
+        /* swtpm exits when every copy of QEMU's end of the TPM socketpair is closed. Close our copy, so that
+         * swtpm exits when QEMU exits. */
+        tpm_fd = safe_close(tpm_fd);
 
         /* In broker mode QEMU has inherited the console backend (slave) fd via the fd set; release our copy
          * so we don't keep the pseudo TTY's backend side pinned open for the VM's entire lifetime. */
@@ -4526,6 +4585,9 @@ static int verify_arguments(void) {
                                        "--grow-image is not supported for qcow2 images, use 'qemu-img resize FILE SIZE'.");
 
         if (arg_confidential_computing != COCO_NO) {
+                if (arg_firmware_type == FIRMWARE_UEFI && !arg_firmware)
+                        return log_coco_requires_firmware();
+
                 /* Confidential computing firmware is stateless, there is no NVRAM to instantiate from a
                  * template or to persist. */
                 if (arg_efi_nvram_template)
@@ -4536,6 +4598,15 @@ static int verify_arguments(void) {
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "An explicit --efi-nvram-state= path cannot be used with --coco=, "
                                                "confidential computing firmware is stateless. Use 'off' or 'auto'.");
+
+                /* A TPM emulated by the host is under the host's control and adds no trust to a confidential
+                 * VM: attestation rests on the launch measurement and the VM's measurement registers, and
+                 * whatever the guest measures into or seals with such a TPM is open to the host. Hence only
+                 * attach one if explicitly requested. */
+                if (arg_tpm > 0)
+                        log_warning("A TPM attached with --tpm=yes is under the host's control and can't be trusted by the confidential VM.");
+                else
+                        arg_tpm = false;
         }
 
         if (arg_confidential_computing == COCO_SEV_SNP) {
@@ -4549,8 +4620,6 @@ static int verify_arguments(void) {
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "--coco=sev-snp can't be used with %s firmware",
                                                firmware_to_string(arg_firmware_type));
-                if (arg_tpm > 0)
-                        log_warning("TPM can't be trusted by the confidential computing guest");
                 /* kernel-hashes=on only covers what QEMU itself loads via -kernel/-initrd/-append.
                  * Without --linux= the kernel and initrd come off disk via OVMF and aren't part
                  * of the launch measurement, leaving the guest unattestable in any meaningful
@@ -4572,8 +4641,6 @@ static int verify_arguments(void) {
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "--coco=tdx can't be used with %s firmware",
                                                firmware_to_string(arg_firmware_type));
-                if (arg_tpm > 0)
-                        log_warning("TPM can't be trusted by the confidential computing guest");
         }
 
         return 0;
@@ -4597,6 +4664,9 @@ static int run(int argc, char *argv[]) {
         r = parse_argv(argc, argv);
         if (r <= 0)
                 return r;
+
+        if (arg_firmware_list)
+                return list_firmware();
 
         if (arg_firmware_describe) {
                 _cleanup_(ovmf_config_freep) OvmfConfig *ovmf_config = NULL;

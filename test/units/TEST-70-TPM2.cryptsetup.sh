@@ -11,7 +11,7 @@ export SYSTEMD_LOG_LEVEL=debug
 cryptsetup_has_token_plugin_support() {
     local plugin_path
 
-    plugin_path="$(cryptsetup --help | sed -nr 's/.*LUKS2 external token plugin path: (.*)\./\1/p')/libcryptsetup-token-systemd-tpm2.so)"
+    plugin_path="$(cryptsetup --help | sed -nr 's/.*LUKS2 external token plugin path: (.*)\./\1/p')/libcryptsetup-token-systemd-tpm2.so"
     cryptsetup --help | grep 'LUKS2 external token plugin support is compiled-in' >/dev/null && [[ -f "$plugin_path" ]]
 }
 
@@ -47,7 +47,8 @@ at_exit() {
     fi
 
     rm -rf /tmp/dditest /tmp/dditest.mnt
-    rm -f /tmp/dditest.raw "${IMAGE:-}" "${PRIMARY:-}" /tmp/passphrase /tmp/pcr.dat /tmp/srk.pub /tmp/srk2.pub
+    rm -f /tmp/dditest.raw "${PRIMARY:-}" /tmp/passphrase /tmp/pcr.dat /tmp/srk.pub /tmp/srk2.pub \
+          /tmp/luksdump.stdout /tmp/luksdump.stderr "${IMAGE:-}"
 }
 
 trap at_exit EXIT
@@ -89,6 +90,17 @@ done
 if cryptsetup_has_token_plugin_support; then
     PIN=123456 systemd-cryptsetup attach test-volume "$IMAGE" - headless=1
     systemd-cryptsetup detach test-volume
+
+    # The plugin's dump callback must preserve cryptsetup's output callback. In particular, the token
+    # details and following sections such as Digests must all remain on stdout.
+    cryptsetup luksDump "$IMAGE" >/tmp/luksdump.stdout 2>/tmp/luksdump.stderr
+    grep '^Tokens:$' /tmp/luksdump.stdout >/dev/null
+    grep 'tpm2-pcr-bank:' /tmp/luksdump.stdout >/dev/null
+    grep '^Digests:$' /tmp/luksdump.stdout >/dev/null
+    if [[ -s /tmp/luksdump.stderr ]]; then
+        cat /tmp/luksdump.stderr
+        false
+    fi
 
     # Check failure with wrong PIN
     for _ in {0..3}; do
@@ -289,5 +301,31 @@ if openssl_supports_kdf SSKDF; then
     rm -f /tmp/unknown1.priv.pem /tmp/unknown1.pem /tmp/unknown2.priv.pem /tmp/unknown2.pem \
           /tmp/unknown-srk.pub /tmp/unknown-srk.ctx /tmp/empty-pcrsig.json
 fi
+
+# Ensure we skip malformed tokens, e.g., ones written by a newer version with unknown crypto.
+# They pass the token plugin's validation but fail parsing, one with EINVAL and one with EUCLEAN.
+# Both come before the good token.
+systemd-cryptenroll --wipe-slot=tpm2 "$IMAGE"
+PASSWORD=passphrase systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-public-key= --tpm2-pcrs=7 "$IMAGE"
+cryptsetup token export --token-id 0 "$IMAGE" >/tmp/good-token.json
+cryptsetup token remove --token-id 0 "$IMAGE"
+# Token 0: PCR public key mask without public key (EINVAL)
+jq 'del(.tpm2_pubkey) + {"tpm2_pubkey_pcrs": [11]}' /tmp/good-token.json >/tmp/bad-token0.json
+cryptsetup token import --json-file=/tmp/bad-token0.json --token-id 0 "$IMAGE"
+# Token 1: incomplete Argon2id parameters (EUCLEAN)
+jq '. + {"tpm2_argon2id_memcost": 1048576}' /tmp/good-token.json >/tmp/bad-token1.json
+cryptsetup token import --json-file=/tmp/bad-token1.json --token-id 1 "$IMAGE"
+# Token 2: unseals successfully
+cryptsetup token import --json-file=/tmp/good-token.json --token-id 2 "$IMAGE"
+
+for mod in 1 0; do
+    SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=$mod \
+        systemd-cryptsetup attach test-volume "$IMAGE" - tpm2-device=auto,headless=1
+    systemd-cryptsetup detach test-volume
+done
+# systemd-cryptenroll iterates over the tokens, too
+systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
+
+rm -f /tmp/good-token.json /tmp/bad-token0.json /tmp/bad-token1.json
 
 rm -f "$IMAGE" "$PRIMARY" /tmp/passphrase /tmp/wrong_passphrase

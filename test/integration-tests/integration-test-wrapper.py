@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,29 @@ FailureAction=exit
 [Service]
 ExecStart=false
 '''
+
+
+SMBIOS_TYPE0 = (
+    struct.pack(
+        '<BBHBBHBBQBBBBBB',
+        0,  # Type 0: BIOS Information
+        24,  # Length of the formatted section
+        0,  # Handle
+        0,  # Vendor string
+        0,  # BIOS version string
+        0xE800,  # BIOS starting address segment
+        0,  # BIOS release date string
+        0,  # BIOS ROM size
+        0x08,  # BIOS characteristics: not supported
+        0,  # BIOS characteristics extension byte 1
+        0x0C,  # BIOS characteristics extension byte 2: TCD/SVVP and UEFI, but not VM
+        0,  # System BIOS major release
+        0,  # System BIOS minor release
+        0,  # Embedded controller major release
+        0,  # Embedded controller minor release
+    )
+    + b'\0\0'
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -528,6 +552,7 @@ def main() -> None:
     parser.add_argument('--skip', action=argparse.BooleanOptionalAction)
     parser.add_argument('--suppress-sync', action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument('--tap', action=argparse.BooleanOptionalAction, default=False)
+    parser.add_argument('--hide-hypervisor', action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument('mkosi_args', nargs='*')
     args = parser.parse_args()
 
@@ -570,11 +595,15 @@ def main() -> None:
     shell = bool(int(os.getenv('TEST_SHELL', '0')))
     summary = Summary.get(args)
 
-    # Keep list in sync with TEST-06-SELINUX.sh
-    if args.name == 'TEST-06-SELINUX' and summary.distribution not in ('centos', 'fedora', 'opensuse'):
-        exit_skip(args.tap, 'Skipping TEST-06-SELINUX, only enabled for CentOS/Fedora/openSUSE')
+    # Whether a human is interactively running this test, e.g. via 'meson test --interactive'.
+    # Both stdin and stdout must be connected to a terminal: meson always captures test stdout
+    # (e.g. to parse TAP output) unless run interactively, and while meson 1.5 and newer also
+    # redirect stdin from /dev/null, older versions, e.g. 1.3.2 as shipped by Ubuntu noble,
+    # inherit it from the invoking terminal, e.g. when run via 'mkosi box', which passes its
+    # own stdin through to the invoked command.
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
 
-    if shell and not sys.stdin.isatty():
+    if shell and not interactive:
         print(
             '--interactive must be passed to meson test to use TEST_SHELL=1',
             file=sys.stderr,
@@ -635,7 +664,7 @@ def main() -> None:
 
     journal_file.unlink(missing_ok=True)
 
-    if not sys.stdin.isatty():
+    if not interactive:
         dropin += textwrap.dedent(
             '''
             [Unit]
@@ -661,7 +690,7 @@ def main() -> None:
             '''
         )
 
-    if sys.stdin.isatty():
+    if interactive:
         dropin += textwrap.dedent(
             '''
             [Service]
@@ -683,10 +712,7 @@ def main() -> None:
 
     # Whenever possible, boot without an initrd. This requires the target distribution kernel to have the
     # necessary modules (virtio-blk, ext4) builtin.
-    if args.firmware == 'linux-noinitrd' and (summary.distribution, summary.release) not in (
-        ('fedora', 'rawhide'),
-        ('arch', 'rolling'),
-    ):
+    if args.firmware == 'linux-noinitrd' and summary.distribution not in ('fedora', 'arch'):
         firmware = 'linux'
     else:
         firmware = args.firmware
@@ -703,6 +729,16 @@ def main() -> None:
         if not path.is_dir():
             sys.exit(f'TEST_BIND_DIRS entry is not a directory: {bind_dir}')
         bind_dirs_args += [f'--bind-ro={os.fspath(path)}:/work/{path.name}']
+
+    smbios_type0 = None
+    qemu_hide_hypervisor_args = None
+    if args.hide_hypervisor:
+        smbios_type0 = tempfile.NamedTemporaryFile(prefix='systemd-integration-test-smbios-')
+        smbios_type0.write(SMBIOS_TYPE0)
+        smbios_type0.flush()
+        qemu_hide_hypervisor_args = f'-smbios file={smbios_type0.name}'
+        if summary.architecture in ('x86', 'x86-64'):
+            qemu_hide_hypervisor_args = f'-cpu max,hypervisor=off {qemu_hide_hypervisor_args}'
 
     # Tests that boot a full guest need the mkosi-built images, which are build outputs rather than
     # installed test artifacts, and KVM for the guest. Make the output directory available at
@@ -785,12 +821,13 @@ def main() -> None:
                 '--credential', f'systemd.extra-unit.emergency-exit.service={shlex.quote(EMERGENCY_EXIT_SERVICE)}',
                 '--credential', f'systemd.unit-dropin.emergency.target={shlex.quote(EMERGENCY_EXIT_DROPIN)}',
             ]
-            if not sys.stdin.isatty()
+            if not interactive
             else []
         ),
         '--credential', f'systemd.unit-dropin.{args.unit}={shlex.quote(dropin)}',
         '--runtime-network=none',
         *([f'--qemu-args=-rtc base={rtc}'] if rtc else []),
+        *([f'--qemu-args={qemu_hide_hypervisor_args}'] if qemu_hide_hypervisor_args else []),
         *args.mkosi_args,
         '--firmware', firmware,
         *(['--kvm', 'no'] if int(os.getenv('TEST_NO_KVM', '0')) else []),
@@ -810,13 +847,13 @@ def main() -> None:
                         'systemd.crash_action=poweroff',
                         'loglevel=6',
                     ]
-                    if not sys.stdin.isatty()
+                    if not interactive
                     else []
                 ),
             ]
         ),
-        '--credential', f"journal.storage={'persistent' if sys.stdin.isatty() else args.storage}",
-        *(['--runtime-build-sources=no', '--register=no'] if not sys.stdin.isatty() else []),
+        '--credential', f"journal.storage={'persistent' if interactive else args.storage}",
+        *(['--runtime-build-sources=no', '--register=no'] if not interactive else []),
         *test_mkosi_args,
         *vm_images_mkosi_args,
         'vm' if vm else 'boot',

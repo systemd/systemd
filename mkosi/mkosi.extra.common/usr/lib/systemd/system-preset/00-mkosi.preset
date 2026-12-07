@@ -6,11 +6,14 @@ disable sshd.service
 
 # These are started manually in integration tests so don't start them by default.
 disable dnsmasq.service
-disable isc-dhcp-server.service
-disable isc-dhcp-server6.service
+disable kea-dhcp6.service
+disable kea-dhcp6-server.service
 
 # Make sure dbus-broker is started by default on Debian/Ubuntu.
 enable dbus-broker.service
+
+# Make sure systemd-keyring-setup is started on OpenSUSE
+enable systemd-keyring-setup.service
 
 # systemd-networkd is disabled by default on Fedora so make sure it is enabled.
 enable systemd-networkd.service
@@ -82,3 +85,7 @@ disable rtkit-daemon.service
 # Disable Nura specific zram swap service.
 # Maybe better to replace it with zram-generator?
 disable zram_swap.service
+
+# nftables.service is enabled by default on Nura, with a default-drop firewall
+# that drops e.g. mDNS and DHCP packets, and breaks many integration tests.
+disable nftables.service

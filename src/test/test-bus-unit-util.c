@@ -1112,6 +1112,8 @@ TEST(socket_properties) {
                         "SocketProtocol=udp",
                         "SocketProtocol=tcp",
                         "SocketProtocol=sctp",
+                        "SocketProtocol=mptcp",
+                        "SocketProtocol=mptcp-auto",
 
                         /* Listen* properties */
                         "ListenStream=8080",
@@ -1240,7 +1242,9 @@ TEST(unit_properties) {
                         "Markers=manual",
                         "Markers=needs-reload",
                         "Markers=manual needs-reload",
-
+                        "Tags=foo.bar=baz",
+                        "Tags=foo bar baz",
+                        "Tags=foo bar.baz=qux hello=world abc",
 
                         "Requires=a.service b.service",
                         "Requisite=a.service b.service",

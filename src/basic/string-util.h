@@ -58,14 +58,6 @@ static inline const char* enabled_disabled(bool b) {
         return b ? "enabled" : "disabled";
 }
 
-/* This macro's return pointer will have the "const" qualifier set or unset the same way as the input
- * pointer. */
-#define empty_to_null(p)                                \
-        ({                                              \
-                const char *_p = (p);                   \
-                (typeof(p)) (isempty(_p) ? NULL : _p);  \
-        })
-
 static inline const char* empty_to_na(const char *p) {
         return isempty(p) ? "n/a" : p;
 }
@@ -288,7 +280,6 @@ int make_cstring(const void *s, size_t n, MakeCStringMode mode, char **ret);
 size_t strspn_from_end(const char *str, const char *accept) _pure_;
 size_t strnspn(const char *str, const char *accept, size_t n) _pure_ _nonnull_if_nonzero_(1, 3);
 
-char* strdupspn(const char *a, const char *accept);
 char* strdupcspn(const char *a, const char *reject);
 
 /* These are like strdupa()/strndupa(), but honour ALLOCA_MAX */

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -178,7 +179,7 @@ TEST(touch_file) {
 
         test_mtime = usec_sub_unsigned(now(CLOCK_REALTIME), USEC_PER_WEEK);
 
-        a = strjoina(arg_test_dir ?: "/dev/shm", "/touch-file-XXXXXX");
+        a = strjoina(arg_test_dir ?: "/tmp", "/touch-file-XXXXXX");
         ASSERT_OK(mkdtemp_malloc(a, &p));
 
         a = strjoina(p, "/regular");
@@ -228,10 +229,10 @@ TEST(touch_file) {
         if (geteuid() == 0) {
                 a = strjoina(p, "/bdev");
                 r = RET_NERRNO(mknod(a, 0775 | S_IFBLK, makedev(0, 0)));
-                if (r == -EPERM && detect_container() > 0) {
-                        log_notice("Running in unprivileged container? Skipping remaining tests in %s", __func__);
-                        return;
-                }
+                if (r == -EPERM && detect_container() > 0)
+                        return (void) log_notice("Running in unprivileged container? Skipping remaining tests in %s",
+                                                 __func__);
+
                 ASSERT_OK(r);
                 ASSERT_OK(touch_file(a, /* parents= */ false, test_mtime, test_uid, test_gid, 0640));
                 ASSERT_OK_ERRNO(lstat(a, &st));
@@ -797,6 +798,50 @@ TEST(xopenat_regular) {
         ASSERT_OK_ERRNO(unlink("/tmp/xopenat-regular-test"));
 }
 
+TEST(xopenat_regular_fs) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+
+        /* Regular files and directories on a regular filesystem pass across create/open/reopen modes. */
+        fd = ASSERT_OK(xopenat_full(tfd, "file", O_RDWR|O_CREAT|O_EXCL, XO_REGULAR|XO_REGULAR_FS, 0600));
+        fd = safe_close(fd);
+
+        fd = ASSERT_OK(xopenat_full(tfd, "file", O_RDWR, XO_REGULAR|XO_REGULAR_FS|XO_NOCOW, MODE_INVALID));
+        fd = safe_close(fd);
+
+        fd = ASSERT_OK(xopenat_full(tfd, "dir", O_DIRECTORY|O_CREAT, XO_REGULAR_FS, 0755));
+        ASSERT_OK(fd_verify_directory(fd));
+        fd = safe_close(fd);
+
+        fd = ASSERT_OK(xopenat_full(tfd, "dir", /* open_flags= */ 0, XO_AUTO_RW_RO|XO_REGULAR_FS, MODE_INVALID));
+        ASSERT_OK(fd_verify_directory(fd));
+        fd = safe_close(fd);
+
+        ASSERT_OK_ERRNO(symlinkat("missing", tfd, "dangling"));
+        ASSERT_ERROR(xopenat_full(tfd, "dangling", O_DIRECTORY|O_CREAT, XO_REGULAR_FS, 0755), ELOOP);
+        ASSERT_ERROR(xopenat_full(tfd, "dangling", O_RDWR|O_CREAT, XO_REGULAR_FS, 0600), ELOOP);
+
+        if (path_is_fs_type("/proc", PROC_SUPER_MAGIC) > 0) {
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc/version", O_RDONLY, XO_REGULAR_FS, /* mode= */ 0), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc/version", O_RDONLY, XO_REGULAR|XO_REGULAR_FS, /* mode= */ 0), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc/version", O_PATH, XO_REGULAR_FS, /* mode= */ 0), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc", O_RDONLY|O_DIRECTORY, XO_REGULAR_FS, /* mode= */ 0), EMEDIUMTYPE);
+
+                /* Inode type checks still precede the filesystem check. */
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc", O_RDONLY, XO_REGULAR|XO_REGULAR_FS, /* mode= */ 0), EISDIR);
+                ASSERT_ERROR(xopenat_full(AT_FDCWD, "/proc/version", O_PATH, XO_SOCKET|XO_REGULAR_FS, /* mode= */ 0), ENOTSOCK);
+
+                /* Empty-path reopen and single-component creation against a procfs fd reject it. */
+                _cleanup_close_ int pfd = ASSERT_OK(xopenat(AT_FDCWD, "/proc", O_PATH|O_DIRECTORY));
+                ASSERT_ERROR(xopenat_full(pfd, /* path= */ NULL, O_RDONLY|O_DIRECTORY, XO_EMPTY_PATH|XO_REGULAR_FS, /* mode= */ 0), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(pfd, "nonexistent", O_WRONLY|O_CREAT, XO_REGULAR_FS, 0600), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(pfd, "nonexistent", O_WRONLY|O_CREAT|O_EXCL, XO_REGULAR_FS, 0600), EMEDIUMTYPE);
+                ASSERT_ERROR(xopenat_full(pfd, "nonexistent", O_DIRECTORY|O_CREAT, XO_REGULAR_FS, 0755), EMEDIUMTYPE);
+        }
+}
+
 TEST(xopenat_empty_path) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
@@ -859,9 +904,9 @@ TEST(xopenat_socket) {
         ASSERT_OK(fd);
 
         const char *sockpath = strjoina(t, "/test.sock");
-        union sockaddr_union sa = { .un.sun_family = AF_UNIX };
-        strncpy(sa.un.sun_path, sockpath, sizeof(sa.un.sun_path) - 1);
-        ASSERT_OK_ERRNO(bind(fd, &sa.sa, offsetof(struct sockaddr_un, sun_path) + strlen(sockpath) + 1));
+        union sockaddr_union sa;
+        socklen_t salen = ASSERT_OK(sockaddr_un_set_path(&sa.un, sockpath));
+        ASSERT_OK_ERRNO(bind(fd, &sa.sa, salen));
         fd = safe_close(fd);
 
         /* XO_SOCKET requires O_PATH. */

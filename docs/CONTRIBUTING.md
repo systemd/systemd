@@ -48,7 +48,6 @@ See [reporting of security vulnerabilities](https://systemd.io/SECURITY).
 * If the pull request stalls without review, post a ping in a comment after some time has passed.
   We are always short on reviewer time, and pull requests which haven't seen any recent activity can be easily forgotten.
 * Github will automatically add the `please-review` label when a pull request is opened or updated.
-  If you need more information after a review, you can comment `/please-review` on the pull request to have Github add the `please-review` label to the pull request.
 
 ## Policy on the use of Large Language Models (LLMs) and AI tooling
 
@@ -113,7 +112,7 @@ This is your second violation. In accordance to the policy, you are banned from 
 
 ## Reviewing Pull Requests
 
-* See [filtered list of pull requests](https://github.com/systemd/systemd/pulls?q=is%3Aopen+is%3Apr+-label%3A%22reviewed%2Fneeds-rework+%F0%9F%94%A8%22+-label%3Aneeds-rebase+-label%3Agood-to-merge%2Fwith-minor-suggestions+-label%3A%22good-to-merge%2Fwaiting-for-ci+%F0%9F%91%8D%22+-label%3Apostponed+-label%3A%22needs-reporter-feedback+%E2%9D%93%22+-label%3A%22dont-merge+%F0%9F%92%A3%22+-label%3A%22ci-fails%2Fneeds-rework+%F0%9F%94%A5%22+sort%3Aupdated-desc) for requests that are ready for review.
+* See [filtered list of pull requests](https://github.com/systemd/systemd/pulls?q=is%3Aopen+is%3Apr+-label%3A%22reviewed%2Fneeds-rework+%F0%9F%94%A8%22+-label%3Aneeds-rebase+-label%3A%22good-to-merge%2Fwaiting-for-ci+%F0%9F%91%8D%22+-label%3Apostponed+-label%3A%22needs-reporter-feedback+%E2%9D%93%22+-label%3A%22dont-merge+%F0%9F%92%A3%22+-label%3A%22ci-fails%2Fneeds-rework+%F0%9F%94%A5%22+sort%3Aupdated-desc) for requests that are ready for review.
 * After performing a review, set
 
   * `reviewed/needs-rework` if the pull request needs significant changes
@@ -121,7 +120,7 @@ This is your second violation. In accordance to the policy, you are banned from 
   * `ci-failure-appears-unrelated` if the test failures seem irrelevant
   * `needs-rebase` if the pull request needs a rebase because of conflicts
   * `good-to-merge/waiting-for-ci` if the pull request should be merged without further review
-  * `good-to-merge/with-minor-suggestions` if the pull request should be merged after an update without going through another round of reviews
+  * `good-to-merge/with-minor-suggestions` if the pull request should be merged after an update without going through another full round of reviews
 
   See [GitHub Labels](https://systemd.io/LABELS) for a description of all labels.
 

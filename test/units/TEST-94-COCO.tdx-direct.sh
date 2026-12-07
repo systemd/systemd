@@ -15,6 +15,14 @@ if [[ "${COCO_TYPE:?}" != "tdx" ]]; then
 fi
 
 IMAGE_DIR="$(vmspawn_images_dir)"
+
+# vmspawn never selects firmware for confidential VMs on its own, whatever is installed.
+assert_fail systemd-vmspawn --coco=tdx --firmware=describe
+
+# Use TDVF from OvmfPkg/IntelTdx, which has no TPM driver, so all measurements go to the RTMRs.
+# Generic OVMF builds declaring intel-tdx don't guarantee that.
+FIRMWARE="/usr/share/qemu/firmware/62-edk2-ovmf-x64-inteltdx-nosb.json"
+
 MACHINE="coco-tdx-direct-$$"
 WORKDIR="$(mktemp -d)"
 mkdir -p "$WORKDIR/honest" "$WORKDIR/hostile"
@@ -32,11 +40,13 @@ trap at_exit EXIT
 # command line. Covers:
 #
 # - detect_virt: systemd-detect-virt --cvm detects TDX as the CVM type
+# - no_host_tpm: vmspawn attached no TPM by default
 # - creds_vmspawn: credential transport by vmspawn is working (via the initrd cpio here)
 # - creds_cmdline: credential transport via the kernel command line is working (measured into RTMR 2)
 vmspawn_boot_coco "$MACHINE-honest" "$COCO_TYPE" "$WORKDIR/honest" \
-    'detect_virt creds_vmspawn creds_cmdline' \
+    'detect_virt no_host_tpm creds_vmspawn creds_cmdline' \
     --image="$IMAGE_DIR/image.raw" \
+    --firmware="$FIRMWARE" \
     --linux="$IMAGE_DIR/image.vmlinuz" \
     --initrd="$IMAGE_DIR/image.initrd" \
     --set-credential="$COCO_CRED_TRUSTED_ID:$COCO_CRED_TRUSTED_VALUE" \
@@ -59,6 +69,7 @@ SYSTEMD_VMSPAWN_QEMU_EXTRA="${QEMU_EXTRA[*]}" \
 vmspawn_boot_coco "$MACHINE-hostile" "$COCO_TYPE" "$WORKDIR/hostile" \
     'detect_virt creds_vmspawn creds_hostile_fwcfg creds_hostile_smbios creds_hostile_shadow' \
     --image="$IMAGE_DIR/image.raw" \
+    --firmware="$FIRMWARE" \
     --linux="$IMAGE_DIR/image.vmlinuz" \
     --initrd="$IMAGE_DIR/image.initrd" \
     --set-credential="$COCO_CRED_TRUSTED_ID:$COCO_CRED_TRUSTED_VALUE" \

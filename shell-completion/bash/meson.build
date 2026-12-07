@@ -45,7 +45,7 @@ foreach item : [
         ['networkctl',          'ENABLE_NETWORKD'],
         ['oomctl',              'ENABLE_OOMD'],
         ['portablectl',         'ENABLE_PORTABLED'],
-        ['ptyctl',              ''],
+        ['ptyctl',              'ENABLE_PTYBROKER'],
         ['resolvectl',          'ENABLE_RESOLVE'],
         ['run0',                ''],
         ['storagectl',          'ENABLE_STORAGE'],

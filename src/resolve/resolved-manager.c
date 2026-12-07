@@ -12,6 +12,7 @@
 
 #include "af-list.h"
 #include "alloc-util.h"
+#include "cgroup-util.h"
 #include "daemon-util.h"
 #include "dirent-util.h"
 #include "dns-answer.h"
@@ -32,9 +33,12 @@
 #include "missing-network.h"
 #include "ordered-set.h"
 #include "parse-util.h"
+#include "pidref.h"
+#include "process-util.h"
 #include "random-util.h"
 #include "resolved-bus.h"
 #include "resolved-conf.h"
+#include "resolved-dns-browse-services.h"
 #include "resolved-dns-delegate.h"
 #include "resolved-dns-query.h"
 #include "resolved-dns-scope.h"
@@ -56,10 +60,17 @@
 #include "set.h"
 #include "socket-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "time-util.h"
+#include "user-util.h"
+#include "utf8.h"
 #include "varlink-util.h"
 
 #define SEND_TIMEOUT_USEC (200 * USEC_PER_MSEC)
+
+/* Max size of optional argv metadata (before JSON escaping expands it).
+ * Limits argv's contribution to the subscriber output buffer. */
+#define QUERY_CLIENT_CMDLINE_SIZE_MAX (64U * 1024U)
 
 static int manager_process_link(sd_netlink *rtnl, sd_netlink_message *mm, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
@@ -641,6 +652,8 @@ static void manager_set_defaults(Manager *m) {
         m->read_static_records = true;
         m->resolve_unicast_single_label = false;
         m->cache_from_localhost = false;
+        m->read_resolv_conf = true;
+        m->need_builtin_fallbacks = true;
         for (DnsProtocol p = 0; p < _DNS_PROTOCOL_MAX; p++)
                 m->cache_max[p] = DEFAULT_CACHE_MAX;
         m->stale_retention_usec = 0;
@@ -735,8 +748,6 @@ int manager_new(Manager **ret) {
                 .mdns_ipv6_fd = -EBADF,
                 .hostname_fd = -EBADF,
 
-                .read_resolv_conf = true,
-                .need_builtin_fallbacks = true,
                 .etc_hosts_last = USEC_INFINITY,
                 .static_records_last = USEC_INFINITY,
 
@@ -1261,8 +1272,80 @@ static int dns_question_to_json(DnsQuestion *q, sd_json_variant **ret) {
         return 0;
 }
 
+/* Must be called before q->complete() releases the client handle. */
+static int dns_query_client_to_json(const DnsQuery *q, sd_json_variant **ret) {
+        assert(q);
+        assert(ret);
+
+        /* Get original query if this is an auxiliary query. */
+        const DnsQuery *origin = q->auxiliary_for ?: q;
+
+        if (origin->varlink_request || origin->service_browser_request) {
+                _cleanup_free_ char *cgroup = NULL;
+                _cleanup_strv_free_ char **cmdline = NULL;
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+                uid_t uid = UID_INVALID;
+                uint64_t cgroup_id = 0;
+                sd_varlink *link = origin->varlink_request ?: origin->service_browser_request->link;
+
+                /* Read peer credentials only while the varlink
+                 * connection is open, to avoid reading from a closed
+                 * socket. */
+                if (sd_varlink_is_connected(link) > 0) {
+                        (void) sd_varlink_get_peer_uid(link, &uid);
+
+                        if (varlink_get_peer_pidref(link, &pidref) > 0) {
+                                (void) cg_pidref_get_cgroupid(&pidref, &cgroup_id);
+                                (void) cg_pidref_get_path(&pidref, &cgroup);
+                                (void) pidref_get_cmdline_strv(&pidref, /* flags= */ 0, &cmdline);
+                        }
+                }
+
+                size_t cmdline_size = 0;
+                STRV_FOREACH(arg, cmdline) {
+                        cmdline_size = size_add(cmdline_size, strlen(*arg) + 1);
+                        if (cmdline_size > QUERY_CLIENT_CMDLINE_SIZE_MAX || !utf8_is_valid(*arg)) {
+                                cmdline = strv_free(cmdline);
+                                break;
+                        }
+                }
+
+                return sd_json_buildo(
+                                ret,
+                                SD_JSON_BUILD_PAIR_STRING("transport", "varlink"),
+                                JSON_BUILD_PAIR_PIDREF_NON_NULL("pid", &pidref),
+                                JSON_BUILD_PAIR_CONDITION_UNSIGNED(uid_is_valid(uid), "uid", uid),
+                                JSON_BUILD_PAIR_UNSIGNED_NON_ZERO("controlGroupId", cgroup_id),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("controlGroup", cgroup ? utf8_is_valid(cgroup) : NULL),
+                                JSON_BUILD_PAIR_STRV_NON_EMPTY("commandLine", cmdline));
+        }
+
+        if (origin->bus_request || origin->bus_track)
+                return sd_json_buildo(
+                                ret,
+                                SD_JSON_BUILD_PAIR_STRING("transport", "dbus"));
+
+        if (origin->request_packet) {
+                const DnsPacket *p = origin->request_packet;
+
+                return sd_json_buildo(
+                                ret,
+                                SD_JSON_BUILD_PAIR_STRING("transport", origin->request_stream ? "stub_tcp" : "stub_udp"),
+                                SD_JSON_BUILD_PAIR_INTEGER("family", p->family),
+                                JSON_BUILD_PAIR_IN_ADDR_NON_NULL("address", p->family, &p->sender),
+                                JSON_BUILD_PAIR_UNSIGNED_NON_ZERO("port", p->sender_port),
+                                JSON_BUILD_PAIR_IN_ADDR_NON_NULL("listenerAddress", p->family, &p->destination),
+                                JSON_BUILD_PAIR_UNSIGNED_NON_ZERO("listenerPort", p->destination_port),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("dnsPacketId", be16toh(DNS_PACKET_ID(p))));
+        }
+
+        /* Not one of the recognized transports. */
+        *ret = NULL;
+        return 0;
+}
+
 int manager_monitor_send(Manager *m, DnsQuery *q) {
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *jquestion = NULL, *jcollected_questions = NULL, *janswer = NULL;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *jquestion = NULL, *jcollected_questions = NULL, *janswer = NULL, *jclient = NULL;
         _cleanup_(dns_question_unrefp) DnsQuestion *merged = NULL;
         DnsAnswerItem *rri;
         int r;
@@ -1318,6 +1401,10 @@ int manager_monitor_send(Manager *m, DnsQuery *q) {
                         return log_debug_errno(r, "Failed to append notification entry to array: %m");
         }
 
+        r = dns_query_client_to_json(q, &jclient);
+        if (r < 0)
+                log_debug_errno(r, "Failed to build client metadata JSON, ignoring: %m");
+
         r = varlink_many_notifybo(
                         m->varlink_query_results_subscription,
                         SD_JSON_BUILD_PAIR_STRING("state", dns_transaction_state_to_string(q->state)),
@@ -1341,7 +1428,8 @@ int manager_monitor_send(Manager *m, DnsQuery *q) {
                         SD_JSON_BUILD_PAIR_CONDITION(!!jcollected_questions,
                                                      "collectedQuestions", SD_JSON_BUILD_VARIANT(jcollected_questions)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!janswer,
-                                                             "answer", SD_JSON_BUILD_VARIANT(janswer)));
+                                                             "answer", SD_JSON_BUILD_VARIANT(janswer)),
+                        JSON_BUILD_PAIR_VARIANT_NON_NULL("client", jclient));
         if (r < 0)
                 log_debug_errno(r, "Failed to send monitor event, ignoring: %m");
 
@@ -1625,8 +1713,50 @@ int manager_is_own_hostname(Manager *m, const char *name) {
         return 0;
 }
 
+static int compile_dns_server(OrderedSet *servers, DnsServer *server, bool *have_servers) {
+        DnsScope *scope;
+        const char *server_string;
+        int r;
+
+        assert(servers);
+        assert(server);
+        assert(have_servers);
+
+        *have_servers = true;
+
+        server_string = dns_server_string(server);
+        if (!server_string) {
+                log_warning("Out of memory, or invalid DNS address. Ignoring server.");
+                return 0;
+        }
+
+        /* resolv.conf simply doesn't support any other ports than 53, hence there's nothing much we can
+         * do — we have to suppress these entries */
+        if (dns_server_port(server) != 53) {
+                log_debug("DNS server %s with non-standard UDP port number, suppressing from generated resolv.conf.", server_string);
+                return 0;
+        }
+
+        /* resolv.conf has no syntax for routing domains, so omit servers that should only receive queries
+         * for specific domains. */
+        scope = dns_server_scope(server);
+        if (scope && !dns_scope_is_default_route(scope)) {
+                log_debug("Scope of DNS server %s has only route-only domains, not using as global name server.", server_string);
+                return 0;
+        }
+
+        r = ordered_set_put(servers, server);
+        if (r == -EEXIST)
+                return 0;
+        if (r < 0)
+                return r;
+
+        return 0;
+}
+
 int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         Link *l;
+        bool have_servers = false;
         int r;
 
         assert(m);
@@ -1636,11 +1766,11 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         if (r < 0)
                 return r;
 
-        /* First add the system-wide servers and domains */
+        /* Filter out DNS servers that cannot be represented in resolv.conf before deduplicating them. Otherwise,
+         * a server on a link that is not a default route might hide the same server on a default-route link.
+         * First add the system-wide servers. */
         LIST_FOREACH(servers, s, m->dns_servers) {
-                r = ordered_set_put(*servers, s);
-                if (r == -EEXIST)
-                        continue;
+                r = compile_dns_server(*servers, s, &have_servers);
                 if (r < 0)
                         return r;
         }
@@ -1648,9 +1778,7 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         /* Then, add the per-link servers */
         HASHMAP_FOREACH(l, m->links)
                 LIST_FOREACH(servers, s, l->dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }
@@ -1659,19 +1787,15 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         DnsDelegate *d;
         HASHMAP_FOREACH(d, m->delegates)
                 LIST_FOREACH(servers, s, d->dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }
 
         /* If we found nothing, add the fallback servers */
-        if (ordered_set_isempty(*servers)) {
+        if (!have_servers) {
                 LIST_FOREACH(servers, s, m->fallback_dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }

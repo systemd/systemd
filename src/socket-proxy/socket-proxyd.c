@@ -57,7 +57,7 @@ COMMAND(
                 "HOST:PORT\0"
                 "SOCKET\0",
         .footer = "See systemd.time(7) for the --exit-idle-time= time span format.",
-        .man_pages = "systemd-socket-proxyd(8)\0",
+        .man_page = "systemd-socket-proxyd(8)",
 );
 
 typedef struct Context {
@@ -270,15 +270,14 @@ static int connection_complete(Connection *c) {
 
 static int connect_cb(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
         Connection *c = ASSERT_PTR(userdata);
-        socklen_t solen;
-        int error;
+        int error, r;
 
         assert(s);
         assert(fd >= 0);
 
-        solen = sizeof(error);
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &solen) < 0) {
-                log_error_errno(errno, "Failed to issue SO_ERROR: %m");
+        r = getsockopt_int(fd, SOL_SOCKET, SO_ERROR, &error);
+        if (r < 0) {
+                log_error_errno(r, "Failed to issue SO_ERROR: %m");
                 goto fail;
         }
 

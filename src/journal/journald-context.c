@@ -433,7 +433,7 @@ static int client_context_read_extra_fields(
 
         q = data, left = size;
         while (left > 0) {
-                uint8_t *field, *eq;
+                uint8_t *field;
                 uint64_t v, n;
 
                 if (left < sizeof(uint64_t))
@@ -452,11 +452,7 @@ static int client_context_read_extra_fields(
 
                 field = q + sizeof(uint64_t);
 
-                eq = memchr(field, '=', v);
-                if (!eq)
-                        return -EBADMSG;
-
-                if (!journal_field_valid((const char *) field, eq - field, /* allow_protected= */ false))
+                if (!journal_field_and_data_valid(field, v, /* allow_protected= */ false))
                         return -EBADMSG;
 
                 if (!GREEDY_REALLOC(iovec, n_iovec+1))
@@ -751,7 +747,7 @@ static int client_context_get_internal(
                                 c->in_lru = false;
                         }
 
-                        c->n_ref++;
+                        ref_counter_inc(&c->n_ref);
                 }
 
                 client_context_maybe_refresh(m, c, ucred, label, unit_id, USEC_INFINITY);
@@ -767,7 +763,7 @@ static int client_context_get_internal(
                 return r;
 
         if (add_ref)
-                c->n_ref++;
+                ref_counter_inc(&c->n_ref);
         else {
                 r = prioq_put(m->client_contexts_lru, c, &c->lru_index);
                 if (r < 0) {
@@ -812,11 +808,9 @@ ClientContext *client_context_release(Manager *m, ClientContext *c) {
         if (!c)
                 return NULL;
 
-        assert(c->n_ref > 0);
         assert(!c->in_lru);
 
-        c->n_ref--;
-        if (c->n_ref > 0)
+        if (ref_counter_dec(&c->n_ref) > 0)
                 return NULL;
 
         /* The entry is not pinned anymore, let's add it to the LRU prioq if we can. If we can't we'll drop it

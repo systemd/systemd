@@ -36,6 +36,7 @@
 #include "fs-util.h"
 #include "fsck-util.h"
 #include "glyph-util.h"
+#include "gpt.h"
 #include "home-util.h"
 #include "homework.h"
 #include "homework-blob.h"
@@ -849,6 +850,19 @@ static int crypt_device_to_evp_cipher(struct crypt_device *cd, const EVP_CIPHER 
         return 0;
 }
 
+/* The fields of a "systemd-homed" LUKS2 token: the encrypted user record and the IV used to encrypt it */
+typedef struct HomedLuksToken {
+        struct iovec record;
+        struct iovec iv;
+} HomedLuksToken;
+
+static void homed_luks_token_done(HomedLuksToken *t) {
+        assert(t);
+
+        iovec_done(&t->record);
+        iovec_done(&t->iv);
+}
+
 static int luks_validate_home_record(
                 struct crypt_device *cd,
                 UserRecord *h,
@@ -866,14 +880,19 @@ static int luks_validate_home_record(
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL, *rr = NULL;
                 _cleanup_(EVP_CIPHER_CTX_freep) EVP_CIPHER_CTX *context = NULL;
                 _cleanup_(user_record_unrefp) UserRecord *lhr = NULL;
-                _cleanup_free_ void *encrypted = NULL, *iv = NULL;
-                size_t decrypted_size, encrypted_size, iv_size;
+                _cleanup_(homed_luks_token_done) HomedLuksToken t = {};
+                size_t decrypted_size;
                 int decrypted_size_out1, decrypted_size_out2;
                 _cleanup_free_ char *decrypted = NULL;
                 const char *text, *type;
                 crypt_token_info state;
-                sd_json_variant *jr, *jiv;
                 const EVP_CIPHER *cc;
+
+                static const sd_json_dispatch_field dispatch_table[] = {
+                        { "record", SD_JSON_VARIANT_STRING, json_dispatch_unbase64_iovec, offsetof(HomedLuksToken, record), SD_JSON_MANDATORY },
+                        { "iv",     SD_JSON_VARIANT_STRING, json_dispatch_unbase64_iovec, offsetof(HomedLuksToken, iv),     SD_JSON_MANDATORY },
+                        {}
+                };
 
                 state = sym_crypt_token_status(cd, token, &type);
                 if (state == CRYPT_TOKEN_INACTIVE) /* First unconfigured token, give up */
@@ -895,40 +914,29 @@ static int luks_validate_home_record(
                 if (r < 0)
                         return log_error_errno(r, "Failed to parse LUKS token JSON data %u:%u: %m", line, column);
 
-                jr = sd_json_variant_by_key(v, "record");
-                if (!jr)
-                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "LUKS token lacks 'record' field.");
-                jiv = sd_json_variant_by_key(v, "iv");
-                if (!jiv)
-                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "LUKS token lacks 'iv' field.");
-
-                r = sd_json_variant_unbase64(jr, &encrypted, &encrypted_size);
+                r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &t);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to base64 decode record: %m");
-
-                r = sd_json_variant_unbase64(jiv, &iv, &iv_size);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to base64 decode IV: %m");
+                        return log_error_errno(r, "Failed to parse LUKS token %i: %m", token);
 
                 r = crypt_device_to_evp_cipher(cd, &cc);
                 if (r < 0)
                         return r;
-                if (iv_size > INT_MAX || sym_EVP_CIPHER_get_iv_length(cc) != (int) iv_size)
+                if (t.iv.iov_len > INT_MAX || sym_EVP_CIPHER_get_iv_length(cc) != (int) t.iv.iov_len)
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "IV size doesn't match.");
 
                 context = sym_EVP_CIPHER_CTX_new();
                 if (!context)
                         return log_oom();
 
-                if (sym_EVP_DecryptInit_ex(context, cc, /* impl= */ NULL, volume_key, iv) != 1)
+                if (sym_EVP_DecryptInit_ex(context, cc, /* impl= */ NULL, volume_key, t.iv.iov_base) != 1)
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Failed to initialize decryption context.");
 
-                decrypted_size = encrypted_size + sym_EVP_CIPHER_get_key_length(cc) * 2;
+                decrypted_size = t.record.iov_len + sym_EVP_CIPHER_get_key_length(cc) * 2;
                 decrypted = new(char, decrypted_size);
                 if (!decrypted)
                         return log_oom();
 
-                if (sym_EVP_DecryptUpdate(context, (uint8_t*) decrypted, &decrypted_size_out1, encrypted, encrypted_size) != 1)
+                if (sym_EVP_DecryptUpdate(context, (uint8_t*) decrypted, &decrypted_size_out1, t.record.iov_base, t.record.iov_len) != 1)
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Failed to decrypt JSON record.");
 
                 assert((size_t) decrypted_size_out1 <= decrypted_size);
@@ -1136,7 +1144,8 @@ int run_fitrim(int root_fd) {
                         return 0;
                 }
 
-                return log_warning_errno(errno, "Failed to invoke FITRIM, ignoring: %m");
+                log_warning_errno(errno, "Failed to invoke FITRIM, ignoring: %m");
+                return 0;
         }
 
         log_info("Discarded unused %s.", FORMAT_BYTES(range.len));
@@ -1361,6 +1370,7 @@ int home_setup_luks(
                         } else {
                                 _cleanup_free_ char *buffer = NULL;
 
+                                sysfs = mfree(sysfs);
                                 if (asprintf(&sysfs, "/sys/dev/block/" DEVNUM_FORMAT_STR "/start", DEVNUM_FORMAT_VAL(st.st_rdev)) < 0)
                                         return log_oom();
 
@@ -1425,6 +1435,13 @@ int home_setup_luks(
                 if (r < 0)
                         return log_error_errno(r, "Failed to validate disk label: %m");
 
+                /* If the home partition was found within a partition table on the block device, the image
+                 * path refers to the whole device rather than to the partition itself, and we'd have to
+                 * stack a loop device on top of the block device. Refuse that. */
+                if (S_ISBLK(st.st_mode) && (offset != 0 || size != UINT64_MAX))
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "Block device '%s' has a partition table, refusing.", ip);
+
                 /* Everything before this point left the image untouched. We are now starting to make
                  * changes, hence mark the image dirty */
                 if (run_mark_dirty(setup->image_fd, true) > 0)
@@ -1435,11 +1452,6 @@ int home_setup_luks(
                         if (r < 0)
                                 return r;
                 }
-
-                /* Before we make the loop device, make sure offset is zero & we are using the full partition
-                 * If our offset is not zero, loop_device_make will create a loop device on top of the block device */
-                if (S_ISBLK(st.st_mode))
-                        assert(offset == 0 && size == UINT64_MAX);
 
                 r = loop_device_make(
                                 setup->image_fd,
@@ -1871,17 +1883,6 @@ static int luks_format(
                 slot++;
         }
 
-        r = sym_crypt_activate_by_volume_key(
-                        cd,
-                        dm_name,
-                        volume_key,
-                        volume_key_size,
-                        discard ? CRYPT_ACTIVATE_ALLOW_DISCARDS : 0);
-        if (r < 0)
-                return log_error_errno(r, "Failed to activate LUKS superblock: %m");
-
-        log_info("LUKS activation by volume key succeeded.");
-
         r = user_record_clone(hr, USER_RECORD_EXTRACT_EMBEDDED|USER_RECORD_PERMISSIVE, &reduced);
         if (r < 0)
                 return log_error_errno(r, "Failed to prepare home record for LUKS: %m");
@@ -1895,6 +1896,19 @@ static int luks_format(
                 return log_error_errno(r, "Failed to set LUKS JSON token: %m");
 
         log_info("Writing user record as LUKS token completed.");
+
+        /* Activate last, so that nothing can fail after the device is activated, as our caller only takes
+         * care of deactivating it once we returned successfully. */
+        r = sym_crypt_activate_by_volume_key(
+                        cd,
+                        dm_name,
+                        volume_key,
+                        volume_key_size,
+                        discard ? CRYPT_ACTIVATE_ALLOW_DISCARDS : 0);
+        if (r < 0)
+                return log_error_errno(r, "Failed to activate LUKS superblock: %m");
+
+        log_info("LUKS activation by volume key succeeded.");
 
         if (ret)
                 *ret = TAKE_PTR(cd);
@@ -2218,6 +2232,12 @@ int home_create_luks(
 
         assert_se(ip = user_record_image_path(h));
 
+        /* The partition is looked up by its label on activation, hence refuse if it would be truncated */
+        if (!gpt_label_is_valid(user_record_user_name_and_realm(h)))
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "User name '%s' not valid as GPT partition label, refusing.",
+                                       user_record_user_name_and_realm(h));
+
         fstype = user_record_file_system_type(h);
         if (!supported_fstype(fstype))
                 return log_error_errno(SYNTHETIC_ERRNO(EPROTONOSUPPORT), "Unsupported file system type: %s", fstype);
@@ -2303,10 +2323,12 @@ int home_create_luks(
                 if (h->disk_size == UINT64_MAX) {
 
                         /* If a relative disk size is requested, apply it relative to the block device size */
-                        if (h->disk_size_relative < UINT32_MAX)
-                                host_size = CLAMP(DISK_SIZE_ROUND_DOWN(block_device_size * h->disk_size_relative / UINT32_MAX),
+                        if (h->disk_size_relative < UINT32_MAX) {
+                                double f = (double) h->disk_size_relative / UINT32_MAX;
+
+                                host_size = CLAMP(DISK_SIZE_ROUND_DOWN((uint64_t) (block_device_size * f)),
                                                   USER_DISK_SIZE_MIN, USER_DISK_SIZE_MAX);
-                        else
+                        } else
                                 host_size = block_device_size; /* Otherwise, take the full device */
 
                 } else if (h->disk_size > block_device_size)
@@ -2363,8 +2385,16 @@ int home_create_luks(
                 if (r < 0)
                         return r;
 
+                /* resize_image_loop() might have picked a smaller size if disk space is short, recheck */
+                if (!supported_fs_size(fstype, LESS_BY(host_size, GPT_LUKS2_OVERHEAD)))
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOSPC),
+                                               "Not enough disk space for minimal %s file system.", fstype);
+
                 log_info("Allocating image file completed.");
         }
+
+        if (fstat(setup->image_fd, &st) < 0)
+                return log_error_errno(errno, "Failed to fstat home image: %m");
 
         if (h->luks_sector_size == UINT64_MAX) {
                 /* If sector size is not specified, select UINT32_MAX, i.e. auto-probe */
@@ -2392,9 +2422,6 @@ int home_create_luks(
                 return r;
 
         log_info("Writing of partition table completed.");
-
-        if (fstat(setup->image_fd, &st) < 0)
-                return log_error_errno(errno, "Failed to fstat home image: %m");
 
         /* Ensure we don't create a loop device over block device as it leads to huge overhead for discard operations
          * if the device does not support discard_zeroes_data */
@@ -2715,7 +2742,7 @@ static int ext4_offline_resize_fs(
                 r = execvp_safe("e2fsck", STRV_MAKE("e2fsck", "-fp", setup->dm_node));
                 log_open();
                 log_error_errno(r, "Failed to execute e2fsck: %m");
-                _exit(EXIT_FAILURE);
+                _exit(FSCK_OPERATIONAL_ERROR);
         }
 
         exit_status = pidref_wait_for_terminate_and_check("e2fsck", &fsck_pidref, WAIT_LOG_ABNORMAL);
@@ -2900,7 +2927,7 @@ static int apply_resize_partition(
                 sd_id128_t disk_uuids,
                 struct fdisk_table *t,
                 struct fdisk_partition *p,
-                size_t new_partition_size) {
+                uint64_t new_partition_size) {
 
         _cleanup_(fdisk_unref_contextp) struct fdisk_context *c = NULL;
         uint32_t ssz;
@@ -3608,8 +3635,14 @@ int home_resize_luks(
                 }
 
                 r = apply_resize_partition(image_fd, disk_uuid, table, partition, new_partition_size);
-                if (r < 0)
+                if (r < 0) {
+                        /* The old partition table refers to space beyond the shrunk image, restore the
+                         * original image size so that it remains usable. */
+                        if (S_ISREG(st.st_mode) && ftruncate(image_fd, old_image_size) < 0)
+                                log_warning_errno(errno, "Failed to restore size of '%s', ignoring: %m", ip);
+
                         return r;
+                }
                 if (r > 0)
                         log_info("Shrinking of partition completed.");
 

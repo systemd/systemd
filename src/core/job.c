@@ -25,6 +25,8 @@
 #include "string-util.h"
 #include "strv.h"
 #include "unit.h"
+#include "varlink.h"
+#include "varlink-serialize.h"
 #include "varlink-unit.h"
 #include "virt.h"
 
@@ -1261,6 +1263,16 @@ int job_serialize(Job *j, FILE *f) {
                 (void) serialize_usec(f, "job-begin-running", j->begin_running_usec);
 
         bus_track_serialize(j->bus_track, f, "subscribed");
+        STRV_FOREACH(i, j->deserialized_clients)
+                (void) serialize_item(f, "subscribed", *i);
+
+        /* On reexecution the varlink server passes the connection along, hence just remember which one is
+         * ours. On reload the connection stays around anyway, see varlink_job_stash_client(). */
+        if (j->varlink && j->manager->objective != MANAGER_RELOAD) {
+                (void) varlink_serialize_connection_id(j->varlink, "job-varlink-connection", f);
+                (void) serialize_bool(f, "job-varlink-notify-job-changes", j->varlink_notify_job_changes);
+                (void) serialize_bool(f, "job-varlink-notify-unit-changes", j->unit->varlink_unit_change == j->varlink);
+        }
 
         activation_details_serialize(j->activation_details, f);
 
@@ -1270,6 +1282,8 @@ int job_serialize(Job *j, FILE *f) {
 }
 
 int job_deserialize(Job *j, FILE *f) {
+        _cleanup_free_ char *varlink_id = NULL;
+        bool varlink_notify_job_changes = false, varlink_notify_unit_changes = false;
         int r;
 
         assert(j);
@@ -1356,12 +1370,49 @@ int job_deserialize(Job *j, FILE *f) {
                         if (strv_extend(&j->deserialized_clients, v) < 0)
                                 return log_oom();
 
+                } else if (streq(l, "job-varlink-connection")) {
+                        if (free_and_strdup(&varlink_id, v) < 0)
+                                return log_oom();
+
+                } else if (streq(l, "job-varlink-notify-job-changes")) {
+                        r = parse_boolean(v);
+                        if (r < 0)
+                                log_debug("Failed to parse job varlink_notify_job_changes flag: %s", v);
+                        else
+                                varlink_notify_job_changes = r;
+
+                } else if (streq(l, "job-varlink-notify-unit-changes")) {
+                        r = parse_boolean(v);
+                        if (r < 0)
+                                log_debug("Failed to parse job varlink_notify_unit_changes flag: %s", v);
+                        else
+                                varlink_notify_unit_changes = r;
+
                 } else if (startswith(l, "activation-details")) {
                         if (activation_details_deserialize(l, v, &j->activation_details) < 0)
                                 log_debug("Failed to parse job ActivationDetails element: %s", v);
 
                 } else
                         log_debug("Unknown job serialization key: %s", l);
+        }
+
+        if (varlink_id) {
+                sd_varlink *link;
+
+                /* Stash the connection the same way as on reload, job_coldplug() picks it up again, and if
+                 * the job doesn't survive the client gets an error reply. */
+                if (manager_varlink_claim_connection(j->manager, varlink_id, /* flags= */ 0, &link) >= 0) {
+                        r = varlink_job_stash_client_full(
+                                        j->manager,
+                                        j->id,
+                                        link,
+                                        varlink_notify_job_changes,
+                                        varlink_notify_unit_changes);
+                        if (r < 0) {
+                                log_unit_warning_errno(j->unit, r, "Failed to stash varlink client of job %" PRIu32 ", sending error reply: %m", j->id);
+                                varlink_error_or_close(link, r);
+                        }
+                }
         }
 
         return 0;
@@ -1494,7 +1545,7 @@ bool job_may_gc(Job *j) {
         if (j->in_dbus_queue)
                 return false;
 
-        if (sd_bus_track_count(j->bus_track) > 0)
+        if (sd_bus_track_count(j->bus_track) > 0 || !strv_isempty(j->deserialized_clients))
                 return false;
 
         /* FIXME: So this is a bit ugly: for now we don't properly track references made via private bus connections
@@ -1700,7 +1751,7 @@ const char* job_type_to_access_method(JobType t) {
         assert(t >= 0);
         assert(t < _JOB_TYPE_MAX);
 
-        if (IN_SET(t, JOB_START, JOB_RESTART, JOB_TRY_RESTART))
+        if (IN_SET(t, JOB_START, JOB_RESTART, JOB_TRY_RESTART, JOB_RELOAD_OR_START))
                 return "start";
         else if (t == JOB_STOP)
                 return "stop";

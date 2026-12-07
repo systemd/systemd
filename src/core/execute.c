@@ -38,6 +38,7 @@
 #include "io-uring-filter.h"
 #include "io-util.h"
 #include "ioprio-util.h"
+#include "iovec-util.h"
 #include "log.h"
 #include "manager.h"
 #include "mkdir.h"
@@ -112,17 +113,31 @@ int exec_context_apply_tty_size(
 
         /* If we got nothing so far and we are talking to a physical device, then let's query dimensions from
          * the ANSI terminal driver. Note that we will not bother with this in case terminal reset via ansi
-         * sequences is not enabled, as the DSR logic relies on ANSI sequences after all, and if we shall not
-         * use those during initialization we need to skip it. */
+         * sequences is not enabled, as the size query logic relies on ANSI sequences after all, and if we
+         * shall not use those during initialization we need to skip it. */
         if (rows == UINT_MAX && cols == UINT_MAX &&
             exec_context_shall_ansi_seq_reset(context) &&
             isatty_safe(input_fd)) {
-                r = terminal_get_size(input_fd, output_fd, &rows, &cols, /* try_dsr= */ true, /* try_csi18= */ false);
+                r = terminal_query(input_fd, output_fd, &rows, &cols, /* ret_terminfo= */ NULL);
                 if (r < 0)
-                        log_debug_errno(r, "Failed to get terminal size by DSR, ignoring: %m");
+                        log_debug_errno(r, "Failed to get terminal size via ANSI sequences, ignoring: %m");
         }
 
         return terminal_set_size_fd(output_fd, tty_path, rows, cols);
+}
+
+bool exec_context_tty_graceful_without_console(const ExecContext *context, const ExecParameters *parameters) {
+        int r;
+
+        assert(context);
+
+        if ((parameters && parameters->stdin_fd >= 0) || !exec_context_tty_graceful_on_console(context))
+                return false;
+
+        r = dev_console_usable();
+        if (r < 0)
+                log_debug_errno(r, "Failed to determine whether the console is usable, assuming it is: %m");
+        return r == 0;
 }
 
 void exec_context_tty_reset(const ExecContext *context, const ExecParameters *parameters, sd_id128_t invocation_id) {
@@ -203,7 +218,7 @@ bool exec_needs_network_namespace(const ExecContext *context) {
 }
 
 static bool exec_needs_ephemeral(const ExecContext *context) {
-        return (context->root_image || context->root_directory) && context->root_ephemeral;
+        return (context->root_image || context->root_directory || context->root_directory_as_fd) && context->root_ephemeral;
 }
 
 bool exec_needs_ipc_namespace(const ExecContext *context) {
@@ -1303,7 +1318,7 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                 _cleanup_free_ char *encoded = NULL;
                 ssize_t len;
                 len = base64mem(c->root_hash_sig.iov_base, c->root_hash_sig.iov_len, &encoded);
-                if (len)
+                if (len >= 0)
                         fprintf(f, "%sRootHashSignature: base64:%s\n", prefix, encoded);
         }
 
@@ -1797,10 +1812,8 @@ bool exec_context_get_effective_bind_log_sockets(const ExecContext *c) {
 void exec_context_free_log_extra_fields(ExecContext *c) {
         assert(c);
 
-        FOREACH_ARRAY(field, c->log_extra_fields, c->n_log_extra_fields)
-                free(field->iov_base);
-
-        c->log_extra_fields = mfree(c->log_extra_fields);
+        iovec_array_free(c->log_extra_fields, c->n_log_extra_fields);
+        c->log_extra_fields = NULL;
         c->n_log_extra_fields = 0;
 }
 
@@ -1812,8 +1825,10 @@ void exec_context_revert_tty(ExecContext *c, sd_id128_t invocation_id) {
 
         assert(c);
 
-        /* First, reset the TTY (possibly kicking everybody else from the TTY) */
-        exec_context_tty_reset(c, /* parameters= */ NULL, invocation_id);
+        /* First, reset the TTY (possibly kicking everybody else from the TTY). Not without a usable console:
+         * resetting a ttynull console would block us by not answering the terminal size query. */
+        if (!exec_context_tty_graceful_without_console(c, /* parameters= */ NULL))
+                exec_context_tty_reset(c, /* parameters= */ NULL, invocation_id);
 
         /* And then undo what chown_terminal() did earlier. Note that we only do this if we have a path
          * configured. If the TTY was passed to us as file descriptor we assume the TTY is opened and managed
@@ -2205,20 +2220,32 @@ bool exec_context_io_uring_filter_set(const ExecContext *c) {
                 !set_isempty(c->io_uring_filter);
 }
 
+bool exec_context_with_separate_rootfs(const ExecContext *c) {
+        assert(c);
+
+        /* Checks if a root file system other than our own root directory is used: RootDirectory= pointing
+         * somewhere else than /, RootImage=, RootMStack= or RootDirectoryFileDescriptor=.
+         * The settings are checked in the same order as pin_rootfs() resolves them: when several roots are
+         * configured, the first one that is set is used and the others are ignored, e.g. with both
+         * RootDirectory= and RootImage= configured, whether RootDirectory= resolves to our own root is
+         * irrelevant. Hence, do not reorder the checks. */
+
+        if (c->root_directory_as_fd || c->root_image)
+                return true;
+
+        if (c->root_directory)
+                return !empty_or_root(c->root_directory);
+
+        return c->root_mstack;
+}
+
 bool exec_context_with_rootfs(const ExecContext *c) {
         assert(c);
 
-        /* Checks if RootDirectory=, RootImage=, RootMStack= or RootDirectoryFileDescriptor= are used */
-
-        return !empty_or_root(c->root_directory) || c->root_image || c->root_directory_as_fd || c->root_mstack;
-}
-
-bool exec_context_with_rootfs_strict(const ExecContext *c) {
-        assert(c);
-
-        /* just like exec_context_with_rootfs(), but doesn't suppress a root directory of "/", i.e. returns
-         * true in more cases: when a root directory is explicitly configured, even if it's our usual
-         * root. */
+        /* Checks if RootDirectory=, RootImage=, RootMStack=, or RootDirectoryFileDescriptor= are used.
+         * Note that RootDirectory=/ counts, too: it is treated like any other root directory, even
+         * though it refers to our usual root. For checks that care about the root being a separate
+         * tree, use exec_context_with_separate_rootfs() above. */
 
         return c->root_directory || c->root_image || c->root_directory_as_fd || c->root_mstack;
 }
@@ -2564,10 +2591,7 @@ ExecSharedRuntime* exec_shared_runtime_destroy(ExecSharedRuntime *rt) {
         if (!rt)
                 return NULL;
 
-        assert(rt->n_ref > 0);
-        rt->n_ref--;
-
-        if (rt->n_ref > 0)
+        if (ref_counter_dec(&rt->n_ref) > 0)
                 return NULL;
 
         rt->tmp_dir = destroy_tree(rt->tmp_dir);
@@ -2744,7 +2768,7 @@ int exec_shared_runtime_acquire(Manager *m, const ExecContext *c, const char *id
 
 ref:
         /* increment reference counter. */
-        rt->n_ref++;
+        ref_counter_inc(&rt->n_ref);
         *ret = rt;
         return 1;
 }
@@ -3305,16 +3329,17 @@ ExecCleanMask exec_clean_mask_from_string(const char *s) {
 }
 
 static const char* const exec_input_table[_EXEC_INPUT_MAX] = {
-        [EXEC_INPUT_NULL]       = "null",
-        [EXEC_INPUT_TTY]        = "tty",
-        [EXEC_INPUT_TTY_FORCE]  = "tty-force",
-        [EXEC_INPUT_TTY_FAIL]   = "tty-fail",
-        [EXEC_INPUT_SOCKET]     = "socket",
-        [EXEC_INPUT_NAMED_FD]   = "fd",
-        [EXEC_INPUT_DATA]       = "data",
-        [EXEC_INPUT_FILE]       = "file",
-        [EXEC_INPUT_BROKER]     = "broker",
-        [EXEC_INPUT_BROKER_LOG] = "broker-log",
+        [EXEC_INPUT_NULL]         = "null",
+        [EXEC_INPUT_TTY]          = "tty",
+        [EXEC_INPUT_TTY_FORCE]    = "tty-force",
+        [EXEC_INPUT_TTY_FAIL]     = "tty-fail",
+        [EXEC_INPUT_TTY_GRACEFUL] = "tty-graceful",
+        [EXEC_INPUT_SOCKET]       = "socket",
+        [EXEC_INPUT_NAMED_FD]     = "fd",
+        [EXEC_INPUT_DATA]         = "data",
+        [EXEC_INPUT_FILE]         = "file",
+        [EXEC_INPUT_BROKER]       = "broker",
+        [EXEC_INPUT_BROKER_LOG]   = "broker-log",
 };
 
 DEFINE_STRING_TABLE_LOOKUP(exec_input, ExecInput);

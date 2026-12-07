@@ -73,6 +73,7 @@ struct fdisk_context;
 struct fdisk_table;
 struct crypt_device;
 
+typedef struct bignum_st BIGNUM;
 typedef struct buf_mem_st BUF_MEM;
 typedef struct evp_pkey_st EVP_PKEY;
 typedef struct evp_md_st EVP_MD;
@@ -121,6 +122,8 @@ typedef struct Fiber Fiber;
 typedef struct FiberOps FiberOps;
 typedef struct Hashmap Hashmap;
 typedef struct HashmapBase HashmapBase;
+union io_uring_cqe32;
+union io_uring_sqe128;
 typedef struct IteratedCache IteratedCache;
 typedef struct Iterator Iterator;
 typedef struct LogContext LogContext;

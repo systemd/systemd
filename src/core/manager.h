@@ -18,6 +18,9 @@ struct libmnt_monitor;
 
 /* Enforce upper limit on how many names we allow */
 #define MANAGER_MAX_NAMES 131072 /* 128K */
+/* Unprivileged callers have to be authorized for every unit of a batch separately, which takes one polkit
+ * round trip per unit. Only allow so many units for them, and don't let a huge batch keep PID 1 busy. */
+#define MANAGER_MAX_POLKIT_NAMES 1024
 
 /* Enforce upper limit on the number of patterns/states requested over IPC */
 #define MANAGER_MAX_PATTERNS_PER_CALL 4096U
@@ -179,6 +182,13 @@ typedef struct UnitDefaults {
 
         struct rlimit *rlimit[_RLIMIT_MAX];
 } UnitDefaults;
+
+/* A JobRemoved signal that can't go out on the API bus yet, see bus_job_send_removed_signal(). */
+typedef struct HeldJobRemoved {
+        uint32_t id;
+        char *unit;
+        JobResult result;
+} HeldJobRemoved;
 
 typedef struct Manager {
         /* Note that the set of units we know of is allowed to be
@@ -346,6 +356,12 @@ typedef struct Manager {
          * connection is torn down. */
         bool api_bus_ready;
 
+        /* JobRemoved signals that have to wait until the API bus is set up, since before that we neither
+         * own our name on it nor track anybody on it, see api_bus_instance_id_reply(). Their jobs are gone
+         * already, so we keep what we need to build the signal, which also lets us serialize them. */
+        HeldJobRemoved *held_job_removed;
+        size_t n_held_job_removed;
+
         /* The bus id of API bus acquired through org.freedesktop.DBus.GetId, which before deserializing
          * subscriptions we'd use to verify the bus is still the same instance as before. */
         sd_id128_t bus_id, deserialized_bus_id;
@@ -355,6 +371,11 @@ typedef struct Manager {
          * It can be either a D-Bus message or a Varlink message, but not both. */
         sd_bus_message *pending_reload_message_dbus;
         sd_varlink *pending_reload_message_vl;
+
+        /* This is used during reexecution: we keep the request around so preparation failures before
+         * execve() can be reported. Successful reexecution is still reported by disconnecting. */
+        sd_bus_message *pending_reexecute_message_dbus;
+        sd_varlink *pending_reexecute_message_vl;
 
         Hashmap *watch_bus;  /* D-Bus names => Unit object n:1 */
 
@@ -560,6 +581,14 @@ typedef struct Manager {
 static inline usec_t manager_default_timeout_abort_usec(Manager *m) {
         assert(m);
         return m->defaults.timeout_abort_set ? m->defaults.timeout_abort_usec : m->defaults.timeout_stop_usec;
+}
+
+/* Whether a new reload or reexecute request can be accepted. */
+static inline bool manager_can_reload(Manager *m) {
+        assert(m);
+        return m->objective == MANAGER_OK &&
+               !m->pending_reload_message_dbus && !m->pending_reload_message_vl &&
+               !m->pending_reexecute_message_dbus && !m->pending_reexecute_message_vl;
 }
 
 #define MANAGER_IS_SYSTEM(m) ((m)->runtime_scope == RUNTIME_SCOPE_SYSTEM)

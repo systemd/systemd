@@ -6,7 +6,7 @@ set -o pipefail
 (! systemd-detect-virt -cq)
 
 DUMMY_DMESG_0="$(mktemp)"
-cat >"$DUMMY_DMESG_0" <<\EOF
+cat >"$DUMMY_DMESG_0" <<'EOF'
 6,17159,5340096332127,-;usb 1-4: USB disconnect, device number 124
 6,17160,5340109662397,-;input: WH-1000XM3 (AVRCP) as /devices/virtual/input/input293
 6,17161,5343126458360,-;loop0: detected capacity change from 0 to 3145728
@@ -24,7 +24,7 @@ cat >"$DUMMY_DMESG_0" <<\EOF
 EOF
 
 DUMMY_DMESG_1="$(mktemp)"
-cat >"$DUMMY_DMESG_1" <<\EOF
+cat >"$DUMMY_DMESG_1" <<'EOF'
 Nechť již hříšné saxofony ďáblů rozezvučí síň úděsnými tóny waltzu, tanga a quickstepu.
 Příliš žluťoučký kůň úpěl ďábelské ódy.
 Zvlášť zákeřný učeň s ďolíčky běží podél zóny úlů.
@@ -71,6 +71,10 @@ prepare_efi_logs() {
 }
 
 prepare_erst_logs() {
+    # Called in command substitution ("$(prepare_erst_logs ...)"), where errexit is not inherited
+    # (no inherit_errexit), so re-enable it to make a failing pstore write abort the function.
+    set -e
+
     local file="${1:?}"
     local start_id="${2:?}"
     local id filename

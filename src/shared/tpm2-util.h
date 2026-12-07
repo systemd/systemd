@@ -12,6 +12,7 @@ typedef enum TPM2Flags {
         TPM2_FLAGS_USE_PIN      = 1 << 0,
         TPM2_FLAGS_USE_PCRLOCK  = 1 << 1,
         TPM2_FLAGS_USE_ARGON2ID = 1 << 2,
+        TPM2_FLAGS_USE_FIDO2    = 1 << 3,
 } TPM2Flags;
 
 /* As per https://trustedcomputinggroup.org/wp-content/uploads/TCG_PCClient_PFP_r1p05_v23_pub.pdf a
@@ -51,6 +52,7 @@ static inline bool TPM2_PCR_MASK_VALID(uint64_t pcr_mask) {
 #define TPM2_N_HASH_ALGORITHMS 4U
 
 int dlopen_tpm2(int log_level) _dlopen_loader_;
+int dlopen_tpm2_tcti_device(int log_level) _dlopen_loader_;
 
 /* tpm2_unseal() returns a bunch of different errors for various flavours of PCR issues, let's group them.
  * Kept outside the HAVE_TPM2 guard as callers switch on these errnos even in builds without TPM2. Note that
@@ -417,8 +419,18 @@ typedef enum Tpm2EKTemplateProfile {
         _TPM2_EK_TEMPLATE_INVALID = -EINVAL,
 } Tpm2EKTemplateProfile;
 
+const char* tpm2_ek_template_profile_to_string(Tpm2EKTemplateProfile i) _const_;
+Tpm2EKTemplateProfile tpm2_ek_template_profile_from_string(const char *s) _pure_;
+
 void tpm2_get_default_ek_template(Tpm2EKTemplateProfile profile, TPMT_PUBLIC *ret_template);
 int tpm2_get_ek_template(Tpm2Context *c, const Tpm2Handle *session, Tpm2EKTemplateProfile profile, TPMT_PUBLIC *ret_template);
+
+#if HAVE_OPENSSL
+int tpm2_read_ek_cert(Tpm2Context *c, const Tpm2Handle *session, Tpm2EKTemplateProfile profile, X509 **ret_cert);
+int tpm2_check_ek_matches_cert(const TPM2B_PUBLIC *public, const X509 *cert);
+int tpm2_check_ek_matches_profile_cert(Tpm2Context *c, const Tpm2Handle *session, Tpm2EKTemplateProfile profile, const TPM2B_PUBLIC *public);
+int tpm2_check_ek_is_default_primary(Tpm2EKTemplateProfile profile, const TPM2B_PUBLIC *public, const TPM2B_NAME *name, const TPM2B_NAME *qname);
+#endif
 
 int tpm2_get_ek(Tpm2Context *c, const Tpm2Handle *session, TPM2B_PUBLIC **ret_public, TPM2B_NAME **ret_name, TPM2B_NAME **ret_qname, Tpm2Handle **ret_handle);
 int tpm2_get_or_create_ek(Tpm2Context *c, const Tpm2Handle *session, TPM2B_PUBLIC **ret_public, TPM2B_NAME **ret_name, TPM2B_NAME **ret_qname, Tpm2Handle **ret_handle);
@@ -554,8 +566,12 @@ int tpm2_find_device_auto(char **ret);
 int tpm2_make_pcr_json_array(uint32_t pcr_mask, sd_json_variant **ret);
 int tpm2_parse_pcr_json_array(sd_json_variant *v, uint32_t *ret);
 
-int tpm2_make_luks2_json(int keyslot, uint32_t hash_pcr_mask, uint16_t pcr_bank, const struct iovec *pubkey, const char *pubkey_policy_ref, uint32_t pubkey_pcr_mask, uint16_t primary_alg, const struct iovec blobs[], size_t n_blobs, const struct iovec policy_hash[], size_t n_policy_hash, const struct iovec *salt, const struct iovec *srk, const struct iovec *pcrlock_nv, TPM2Flags flags, const Argon2IdParameters *argon2id_params, sd_json_variant **ret);
-int tpm2_parse_luks2_json(sd_json_variant *v, int *ret_keyslot, uint32_t *ret_hash_pcr_mask, uint16_t *ret_pcr_bank, struct iovec *ret_pubkey, char **ret_pubkey_policy_ref, uint32_t *ret_pubkey_pcr_mask, uint16_t *ret_primary_alg, struct iovec **ret_blobs, size_t *ret_n_blobs, struct iovec **ret_policy_hash, size_t *ret_n_policy_hash, struct iovec *ret_salt, struct iovec *ret_srk, struct iovec *ret_pcrlock_nv, TPM2Flags *ret_flags, Argon2IdParameters *ret_argon2id_params);
+int tpm2_make_luks2_json(int keyslot, uint32_t hash_pcr_mask, uint16_t pcr_bank, const struct iovec *pubkey, const char *pubkey_policy_ref, uint32_t pubkey_pcr_mask, uint16_t primary_alg, const struct iovec blobs[], size_t n_blobs, const struct iovec policy_hash[], size_t n_policy_hash, const struct iovec *salt, const struct iovec *srk, const struct iovec *pcrlock_nv, TPM2Flags flags, const Argon2IdParameters *argon2id_params, const struct iovec *fido2_cid, const struct iovec *fido2_public_key, const char *fido2_public_key_algorithm, const struct iovec *fido2_public_key_tag, Fido2EnrollFlags fido2_flags, sd_json_variant **ret);
+int tpm2_parse_luks2_json(sd_json_variant *v, int *ret_keyslot, uint32_t *ret_hash_pcr_mask, uint16_t *ret_pcr_bank, struct iovec *ret_pubkey, char **ret_pubkey_policy_ref, uint32_t *ret_pubkey_pcr_mask, uint16_t *ret_primary_alg, struct iovec **ret_blobs, size_t *ret_n_blobs, struct iovec **ret_policy_hash, size_t *ret_n_policy_hash, struct iovec *ret_salt, struct iovec *ret_srk, struct iovec *ret_pcrlock_nv, TPM2Flags *ret_flags, Argon2IdParameters *ret_argon2id_params, struct iovec *ret_fido2_cid, char **ret_fido2_rp_id, struct iovec *ret_fido2_public_key, char **ret_fido2_public_key_algorithm, struct iovec *ret_fido2_public_key_tag, Fido2EnrollFlags *ret_fido2_flags);
+
+int tpm2_fido2_derive_salt(const struct iovec *secret, struct iovec *ret);
+int tpm2_fido2_calculate_public_key_tag(const struct iovec *secret, const char *public_key_algorithm, const struct iovec *public_key, struct iovec *ret);
+int tpm2_fido2_verify_public_key_tag(const struct iovec *secret, const char *public_key_algorithm, const struct iovec *public_key, const struct iovec *tag);
 
 /* Before v258 we used to bind to PCR 7 by default at various places if no explicit PCR mask was set. With
  * v258 we stopped doing that (since the SecureBoot DB is as much subject to regular updates by tools such as
@@ -617,6 +633,8 @@ typedef struct systemd_tpm2_plugin_params {
         const char *device;
         const char *signature_path;
         const char *pcrlock_path;
+        const char *fido2_device;
+        const char *fido2_rp;
 } systemd_tpm2_plugin_params;
 
 typedef enum Tpm2Support {

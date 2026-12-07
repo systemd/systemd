@@ -6,6 +6,7 @@
 #include "authenticode.h"
 #include "crypto-util.h"
 #include "install-file.h"
+#include "iovec-util.h"
 #include "log.h"
 #include "pe-binary.h"
 #include "pe-writer.h"
@@ -212,7 +213,7 @@ int authenticode_spc_indirect_data_content_new(const void *digest, size_t digest
         if (!link->value.file->value.unicode)
                 return log_oom_debug();
 
-        if (sym_ASN1_STRING_set(link->value.file->value.unicode, obsolete, sizeof(obsolete)) == 0)
+        if (sym_ASN1_STRING_set1_data(link->value.file->value.unicode, obsolete, sizeof(obsolete)) == 0)
                 return log_openssl_errors(LOG_DEBUG, "Failed to set ASN1 string");
 
         _cleanup_(SpcPeImageData_freep) SpcPeImageData *peid = SpcPeImageData_new();
@@ -243,7 +244,7 @@ int authenticode_spc_indirect_data_content_new(const void *digest, size_t digest
         if (!idc->data->type)
                 return log_openssl_errors(LOG_DEBUG, "Failed to get SpcPeImageData object");
 
-        if (!sym_ASN1_STRING_set(idc->data->value->value.sequence, peidraw, peidrawsz))
+        if (!sym_ASN1_STRING_set1_data(idc->data->value->value.sequence, peidraw, peidrawsz))
                 return log_openssl_errors(LOG_DEBUG, "Failed to set ASN1_STRING data");
 
         idc->messageDigest->digestAlgorithm->algorithm = sym_OBJ_nid2obj(NID_sha256);
@@ -421,7 +422,7 @@ int authenticode_pkcs7_finalize(PKCS7 *p7, const void *idc, size_t idc_size, uin
         if (!p7c->d.other->value.sequence)
                 return log_oom_debug();
 
-        if (sym_ASN1_STRING_set(p7c->d.other->value.sequence, idc, idc_size) == 0)
+        if (sym_ASN1_STRING_set1_data(p7c->d.other->value.sequence, idc, idc_size) == 0)
                 return log_openssl_errors(LOG_DEBUG, "Failed to set ASN1 string");
 
         if (sym_PKCS7_set_content(p7, p7c) == 0)
@@ -439,12 +440,20 @@ int authenticode_pkcs7_finalize(PKCS7 *p7, const void *idc, size_t idc_size, uin
         return 0;
 }
 
-int authenticode_sign_pe(int fd, X509 *certificate, EVP_PKEY *private_key) {
+int authenticode_sign_pe_full(
+                int fd,
+                X509 *certificate,
+                EVP_PKEY *private_key,
+                STACK_OF(X509_ATTRIBUTE) **signed_attributes,
+                struct iovec *signed_attributes_signature) {
+
         int r;
 
         assert(fd >= 0);
         assert(certificate);
-        assert(private_key);
+        assert(private_key || iovec_is_set(signed_attributes_signature));
+        POINTER_MAY_BE_NULL(signed_attributes);
+        POINTER_MAY_BE_NULL(signed_attributes_signature);
 
         r = dlopen_libcrypto(LOG_DEBUG);
         if (r < 0)
@@ -464,17 +473,27 @@ int authenticode_sign_pe(int fd, X509 *certificate, EVP_PKEY *private_key) {
 
         _cleanup_(PKCS7_freep) PKCS7 *p7 = NULL;
         PKCS7_SIGNER_INFO *si = NULL; /* avoid false maybe-uninitialized warning */
-        r = authenticode_pkcs7_new(certificate, private_key, /* signed_attributes= */ NULL, &p7, &si);
+        r = authenticode_pkcs7_new(certificate, private_key, signed_attributes ? *signed_attributes : NULL, &p7, &si);
         if (r < 0)
                 return r;
 
-        _cleanup_(BIO_free_allp) BIO *bio = NULL;
-        r = authenticode_pkcs7_data_bio(p7, idc, idcsz, &bio);
-        if (r < 0)
-                return r;
+        /* authenticode_pkcs7_new() stored the signed attributes in the PKCS#7 context, which frees them. */
+        if (signed_attributes)
+                TAKE_PTR(*signed_attributes);
 
-        if (sym_PKCS7_dataFinal(p7, bio) == 0)
-                return log_openssl_errors(LOG_DEBUG, "Failed to sign data");
+        if (iovec_is_set(signed_attributes_signature))
+                sym_ASN1_STRING_set0(si->enc_digest,
+                                     TAKE_PTR(signed_attributes_signature->iov_base),
+                                     signed_attributes_signature->iov_len);
+        else {
+                _cleanup_(BIO_free_allp) BIO *bio = NULL;
+                r = authenticode_pkcs7_data_bio(p7, idc, idcsz, &bio);
+                if (r < 0)
+                        return r;
+
+                if (sym_PKCS7_dataFinal(p7, bio) == 0)
+                        return log_openssl_errors(LOG_DEBUG, "Failed to sign data");
+        }
 
         _cleanup_free_ uint8_t *sig = NULL;
         size_t sigsz;

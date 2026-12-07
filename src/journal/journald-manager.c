@@ -996,11 +996,9 @@ static void manager_write_to_journal(
                 return;
 
         if (journal_file_rotate_suggested(f, m->config.max_file_usec, LOG_DEBUG)) {
-                if (vacuumed) {
-                        log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
-                                              "Suppressing rotation, as we already rotated immediately before write attempt. Giving up.");
-                        return;
-                }
+                if (vacuumed)
+                        return (void) log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
+                                                            "Suppressing rotation, as we already rotated immediately before write attempt. Giving up.");
 
                 log_debug("%s: Journal header limits reached or header out-of-date, rotating.", f->path);
 
@@ -1033,11 +1031,9 @@ static void manager_write_to_journal(
 
         if (!shall_try_append_again(f, r))
                 return;
-        if (vacuumed) {
-                log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
-                                            "Suppressing rotation, as we already rotated immediately before write attempt. Giving up.");
-                return;
-        }
+        if (vacuumed)
+                return (void) log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
+                                                          "Suppressing rotation, as we already rotated immediately before write attempt. Giving up.");
 
         manager_rotate_journal(m, TAKE_PTR(f), uid);
         manager_vacuum(m, /* verbose= */ false);
@@ -1709,12 +1705,56 @@ static int dispatch_sigusr2(sd_event_source *es, const struct signalfd_siginfo *
         return 0;
 }
 
+static bool manager_should_exit_immediately(Manager *m, const struct signalfd_siginfo *si) {
+        assert(m);
+        assert(si);
+
+        /* The sockets of a namespaced instance are stopped together with the instance, hence nobody would
+         * process the queued messages after we exit. Let's process them before exiting. */
+        if (m->namespace)
+                return false;
+
+        /* In the initrd, PID 1 sends SIGTERM right before switching root, without waiting for us to exit.
+         * If we continued to process pending messages, PID 1 would refuse to start the new instance in the
+         * host until we exit, and messages from the host would be processed by us. This is especially
+         * problematic on old kernels that do not support pivot_root() from the initrd, as we would stay in
+         * the old root, which is being destroyed, and the messages would be lost. Hence, exit immediately
+         * without reading anything more. The messages that are still queued in the sockets will be
+         * processed by the new instance. */
+        if (!in_initrd())
+                return false;
+
+        /* If the signal is not sent by PID 1, e.g. by an administrator, we are not switching root. Let's
+         * process the queued messages before exiting. */
+        if (si->ssi_pid != 1)
+                return false;
+
+        /* Even if the sender PID is 1, it may be systemd-shutdown, which also sends SIGTERM on shutdown
+         * from the initrd and waits for us to exit. As there is no new instance in that case, let's process
+         * the queued messages before exiting. If the root has been already switched, reading the
+         * executable of PID 1 may fail. Then, the sender is not systemd-shutdown, hence let's exit
+         * immediately. */
+        _cleanup_free_ char *exe = NULL;
+        if (get_process_exe(1, &exe) < 0)
+                return true;
+
+        return !path_equal(exe, SYSTEMD_SHUTDOWN_BINARY_PATH);
+}
+
 static int dispatch_sigterm(sd_event_source *es, const struct signalfd_siginfo *si, void *userdata) {
         _cleanup_(sd_event_source_disable_unrefp) sd_event_source *news = NULL;
         Manager *m = ASSERT_PTR(userdata);
         int r;
 
+        assert(si);
+
         log_received_signal(LOG_INFO, si);
+
+        if (manager_should_exit_immediately(m, si)) {
+                /* Pass the streams not stored in PID 1 yet, otherwise they would be closed on exit. */
+                (void) manager_flush_stream_notify_queue(m);
+                return sd_event_exit(m->event, /* code= */ 0);
+        }
 
         (void) sd_event_source_set_enabled(es, SD_EVENT_OFF); /* Make sure this handler is called at most once */
 
@@ -1995,7 +2035,7 @@ static int dispatch_notify_event(sd_event_source *es, int fd, uint32_t revents, 
 
         } else if (m->stdout_streams_notify_queue)
                 /* Dispatch one stream notification event */
-                stdout_stream_send_notify(m->stdout_streams_notify_queue);
+                (void) stdout_stream_send_notify(m->stdout_streams_notify_queue);
 
         /* Leave us enabled if there's still more to do. */
         if (m->send_watchdog || m->stdout_streams_notify_queue)
@@ -2455,11 +2495,26 @@ int manager_init(Manager *m) {
                                 return log_oom();
                 }
 
-        /* Try to restore streams, but don't bother if this fails */
-        (void) manager_restore_streams(m, fds);
+        /* Try to restore streams. If this fails, the fds left over might still have state files, and a later
+         * restart might restore them, so don't shut them down below. */
+        r = manager_restore_streams(m, fds);
 
         if (!fdset_isempty(fds)) {
                 log_warning("%u unknown file descriptors passed, closing.", fdset_size(fds));
+
+                /* These are most likely streams from our fd store whose state file is gone. PID 1 still has
+                 * them, see stdout_stream_terminate(), so shut them down. Leave anything else alone though:
+                 * shutdown() acts on the socket, which PID 1 shares with us, not just on our fd. On a
+                 * listening or datagram socket we don't know about (e.g. from an extra ListenStream= line),
+                 * it would make connect() or sendmsg() fail for everyone until the socket unit restarts. */
+                if (r >= 0) {
+                        int fd;
+                        FDSET_FOREACH(fd, fds)
+                                if (sd_is_socket_unix(fd, SOCK_STREAM, /* listening= */ 0,
+                                                      /* path= */ NULL, /* length= */ 0) > 0)
+                                        (void) shutdown(fd, SHUT_RDWR);
+                }
+
                 fds = fdset_free(fds);
         }
 

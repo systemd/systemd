@@ -11,6 +11,7 @@
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 #include <utmpx.h>
 
@@ -21,11 +22,13 @@
 
 #include "argv-util.h"
 #include "bus-polkit.h"
+#include "cgroup-setup.h"
 #include "env-util.h"
 #include "errno-util.h"
 #include "ether-addr-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "filesystems.h"
 #include "format-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
@@ -1294,10 +1297,9 @@ static int validate_userns(sd_varlink *link, int userns_fd) {
         return 0;
 }
 
-static int validate_userns_is_empty(sd_varlink *link, int userns_fd) {
+static int userns_is_empty(int userns_fd) {
         int r;
 
-        assert(link);
         assert(userns_fd >= 0);
 
         _cleanup_(uid_range_freep) UIDRange *range = NULL;
@@ -1306,14 +1308,26 @@ static int validate_userns_is_empty(sd_varlink *link, int userns_fd) {
                 return log_debug_errno(r, "Failed to read userns UID range: %m");
 
         if (!uid_range_is_empty(range))
-                return sd_varlink_error_invalid_parameter_name(link, "userNamespaceFileDescriptor");
+                return false;
 
         range = uid_range_free(range);
         r = uid_range_load_userns_by_fd(userns_fd, GID_RANGE_USERNS_OUTSIDE, &range);
         if (r < 0)
                 return log_debug_errno(r, "Failed to read userns GID range: %m");
 
-        if (!uid_range_is_empty(range))
+        return uid_range_is_empty(range);
+}
+
+static int validate_userns_is_empty(sd_varlink *link, int userns_fd) {
+        int r;
+
+        assert(link);
+        assert(userns_fd >= 0);
+
+        r = userns_is_empty(userns_fd);
+        if (r < 0)
+                return r;
+        if (r == 0)
                 return sd_varlink_error_invalid_parameter_name(link, "userNamespaceFileDescriptor");
 
         return 0;
@@ -1541,8 +1555,25 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
         }
 
         r = write_userns(userns_fd, parent_userns_fd, userns_info, p.map_foreign);
-        if (r < 0)
-                goto fail;
+        if (r < 0) {
+                /* The kernel keeps a uid_map that was written before the gid_map write failed. If the
+                 * registration of a user namespace that has a map were removed, the next client could
+                 * allocate the range that this user namespace still maps. The manager removes the
+                 * registration when the kernel frees the user namespace. The user namespace fd is not sent
+                 * to the fd store here, because an fd in the fd store prevents the kernel from freeing the
+                 * user namespace after the client closed its own fd. */
+                int q = userns_is_empty(userns_fd);
+                if (q > 0)
+                        goto fail;
+                if (q < 0)
+                        log_warning_errno(q, "Failed to check if user namespace '%s' has mappings, keeping its registration: %m",
+                                          userns_info->name);
+                else
+                        log_warning("User namespace '%s' has mappings after a failed allocation, keeping its registration.",
+                                    userns_info->name);
+
+                return r;
+        }
 
         lock_fd = safe_close(lock_fd);
 
@@ -1554,7 +1585,8 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
                         "FDSTORE=1\n"
                         "FDNAME=userns-" INO_FMT "\n", userns_info->userns_inode);
         if (r < 0)
-                goto fail;
+                /* The registration is not removed, because the user namespace maps the range now. */
+                return log_debug_errno(r, "Failed to send user namespace fd to manager: %m");
 
         /* Note, we'll not return UID values from the host, since the child might not run in the same
          * user namespace as us. If they want to know the ranges they should read them off the userns fd, so
@@ -1770,6 +1802,27 @@ fail:
         return r;
 }
 
+static int validate_mount_file_system_type(sd_varlink *link, const struct statfs *sfs) {
+        assert(link);
+        assert(sfs);
+
+        /* The BPF-LSM policy only restricts writes, hence read-only mounts are fine whatever their type */
+        if (FLAGS_SET(sfs->f_flags, ST_RDONLY))
+                return 0;
+
+        if (userns_restrict_fs_type_is_vetted(sfs))
+                return 0;
+
+        const char *n = fs_type_to_string(sfs->f_type);
+        log_debug("Refusing to delegate mount of file system type '%s' (0x%llx) to user namespace.",
+                  strna(n), (unsigned long long) sfs->f_type);
+
+        return sd_varlink_errorbo(
+                        link,
+                        "io.systemd.NamespaceResource.FileSystemTypeNotSupported",
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("fileSystemType", n));
+}
+
 typedef struct AddMountParameters {
         unsigned userns_fd_idx;
         unsigned mount_fd_idx;
@@ -1791,6 +1844,7 @@ static int vl_method_add_mount_to_user_namespace(sd_varlink *link, sd_json_varia
         };
         int r, mnt_id = 0;
         struct stat userns_st;
+        struct statfs mount_sfs;
 
         assert(link);
         assert(parameters);
@@ -1835,6 +1889,10 @@ static int vl_method_add_mount_to_user_namespace(sd_varlink *link, sd_json_varia
         if (r < 0)
                 return r;
 
+        /* Do this before taking the registry lock, as this might block on a hung network file system */
+        if (fstatfs(mount_fd, &mount_sfs) < 0)
+                return log_debug_errno(errno, "Failed to statfs() mount file descriptor: %m");
+
         r = varlink_verify_polkit_async_full(
                         link,
                         /* bus= */ NULL,
@@ -1871,6 +1929,10 @@ static int vl_method_add_mount_to_user_namespace(sd_varlink *link, sd_json_varia
                 return sd_varlink_error(link, "io.systemd.NamespaceResource.UserNamespaceNotRegistered", /* parameters= */ NULL);
         if (r < 0)
                 return log_debug_errno(r, "Failed to verify user namespace identity: %m");
+
+        r = validate_mount_file_system_type(link, &mount_sfs);
+        if (r != 0)
+                return r;
 
         if (!c->bpf) {
                 r = userns_restrict_install(/* pin= */ true, &c->bpf);
@@ -2047,6 +2109,25 @@ static int vl_method_add_cgroup_to_user_namespace(sd_varlink *link, sd_json_vari
                         return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
         }
 
+        /* Pin the attributes before recording the delegation or changing any ownership. */
+        static const char *const attributes[] = { "cgroup.procs", "cgroup.subtree_control", "cgroup.threads" };
+        int attr_fds[ELEMENTSOF(attributes)];
+        FOREACH_ELEMENT(fd, attr_fds)
+                *fd = -EBADF;
+        CLEANUP_ELEMENTS(attr_fds, close_many_unset);
+
+        for (size_t i = 0; i < ELEMENTSOF(attributes); i++) {
+                attr_fds[i] = cg_pin_attribute(cgroup_fd, attributes[i]);
+                if (attr_fds[i] == -ENOENT && streq(attributes[i], "cgroup.threads"))
+                        continue;
+                if (IN_SET(attr_fds[i], -EXDEV, -ELOOP, -EISDIR, -EBADFD, -ENOTDIR)) {
+                        log_debug_errno(attr_fds[i], "Cgroup attribute '%s' is not a regular file on the same mount: %m", attributes[i]);
+                        return sd_varlink_error_invalid_parameter_name(link, "controlGroupFileDescriptor");
+                }
+                if (attr_fds[i] < 0)
+                        return log_debug_errno(attr_fds[i], "Failed to open cgroup attribute '%s': %m", attributes[i]);
+        }
+
         r = userns_info_add_cgroup(userns_info, cgroup_id);
         if (r < 0)
                 return r;
@@ -2061,9 +2142,14 @@ static int vl_method_add_cgroup_to_user_namespace(sd_varlink *link, sd_json_vari
         if (fchmod(cgroup_fd, 0755) < 0)
                 return log_debug_errno(errno, "Failed to change access mode of cgroup: %m");
 
-        FOREACH_STRING(attr, "cgroup.procs", "cgroup.subtree_control", "cgroup.threads") {
-                (void) fchmodat(cgroup_fd, attr, 0644, AT_SYMLINK_NOFOLLOW);
-                (void) fchownat(cgroup_fd, attr, userns_info->start_uid, userns_info->start_gid, AT_SYMLINK_NOFOLLOW);
+        /* The delegation is already recorded, so a failure on one attribute must not prevent updating the rest. */
+        for (size_t i = 0; i < ELEMENTSOF(attributes); i++) {
+                if (attr_fds[i] < 0)
+                        continue;
+
+                r = fchmod_and_chown(attr_fds[i], 0644, userns_info->start_uid, userns_info->start_gid);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to set ownership and mode of cgroup attribute '%s', ignoring: %m", attributes[i]);
         }
 
         log_debug("Granting ownership to cgroup %" PRIu64 " to userns " INO_FMT " ('%s' @ UID " UID_FMT ")",

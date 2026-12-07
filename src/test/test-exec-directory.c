@@ -19,6 +19,7 @@
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 #include "unit.h"
 
 static char *runtime_dir = NULL;
@@ -116,10 +117,9 @@ TEST(transient_directory_roundtrip) {
         bus->state = BUS_RUNNING; /* Only construct messages locally; no bus connection is needed. */
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &manager);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(manager, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
 
@@ -159,6 +159,7 @@ TEST(executor_directory_roundtrip) {
                 _cleanup_(cgroup_context_done) CGroupContext cgroup = {};
                 _cleanup_(exec_command_done) ExecCommand command = {};
                 _cleanup_fdset_free_ FDSet *fds = NULL;
+                _cleanup_(unlink_tempfilep) char fn[] = "/tmp/test-exec-directory.XXXXXX";
                 _cleanup_fclose_ FILE *f = NULL;
                 _cleanup_(exec_shared_runtime_done) ExecSharedRuntime shared = {
                         .userns_storage_socket = EBADF_PAIR,
@@ -178,7 +179,7 @@ TEST(executor_directory_roundtrip) {
                 sd_id128_to_string(parameters.invocation_id, parameters.invocation_id_string);
                 cgroup_context_init(&cgroup);
                 ASSERT_NOT_NULL(fds = fdset_new());
-                ASSERT_NOT_NULL(f = tmpfile());
+                ASSERT_OK_ZERO(fmkostemp_safe(fn, "r+", &f));
 
                 for (ExecDirectoryType type = 0; type < _EXEC_DIRECTORY_TYPE_MAX; type++)
                         ASSERT_OK(exec_directory_add(&context.directories[type], *path,
@@ -202,10 +203,9 @@ TEST(fragment_private_destination) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &manager);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(manager, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
         ASSERT_OK(unit_new_for_name(manager, sizeof(Service), "test-exec-directory.service", &unit));
