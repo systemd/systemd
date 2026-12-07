@@ -189,3 +189,14 @@ enum {
 bool seccomp_errno_or_action_is_valid(int n) _const_;
 int seccomp_parse_errno_or_action(const char *p) _pure_;
 DECLARE_STRING_TABLE_LOOKUP_TO_STRING(seccomp_errno_or_action, int);
+
+typedef struct SyscallFilterContext {
+        Hashmap *filter;
+        int filter_errno;
+        bool allow_list;
+        Hashmap *log;
+        bool log_allow_list; /* Log listed system calls */
+} SyscallFilterContext;
+
+int seccomp_load_syscall_filter_set_from_context(const SyscallFilterContext *ctx);
+int seccomp_load_syscall_filter_log_set_from_context(const SyscallFilterContext *ctx);
