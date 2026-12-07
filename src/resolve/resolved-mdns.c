@@ -208,26 +208,31 @@ static int mdns_do_tiebreak(DnsResourceKey *key, DnsAnswer *answer, DnsPacket *p
         return 0;
 }
 
-static bool mdns_should_reply_using_unicast(DnsPacket *p) {
+static bool mdns_packet_sent_to_multicast_group(DnsPacket *p) {
+        assert(p);
+
+        switch (p->family) {
+        case AF_INET:
+                return in4_addr_equal(&p->destination.in, &MDNS_MULTICAST_IPV4_ADDRESS);
+        case AF_INET6:
+                return in6_addr_equal(&p->destination.in6, &MDNS_MULTICAST_IPV6_ADDRESS);
+        default:
+                return false;
+        }
+}
+
+static bool mdns_should_reply_using_unicast(DnsPacket *p, bool legacy_query, bool to_group) {
         DnsQuestionItem *item;
 
         /* Work out if we should respond using multicast or unicast. */
 
         /* The query was a legacy "one-shot mDNS query", RFC 6762, sections 5.1 and 6.7 */
-        if (p->sender_port != MDNS_PORT)
+        if (legacy_query)
                 return true;
 
         /* The query was a "direct unicast query", RFC 6762, section 5.5 */
-        switch (p->family) {
-        case AF_INET:
-                if (!in4_addr_equal(&p->destination.in, &MDNS_MULTICAST_IPV4_ADDRESS))
-                        return true;
-                break;
-        case AF_INET6:
-                if (!in6_addr_equal(&p->destination.in6, &MDNS_MULTICAST_IPV6_ADDRESS))
-                        return true;
-                break;
-        }
+        if (!to_group)
+                return true;
 
         /* All the questions in the query had a QU bit set, RFC 6762, section 5.4 */
         DNS_QUESTION_FOREACH_ITEM(item, p->question)
@@ -240,7 +245,7 @@ static bool mdns_should_reply_using_unicast(DnsPacket *p) {
 static bool sender_on_local_subnet(DnsScope *s, DnsPacket *p) {
         int r;
 
-        /* Check whether the sender is on a local subnet. */
+        /* Check whether the sender is on a local subnet, RFC 6762, section 11. */
 
         if (!s->link)
                 return false;
@@ -261,6 +266,45 @@ static bool sender_on_local_subnet(DnsScope *s, DnsPacket *p) {
         return false;
 }
 
+static bool mdns_reply_from_local_link(DnsScope *s, DnsPacket *p) {
+        assert(s);
+        assert(p);
+
+        /* RFC 6762, section 11: responses must originate from the local link. Responses sent to the
+         * link-local mDNS multicast group cannot have been forwarded by a router, hence are deemed local
+         * regardless of their source address. For responses sent via unicast the RFC asks for the source
+         * address to be on a local subnet.
+         *
+         * In addition to that, we deliberately insist on an IP TTL/hop limit of 255 for responses sent via
+         * unicast. RFC 6762 does not ask receivers to check this, but an earlier draft of it (February 2004)
+         * did, and queriers implementing that draft discard all packets with any other IP TTL. For
+         * compatibility with them, RFC 6762, section 11 asks all responders to send all responses (including
+         * those sent via unicast) with an IP TTL of 255, hence relying on it is safe. And it is worth it:
+         * every router hop decreases the IP TTL, and a sender cannot set it higher than 255, hence unlike
+         * the subnet check this also catches off-link senders using spoofed source addresses. */
+
+        if (mdns_packet_sent_to_multicast_group(p))
+                return true;
+
+        if (p->ttl != 255) {
+                log_debug("Got unicast mDNS reply with IP TTL %u (not 255), ignoring.", p->ttl);
+                return false;
+        }
+
+        /* IPv4 and IPv6 link-local packets are never forwarded by routers, RFC 3927, section 2.7 and
+         * RFC 4291, section 2.5.6, hence consider link-local senders on-link. We only do this here, where
+         * the IP TTL check above already ensures the packet did not cross a router. */
+        if (in_addr_is_link_local(p->family, &p->sender) > 0)
+                return true;
+
+        if (!sender_on_local_subnet(s, p)) {
+                log_debug("Got unicast mDNS reply from sender not on a local subnet, ignoring.");
+                return false;
+        }
+
+        return true;
+}
+
 static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
         _cleanup_(dns_answer_unrefp) DnsAnswer *full_answer = NULL;
         _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
@@ -268,11 +312,48 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
         DnsResourceRecord *rr;
         bool tentative = false;
         bool legacy_query = p->sender_port != MDNS_PORT;
-        bool unicast_reply;
+        bool unicast_reply, to_group;
         int r;
 
         assert(s);
         assert(p);
+
+        to_group = mdns_packet_sent_to_multicast_group(p);
+
+        /* Do all checks that need no parsed data before extracting the packet, so that packets we are going
+         * to ignore anyway are never passed through the resource record parser. */
+
+        /* Direct unicast queries (RFC 6762, section 5.5) from full mDNS implementations, i.e. sent from the
+         * mDNS port, must carry an IP TTL/hop limit of 255, so that off-link senders cannot use spoofed
+         * source addresses to make us send unicast replies to the mDNS port of hosts on our local subnets.
+         * RFC 6762 does not ask for this check, but we do it deliberately anyway, and it is safe: full mDNS
+         * implementations send their queries and responses from the same port, and RFC 6762, section 11
+         * asks for an IP TTL of 255 for all responses, including those sent via unicast. Queries sent from
+         * any other port are legacy queries, which come from regular resolvers that do not set the IP TTL
+         * to 255, hence this check does not cover them, and replies to them are only protected by the
+         * subnet check below. */
+        if (!to_group && !legacy_query && p->ttl != 255) {
+                log_debug("Got direct unicast mDNS query with IP TTL %u (not 255), ignoring.", p->ttl);
+                return 0;
+        }
+
+        /* Direct unicast queries and legacy queries always ask for a unicast reply, hence check right away
+         * whether the sender is on a local subnet. */
+        if ((!to_group || legacy_query) && !sender_on_local_subnet(s, p)) {
+                if (!to_group) {
+                        /* RFC 6762, section 5.5 recommends silently ignoring direct unicast queries from
+                         * senders outside the local network, so that we don't reveal our internal network
+                         * structure to outsiders. */
+                        log_debug("Got direct unicast mDNS query from sender not on a local subnet, ignoring.");
+                        return 0;
+                }
+
+                /* Legacy queries must be answered via unicast (RFC 6762, section 6.7), and such a reply to a
+                 * sender not on a local subnet is unlikely to make it, hence don't bother (RFC 6762,
+                 * section 11). */
+                log_debug("Got legacy mDNS query from sender not on a local subnet, ignoring.");
+                return 0;
+        }
 
         r = dns_packet_extract(p);
         if (r < 0)
@@ -282,13 +363,15 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
         if (dns_question_size(p->question) <= 0)
                 return 0;
 
-        unicast_reply = mdns_should_reply_using_unicast(p);
-        if (unicast_reply && !sender_on_local_subnet(s, p)) {
-                /* RFC 6762, section 5.5 recommends silently ignoring unicast queries
-                 * from senders outside the local network, so that we don't reveal our
-                 * internal network structure to outsiders. */
-                log_debug("Sender wants a unicast reply, but is not on a local subnet. Ignoring.");
-                return 0;
+        unicast_reply = mdns_should_reply_using_unicast(p, legacy_query, to_group);
+
+        /* The remaining case is a multicast query with the QU bit set on all questions, which did originate
+         * on the local link, as it was sent to the link-local multicast group. Since the querier would
+         * ignore a unicast reply apparently from outside its subnet, reply via multicast instead if the
+         * sender is not on a local subnet, RFC 6762, section 11. */
+        if (unicast_reply && to_group && !legacy_query && !sender_on_local_subnet(s, p)) {
+                log_debug("Got mDNS query from sender not on a local subnet, replying via multicast.");
+                unicast_reply = false;
         }
 
         DNS_QUESTION_FOREACH(key, p->question) {
@@ -299,7 +382,10 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
                 if (r < 0)
                         return log_debug_errno(r, "Failed to look up key: %m");
 
-                if (tentative && DNS_PACKET_NSCOUNT(p) > 0) {
+                /* Probes are sent from the mDNS port to the multicast group, RFC 6762, sections 5.2 and
+                 * 8.1. Legacy and direct unicast queries are never probes, hence never do tiebreaking for
+                 * them, so that they cannot affect our records. */
+                if (tentative && !legacy_query && to_group && DNS_PACKET_NSCOUNT(p) > 0) {
                         /*
                          * A race condition detected with the probe packet from
                          * a remote host.
@@ -440,6 +526,9 @@ static int on_mdns_packet(sd_event_source *s, int fd, uint32_t revents, void *us
                         log_debug("Got mDNS reply from non-mDNS port %u (not %i), ignoring.", p->sender_port, MDNS_PORT);
                         return 0;
                 }
+
+                if (!mdns_reply_from_local_link(scope, p))
+                        return 0;
 
                 log_debug("Got mDNS reply packet");
 
