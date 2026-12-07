@@ -44,7 +44,7 @@ static int send_cpu_max(
         /* "max" is sent as CGROUP_LIMIT_MAX */
         if (streq(quota, "max"))
                 q = CGROUP_LIMIT_MAX;
-        else if (safe_atou64(quota, &q) >= 0 && q < UINT64_MAX / NSEC_PER_USEC)
+        else if (safe_atou64(quota, &q) >= 0 && q <= UINT64_MAX / NSEC_PER_USEC)
                 q *= NSEC_PER_USEC;
         else {
                 log_debug("Unexpected contents of %s/cpu.max, ignoring: %s", path, line);

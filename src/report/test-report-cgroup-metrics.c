@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <poll.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/xattr.h>
 
 #include "sd-event.h"
 #include "sd-json.h"
 #include "sd-varlink.h"
 
+#include "alloc-util.h"
 #include "cgroup-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
@@ -21,6 +24,7 @@
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
+#include "time-util.h"
 #include "varlink-util.h"
 
 typedef struct ExpectedMetric {
@@ -29,15 +33,49 @@ typedef struct ExpectedMetric {
         const char *device;
         uint64_t value;
         bool seen;
+        const char *object;
+        bool no_device_node;
 } ExpectedMetric;
 
 typedef struct MetricTest {
         ExpectedMetric *expected;
         size_t n_expected;
+        sd_varlink *client;
+        sd_varlink_server *server;
+        sd_event *event;
+        sd_json_variant *descriptions;
+        int server_fd;
+        bool backpressure_observed;
+        bool complete;
+        bool describing;
+        bool allow_missing;
+        unsigned n_received;
+        const char *remove_path;
+        bool disconnect;
 } MetricTest;
+
+static void metric_test_done(MetricTest *data) {
+        sd_varlink_unref(data->client);
+        sd_varlink_server_unref(data->server);
+        sd_event_unref(data->event);
+        sd_json_variant_unref(data->descriptions);
+}
 
 static int reply_metric(sd_varlink *link, sd_json_variant *parameters, const char *error_id, sd_varlink_reply_flags_t flags, void *userdata) {
         MetricTest *data = ASSERT_PTR(userdata);
+
+        if (data->describing) {
+                ASSERT_NULL(error_id);
+                const char *name = sd_json_variant_string(sd_json_variant_by_key(parameters, "name"));
+                const char *type = sd_json_variant_string(sd_json_variant_by_key(parameters, "type"));
+
+                ASSERT_NOT_NULL(name);
+                ASSERT_NOT_NULL(type);
+                ASSERT_TRUE(sd_json_variant_is_string(sd_json_variant_by_key(parameters, "description")));
+                ASSERT_NULL(sd_json_variant_by_key(data->descriptions, name));
+                ASSERT_OK(sd_json_variant_set_field_string(&data->descriptions, name, type));
+                goto finish;
+        }
 
         if (error_id) {
                 ASSERT_STREQ(error_id, "io.systemd.Metrics.NoSuchMetric");
@@ -47,14 +85,21 @@ static int reply_metric(sd_varlink *link, sd_json_variant *parameters, const cha
                 sd_json_variant *fields = sd_json_variant_by_key(parameters, "fields");
                 const char *type = sd_json_variant_string(sd_json_variant_by_key(fields, "type"));
                 const char *device = sd_json_variant_string(sd_json_variant_by_key(fields, "device"));
+                const char *object = sd_json_variant_string(sd_json_variant_by_key(parameters, "object"));
                 bool found = false;
 
-                ASSERT_STREQ(sd_json_variant_string(sd_json_variant_by_key(parameters, "object")), "test-metrics.service");
+                const char *family_type = sd_json_variant_string(sd_json_variant_by_key(data->descriptions, name));
+                ASSERT_NOT_NULL(family_type);
+                ASSERT_TRUE(STR_IN_SET(family_type, "counter", "gauge"));
+                ASSERT_TRUE(sd_json_variant_is_number(sd_json_variant_by_key(parameters, "value")));
+                data->n_received++;
+
                 for (size_t i = 0; i < data->n_expected; i++) {
                         ExpectedMetric *e = data->expected + i;
 
                         if (!streq(name, strjoina(METRIC_IO_SYSTEMD_CGROUP_PREFIX, e->family)) ||
-                            !streq_ptr(type, e->type) || !streq_ptr(device, e->device))
+                            !streq_ptr(type, e->type) || !streq_ptr(device, e->device) ||
+                            !streq_ptr(object, e->object ?: "test-metrics.service"))
                                 continue;
 
                         ASSERT_FALSE(e->seen);
@@ -62,6 +107,8 @@ static int reply_metric(sd_varlink *link, sd_json_variant *parameters, const cha
                         ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(parameters, "value")), e->value);
                         if (!e->type && !e->device && !streq(e->family, "IOPerDeviceWeight"))
                                 ASSERT_NULL(fields);
+                        if (e->no_device_node)
+                                ASSERT_NULL(sd_json_variant_by_key(fields, "deviceNode"));
                         e->seen = found = true;
                         break;
                 }
@@ -70,38 +117,94 @@ static int reply_metric(sd_varlink *link, sd_json_variant *parameters, const cha
                 ASSERT_TRUE(found);
         }
 
+finish:
         if (!FLAGS_SET(flags, SD_VARLINK_REPLY_CONTINUES))
-                ASSERT_OK(sd_event_exit(sd_varlink_get_event(link), 0));
+                data->complete = true;
         return 0;
 }
 
-static void check_metrics(ExpectedMetric *expected, size_t n_expected) {
-        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
-        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *server = NULL;
-        _cleanup_(sd_varlink_unrefp) sd_varlink *client = NULL;
-        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
-        MetricTest data = { expected, n_expected };
+static int start_slow_client(sd_event_source *source, void *userdata) {
+        MetricTest *data = ASSERT_PTR(userdata);
+        struct pollfd pfd = { .fd = data->server_fd, .events = POLLOUT };
 
+        /* No client reads have occurred: the provider must have filled the send buffer. */
+        ASSERT_EQ(poll(&pfd, 1, 0), 0);
+        data->backpressure_observed = true;
+        if (data->remove_path)
+                ASSERT_OK(rm_rf(data->remove_path, REMOVE_ROOT|REMOVE_PHYSICAL));
+        if (data->disconnect) {
+                sd_varlink_close(data->client);
+                return 0;
+        }
+        return sd_varlink_attach_event(data->client, sd_event_source_get_event(source), 0);
+}
+
+static void metric_test_setup(MetricTest *data) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+
+        ASSERT_OK(sd_event_default(&data->event));
+        ASSERT_OK(varlink_server_new(&data->server, 0, NULL));
+        ASSERT_OK(report_server_setup(data->server));
+        ASSERT_OK(sd_varlink_server_attach_event(data->server, data->event, 0));
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, pair));
+        data->server_fd = pair[0];
+        ASSERT_OK(sd_varlink_server_add_connection(data->server, pair[0], NULL));
+        TAKE_FD(pair[0]);
+        ASSERT_OK(sd_varlink_connect_fd(&data->client, pair[1]));
+        TAKE_FD(pair[1]);
+        sd_varlink_set_userdata(data->client, data);
+        ASSERT_OK(sd_varlink_bind_reply(data->client, reply_metric));
+        ASSERT_OK(sd_varlink_attach_event(data->client, data->event, 0));
+}
+
+static void metric_test_request(MetricTest *data, const char *method) {
+        data->complete = false;
+        data->n_received = 0;
+        data->describing = streq(method, "io.systemd.Metrics.Describe");
+        ASSERT_OK(sd_varlink_observe(data->client, method, NULL));
+        ASSERT_OK(sd_varlink_flush(data->client));
+        if (data->disconnect) {
+                while (sd_varlink_server_current_connections(data->server) > 0)
+                        ASSERT_GT(sd_event_run(data->event, 5 * USEC_PER_SEC), 0);
+        } else
+                while (!data->complete)
+                        ASSERT_GT(sd_event_run(data->event, 5 * USEC_PER_SEC), 0);
+}
+
+static void metric_test_list(MetricTest *data, ExpectedMetric *expected, size_t n_expected) {
+        data->expected = expected;
+        data->n_expected = n_expected;
         for (size_t i = 0; i < n_expected; i++)
                 expected[i].seen = false;
 
-        ASSERT_OK(sd_event_default(&event));
-        ASSERT_OK(varlink_server_new(&server, 0, NULL));
-        ASSERT_OK(report_server_setup(server));
-        ASSERT_OK(sd_varlink_server_attach_event(server, event, 0));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, pair));
-        ASSERT_OK(sd_varlink_server_add_connection(server, pair[0], NULL));
-        TAKE_FD(pair[0]);
-        ASSERT_OK(sd_varlink_connect_fd(&client, pair[1]));
-        TAKE_FD(pair[1]);
-        sd_varlink_set_userdata(client, &data);
-        ASSERT_OK(sd_varlink_bind_reply(client, reply_metric));
-        ASSERT_OK(sd_varlink_attach_event(client, event, 0));
-        ASSERT_OK(sd_varlink_observe(client, "io.systemd.Metrics.List", NULL));
-        ASSERT_OK(sd_event_loop(event));
+        metric_test_request(data, "io.systemd.Metrics.List");
+        if (!data->disconnect && !data->allow_missing)
+                for (size_t i = 0; i < n_expected; i++)
+                        ASSERT_TRUE(expected[i].seen);
+}
 
-        for (size_t i = 0; i < n_expected; i++)
-                ASSERT_TRUE(expected[i].seen);
+static void metric_test_delay_client(MetricTest *data, sd_event_source **ret) {
+        ASSERT_OK_ERRNO(setsockopt(data->server_fd, SOL_SOCKET, SO_SNDBUF, &(int) { 4096 }, sizeof(int)));
+        sd_varlink_detach_event(data->client);
+        ASSERT_OK(sd_event_add_defer(data->event, ret, start_slow_client, data));
+        ASSERT_OK(sd_event_source_set_priority(*ret, SD_EVENT_PRIORITY_IDLE));
+}
+
+static void check_metrics_full(ExpectedMetric *expected, size_t n_expected, bool slow_client) {
+        _cleanup_(metric_test_done) MetricTest data = {};
+        _cleanup_(sd_event_source_unrefp) sd_event_source *delayed_client = NULL;
+
+        metric_test_setup(&data);
+        metric_test_request(&data, "io.systemd.Metrics.Describe");
+        if (slow_client)
+                metric_test_delay_client(&data, &delayed_client);
+        metric_test_list(&data, expected, n_expected);
+
+        ASSERT_EQ(data.backpressure_observed, slow_client);
+}
+
+static void check_metrics(ExpectedMetric *expected, size_t n_expected) {
+        check_metrics_full(expected, n_expected, false);
 }
 
 static char* fixture_new(void) {
@@ -165,6 +268,33 @@ TEST(cpu_sparse_and_invalid) {
         check_metrics(expected, 1);
 }
 
+TEST(cpu_scaling_boundaries) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        const uint64_t scaled = (UINT64_MAX / NSEC_PER_USEC) * NSEC_PER_USEC;
+        ExpectedMetric expected[] = {
+                METRIC("CpuUsage", "total", scaled),
+                METRIC("CpuMax", "quota", scaled),
+                METRIC("CpuMax", "period", scaled),
+                METRIC("CpuMax", "burst", scaled),
+                METRIC("CpuWeight", NULL, UINT64_MAX),
+        };
+
+        fixture_write(unit, "cpu.stat", "usage_usec 18446744073709551\nuser_usec 18446744073709552\n");
+        fixture_write(unit, "cpu.max", "18446744073709551 18446744073709551\n");
+        fixture_write(unit, "cpu.max.burst", "18446744073709551\n");
+        fixture_write(unit, "cpu.weight", "18446744073709551615\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        fixture_write(unit, "cpu.stat", "usage_usec 18446744073709552\n");
+        fixture_write(unit, "cpu.max", "max 18446744073709552\n");
+        fixture_write(unit, "cpu.max.burst", "18446744073709552\n");
+        check_metrics(expected + 4, 1);
+
+        fixture_write(unit, "cpu.max", "18446744073709552 100000\n");
+        check_metrics(expected + 4, 1);
+}
+
 TEST(io_metrics) {
         _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
         const char *unit = strjoina(path, "/test-metrics.service");
@@ -219,6 +349,96 @@ TEST(io_empty) {
         };
 
         fixture_write(strjoina(path, "/test-metrics.service"), "io.stat", "");
+        check_metrics(expected, ELEMENTSOF(expected));
+}
+
+TEST(io_missing_device_node) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        ExpectedMetric expected[] = {
+                { .family = "IOPerDeviceMaxBytesPerSec", .type = "read", .device = "0:0",
+                  .value = 100, .no_device_node = true },
+        };
+
+        /* sd-device rejects major zero independently of the host's available devices. */
+        fixture_write(unit, "io.max", "0:0 rbps=100\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+}
+
+TEST(io_total_overflow) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        ExpectedMetric expected[] = {
+                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:0", UINT64_MAX - 1),
+                DEVICE_METRIC("IOPerDeviceBytes", "write", "0:0", 5),
+                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:1", 1),
+                DEVICE_METRIC("IOPerDeviceBytes", "write", "0:1", 6),
+                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:2", 0),
+                DEVICE_METRIC("IOPerDeviceBytes", "write", "0:2", 7),
+                METRIC("IOWriteBytes", NULL, 18),
+                METRIC("IODiscardBytes", NULL, 0),
+                METRIC("IOReadOperations", NULL, 0),
+                METRIC("IOWriteOperations", NULL, 0),
+                METRIC("IODiscardOperations", NULL, 0),
+                METRIC("IOReadBytes", NULL, UINT64_MAX),
+        };
+
+        fixture_write(unit, "io.stat", "0:0 rbytes=18446744073709551614 wbytes=5\n"
+                      "0:1 rbytes=1 wbytes=6\n0:2 rbytes=0 wbytes=7\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        fixture_write(unit, "io.stat", "0:0 rbytes=18446744073709551614 wbytes=5\n"
+                      "0:1 rbytes=2 wbytes=6\n0:2 rbytes=3 wbytes=7\n");
+        expected[2].value = 2;
+        expected[4].value = 3;
+        check_metrics(expected, ELEMENTSOF(expected));
+}
+
+TEST(zero_and_missing_attributes) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        ExpectedMetric expected[] = {
+                METRIC("CpuWeight", NULL, 0),
+                METRIC("CpuUsage", "total", 0),
+                METRIC("MemoryUsage", "current", 0),
+                METRIC("MemoryLimit", "max", 0),
+                METRIC("MemoryLimit", "effective", 0),
+                METRIC("MemoryEvents", "high", 0),
+                METRIC("TasksCurrent", NULL, 0),
+                METRIC("TasksMax", NULL, 0),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 0),
+        };
+
+        FOREACH_STRING(attribute, "cpu.weight", "memory.current", "memory.max", "pids.current", "pids.max")
+                fixture_write(unit, attribute, "0\n");
+        fixture_write(unit, "cpu.stat", "usage_usec 0\n");
+        fixture_write(unit, "memory.events", "high 0\n");
+        fixture_write(unit, "io.max", "0:0 rbps=0\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        FOREACH_STRING(attribute, "cpu.weight", "memory.current", "memory.max", "pids.current", "pids.max",
+                       "cpu.stat", "memory.events", "io.max")
+                ASSERT_OK_ERRNO(unlink(strjoina(unit, "/", attribute)));
+        check_metrics(NULL, 0);
+}
+
+TEST(attribute_formatting) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        ExpectedMetric expected[] = {
+                METRIC("CpuUsage", "user", 2000),
+                METRIC("CpuUsage", "total", 1000),
+                METRIC("TasksEvents", "max", 3),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "0:0", 4),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 5),
+                METRIC("MemoryStatEvents", "pgfault", 6),
+                METRIC("MemoryStatBytes", "anon", 7),
+        };
+
+        fixture_write(unit, "cpu.stat", "user_usec\t2\nunknown 99\nusage_usec\t1");
+        fixture_write(unit, "pids.events", "max\t3");
+        fixture_write(unit, "io.max", "0:0\twbps=4\trbps=5");
+        fixture_write(unit, "memory.stat", "pgfault\t6\nanon\t7");
         check_metrics(expected, ELEMENTSOF(expected));
 }
 
@@ -291,6 +511,187 @@ TEST(memory_available_limits) {
         fixture_write(path, "memory.high", "80\n");
         expected[1].value = 80;
         check_metrics(expected, 2);
+
+        fixture_write(path, "memory.high", "100\n");
+        expected[1].value = 100;
+        check_metrics(expected, 2);
+}
+
+TEST(memory_ancestor_limits) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        _cleanup_free_ char *middle = ASSERT_PTR(path_join(path, "test-middle.slice"));
+        _cleanup_free_ char *nearest = ASSERT_PTR(path_join(middle, "test-middle-inner.slice"));
+        _cleanup_free_ char *unit = ASSERT_PTR(path_join(nearest, "test-metrics.service"));
+        ExpectedMetric expected[] = {
+                METRIC("MemoryUsage", "current", 100),
+                METRIC("MemoryLimit", "high", 1000),
+                METRIC("MemoryLimit", "effective", 400),
+                METRIC("MemoryUsage", "available", 300),
+        };
+
+        ASSERT_OK(mkdir_p(unit, 0755));
+        fixture_write(path, "memory.max", "400\n");
+        fixture_write(middle, "memory.high", "700\n");
+        fixture_write(nearest, "memory.max", "900\n");
+        fixture_write(unit, "memory.high", "1000\n");
+        fixture_write(unit, "memory.current", "100\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        fixture_write(middle, "memory.high", "300\n");
+        expected[2].value = 300;
+        expected[3].value = 200;
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        fixture_write("/sys/fs/cgroup", "memory.max", "200\n");
+        expected[2].value = 200;
+        expected[3].value = 100;
+        check_metrics(expected, ELEMENTSOF(expected));
+        ASSERT_OK_ERRNO(unlink("/sys/fs/cgroup/memory.max"));
+}
+
+TEST(multiple_units) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *first = strjoina(path, "/test-metrics.service");
+        _cleanup_free_ char *second = ASSERT_PTR(path_join(path, "other.service"));
+        ExpectedMetric expected[] = {
+                METRIC("CpuUsage", "user", 1000),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 10),
+                METRIC("MemoryUsage", "peak", 100),
+                METRIC("TasksCurrent", NULL, 2),
+                { .family = "CpuUsage", .type = "system", .value = 7000, .object = "other.service" },
+                { .family = "IOPerDeviceMaxBytesPerSec", .type = "write", .device = "0:1",
+                  .value = 20, .object = "other.service" },
+                { .family = "MemoryUsage", .type = "swap_current", .value = 200, .object = "other.service" },
+                { .family = "TasksMax", .value = 9, .object = "other.service" },
+        };
+
+        ASSERT_OK(mkdir_p(second, 0755));
+        fixture_write(first, "cpu.stat", "user_usec 1\n");
+        fixture_write(first, "io.max", "0:0 rbps=10\n");
+        fixture_write(first, "memory.peak", "100\n");
+        fixture_write(first, "pids.current", "2\n");
+        fixture_write(second, "cpu.stat", "system_usec 7\n");
+        fixture_write(second, "io.max", "0:1 wbps=20\n");
+        fixture_write(second, "memory.swap.current", "200\n");
+        fixture_write(second, "pids.max", "9\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+}
+
+TEST(delegated_subtree) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        _cleanup_free_ char *delegated = ASSERT_PTR(path_join(path, "test-delegated.slice"));
+        _cleanup_free_ char *hidden = ASSERT_PTR(path_join(delegated, "hidden.service"));
+        ExpectedMetric expected[] = {
+                METRIC("CpuWeight", NULL, 10),
+                { .family = "CpuWeight", .value = 99, .object = "hidden.service" },
+        };
+
+        ASSERT_OK(mkdir_p(hidden, 0755));
+        fixture_write(strjoina(path, "/test-metrics.service"), "cpu.weight", "10\n");
+        fixture_write(hidden, "cpu.weight", "99\n");
+        check_metrics(expected, ELEMENTSOF(expected));
+
+        ASSERT_OK_ERRNO(setxattr(delegated, "user.delegate", "1", 1, 0));
+        check_metrics(expected, 1);
+}
+
+TEST(delegated_unit) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        const char *unit = strjoina(path, "/test-metrics.service");
+        _cleanup_free_ char *child = ASSERT_PTR(path_join(unit, "child.service"));
+        ExpectedMetric expected[] = {
+                METRIC("CpuWeight", NULL, 10),
+                METRIC("TasksCurrent", NULL, 2),
+        };
+
+        ASSERT_OK(mkdir_p(child, 0755));
+        fixture_write(unit, "cpu.weight", "10\n");
+        fixture_write(unit, "pids.current", "2\n");
+        fixture_write(child, "cpu.weight", "99\n");
+        fixture_write(child, "pids.current", "88\n");
+        ASSERT_OK_ERRNO(setxattr(unit, "user.delegate", "1", 1, 0));
+        check_metrics(expected, ELEMENTSOF(expected));
+}
+
+TEST(repeated_requests) {
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        _cleanup_(metric_test_done) MetricTest data = {};
+        const char *unit = strjoina(path, "/test-metrics.service");
+        ExpectedMetric expected[] = { METRIC("CpuWeight", NULL, 123) };
+
+        metric_test_setup(&data);
+        metric_test_request(&data, "io.systemd.Metrics.Describe");
+        fixture_write(unit, "cpu.weight", "123\n");
+        metric_test_list(&data, expected, ELEMENTSOF(expected));
+
+        fixture_write(unit, "cpu.weight", "456\n");
+        expected[0].value = 456;
+        metric_test_list(&data, expected, ELEMENTSOF(expected));
+
+        ASSERT_OK_ERRNO(unlink(strjoina(unit, "/cpu.weight")));
+        metric_test_list(&data, NULL, 0);
+
+        fixture_write(unit, "cpu.weight", "789\n");
+        expected[0].value = 789;
+        metric_test_list(&data, expected, ELEMENTSOF(expected));
+}
+
+TEST(mixed_large_scrape) {
+        enum { N_UNITS = 256, N_METRICS = 4 };
+        _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
+        _cleanup_strv_free_ char **objects = NULL;
+        _cleanup_free_ ExpectedMetric *expected = ASSERT_PTR(new0(ExpectedMetric, N_UNITS * N_METRICS));
+
+        for (unsigned i = 0; i < N_UNITS; i++) {
+                _cleanup_free_ char *unit = NULL, *value = NULL, *io_max = NULL;
+                ExpectedMetric *e = expected + i * N_METRICS;
+
+                ASSERT_OK(strv_extendf(&objects, "test-stream-%u.service", i));
+                unit = ASSERT_PTR(path_join(path, objects[i]));
+                ASSERT_OK(mkdir_p(unit, 0755));
+                ASSERT_GE(asprintf(&value, "%u\n", i + 1), 0);
+                ASSERT_GE(asprintf(&io_max, "0:0 rbps=%u\n", i + 1), 0);
+                fixture_write(unit, "cpu.weight", value);
+                fixture_write(unit, "io.max", io_max);
+                fixture_write(unit, "memory.peak", value);
+                fixture_write(unit, "pids.current", value);
+                e[0] = (ExpectedMetric) METRIC("CpuWeight", NULL, i + 1);
+                e[1] = (ExpectedMetric) DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", i + 1);
+                e[2] = (ExpectedMetric) METRIC("MemoryUsage", "peak", i + 1);
+                e[3] = (ExpectedMetric) METRIC("TasksCurrent", NULL, i + 1);
+                for (size_t j = 0; j < N_METRICS; j++)
+                        e[j].object = objects[i];
+        }
+
+        check_metrics_full(expected, N_UNITS * N_METRICS, true);
+
+        {
+                _cleanup_(metric_test_done) MetricTest data = {};
+                _cleanup_(sd_event_source_unrefp) sd_event_source *delayed_client = NULL;
+
+                metric_test_setup(&data);
+                metric_test_request(&data, "io.systemd.Metrics.Describe");
+                data.disconnect = true;
+                metric_test_delay_client(&data, &delayed_client);
+                metric_test_list(&data, expected, N_UNITS * N_METRICS);
+                ASSERT_TRUE(data.backpressure_observed);
+                ASSERT_EQ(sd_varlink_server_current_connections(data.server), 0U);
+        }
+
+        {
+                _cleanup_(metric_test_done) MetricTest data = {};
+                _cleanup_(sd_event_source_unrefp) sd_event_source *delayed_client = NULL;
+
+                metric_test_setup(&data);
+                metric_test_request(&data, "io.systemd.Metrics.Describe");
+                data.remove_path = path;
+                data.allow_missing = true;
+                metric_test_delay_client(&data, &delayed_client);
+                metric_test_list(&data, expected, N_UNITS * N_METRICS);
+                ASSERT_TRUE(data.backpressure_observed);
+                ASSERT_GT(data.n_received, 0U);
+                ASSERT_LT(data.n_received, (unsigned) N_UNITS * N_METRICS);
+        }
 }
 
 TEST(tasks_metrics) {

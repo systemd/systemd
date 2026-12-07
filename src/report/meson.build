@@ -117,6 +117,7 @@ executables += [
         test_template + {
                 'sources' : files('test-report-cgroup-metrics.c'),
                 'import' : ['systemd-report-cgroup'],
+                'timeout' : 120,
         },
 ]
 

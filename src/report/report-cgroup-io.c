@@ -13,6 +13,7 @@
 #include "fileio.h"
 #include "json-util.h"
 #include "log.h"
+#include "macro.h"
 #include "metrics.h"
 #include "parse-util.h"
 #include "report-cgroup.h"
@@ -204,14 +205,16 @@ static int io_stat_send(
                                 if (r < 0)
                                         return r;
 
-                                totals[m - map] += v;
+                                size_t i = m - map;
+                                totals[i] = saturate_add(totals[i], v, UINT64_MAX);
                                 break;
                         }
                 }
         }
 
         /* Per unit totals across all devices, without fields, like the original IOReadBytes and
-         * IOReadOperations. Sent whenever io.stat is readable, even if no device has done IO yet. */
+         * IOReadOperations. Sent whenever io.stat is readable, even if no device has done IO yet.
+         * Totals saturate at UINT64_MAX on overflow. */
         for (size_t i = 0; i < ELEMENTSOF(map); i++) {
                 r = metric_build_send_unsigned(mf + map[i].total, link, unit, totals[i], /* fields= */ NULL);
                 if (r < 0)
