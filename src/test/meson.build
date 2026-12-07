@@ -573,6 +573,11 @@ executables += [
                 'type' : 'manual',
         },
         test_template + {
+                'sources' : files('test-tar-util.c'),
+                'dependencies' : libarchive_cflags,
+                'conditions' : ['HAVE_LIBARCHIVE'],
+        },
+        test_template + {
                 'sources' : files('test-time-util.c'),
                 'timeout' : 120,
         },

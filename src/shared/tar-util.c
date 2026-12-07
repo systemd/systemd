@@ -49,7 +49,7 @@ typedef struct XAttr {
 
 typedef struct OpenInode {
         int fd;
-        char *path;
+        size_t path_len;        /* Length of the path in the path buffer, 0 for the root inode */
 
         /* File properties to apply when we are done with the inode, i.e. right before closing it */
         mode_t filetype;
@@ -75,12 +75,9 @@ static DEFINE_ARRAY_FREE_FUNC(xattr_free_array, XAttr, xattr_done);
 static void open_inode_done(OpenInode *of) {
         assert(of);
 
-        if (of->path) {
-                /* Only close the stored fd if the path field is set. We'll set the path to NULL for the root
-                 * inode, and we don't want the fd for that closed, as it's owned by the caller. */
+        /* The fd of the root inode is owned by the caller */
+        if (of->path_len > 0)
                 of->fd = safe_close(of->fd);
-                of->path = mfree(of->path);
-        }
 
         xattr_free_array(of->xattr, of->n_xattr);
         of->xattr = NULL;
@@ -94,7 +91,7 @@ static void open_inode_done(OpenInode *of) {
 
 static DEFINE_ARRAY_FREE_FUNC(open_inode_free_array, OpenInode, open_inode_done);
 
-static int open_inode_apply_acl(OpenInode *of) {
+static int open_inode_apply_acl(OpenInode *of, const char *path) {
         int r = 0;
 
         assert(of);
@@ -106,9 +103,9 @@ static int open_inode_apply_acl(OpenInode *of) {
         if (of->acl_access) {
 #if HAVE_ACL
                 if (sym_acl_set_fd(of->fd, of->acl_access) < 0)
-                        RET_GATHER(r, log_error_errno(errno, "Failed to adjust ACLs of '%s': %m", of->path));
+                        RET_GATHER(r, log_error_errno(errno, "Failed to adjust ACLs of '%s': %m", path));
 #else
-                log_debug("The archive entry '%s' has ACLs, but ACL support is disabled.", of->path);
+                log_debug("The archive entry '%s' has ACLs, but ACL support is disabled.", path);
 #endif
         }
 
@@ -116,16 +113,16 @@ static int open_inode_apply_acl(OpenInode *of) {
 #if HAVE_ACL
                 /* There's no API to set default ACLs by fd, hence go by /proc/self/fd/ path */
                 if (sym_acl_set_file(FORMAT_PROC_FD_PATH(of->fd), ACL_TYPE_DEFAULT, of->acl_default) < 0)
-                        RET_GATHER(r, log_error_errno(errno, "Failed to adjust default ACLs of '%s': %m", of->path));
+                        RET_GATHER(r, log_error_errno(errno, "Failed to adjust default ACLs of '%s': %m", path));
 #else
-                log_debug("The archive entry '%s' has default ACLs, but ACL support is disabled.", of->path);
+                log_debug("The archive entry '%s' has default ACLs, but ACL support is disabled.", path);
 #endif
         }
 
         return r;
 }
 
-static int open_inode_finalize(OpenInode *of) {
+static int open_inode_finalize(OpenInode *of, const char *path) {
         int r = 0;
 
         assert(of);
@@ -142,12 +139,12 @@ static int open_inode_finalize(OpenInode *of) {
                 if (uid_is_valid(of->uid) || gid_is_valid(of->gid) || of->mode != MODE_INVALID) {
                         k = fchmod_and_chown_with_fallback(of->fd, /* path= */ NULL, of->mode, of->uid, of->gid);
                         if (k < 0)
-                                RET_GATHER(r, log_error_errno(k, "Failed to adjust ownership/mode of '%s': %m", of->path));
+                                RET_GATHER(r, log_error_errno(k, "Failed to adjust ownership/mode of '%s': %m", path));
                 }
 
-                k = open_inode_apply_acl(of);
+                k = open_inode_apply_acl(of, path);
                 if (k < 0)
-                        RET_GATHER(r, log_error_errno(k, "Failed to adjust ACL of '%s': %m", of->path));
+                        RET_GATHER(r, log_error_errno(k, "Failed to adjust ACL of '%s': %m", path));
 
                 if ((of->fflags & ~CHATTR_EARLY_FL) != 0 && inode_type_can_chattr(of->filetype)) {
                         k = chattr_full(of->fd,
@@ -158,9 +155,9 @@ static int open_inode_finalize(OpenInode *of) {
                                         /* ret_final= */ NULL,
                                         CHATTR_FALLBACK_BITWISE);
                         if (ERRNO_IS_NEG_NOT_SUPPORTED(k))
-                                log_warning_errno(k, "Failed to apply chattr of '%s', ignoring: %m", of->path);
+                                log_warning_errno(k, "Failed to apply chattr of '%s', ignoring: %m", path);
                         else if (k < 0)
-                                RET_GATHER(r, log_error_errno(k, "Failed to adjust chattr of '%s': %m", of->path));
+                                RET_GATHER(r, log_error_errno(k, "Failed to adjust chattr of '%s': %m", path));
                 }
 
                 /* We also adjust the mtime only after leaving a dir, since it might otherwise change again
@@ -171,7 +168,7 @@ static int open_inode_finalize(OpenInode *of) {
                                         of->mtime,
                                 });
                         if (k < 0)
-                                RET_GATHER(r, log_error_errno(k, "Failed to adjust mtime of '%s': %m", of->path));
+                                RET_GATHER(r, log_error_errno(k, "Failed to adjust mtime of '%s': %m", path));
                 }
 
                 /* Setting certain xattrs might cause us to lose access to the inode, hence set this last */
@@ -185,7 +182,7 @@ static int open_inode_finalize(OpenInode *of) {
                                         i->data.iov_len,
                                         /* xattr_flags= */ 0);
                         if (k < 0)
-                                RET_GATHER(r, log_error_errno(k, "Failed to set xattr '%s' of '%s': %m", i->name, of->path));
+                                RET_GATHER(r, log_error_errno(k, "Failed to set xattr '%s' of '%s': %m", i->name, path));
                 }
         }
 
@@ -193,15 +190,32 @@ static int open_inode_finalize(OpenInode *of) {
         return r;
 }
 
-static int open_inode_finalize_many(OpenInode **array, size_t *n) {
+static const char* open_inode_path(const OpenInode *of, char *path) {
+        assert(of);
+
+        /* The path of each open inode is a prefix of the path of the next one, hence the path buffer holds
+         * all of them, and we just need to terminate it at the right place */
+
+        if (of->path_len == 0)
+                return NULL; /* The root inode */
+
+        assert(path);
+        path[of->path_len] = 0;
+        return path;
+}
+
+static int open_inode_finalize_many(OpenInode **array, size_t *n, char *path) {
         int r = 0;
         assert(array);
         assert(n);
         assert(*array || *n == 0);
 
         /* Go backwards, so that we adjust innermost first */
-        for (size_t i = *n; i > 0; i--)
-                RET_GATHER(r, open_inode_finalize(*array + i - 1));
+        for (size_t i = *n; i > 0; i--) {
+                OpenInode *of = *array + i - 1;
+
+                RET_GATHER(r, open_inode_finalize(of, open_inode_path(of, path)));
+        }
 
         *array = mfree(*array);
         *n = 0;
@@ -802,7 +816,10 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
         size_t n_open_inodes = 0;
         CLEANUP_ARRAY(open_inodes, n_open_inodes, open_inode_free_array);
 
-        /* Fill in the root inode. (Note: we leave the .path field as NULL to mark it as root inode.) */
+        /* The path of the innermost open inode, followed by the name of the inode we are creating */
+        _cleanup_free_ char *path = NULL;
+
+        /* Fill in the root inode. (Note: its path_len of 0 marks it as root inode.) */
         open_inodes[0] = (OpenInode) {
                 .fd = tree_fd,
                 .filetype = S_IFDIR,
@@ -859,21 +876,32 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                         continue;
                 }
 
-                /* Find common prefix with path elements we were looking at so far. */
+                /* Find common prefix with path elements we were looking at so far, one element at a time. An
+                 * open inode is kept only if the path continues below it, and since their paths are relative,
+                 * never for an absolute path. */
                 const char *rest = p;
-                size_t i;
-                for (i = 1; i < n_open_inodes; i++) {
-                        const char *e = path_startswith(p, open_inodes[i].path);
-                        if (isempty(e))
-                                break;
+                size_t i = 1;
+                if (!path_is_absolute(p))
+                        for (; i < n_open_inodes; i++) {
+                                size_t start = i > 1 ? open_inodes[i-1].path_len + 1 : 0;
+                                const char *q = rest, *element;
 
-                        rest = e;
-                }
+                                r = path_find_first_component(&q, /* accept_dot_dot= */ false, &element);
+                                if (r <= 0 ||
+                                    isempty(q) ||
+                                    open_inodes[i].path_len - start != (size_t) r ||
+                                    memcmp(path + start, element, r) != 0)
+                                        break;
+
+                                rest = q;
+                        }
 
                 /* Finalize all inodes we won't need anymore now (go backwards, i.e. close inner fds first) */
                 while (n_open_inodes > i) {
                         n_open_inodes--;
-                        r = open_inode_finalize(open_inodes + n_open_inodes);
+                        OpenInode *of = open_inodes + n_open_inodes;
+
+                        r = open_inode_finalize(of, open_inode_path(of, path));
                         if (r < 0)
                                 return r;
                 }
@@ -894,19 +922,23 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                                                 SYNTHETIC_ERRNO(E2BIG),
                                                 "Archive's directory tree nested too deeply, refusing to descend more than %u levels.", DEPTH_MAX);
 
-                        _cleanup_free_ char *e = strndup(element, r);
-                        if (!e)
-                                return log_oom();
-
-                        const char *parent_path = NULL;
-                        int parent_fd = -EBADF;
                         assert(n_open_inodes > 0);
-                        parent_fd = open_inodes[n_open_inodes-1].fd;
-                        parent_path = open_inodes[n_open_inodes-1].path;
+                        int parent_fd = open_inodes[n_open_inodes-1].fd;
+                        size_t parent_len = open_inodes[n_open_inodes-1].path_len, n = parent_len, l = r;
 
-                        _cleanup_free_ char *j = parent_path ? path_join(parent_path, e) : strdup(e);
-                        if (!j)
+                        /* Append the name to the path of the parent, which is what the buffer holds */
+                        if (path_buffer_appendn(&path, &n, element, l) < 0)
                                 return log_oom();
+
+                        const char *e = path + n - l, *j = path;
+
+                        /* Only needed for log messages about whiteouts */
+                        _cleanup_free_ char *parent_path = NULL;
+                        if (FLAGS_SET(flags, TAR_OCI_WHITEOUTS) && startswith(e, ".wh.")) {
+                                parent_path = strndup(path, parent_len);
+                                if (!parent_path)
+                                        return log_oom();
+                        }
 
                         if (!GREEDY_REALLOC(open_inodes, n_open_inodes+1))
                                 return log_oom();
@@ -950,7 +982,7 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                                                 log_debug("Hardlink '%s' refers to device node '%s' which was skipped, skipping it too.",
                                                           j, target);
 
-                                                r = set_ensure_consume(&skipped, &path_hash_ops_free, TAKE_PTR(j));
+                                                r = set_put_strdup_full(&skipped, &path_hash_ops_free, j);
                                                 if (r < 0)
                                                         return log_oom();
 
@@ -1077,7 +1109,7 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
 
                                                 /* NB: this does not create an inode! Remember its path, in case it
                                                  * is hardlinked later. */
-                                                r = set_ensure_consume(&skipped, &path_hash_ops_free, TAKE_PTR(j));
+                                                r = set_put_strdup_full(&skipped, &path_hash_ops_free, j);
                                                 if (r < 0)
                                                         return log_oom();
 
@@ -1117,7 +1149,7 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
 
                                 open_inodes[n_open_inodes++] = (OpenInode) {
                                         .fd = TAKE_FD(fd),
-                                        .path = TAKE_PTR(j),
+                                        .path_len = n,
                                         .filetype = filetype,
                                         .mode = mode,
                                         .mtime = mtime,
@@ -1135,7 +1167,7 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                 }
         }
 
-        r = open_inode_finalize_many(&open_inodes, &n_open_inodes);
+        r = open_inode_finalize_many(&open_inodes, &n_open_inodes, path);
         if (r < 0)
                 return r;
 
