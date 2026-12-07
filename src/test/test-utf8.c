@@ -186,13 +186,13 @@ TEST(utf8_escape_non_printable_full) {
                         _cleanup_free_ char *p = NULL, *q = NULL;
                         size_t ew;
 
-                        p = utf8_escape_non_printable_full(s, cw, /* force_ellipsis= */ false);
+                        p = utf8_escape_non_printable_full(s, cw, /* flags= */ 0);
                         ew = utf8_console_width(p);
                         log_debug("%02zu \"%s\" (%zu wasted)", cw, p, cw - ew);
                         ASSERT_NOT_NULL(utf8_is_valid(p));
                         ASSERT_LE(ew, cw);
 
-                        q = utf8_escape_non_printable_full(s, cw, /* force_ellipsis= */ true);
+                        q = utf8_escape_non_printable_full(s, cw, UTF8_ESCAPE_FORCE_ELLIPSIS);
                         ew = utf8_console_width(q);
                         log_debug("   \"%s\" (%zu wasted)", q, cw - ew);
                         ASSERT_NOT_NULL(utf8_is_valid(q));
@@ -207,8 +207,18 @@ TEST(utf8_escape_non_printable_full_ellipsis) {
 
         /* Every byte escapes to four columns, so the escaped output fills strlen*4 bytes and the
          * forced ellipsis used to be written past the end of the buffer. */
-        ASSERT_NOT_NULL(p = utf8_escape_non_printable_full("\001\001\001", 80, /* force_ellipsis= */ true));
+        ASSERT_NOT_NULL(p = utf8_escape_non_printable_full("\001\001\001", 80, UTF8_ESCAPE_FORCE_ELLIPSIS));
         ASSERT_STREQ(p, "\\x01\\x01\\x01…");
+}
+
+TEST(utf8_escape_non_printable_full_tab_newline) {
+        _cleanup_free_ char *p = NULL, *q = NULL;
+
+        ASSERT_NOT_NULL(p = utf8_escape_non_printable_full("a\tb\nc\001ü", SIZE_MAX, /* flags= */ 0));
+        ASSERT_STREQ(p, "a\tb\nc\\x01ü");
+
+        ASSERT_NOT_NULL(q = utf8_escape_non_printable_full("a\tb\nc\001ü", SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE));
+        ASSERT_STREQ(q, "a\\x09b\\x0ac\\x01ü");
 }
 
 TEST(utf16_to_utf8) {
