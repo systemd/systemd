@@ -2377,7 +2377,7 @@ static int link_entry_into_array(
                 le32_t *tidx,
                 uint64_t p) {
 
-        uint64_t n = 0, ap = 0, q, i, a, hidx;
+        uint64_t n = 0, ap = 0, q, i, a, hidx, sz;
         Object *o;
         int r;
 
@@ -2420,17 +2420,22 @@ static int link_entry_into_array(
                                        "Entry array index %" PRIu64 " is %" PRIu64 " items beyond end of entry array chain, refusing.",
                                        tidx ? (uint64_t) le32toh(*tidx) : hidx, i);
 
-        if (hidx > n)
-                n = (hidx+1) * 2;
-        else
-                n = n * 2;
+        if (hidx > n) {
+                if (!ADD_SAFE(&n, hidx, 1))
+                        return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array index too large, refusing.");
+        }
+
+        if (!MUL_ASSIGN_SAFE(&n, 2))
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array size too large, refusing.");
 
         if (n < 4)
                 n = 4;
 
-        r = journal_file_append_object(f, OBJECT_ENTRY_ARRAY,
-                                       offsetof(Object, entry_array.items) + n * journal_file_entry_array_item_size(f),
-                                       &o, &q);
+        if (!MUL_SAFE(&sz, n, journal_file_entry_array_item_size(f)) ||
+            !INC_SAFE(&sz, offsetof(Object, entry_array.items)))
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array object size too large, refusing.");
+
+        r = journal_file_append_object(f, OBJECT_ENTRY_ARRAY, sz, &o, &q);
         if (r < 0)
                 return r;
 
