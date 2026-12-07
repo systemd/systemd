@@ -1724,7 +1724,7 @@ int cg_get_keyed_attribute_full(
                 const char *attribute,
                 char * const *keys,
                 char **values,
-                CGroupKeyMode mode) {
+                bool graceful) {
 
         _cleanup_free_ char *filename = NULL, *contents = NULL;
         size_t n;
@@ -1737,8 +1737,8 @@ int cg_get_keyed_attribute_full(
          * all keys to retrieve. The 'values' parameter should be passed as string size with the same number of
          * entries as 'keys'. On success each entry will be set to the value of the matching key.
          *
-         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO. If mode
-         * is set to CG_KEY_MODE_GRACEFUL we ignore missing keys and return the number that were parsed successfully. */
+         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO. If
+         * graceful is true we ignore missing keys and return the number that were parsed successfully. */
 
         r = cg_get_path(path, attribute, &filename);
         if (r < 0)
@@ -1792,7 +1792,7 @@ int cg_get_keyed_attribute_full(
                 p += strspn(p, NEWLINE);
         }
 
-        if (mode & CG_KEY_MODE_GRACEFUL)
+        if (graceful)
                 goto done;
         
         r = -ENXIO;
@@ -1803,7 +1803,7 @@ fail:
 
 done:
         memcpy(values, v, sizeof(char*) * n);
-        if (mode & CG_KEY_MODE_GRACEFUL)
+        if (graceful)
                 return n_done;
         
         return 0;

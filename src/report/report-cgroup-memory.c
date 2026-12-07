@@ -8,6 +8,7 @@
 #include "metrics.h"
 #include "path-util.h"
 #include "report-cgroup.h"
+#include "sd-json.h"
 
 static int send_memory_available(
                 const MetricFamily mf[static _CGROUP_METRIC_FAMILY_MAX],
@@ -17,6 +18,7 @@ static int send_memory_available(
 
         uint64_t current, limit = UINT64_MAX;
         int r;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *effective_fields = NULL, *available_fields = NULL;
 
         r = cg_get_attribute_as_uint64(path, "memory.current", &current);
         if (r < 0) {
@@ -49,19 +51,28 @@ static int send_memory_available(
                 p[e - p] = '\0';
         }
 
-        /* UINT64_MAX if there's no limit anywhere up the tree */
-        r = send_cgroup_metric(mf + CGROUP_MEMORY_LIMIT, link, unit, "effective", limit);
+        r = sd_json_buildo(&effective_fields, SD_JSON_BUILD_PAIR_STRING("type", "effective"));
         if (r < 0)
                 return r;
 
-        /* Like the original MemoryUsage family: no available memory without a limit */
-        if (limit == UINT64_MAX || limit <= current)
+        /* UINT64_MAX if there's no limit anywhere up the tree */
+        r = metric_build_send_unsigned(
+                mf + CGROUP_MEMORY_LIMIT, link, unit, limit, effective_fields);
+        if (r < 0)
+                return r;
+
+        if (limit == CGROUP_LIMIT_MAX || limit <= current)
                 return 0;
 
-        return send_cgroup_metric(mf + CGROUP_MEMORY_USAGE, link, unit, "available", limit - current);
+        r = sd_json_buildo(&available_fields, SD_JSON_BUILD_PAIR_STRING("type", "available"));
+        if (r < 0)
+                return r;
+
+        return metric_build_send_unsigned(
+                mf + CGROUP_MEMORY_USAGE, link, unit, limit - current, available_fields);
 }
 
-int cgroup_memory_send(
+int report_cgroup_memory_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *path,

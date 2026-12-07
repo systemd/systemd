@@ -41,12 +41,6 @@ typedef enum CGroupMetricFamily {
         _CGROUP_METRIC_FAMILY_MAX,
 } CGroupMetricFamily;
 
-assert_cc(CGROUP_CPU_BANDWIDTH_STATS == 0);
-/* report_cgroup_pressure_send() indexes these relative to CGROUP_PRESSURE_AVG10 */
-assert_cc(CGROUP_PRESSURE_AVG60 == CGROUP_PRESSURE_AVG10 + 1);
-assert_cc(CGROUP_PRESSURE_AVG300 == CGROUP_PRESSURE_AVG10 + 2);
-assert_cc(CGROUP_PRESSURE_STALL_SECONDS == CGROUP_PRESSURE_AVG10 + 3);
-
 /* One key of a flat keyed cgroup attribute such as cpu.stat or memory.events */
 typedef struct CGroupKeyedMetric {
         const char *key;
@@ -54,8 +48,6 @@ typedef struct CGroupKeyedMetric {
         CGroupMetricFamily family;
         uint64_t scale;                 /* 0 or 1: send as is, otherwise multiply, e.g. NSEC_PER_USEC */
 } CGroupKeyedMetric;
-
-int send_cgroup_metric(const MetricFamily *mf, sd_varlink *link, const char *unit, const char *type, uint64_t v);
 
 int send_cgroup_attribute(const MetricFamily *mf, sd_varlink *link, const char *path, const char *unit, const char *attribute, const char *type);
 
@@ -70,10 +62,10 @@ int send_cgroup_keyed_attribute(
 
 int report_cgroup_pressure_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
 
-int cgroup_cpu_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
+int report_cgroup_cpu_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
 
-int cgroup_io_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
+int report_cgroup_io_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
 
-int cgroup_memory_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
+int report_cgroup_memory_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
 
-int cgroup_tasks_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);
+int report_cgroup_tasks_send(const MetricFamily *mf, sd_varlink *link, const char *cgroup_fs_path, const char *unit);

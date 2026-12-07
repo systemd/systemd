@@ -277,15 +277,14 @@ static int io_max_send(
                                 if (!s)
                                         continue;
 
-                                /* "max" means no limit. Not reported, like devices without any
-                                 * limit, which the kernel doesn't list in io.max at all. */
                                 if (streq(s, "max"))
-                                        break;
-
-                                r = safe_atou64(s, &v);
-                                if (r < 0) {
-                                        log_debug_errno(r, "Failed to parse '%s' in %s/io.max, ignoring: %m", word, path);
-                                        break;
+                                        v = CGROUP_LIMIT_MAX;
+                                else {
+                                        r = safe_atou64(s, &v);
+                                        if (r < 0) {
+                                                log_debug_errno(r, "Failed to parse '%s' in %s/io.max, ignoring: %m", word, path);
+                                                break;
+                                        }
                                 }
 
                                 r = io_device_send(mf + m->family, link, unit, majmin, node, m->type, v);
@@ -359,7 +358,7 @@ static int io_weight_send(
         return 0;
 }
 
-int cgroup_io_send(
+int report_cgroup_io_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *path,

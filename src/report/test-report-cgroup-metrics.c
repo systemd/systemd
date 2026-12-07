@@ -188,7 +188,12 @@ TEST(io_metrics) {
                 METRIC("IOWriteOperations", NULL, 7),
                 METRIC("IODiscardOperations", NULL, 9),
                 DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "240:0", 1048576),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "240:0", CGROUP_LIMIT_MAX),
+                DEVICE_METRIC("IOPerDeviceMaxOperationsPerSec", "read", "240:0", CGROUP_LIMIT_MAX),
                 DEVICE_METRIC("IOPerDeviceMaxOperationsPerSec", "write", "240:0", 50),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "240:1", CGROUP_LIMIT_MAX),
+                DEVICE_METRIC("IOPerDeviceMaxOperationsPerSec", "read", "240:1", CGROUP_LIMIT_MAX),
+                DEVICE_METRIC("IOPerDeviceMaxOperationsPerSec", "write", "240:1", CGROUP_LIMIT_MAX),
                 METRIC("IOPerDeviceWeight", NULL, 100),
                 DEVICE_METRIC("IOPerDeviceWeight", NULL, "240:0", 200),
         };

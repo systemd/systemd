@@ -9,6 +9,7 @@
 #include "metrics.h"
 #include "parse-util.h"
 #include "report-cgroup.h"
+#include "sd-json.h"
 #include "string-util.h"
 #include "time-util.h"
 
@@ -21,6 +22,7 @@ static int send_cpu_max(
         _cleanup_free_ char *line = NULL, *quota = NULL, *period = NULL;
         uint64_t q, p;
         int r;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *quota_fields = NULL, *period_fields = NULL;
 
         /* cpu.max is "<quota|max> <period>", both in microseconds */
         r = cg_get_attribute(path, "cpu.max", &line);
@@ -39,9 +41,9 @@ static int send_cpu_max(
                 return 0;
         }
 
-        /* "max" is sent as UINT64_MAX */
+        /* "max" is sent as CGROUP_LIMIT_MAX */
         if (streq(quota, "max"))
-                q = UINT64_MAX;
+                q = CGROUP_LIMIT_MAX;
         else if (safe_atou64(quota, &q) >= 0 && q < UINT64_MAX / NSEC_PER_USEC)
                 q *= NSEC_PER_USEC;
         else {
@@ -49,11 +51,21 @@ static int send_cpu_max(
                 return 0;
         }
 
-        r = send_cgroup_metric(mf + CGROUP_CPU_MAX, link, unit, "quota", q);
+        r = sd_json_buildo(&quota_fields, SD_JSON_BUILD_PAIR_STRING("type", "quota"));
         if (r < 0)
                 return r;
 
-        return send_cgroup_metric(mf + CGROUP_CPU_MAX, link, unit, "period", p * NSEC_PER_USEC);
+        r = sd_json_buildo(&period_fields, SD_JSON_BUILD_PAIR_STRING("type", "period"));
+        if (r < 0)
+                return r;
+
+        r = metric_build_send_unsigned(mf + CGROUP_CPU_MAX, link, unit, q, quota_fields);
+        if (r < 0)
+                        return r;
+
+        return metric_build_send_unsigned(
+                mf + CGROUP_CPU_MAX, link, unit,
+                p * NSEC_PER_USEC, period_fields);
 }
 
 static int send_cpu_max_burst(
@@ -64,6 +76,7 @@ static int send_cpu_max_burst(
 
         uint64_t v;
         int r;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *fields = NULL;
 
         r = cg_get_attribute_as_uint64(path, "cpu.max.burst", &v);
         if (r < 0) {
@@ -76,10 +89,16 @@ static int send_cpu_max_burst(
                 return 0;
         }
 
-        return send_cgroup_metric(mf + CGROUP_CPU_MAX, link, unit, "burst", v * NSEC_PER_USEC);
+        r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", "burst"));
+        if (r < 0)
+                return r;
+
+        return metric_build_send_unsigned(
+                mf + CGROUP_CPU_MAX, link, unit,
+                v * NSEC_PER_USEC, fields);
 }
 
-int cgroup_cpu_send(
+int report_cgroup_cpu_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *path,

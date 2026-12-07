@@ -30,30 +30,6 @@ COMMAND(
 
 const sd_varlink_server_flags_t report_server_flags = SD_VARLINK_SERVER_INHERIT_USERDATA;
 
-int send_cgroup_metric(
-                const MetricFamily *mf,
-                sd_varlink *link,
-                const char *unit,
-                const char *type,
-                uint64_t v) {
-
-        _cleanup_(sd_json_variant_unrefp) sd_json_variant *fields = NULL;
-        int r;
-
-        assert(mf);
-        assert(link);
-        assert(unit);
-
-        /* Families without a type (e.g. CpuWeight) are sent without fields */
-        if (type) {
-                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", type));
-                if (r < 0)
-                        return r;
-        }
-
-        return metric_build_send_unsigned(mf, link, unit, v, fields);
-}
-
 int send_cgroup_attribute(
                 const MetricFamily *mf,
                 sd_varlink *link,
@@ -64,6 +40,7 @@ int send_cgroup_attribute(
 
         uint64_t v;
         int r;
+        _cleanup_ (sd_json_variant_unrefp) sd_json_variant *fields = NULL;
 
         r = cg_get_attribute_as_uint64(path, attribute, &v);
         if (r < 0) {
@@ -72,7 +49,13 @@ int send_cgroup_attribute(
                 return 0; /* missing field: just don't send it */
         }
 
-        return send_cgroup_metric(mf, link, unit, type, v);
+        if (type) {
+                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", type));
+                if (r < 0)
+                        return r;
+        }
+
+        return metric_build_send_unsigned(mf, link, unit, v, fields);
 }
 
 int send_cgroup_keyed_attribute(
@@ -111,9 +94,10 @@ int send_cgroup_keyed_attribute(
         }
 
         for (size_t i = 0; i < n_map; i++) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *fields = NULL;
                 uint64_t v, scale = MAX(map[i].scale, UINT64_C(1));
 
-                if (!values[i]) /* key not provided by this kernel */
+                if (!values[i]) /* Key not present in this kernel. That's fine, just skip it. */
                         continue;
 
                 r = safe_atou64(values[i], &v);
@@ -126,10 +110,13 @@ int send_cgroup_keyed_attribute(
                         continue;
                 }
 
-                r = send_cgroup_metric(mf + map[i].family, link, unit, map[i].type ?: map[i].key, v * scale);
+                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", map[i].type ?: map[i].key));
                 if (r < 0)
                         return r;
 
+                r = metric_build_send_unsigned(mf + map[i].family, link, unit, v * scale, fields);
+                if (r < 0)
+                        return r;
                 n++;
         }
 
@@ -150,19 +137,19 @@ static int walk_cgroups(
         _cleanup_free_ char *unit = NULL;
         r = cg_path_get_unit(path, &unit);
         if (r >= 0) {
-                r = cgroup_cpu_send(mf, link, path, unit);
+                r = report_cgroup_cpu_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = cgroup_io_send(mf, link, path, unit);
+                r = report_cgroup_io_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = cgroup_memory_send(mf, link, path, unit);
+                r = report_cgroup_memory_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = cgroup_tasks_send(mf, link, path, unit);
+                r = report_cgroup_tasks_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
@@ -281,12 +268,12 @@ static const MetricFamily cgroup_metric_family_table[] = {
         },
         [CGROUP_IO_PER_DEVICE_MAX_BYTES_PER_SEC] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceMaxBytesPerSec",
-                "Per unit metric: IO bandwidth limit in bytes per second per device, not reported if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
+                "Per unit metric: IO bandwidth limit in bytes per second per device, UINT64_MAX if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_IO_PER_DEVICE_MAX_OPERATIONS_PER_SEC] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceMaxOperationsPerSec",
-                "Per unit metric: IO operations per second limit per device, not reported if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
+                "Per unit metric: IO operations per second limit per device, UINT64_MAX if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_IO_PER_DEVICE_OPERATIONS] = {

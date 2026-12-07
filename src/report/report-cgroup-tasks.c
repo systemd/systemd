@@ -5,7 +5,7 @@
 #include "metrics.h"
 #include "report-cgroup.h"
 
-int cgroup_tasks_send(
+int report_cgroup_tasks_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *path,
