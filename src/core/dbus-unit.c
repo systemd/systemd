@@ -2129,6 +2129,9 @@ static int bus_unit_set_live_property(
                 if (r < 0)
                         return r;
 
+                if (!unit_description_is_valid(d))
+                        return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "%s= contains control characters or invalid UTF-8, refusing.", name);
+
                 if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
                         r = unit_set_description(u, d);
                         if (r < 0)

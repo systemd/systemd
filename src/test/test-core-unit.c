@@ -62,6 +62,40 @@ TEST(unit_escape_setting) {
         test_unit_escape_setting_one("$;'\"\t\n", "$$;'\\\"\\t\\n", "$;'\\\"\\t\\n", "$;\\'\\\"\\t\\n");
 }
 
+static void test_unit_escape_line_continuations_one(const char *s, const char *expected) {
+        _cleanup_free_ char *t = NULL, *s_esc = NULL, *t_esc = NULL;
+
+        if (!expected)
+                expected = s;
+
+        ASSERT_NOT_NULL(s_esc = cescape(s));
+        ASSERT_NOT_NULL(t = unit_escape_line_continuations(s));
+        ASSERT_NOT_NULL(t_esc = cescape(t));
+        log_debug("%s: [%s] → [%s]", __func__, s_esc, t_esc);
+        ASSERT_STREQ(t, expected);
+}
+
+TEST(unit_escape_line_continuations) {
+        test_unit_escape_line_continuations_one("", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("foo", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("foo bar\nbaz", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("\n\r\n", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("\\", "\\ ");
+        test_unit_escape_line_continuations_one("foo\\", "foo\\ ");
+        test_unit_escape_line_continuations_one("foo\\\\", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("foo\\\\\\", "foo\\\\\\ ");
+        test_unit_escape_line_continuations_one("\\x\\", "\\x\\ ");
+        test_unit_escape_line_continuations_one("a\\\nb", "a\\ \nb");
+        test_unit_escape_line_continuations_one("a\\\rb", "a\\ \rb");
+        test_unit_escape_line_continuations_one("a\\\r\nb", "a\\ \r\nb");
+        test_unit_escape_line_continuations_one("a\\\n\rb", "a\\ \n\rb");
+        test_unit_escape_line_continuations_one("a\\\\\nb", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("a\\\\\rb", /* expected= */ NULL);
+        test_unit_escape_line_continuations_one("a\\\nb\\", "a\\ \nb\\ ");
+        /* Worst case: every line gets a space appended, which uses up the buffer exactly */
+        test_unit_escape_line_continuations_one("\\\n\\\r\\", "\\ \n\\ \r\\ ");
+}
+
 static void test_unit_concat_strv_one(
                 char **s,
                 const char *expected_none,
@@ -100,6 +134,23 @@ static void test_unit_concat_strv_one(
         ASSERT_NOT_NULL(d_esc = cescape(d));
         log_debug("%s: [%s] → [%s]", __func__, s_esc, d_esc);
         ASSERT_STREQ(d, expected_c);
+}
+
+TEST(unit_description_is_valid) {
+        ASSERT_TRUE(unit_description_is_valid(/* description= */ NULL));
+        ASSERT_TRUE(unit_description_is_valid(""));
+        ASSERT_TRUE(unit_description_is_valid("Foo Bar"));
+        ASSERT_TRUE(unit_description_is_valid("\"Foo\" \\Bar\\ – ünïcödé * ?"));
+        ASSERT_TRUE(unit_description_is_valid("\\x5c"));
+        ASSERT_TRUE(unit_description_is_valid("foo\\"));
+        ASSERT_TRUE(unit_description_is_valid("\\"));
+
+        ASSERT_FALSE(unit_description_is_valid("foo\nbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\rbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\tbar"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x1b[0m"));
+        ASSERT_FALSE(unit_description_is_valid("foo\x7f"));
+        ASSERT_FALSE(unit_description_is_valid("\xff"));
 }
 
 TEST(unit_concat_strv) {
