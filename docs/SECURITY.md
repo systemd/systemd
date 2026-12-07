@@ -13,6 +13,8 @@ The disclosure will be coordinated with distributions.
 
 Please note that [negative group and ACL permissions](/UIDS-GIDS#negative-group-and-acl-permissions) are not a security boundary.
 
+Please note that issues that require an unprivileged user to run a malicious FUSE server are not considered security vulnerabilities. We will still do everything we can to mitigate them, but allowing unprivileged users to access `/dev/fuse` and to mount arbitrary FUSE file systems is an administrator failure.
+
 (The [issue tracker](https://github.com/systemd/systemd/issues) and [systemd-devel mailing list](https://lists.freedesktop.org/mailman/listinfo/systemd-devel) are fully public.)
 
 Subscription to the systemd-security mailing list is open to **regular systemd contributors and people working in the security teams of various distributions**.
