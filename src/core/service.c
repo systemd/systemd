@@ -6076,19 +6076,19 @@ int service_set_socket_fd(
                 return -EAGAIN;
 
         if (getpeername_pretty(fd, /* include_port= */ true, &peer_text) >= 0) {
+                _cleanup_free_ char *a = NULL;
 
                 if (UNIT(s)->description) {
-                        _cleanup_free_ char *a = NULL;
-
                         a = strjoin(UNIT(s)->description, " (", peer_text, ")");
                         if (!a)
                                 return -ENOMEM;
+                }
 
-                        r = unit_set_description(UNIT(s), a);
-                }  else
-                        r = unit_set_description(UNIT(s), peer_text);
-                if (r < 0)
+                r = unit_set_description(UNIT(s), a ?: peer_text);
+                if (r == -ENOMEM)
                         return r;
+                if (r < 0)
+                        log_unit_warning_errno(UNIT(s), r, "Failed to set unit description, ignoring: %m");
         }
 
         r = unit_add_two_dependencies(UNIT(s), UNIT_AFTER, UNIT_TRIGGERED_BY, UNIT(sock), /* add_reference= */ false, UNIT_DEPENDENCY_IMPLICIT);
