@@ -307,6 +307,8 @@ TEST(credential_glob_valid) {
         ASSERT_FALSE(credential_glob_valid(".."));
         ASSERT_FALSE(credential_glob_valid("foo/bar"));
         ASSERT_TRUE(credential_glob_valid("foo"));
+        ASSERT_TRUE(credential_glob_valid("foo\\bar"));
+        ASSERT_TRUE(credential_glob_valid("foo\\bar*"));
         ASSERT_TRUE(credential_glob_valid("foo*"));
         ASSERT_TRUE(credential_glob_valid("x*"));
         ASSERT_TRUE(credential_glob_valid("*"));

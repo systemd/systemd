@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <ctype.h>
 #include <linux/ipv6.h>
 #include <linux/netfilter/nf_tables.h>
 #include <stdio.h>
@@ -439,7 +440,7 @@ int safe_atou_full(const char *s, unsigned base, unsigned *ret_u) {
          * otherwise, so that we return EINVAL preferably over ERANGE. */
 
         if (FLAGS_SET(base, SAFE_ATO_REFUSE_LEADING_WHITESPACE) &&
-            strchr(WHITESPACE, s[0]))
+            isspace((unsigned char) s[0]))
                 return -EINVAL;
 
         s += strspn(s, WHITESPACE);
