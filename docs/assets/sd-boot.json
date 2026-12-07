@@ -1,0 +1,104 @@
+{
+    "boots": [
+        {
+            "files": {
+                "loader/loader.conf": "timeout 10\n",
+                "loader/entries/fedora-7.2.5.conf": "title Fedora Linux 45 (Workstation Edition)\nversion 7.2.5\nlinux /fedora/7.2.5/linux\noptions root=LABEL=fedora rhgb quiet\n",
+                "loader/entries/fedora-7.2.4.conf": "title Fedora Linux 45 (Workstation Edition)\nversion 7.2.4\nlinux /fedora/7.2.4/linux\noptions root=LABEL=fedora rhgb quiet\n",
+                "loader/entries/fedora-7.0.12.conf": "title Fedora Linux 44 (Workstation Edition)\nversion 7.0.12\nlinux /fedora/7.0.12/linux\noptions root=LABEL=fedora44 rhgb quiet\n"
+            },
+            "payloads": [
+                "fedora/7.2.5/linux",
+                "fedora/7.2.4/linux",
+                "fedora/7.0.12/linux",
+                "EFI/Microsoft/Boot/bootmgfw.efi",
+                "System/Library/CoreServices/boot.efi"
+            ],
+            "wait": "Boot in",
+            "steps": [
+                { "caption": "systemd–boot in a virtual machine. The menu is shown, and the default entry would be booted when the countdown ends." },
+                { "sleep": 6 },
+
+                { "caption": "Any key stops the countdown. ↑ and ↓ select an entry." },
+                { "sleep": 2 },
+                { "key": "down", "pause": 1 },
+                { "key": "down", "pause": 2 },
+                { "caption": "There are two “Fedora Linux 45” entries, so the kernel version is shown to tell them apart. There is only one “Fedora Linux 44” entry, so it is shown without." },
+                { "sleep": 6 },
+
+                { "caption": "macOS and Windows are detected automatically." },
+                { "sleep": 1.5 },
+                { "key": "down", "pause": 1.2 },
+                { "key": "down", "pause": 2 },
+                { "caption": "An entry to reboot into the firmware setup is added too." },
+                { "sleep": 1.5 },
+                { "key": "down", "pause": 2.5 },
+
+                { "caption": "“l” / “w” / “a” jump to the next Linux / Windows / macOS entry." },
+                { "sleep": 2 },
+                { "key": "w", "pause": 1.2 },
+                { "key": "a", "pause": 1.2 },
+                { "key": "l", "pause": 2 },
+
+                { "caption": "“h” shows a short list of keys." },
+                { "sleep": 1.5 },
+                { "key": "h", "wait": "(h)elp", "pause": 4 },
+
+                { "caption": "“d” makes the selected entry the preferred one. It is marked with ►, and the choice is stored in an EFI variable, so it is still in effect after a reboot." },
+                { "sleep": 3 },
+                { "key": "down", "pause": 1 },
+                { "key": "d", "wait": "Preferred boot entry selected", "pause": 4 },
+
+                { "caption": "“+” and “–” make the countdown longer or shorter. This is stored in an EFI variable too." },
+                { "sleep": 2 },
+                { "key": "shift-equal", "wait": "Menu timeout set to", "pause": 1 },
+                { "key": "shift-equal", "wait": "Menu timeout set to", "pause": 1 },
+                { "key": "minus", "wait": "Menu timeout set to", "pause": 2.5 },
+
+                { "caption": "“e” opens an editor for the kernel command line of the selected entry." },
+                { "sleep": 2 },
+                { "key": "e", "wait": "rhgb quiet", "pause": 2.5 },
+                { "caption": "The usual shell keys work: ←, →, Home and End, Ctrl–w to delete a word, Ctrl–k to delete to the end of the line." },
+                { "sleep": 2.5 },
+                { "key": "end", "pause": 1 },
+                { "key": "ctrl-w", "label": "Ctrl–w", "pause": 1 },
+                { "key": "ctrl-w", "label": "Ctrl–w", "pause": 1 },
+                { "text": "systemd.unit=rescue.target", "pause": 2 },
+                { "caption": "Enter boots the entry with the edited command line. The change is not saved. Esc returns to the menu." },
+                { "sleep": 4 },
+                { "key": "esc", "pause": 2 },
+
+                { "caption": "“v” shows the version of systemd–boot and of the firmware." },
+                { "sleep": 1.5 },
+                { "key": "v", "wait": "UEFI Specification", "pause": 4 },
+
+                { "caption": "“p” prints the configuration of systemd–boot, and then each entry." },
+                { "sleep": 2 },
+                { "key": "p", "wait": "Press any key", "pause": 4 },
+                { "key": "spc", "wait": "Press any key", "pause": 3 },
+                { "key": "spc", "wait": "Press any key", "pause": 4 },
+                { "key": "q", "pause": 1.5 },
+
+                { "caption": "“r” switches to the next console resolution, which helps when the text is too small on a HiDPI display. “R” goes back to the default. (The firmware of this virtual machine only offers text modes that look alike.)" },
+                { "sleep": 3.5 },
+                { "key": "r", "wait": "Console mode changed", "pause": 3 },
+                { "key": "shift-r", "label": "R", "wait": "Console mode reset", "pause": 3.5 },
+
+                { "caption": "We'll now boot an entry with Enter. In this demonstration the kernel is a dummy, so this will fail and the firmware will start systemd–boot again." },
+                { "sleep": 5 },
+
+                { "key": "ret", "wait": "Boot in", "pause": 2.5 }
+            ]
+        },
+        {
+            "wait": "Fedora Linux 44",
+            "steps": [
+                { "caption": "The machine was restarted. The timeout was previously set, so the menu is shown. A default entry was set, so it selected." },
+                { "sleep": 15 },
+
+                { "caption": "The video will restart now…" },
+                { "sleep": 2 }
+            ]
+        }
+    ]
+}
