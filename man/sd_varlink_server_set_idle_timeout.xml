@@ -1,0 +1,98 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="sd_varlink_server_set_idle_timeout" xmlns:xi="http://www.w3.org/2001/XInclude">
+
+  <refentryinfo>
+    <title>sd_varlink_server_set_idle_timeout</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>sd_varlink_server_set_idle_timeout</refentrytitle>
+    <manvolnum>3</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>sd_varlink_server_set_idle_timeout</refname>
+
+    <refpurpose>Set the timeout for idle connections of a Varlink server</refpurpose>
+  </refnamediv>
+
+  <refsynopsisdiv>
+    <funcsynopsis>
+      <funcsynopsisinfo>#include &lt;systemd/sd-varlink.h&gt;</funcsynopsisinfo>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_server_set_idle_timeout</function></funcdef>
+        <paramdef>sd_varlink_server *<parameter>server</parameter></paramdef>
+        <paramdef>uint64_t <parameter>usec</parameter></paramdef>
+      </funcprototype>
+
+    </funcsynopsis>
+  </refsynopsisdiv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><function>sd_varlink_server_set_idle_timeout()</function> sets the relative timeout in µs to
+    enforce on idle connections of a Varlink server, i.e. connections on which no method call is currently
+    being processed. A default timeout of 45s (currently) applies, which may be changed with this call. Set
+    to <constant>UINT64_MAX</constant> to disable the timeout, and to 0 to revert back to the default
+    timeout.</para>
+
+    <para>The timeout begins when the connection is established, when the server sent the final reply to a
+    method call, and when the client starts sending the next method call. If the client does not send its
+    next method call completely before the timeout elapses, the connection is closed. The timeout does not
+    apply while the server processes a method call. It is independent of the method call timeout set with
+    <citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
+
+    <para>If the timeout is disabled, idle connections are kept open indefinitely. However, a client that
+    started sending a method call still has to send it completely before the default timeout elapses,
+    otherwise the connection is closed. Disabling the timeout is useful for servers
+    whose clients keep a connection open and only issue method calls occasionally, for example low-traffic
+    oneway APIs, or clients that wait for user input between method calls.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Return Value</title>
+
+    <para>On success, <function>sd_varlink_server_set_idle_timeout()</function> returns a non-negative
+    integer. On failure, it returns a negative errno-style error code.</para>
+
+    <refsect2>
+      <title>Errors</title>
+
+      <para>Returned errors may indicate the following problems:</para>
+
+      <variablelist>
+        <varlistentry>
+          <term><constant>-EINVAL</constant></term>
+
+          <listitem><para>An argument is invalid.</para></listitem>
+        </varlistentry>
+      </variablelist>
+    </refsect2>
+  </refsect1>
+
+  <xi:include href="libsystemd-pkgconfig.xml" />
+
+  <refsect1>
+    <title>History</title>
+    <para><function>sd_varlink_server_set_idle_timeout()</function> was added in version 263.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>See Also</title>
+
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+
+</refentry>
