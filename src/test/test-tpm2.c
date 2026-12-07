@@ -3,6 +3,7 @@
 #include "sd-json.h"
 
 #include "crypto-util.h"
+#include "efi-api.h"
 #include "hexdecoct.h"
 #include "iovec-util.h"
 #include "libfido2-util.h"
@@ -2284,6 +2285,67 @@ static void check_seal_unseal_for_handle(Tpm2Context *c, TPM2_HANDLE handle) {
         ASSERT_IOVEC_EQ(&secret, &unsealed_secret);
 }
 
+static void check_unseal_legacy_no_pcrs(Tpm2Context *c) {
+        TPM2B_DIGEST policy = TPM2B_DIGEST_MAKE(NULL, TPM2_SHA256_DIGEST_SIZE);
+        uint32_t banks = UINT32_C(1) << TPM2_ALG_SHA384;
+
+        assert(c);
+
+        /* A token enrolled without PCRs records no PCR bank, which tpm2_unseal() gets as UINT16_MAX. Since
+         * no PCRs enter the policy, unsealing must not depend on the banks the firmware reports, not even if
+         * the only active one is a bank the legacy re-derivation does not consider. */
+
+        efi_set_active_pcr_banks_cache(&banks);
+
+        uint32_t reported;
+        if (efi_get_active_pcr_banks(&reported) < 0 || reported != banks) {
+                efi_set_active_pcr_banks_cache(NULL);
+                return (void) log_tests_skipped("Cannot override the firmware reported PCR banks");
+        }
+
+        TEST_LOG_FUNC();
+
+        _cleanup_(iovec_done) struct iovec secret = {}, srk = {}, unsealed_secret = {};
+        struct iovec *blobs = NULL;
+        size_t n_blobs = 0;
+        CLEANUP_ARRAY(blobs, n_blobs, iovec_array_free);
+
+        ASSERT_OK(tpm2_seal(
+                        c,
+                        /* seal_key_handle= */ 0,
+                        &policy,
+                        1,
+                        /* pin= */ NULL,
+                        &secret,
+                        &blobs,
+                        &n_blobs,
+                        /* ret_primary_alg= */ NULL,
+                        &srk));
+
+        int r = tpm2_unseal(
+                        c,
+                        /* hash_pcr_mask= */ 0,
+                        /* pcr_bank= */ UINT16_MAX,
+                        /* pubkey= */ NULL,
+                        /* pubkey_policy_ref= */ NULL,
+                        /* pubkey_pcr_mask= */ 0,
+                        /* signature= */ NULL,
+                        /* pin= */ NULL,
+                        /* pcrlock_policy= */ NULL,
+                        /* primary_alg= */ 0,
+                        blobs,
+                        n_blobs,
+                        /* known_policy_hash= */ NULL,
+                        /* n_known_policy_hash= */ 0,
+                        &srk,
+                        &unsealed_secret);
+
+        efi_set_active_pcr_banks_cache(NULL);
+
+        ASSERT_OK(r);
+        ASSERT_IOVEC_EQ(&secret, &unsealed_secret);
+}
+
 static void check_seal_unseal(Tpm2Context *c) {
         int r;
 
@@ -3744,6 +3806,7 @@ TEST_RET(tests_which_require_tpm) {
         check_best_srk_template(c);
         check_get_or_create_srk(c);
         check_seal_unseal(c);
+        check_unseal_legacy_no_pcrs(c);
         check_nv_index_read(c);
         check_get_ek_template(c);
 #if HAVE_OPENSSL
