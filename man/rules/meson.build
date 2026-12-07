@@ -1080,6 +1080,7 @@ manpages = [
    'sd_varlink_server_listen_name'],
   ''],
  ['sd_varlink_server_new', '3', [], ''],
+ ['sd_varlink_server_set_idle_timeout', '3', [], ''],
  ['sd_varlink_set_description', '3', ['sd_varlink_get_description'], ''],
  ['sd_varlink_set_relative_timeout', '3', [], ''],
  ['sd_watchdog_enabled', '3', [], ''],

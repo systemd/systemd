@@ -16,6 +16,7 @@
 #include "dirent-util.h"
 #include "fd-util.h"
 #include "io-util.h"
+#include "json-stream.h"
 #include "json-util.h"
 #include "memfd-util.h"
 #include "path-util.h"
@@ -591,6 +592,436 @@ TEST(listen_address_long_path) {
         ASSERT_OK(sd_varlink_invoke(c, "io.test.Ping", /* parameters= */ NULL));
 
         ASSERT_OK(sd_event_loop(e));
+}
+
+#define SERVER_IDLE_TIMEOUT_USEC (100U * USEC_PER_MSEC)
+
+/* Keep in sync with VARLINK_DEFAULT_TIMEOUT_USEC in sd-varlink.c */
+#define SERVER_IDLE_TIMEOUT_DEFAULT_USEC (45U * USEC_PER_SEC)
+
+/* Keep in sync with JSON_STREAM_IDLE_SERVER_RECEIVE_TIMEOUT in json-stream.c */
+#define SERVER_RECEIVE_TIMEOUT_DEFAULT_USEC (45U * USEC_PER_SEC)
+
+typedef struct ServerIdleTimeoutTest {
+        sd_varlink *idle_link;
+        usec_t idle_disconnected;
+
+        sd_varlink *partial_link;
+        usec_t partial_disconnected;
+} ServerIdleTimeoutTest;
+
+static void on_server_idle_timeout_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata) {
+        ServerIdleTimeoutTest *t = ASSERT_PTR(userdata);
+        usec_t n = now(CLOCK_MONOTONIC);
+
+        /* The server drops its reference to the connection after this callback, hence forget the pointer */
+        if (link == t->idle_link) {
+                t->idle_link = NULL;
+                t->idle_disconnected = n;
+        } else if (link == t->partial_link) {
+                t->partial_link = NULL;
+                t->partial_disconnected = n;
+        } else
+                assert_not_reached();
+}
+
+static int on_server_idle_timeout_expired(sd_event_source *s, uint64_t usec, void *userdata) {
+        bool *expired = ASSERT_PTR(userdata);
+
+        *expired = true;
+        return 0;
+}
+
+static bool server_idle_timeout_wait(sd_event *e, const usec_t *disconnected, usec_t timeout) {
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *timer = NULL;
+        bool expired = false;
+
+        /* Run the event loop until the connection is closed, or the timeout passed. Returns true if the
+         * connection was closed. */
+
+        ASSERT_OK(sd_event_add_time_relative(e, &timer, CLOCK_MONOTONIC, timeout, /* accuracy= */ 1,
+                                             on_server_idle_timeout_expired, &expired));
+
+        while (*disconnected == USEC_INFINITY && !expired)
+                ASSERT_OK(sd_event_run(e, UINT64_MAX));
+
+        return *disconnected != USEC_INFINITY;
+}
+
+static void assert_peer_disconnected(int fd, bool disconnected) {
+        char c;
+
+        /* Checks whether the peer sees EOF or nothing at all. Anything the server sent to the peer must
+         * have been read already. */
+        if (disconnected)
+                ASSERT_OK_ZERO_ERRNO(recv(fd, &c, sizeof(c), MSG_DONTWAIT));
+        else
+                ASSERT_ERROR_ERRNO(recv(fd, &c, sizeof(c), MSG_DONTWAIT), EAGAIN);
+}
+
+static void assert_peer_ping_reply(sd_event *e, int fd) {
+        usec_t until = usec_add(now(CLOCK_MONOTONIC), 5 * USEC_PER_SEC);
+        char buf[LINE_MAX] = {};
+        size_t n = 0;
+
+        /* Run the event loop until the peer received a complete message, and check that it is a
+         * successful reply */
+        while (!memchr(buf, 0, n)) {
+                ssize_t k = recv(fd, buf + n, sizeof(buf) - n - 1, MSG_DONTWAIT);
+                if (k < 0 && errno == EAGAIN) {
+                        ASSERT_LT(now(CLOCK_MONOTONIC), until);
+                        ASSERT_OK(sd_event_run(e, 100 * USEC_PER_MSEC));
+                        continue;
+                }
+                ASSERT_GT(k, 0);
+                n += k;
+        }
+
+        /* Exactly one message */
+        ASSERT_EQ(strlen(buf) + 1, n);
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *reply = NULL;
+        ASSERT_OK(sd_json_parse(buf, /* flags= */ 0, &reply, /* reterr_line= */ NULL, /* reterr_column= */ NULL));
+        ASSERT_NULL(sd_json_variant_by_key(reply, "error"));
+}
+
+static void assert_receive_deadline(sd_varlink *link, usec_t started) {
+        usec_t deadline = json_stream_get_timeout(&link->stream);
+
+        /* With the idle timeout disabled, a message the peer started sending at or after 'started' must still
+         * be received completely before the default timeout elapses. Waiting for that is too slow for a test,
+         * hence only check the deadline. */
+        ASSERT_NE(deadline, USEC_INFINITY);
+        ASSERT_GE(deadline, started + SERVER_RECEIVE_TIMEOUT_DEFAULT_USEC);
+        ASSERT_LE(deadline, now(CLOCK_MONOTONIC) + SERVER_RECEIVE_TIMEOUT_DEFAULT_USEC);
+}
+
+static void server_idle_timeout_new(sd_event *e, usec_t idle_timeout, ServerIdleTimeoutTest *t, sd_varlink_server **ret) {
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+
+        assert(t);
+        assert(ret);
+
+        /* Creates a server with the specified idle timeout. If 0, the default idle timeout is left in
+         * place. */
+        ASSERT_OK(sd_varlink_server_new(&s, /* flags= */ 0));
+        ASSERT_OK(sd_varlink_server_set_description(s, "idle-timeout-server"));
+        if (idle_timeout != 0)
+                ASSERT_OK(sd_varlink_server_set_idle_timeout(s, idle_timeout));
+        sd_varlink_server_set_userdata(s, t);
+        ASSERT_OK(sd_varlink_server_bind_disconnect(s, on_server_idle_timeout_disconnect));
+        ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.Ping", method_ping));
+        ASSERT_OK(sd_varlink_server_attach_event(s, e, /* priority= */ 0));
+
+        *ret = TAKE_PTR(s);
+}
+
+static void server_idle_timeout_add_peer(sd_varlink_server *s, const char *description, sd_varlink **ret_link, int *ret_peer_fd) {
+        _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
+
+        assert(ret_link);
+        assert(ret_peer_fd);
+
+        /* Adds a server connection, and returns the raw socket of the peer */
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(sd_varlink_server_add_connection(s, fds[0], ret_link));
+        TAKE_FD(fds[0]);
+        ASSERT_OK(sd_varlink_set_description(*ret_link, description));
+
+        *ret_peer_fd = TAKE_FD(fds[1]);
+}
+
+static void server_idle_timeout_hangup(sd_event *e, sd_varlink_server *s, ServerIdleTimeoutTest *t, int *fd) {
+        assert(fd);
+
+        /* Hang up, so that the server closes the connection. The server and the connection reference each
+         * other, and since the event loop is never exited, nothing else would close it. */
+        *fd = safe_close(*fd);
+        ASSERT_TRUE(server_idle_timeout_wait(e, &t->idle_disconnected, 50 * SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_NULL(t->idle_link);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 0U);
+}
+
+TEST(server_idle_timeout) {
+        /* A server connection closes peers that send nothing, and peers that send an incomplete message,
+         * once the idle timeout passed. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int idle_fd = -EBADF, partial_fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, SERVER_IDLE_TIMEOUT_USEC, &t, &s);
+
+        usec_t start = now(CLOCK_MONOTONIC);
+
+        /* A peer that connects and then never sends anything */
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &idle_fd);
+
+        /* A peer that sends the beginning of a message, but never completes it */
+        server_idle_timeout_add_peer(s, "partial-peer", &t.partial_link, &partial_fd);
+
+        static const char partial[] = "{\"method\":\"io.test.Ping\",";
+        ASSERT_OK(loop_write(partial_fd, partial, strlen(partial))); /* without the NUL terminator */
+
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
+
+        ASSERT_TRUE(server_idle_timeout_wait(e, &t.partial_disconnected, 50 * SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_GE(t.partial_disconnected, start + SERVER_IDLE_TIMEOUT_USEC);
+        assert_peer_disconnected(partial_fd, /* disconnected= */ true);
+
+        ASSERT_TRUE(server_idle_timeout_wait(e, &t.idle_disconnected, 50 * SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_GE(t.idle_disconnected, start + SERVER_IDLE_TIMEOUT_USEC);
+        ASSERT_NULL(t.idle_link);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 0U);
+        assert_peer_disconnected(idle_fd, /* disconnected= */ true);
+}
+
+static usec_t assert_default_idle_deadline(sd_varlink *link, usec_t before, usec_t after) {
+        usec_t deadline = json_stream_get_timeout(&link->stream);
+
+        /* Checks that the default idle timeout is in force, counting from when the connection was added,
+         * which happened between 'before' and 'after' */
+        ASSERT_GE(deadline, before + SERVER_IDLE_TIMEOUT_DEFAULT_USEC);
+        ASSERT_LE(deadline, after + SERVER_IDLE_TIMEOUT_DEFAULT_USEC);
+
+        return deadline;
+}
+
+TEST(server_idle_timeout_default) {
+        /* A server has a default idle timeout, which counts from when the peer connected. Waiting for that is
+         * too slow for a test, hence only check the deadline. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int idle_fd = -EBADF, other_fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, /* idle_timeout= */ 0, &t, &s);
+
+        usec_t before = now(CLOCK_MONOTONIC);
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &idle_fd);
+        usec_t deadline = assert_default_idle_deadline(t.idle_link, before, now(CLOCK_MONOTONIC));
+
+        /* The idle timeout is independent of the method call timeout */
+        ASSERT_OK(sd_varlink_set_relative_timeout(t.idle_link, SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), deadline);
+
+        /* Changing the idle timeout applies to existing connections: disabling it removes the deadline, and 0
+         * restores the default */
+        ASSERT_OK(sd_varlink_server_set_idle_timeout(s, USEC_INFINITY));
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), USEC_INFINITY);
+        ASSERT_OK(sd_varlink_server_set_idle_timeout(s, /* timeout= */ 0));
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), deadline);
+
+        /* … and to new connections */
+        before = now(CLOCK_MONOTONIC);
+        server_idle_timeout_add_peer(s, "other-peer", &t.partial_link, &other_fd);
+        (void) assert_default_idle_deadline(t.partial_link, before, now(CLOCK_MONOTONIC));
+
+        /* Both connections must survive processing everything that is pending */
+        while (ASSERT_OK(sd_event_run(e, /* timeout= */ 0)) > 0)
+                ;
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
+
+        other_fd = safe_close(other_fd);
+        ASSERT_TRUE(server_idle_timeout_wait(e, &t.partial_disconnected, 50 * SERVER_IDLE_TIMEOUT_USEC));
+        server_idle_timeout_hangup(e, s, &t, &idle_fd);
+}
+
+TEST(server_idle_timeout_infinity) {
+        /* With the idle timeout disabled, peers that send nothing stay connected, but peers that send an
+         * incomplete message are still subject to the default timeout. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int idle_fd = -EBADF, partial_fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, USEC_INFINITY, &t, &s);
+
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &idle_fd);
+        server_idle_timeout_add_peer(s, "partial-peer", &t.partial_link, &partial_fd);
+
+        usec_t start = now(CLOCK_MONOTONIC);
+        static const char partial[] = "{\"method\":\"io.test.Ping\",";
+        ASSERT_OK(loop_write(partial_fd, partial, strlen(partial))); /* without the NUL terminator */
+
+        /* Both peers must stay connected well beyond the timeout used by the other tests */
+        ASSERT_FALSE(server_idle_timeout_wait(e, &t.idle_disconnected, 5 * SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_EQ(t.partial_disconnected, USEC_INFINITY);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
+        assert_peer_disconnected(idle_fd, /* disconnected= */ false);
+        assert_peer_disconnected(partial_fd, /* disconnected= */ false);
+
+        /* The idle peer has no deadline, but the partial peer does */
+        ASSERT_TRUE(json_stream_has_buffered_input(&t.partial_link->stream));
+        assert_receive_deadline(t.partial_link, start);
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), USEC_INFINITY);
+
+        /* … and the idle connection still works */
+        _cleanup_(sd_varlink_flush_close_unrefp) sd_varlink *c = NULL;
+        ASSERT_OK(sd_varlink_connect_fd(&c, TAKE_FD(idle_fd)));
+        ASSERT_OK(sd_varlink_attach_event(c, e, /* priority= */ 0));
+        ASSERT_OK(sd_varlink_bind_reply(c, reply_ping));
+        ASSERT_OK(sd_varlink_invoke(c, "io.test.Ping", /* parameters= */ NULL));
+        ASSERT_OK(sd_event_loop(e));
+}
+
+TEST(server_idle_timeout_partial_after_complete) {
+        /* With the idle timeout disabled, a peer that sends a complete message followed by the beginning of
+         * another one in a single write gets a reply to the first message. The incomplete message that
+         * remains in the input buffer must still be subject to the default timeout. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, USEC_INFINITY, &t, &s);
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &fd);
+
+        usec_t start = now(CLOCK_MONOTONIC);
+        static const char messages[] =
+                "{\"method\":\"io.test.Ping\"}\0"
+                "{\"method\":\"io.test.Ping\",";
+        ASSERT_OK(loop_write(fd, messages, sizeof(messages) - 1)); /* without the final NUL terminator */
+
+        /* The first message gets a reply, and the connection stays open */
+        assert_peer_ping_reply(e, fd);
+        ASSERT_EQ(t.idle_disconnected, USEC_INFINITY);
+        ASSERT_TRUE(sd_varlink_is_connected(t.idle_link));
+
+        ASSERT_TRUE(json_stream_has_buffered_input(&t.idle_link->stream));
+        assert_receive_deadline(t.idle_link, start);
+
+        server_idle_timeout_hangup(e, s, &t, &fd);
+}
+
+TEST(server_idle_timeout_after_idle) {
+        /* With the idle timeout disabled, a peer may be idle for a long time, and then send a message in
+         * multiple parts. The timeout for the incomplete message must start when its first part is received,
+         * not when the peer connected. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, USEC_INFINITY, &t, &s);
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &fd);
+
+        ASSERT_FALSE(server_idle_timeout_wait(e, &t.idle_disconnected, 3 * SERVER_IDLE_TIMEOUT_USEC));
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), USEC_INFINITY);
+
+        /* Let the server read the first part of the message, and process everything that is pending */
+        usec_t start = now(CLOCK_MONOTONIC);
+        static const char partial[] = "{\"method\":\"io.test.Ping\",";
+        ASSERT_OK(loop_write(fd, partial, strlen(partial)));
+        while (t.idle_disconnected == USEC_INFINITY && !json_stream_has_buffered_input(&t.idle_link->stream))
+                ASSERT_OK(sd_event_run(e, UINT64_MAX));
+        while (ASSERT_OK(sd_event_run(e, /* timeout= */ 0)) > 0)
+                ;
+
+        ASSERT_EQ(t.idle_disconnected, USEC_INFINITY);
+        ASSERT_TRUE(sd_varlink_is_connected(t.idle_link));
+
+        /* The deadline would be earlier if it counted from when the peer connected */
+        assert_receive_deadline(t.idle_link, start);
+
+        /* Complete the message, which must get a reply */
+        static const char rest[] = "\"parameters\":{}}";
+        ASSERT_OK(loop_write(fd, rest, sizeof(rest))); /* including the NUL terminator */
+
+        assert_peer_ping_reply(e, fd);
+        ASSERT_EQ(t.idle_disconnected, USEC_INFINITY);
+        ASSERT_TRUE(sd_varlink_is_connected(t.idle_link));
+
+        /* With no buffered input left, there's no deadline anymore */
+        ASSERT_FALSE(json_stream_has_buffered_input(&t.idle_link->stream));
+        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), USEC_INFINITY);
+
+        server_idle_timeout_hangup(e, s, &t, &fd);
+}
+
+TEST(server_idle_timeout_trickle) {
+        /* A peer that sends a message one byte at a time, more often than the idle timeout, must still be
+         * closed once the idle timeout passed since it started sending the message: data that continues an
+         * incomplete message doesn't extend the timeout. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, SERVER_IDLE_TIMEOUT_USEC, &t, &s);
+        server_idle_timeout_add_peer(s, "trickle-peer", &t.partial_link, &fd);
+
+        /* Sending the whole message (without the NUL terminator) at this pace takes about eight times the
+         * timeout. Stop sending once the server closed the connection. */
+        static const char message[] = "{\"method\":\"io.test.Ping\",\"parameters\":{}}";
+
+        usec_t start = now(CLOCK_MONOTONIC);
+        for (size_t i = 0; i < strlen(message) && t.partial_disconnected == USEC_INFINITY; i++) {
+                ASSERT_OK(loop_write(fd, message + i, 1));
+                (void) server_idle_timeout_wait(e, &t.partial_disconnected, SERVER_IDLE_TIMEOUT_USEC / 5);
+        }
+
+        ASSERT_NE(t.partial_disconnected, USEC_INFINITY);
+        ASSERT_GE(t.partial_disconnected, start + SERVER_IDLE_TIMEOUT_USEC);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 0U);
+        assert_peer_disconnected(fd, /* disconnected= */ true);
+}
+
+TEST(server_idle_timeout_trickle_infinity) {
+        /* Same as above, but with the idle timeout disabled. Waiting for the default timeout is too slow for
+         * a test, hence only check that the deadline doesn't move. */
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        ServerIdleTimeoutTest t = {
+                .idle_disconnected = USEC_INFINITY,
+                .partial_disconnected = USEC_INFINITY,
+        };
+
+        ASSERT_OK(sd_event_new(&e));
+        server_idle_timeout_new(e, USEC_INFINITY, &t, &s);
+        server_idle_timeout_add_peer(s, "idle-peer", &t.idle_link, &fd);
+
+        static const char message[] = "{\"method\":\"io.test.Ping\",\"parameters\":{}}";
+        usec_t start = now(CLOCK_MONOTONIC), deadline = USEC_INFINITY;
+
+        for (size_t i = 0; i < 5; i++) {
+                ASSERT_OK(loop_write(fd, message + i, 1));
+                ASSERT_FALSE(server_idle_timeout_wait(e, &t.idle_disconnected, SERVER_IDLE_TIMEOUT_USEC / 5));
+                ASSERT_TRUE(json_stream_has_buffered_input(&t.idle_link->stream));
+
+                if (i == 0) {
+                        assert_receive_deadline(t.idle_link, start);
+                        deadline = json_stream_get_timeout(&t.idle_link->stream);
+                } else
+                        ASSERT_EQ(json_stream_get_timeout(&t.idle_link->stream), deadline);
+        }
+
+        server_idle_timeout_hangup(e, s, &t, &fd);
 }
 
 #define NOTIFY_FOREVER_INTERVAL_USEC (20U * USEC_PER_MSEC)
