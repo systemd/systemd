@@ -66,9 +66,11 @@
     PCR 15.</para>
 
     <para><filename>systemd-pcrosseparator.service</filename> is a system service that measures the word
-    <literal>os-separator</literal> into PCRs 0-7, 9, 12-14. This acts as additional separator measurement
-    separating pre-boot (i.e. firmware + bootloader) measurements from OS measurements, and in particular
-    "seals" off the firmware PCRs.</para>
+    <literal>os-separator</literal> into PCRs 0-7, 9, 12-14 when the initrd initializes, and the word
+    <literal>os-initrd-separator</literal> into the same PCRs when the initrd is about to transition into the
+    host OS. These act as additional separator measurements separating pre-boot (i.e. firmware + bootloader)
+    measurements from initrd measurements, and initrd measurements from the host OS measurements
+    respectively, and in particular "seal" off the firmware PCRs.</para>
 
     <para><filename>systemd-pcrproduct.service</filename> is a system service that measures the firmware
     product UUID (as provided by one of SMBIOS, Devicetree, …) into a NvPCR named
