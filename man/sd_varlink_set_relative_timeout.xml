@@ -17,8 +17,9 @@
 
   <refnamediv>
     <refname>sd_varlink_set_relative_timeout</refname>
+    <refname>sd_varlink_set_idle_server_relative_timeout</refname>
 
-    <refpurpose>Set method call time-out</refpurpose>
+    <refpurpose>Set method call and idle connection time-outs</refpurpose>
   </refnamediv>
 
   <refsynopsisdiv>
@@ -27,6 +28,12 @@
 
       <funcprototype>
         <funcdef>int <function>sd_varlink_set_relative_timeout</function></funcdef>
+        <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
+        <paramdef>uint64_t <parameter>usec</parameter></paramdef>
+      </funcprototype>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_set_idle_server_relative_timeout</function></funcdef>
         <paramdef>sd_varlink *<parameter>link</parameter></paramdef>
         <paramdef>uint64_t <parameter>usec</parameter></paramdef>
       </funcprototype>
@@ -46,13 +53,31 @@
 
     <para>This call is particularly useful for method calls issued via
     <function>sd_varlink_observe()</function> that shall remain open continuously for a long time.</para>
+
+    <para><function>sd_varlink_set_idle_server_relative_timeout()</function> sets the relative timeout in µs
+    to enforce on idle server-side Varlink connections, i.e. connections on which no method call is
+    currently being processed. A default time-out of 45s (currently) applies, which may be changed with this
+    call. Set to <constant>UINT64_MAX</constant> to disable the time-out, and to 0 to revert back to the
+    default time-out. The time-out begins when the connection is established, when the server sent the final
+    reply to a method call, and when the client starts sending the next method call. If the client does not
+    send its next method call completely before the time-out elapses, the connection is closed. The time-out
+    does not apply while the server processes a method call. It is independent of the time-out set with
+    <function>sd_varlink_set_relative_timeout()</function>, which has no effect on idle server-side
+    connections.</para>
+
+    <para>If the time-out is disabled, idle connections are kept open indefinitely. However, a client that
+    started sending a method call still has to send it completely before a default time-out of 45s
+    (currently) elapses, otherwise the connection is closed. Disabling the time-out is useful for servers
+    whose clients keep a connection open and only issue method calls occasionally, for example low-traffic
+    oneway APIs.</para>
   </refsect1>
 
   <refsect1>
     <title>Return Value</title>
 
-    <para>On success, <function>sd_varlink_set_relative_timeout()</function> returns a non-negative integer. On
-    failure, it returns a negative errno-style error code.</para>
+    <para>On success, <function>sd_varlink_set_relative_timeout()</function> and
+    <function>sd_varlink_set_idle_server_relative_timeout()</function> return a non-negative integer. On
+    failure, they return a negative errno-style error code.</para>
 
     <refsect2>
       <title>Errors</title>
@@ -74,6 +99,7 @@
   <refsect1>
     <title>History</title>
     <para><function>sd_varlink_set_relative_timeout()</function> was added in version 257.</para>
+    <para><function>sd_varlink_set_idle_server_relative_timeout()</function> was added in version 263.</para>
   </refsect1>
 
   <refsect1>
@@ -82,6 +108,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 

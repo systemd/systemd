@@ -1285,6 +1285,16 @@ static int manager_connect_bus(Manager *m) {
         return 0;
 }
 
+static int varlink_on_connect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
+        assert(server);
+        assert(link);
+
+        /* User service managers keep their connection open, and only send a oneway
+         * io.systemd.oom.ReportManagedOOMCGroups() call when the ManagedOOM settings of their units change,
+         * hence don't disconnect them when they are idle. */
+        return sd_varlink_set_idle_server_relative_timeout(link, USEC_INFINITY);
+}
+
 static int manager_varlink_init(Manager *m, int fd) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
         int r;
@@ -1295,6 +1305,10 @@ static int manager_varlink_init(Manager *m, int fd) {
         r = varlink_server_new(&s, SD_VARLINK_SERVER_ACCOUNT_UID|SD_VARLINK_SERVER_INHERIT_USERDATA, m);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate varlink server object: %m");
+
+        r = sd_varlink_server_bind_connect(s, varlink_on_connect);
+        if (r < 0)
+                return log_error_errno(r, "Failed to bind connect callback: %m");
 
         r = sd_varlink_server_add_interface_many(
                         s,
