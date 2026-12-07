@@ -13413,6 +13413,15 @@ static int vl_method_run(
         return sd_varlink_reply(link, /* parameters= */ NULL);
 }
 
+static int vl_on_connect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
+        assert(server);
+        assert(link);
+
+        /* Only root and our own UID may connect. Clients such as systemd-sysinstall keep their connection
+         * open while waiting for user input between calls, hence don't disconnect idle clients. */
+        return sd_valrink_set_idle_server_relative_timeout(link, USEC_INFINITY);
+}
+
 static int vl_server(void) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *varlink_server = NULL;
         int r;
@@ -13424,6 +13433,10 @@ static int vl_server(void) {
                                /* userdata= */ NULL);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate Varlink server: %m");
+
+        r = sd_varlink_server_bind_connect(varlink_server, vl_on_connect);
+        if (r < 0)
+                return log_error_errno(r, "Failed to bind connect callback: %m");
 
         r = sd_varlink_server_add_interface(varlink_server, &vl_interface_io_systemd_Repart);
         if (r < 0)
