@@ -1477,11 +1477,6 @@ def make_uki(opts: UkifyConfig) -> None:
         elif opts.pcr_private_keys and len(opts.pcr_private_keys) == 1:
             cmd += ['--private-key', Path(opts.pcr_private_keys[0])]
 
-            if opts.signing_engine:
-                cmd += ['--private-key-source', f'engine:{opts.signing_engine}']
-            if opts.signing_provider:
-                cmd += ['--private-key-source', f'provider:{opts.signing_provider}']
-
             print('+', shell_join(cmd), file=sys.stderr)
             pcrpkey = subprocess.check_output(cmd)
 
@@ -2909,12 +2904,6 @@ def finalize_options(opts: argparse.Namespace) -> None:
     if opts.signing_engine and opts.signing_provider:
         raise ValueError('Only one of --signing-engine= and --signing-provider= may be specified')
 
-    if opts.signing_engine is None and opts.signing_provider is None and opts.sb_key:
-        opts.sb_key = Path(opts.sb_key)
-
-    if opts.certificate_provider is None and opts.sb_cert:
-        opts.sb_cert = Path(opts.sb_cert)
-
     if bool(opts.sb_key) ^ bool(opts.sb_cert):
         # one param only given, sbsign needs both
         raise ValueError(
@@ -2936,11 +2925,66 @@ def finalize_options(opts: argparse.Namespace) -> None:
             )
         opts.signtool = 'pesign'
 
-    if opts.signing_provider and opts.signtool != 'systemd-sbsign':
-        raise ValueError('--signing-provider= can only be used with --signtool=systemd-sbsign')
+    if (
+        opts.signing_provider
+        and opts.signtool != 'systemd-sbsign'
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+        and not (opts.pcrpkey is None and n_pcr_pub == 1)
+    ):
+        raise ValueError(
+            '--signing-provider= requires one of: --signtool=systemd-sbsign; exactly one --pcr-public-key without --pcrpkey; or matching counts of --pcr-private-key and (--pcr-certificate or --pcr-public-key)',
+        )
+    elif opts.signing_provider and opts.signtool and opts.signtool != 'systemd-sbsign':
+        print(
+            f'--signing-provider is incompatible with --signtool={opts.signtool}, but PCR signature options are provided, --secureboot-private-key will be treated as Path if provided.',
+            file=sys.stderr,
+        )
 
-    if opts.certificate_provider and opts.signtool != 'systemd-sbsign':
-        raise ValueError('--certificate-provider= can only be used with --signtool=systemd-sbsign')
+    if (
+        opts.signing_engine
+        and opts.signtool not in ('systemd-sbsign', 'sbsign')
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+        and not (opts.pcrpkey is None and n_pcr_pub == 1)
+    ):
+        raise ValueError(
+            '--signing-engine= requires one of: --signtool=systemd-sbsign; --signtool=sbsign; exactly one --pcr-public-key without --pcrpkey; or matching counts of --pcr-private-key and (--pcr-certificate or --pcr-public-key)',
+        )
+    elif opts.signing_engine and opts.signtool and opts.signtool not in ('systemd-sbsign', 'sbsign'):
+        print(
+            f'--signing-engine is incompatible with --signtool={opts.signtool}, but PCR options are provided, --secureboot-private-key will be treated as a Path if provided.',
+            file=sys.stderr,
+        )
+
+    if (
+        opts.certificate_provider
+        and opts.signtool != 'systemd-sbsign'
+        and not (n_pcr_priv and (n_pcr_pub or n_pcr_cert))
+        and not (opts.policy_digest and n_pcr_cert)
+        and not (
+            opts.pcrpkey is None
+            and (n_pcr_cert == 1 or (n_pcr_pub == 1 and (opts.signing_engine or opts.signing_provider)))
+        )
+    ):
+        raise ValueError(
+            '--certificate-provider= requires one of: --signtool=systemd-sbsign; --policy-digest with exactly one --pcr-certificate; exactly one --pcr-certificate without --pcrpkey; --signing-provider/engine with exactly one --pcr-public-key without --pcrpkey; or matching counts of --pcr-private-key and (--pcr-certificate or --pcr-public-key)',
+        )
+    elif opts.certificate_provider and opts.signtool and opts.signtool != 'systemd-sbsign':
+        print(
+            f'--certificate-provider is incompatible with --signtool={opts.signtool}, but PCR options are provided, --secureboot-certificate will be treated as a Path if provided.',
+            file=sys.stderr,
+        )
+
+    if opts.sb_key and (
+        (not opts.signing_engine and not opts.signing_provider)
+        or (opts.signing_engine and opts.signtool not in ('systemd-sbsign', 'sbsign'))
+        or (opts.signing_provider and opts.signtool != 'systemd-sbsign')
+    ):
+        opts.sb_key = Path(opts.sb_key)
+
+    if opts.sb_cert and (
+        not opts.certificate_provider or (opts.certificate_provider and opts.signtool != 'systemd-sbsign')
+    ):
+        opts.sb_cert = Path(opts.sb_cert)
 
     if opts.sign_kernel and not opts.sb_key and not opts.sb_cert_name:
         raise ValueError(
