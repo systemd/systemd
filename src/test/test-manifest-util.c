@@ -1736,6 +1736,36 @@ static const char test_code_signing_certificate[] =
         "g3cptbiTEUh3AiEAy4Ce+oXsq9tTlFpgMVXGo9tN8A4rwonfikMRJvBwxxU=\n"
         "-----END CERTIFICATE-----\n";
 
+/* Neither is acceptable either: the first one carries a critical extension nobody understands, the second one
+ * an RSA key of 1024 bits, i.e. of less than 112 bits of security */
+static const char test_critical_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBpTCCAUugAwIBAgIUEDjncs6u1y4t6yLAwnbl4J+acGUwCgYIKoZIzj0EAwIw\n"
+        "HTEbMBkGA1UEAwwSY3JpdGljYWwgZXh0ZW5zaW9uMCAXDTI2MTIwODExNDAyNFoY\n"
+        "DzIxMjYxMTE0MTE0MDI0WjAdMRswGQYDVQQDDBJjcml0aWNhbCBleHRlbnNpb24w\n"
+        "WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR9aCGp3E5W6HtLqpFgr+k/Gxd49fNa\n"
+        "jPqFASwW7G3f9z1Ur3sknjXiwR+mtCvqbsrypHFe5GGyCzhu9nJEcXLBo2cwZTAd\n"
+        "BgNVHQ4EFgQUThNK6ZXh1ctQEVglykVTHipsgmAwHwYDVR0jBBgwFoAUThNK6ZXh\n"
+        "1ctQEVglykVTHipsgmAwDwYDVR0TAQH/BAUwAwEB/zASBgkrBgEEAYaNHwEBAf8E\n"
+        "AgUAMAoGCCqGSM49BAMCA0gAMEUCICrMYLqctwEJkSttsjgh1dNUf8i4WqqcjHk8\n"
+        "h+w42B/pAiEAtcaW2VMfvZfQCKy54WrtzkkWIV6WQqMQO0KogbNeq0s=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_rsa1024_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIICAjCCAWugAwIBAgIUSSUxue+H4DFIbFeM8lXVoEa680wwDQYJKoZIhvcNAQEL\n"
+        "BQAwEjEQMA4GA1UEAwwHcnNhMTAyNDAgFw0yNjEyMDgxMTQwMjRaGA8yMTI2MTEx\n"
+        "NDExNDAyNFowEjEQMA4GA1UEAwwHcnNhMTAyNDCBnzANBgkqhkiG9w0BAQEFAAOB\n"
+        "jQAwgYkCgYEA3Oj+YIpt4togyGc3/fby/goWVWsnYO/PQThx43H+T3GN/CJ2rnU5\n"
+        "6BgqEPADLkaD4idlqskjsIIp5B9IDubh8NtrYoDjSEoTCrYcdQYvt+UI3eMnd6Z6\n"
+        "tIGzKM9qefmMOVnVU7uYR6KvkIcdlOX+imgEa0uDZALKVbSl0Q5JHbcCAwEAAaNT\n"
+        "MFEwHQYDVR0OBBYEFIUnS81C2siNnssGocrPCEm2e5ctMB8GA1UdIwQYMBaAFIUn\n"
+        "S81C2siNnssGocrPCEm2e5ctMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEL\n"
+        "BQADgYEARMmITyl2oYofW0fI8LSk+/J1+KCuAfrQoqIthzCH8m9X9jWm/NQ7lGRx\n"
+        "NNIeFL5gHaTFggkvjUnNbAeoeQ+U3FhaSoZbBbkogsMHOYKHq31arjXcg/Kexrob\n"
+        "6Z3VeP7yQb1+n527BzFK6w4inooTWOaN9jYbM3rXampaitQiIxA=\n"
+        "-----END CERTIFICATE-----\n";
+
 static const char test_ed25519_private_key[] =
         "-----BEGIN PRIVATE KEY-----\n"
         "MC4CAQAwBQYDK2VwBCIEIGpz8IMVIuc/uA5D3DrtHeHjGit8aQ2+ef7nv0HNpp3a\n"
@@ -2710,11 +2740,24 @@ TEST(uapi16_load_voa_certificates) {
         ASSERT_EQ(n_certificates, 3U);
         uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
 
+        /* Neither are those with a critical extension we don't understand, or with a weak key */
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/g-certificate.pem", test_critical_extension_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/h-certificate.pem", test_rsa1024_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
+        ASSERT_EQ(n_certificates, 3U);
+        uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
+
+        /* A certificate whose key libcrypto can't read is loaded nonetheless, it never verifies anything though */
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/i-certificate.pem", test_unknown_key_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
+        ASSERT_EQ(n_certificates, 4U);
+        uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
+
         /* A mask in any load path applies to all of them */
         ASSERT_OK(mkdirat_parents(rfd, "run/voa/foo/manifest/default/x509/a-certificate.pem", 0755));
         ASSERT_OK_ERRNO(symlinkat("/dev/null", rfd, "run/voa/foo/manifest/default/x509/a-certificate.pem"));
         ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
-        ASSERT_EQ(n_certificates, 2U);
+        ASSERT_EQ(n_certificates, 3U);
 }
 #endif
 
