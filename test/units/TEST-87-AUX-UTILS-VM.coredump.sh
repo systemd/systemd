@@ -292,6 +292,114 @@ test -s /tmp/core.output
 rm -f /tmp/core.{output,redirected}
 (! "${UNPRIV_CMD[@]}" coredumpctl dump "$CORE_TEST_BIN" >/dev/null)
 
+# A root process that only changes its real UID to an unprivileged user remains dumpable, but its core dump
+# must not be made accessible to that user, neither via the core file nor via the journal.
+TESTUSER_UID="$(id -u testuser)"
+printf '[Coredump]\nStorage=external' >/run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+(
+    ulimit -c unlimited
+    python3 -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-ruid-dump')
+os.setresuid($TESTUSER_UID, 0, 0)
+os.kill(os.getpid(), signal.SIGSEGV)
+"
+) || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-ruid-dump | wc -l) -ge 1 ]]; do sleep 1; done"
+rm -fv /run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+coredumpctl info COREDUMP_COMM=test-ruid-dump
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-ruid-dump)" "$TESTUSER_UID"
+RUID_CORE="$(coredumpctl list -1 --field=COREDUMP_FILENAME COREDUMP_COMM=test-ruid-dump)"
+test -s "$RUID_CORE"
+(! "${UNPRIV_CMD[@]}" cat "$RUID_CORE" >/dev/null)
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-ruid-dump)
+(! "${UNPRIV_CMD[@]}" coredumpctl dump COREDUMP_COMM=test-ruid-dump >/dev/null)
+
+# Same, but without a core file (RLIMIT_CORE=0), so that only the checks that do not need the core file
+# apply: the metadata must not end up in the user's journal either.
+(
+    ulimit -c 0
+    python3 -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-ruid-nocd')
+os.setresuid($TESTUSER_UID, 0, 0)
+os.kill(os.getpid(), signal.SIGSEGV)
+"
+) || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-ruid-nocd | wc -l) -ge 1 ]]; do sleep 1; done"
+coredumpctl info COREDUMP_COMM=test-ruid-nocd
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-ruid-nocd)" "$TESTUSER_UID"
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-ruid-nocd)
+
+# Counter-check: a plain process of the user without a core file must still get access to the metadata
+"${UNPRIV_CMD[@]}" bash -c "
+ulimit -c 0
+python3 -c \"
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-user-nocd')
+os.kill(os.getpid(), signal.SIGSEGV)
+\"
+" || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-user-nocd | wc -l) -ge 1 ]]; do sleep 1; done"
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-user-nocd)" "$TESTUSER_UID"
+"${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-user-nocd
+
+# Crashes a python process that sets its comm name to $1, invoked via the command line in the remaining
+# arguments, with Storage=external, and checks that the core file is not accessible to the process' owner.
+crash_and_check_restricted() {
+    local comm="${1:?}"
+    shift
+
+    printf '[Coredump]\nStorage=external' >/run/systemd/coredump.conf.d/99-external.conf
+    maybe_reload_coredumpd
+    # Use -I so that python doesn't look up the user record of the UID (which might not exist and hence
+    # pull in nss-systemd, which in sanitizer builds installs a SIGSEGV handler that swallows the crash),
+    # and turn off ASan's SIGSEGV handling for good measure. If the ASan runtime gets loaded anyway (via a
+    # user record lookup of the UID somewhere along the way), it by default also lowers the soft
+    # RLIMIT_CORE to 1, which makes the kernel skip the core dump. Hence turn that off too, and raise the
+    # soft limit again in case it was already lowered before we got to set ASAN_OPTIONS.
+    "$@" env ASAN_OPTIONS=handle_segv=0:disable_coredump=0 \
+        bash -c 'ulimit -c unlimited && exec "$@"' bash python3 -I -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('$comm')
+os.kill(os.getpid(), signal.SIGSEGV)
+" || :
+    timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=$comm | wc -l) -ge 1 ]]; do sleep 1; done"
+    rm -fv /run/systemd/coredump.conf.d/99-external.conf
+    maybe_reload_coredumpd
+
+    coredumpctl info COREDUMP_COMM="$comm"
+    local uid core
+    uid="$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM="$comm")"
+    core="$(coredumpctl list -1 --field=COREDUMP_FILENAME COREDUMP_COMM="$comm")"
+    test -s "$core"
+    # Use setpriv rather than --uid=, as the latter requires a user record for the UID
+    (! systemd-run --wait --pipe -p LimitCORE=0 -- \
+        setpriv --reuid="$uid" --regid="$uid" --clear-groups cat "$core" >/dev/null)
+}
+
+RUN_AS_TESTUSER=(systemd-run --wait --pipe --uid=testuser -p LimitCORE=infinity)
+
+# A process that holds capabilities must not get access to its core dump
+crash_and_check_restricted test-caps-dump "${RUN_AS_TESTUSER[@]}" -p AmbientCapabilities=CAP_NET_RAW --
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-caps-dump)
+
+# Neither does a process in a different user namespace
+if "${RUN_AS_TESTUSER[@]}" -- unshare --user --map-current-user true; then
+    crash_and_check_restricted test-userns-dmp "${RUN_AS_TESTUSER[@]}" -- unshare --user --map-current-user
+    (! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-userns-dmp)
+fi
+
+# Nor does a process running under a container UID
+crash_and_check_restricted test-cntr-dump systemd-run --wait --pipe -p LimitCORE=infinity -- \
+    setpriv --reuid=524288 --regid=524288 --clear-groups
+
 # --backtrace mode
 # Pass one of the existing journal coredump records to systemd-coredump.
 # Use our PID as the source to be able to create a PIDFD and to make matching easier.
