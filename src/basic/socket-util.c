@@ -1839,7 +1839,7 @@ int socket_address_equal_unix(const char *a, const char *b) {
         if (r < 0)
                 return r;
 
-        return sockaddr_equal(&socket_a.sockaddr, &socket_b.sockaddr);
+        return socket_address_equal(&socket_a, &socket_b);
 }
 
 int vsock_parse_port(const char *s, unsigned *ret) {

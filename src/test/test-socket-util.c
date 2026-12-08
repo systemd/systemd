@@ -145,6 +145,25 @@ TEST(sockaddr_equal) {
         ASSERT_FALSE(sockaddr_equal(&e, &h));
 }
 
+TEST(socket_address_equal_unix) {
+        ASSERT_OK_POSITIVE(socket_address_equal_unix("/run/foo", "/run/foo"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("/run/foo", "/run/bar"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("/run/foo", "/run/foobar"));
+
+        ASSERT_OK_POSITIVE(socket_address_equal_unix("@foo", "@foo"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("@foo", "@bar"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("@foo", "@foobar"));
+
+        /* A path and an abstract name never match, even if the names or the sizes are the same */
+        ASSERT_OK_ZERO(socket_address_equal_unix("/foo", "@foo"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("@/foo", "/foo"));
+        ASSERT_OK_ZERO(socket_address_equal_unix("/foo", "@foox"));
+
+        ASSERT_ERROR(socket_address_equal_unix("foo", "/run/foo"), EPROTO);
+        ASSERT_ERROR(socket_address_equal_unix("/run/foo", "vsock:2:1234"), EPROTO);
+        ASSERT_ERROR(socket_address_equal_unix("/run/foo", "@"), EINVAL);
+}
+
 TEST(sockaddr_un_len) {
         static const struct sockaddr_un fs = {
                 .sun_family = AF_UNIX,
