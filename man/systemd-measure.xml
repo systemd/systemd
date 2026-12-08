@@ -99,9 +99,6 @@
         This allows binding secrets to a set of kernels for which such PCR 11 signatures can be
         provided.</para>
 
-        <para>Note that a TPM2 device must be available for this signing to take place, even though the
-        result is not tied to any TPM2 device or its state.</para>
-
         <xi:include href="version-info.xml" xpointer="v252"/></listitem>
       </varlistentry>
 
