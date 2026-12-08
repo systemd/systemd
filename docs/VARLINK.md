@@ -59,6 +59,20 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   as input to `io.systemd.Unit.StartTransient`. The same principle applies to
   other interfaces that share structures between output and input.
 
+# Dispatching input
+
+- Dispatch method parameters into a structure that holds parsed values only,
+  not `sd_json_variant` objects that the method handler parses later. If none
+  of the generic `sd_json_dispatch_*()` helpers fit, for example because the
+  handler needs to know whether an optional field was set, write a small
+  dispatch callback for the field. It takes the whole parameter structure
+  (offset 0 in the dispatch table), and writes the parsed value along with a
+  boolean that indicates that it was set. In PID 1,
+  `DEFINE_VARLINK_DISPATCH_SETTABLE()` defines such a callback.
+
+- Keeping an `sd_json_variant` reference is fine for JSON objects and arrays
+  that are stored or forwarded as is.
+
 # Enums
 
 - Enum fields in the codebase must be exposed as string values in Varlink, not
