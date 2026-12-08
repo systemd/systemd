@@ -70,7 +70,8 @@ PCRS="1+2+3+4+5+16"
 # (as the PCR values simply won't match the log).
 rm -f /run/log/systemd/tpm2-measure.log
 
-# Add the os-separator measurements, they should be the only measurements that touch pcr 0…6 done from userspace.
+# Add the os-separator and os-initrd-separator measurements, they should be the only measurements that touch
+# pcr 0…6 done from userspace.
 RS=$'\x1e'
 cat >/run/log/systemd/tpm2-measure.log <<EOF
 ${RS}{"pcr":0,"digests":[{"hashAlg":"sha256","digest":"ff5b9d73dad709633ae76adf444012b57e913a12ed7403c3931145862f35f841"}],"content_type":"systemd","content":{"string":"os-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2659711,"eventType":"os-separator"}}
@@ -80,6 +81,13 @@ ${RS}{"pcr":3,"digests":[{"hashAlg":"sha256","digest":"ff5b9d73dad709633ae76adf4
 ${RS}{"pcr":4,"digests":[{"hashAlg":"sha256","digest":"ff5b9d73dad709633ae76adf444012b57e913a12ed7403c3931145862f35f841"}],"content_type":"systemd","content":{"string":"os-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2659851,"eventType":"os-separator"}}
 ${RS}{"pcr":5,"digests":[{"hashAlg":"sha256","digest":"ff5b9d73dad709633ae76adf444012b57e913a12ed7403c3931145862f35f841"}],"content_type":"systemd","content":{"string":"os-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660099,"eventType":"os-separator"}}
 ${RS}{"pcr":6,"digests":[{"hashAlg":"sha256","digest":"ff5b9d73dad709633ae76adf444012b57e913a12ed7403c3931145862f35f841"}],"content_type":"systemd","content":{"string":"os-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660139,"eventType":"os-separator"}}
+${RS}{"pcr":0,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660240,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":1,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660280,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":2,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660320,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":3,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660360,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":4,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660400,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":5,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660440,"eventType":"os-initrd-separator"}}
+${RS}{"pcr":6,"digests":[{"hashAlg":"sha256","digest":"dc0f656859bc2e904bc0ad978511900d5cce58f891375a1ca2ef9456016089ac"}],"content_type":"systemd","content":{"string":"os-initrd-separator","bootId":"5270738c127841a4b592f0fdc2839929","timestamp":2660480,"eventType":"os-initrd-separator"}}
 EOF
 
 # Reset TPM PCR 16 ("debug") explicitly, so that we can use it in a known good state

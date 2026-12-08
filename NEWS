@@ -1,5 +1,15 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        * The "systemd-pcrosseparator.service" service unit will now measure an
+          additional "os-initrd-separator" separator measurement into PCRs 0-7,
+          9, 12-14 when the initrd transitions into the host OS, complementing
+          the "os-separator" measurement it already makes when the initrd
+          initializes. This isolates initrd measurements from the subsequent
+          host OS measurements. This has an effect on all indicated PCRs,
+          hence might affect relevant TPM policies.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
