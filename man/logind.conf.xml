@@ -77,7 +77,8 @@
         <varname>ReserveVT=</varname> is always subject to this kind
         of activation, even if it is not one of the VTs configured
         with the <varname>NAutoVTs=</varname> directive. Defaults to
-        6. When set to 0, automatic spawning of
+        6, or to 0 when systemd is built without its getty units
+        (<option>-Dgetty=false</option>). When set to 0, automatic spawning of
         <literal>autovt</literal> services is
         disabled.</para></listitem>
       </varlistentry>
@@ -94,7 +95,9 @@
         many VTs are allocated by other subsystems, one login
         <literal>getty</literal> is always available. Defaults to 6
         (in other words, there will always be a
-        <literal>getty</literal> available on Alt-F6.). When set to 0,
+        <literal>getty</literal> available on Alt-F6.), or to 0 when
+        systemd is built without its getty units
+        (<option>-Dgetty=false</option>). When set to 0,
         VT reservation is disabled.</para>
 
         <xi:include href="version-info.xml" xpointer="v190"/></listitem>
