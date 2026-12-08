@@ -1266,6 +1266,48 @@ static int parse_acls_from_arg(Item *item) {
 }
 
 #if HAVE_ACL
+static int acl_has_effective_execute(acl_t acl, bool ignore_named, bool mask_fallback, bool *ret_mask) {
+        bool unmasked_exec = false, mask_bound_exec = false, mask_exec = mask_fallback;
+        acl_entry_t entry;
+        int r;
+
+        assert(acl);
+
+        for (r = sym_acl_get_entry(acl, ACL_FIRST_ENTRY, &entry);
+             r > 0;
+             r = sym_acl_get_entry(acl, ACL_NEXT_ENTRY, &entry)) {
+                acl_permset_t permset;
+                acl_tag_t tag;
+                int b;
+
+                if (sym_acl_get_tag_type(entry, &tag) < 0)
+                        return -errno;
+                if (ignore_named && IN_SET(tag, ACL_USER, ACL_GROUP))
+                        continue;
+                if (sym_acl_get_permset(entry, &permset) < 0)
+                        return -errno;
+                b = sym_acl_get_perm(permset, ACL_EXECUTE);
+                if (b < 0)
+                        return -errno;
+
+                if (tag == ACL_MASK)
+                        mask_exec = b > 0;
+                else if (b > 0) {
+                        if (IN_SET(tag, ACL_USER_OBJ, ACL_OTHER))
+                                unmasked_exec = true;
+                        else
+                                mask_bound_exec = true;
+                }
+        }
+        if (r < 0)
+                return -errno;
+
+        if (ret_mask)
+                *ret_mask = mask_exec;
+
+        return unmasked_exec || (mask_bound_exec && mask_exec);
+}
+
 static int parse_acl_cond_exec(
                 const char *path,
                 const struct stat *st,
@@ -1290,62 +1332,24 @@ static int parse_acl_cond_exec(
 
         if (!S_ISDIR(st->st_mode)) {
                 _cleanup_(acl_freep) acl_t old = NULL;
+                bool old_mask_exec;
 
                 old = sym_acl_get_file(path, ACL_TYPE_ACCESS);
                 if (!old)
                         return -errno;
 
-                has_exec = false;
-
-                for (r = sym_acl_get_entry(old, ACL_FIRST_ENTRY, &entry);
-                     r > 0;
-                     r = sym_acl_get_entry(old, ACL_NEXT_ENTRY, &entry)) {
-
-                        acl_tag_t tag;
-
-                        if (sym_acl_get_tag_type(entry, &tag) < 0)
-                                return -errno;
-
-                        if (tag == ACL_MASK)
-                                continue;
-
-                        /* If not appending, skip ACL definitions */
-                        if (!append && IN_SET(tag, ACL_USER, ACL_GROUP))
-                                continue;
-
-                        if (sym_acl_get_permset(entry, &permset) < 0)
-                                return -errno;
-
-                        r = sym_acl_get_perm(permset, ACL_EXECUTE);
-                        if (r < 0)
-                                return -errno;
-                        if (r > 0) {
-                                has_exec = true;
-                                break;
-                        }
-                }
+                r = acl_has_effective_execute(old, /* ignore_named= */ !append, /* mask_fallback= */ true, &old_mask_exec);
                 if (r < 0)
-                        return -errno;
+                        return r;
+                has_exec = r > 0;
 
                 /* Check if we're about to set the execute bit in acl_access */
                 if (!has_exec && access) {
-                        for (r = sym_acl_get_entry(access, ACL_FIRST_ENTRY, &entry);
-                             r > 0;
-                             r = sym_acl_get_entry(access, ACL_NEXT_ENTRY, &entry)) {
-
-                                if (sym_acl_get_permset(entry, &permset) < 0)
-                                        return -errno;
-
-                                r = sym_acl_get_perm(permset, ACL_EXECUTE);
-                                if (r < 0)
-                                        return -errno;
-                                if (r > 0) {
-                                        has_exec = true;
-                                        break;
-                                }
-                        }
+                        r = acl_has_effective_execute(access, /* ignore_named= */ false,
+                                                     /* mask_fallback= */ append ? old_mask_exec : true, /* ret_mask= */ NULL);
                         if (r < 0)
-                                return -errno;
+                                return r;
+                        has_exec = r > 0;
                 }
         } else
                 has_exec = true;
@@ -1379,6 +1383,11 @@ static int parse_acl_cond_exec(
                 return -errno;
 
         if (!append) { /* want_mask = true */
+                /* Include the base group entry when calculating an implicit mask. */
+                r = add_base_acls_if_needed(&parsed, path);
+                if (r < 0)
+                        return r;
+
                 r = calc_acl_mask_if_needed(&parsed);
                 if (r < 0)
                         return r;
