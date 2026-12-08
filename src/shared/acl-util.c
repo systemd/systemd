@@ -265,8 +265,9 @@ int calc_acl_mask_if_needed(acl_t *acl_p) {
         return need;
 }
 
-int add_base_acls_if_needed(acl_t *acl_p, const char *path) {
+int add_base_acls_if_needed(acl_t *acl_p, const char *path, acl_t source) {
         acl_entry_t i;
+        acl_permset_t mask = NULL;
         int r;
         bool have_user_obj = false, have_group_obj = false, have_other = false;
         struct stat st;
@@ -295,21 +296,44 @@ int add_base_acls_if_needed(acl_t *acl_p, const char *path) {
         if (r < 0)
                 return -errno;
 
-        if (stat(path, &st) < 0)
-                return -errno;
+        /* An existing access ACL preserves group::, which may differ from the mode's mask bits. */
+        if (!source) {
+                if (stat(path, &st) < 0)
+                        return -errno;
 
-        basic = sym_acl_from_mode(st.st_mode);
-        if (!basic)
-                return -errno;
+                basic = sym_acl_from_mode(st.st_mode);
+                if (!basic)
+                        return -errno;
+                source = basic;
+        }
 
-        for (r = sym_acl_get_entry(basic, ACL_FIRST_ENTRY, &i);
+        for (r = sym_acl_get_entry(source, ACL_FIRST_ENTRY, &i);
              r > 0;
-             r = sym_acl_get_entry(basic, ACL_NEXT_ENTRY, &i)) {
+             r = sym_acl_get_entry(source, ACL_NEXT_ENTRY, &i)) {
+                acl_tag_t tag;
+
+                if (sym_acl_get_tag_type(i, &tag) < 0)
+                        return -errno;
+                if (tag == ACL_MASK) {
+                        if (sym_acl_get_permset(i, &mask) < 0)
+                                return -errno;
+                        break;
+                }
+        }
+        if (r < 0)
+                return -errno;
+
+        for (r = sym_acl_get_entry(source, ACL_FIRST_ENTRY, &i);
+             r > 0;
+             r = sym_acl_get_entry(source, ACL_NEXT_ENTRY, &i)) {
                 acl_tag_t tag;
                 acl_entry_t dst;
 
                 if (sym_acl_get_tag_type(i, &tag) < 0)
                         return -errno;
+
+                if (!IN_SET(tag, ACL_USER_OBJ, ACL_GROUP_OBJ, ACL_OTHER))
+                        continue;
 
                 if ((tag == ACL_USER_OBJ && have_user_obj) ||
                     (tag == ACL_GROUP_OBJ && have_group_obj) ||
@@ -323,6 +347,23 @@ int add_base_acls_if_needed(acl_t *acl_p, const char *path) {
                 r = sym_acl_copy_entry(dst, i);
                 if (r < 0)
                         return -errno;
+
+                /* Preserve only the owning group's effective permissions when discarding the old mask. */
+                if (tag == ACL_GROUP_OBJ && mask) {
+                        static const acl_perm_t perms[] = { ACL_READ, ACL_WRITE, ACL_EXECUTE };
+                        acl_permset_t permset;
+
+                        if (sym_acl_get_permset(dst, &permset) < 0)
+                                return -errno;
+
+                        FOREACH_ELEMENT(p, perms) {
+                                r = sym_acl_get_perm(mask, *p);
+                                if (r < 0)
+                                        return -errno;
+                                if (r == 0 && sym_acl_delete_perm(permset, *p) < 0)
+                                        return -errno;
+                        }
+                }
         }
         if (r < 0)
                 return -errno;
@@ -467,7 +508,8 @@ int parse_acl(
                 if (!a_acl)
                         return -errno;
 
-                if (want_mask) {
+                /* Conditional entries must be resolved before calculating the mask. */
+                if (want_mask && strv_isempty(e)) {
                         r = calc_acl_mask_if_needed(&a_acl);
                         if (r < 0)
                                 return r;
