@@ -12,7 +12,7 @@
 int test_fd[2] = EBADF_PAIR;
 int test_ifindex = 42;
 
-static struct in6_addr dummy_link_local = {
+struct in6_addr test_sender_address = {
         .s6_addr = {
                 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x12, 0x34, 0x56, 0xff, 0xfe, 0x78, 0x9a, 0xbc,
@@ -46,7 +46,7 @@ int icmp6_receive(
                 triple_timestamp_now(ret_timestamp);
 
         if (ret_sender)
-                *ret_sender = dummy_link_local;
+                *ret_sender = test_sender_address;
 
         if (ret_ifindex)
                 *ret_ifindex = test_ifindex;

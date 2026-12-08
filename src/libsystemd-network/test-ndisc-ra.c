@@ -277,6 +277,61 @@ TEST(ra_ifindex_mismatch) {
         test_fd[0] = safe_close(test_fd[0]);
 }
 
+TEST(ra_unspecified_rs_rate_limit) {
+        static const struct nd_router_solicit rs = {
+                .nd_rs_type = ND_ROUTER_SOLICIT,
+        };
+
+        _cleanup_free_ uint8_t *buf = NULL;
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(sd_radv_unrefp) sd_radv *ra = NULL;
+        struct in6_addr saved_sender = test_sender_address;
+        usec_t next, scheduled;
+        ssize_t buflen;
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_radv_new(&ra));
+        ASSERT_OK(sd_radv_attach_event(ra, e, /* priority= */ 0));
+        ASSERT_OK(sd_radv_set_ifindex(ra, 42));
+        ASSERT_OK(sd_radv_start(ra));
+
+        /* The first unsolicited RA. */
+        ASSERT_OK(sd_event_run(e, UINT64_MAX));
+        buflen = ASSERT_OK(next_datagram_size_fd(test_fd[0]));
+        ASSERT_NOT_NULL((buf = new(uint8_t, buflen)));
+        ASSERT_OK_EQ_ERRNO(read(test_fd[0], buf, buflen), buflen);
+        ASSERT_GT(ra->last_multicast_usec, 0u);
+
+        /* An RS from the unspecified address is answered with a multicast RA, which must not be sent
+         * right away, but MIN_DELAY_BETWEEN_RAS plus a random delay after the previous one. */
+        test_sender_address = (struct in6_addr) {};
+        ASSERT_OK_EQ_ERRNO(write(test_fd[0], &rs, sizeof(rs)), (ssize_t) sizeof(rs));
+        ASSERT_OK(sd_event_run(e, UINT64_MAX));
+        ASSERT_ERROR(next_datagram_size_fd(test_fd[0]), EAGAIN);
+
+        ASSERT_OK(sd_event_source_get_time(ra->timeout_event_source, &scheduled));
+        ASSERT_GE(scheduled, ra->last_multicast_usec + RADV_MIN_DELAY_BETWEEN_RAS_USEC);
+        ASSERT_LT(scheduled, ra->last_multicast_usec + RADV_MIN_DELAY_BETWEEN_RAS_USEC + RADV_MAX_RA_DELAY_TIME_USEC);
+
+        /* More solicitations send nothing, and only ever move the scheduled RA earlier, never before
+         * MIN_DELAY_BETWEEN_RAS after the previous one. */
+        for (unsigned i = 0; i < 10; i++) {
+                ASSERT_OK_EQ_ERRNO(write(test_fd[0], &rs, sizeof(rs)), (ssize_t) sizeof(rs));
+                ASSERT_OK(sd_event_run(e, UINT64_MAX));
+                ASSERT_ERROR(next_datagram_size_fd(test_fd[0]), EAGAIN);
+                ASSERT_OK(sd_event_source_get_time(ra->timeout_event_source, &next));
+                ASSERT_LE(next, scheduled);
+                ASSERT_GE(next, ra->last_multicast_usec + RADV_MIN_DELAY_BETWEEN_RAS_USEC);
+                scheduled = next;
+        }
+
+        test_sender_address = saved_sender;
+        ASSERT_OK(sd_radv_stop(ra));
+        test_fd[0] = safe_close(test_fd[0]);
+}
+
 static bool ra_has_prefix(const uint8_t *buf, size_t len, const struct in6_addr *address) {
         for (size_t offset = sizeof(struct nd_router_advert); offset + 2 <= len; ) {
                 size_t optlen = buf[offset + 1] * 8;
