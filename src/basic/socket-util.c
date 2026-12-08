@@ -1313,6 +1313,50 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
+        int fd;
+
+        /* Like socket(), but always sets SOCK_CLOEXEC. For AF_UNIX sockets, unless XSOCKET_ACCEPT_FD is
+         * set, the kernel refuses to queue file descriptors passed via SCM_RIGHTS to the socket, as closing
+         * them might block indefinitely. Accepted sockets inherit this from a listening socket. Older
+         * kernels do not support SO_PASSRIGHTS, hence failures are ignored. For other families, flags are
+         * ignored. */
+
+        assert(IN_SET(flags & XSOCKET_ACCEPT_FD, 0, XSOCKET_ACCEPT_FD));
+
+        fd = socket(family, type|SOCK_CLOEXEC, protocol);
+        if (fd < 0)
+                return -errno;
+
+        if (family == AF_UNIX && !FLAGS_SET(flags, XSOCKET_ACCEPT_FD))
+                (void) setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+
+        return fd;
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]) {
+        int pair[2];
+
+        assert(ret);
+
+        /* Same as xsocket_full(), but for a pair of connected sockets. XSOCKET_ACCEPT_FD0 and
+         * XSOCKET_ACCEPT_FD1 apply to ret[0] and ret[1], respectively. */
+
+        if (socketpair(family, type|SOCK_CLOEXEC, protocol, pair) < 0)
+                return -errno;
+
+        if (family == AF_UNIX) {
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD0))
+                        (void) setsockopt_int(pair[0], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD1))
+                        (void) setsockopt_int(pair[1], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        }
+
+        ret[0] = pair[0];
+        ret[1] = pair[1];
+        return 0;
+}
+
 int socket_ioctl_fd(void) {
         int fd;
 
