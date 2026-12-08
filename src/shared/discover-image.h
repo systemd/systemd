@@ -116,6 +116,7 @@ bool image_is_host(const Image *i);
 int image_to_json(const Image *i, sd_json_variant **ret);
 
 int image_root_pick(RuntimeScope scope, ImageClass c, bool runtime, char **ret);
+bool image_root_is_standard(ImageClass c, const char *path);
 
 extern const struct hash_ops image_hash_ops;
 
