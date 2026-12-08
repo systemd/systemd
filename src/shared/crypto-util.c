@@ -128,8 +128,11 @@ DLSYM_PROTOTYPE(CMS_add1_signer) = NULL;
 DLSYM_PROTOTYPE(CMS_dataFinal) = NULL;
 DLSYM_PROTOTYPE(CMS_dataInit) = NULL;
 DLSYM_PROTOTYPE(CMS_get0_SignerInfos) = NULL;
+DLSYM_PROTOTYPE(CMS_get0_eContentType) = NULL;
 DLSYM_PROTOTYPE(CMS_get0_type) = NULL;
+DLSYM_PROTOTYPE(CMS_is_detached) = NULL;
 DLSYM_PROTOTYPE(CMS_sign) = NULL;
+DLSYM_PROTOTYPE(CMS_signed_get0_data_by_OBJ) = NULL;
 DLSYM_PROTOTYPE(CMS_signed_get_attr_count) = NULL;
 DLSYM_PROTOTYPE(CRYPTO_free) = NULL;
 DLSYM_PROTOTYPE(ECDSA_SIG_free) = NULL;
@@ -525,8 +528,11 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(CMS_dataFinal),
                         DLSYM_ARG(CMS_dataInit),
                         DLSYM_ARG(CMS_get0_SignerInfos),
+                        DLSYM_ARG(CMS_get0_eContentType),
                         DLSYM_ARG(CMS_get0_type),
+                        DLSYM_ARG(CMS_is_detached),
                         DLSYM_ARG(CMS_sign),
+                        DLSYM_ARG(CMS_signed_get0_data_by_OBJ),
                         DLSYM_ARG(CMS_signed_get_attr_count),
                         DLSYM_ARG(CRYPTO_free),
                         DLSYM_ARG(ECDSA_SIG_free),

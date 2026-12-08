@@ -1723,8 +1723,39 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                 return 0;
         }
 
+        /* A manifest signature is a detached SignedData over data, in DER. Refuse anything else, so that a
+         * signature made for another purpose doesn't count just because its content happens to be the signed
+         * part, and so that systemd, fsmanifest and erofs-utils take the same signatures. OpenSSL parses BER
+         * too, and stops at the end of the object, hence check that the object is all there is, and that it
+         * encodes back to the same bytes. */
+        if (d != (const unsigned char*) sig->data.iov_base + sig->data.iov_len) {
+                log_warning("PKCS#7 signature is followed by other data, skipping.");
+                return 0;
+        }
+
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int der_size = sym_i2d_CMS_ContentInfo(cms, (unsigned char**) &der);
+        if (der_size < 0) {
+                log_openssl_errors(LOG_WARNING, "Failed to convert PKCS#7 signature to DER, skipping");
+                return 0;
+        }
+        if (!iovec_equal(&IOVEC_MAKE(der, der_size), &sig->data)) {
+                log_warning("PKCS#7 signature is not in DER, skipping.");
+                return 0;
+        }
+
         if (sym_OBJ_obj2nid(sym_CMS_get0_type(cms)) != NID_pkcs7_signed) {
                 log_warning("PKCS#7 signature is not of 'signed' type, skipping.");
+                return 0;
+        }
+
+        if (sym_OBJ_obj2nid(sym_CMS_get0_eContentType(cms)) != NID_pkcs7_data) {
+                log_warning("PKCS#7 signature is not over data, skipping.");
+                return 0;
+        }
+
+        if (sym_CMS_is_detached(cms) != 1) {
+                log_warning("PKCS#7 signature is not detached, skipping.");
                 return 0;
         }
 
@@ -1745,11 +1776,20 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                         /* If there are signed attributes the signature covers those (and they in turn carry
                          * the digest of the data, which CMS_SignerInfo_verify_content() checks), otherwise
                          * the signature is directly over the digest of the data. Same logic as in
-                         * CMS_verify(). */
-                        if (sym_CMS_signed_get_attr_count(si) >= 0 &&
-                            sym_CMS_SignerInfo_verify(si) <= 0) {
-                                log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
-                                continue;
+                         * CMS_verify(). Signed attributes have to say that the content is data too (RFC
+                         * 5652, section 11.1), which CMS_verify() doesn't check. */
+                        if (sym_CMS_signed_get_attr_count(si) >= 0) {
+                                const ASN1_OBJECT *content_type = sym_CMS_signed_get0_data_by_OBJ(
+                                                si, sym_OBJ_nid2obj(NID_pkcs9_contentType), /* lastpos= */ -3, V_ASN1_OBJECT);
+                                if (!content_type || sym_OBJ_obj2nid(content_type) != NID_pkcs7_data) {
+                                        log_debug("PKCS#7 signer has no contentType attribute of data, skipping.");
+                                        continue;
+                                }
+
+                                if (sym_CMS_SignerInfo_verify(si) <= 0) {
+                                        log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
+                                        continue;
+                                }
                         }
 
                         if (sym_CMS_SignerInfo_verify_content(si, v->bio) > 0)
