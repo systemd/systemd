@@ -334,6 +334,7 @@
         (IEC). Alternatively, a numerical percentage suffixed by
         <literal>%</literal> may be specified, which sets the size
         limit relative to the amount of physical RAM. Defaults to 10%.
+        If an empty string is specified, the default value is restored.
         Note that this size is a safety limit only. As each runtime
         directory is a tmpfs file system, it will only consume as much
         memory as is needed.</para>
@@ -349,7 +350,11 @@
         user who logs in. Takes a number, optionally suffixed with the
         usual K, G, M, and T suffixes, to the base 1024 (IEC).
         Defaults to <varname>RuntimeDirectorySize=</varname> divided
-        by 4096. Note that this size is a safety limit only.
+        by 4096, rounded up. If the effective runtime directory size
+        is zero, the default inode limit is calculated from the
+        default runtime directory size. If an empty string is
+        specified, the default value is restored. A value of 0 means
+        no inode limit. Note that this limit is a safety limit only.
         As each runtime directory is a tmpfs file system, it will
         only consume as much memory as is needed.</para>
 

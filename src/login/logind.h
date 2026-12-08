@@ -141,7 +141,7 @@ typedef struct Manager {
 } Manager;
 
 void manager_reset_config(Manager *m);
-int manager_parse_config_file(Manager *m);
+int manager_parse_config_file(Manager *m, const char *root);
 
 int manager_add_device(Manager *m, const char *sysfs, bool master, Device **ret_device);
 int manager_add_button(Manager *m, const char *name, Button **ret_button);
@@ -181,6 +181,7 @@ int manager_set_lid_switch_ignore(Manager *m, usec_t until);
 CONFIG_PARSER_PROTOTYPE(config_parse_n_autovts);
 CONFIG_PARSER_PROTOTYPE(config_parse_kill_exclude_users);
 CONFIG_PARSER_PROTOTYPE(config_parse_tmpfs_size);
+CONFIG_PARSER_PROTOTYPE(config_parse_runtime_dir_inodes);
 
 int manager_setup_wall_message_timer(Manager *m);
 bool logind_wall_tty_filter(const char *tty, bool is_local, void *userdata);

@@ -1189,7 +1189,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         (void) notify_reloading();
 
         manager_reset_config(m);
-        r = manager_parse_config_file(m);
+        r = manager_parse_config_file(m, /* root= */ NULL);
         if (r < 0)
                 log_warning_errno(r, "Failed to parse config file, using defaults: %m");
         else
@@ -1391,7 +1391,7 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate manager object: %m");
 
-        (void) manager_parse_config_file(m);
+        (void) manager_parse_config_file(m, /* root= */ NULL);
 
         r = manager_startup(m);
         if (r < 0)
