@@ -18,6 +18,7 @@ IgnoreOnIsolate=yes
 Service=systemd-journald.service
 ListenStream=/run/systemd/report/io.systemd.JournalDaemon
 SocketMode=0666
+AcceptFileDescriptors=no
 DeferTrigger=yes
 XAttrEntryPoint=user.varlink=entrypoint
 XAttrListen=user.varlink=listen
