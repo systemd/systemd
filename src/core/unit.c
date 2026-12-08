@@ -2853,6 +2853,42 @@ void unit_notify(Unit *u, UnitActiveState os, UnitActiveState ns, bool reload_su
                 SET_FLAG(u->markers,
                          (1u << UNIT_MARKER_NEEDS_RELOAD)|(1u << UNIT_MARKER_NEEDS_RESTART)|(1u << UNIT_MARKER_NEEDS_STOP),
                          false);
+
+                /* When a unit becomes inactive/failed while carrying any non-running freezer state
+                 * (FREEZING, FREEZING_BY_PARENT, FROZEN, FROZEN_BY_PARENT or THAWING), resolve it
+                 * now. The cgroup is about to be pruned; leaving the state stuck would prevent the
+                 * unit from ever being started, thawed, or cleared without rebooting PID 1. */
+                if (u->freezer_state != FREEZER_RUNNING) {
+                        FreezerState old = u->freezer_state, next, objective _unused_;
+                        bool canceled;
+
+                        unit_next_freezer_state(u, FREEZER_THAW, &next, &objective);
+                        next = freezer_state_finish(next);
+
+                        /* Abort a pending Freeze()/Thaw() invocation only when the objective
+                         * changed, mirroring unit_freezer_complete(). */
+                        canceled = freezer_state_objective(old) != freezer_state_objective(next);
+
+                        if (next != old) {
+                                log_unit_info(u, "Unit became inactive/failed while %s, resetting freezer state to %s.",
+                                              freezer_state_to_string(old), freezer_state_to_string(next));
+
+                                /* Pruning may fail when processes are left over (e.g. KillMode=process):
+                                 * thaw the kernel side now, so a surviving cgroup does not stay frozen
+                                 * while the in-memory state says running. */
+                                CGroupRuntime *crt = unit_get_cgroup_runtime(u);
+                                if (crt && crt->cgroup_path) {
+                                        _cleanup_free_ char *path = NULL;
+
+                                        if (cg_get_path(crt->cgroup_path, "cgroup.freeze", &path) >= 0)
+                                                (void) write_string_file(path, "0", WRITE_STRING_FILE_DISABLE_BUFFER);
+                                }
+                        }
+
+                        unit_set_freezer_state(u, next);
+                        (void) bus_unit_send_pending_freezer_message(u, /* canceled= */ canceled);
+                }
+
                 unit_prune_cgroup(u);
                 unit_unlink_state_files(u);
         } else if (UNIT_IS_ACTIVE_OR_ACTIVATING(ns))

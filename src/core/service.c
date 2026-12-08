@@ -6545,8 +6545,13 @@ static int service_freezer_action(Unit *u, FreezerAction action) {
         if (old_objective != new_objective) {
                 if (new_objective == FREEZER_FROZEN)
                         service_stop_watchdog(s);
-                else if (new_objective == FREEZER_RUNNING)
-                        service_reset_watchdog(s);
+                else if (new_objective == FREEZER_RUNNING) {
+                        /* A parent slice thaw calls this for dead and failed members too. Arming the
+                         * watchdog there would fail the unit with a watchdog result when it expires and
+                         * may auto-restart it, so only reset the watchdog in states that have one. */
+                        if (SERVICE_STATE_WITH_WATCHDOG(s->state))
+                                service_reset_watchdog(s);
+                }
                 else
                         assert_not_reached();
         }
