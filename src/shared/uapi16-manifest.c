@@ -2399,13 +2399,18 @@ static int uapi16_check_certificate_usage(X509 *cert, const char *path) {
         assert(cert);
         assert(path);
 
-        /* Same checks as keyring-setup's check_usage() applies to artifact verifiers, so that both
-         * consumers of the VOA hierarchy trust the same certificates. */
+        /* The checks keyring-setup's check_usage() applies to artifact verifiers, and that the certificate has
+         * no critical extension we don't understand, which RFC 5280, section 4.2 requires, and a key of at least
+         * 112 bits of security, as fsmanifest and erofs-utils check too. */
 
         uint32_t flags = sym_X509_get_extension_flags(cert);
         if (FLAGS_SET(flags, EXFLAG_INVALID))
                 return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
                                          "Certificate '%s' carries an invalid X.509 extension, ignoring.", path);
+
+        if (FLAGS_SET(flags, EXFLAG_CRITICAL))
+                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
+                                         "Certificate '%s' carries a critical X.509 extension that is not understood, ignoring.", path);
 
         if (FLAGS_SET(flags, EXFLAG_XKUSAGE) &&
             (sym_X509_get_extended_key_usage(cert) & (XKU_CODE_SIGN|XKU_ANYEKU)) == 0)
@@ -2416,6 +2421,12 @@ static int uapi16_check_certificate_usage(X509 *cert, const char *path) {
             !FLAGS_SET(sym_X509_get_key_usage(cert), KU_DIGITAL_SIGNATURE))
                 return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
                                          "Certificate '%s' does not permit digital signatures, ignoring.", path);
+
+        /* A key that libcrypto cannot read cannot be rated, but it cannot verify anything either */
+        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
+        if (key && sym_EVP_PKEY_get_security_bits(key) < 112)
+                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
+                                         "Certificate '%s' carries a key of less than 112 bits of security, ignoring.", path);
 
         return 0;
 }
