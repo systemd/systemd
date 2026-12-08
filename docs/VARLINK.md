@@ -59,6 +59,36 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   as input to `io.systemd.Unit.StartTransient`. The same principle applies to
   other interfaces that share structures between output and input.
 
+# Dispatching input
+
+- Dispatch method parameters into a structure that holds parsed values only,
+  not `sd_json_variant` objects that the method handler parses later. Before
+  writing a custom dispatch callback, check the generic `sd_json_dispatch_*()`
+  helpers and the internal ones in `src/libsystemd/sd-json/json-util.h`, e.g.
+  `json_dispatch_pidref()`, `json_dispatch_const_unit_name()` or
+  `JSON_DISPATCH_ENUM_DEFINE()`.
+
+- To find out whether an optional field was set, prefer a sentinel value. The
+  dispatchers store one for `null` (`NULL` for strings, a negative value for
+  `sd_json_dispatch_tristate()` and for enums), and initializing the field to
+  the same value covers absent fields. Only if every value of the type is
+  valid (e.g. an integer or a `usec_t`), write a small dispatch callback for
+  the field. It takes the whole parameter structure (offset 0 in the dispatch
+  table), and writes the parsed value along with a boolean that indicates that
+  it was set. An explicit `null` must leave that boolean unset, so that `null`
+  and an absent field behave the same. In PID 1,
+  `DEFINE_VARLINK_DISPATCH_SETTABLE()` from `src/core/varlink-common.h` defines
+  such a callback for a field `foo` with a sibling `foo_set` member, and
+  `DEFINE_VARLINK_APPLY_SETTABLE()` applies the field only if it was set.
+
+- Dispatching may be split into steps, for example to authorize the caller
+  before parsing parameters that open file descriptors or allocate a lot, as
+  `io.systemd.Unit.StartTransient` does. Each step still dispatches into
+  parsed values.
+
+- Keeping an `sd_json_variant` reference is fine for JSON objects and arrays
+  that are stored or forwarded as is.
+
 # Enums
 
 - Enum fields in the codebase must be exposed as string values in Varlink, not
