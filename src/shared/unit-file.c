@@ -512,7 +512,7 @@ int unit_file_build_name_map(
                         } else
                                 continue;
 
-                        filename = path_join(*dir, de->d_name);
+                        _filename_free = filename = path_join(*dir, de->d_name);
                         if (!filename)
                                 return log_oom();
 
@@ -520,10 +520,9 @@ int unit_file_build_name_map(
                                 r = set_put(paths, filename);
                                 if (r < 0)
                                         return log_oom();
-                                if (r == 0)
-                                        _filename_free = filename; /* Make sure we free the filename. */
-                        } else
-                                _filename_free = filename; /* Make sure we free the filename. */
+                                if (r > 0)
+                                        TAKE_PTR(_filename_free);
+                        }
 
                         if (de->d_type == DT_DIR || (de->d_type == DT_LNK && symlink_to_dir))
                                 continue;
