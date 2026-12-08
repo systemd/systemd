@@ -472,11 +472,12 @@
         <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry> and
         <replaceable>CONTEXT</replaceable> is configured with <option>--voa-context=</option>. Only artifact
         verifiers are supported, i.e. the certificates are trusted as they are, and are not checked against
-        trust anchors. Verification fails if no certificates are found. If disabled, signature objects in the
-        manifest are ignored. Either way, manifests with more than 16 signature objects are refused. The
-        <option>list</option> and <option>sha256sums</option> formats carry no
-        signatures, hence for these this option has no effect, except that explicitly enabling it results in
-        an error. Requires OpenSSL.</para>
+        trust anchors. Nothing in a PKCS#7 signature says that it was made for a manifest, hence keys that sign
+        manifests should not sign anything else. Verification fails if no certificates are found. If
+        disabled, signature objects in the manifest are ignored. Either way, manifests with more than 16
+        signature objects are refused. The <option>list</option> and
+        <option>sha256sums</option> formats carry no signatures, hence for these this option has no effect,
+        except that explicitly enabling it results in an error. Requires OpenSSL.</para>
 
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
