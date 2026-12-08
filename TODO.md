@@ -145,6 +145,9 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 
 ## Features
 
+- in systemd-cordump, if a process in a userns crashes, determine owner of it,
+  and include it in the ACL for the coredump.
+
 - wherever we parse a file access mode complain loudly about access modes with
   "negative" group member masks. i.e. if the "g" part has fewer privs than the
   "o" part. similra. if "u" has fewer privs than the g or o part.
