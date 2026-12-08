@@ -1453,6 +1453,12 @@ cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/import-decoded.bin"
         - "$WORKDIR/uapi16/import-decoded-bad.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz")
 (! "$IMPORT" raw --direct --verify-decoded=foobar - "$WORKDIR/uapi16/import-decoded-invalid.bin" <"$WORKDIR/uapi16/remote-v1.bin")
 
+# A URL that systemd-pull refuses goes out escaped in the error, such as one of a name with CSI, U+009B, which
+# names in UAPI.16 manifests can have, and which sysupdate makes into a URL
+(! "$PULL" raw --direct --verify=no "file:///tmp/x$(printf '\302\233')2J" "$WORKDIR/uapi16/pull-csi.bin" 2>"$WORKDIR/uapi16/pull-csi.log")
+(! grep -F $'\xc2\x9b' "$WORKDIR/uapi16/pull-csi.log")
+grep -F "URL 'file:///tmp/x\xc2\x9b2J' is not valid." "$WORKDIR/uapi16/pull-csi.log" >/dev/null
+
 rm -f "$CONFIGDIR"/01-uapi16-*.transfer
 rm -rf "$WORKDIR/uapi16"
 
