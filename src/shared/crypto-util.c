@@ -121,6 +121,7 @@ DLSYM_PROTOTYPE(BN_set_word) = NULL;
 DLSYM_PROTOTYPE(BN_sub_word) = NULL;
 static DLSYM_PROTOTYPE(BN_to_ASN1_INTEGER) = NULL;
 DLSYM_PROTOTYPE(CMS_ContentInfo_free) = NULL;
+DLSYM_PROTOTYPE(CMS_SignerInfo_get0_algs) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_set1_signer_cert) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_verify) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_verify_content) = NULL;
@@ -230,6 +231,7 @@ DLSYM_PROTOTYPE(EVP_PKEY_free) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_fromdata) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_fromdata_init) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_generate) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get0_type_name) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get1_encoded_public_key) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_base_id) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_bits) = NULL;
@@ -331,6 +333,7 @@ DLSYM_PROTOTYPE(PKCS7_sign) = NULL;
 DLSYM_PROTOTYPE(PKCS7_verify) = NULL;
 DLSYM_PROTOTYPE(SHA512) = NULL;
 DLSYM_PROTOTYPE(X509_ALGOR_free) = NULL;
+DLSYM_PROTOTYPE(X509_ALGOR_get0) = NULL;
 static DLSYM_PROTOTYPE(X509_ALGOR_set0) = NULL;
 DLSYM_PROTOTYPE(X509_ATTRIBUTE_free) = NULL;
 static DLSYM_PROTOTYPE(X509_NAME_add_entry_by_txt) = NULL;
@@ -523,6 +526,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(BN_sub_word),
                         DLSYM_ARG(BN_to_ASN1_INTEGER),
                         DLSYM_ARG(CMS_ContentInfo_free),
+                        DLSYM_ARG(CMS_SignerInfo_get0_algs),
                         DLSYM_ARG(CMS_SignerInfo_set1_signer_cert),
                         DLSYM_ARG(CMS_SignerInfo_verify),
                         DLSYM_ARG(CMS_SignerInfo_verify_content),
@@ -632,6 +636,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(EVP_PKEY_fromdata),
                         DLSYM_ARG(EVP_PKEY_fromdata_init),
                         DLSYM_ARG(EVP_PKEY_generate),
+                        DLSYM_ARG(EVP_PKEY_get0_type_name),
                         DLSYM_ARG(EVP_PKEY_get1_encoded_public_key),
                         DLSYM_ARG(EVP_PKEY_get_base_id),
                         DLSYM_ARG(EVP_PKEY_get_bits),
@@ -731,6 +736,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(PKCS7_verify),
                         DLSYM_ARG(SHA512),
                         DLSYM_ARG(X509_ALGOR_free),
+                        DLSYM_ARG(X509_ALGOR_get0),
                         DLSYM_ARG(X509_ALGOR_set0),
                         DLSYM_ARG(X509_ATTRIBUTE_free),
                         DLSYM_ARG(X509_NAME_add_entry_by_txt),

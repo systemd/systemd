@@ -1442,6 +1442,31 @@ Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size) {
         }
 }
 
+Uapi16Digest uapi16_digest_from_nid(int nid) {
+#if HAVE_OPENSSL
+        /* OpenSSL takes RSA signature algorithms in place of their digest, as some signers put those there */
+        switch (nid) {
+
+        case NID_sha256:
+        case NID_sha256WithRSAEncryption:
+                return UAPI16_DIGEST_SHA256;
+
+        case NID_sha384:
+        case NID_sha384WithRSAEncryption:
+                return UAPI16_DIGEST_SHA384;
+
+        case NID_sha512:
+        case NID_sha512WithRSAEncryption:
+                return UAPI16_DIGEST_SHA512;
+
+        default:
+                return 0;
+        }
+#else
+        return 0;
+#endif
+}
+
 #if HAVE_OPENSSL
 static Uapi16KeyType uapi16_key_type(EVP_PKEY *key, int *ret_size) {
         assert(key);
@@ -1490,6 +1515,37 @@ static Uapi16Digest uapi16_key_digests(EVP_PKEY *key) {
         int size = 0;
         Uapi16KeyType type = uapi16_key_type(key, &size);
         return uapi16_digests_for_key_type(type, size);
+}
+
+static Uapi16Digest uapi16_signer_info_digest(CMS_SignerInfo *si) {
+        X509_ALGOR *algorithm = NULL;
+        const ASN1_OBJECT *object = NULL;
+
+        assert(si);
+
+        sym_CMS_SignerInfo_get0_algs(si, /* pk= */ NULL, /* signer= */ NULL, &algorithm, /* psig= */ NULL);
+        if (!algorithm)
+                return 0;
+
+        sym_X509_ALGOR_get0(&object, /* pptype= */ NULL, /* ppval= */ NULL, algorithm);
+        return uapi16_digest_from_nid(sym_OBJ_obj2nid(object));
+}
+
+static const char* uapi16_digest_to_string(Uapi16Digest digest) {
+        switch (digest) {
+
+        case UAPI16_DIGEST_SHA256:
+                return "SHA-256";
+
+        case UAPI16_DIGEST_SHA384:
+                return "SHA-384";
+
+        case UAPI16_DIGEST_SHA512:
+                return "SHA-512";
+
+        default:
+                return "an unknown digest";
+        }
 }
 
 static const EVP_MD* uapi16_digest_weakest(Uapi16Digest digests) {
@@ -1708,6 +1764,28 @@ static Uapi16SignatureVerifier* uapi16_signature_verifier_free(Uapi16SignatureVe
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Uapi16SignatureVerifier*, uapi16_signature_verifier_free);
 
+#if HAVE_OPENSSL
+static void uapi16_warn_certificate_unusable(X509 *cert) {
+        assert(cert);
+
+        /* A certificate whose key takes no digest can never verify a manifest signature. That's no reason to
+         * refuse it, but say so, as otherwise all that's logged is that no signature verified. */
+
+        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
+        if (key && uapi16_key_digests(key) != 0)
+                return;
+
+        _cleanup_(OPENSSL_freep) void *subject =
+                sym_X509_NAME_oneline(sym_X509_get_subject_name(cert), /* buf= */ NULL, /* size= */ 0);
+        if (!key)
+                log_warning("Certificate '%s' carries a key that cannot be read, it cannot verify any manifest signature.",
+                            strna(subject));
+        else
+                log_warning("Certificate '%s' carries a key of type %s, which takes no digest manifest signatures are made with, it cannot verify any of them.",
+                            strna(subject), strna(sym_EVP_PKEY_get0_type_name(key)));
+}
+#endif
+
 static int uapi16_signature_verifier_new(
                 X509 *const *certificates,
                 size_t n_certificates,
@@ -1741,6 +1819,8 @@ static int uapi16_signature_verifier_new(
                 r = x509_fingerprint(certificates[i], v->fingerprints[i]);
                 if (r < 0)
                         return log_error_errno(r, "Failed to calculate certificate fingerprint: %m");
+
+                uapi16_warn_certificate_unusable(certificates[i]);
         }
 
         /* We only learn which digest algorithm the signature uses once we reach the signature object at
@@ -1893,6 +1973,13 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                 if (!uapi16_signature_verifier_certificate_applies(v, j, sig))
                         continue;
 
+                EVP_PKEY *key = sym_X509_get0_pubkey(v->certificates[j]);
+                Uapi16Digest digests = key ? uapi16_key_digests(key) : 0;
+                if (digests == 0) {
+                        log_debug("Key of certificate takes no digest we verify, skipping.");
+                        continue;
+                }
+
                 for (int i = 0; i < n_signers; i++) {
                         CMS_SignerInfo *si = sym_sk_CMS_SignerInfo_value(sk, i);
 
@@ -1921,10 +2008,22 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                                 }
                         }
 
-                        if (sym_CMS_SignerInfo_verify_content(si, v->bio) > 0)
-                                return 1;
+                        if (sym_CMS_SignerInfo_verify_content(si, v->bio) <= 0) {
+                                log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
+                                continue;
+                        }
 
-                        log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
+                        /* CMS doesn't sign the digestAlgorithm field, hence only take the digests the key
+                         * takes, see uapi16_key_digests(). Check only now, so that this is never reported
+                         * for a signature by another key. */
+                        Uapi16Digest digest = uapi16_signer_info_digest(si);
+                        if (digest == 0 || !FLAGS_SET(digests, digest)) {
+                                log_warning("PKCS#7 signature is over %s, which its key doesn't take, skipping.",
+                                            uapi16_digest_to_string(digest));
+                                continue;
+                        }
+
+                        return 1;
                 }
         }
 

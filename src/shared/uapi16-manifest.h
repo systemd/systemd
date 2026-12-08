@@ -279,6 +279,9 @@ typedef enum Uapi16KeyType {
  * key, and the security strength of an EC key, in bits. */
 Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size);
 
+/* The digest the digestAlgorithm 'nid' of a SignerInfo stands for, 0 for one we don't take */
+Uapi16Digest uapi16_digest_from_nid(int nid);
+
 /* Streaming PKCS#7 signer: created once, fed the bytes of every record as they are generated, and finished
  * into a signature object. */
 typedef struct Uapi16Signer Uapi16Signer;
