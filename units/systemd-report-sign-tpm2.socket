@@ -20,6 +20,7 @@ ConditionSecurity=measured-uki
 ListenStream=/run/systemd/report.sign/tpm2
 FileDescriptorName=varlink
 SocketMode=0644
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 RemoveOnStop=yes
