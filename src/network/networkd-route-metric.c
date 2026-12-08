@@ -143,6 +143,26 @@ uint32_t route_metric_get(const RouteMetric *metric, uint16_t attr) {
         return metric->metrics[attr];
 }
 
+int route_section_verify_metric(Route *route) {
+        int r;
+
+        assert(route);
+
+        /* The kernel uses the route's minimum RTO only if the corresponding lock bit is set. */
+        uint32_t old_lock = route_metric_get(&route->metric, RTAX_LOCK);
+        uint32_t new_lock = old_lock;
+        SET_FLAG(new_lock, 1U << RTAX_RTO_MIN, route_metric_get(&route->metric, RTAX_RTO_MIN) != 0);
+
+        if (new_lock == old_lock)
+                return 0;
+
+        r = route_metric_set(&route->metric, RTAX_LOCK, new_lock);
+        if (r < 0)
+                return log_error_errno(r, "Failed to update route metric lock: %m");
+
+        return 0;
+}
+
 int route_metric_set_netlink_message(const RouteMetric *metric, sd_netlink_message *m) {
         int r;
 
