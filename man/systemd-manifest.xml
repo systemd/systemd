@@ -437,7 +437,11 @@
 
         <para>When verifying, only <option>--certificate=</option> is used: if specified, the manifest must
         carry a signature that verifies against this certificate, instead of one of the certificates found in
-        the VOA hierarchy, see <option>--verify-signature=</option> below. The
+        the VOA hierarchy, see <option>--verify-signature=</option> below. Certificates with an invalid
+        extension or a critical extension that OpenSSL does not understand, with an extended key usage that
+        does not include code signing, with a key usage that does not include digital signatures, or with a
+        key of less than 112 bits of security are refused for signing and verifying, and are ignored in the
+        VOA hierarchy. The
         <option>--certificate=</option> option takes a path to a PEM encoded X.509 certificate or a URI
         that's passed to the OpenSSL provider configured with <option>--certificate-source=</option>. The
         <option>--certificate-source=</option> option takes one of <literal>file</literal> or

@@ -302,7 +302,8 @@ typedef int (*uapi16_object_handler_t)(Uapi16Object *o, size_t index, void *user
  * record in memory, and enforces the structure of the manifest (leading object, file objects in tree order
  * and in the declared ordering, signature objects only after file objects, trailer last). Objects of unknown
  * media types are skipped. If certificates are
- * specified, a PKCS#7 signature by one of them is required. Note that it is only known at the very end
+ * specified, a PKCS#7 signature by one of them is required, and certificates that
+ * uapi16_load_voa_certificates() would skip are refused. Note that it is only known at the very end
  * whether the signature checks out, i.e. after the handler has been called for all file objects: callers
  * must discard what they collected if this returns an error. */
 int uapi16_manifest_read(

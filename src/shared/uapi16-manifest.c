@@ -1564,6 +1564,36 @@ static const EVP_MD* uapi16_digest_weakest(Uapi16Digest digests) {
         return NULL;
 }
 
+static const char* uapi16_certificate_refusal(X509 *cert) {
+        assert(cert);
+
+        /* Returns why we refuse to sign or verify manifests with the certificate, NULL if we don't. These
+         * are the checks keyring-setup's check_usage() applies to artifact verifiers too, so that both
+         * consumers of the VOA hierarchy trust the same certificates. */
+
+        uint32_t flags = sym_X509_get_extension_flags(cert);
+        if (FLAGS_SET(flags, EXFLAG_INVALID))
+                return "carries an invalid X.509 extension";
+
+        if (FLAGS_SET(flags, EXFLAG_CRITICAL))
+                return "carries a critical X.509 extension that is not understood";
+
+        if (FLAGS_SET(flags, EXFLAG_XKUSAGE) &&
+            (sym_X509_get_extended_key_usage(cert) & (XKU_CODE_SIGN|XKU_ANYEKU)) == 0)
+                return "is not a code signing certificate";
+
+        if (FLAGS_SET(flags, EXFLAG_KUSAGE) &&
+            !FLAGS_SET(sym_X509_get_key_usage(cert), KU_DIGITAL_SIGNATURE))
+                return "does not permit digital signatures";
+
+        /* A key that libcrypto cannot read cannot be rated, but it cannot sign or verify anything either */
+        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
+        if (key && sym_EVP_PKEY_get_security_bits(key) < 112)
+                return "carries a key of less than 112 bits of security";
+
+        return NULL;
+}
+
 struct Uapi16Signer {
         X509 *certificate; /* Not owned */
         CMS_ContentInfo *cms;
@@ -1599,6 +1629,10 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
         r = dlopen_libcrypto(LOG_ERR);
         if (r < 0)
                 return r;
+
+        const char *refusal = uapi16_certificate_refusal(certificate);
+        if (refusal)
+                return log_error_errno(SYNTHETIC_ERRNO(EKEYREJECTED), "Signing certificate %s, refusing.", refusal);
 
         _cleanup_(uapi16_signer_freep) Uapi16Signer *s = new(Uapi16Signer, 1);
         if (!s)
@@ -1769,24 +1803,32 @@ static Uapi16SignatureVerifier* uapi16_signature_verifier_free(Uapi16SignatureVe
 DEFINE_TRIVIAL_CLEANUP_FUNC(Uapi16SignatureVerifier*, uapi16_signature_verifier_free);
 
 #if HAVE_OPENSSL
-static void uapi16_warn_certificate_unusable(X509 *cert) {
+static int uapi16_signature_verifier_check_certificate(X509 *cert) {
         assert(cert);
 
-        /* A certificate whose key takes no digest can never verify a manifest signature. That's no reason to
-         * refuse it, but say so, as otherwise all that's logged is that no signature verified. */
+        /* Refuse the certificates that uapi16_load_voa_certificates() skips, so that the same checks apply to
+         * certificates from elsewhere, e.g. --certificate=. A certificate whose key takes no digest can never
+         * verify a manifest signature. That's no reason to refuse it, but say so, as otherwise all that's
+         * logged is that no signature verified. */
 
+        const char *refusal = uapi16_certificate_refusal(cert);
         EVP_PKEY *key = sym_X509_get0_pubkey(cert);
-        if (key && uapi16_key_digests(key) != 0)
-                return;
+        if (!refusal && key && uapi16_key_digests(key) != 0)
+                return 0;
 
         _cleanup_(OPENSSL_freep) void *subject =
                 sym_X509_NAME_oneline(sym_X509_get_subject_name(cert), /* buf= */ NULL, /* size= */ 0);
+        if (refusal)
+                return log_error_errno(SYNTHETIC_ERRNO(EKEYREJECTED), "Certificate '%s' %s, refusing.",
+                                       strna(subject), refusal);
         if (!key)
                 log_warning("Certificate '%s' carries a key that cannot be read, it cannot verify any manifest signature.",
                             strna(subject));
         else
                 log_warning("Certificate '%s' carries a key of type %s, which takes no digest manifest signatures are made with, it cannot verify any of them.",
                             strna(subject), strna(sym_EVP_PKEY_get0_type_name(key)));
+
+        return 0;
 }
 #endif
 
@@ -1820,11 +1862,13 @@ static int uapi16_signature_verifier_new(
                 return log_oom();
 
         for (size_t i = 0; i < n_certificates; i++) {
+                r = uapi16_signature_verifier_check_certificate(certificates[i]);
+                if (r < 0)
+                        return r;
+
                 r = x509_fingerprint(certificates[i], v->fingerprints[i]);
                 if (r < 0)
                         return log_error_errno(r, "Failed to calculate certificate fingerprint: %m");
-
-                uapi16_warn_certificate_unusable(certificates[i]);
         }
 
         /* We only learn which digest algorithm the signature uses once we reach the signature object at
@@ -2394,43 +2438,6 @@ void uapi16_certificates_free(X509 **certificates, size_t n) {
         free(certificates);
 }
 
-#if HAVE_OPENSSL
-static int uapi16_check_certificate_usage(X509 *cert, const char *path) {
-        assert(cert);
-        assert(path);
-
-        /* Same checks as keyring-setup's check_usage() applies to artifact verifiers, so that both
-         * consumers of the VOA hierarchy trust the same certificates. */
-
-        uint32_t flags = sym_X509_get_extension_flags(cert);
-        if (FLAGS_SET(flags, EXFLAG_INVALID))
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' carries an invalid X.509 extension, ignoring.", path);
-
-        if (FLAGS_SET(flags, EXFLAG_CRITICAL))
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' carries a critical X.509 extension that is not understood, ignoring.", path);
-
-        if (FLAGS_SET(flags, EXFLAG_XKUSAGE) &&
-            (sym_X509_get_extended_key_usage(cert) & (XKU_CODE_SIGN|XKU_ANYEKU)) == 0)
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' is not a code signing certificate, ignoring.", path);
-
-        if (FLAGS_SET(flags, EXFLAG_KUSAGE) &&
-            !FLAGS_SET(sym_X509_get_key_usage(cert), KU_DIGITAL_SIGNATURE))
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' does not permit digital signatures, ignoring.", path);
-
-        /* A key that libcrypto cannot read cannot be rated, but it cannot verify anything either */
-        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
-        if (key && sym_EVP_PKEY_get_security_bits(key) < 112)
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' carries a key of less than 112 bits of security, ignoring.", path);
-
-        return 0;
-}
-#endif
-
 int uapi16_load_voa_certificates(int root_fd, const char *context, X509 ***ret, size_t *ret_n) {
 #if HAVE_OPENSSL
         int r;
@@ -2501,8 +2508,11 @@ int uapi16_load_voa_certificates(int root_fd, const char *context, X509 ***ret, 
                         continue;
                 }
 
-                if (uapi16_check_certificate_usage(cert, f->original_path) < 0)
+                const char *refusal = uapi16_certificate_refusal(cert);
+                if (refusal) {
+                        log_warning("Certificate '%s' %s, ignoring.", f->original_path, refusal);
                         continue;
+                }
 
                 if (!GREEDY_REALLOC(certificates, n_certificates + 1))
                         return log_oom();
