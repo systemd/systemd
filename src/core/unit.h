@@ -31,6 +31,7 @@ typedef enum KillOperation {
         KILL_TERMINATE,
         KILL_TERMINATE_AND_LOG,
         KILL_RESTART,
+        KILL_REMOUNT,     /* Like KILL_RESTART, but kills a mount unit's remount helper, i.e. is not a stop */
         KILL_KILL,
         KILL_WATCHDOG,
         _KILL_OPERATION_MAX,

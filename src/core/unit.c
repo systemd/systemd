@@ -5137,6 +5137,7 @@ static int operation_to_signal(
                 return c->kill_signal;
 
         case KILL_RESTART:
+        case KILL_REMOUNT:
                 *ret_noteworthy = false;
                 return restart_kill_signal(c);
 
