@@ -432,7 +432,8 @@
         RSA, ECDSA and Ed25519 keys are supported. For RSA and ECDSA keys the signature is made directly over
         the digest of the manifest, for Ed25519 keys it is made over a set of signed attributes carrying the
         SHA-512 digest of the manifest, as required by <ulink
-        url="https://www.rfc-editor.org/rfc/rfc8419">RFC 8419</ulink>. Signing requires OpenSSL.</para>
+        url="https://www.rfc-editor.org/rfc/rfc8419">RFC 8419</ulink>. Signing requires OpenSSL, and OpenSSL
+        3.5 or newer with Ed25519 keys, as does verifying their signatures.</para>
 
         <para>When verifying, only <option>--certificate=</option> is used: if specified, the manifest must
         carry a signature that verifies against this certificate, instead of one of the certificates found in

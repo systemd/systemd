@@ -1467,6 +1467,11 @@ Uapi16Digest uapi16_digest_from_nid(int nid) {
 #endif
 }
 
+bool uapi16_openssl_cms_supports_ed25519(unsigned long version) {
+        /* OpenSSL only supports signature schemes without an explicit signing digest in CMS since 3.5 */
+        return version >= 0x30500000UL;
+}
+
 #if HAVE_OPENSSL
 static Uapi16KeyType uapi16_key_type(EVP_PKEY *key, int *ret_size) {
         assert(key);
@@ -1628,13 +1633,12 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
         switch (sym_EVP_PKEY_get_base_id(key)) {
 
         case EVP_PKEY_ED25519:
-                /* OpenSSL < 3.2 refuses to combine EdDSA keys with an explicit digest, which CMS requires
-                 * however. It only fails once the signature is finalized, i.e. after all data went through,
-                 * hence check early. Check the version of the library we actually loaded, not the one we
-                 * were built against. */
-                if (sym_OpenSSL_version_num() < 0x30200000UL)
+                /* Older versions refuse EdDSA keys in CMS_add1_signer(), or only fail once the signature is
+                 * finalized, i.e. after all data went through, hence check early. Check the version of the
+                 * library we actually loaded, not the one we were built against. */
+                if (!uapi16_openssl_cms_supports_ed25519(sym_OpenSSL_version_num()))
                         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
-                                               "Signing with Ed25519 keys requires OpenSSL 3.2 or newer.");
+                                               "Signing with Ed25519 keys requires OpenSSL 3.5 or newer.");
 
                 flags &= ~CMS_NOATTR;
                 break;
@@ -1977,6 +1981,12 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                 Uapi16Digest digests = key ? uapi16_key_digests(key) : 0;
                 if (digests == 0) {
                         log_debug("Key of certificate takes no digest we verify, skipping.");
+                        continue;
+                }
+
+                if (sym_EVP_PKEY_get_base_id(key) == EVP_PKEY_ED25519 &&
+                    !uapi16_openssl_cms_supports_ed25519(sym_OpenSSL_version_num())) {
+                        log_warning("Verifying Ed25519 signatures requires OpenSSL 3.5 or newer, skipping.");
                         continue;
                 }
 

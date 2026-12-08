@@ -282,6 +282,9 @@ Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size);
 /* The digest the digestAlgorithm 'nid' of a SignerInfo stands for, 0 for one we don't take */
 Uapi16Digest uapi16_digest_from_nid(int nid);
 
+/* Whether OpenSSL of the version 'version', as OpenSSL_version_num() has it, signs and verifies Ed25519 in CMS */
+bool uapi16_openssl_cms_supports_ed25519(unsigned long version);
+
 /* Streaming PKCS#7 signer: created once, fed the bytes of every record as they are generated, and finished
  * into a signature object. */
 typedef struct Uapi16Signer Uapi16Signer;
