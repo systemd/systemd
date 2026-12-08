@@ -1402,6 +1402,26 @@ EOF
     [[ ! -e "$S/target/signed-v1.bin" ]]
     "$SYSUPDATE" --definitions="$S/definitions" --verify=no update
     cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    # Up to 16 signature objects are taken, a 17th is refused, whether signatures are verified or not
+    repeat_signature() {
+        python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+# The signature object is the record in front of the trailer: repeat it
+open(sys.argv[3], 'wb').write(b'\x1e'.join(records[:-2] + records[-2:-1] * int(sys.argv[2]) + records[-1:]))
+EOF
+    }
+    repeat_signature "$S/Uapi16Manifest" 16 "$S/16.Uapi16Manifest"
+    repeat_signature "$S/Uapi16Manifest" 17 "$S/17.Uapi16Manifest"
+    rm "$S/target/signed-v1.bin"
+    sed -i "s|^ManifestPath=.*|ManifestPath=file://$S/16.Uapi16Manifest|" "$S/definitions/signed.transfer"
+    "$SYSUPDATE" --definitions="$S/definitions" update
+    cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    rm "$S/target/signed-v1.bin"
+    sed -i "s|^ManifestPath=.*|ManifestPath=file://$S/17.Uapi16Manifest|" "$S/definitions/signed.transfer"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    (! "$SYSUPDATE" --definitions="$S/definitions" --verify=no update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
     rm -r "/run/voa/$VOA_OS/manifest"
 fi
 

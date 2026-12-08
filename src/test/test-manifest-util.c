@@ -25,6 +25,7 @@
 #include "json-util.h"
 #include "manifest-util.h"
 #include "mkdir.h"
+#include "memory-util.h"
 #include "memstream-util.h"
 #include "path-util.h"
 #include "rm-rf.h"
@@ -2150,6 +2151,194 @@ TEST(manifest_uapi16_signed_empty_records) {
 
         _cleanup_free_ char *whitespace = ASSERT_NOT_NULL(strjoin(no_newline, " \t\r\n"));
         ASSERT_OK(read_buffer(whitespace, strlen(whitespace), &certificate, 1, &n_objects));
+}
+
+/* How our signer makes PKCS#7 signatures with EC keys */
+#define TEST_CMS_FLAGS (CMS_DETACHED|CMS_BINARY|CMS_NOATTR|CMS_NOSMIMECAP)
+
+static int cms_finish(CMS_ContentInfo *cms, const char *payload, struct iovec *ret) {
+        _cleanup_(BIO_free_allp) BIO *bio = ASSERT_NOT_NULL(sym_CMS_dataInit(cms, /* icont= */ NULL));
+        ASSERT_EQ(sym_BIO_write(bio, payload, strlen(payload)), (int) strlen(payload));
+        if (sym_CMS_dataFinal(cms, bio) <= 0)
+                return -EOPNOTSUPP;
+
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int size = sym_i2d_CMS_ContentInfo(cms, (unsigned char**) &der);
+        ASSERT_GT(size, 0);
+        ASSERT_NOT_NULL(iovec_memdup(&IOVEC_MAKE(der, size), ret));
+        return 0;
+}
+
+static int sign_payload(
+                const char *payload,
+                X509 *certificate,
+                EVP_PKEY *private_key,
+                const EVP_MD *md,
+                unsigned flags,
+                unsigned n_signers,
+                struct iovec *ret) {
+
+        /* Makes a PKCS#7 signature of the payload with as many signers, all with the same key, so that we can
+         * check what the verifier takes. Returns -EOPNOTSUPP if OpenSSL can't make it. */
+
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *cms = ASSERT_NOT_NULL(sym_CMS_sign(
+                                /* signcert= */ NULL, /* pkey= */ NULL, /* certs= */ NULL, /* data= */ NULL, flags|CMS_PARTIAL));
+
+        for (unsigned i = 0; i < n_signers; i++)
+                if (!sym_CMS_add1_signer(cms, certificate, private_key, md, flags|(i > 0 ? CMS_NOCERTS : 0)))
+                        return -EOPNOTSUPP;
+
+        return cms_finish(cms, payload, ret);
+}
+
+static char* signature_record(const struct iovec *der, const char *key) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+
+        ASSERT_OK(sd_json_buildo(
+                        &v,
+                        SD_JSON_BUILD_PAIR_STRING("mediaType", UAPI16_SIGNATURE_MEDIA_TYPE),
+                        SD_JSON_BUILD_PAIR_STRING("mechanism", "pkcs7"),
+                        SD_JSON_BUILD_PAIR_CONDITION(!!key, "key", SD_JSON_BUILD_STRING(key)),
+                        SD_JSON_BUILD_PAIR_BASE64("data", der->iov_base, der->iov_len)));
+        return record_format(v);
+}
+
+static void der_to_ber(const struct iovec *der, struct iovec *ret) {
+        const uint8_t *p = ASSERT_NOT_NULL(der->iov_base);
+
+        /* Encodes the length of the outermost SEQUENCE with a leading zero octet, which BER allows and DER
+         * doesn't */
+
+        ASSERT_GE(der->iov_len, 2U);
+        ASSERT_EQ(p[0], 0x30);
+
+        size_t n = p[1] & 0x80 ? p[1] & 0x7f : 1, header = p[1] & 0x80 ? 2 + n : 2;
+        const uint8_t *length = p[1] & 0x80 ? p + 2 : p + 1;
+        ASSERT_LE(header, der->iov_len);
+
+        size_t size = 3 + n + der->iov_len - header;
+        _cleanup_free_ uint8_t *ber = ASSERT_NOT_NULL(new(uint8_t, size));
+        ber[0] = 0x30;
+        ber[1] = 0x80 | (n + 1);
+        ber[2] = 0;
+        memcpy(ber + 3, length, n);
+        memcpy(ber + 3 + n, p + header, der->iov_len - header);
+
+        *ret = IOVEC_MAKE(TAKE_PTR(ber), size);
+}
+
+static void replace_first(struct iovec *iov, const void *old, const void *new, size_t size) {
+        memcpy(ASSERT_NOT_NULL(memmem_safe(iov->iov_base, iov->iov_len, old, size)), new, size);
+}
+
+static void sign_payload_attribute_digested(const char *payload, X509 *certificate, EVP_PKEY *private_key, struct iovec *ret) {
+        static const uint8_t data[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01 },
+                digested[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x05 };
+
+        /* Makes a signature with signed attributes whose contentType attribute says id-digestedData, while
+         * eContentType says id-data. OpenSSL copies eContentType into the attribute when it signs, hence set up
+         * the CMS with id-digestedData first, and change eContentType back once it's signed. Both OIDs are of
+         * the same size, and the first of them is always eContentType's, as the CMS itself is id-signedData. */
+
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *empty = ASSERT_NOT_NULL(sym_CMS_sign(
+                                /* signcert= */ NULL, /* pkey= */ NULL, /* certs= */ NULL, /* data= */ NULL, CMS_DETACHED|CMS_BINARY|CMS_PARTIAL));
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int size = sym_i2d_CMS_ContentInfo(empty, (unsigned char**) &der);
+        ASSERT_GT(size, 0);
+        replace_first(&IOVEC_MAKE(der, size), data, digested, sizeof(data));
+
+        const unsigned char *d = der;
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *cms = ASSERT_NOT_NULL(sym_d2i_CMS_ContentInfo(NULL, &d, size));
+        ASSERT_NOT_NULL(sym_CMS_add1_signer(cms, certificate, private_key, sym_EVP_sha256(), CMS_BINARY|CMS_NOSMIMECAP));
+        ASSERT_OK(cms_finish(cms, payload, ret));
+        replace_first(ret, digested, data, sizeof(data));
+}
+
+TEST(manifest_uapi16_signature_shape) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        _cleanup_(X509_freep) X509 *certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &certificate, &private_key, &ui);
+
+        _cleanup_free_ char *payload = NULL, *trailer = NULL;
+        unsigned_manifest(tfd, &payload, &trailer);
+
+        /* A detached SignedData over data, in DER, as our signer makes it */
+        _cleanup_(iovec_done) struct iovec der = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 1, &der));
+        _cleanup_free_ char *signature = signature_record(&der, /* key= */ NULL);
+        ASSERT_OK(read_signed(payload, signature, trailer, certificate));
+
+        /* The same signature followed by other data */
+        _cleanup_(iovec_done) struct iovec trailing = {};
+        ASSERT_NOT_NULL(iovec_memdup(&der, &trailing));
+        ASSERT_NOT_NULL(iovec_append(&trailing, &IOVEC_MAKE_STRING("\xff\xff\xff\xff")));
+        _cleanup_free_ char *signature_trailing = signature_record(&trailing, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_trailing, trailer, certificate), EBADMSG);
+
+        /* … in BER */
+        _cleanup_(iovec_done) struct iovec ber = {};
+        der_to_ber(&der, &ber);
+        _cleanup_free_ char *signature_ber = signature_record(&ber, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_ber, trailer, certificate), EBADMSG);
+
+        /* A signature that carries the content */
+        _cleanup_(iovec_done) struct iovec attached = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS & ~CMS_DETACHED, 1, &attached));
+        _cleanup_free_ char *signature_attached = signature_record(&attached, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_attached, trailer, certificate), EBADMSG);
+
+        /* A signature over another type of content */
+        _cleanup_(iovec_done) struct iovec text = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS|CMS_ASCIICRLF, 1, &text));
+        _cleanup_free_ char *signature_text = signature_record(&text, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_text, trailer, certificate), EBADMSG);
+
+        /* A signature whose signed attributes say it's over another type of content */
+        _cleanup_(iovec_done) struct iovec digested = {};
+        sign_payload_attribute_digested(payload, certificate, private_key, &digested);
+        _cleanup_free_ char *signature_digested = signature_record(&digested, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_digested, trailer, certificate), EBADMSG);
+
+        /* Signatures of up to 8 signers are tried, but not of more */
+        _cleanup_(iovec_done) struct iovec eight = {}, nine = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 8, &eight));
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 9, &nine));
+        _cleanup_free_ char *signature_eight = signature_record(&eight, /* key= */ NULL),
+                *signature_nine = signature_record(&nine, /* key= */ NULL);
+        ASSERT_OK(read_signed(payload, signature_eight, trailer, certificate));
+        ASSERT_ERROR(read_signed(payload, signature_nine, trailer, certificate), EBADMSG);
+
+        /* A manifest carries 16 signature objects at most, whatever key they name, and whether we verify them
+         * or not */
+        _cleanup_(iovec_done) struct iovec other = {};
+        ASSERT_OK(sign_payload("other", certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 1, &other));
+        _cleanup_free_ char *other_key = ASSERT_NOT_NULL(strrep("00", X509_FINGERPRINT_SIZE)),
+                *signature_other = signature_record(&other, /* key= */ NULL),
+                *signature_other_key = signature_record(&other, other_key),
+                *fifteen = ASSERT_NOT_NULL(strrep(signature_other, 15)),
+                *sixteen = ASSERT_NOT_NULL(strrep(signature_other, 16)),
+                *sixteen_other_key = ASSERT_NOT_NULL(strrep(signature_other_key, 16)),
+                *fifteen_then_ours = ASSERT_NOT_NULL(strjoin(fifteen, signature)),
+                *sixteen_then_ours = ASSERT_NOT_NULL(strjoin(sixteen, signature)),
+                *sixteen_other_key_then_ours = ASSERT_NOT_NULL(strjoin(sixteen_other_key, signature));
+        ASSERT_OK(read_signed(payload, fifteen_then_ours, trailer, certificate));
+        ASSERT_ERROR(read_signed(payload, sixteen_then_ours, trailer, certificate), E2BIG);
+        ASSERT_ERROR(read_signed(payload, sixteen_other_key_then_ours, trailer, certificate), E2BIG);
+
+        _cleanup_free_ char *unverified_sixteen = ASSERT_NOT_NULL(strjoin(payload, fifteen_then_ours, trailer)),
+                *unverified_seventeen = ASSERT_NOT_NULL(strjoin(payload, sixteen_then_ours, trailer));
+        size_t n_unverified;
+        ASSERT_OK(read_buffer(unverified_sixteen, strlen(unverified_sixteen), /* certificates= */ NULL, 0, &n_unverified));
+        ASSERT_ERROR(read_buffer(unverified_seventeen, strlen(unverified_seventeen), /* certificates= */ NULL, 0, &n_unverified), E2BIG);
 }
 
 TEST(uapi16_load_voa_certificates) {
