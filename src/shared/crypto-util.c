@@ -232,14 +232,16 @@ DLSYM_PROTOTYPE(EVP_PKEY_fromdata_init) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_generate) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get1_encoded_public_key) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_base_id) = NULL;
-static DLSYM_PROTOTYPE(EVP_PKEY_get_bits) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get_bits) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_bn_param) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_default_digest_name) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_group_name) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_id) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_octet_string_param) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get_security_bits) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_size) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_utf8_string_param) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_is_a) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_keygen) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_keygen_init) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_new) = NULL;
@@ -638,8 +640,10 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(EVP_PKEY_get_group_name),
                         DLSYM_ARG(EVP_PKEY_get_id),
                         DLSYM_ARG(EVP_PKEY_get_octet_string_param),
+                        DLSYM_ARG(EVP_PKEY_get_security_bits),
                         DLSYM_ARG(EVP_PKEY_get_size),
                         DLSYM_ARG(EVP_PKEY_get_utf8_string_param),
+                        DLSYM_ARG(EVP_PKEY_is_a),
                         DLSYM_ARG(EVP_PKEY_keygen),
                         DLSYM_ARG(EVP_PKEY_keygen_init),
                         DLSYM_ARG(EVP_PKEY_new),

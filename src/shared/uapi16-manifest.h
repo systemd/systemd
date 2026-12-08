@@ -257,6 +257,28 @@ void uapi16_signature_done(Uapi16Signature *s);
 /* Parses a signature object, i.e. an object with the UAPI16_SIGNATURE_MEDIA_TYPE media type. */
 int dispatch_uapi16_signature_object(sd_json_variant *v, sd_json_dispatch_flags_t flags, Uapi16Signature *ret);
 
+/* The digests a PKCS#7 signature of a manifest can be made with, from the weakest to the strongest */
+typedef enum Uapi16Digest {
+        UAPI16_DIGEST_SHA256 = 1 << 0,
+        UAPI16_DIGEST_SHA384 = 1 << 1,
+        UAPI16_DIGEST_SHA512 = 1 << 2,
+} Uapi16Digest;
+
+/* The types of keys, as far as the digests they take differ */
+typedef enum Uapi16KeyType {
+        UAPI16_KEY_RSA,                  /* rsaEncryption */
+        UAPI16_KEY_EC,
+        UAPI16_KEY_ED25519,
+        UAPI16_KEY_ML_DSA,
+        UAPI16_KEY_SLH_DSA_SHA2_128,
+        UAPI16_KEY_SLH_DSA_SHA2_192_256,
+        UAPI16_KEY_OTHER,                /* Ed448, SLH-DSA with SHAKE, RSA-PSS, DSA, SM2 and others */
+} Uapi16KeyType;
+
+/* The digests a signature by a key of the type may be made with. 'size' is the size of the modulus of an RSA
+ * key, and the security strength of an EC key, in bits. */
+Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size);
+
 /* Streaming PKCS#7 signer: created once, fed the bytes of every record as they are generated, and finished
  * into a signature object. */
 typedef struct Uapi16Signer Uapi16Signer;

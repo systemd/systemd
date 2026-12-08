@@ -1398,7 +1398,111 @@ int dispatch_uapi16_signature_object(sd_json_variant *v, sd_json_dispatch_flags_
         return 0;
 }
 
+static Uapi16Digest uapi16_digests_no_weaker_than(int strength) {
+        /* The security strength of a digest in a signature is that of its collision resistance, i.e. half
+         * of its size in bits (NIST SP 800-57 Part 1) */
+        return (strength <= 128 ? UAPI16_DIGEST_SHA256 : 0) |
+               (strength <= 192 ? UAPI16_DIGEST_SHA384 : 0) |
+               (strength <= 256 ? UAPI16_DIGEST_SHA512 : 0);
+}
+
+Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size) {
+        /* Returns the digests a signature by a key of the type may be made with:
+         *
+         * - Ed25519 keys take SHA-512, as RFC 8419 requires. ML-DSA keys take SHA-512 and SLH-DSA keys of the
+         *   SHA-2 parameter sets the digest of their set, the digests RFC 9882 and RFC 9814, section 4 make
+         *   mandatory to support. Those RFCs allow others too, taking only these is our choice.
+         *
+         * - RSA (rsaEncryption) and EC keys take the digests that are no weaker than the key: RSA keys rated
+         *   by the size of their modulus, in the steps of NIST SP 800-57 Part 1, EC keys as OpenSSL rates
+         *   them.
+         *
+         * Everything else takes none: Ed448 and SLH-DSA with SHAKE want SHAKE digests, which we don't do,
+         * and other key types (RSA-PSS, DSA, SM2 and others) aren't used for manifests. fsmanifest and
+         * erofs-utils use the same table. */
+
+        switch (type) {
+
+        case UAPI16_KEY_RSA:
+                return uapi16_digests_no_weaker_than(size >= 15360 ? 256 : size >= 7680 ? 192 : size >= 3072 ? 128 : 112);
+
+        case UAPI16_KEY_EC:
+                return uapi16_digests_no_weaker_than(size);
+
+        case UAPI16_KEY_ED25519:
+        case UAPI16_KEY_ML_DSA:
+        case UAPI16_KEY_SLH_DSA_SHA2_192_256:
+                return UAPI16_DIGEST_SHA512;
+
+        case UAPI16_KEY_SLH_DSA_SHA2_128:
+                return UAPI16_DIGEST_SHA256;
+
+        default:
+                return 0;
+        }
+}
+
 #if HAVE_OPENSSL
+static Uapi16KeyType uapi16_key_type(EVP_PKEY *key, int *ret_size) {
+        assert(key);
+        assert(ret_size);
+
+        /* The size is the one uapi16_digests_for_key_type() rates the key by */
+
+        switch (sym_EVP_PKEY_get_base_id(key)) {
+
+        case EVP_PKEY_RSA:
+                *ret_size = sym_EVP_PKEY_get_bits(key);
+                return UAPI16_KEY_RSA;
+
+        case EVP_PKEY_EC:
+                *ret_size = sym_EVP_PKEY_get_security_bits(key);
+                return UAPI16_KEY_EC;
+
+        case EVP_PKEY_ED25519:
+                return UAPI16_KEY_ED25519;
+        }
+
+        /* OpenSSL only knows these by their names */
+        static const struct {
+                const char *name;
+                Uapi16KeyType type;
+        } table[] = {
+                { "ML-DSA-44",         UAPI16_KEY_ML_DSA               },
+                { "ML-DSA-65",         UAPI16_KEY_ML_DSA               },
+                { "ML-DSA-87",         UAPI16_KEY_ML_DSA               },
+                { "SLH-DSA-SHA2-128s", UAPI16_KEY_SLH_DSA_SHA2_128     },
+                { "SLH-DSA-SHA2-128f", UAPI16_KEY_SLH_DSA_SHA2_128     },
+                { "SLH-DSA-SHA2-192s", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-192f", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-256s", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-256f", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+        };
+
+        FOREACH_ELEMENT(i, table)
+                if (sym_EVP_PKEY_is_a(key, i->name) > 0)
+                        return i->type;
+
+        return UAPI16_KEY_OTHER;
+}
+
+static Uapi16Digest uapi16_key_digests(EVP_PKEY *key) {
+        int size = 0;
+        Uapi16KeyType type = uapi16_key_type(key, &size);
+        return uapi16_digests_for_key_type(type, size);
+}
+
+static const EVP_MD* uapi16_digest_weakest(Uapi16Digest digests) {
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA256))
+                return sym_EVP_sha256();
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA384))
+                return sym_EVP_sha384();
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA512))
+                return sym_EVP_sha512();
+
+        return NULL;
+}
+
 struct Uapi16Signer {
         X509 *certificate; /* Not owned */
         CMS_ContentInfo *cms;
@@ -1454,11 +1558,18 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
          * attributes, so that the signature is over a small attribute set which in turn carries the digest
          * of the content, and mandates SHA-512 as digest algorithm. (Ed448 is not supported: RFC 8419 wants
          * SHAKE256 with a 512 bit output there, which does not fit our digest BIO chain on the verifying
-         * side, and OpenSSL's handling of that is hardly interoperable anyway.) */
-        const EVP_MD *md = NULL;
+         * side, and OpenSSL's handling of that is hardly interoperable anyway.)
+         *
+         * We sign with the weakest digest the key takes, see uapi16_digests_for_key_type(). The key is rated
+         * by its certificate, as the verifier does, since a provider doesn't necessarily say how strong its
+         * private key is. CMS_add1_signer() checks that the two belong together. */
         unsigned flags = CMS_DETACHED|CMS_BINARY|CMS_PARTIAL|CMS_NOATTR|CMS_NOSMIMECAP;
 
-        switch (sym_EVP_PKEY_get_base_id(private_key)) {
+        EVP_PKEY *key = sym_X509_get0_pubkey(certificate);
+        if (!key)
+                return log_openssl_errors(LOG_ERR, "Failed to get public key of certificate");
+
+        switch (sym_EVP_PKEY_get_base_id(key)) {
 
         case EVP_PKEY_ED25519:
                 /* OpenSSL < 3.2 refuses to combine EdDSA keys with an explicit digest, which CMS requires
@@ -1469,17 +1580,24 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
                         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                                "Signing with Ed25519 keys requires OpenSSL 3.2 or newer.");
 
-                md = sym_EVP_sha512();
                 flags &= ~CMS_NOATTR;
+                break;
+
+        case EVP_PKEY_RSA:
+        case EVP_PKEY_EC:
                 break;
 
         case EVP_PKEY_ED448:
                 return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Signing with Ed448 keys is not supported.");
 
         default:
-                /* Let OpenSSL pick the default digest for the key type */
-                break;
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Signing is only supported with RSA, EC and Ed25519 keys.");
         }
+
+        const EVP_MD *md = uapi16_digest_weakest(uapi16_key_digests(key));
+        if (!md)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Key takes no digest we support for signing.");
 
         /* Set up a detached signature, but don't provide the data yet: we'll feed it incrementally via the
          * BIO CMS_dataInit() gives us, and finalize once everything went through. */
