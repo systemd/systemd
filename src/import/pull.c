@@ -32,6 +32,7 @@
 #include "signal-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "utf8.h"
 #include "verbs.h"
 #include "web-util.h"
 
@@ -157,8 +158,11 @@ static int verb_tar(int argc, char *argv[], uintptr_t _data, void *userdata) {
         int r;
 
         url = argv[1];
-        if (!http_url_is_valid(url) && !file_url_is_valid(url) && !provider_url_is_valid(url))
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "URL '%s' is not valid.", url);
+        if (!http_url_is_valid(url) && !file_url_is_valid(url) && !provider_url_is_valid(url)) {
+                /* The URL may come from a manifest, see sysupdate, hence escape it */
+                _cleanup_free_ char *escaped = utf8_escape_non_printable_full(url, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "URL '%s' is not valid.", strna(escaped));
+        }
 
         if (argc >= 3)
                 local = empty_or_dash_to_null(argv[2]);
@@ -238,8 +242,11 @@ static int verb_raw(int argc, char *argv[], uintptr_t _data, void *userdata) {
         int r;
 
         url = argv[1];
-        if (!http_url_is_valid(url) && !file_url_is_valid(url) && !provider_url_is_valid(url))
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "URL '%s' is not valid.", url);
+        if (!http_url_is_valid(url) && !file_url_is_valid(url) && !provider_url_is_valid(url)) {
+                /* The URL may come from a manifest, see sysupdate, hence escape it */
+                _cleanup_free_ char *escaped = utf8_escape_non_printable_full(url, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "URL '%s' is not valid.", strna(escaped));
+        }
 
         if (argc >= 3)
                 local = empty_or_dash_to_null(argv[2]);
