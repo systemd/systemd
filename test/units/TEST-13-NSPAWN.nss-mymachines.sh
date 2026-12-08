@@ -7,7 +7,10 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-if ! check_nss_module mymachine; then
+# All lookups below explicitly select the module via "getent -s mymachines", hence we only need the module
+# to be installed, not to be enabled in /etc/nsswitch.conf.
+if ! find /usr/lib* -name "libnss_mymachines.so.*" 2>/dev/null | grep . >/dev/null; then
+    echo "nss-mymachines is not installed, skipping test."
     exit 0
 fi
 
@@ -15,10 +18,16 @@ at_exit() {
     set +e
 
     machinectl kill --signal=KILL nss-mymachines-{noip,singleip,manyips}
+    for name in nss-mymachines-reg nss-mymachines-reg.example.com; do
+        varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Unregister "{\"name\":\"$name\"}"
+    done
+    [[ ${#REG_PIDS[@]} -gt 0 ]] && kill "${REG_PIDS[@]}"
+    [[ -n "${REG_DIR:-}" ]] && rm -rf "$REG_DIR"
     mountpoint -q /var/lib/machines && timeout 30 bash -c "until umount /var/lib/machines; do sleep .5; done"
     rm -f /run/systemd/nspawn/*.nspawn
 }
 
+REG_PIDS=()
 trap at_exit EXIT
 
 # Mount temporary directory over /var/lib/machines to not pollute the image
@@ -153,5 +162,62 @@ hook_answer="$(varlinkctl --json=short call /run/systemd/resolve.hook/io.systemd
 jq -e '.answer[] | select(.rr.key.name == "nss-mymachines-singleip" and .rr.address == [10, 1, 0, 2])' <<<"$hook_answer"
 jq -e '.answer[] | select(.rr.key.name == "nss-mymachines-manyips" and .rr.address == [10, 2, 0, 2])' <<<"$hook_answer"
 (! jq -e '.answer[] | select(.rr.key.name == "nss-mymachines-manyips" and .rr.address == [10, 1, 0, 2])' <<<"$hook_answer")
+
+# Machine names may contain dots, but only single-label names shall be exposed via nss-mymachines and the
+# resolved hook. Register two machines directly via Varlink, each backed by a process in its own network
+# namespace with an address assigned: one with a single-label name (as control), one with a dotted name.
+REG_DIR="$(mktemp -d)"
+for i in 3 4; do
+    unshare --net bash -ec "
+        ip link add reg0 type dummy
+        ip link set reg0 addrgenmode none
+        ip link set reg0 up
+        ip addr add 10.$i.0.2/24 dev reg0
+        touch $REG_DIR/ready-$i
+        exec sleep infinity" &
+    REG_PIDS+=("$!")
+    timeout 30 bash -c "until [[ -e $REG_DIR/ready-$i ]]; do sleep .5; done"
+done
+
+varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Register \
+           "{\"name\":\"nss-mymachines-reg\",\"class\":\"container\",\"allocateUnit\":true,\"leader\":${REG_PIDS[0]}}"
+varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Register \
+           "{\"name\":\"nss-mymachines-reg.example.com\",\"class\":\"container\",\"allocateUnit\":true,\"leader\":${REG_PIDS[1]}}"
+machinectl status nss-mymachines-reg nss-mymachines-reg.example.com
+
+# Make sure machined itself sees the addresses of both machines, so that the negative checks below are
+# meaningful
+run_and_grep "10\.3\.0\.2" machinectl status nss-mymachines-reg
+run_and_grep "10\.4\.0\.2" machinectl status nss-mymachines-reg.example.com
+
+# The single-label machine resolves via nss-mymachines, the dotted one doesn't
+run_and_grep "^10\.3\.0\.2\s+nss-mymachines-reg$" getent hosts -s mymachines nss-mymachines-reg
+run_and_grep "^10\.3\.0\.2\s+STREAM" getent ahosts -s mymachines nss-mymachines-reg
+for database in hosts ahosts ahostsv4; do
+    (! getent "$database" -s mymachines nss-mymachines-reg.example.com)
+done
+
+# The filter domain list of the hook only contains the single-label machine, and only single-label names
+# are routed to the hook
+filter="$(varlinkctl --json=short call /run/systemd/resolve.hook/io.systemd.Machine io.systemd.Resolve.Hook.QueryFilter '{}')"
+jq -e '.filterDomains | index("nss-mymachines-reg") != null' <<<"$filter"
+jq -e '.filterDomains | index("nss-mymachines-reg.example.com") == null' <<<"$filter"
+jq -e '.filterLabelsMax == 1' <<<"$filter"
+
+# The hook answers for the single-label machine…
+hook_question='{"question":[{"key":{"class":1,"type":1,"name":"nss-mymachines-reg"}}]}'
+hook_answer="$(varlinkctl --json=short call /run/systemd/resolve.hook/io.systemd.Machine io.systemd.Resolve.Hook.ResolveRecord "$hook_question")"
+jq -e '.answer[] | select(.rr.key.name == "nss-mymachines-reg" and .rr.address == [10, 3, 0, 2])' <<<"$hook_answer"
+
+# …but leaves names below it, the dotted name and the names below that alone, i.e. returns an empty reply
+for name in foo.nss-mymachines-reg nss-mymachines-reg.example.com foo.nss-mymachines-reg.example.com; do
+    hook_question="{\"question\":[{\"key\":{\"class\":1,\"type\":1,\"name\":\"$name\"}}]}"
+    hook_answer="$(varlinkctl --json=short call /run/systemd/resolve.hook/io.systemd.Machine io.systemd.Resolve.Hook.ResolveRecord "$hook_question")"
+    jq -e '.rcode == null and .answer == null' <<<"$hook_answer"
+done
+
+for name in nss-mymachines-reg nss-mymachines-reg.example.com; do
+    varlinkctl call /run/systemd/machine/io.systemd.Machine io.systemd.Machine.Unregister "{\"name\":\"$name\"}"
+done
 
 machinectl stop nss-mymachines-{noip,singleip,manyips}
