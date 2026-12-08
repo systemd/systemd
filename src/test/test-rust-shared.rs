@@ -582,6 +582,22 @@ fn test_voa() {
 }
 
 #[cfg(HAVE_OPENSSL)]
+// The key is of the algorithm 1.2.840.10045.2.127, which nobody knows
+const TEST_CERTIFICATE_UNKNOWN_KEY: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIBlzCCAT2gAwIBAgIUVMWkx3xF3J114EdrjNXxoXDZrL4wCgYIKoZIzj0EAwIw
+IDEeMBwGA1UEAwwVdW5rbm93biBrZXkgYWxnb3JpdGhtMCAXDTI2MTIwODEyMjUx
+MloYDzIxMjYxMTE0MTIyNTEyWjAgMR4wHAYDVQQDDBV1bmtub3duIGtleSBhbGdv
+cml0aG0wWTATBgcqhkjOPQJ/BggqhkjOPQMBBwNCAATolLON3/kDYnolwrCAmyAU
+kjoU6HTwYvBLTivTcJj+cIRyG48Qy+cTle4aD+tZIu5ST01RD4A1Lg6I5GNfc2WJ
+o1MwUTAdBgNVHQ4EFgQUQMqw8vbj71d1vvhK2G4+y2ISVXAwHwYDVR0jBBgwFoAU
+QMqw8vbj71d1vvhK2G4+y2ISVXAwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQD
+AgNIADBFAiEAguwaoWUoT1hBdO+I7GqPxZRGTiPS982xLDszfi+oARICIFTtp19E
+eT1JKiL7/KkiVkv7wq2DnwW4ZkZAkH9EsvqW
+-----END CERTIFICATE-----
+";
+
+#[cfg(HAVE_OPENSSL)]
 const TEST_CERTIFICATE: &str = "\
 -----BEGIN CERTIFICATE-----
 MIIBmTCCAT+gAwIBAgIUZ4uOZJsauyCZT+Y1n4/gzCOZTtEwCgYIKoZIzj0EAwIw
@@ -637,7 +653,13 @@ fn test_x509() {
     assert_ne!(flags & sys::EXFLAG_BCONS, 0);
     assert_ne!(flags & sys::EXFLAG_CA, 0);
     assert_eq!(flags & sys::EXFLAG_INVALID, 0);
+    assert_eq!(flags & sys::EXFLAG_CRITICAL, 0);
     assert_eq!(flags & sys::EXFLAG_KUSAGE, 0);
+
+    // A P-256 key, which libcrypto rates at 128 bits, and one it can't read, which it doesn't rate
+    assert_eq!(x.security_bits(), Some(128));
+    let (unknown, _) = X509::from_pem(TEST_CERTIFICATE_UNKNOWN_KEY.as_bytes()).unwrap();
+    assert_eq!(unknown.security_bits(), None);
 
     assert_eq!(x.subject_key_id().unwrap().data(), TEST_CERTIFICATE_SKID);
     let serial = x.serial_number();
