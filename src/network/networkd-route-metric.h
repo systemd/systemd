@@ -28,6 +28,8 @@ static inline int route_metric_set(RouteMetric *metric, uint16_t attr, uint32_t 
 }
 uint32_t route_metric_get(const RouteMetric *metric, uint16_t attr);
 
+int route_section_verify_metric(Route *route);
+
 int route_metric_set_netlink_message(const RouteMetric *metric, sd_netlink_message *m);
 int route_metric_read_netlink_message(RouteMetric *metric, sd_netlink_message *message);
 
