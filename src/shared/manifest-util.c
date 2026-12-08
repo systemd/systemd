@@ -692,6 +692,67 @@ static int manifest_mtree_item(
         return RECURSE_DIR_CONTINUE;
 }
 
+static int json_text_escape_controls(char **text) {
+        assert(text);
+        assert(*text);
+
+        /* sd-json escapes the control characters of C0 in strings, as JSON requires, but writes DEL and those
+         * of C1, U+0080 to U+009F, as they are. A terminal takes the latter as commands, and a name can have
+         * them. Escape them too, as \u007f and \u0080 to \u009f, as libuapi16's writer does, so that both
+         * write the same bytes. JSON text has them only in its strings, where the escape stands for the same
+         * character. In UTF-8, DEL is the byte 0x7f, and those of C1 are 0xc2 and a byte from 0x80 to 0x9f. */
+
+        size_t n = 0;
+        for (const char *p = *text; *p; p++)
+                if ((uint8_t) p[0] == 0x7f || ((uint8_t) p[0] == 0xc2 && (uint8_t) p[1] >= 0x80 && (uint8_t) p[1] <= 0x9f))
+                        n++;
+        if (n == 0)
+                return 0;
+
+        char *escaped = new(char, strlen(*text) + n * 5 + 1);
+        if (!escaped)
+                return -ENOMEM;
+
+        char *q = escaped;
+        for (const char *p = *text; *p; p++) {
+                uint8_t b = (uint8_t) *p;
+
+                if (b == 0xc2 && (uint8_t) p[1] >= 0x80 && (uint8_t) p[1] <= 0x9f)
+                        b = (uint8_t) *++p;
+                else if (b != 0x7f) {
+                        *q++ = *p;
+                        continue;
+                }
+
+                q = stpcpy(q, "\\u00");
+                *q++ = hexchar(b >> 4);
+                *q++ = hexchar(b);
+        }
+        *q = 0;
+
+        free_and_replace(*text, escaped);
+        return 0;
+}
+
+static int manifest_uapi16_format_object(sd_json_variant *v, sd_json_format_flags_t flags, char **ret) {
+        _cleanup_free_ char *text = NULL;
+        int r;
+
+        assert(v);
+        assert(ret);
+
+        r = sd_json_variant_format(v, flags, &text);
+        if (r < 0)
+                return log_error_errno(r, "Failed to format JSON object: %m");
+
+        r = json_text_escape_controls(&text);
+        if (r < 0)
+                return log_oom();
+
+        *ret = TAKE_PTR(text);
+        return 0;
+}
+
 static int manifest_uapi16_write_object_full(ManifestContext *c, sd_json_variant *j, bool sign) {
         int r;
 
@@ -711,36 +772,30 @@ static int manifest_uapi16_write_object_full(ManifestContext *c, sd_json_variant
         if (r < 0)
                 return log_error_errno(r, "Failed to sort JSON object: %m");
 
-        sd_json_format_flags_t flags = c->json_format_flags | SD_JSON_FORMAT_SEQ | SD_JSON_FORMAT_FLUSH;
+        sd_json_format_flags_t flags = c->json_format_flags | SD_JSON_FORMAT_SEQ | SD_JSON_FORMAT_FLUSH,
+                nocolor_flags = flags & ~(SD_JSON_FORMAT_COLOR|SD_JSON_FORMAT_COLOR_AUTO);
 
+        _cleanup_free_ char *text = NULL;
         if (sign && c->signer) {
-                sd_json_format_flags_t nocolor_flags = flags & ~(SD_JSON_FORMAT_COLOR|SD_JSON_FORMAT_COLOR_AUTO);
-
-                _cleanup_free_ char *text = NULL;
-                r = sd_json_variant_format(n, nocolor_flags, &text);
+                r = manifest_uapi16_format_object(n, nocolor_flags, &text);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to format JSON object: %m");
+                        return r;
 
                 r = uapi16_signer_feed(c->signer, text, strlen(text));
                 if (r < 0)
                         return r;
-
-                if (flags == nocolor_flags) {
-                        /* Do not format the thing again if color is off anyway */
-                        fputs(text, c->output);
-                        r = fflush_and_check(c->output);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to write JSON output: %m");
-
-                        return 0;
-                }
         }
 
-        r = sd_json_variant_dump(
-                        n,
-                        flags,
-                        c->output,
-                        /* prefix= */ NULL);
+        /* Do not format the thing again if color is off anyway */
+        if (!text || flags != nocolor_flags) {
+                text = mfree(text);
+                r = manifest_uapi16_format_object(n, flags, &text);
+                if (r < 0)
+                        return r;
+        }
+
+        fputs(text, c->output);
+        r = fflush_and_check(c->output);
         if (r < 0)
                 return log_error_errno(r, "Failed to write JSON output: %m");
 
