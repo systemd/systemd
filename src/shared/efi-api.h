@@ -21,6 +21,8 @@ int efi_set_boot_order(const uint16_t *order, size_t n);
 int efi_get_boot_options(uint16_t **ret_options);
 
 int efi_get_active_pcr_banks(uint32_t *ret);
+/* For tests: makes efi_get_active_pcr_banks() return the given TCG bank mask. NULL drops the override. */
+void efi_set_active_pcr_banks_cache(const uint32_t *banks);
 bool efi_has_tpm2(void);
 
 sd_id128_t efi_guid_to_id128(const void *guid);
