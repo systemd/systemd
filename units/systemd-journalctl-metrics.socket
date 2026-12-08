@@ -20,6 +20,7 @@ FileDescriptorName=varlink
 # Same permissions as systemd-journalctl.socket for io.systemd.JournalAccess
 SocketGroup=systemd-journal
 SocketMode=0664
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 RemoveOnStop=yes
