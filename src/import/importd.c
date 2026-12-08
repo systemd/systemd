@@ -34,6 +34,7 @@
 #include "os-util.h"
 #include "parse-util.h"
 #include "path-lookup.h"
+#include "path-util.h"
 #include "percent-util.h"
 #include "pidref.h"
 #include "process-util.h"
@@ -1931,17 +1932,58 @@ static int vl_method_pull(sd_varlink *link, sd_json_variant *parameters, sd_varl
         if (manager_find(m, tt, p.remote))
                 return sd_varlink_errorbo(link, "io.systemd.Import.AlreadyInProgress", SD_JSON_BUILD_PAIR_STRING("remote", p.remote));
 
+        /* If no image root is specified, pick the default one for the image class, and pass it to
+         * systemd-pull explicitly, so that polkit always sees the actual target. */
+        _cleanup_free_ char *image_root = NULL;
+        r = image_root_pick(m->runtime_scope, p.class, /* runtime= */ false, &image_root);
+        if (r < 0)
+                return r;
+
+        /* Pulling into the persistent or runtime image directory of the image class is the regular
+         * case. Any other image root requires a separate, stricter privilege, since it allows replacing
+         * arbitrary directories. */
+        bool custom_root = false;
+        if (p.image_root && !path_equal(p.image_root, image_root)) {
+                _cleanup_free_ char *runtime_image_root = NULL;
+                r = image_root_pick(m->runtime_scope, p.class, /* runtime= */ true, &runtime_image_root);
+                if (r < 0)
+                        return r;
+
+                custom_root = !path_equal(p.image_root, runtime_image_root);
+
+                r = free_and_strdup(&image_root, p.image_root);
+                if (r < 0)
+                        return r;
+        }
+
         if (m->runtime_scope != RUNTIME_SCOPE_USER) {
+                /* The details array is NULL terminated, hence only add the optional fields if they are
+                 * actually set, so that they never truncate the list. */
+                const char *details[6 * 2 + 1];
+                size_t n = 0;
+
+                details[n++] = "remote";
+                details[n++] = p.remote;
+                if (p.local) {
+                        details[n++] = "local";
+                        details[n++] = p.local;
+                }
+                details[n++] = "class";
+                details[n++] = image_class_to_string(p.class);
+                details[n++] = "type";
+                details[n++] = import_type_to_string(p.type);
+                details[n++] = "verify";
+                details[n++] = import_verify_to_string(p.verify);
+                details[n++] = "image_root";
+                details[n++] = image_root;
+                assert(n < ELEMENTSOF(details));
+                details[n] = NULL;
+
                 r = varlink_verify_polkit_async(
                                 link,
                                 m->system_bus,
-                                "org.freedesktop.import1.pull",
-                                (const char**) STRV_MAKE(
-                                                "remote", p.remote,
-                                                "local",  p.local,
-                                                "class",  image_class_to_string(p.class),
-                                                "type",   import_type_to_string(p.type),
-                                                "verify", import_verify_to_string(p.verify)),
+                                custom_root ? "org.freedesktop.import1.pull-custom-root" : "org.freedesktop.import1.pull",
+                                details,
                                 &m->polkit_registry);
                 if (r <= 0)
                         return r;
@@ -1968,11 +2010,7 @@ static int vl_method_pull(sd_varlink *link, sd_json_variant *parameters, sd_varl
                         return -ENOMEM;
         }
 
-        if (p.image_root) {
-                t->image_root = strdup(p.image_root);
-                if (!t->image_root)
-                        return -ENOMEM;
-        }
+        t->image_root = TAKE_PTR(image_root);
 
         r = transfer_start(t);
         if (r < 0)
