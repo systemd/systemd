@@ -2060,6 +2060,98 @@ TEST(manifest_uapi16_signed) {
         test_signed_one(tfd, ed25519_certificate, ed25519_private_key, ec_certificate);
 }
 
+static void unsigned_manifest(int tfd, char **ret_payload, char **ret_trailer) {
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *buf = NULL;
+        size_t size;
+
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        /* The trailer object is the last record, a signature covers everything in front of it */
+        const char *trailer = ASSERT_NOT_NULL(strrchr(buf, 0x1e));
+        *ret_payload = ASSERT_NOT_NULL(strndup(buf, trailer - buf));
+        *ret_trailer = ASSERT_NOT_NULL(strdup(trailer));
+}
+
+static char* record_format(sd_json_variant *v) {
+        _cleanup_free_ char *text = NULL;
+
+        ASSERT_OK(sd_json_variant_format(v, /* flags= */ 0, &text));
+        return ASSERT_NOT_NULL(strjoin("\x1e", text, "\n"));
+}
+
+static char* sign_with_signer(const char *payload, X509 *certificate, EVP_PKEY *private_key) {
+        _cleanup_(uapi16_signer_freep) Uapi16Signer *s = NULL;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+
+        /* Signs the payload as manifests are signed, and returns the signature object as a record */
+
+        ASSERT_OK(uapi16_signer_new(certificate, private_key, &s));
+        ASSERT_OK(uapi16_signer_feed(s, payload, strlen(payload)));
+        ASSERT_OK(uapi16_signer_finish(s, &v));
+        return record_format(v);
+}
+
+static int read_signed(const char *payload, const char *signatures, const char *trailer, X509 *certificate) {
+        _cleanup_free_ char *buf = ASSERT_NOT_NULL(strjoin(payload, signatures, trailer));
+        size_t n_objects;
+
+        return read_buffer(buf, strlen(buf), &certificate, 1, &n_objects);
+}
+
+TEST(manifest_uapi16_signed_empty_records) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        size_t n_objects;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        _cleanup_(X509_freep) X509 *certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &certificate, &private_key, &ui);
+
+        _cleanup_free_ char *payload = NULL, *trailer = NULL;
+        unsigned_manifest(tfd, &payload, &trailer);
+
+        _cleanup_free_ char *signature = sign_with_signer(payload, certificate, private_key);
+        ASSERT_OK(read_signed(payload, signature, trailer, certificate));
+
+        /* The signature covers everything up to the record separator of the first signature object, empty
+         * records right in front of it included. So a signature over them verifies, and inserting them into
+         * a signed manifest breaks its signature. */
+        FOREACH_STRING(empty, "\x1e", "\x1e \n", "\x1e\n\x1e\t\r\n") {
+                _cleanup_free_ char *signed_part = ASSERT_NOT_NULL(strjoin(payload, empty)),
+                        *signature_empty = sign_with_signer(signed_part, certificate, private_key);
+
+                ASSERT_OK(read_signed(signed_part, signature_empty, trailer, certificate));
+                ASSERT_ERROR(read_signed(signed_part, signature, trailer, certificate), EBADMSG);
+        }
+
+        /* Nothing may follow the trailer object: no other record, not even an empty one, and no whitespace
+         * after the newline that ends its record, whether we verify or not */
+        _cleanup_free_ char *manifest = ASSERT_NOT_NULL(strjoin(payload, signature, trailer));
+        ASSERT_TRUE(endswith(manifest, "}\n"));
+
+        FOREACH_STRING(junk, "\x1e", "\x1e\n", "\x1e \n", "\n", " ", "\t\n") {
+                _cleanup_free_ char *appended = ASSERT_NOT_NULL(strjoin(manifest, junk));
+
+                ASSERT_ERROR(read_buffer(appended, strlen(appended), &certificate, 1, &n_objects), EBADMSG);
+                ASSERT_ERROR(read_buffer(appended, strlen(appended), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects), EBADMSG);
+        }
+
+        /* … but whitespace in front of that newline is fine, and so is leaving out the newline */
+        _cleanup_free_ char *no_newline = ASSERT_NOT_NULL(strndup(manifest, strlen(manifest) - 1));
+        ASSERT_OK(read_buffer(no_newline, strlen(no_newline), &certificate, 1, &n_objects));
+
+        _cleanup_free_ char *whitespace = ASSERT_NOT_NULL(strjoin(no_newline, " \t\r\n"));
+        ASSERT_OK(read_buffer(whitespace, strlen(whitespace), &certificate, 1, &n_objects));
+}
+
 TEST(uapi16_load_voa_certificates) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int rfd = -EBADF;
