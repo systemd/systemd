@@ -196,6 +196,23 @@ static inline int setsockopt_int(int fd, int level, int optname, int value) {
 
 int getsockopt_int(int fd, int level, int optname, int *ret);
 
+typedef enum XSocketFlags {
+        XSOCKET_ACCEPT_FD0 = 1 << 0, /* AF_UNIX: accept fds on ret[0] of a pair */
+        XSOCKET_ACCEPT_FD1 = 1 << 1, /* AF_UNIX: accept fds on ret[1] of a pair */
+        /* AF_UNIX: accept fds on the socket, or on both ends of a pair. xsocket_full() takes only this. */
+        XSOCKET_ACCEPT_FD  = XSOCKET_ACCEPT_FD0|XSOCKET_ACCEPT_FD1,
+} XSocketFlags;
+
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags);
+static inline int xsocket(int family, int type, int protocol) {
+        return xsocket_full(family, type, protocol, /* flags= */ 0);
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]);
+static inline int xsocketpair(int family, int type, int protocol, int ret[static 2]) {
+        return xsocketpair_full(family, type, protocol, /* flags= */ 0, ret);
+}
+
 int socket_bind_to_ifname(int fd, const char *ifname);
 int socket_bind_to_ifindex(int fd, int ifindex);
 
