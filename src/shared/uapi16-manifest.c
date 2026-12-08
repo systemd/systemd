@@ -1777,7 +1777,8 @@ static int uapi16_manifest_next_record(
                 FILE *f,
                 struct iovec *buffer,
                 sd_json_variant **ret,
-                size_t *ret_bytes) {
+                size_t *ret_bytes,
+                size_t *ret_skipped) {
 
         int r;
 
@@ -1785,11 +1786,13 @@ static int uapi16_manifest_next_record(
         assert(buffer);
         assert(ret);
         assert(ret_bytes);
+        assert(ret_skipped);
 
         /* Extracts the next record from the stream. The bytes read from the stream are collected in
          * 'buffer', and the size of the record (including its record separator) is returned in 'ret_bytes',
          * so that the caller can pass the record's raw bytes to the signature verifier before consuming
-         * them from the buffer. */
+         * them from the buffer. Empty records in front of the record are skipped, but are included in
+         * 'ret_bytes' too, and their size is returned in 'ret_skipped'. */
 
         bool eof = false;
 
@@ -1803,8 +1806,16 @@ static int uapi16_manifest_next_record(
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse JSON-SEQ record: %m");
                         if (r > 0) {
+                                size_t n = buffer->iov_len - l;
+
+                                /* json_seq_extract() splits records at their record separators, hence the
+                                 * record itself starts at the last one of what it consumed. */
+                                const char *start = memrchr(buffer->iov_base, 0x1E, n);
+                                assert(start);
+
                                 *ret = TAKE_PTR(v);
-                                *ret_bytes = buffer->iov_len - l;
+                                *ret_bytes = n;
+                                *ret_skipped = start - (const char*) buffer->iov_base;
                                 return 1;
                         }
                 }
@@ -1812,6 +1823,7 @@ static int uapi16_manifest_next_record(
                 if (eof) {
                         *ret = NULL;
                         *ret_bytes = 0;
+                        *ret_skipped = 0;
                         return 0;
                 }
 
@@ -1925,8 +1937,8 @@ int uapi16_manifest_read(
         size_t n_objects = 0;
         for (;; n_objects++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
-                size_t bytes = 0;
-                r = uapi16_manifest_next_record(f, &buffer, &v, &bytes);
+                size_t bytes = 0, skipped = 0;
+                r = uapi16_manifest_next_record(f, &buffer, &v, &bytes, &skipped);
                 if (r < 0)
                         return r;
                 if (r == 0)
@@ -1953,6 +1965,14 @@ int uapi16_manifest_read(
                         if (streq(mt, UAPI16_TRAILER_MEDIA_TYPE))
                                 trailer_seen = true;
                         else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                                /* The signed part ends right before the record separator of the first
+                                 * signature object, hence empty records in front of it are signed too. */
+                                if (!signature_seen && verifier) {
+                                        r = uapi16_signature_verifier_feed(verifier, buffer.iov_base, skipped);
+                                        if (r < 0)
+                                                return r;
+                                }
+
                                 _cleanup_(uapi16_signature_done) Uapi16Signature sig = UAPI16_SIGNATURE_NULL;
                                 r = dispatch_uapi16_signature_object(v, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, &sig);
                                 if (r < 0)
