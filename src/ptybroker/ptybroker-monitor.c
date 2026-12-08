@@ -13,6 +13,7 @@
 #include "ptybroker.h"
 #include "ptybroker-monitor.h"
 #include "ptybroker-pty.h"
+#include "time-util.h"
 
 /* Upper bound on how much of an incomplete ANSI sequence we may hold back on the input stream, in order to
  * filter out CSI 48 size reports. The parser aborts sequences that grow beyond ANSI_SEQ_STRING_MAX (which
@@ -22,6 +23,9 @@
 /* Similar, for the output stream: we hold back incomplete sequences, in order to filter out the payload's
  * CSI 2048/48 requests */
 #define OUTPUT_HOLD_MAX INPUT_HOLD_MAX
+
+/* How long we wait for a monitor whose pty is gone to make progress reading the remaining output */
+#define MONITOR_DRAIN_TIMEOUT_USEC (30 * USEC_PER_SEC)
 
 PseudoTTYMonitor* pseudo_tty_monitor_free(PseudoTTYMonitor *monitor) {
         if (!monitor)
@@ -42,8 +46,12 @@ PseudoTTYMonitor* pseudo_tty_monitor_free(PseudoTTYMonitor *monitor) {
                         (void) pseudo_tty_set_events(monitor->pty);
         }
 
+        if (monitor->manager)
+                LIST_REMOVE(monitors, monitor->manager->draining_monitors, monitor);
+
         sd_event_source_disable_unref(monitor->io_event_source);
         sd_event_source_disable_unref(monitor->disconnect_event_source);
+        sd_event_source_disable_unref(monitor->drain_timeout_event_source);
 
         if (monitor->link) {
                 /* If the link is still around here the connection never completed its upgrade: close it, so
@@ -60,6 +68,69 @@ PseudoTTYMonitor* pseudo_tty_monitor_free(PseudoTTYMonitor *monitor) {
         ansi_seq_parser_done(&monitor->input_parser);
 
         return mfree(monitor);
+}
+
+static void pseudo_tty_monitor_finish_draining(PseudoTTYMonitor *monitor) {
+        Manager *m = ASSERT_PTR(ASSERT_PTR(monitor)->manager);
+
+        pseudo_tty_monitor_free(monitor);
+
+        /* This might have been the last thing keeping us busy */
+        manager_schedule_idle_check(m);
+}
+
+static int on_drain_timeout(sd_event_source *s, uint64_t usec, void *userdata) {
+        PseudoTTYMonitor *monitor = ASSERT_PTR(userdata);
+
+        log_notice("Timed out flushing remaining output to monitor, dropping %zu bytes.", monitor->buffer.iov_len);
+        pseudo_tty_monitor_finish_draining(monitor);
+        return 0;
+}
+
+void pseudo_tty_monitor_drain_and_free(PseudoTTYMonitor *_monitor) {
+        _cleanup_(pseudo_tty_monitor_freep) PseudoTTYMonitor *monitor = ASSERT_PTR(TAKE_PTR(_monitor));
+        PseudoTTY *pty = ASSERT_PTR(monitor->pty);
+        Manager *m = ASSERT_PTR(pty->manager);
+        int r;
+
+        /* Called when the pty goes away. The client learns that the output ended when we close the
+         * connection, hence we must not close it while output we couldn't write yet is still queued for it.
+         * In that case, detach the monitor from the pty and keep it around until the output is flushed, the
+         * client goes away, or it stops reading for a while. Otherwise, free it right away. */
+
+        r = pseudo_tty_monitor_flush(monitor);
+        if (r <= 0)
+                return;
+
+        /* Once the event loop finished, i.e. when we are shutting down, we cannot wait for the client */
+        if (sd_event_get_state(m->event) == SD_EVENT_FINISHED)
+                return;
+
+        LIST_REMOVE(monitors, pty->monitors, monitor);
+        pty->n_monitors--;
+        monitor->pty = NULL;
+
+        LIST_PREPEND(monitors, m->draining_monitors, monitor);
+        monitor->manager = m;
+
+        r = sd_event_source_set_io_events(monitor->io_event_source, EPOLLOUT);
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to adjust I/O event mask for draining monitor socket, dropping monitor: %m");
+
+        r = sd_event_add_time_relative(
+                        m->event,
+                        &monitor->drain_timeout_event_source,
+                        CLOCK_MONOTONIC,
+                        MONITOR_DRAIN_TIMEOUT_USEC,
+                        /* accuracy= */ 0,
+                        on_drain_timeout,
+                        monitor);
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to arm drain timeout for monitor, dropping monitor: %m");
+
+        (void) sd_event_source_set_description(monitor->drain_timeout_event_source, "monitor-drain-timeout");
+
+        TAKE_PTR(monitor);
 }
 
 void pseudo_tty_monitor_disconnect(PseudoTTYMonitor *monitor) {
@@ -118,25 +189,28 @@ static int pseudo_tty_monitor_write(PseudoTTYMonitor *monitor, int fd) {
         assert(monitor);
         assert(fd >= 0);
 
+        /* Returns > 0 if there's still output left to write, 0 if everything was written. */
+
         if (monitor->buffer.iov_len <= 0)
                 return 0;
 
         ssize_t n = write(fd, monitor->buffer.iov_base, monitor->buffer.iov_len);
         if (n < 0) {
                 if (ERRNO_IS_TRANSIENT(errno))
-                        return 0;
+                        return 1;
 
                 return log_error_errno(errno, "Failed to write to monitor socket: %m");
         }
 
         assert_se(iovec_consume(&monitor->buffer, n));
-        return n > 0;
+        return monitor->buffer.iov_len > 0;
 }
 
 int pseudo_tty_monitor_flush(PseudoTTYMonitor *monitor) {
         assert(monitor);
 
-        /* Writes out as much of the buffered output as the connection takes right now, without blocking */
+        /* Writes out as much of the buffered output as the connection takes right now, without blocking.
+         * Returns > 0 if there's still output left to write to the connection, 0 otherwise. */
 
         if (!monitor->io_event_source) /* The connection upgrade hasn't completed yet */
                 return 0;
@@ -574,6 +648,17 @@ static int on_monitor_io(sd_event_source *s, int fd, uint32_t revents, void *use
 
         assert(s);
         assert(fd >= 0);
+
+        if (!monitor->pty) {
+                /* The pty is gone already, we are just flushing out the remaining output */
+                r = pseudo_tty_monitor_write(monitor, fd);
+                if (r <= 0 || (revents & (EPOLLHUP|EPOLLERR)))
+                        pseudo_tty_monitor_finish_draining(monitor);
+                else
+                        /* The connection was writable, i.e. the client is still reading, give it more time */
+                        (void) sd_event_source_set_time_relative(monitor->drain_timeout_event_source, MONITOR_DRAIN_TIMEOUT_USEC);
+                return 0;
+        }
 
         r = 0;
         RET_GATHER(r, pseudo_tty_monitor_write(monitor, fd));
