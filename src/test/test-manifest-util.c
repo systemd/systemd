@@ -1766,6 +1766,111 @@ static const char test_rsa1024_certificate[] =
         "6Z3VeP7yQb1+n527BzFK6w4inooTWOaN9jYbM3rXampaitQiIxA=\n"
         "-----END CERTIFICATE-----\n";
 
+/* The private key of test_rsa1024_certificate */
+static const char test_rsa1024_private_key[] =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBANzo/mCKbeLaIMhn\n"
+        "N/328v4KFlVrJ2Dvz0E4ceNx/k9xjfwidq51OegYKhDwAy5Gg+InZarJI7CCKeQf\n"
+        "SA7m4fDba2KA40hKEwq2HHUGL7flCN3jJ3emerSBsyjPann5jDlZ1VO7mEeir5CH\n"
+        "HZTl/opoBGtLg2QCylW0pdEOSR23AgMBAAECgYEAraYIr2KhVj0Yn+9jOCMyhzbu\n"
+        "r153qd9YD3CLNbqZqWEdtyBwIlrLlgHIr1+7YFjVuqQ1araJc2od+9ALGIus9e3J\n"
+        "wKDoFyd9rzwBN2kcgE5cRMA3sY4LbPEs0fXv5DQJeE6wJfZ2xU3eGTW5Nk8xuvDc\n"
+        "GwkZS6bNLQAEs8134GECQQDzrktiDoH50Nsm+5K5CRAQgbBjyYcQXm936H68OtXx\n"
+        "eXaA29zh90PLjyFVF3A8w3mK5zTawm7B+VlU2j1N7HflAkEA6BQAd4pBGQkBS9JU\n"
+        "7BxAsUNH/dgY1E07iK4BbAxjO1k0YtJIZ1nBhsQCaGBdvye8CMoQ/E+N3uqb0vnQ\n"
+        "DGTtawJBAO4/nxyEKrhhZ6O5nD6libtZ0Wf/BbsPWdTWz/KhY8Pwidh7Hn8gDnzb\n"
+        "uC9F90qxpAgW/ipUp42niZvYtM+XP7ECQAg55UZXdTVA93XLj80Kt1RRMTUTOtYT\n"
+        "or+Wg2BkFARfhhbWo1BegxiWzAsNF2WWL/kTyIRZAYtcP4e76R73WN8CQBFuTKZY\n"
+        "TQj3ZfImI7UOMQ4RlYWsZ2x0FXAhpN9vC2mi7OM8sTJPio83TfCnZNyMvBQQoo1A\n"
+        "/x1ocr/g7IYIOaQ=\n"
+        "-----END PRIVATE KEY-----\n";
+
+/* Certificates for the key of test_ec_certificate, the first four of which the certificate checks refuse */
+static const char test_ec_critical_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIByDCCAW2gAwIBAgIUSSMRC7OBkKMejB12F82BFKrPxUowCgYIKoZIzj0EAwIw\n"
+        "LjEsMCoGA1UEAwwjc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgY3JpdGljYWww\n"
+        "IBcNMjYxMjA4MTI1NjQxWhgPMjEyNjExMTQxMjU2NDFaMC4xLDAqBgNVBAMMI3N5\n"
+        "c3RlbWQgdGVzdC1tYW5pZmVzdC11dGlsIGNyaXRpY2FsMFkwEwYHKoZIzj0CAQYI\n"
+        "KoZIzj0DAQcDQgAEwHgSG+enFXMDxKY5h7TICD9npg7rpVLLNDAFGoYszbsLHQlA\n"
+        "A6j9KdmbZ7GAWDVtdWq2f7gw43k90JOsUxHRqqNnMGUwHQYDVR0OBBYEFOS6qnXK\n"
+        "agStyWcbtRVVw5qKsk7DMB8GA1UdIwQYMBaAFOS6qnXKagStyWcbtRVVw5qKsk7D\n"
+        "MA8GA1UdEwEB/wQFMAMBAf8wEgYJKwYBBAGGjR8BAQH/BAIFADAKBggqhkjOPQQD\n"
+        "AgNJADBGAiEAwlkV1mYD1yX5YHL0hiOSGCSgdpwYde7djDdm4gtXxnUCIQDB58of\n"
+        "sr6qkPb6x2AQ5zDDAtcIq4To9i1VYJWlLti0ZA==\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_invalid_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBvTCCAWOgAwIBAgIUD2zH97kVMr21nXstHY7RFsOzZUYwCgYIKoZIzj0EAwIw\n"
+        "LTErMCkGA1UEAwwic3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgaW52YWxpZDAg\n"
+        "Fw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowLTErMCkGA1UEAwwic3lz\n"
+        "dGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgaW52YWxpZDBZMBMGByqGSM49AgEGCCqG\n"
+        "SM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQwBRqGLM27Cx0JQAOo\n"
+        "/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjXzBdMB0GA1UdDgQWBBTkuqp1ymoE\n"
+        "rclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErclnG7UVVcOairJOwzAP\n"
+        "BgNVHRMBAf8EBTADAQH/MAoGA1UdDwQDAQH/MAoGCCqGSM49BAMCA0gAMEUCIGmp\n"
+        "8/om9cvgCichAUFc6fd3ThtVfED6JjrqsTzImH6qAiEA8gLowHMTNj+2jyyev9XT\n"
+        "7xVL/BIOjFU160G/vPyCwvU=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_server_auth_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBzzCCAXSgAwIBAgIUJqAM0cOyOxashIzMzeNU/rVfkbgwCgYIKoZIzj0EAwIw\n"
+        "MTEvMC0GA1UEAwwmc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgc2VydmVyLWF1\n"
+        "dGgwIBcNMjYxMjA4MTI1NjQxWhgPMjEyNjExMTQxMjU2NDFaMDExLzAtBgNVBAMM\n"
+        "JnN5c3RlbWQgdGVzdC1tYW5pZmVzdC11dGlsIHNlcnZlci1hdXRoMFkwEwYHKoZI\n"
+        "zj0CAQYIKoZIzj0DAQcDQgAEwHgSG+enFXMDxKY5h7TICD9npg7rpVLLNDAFGoYs\n"
+        "zbsLHQlAA6j9KdmbZ7GAWDVtdWq2f7gw43k90JOsUxHRqqNoMGYwHQYDVR0OBBYE\n"
+        "FOS6qnXKagStyWcbtRVVw5qKsk7DMB8GA1UdIwQYMBaAFOS6qnXKagStyWcbtRVV\n"
+        "w5qKsk7DMA8GA1UdEwEB/wQFMAMBAf8wEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYI\n"
+        "KoZIzj0EAwIDSQAwRgIhAPGzbIwo2M52Z9191WaitUJBvSApTXcNTatdy3t2+BWP\n"
+        "AiEAxSMYqrxcmEaetv0gWc+RwW5CqTpoG22eLK3e+BcPEZw=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_key_cert_sign_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBzDCCAXOgAwIBAgIUEYUJlv/1Czg1WE9yMGvpqu22fsYwCgYIKoZIzj0EAwIw\n"
+        "MzExMC8GA1UEAwwoc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwga2V5LWNlcnQt\n"
+        "c2lnbjAgFw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowMzExMC8GA1UE\n"
+        "Awwoc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwga2V5LWNlcnQtc2lnbjBZMBMG\n"
+        "ByqGSM49AgEGCCqGSM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQw\n"
+        "BRqGLM27Cx0JQAOo/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjYzBhMB0GA1Ud\n"
+        "DgQWBBTkuqp1ymoErclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErcln\n"
+        "G7UVVcOairJOwzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggq\n"
+        "hkjOPQQDAgNHADBEAiAeAaCsY+oVQokpqSyHkWEUKhowN9F6YzcAmwwOhg6hWgIg\n"
+        "RsAggJZwhfvOFKxS8TzcrAWQ4v7A+S3J8hks6ZruHe8=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_code_signing_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIB4TCCAYagAwIBAgIUCR1S97D/Z5+Ji4ckRhmCWyfvff8wCgYIKoZIzj0EAwIw\n"
+        "MjEwMC4GA1UEAwwnc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgY29kZS1zaWdu\n"
+        "aW5nMCAXDTI2MTIwODEyNTY0MVoYDzIxMjYxMTE0MTI1NjQxWjAyMTAwLgYDVQQD\n"
+        "DCdzeXN0ZW1kIHRlc3QtbWFuaWZlc3QtdXRpbCBjb2RlLXNpZ25pbmcwWTATBgcq\n"
+        "hkjOPQIBBggqhkjOPQMBBwNCAATAeBIb56cVcwPEpjmHtMgIP2emDuulUss0MAUa\n"
+        "hizNuwsdCUADqP0p2ZtnsYBYNW11arZ/uDDjeT3Qk6xTEdGqo3gwdjAdBgNVHQ4E\n"
+        "FgQU5LqqdcpqBK3JZxu1FVXDmoqyTsMwHwYDVR0jBBgwFoAU5LqqdcpqBK3JZxu1\n"
+        "FVXDmoqyTsMwDwYDVR0TAQH/BAUwAwEB/zATBgNVHSUEDDAKBggrBgEFBQcDAzAO\n"
+        "BgNVHQ8BAf8EBAMCB4AwCgYIKoZIzj0EAwIDSQAwRgIhAJnPx2dUYvtvD1OAh9R6\n"
+        "fQWDUKx0KkJYL6ybF7Onu+vwAiEAueXJeZCh2coTeoDpq3xUuNEwNHb170rcMukw\n"
+        "r5Rt9tM=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_any_eku_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBwjCCAWigAwIBAgIUZeTSKJQxoWcu0sK9gjmgKvHsqcEwCgYIKoZIzj0EAwIw\n"
+        "LTErMCkGA1UEAwwic3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgYW55LWVrdTAg\n"
+        "Fw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowLTErMCkGA1UEAwwic3lz\n"
+        "dGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgYW55LWVrdTBZMBMGByqGSM49AgEGCCqG\n"
+        "SM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQwBRqGLM27Cx0JQAOo\n"
+        "/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjZDBiMB0GA1UdDgQWBBTkuqp1ymoE\n"
+        "rclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErclnG7UVVcOairJOwzAP\n"
+        "BgNVHRMBAf8EBTADAQH/MA8GA1UdJQQIMAYGBFUdJQAwCgYIKoZIzj0EAwIDSAAw\n"
+        "RQIhAI53xAwF/tPGbChRvrEyHOXNkScZMCsW4dJVcbbChymIAiBAZwrzF23ozcwE\n"
+        "kORCSTdK2TrLT+2GCXk9cV3Cq3B4iA==\n"
+        "-----END CERTIFICATE-----\n";
+
 static const char test_ed25519_private_key[] =
         "-----BEGIN PRIVATE KEY-----\n"
         "MC4CAQAwBQYDK2VwBCIEIGpz8IMVIuc/uA5D3DrtHeHjGit8aQ2+ef7nv0HNpp3a\n"
@@ -2758,6 +2863,67 @@ TEST(uapi16_load_voa_certificates) {
         ASSERT_OK_ERRNO(symlinkat("/dev/null", rfd, "run/voa/foo/manifest/default/x509/a-certificate.pem"));
         ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
         ASSERT_EQ(n_certificates, 3U);
+}
+
+TEST(uapi16_certificate_checks) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        /* A signed manifest, to set up the verifier with each certificate */
+        _cleanup_(X509_freep) X509 *ec_certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *ec_private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ec_ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &ec_certificate, &ec_private_key, &ec_ui);
+
+        _cleanup_(manifest_context_done) ManifestContext ec;
+        _cleanup_free_ char *signed_buf = NULL;
+        size_t signed_size;
+        context_init(&ec, MANIFEST_FORMAT_UAPI16);
+        ec.certificate = ec_certificate;
+        ec.private_key = ec_private_key;
+        ASSERT_OK(generate(&ec, tfd, &signed_buf, &signed_size));
+
+        /* We neither sign with nor verify against a certificate that the VOA hierarchy doesn't give us */
+        static const struct {
+                const char *private_key;
+                const char *certificate;
+                bool refused;
+        } table[] = {
+                { test_ec_private_key,      test_ec_critical_extension_certificate, true  },
+                { test_ec_private_key,      test_ec_invalid_extension_certificate,  true  },
+                { test_ec_private_key,      test_ec_server_auth_certificate,        true  },
+                { test_ec_private_key,      test_ec_key_cert_sign_certificate,      true  },
+                { test_rsa1024_private_key, test_rsa1024_certificate,               true  },
+                { test_ec_private_key,      test_ec_code_signing_certificate,       false },
+                { test_ec_private_key,      test_ec_any_eku_certificate,            false },
+        };
+
+        FOREACH_ELEMENT(i, table) {
+                _cleanup_(X509_freep) X509 *certificate = NULL;
+                _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+                _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+                load_key_pair(tfd, t, i->private_key, i->certificate, &certificate, &private_key, &ui);
+
+                _cleanup_(manifest_context_done) ManifestContext c;
+                _cleanup_free_ char *buf = NULL;
+                size_t size, n_objects;
+
+                context_init(&c, MANIFEST_FORMAT_UAPI16);
+                c.certificate = certificate;
+                c.private_key = private_key;
+                if (i->refused) {
+                        ASSERT_ERROR(generate(&c, tfd, &buf, &size), EKEYREJECTED);
+                        ASSERT_ERROR(read_buffer(signed_buf, signed_size, &certificate, 1, &n_objects), EKEYREJECTED);
+                } else {
+                        ASSERT_OK(generate(&c, tfd, &buf, &size));
+                        ASSERT_OK(read_buffer(buf, size, &certificate, 1, &n_objects));
+                }
+        }
 }
 #endif
 
