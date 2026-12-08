@@ -467,7 +467,8 @@ int parse_acl(
                 if (!a_acl)
                         return -errno;
 
-                if (want_mask) {
+                /* Conditional entries must be resolved before calculating the mask. */
+                if (want_mask && strv_isempty(e)) {
                         r = calc_acl_mask_if_needed(&a_acl);
                         if (r < 0)
                                 return r;
