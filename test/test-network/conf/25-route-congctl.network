@@ -16,3 +16,8 @@ TCPRetransmissionTimeoutSec=300s
 Destination=149.10.124.66
 TCPCongestionControlAlgorithm=dctcp
 TCPRetransmissionTimeoutSec=300s
+
+[Route]
+Destination=149.10.124.67
+TCPRetransmissionTimeoutSec=300s
+TCPRetransmissionTimeoutSec=
