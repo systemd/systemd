@@ -115,6 +115,9 @@ bool image_is_host(const Image *i);
 
 int image_to_json(const Image *i, sd_json_variant **ret);
 
+DECLARE_STRING_TABLE_LOOKUP_TO_STRING(image_root, ImageClass);
+DECLARE_STRING_TABLE_LOOKUP_TO_STRING(image_root_runtime, ImageClass);
+
 int image_root_pick(RuntimeScope scope, ImageClass c, bool runtime, char **ret);
 
 extern const struct hash_ops image_hash_ops;

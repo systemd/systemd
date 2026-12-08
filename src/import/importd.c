@@ -34,6 +34,7 @@
 #include "os-util.h"
 #include "parse-util.h"
 #include "path-lookup.h"
+#include "path-util.h"
 #include "percent-util.h"
 #include "pidref.h"
 #include "process-util.h"
@@ -1065,30 +1066,64 @@ static int method_export_tar_or_raw(sd_bus_message *msg, void *userdata, sd_bus_
         return 1;
 }
 
+/* remote, local, class, type, verify, force and image_root key/value pairs, plus the NULL terminator */
+#define PULL_POLKIT_DETAILS_MAX (7 * 2 + 1)
+
+static void pull_polkit_details(
+                const char *remote,
+                const char *local,
+                ImageClass class,
+                ImportType type,
+                ImportVerify verify,
+                bool force,
+                const char *image_root,
+                const char *ret_details[static PULL_POLKIT_DETAILS_MAX]) {
+
+        size_t n = 0;
+
+        assert(remote);
+        assert(class >= 0);
+        assert(type >= 0);
+        assert(image_root);
+        assert(ret_details);
+
+        /* The details array is NULL terminated, hence only add the optional fields if they are actually
+         * set, so that they never truncate the list. Note that "local" is only set if the caller specified
+         * a local image name explicitly. If not, systemd-pull derives one from the URL or OCI reference. */
+        ret_details[n++] = "remote";
+        ret_details[n++] = remote;
+        if (local) {
+                ret_details[n++] = "local";
+                ret_details[n++] = local;
+        }
+        ret_details[n++] = "class";
+        ret_details[n++] = image_class_to_string(class);
+        ret_details[n++] = "type";
+        ret_details[n++] = import_type_to_string(type);
+        if (verify >= 0) {
+                ret_details[n++] = "verify";
+                ret_details[n++] = import_verify_to_string(verify);
+        }
+        ret_details[n++] = "force";
+        ret_details[n++] = yes_no(force);
+        ret_details[n++] = "image_root";
+        ret_details[n++] = image_root;
+        assert(n < PULL_POLKIT_DETAILS_MAX);
+        ret_details[n] = NULL;
+}
+
 static int method_pull_tar_or_raw_or_oci(sd_bus_message *msg, void *userdata, sd_bus_error *error) {
         _cleanup_(transfer_unrefp) Transfer *t = NULL;
         ImageClass class = _IMAGE_CLASS_INVALID;
         const char *remote, *local, *verify;
         Manager *m = ASSERT_PTR(userdata);
         TransferType type;
+        ImportType import_type;
         uint64_t flags;
         ImportVerify v;
         int r;
 
         assert(msg);
-
-        if (m->runtime_scope != RUNTIME_SCOPE_USER) {
-                r = bus_verify_polkit_async(
-                                msg,
-                                "org.freedesktop.import1.pull",
-                                /* details= */ NULL,
-                                &m->polkit_registry,
-                                error);
-                if (r < 0)
-                        return r;
-                if (r == 0)
-                        return 1; /* Will call us back */
-        }
 
         if (streq(sd_bus_message_get_member(msg), "PullOci")) {
                 const char *sclass;
@@ -1140,6 +1175,12 @@ static int method_pull_tar_or_raw_or_oci(sd_bus_message *msg, void *userdata, sd
                 streq(sd_bus_message_get_member(msg), "PullOci") ? TRANSFER_PULL_OCI : _TRANSFER_TYPE_INVALID;
         assert(type >= 0);
 
+        import_type =
+                type == TRANSFER_PULL_TAR ? IMPORT_TAR :
+                type == TRANSFER_PULL_RAW ? IMPORT_RAW :
+                type == TRANSFER_PULL_OCI ? IMPORT_OCI : _IMPORT_TYPE_INVALID;
+        assert(import_type >= 0);
+
         if (type == TRANSFER_PULL_OCI) {
                 r = oci_ref_valid(remote);
                 if (r < 0)
@@ -1168,6 +1209,30 @@ static int method_pull_tar_or_raw_or_oci(sd_bus_message *msg, void *userdata, sd
                                                  "Unknown verification mode %s", verify);
         }
 
+        /* These methods do not allow picking the image root, hence it is always the default one of the
+         * image class. In system scope pass it to polkit nonetheless, so that the details match the ones of
+         * the Varlink Pull() method, and to systemd-pull explicitly, so that what polkit sees is guaranteed
+         * to be what is used. */
+        const char *image_root = NULL;
+        if (m->runtime_scope != RUNTIME_SCOPE_USER) {
+                image_root = image_root_to_string(class);
+
+                const char *details[PULL_POLKIT_DETAILS_MAX];
+                pull_polkit_details(remote, local, class, import_type, v, FLAGS_SET(flags, IMPORT_FORCE),
+                                    image_root, details);
+
+                r = bus_verify_polkit_async(
+                                msg,
+                                "org.freedesktop.import1.pull",
+                                details,
+                                &m->polkit_registry,
+                                error);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return 1; /* Will call us back */
+        }
+
         if (class == IMAGE_MACHINE) {
                 r = image_setup_pool(m->runtime_scope, class, m->use_btrfs_subvol, m->use_btrfs_quota);
                 if (r < 0)
@@ -1194,6 +1259,12 @@ static int method_pull_tar_or_raw_or_oci(sd_bus_message *msg, void *userdata, sd
         if (local) {
                 t->local = strdup(local);
                 if (!t->local)
+                        return -ENOMEM;
+        }
+
+        if (image_root) {
+                t->image_root = strdup(image_root);
+                if (!t->image_root)
                         return -ENOMEM;
         }
 
@@ -1909,13 +1980,25 @@ static int vl_method_pull(sd_varlink *link, sd_json_variant *parameters, sd_varl
                 return r;
 
         if (p.type == IMPORT_OCI) {
+                /* OCI pulls do not support verification modes, hence suppress the default, so that it is
+                 * neither shown to polkit nor passed to systemd-pull, the same as the D-Bus PullOci()
+                 * method does it. */
+                p.verify = _IMPORT_VERIFY_INVALID;
+
                 r = oci_ref_valid(p.remote);
                 if (r < 0)
                         return r;
                 if (r == 0)
                         return sd_varlink_error_invalid_parameter_name(link, "remote");
-        } else if (!http_url_is_valid(p.remote) && !file_url_is_valid(p.remote) && !provider_url_is_valid(p.remote))
-                return sd_varlink_error_invalid_parameter_name(link, "remote");
+        } else {
+                if (!http_url_is_valid(p.remote) && !file_url_is_valid(p.remote) && !provider_url_is_valid(p.remote))
+                        return sd_varlink_error_invalid_parameter_name(link, "remote");
+
+                /* An explicit null selects the default too. Make sure it is set here, so that polkit sees
+                 * the verification mode systemd-pull actually uses. */
+                if (p.verify < 0)
+                        p.verify = IMPORT_VERIFY_SIGNATURE;
+        }
 
         if (p.local && !image_name_is_valid(p.local))
                 return sd_varlink_error_invalid_parameter_name(link, "local");
@@ -1931,17 +2014,34 @@ static int vl_method_pull(sd_varlink *link, sd_json_variant *parameters, sd_varl
         if (manager_find(m, tt, p.remote))
                 return sd_varlink_errorbo(link, "io.systemd.Import.AlreadyInProgress", SD_JSON_BUILD_PAIR_STRING("remote", p.remote));
 
+        /* If no image root is specified, pick the default one for the image class, and pass it to
+         * systemd-pull explicitly, so that polkit always sees the actual target. A specified one is
+         * simplified, so that polkit sees it in canonical form (e.g. without trailing slash). */
+        _cleanup_free_ char *image_root = NULL;
+        if (p.image_root)
+                r = path_simplify_alloc(p.image_root, &image_root);
+        else
+                r = image_root_pick(m->runtime_scope, p.class, /* runtime= */ false, &image_root);
+        if (r < 0)
+                return r;
+
         if (m->runtime_scope != RUNTIME_SCOPE_USER) {
+                /* Pulling into the persistent or runtime image directory of the image class is the
+                 * regular case. Any other image root requires a separate, stricter privilege, since it
+                 * allows replacing arbitrary directories. */
+                bool custom_root =
+                        !path_equal(image_root, image_root_to_string(p.class)) &&
+                        !path_equal(image_root, image_root_runtime_to_string(p.class));
+
+                const char *details[PULL_POLKIT_DETAILS_MAX];
+                pull_polkit_details(p.remote, p.local, p.class, p.type, p.verify, p.force,
+                                    image_root, details);
+
                 r = varlink_verify_polkit_async(
                                 link,
                                 m->system_bus,
-                                "org.freedesktop.import1.pull",
-                                (const char**) STRV_MAKE(
-                                                "remote", p.remote,
-                                                "local",  p.local,
-                                                "class",  image_class_to_string(p.class),
-                                                "type",   import_type_to_string(p.type),
-                                                "verify", import_verify_to_string(p.verify)),
+                                custom_root ? "org.freedesktop.import1.pull-custom-root" : "org.freedesktop.import1.pull",
+                                details,
                                 &m->polkit_registry);
                 if (r <= 0)
                         return r;
@@ -1968,11 +2068,7 @@ static int vl_method_pull(sd_varlink *link, sd_json_variant *parameters, sd_varl
                         return -ENOMEM;
         }
 
-        if (p.image_root) {
-                t->image_root = strdup(p.image_root);
-                if (!t->image_root)
-                        return -ENOMEM;
-        }
+        t->image_root = TAKE_PTR(image_root);
 
         r = transfer_start(t);
         if (r < 0)
