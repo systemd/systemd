@@ -16,5 +16,6 @@ StopWhenUnneeded=yes
 Service=systemd-journald@%i.service
 ListenStream=/run/systemd/journal.%i/io.systemd.journal
 SocketMode=0666
+AcceptFileDescriptors=no
 XAttrEntryPoint=user.varlink=entrypoint
 XAttrListen=user.varlink=listen
