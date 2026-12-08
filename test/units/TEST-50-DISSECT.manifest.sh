@@ -196,6 +196,35 @@ grep -F '\2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  a\nb
 (cd "$WORK/escape" && sha256sum -c "$WORK/escape.sums")
 systemd-manifest verify --format=sha256sums "$WORK/escape" "$WORK/escape.sums"
 
+# What we log of a manifest is escaped: a name of a list manifest, and an extended attribute name we refuse
+printf 'missing\033]0;PWNED\007\n' >"$WORK/escape.list"
+(! systemd-manifest verify --format=list "$ROOT" "$WORK/escape.list" 2>"$WORK/escape-list.log")
+(! grep -F $'\e' "$WORK/escape-list.log")
+grep -F 'missing\x1b]0;PWNED\x07: Listed in manifest, but missing in tree.' "$WORK/escape-list.log" >/dev/null
+python3 - "$WORK/Uapi16Manifest" "$WORK/escape-xattr.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+o = json.loads(records[2])
+o['extendedAttributes'] = {'user': {'\x1b]0;PWNED\x07': {'text': 'x'}}}
+records[2] = json.dumps(o).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records))
+EOF
+(! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/escape-xattr.manifest" 2>"$WORK/escape-xattr.log")
+(! grep -F $'\e' "$WORK/escape-xattr.log")
+grep -F "Invalid extended attribute name '\x1b]0;PWNED\x07', refusing." "$WORK/escape-xattr.log" >/dev/null
+# … and so is a name with CSI, U+009B, which names can have, in the error about the order of the files
+python3 - "$WORK/Uapi16Manifest" "$WORK/escape-order.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+first, second = json.loads(records[2]), json.loads(records[3])
+first['name'], second['name'] = 'b\u009b2J', 'a'
+records[2], records[3] = json.dumps(first).encode() + b'\n', json.dumps(second).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records))
+EOF
+(! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/escape-order.manifest" 2>"$WORK/escape-order.log")
+(! grep -F $'\xc2\x9b' "$WORK/escape-order.log")
+grep -F "file object 'a' does not sort after 'b\xc2\x9b2J'" "$WORK/escape-order.log" >/dev/null
+
 : "Signing"
 if [[ -f /usr/share/mkosi.key && -f /usr/share/mkosi.crt ]] && command -v openssl >/dev/null; then
     # We sign if (and only if) a private key is specified, which requires a certificate, but not the other way round
@@ -230,6 +259,38 @@ EOF
     systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Signed"
     systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" <"$WORK/Signed"
     systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/Signed"
+
+    # … and so is an unknown feature, validity and media type at debug level, and the mechanism of a
+    # signature object we don't support in the error that refuses a manifest without another one
+    # Made with --field=, so that the manifest lists its features, which the unknown one joins
+    systemd-manifest make --field=size,hash "$ROOT" >"$WORK/Minimal"
+    python3 - "$WORK/Minimal" "$WORK/Escapes" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+evil = '\x1b]0;PWNED\x07\x1b[2J'
+root = json.loads(records[1])
+root['features'] = root.get('features', []) + [evil]
+root['validity'] = evil
+records[1] = json.dumps(root).encode() + b'\n'
+other = json.dumps({'mediaType': evil}).encode() + b'\n'
+signature = json.dumps({'mediaType': 'application/vnd.uapi.16.signature', 'mechanism': evil}).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records[:2] + [other] + records[2:-1] + [signature] + records[-1:]))
+EOF
+    (! SYSTEMD_LOG_LEVEL=debug systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Escapes" 2>"$WORK/escapes.log")
+    (! grep -F $'\e' "$WORK/escapes.log")
+    grep -F "Ignoring unknown feature '\x1b]0;PWNED\x07\x1b[2J'." "$WORK/escapes.log" >/dev/null
+    grep -F "mechanisms (e.g. '\x1b]0;PWNED\x07\x1b[2J')" "$WORK/escapes.log" >/dev/null
+
+    # … and a newline in a mechanism doesn't make a line of its own
+    python3 - "$WORK/Minimal" "$WORK/escape-newline.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+signature = json.dumps({'mediaType': 'application/vnd.uapi.16.signature', 'mechanism': 'x\nManifest signature verified successfully.'}).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records[:-1] + [signature] + records[-1:]))
+EOF
+    (! systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/escape-newline.manifest" 2>"$WORK/escape-newline.log")
+    (! grep -x 'Manifest signature verified successfully.*' "$WORK/escape-newline.log")
+    grep -F "(e.g. 'x\x0aManifest signature verified successfully.')" "$WORK/escape-newline.log" >/dev/null
 
     # Up to 16 signature objects are taken, a 17th is refused, whether signatures are verified or not
     repeat_signature() {
