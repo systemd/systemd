@@ -1847,6 +1847,21 @@ static int uapi16_manifest_next_record(
         }
 }
 
+static bool uapi16_record_has_data_after_object(const char *record, size_t size) {
+        assert(record || size == 0);
+
+        /* The record was parsed as JSON already, hence only JSON whitespace follows the object in it, i.e.
+         * WHITESPACE, and no NUL bytes. The first newline after the object ends the record, anything after
+         * that is more data. */
+
+        size_t n = size;
+        while (n > 0 && strchr(WHITESPACE, record[n-1]))
+                n--;
+
+        const char *nl = memchr(record + n, '\n', size - n);
+        return nl && nl != record + size - 1;
+}
+
 typedef struct Uapi16Placement {
         char **dirs;          /* The directories still open, i.e. whose entries may still follow */
         size_t n_dirs;
@@ -1944,9 +1959,6 @@ int uapi16_manifest_read(
                 if (r == 0)
                         break;
 
-                if (trailer_seen)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
-
                 const char *mt = NULL;
                 r = uapi16_object_media_type(v, &mt);
                 if (r < 0)
@@ -1962,9 +1974,17 @@ int uapi16_manifest_read(
                          * refused. The trailer object ends the manifest. Other objects of unknown media type
                          * are skipped, as the specification requires. */
 
-                        if (streq(mt, UAPI16_TRAILER_MEDIA_TYPE))
+                        if (streq(mt, UAPI16_TRAILER_MEDIA_TYPE)) {
+                                /* Nothing may follow the trailer object, not even an empty record or more
+                                 * whitespace than the newline that ends its record. A record that isn't
+                                 * followed by another one is only handed out once the stream ended, hence
+                                 * anything after it is still in the buffer. */
+                                if (bytes < buffer.iov_len ||
+                                    uapi16_record_has_data_after_object((const char*) buffer.iov_base + skipped, bytes - skipped))
+                                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
+
                                 trailer_seen = true;
-                        else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                        } else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
                                 /* The signed part ends right before the record separator of the first
                                  * signature object, hence empty records in front of it are signed too. */
                                 if (!signature_seen && verifier) {
