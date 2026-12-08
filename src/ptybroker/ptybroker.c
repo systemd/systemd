@@ -450,6 +450,22 @@ static const char* polkit_action_from_backend_type(BackendType type) {
         }
 }
 
+static uid_t pty_good_user(const PseudoTTY *pty) {
+        assert(pty);
+
+        /* Restrict the owner shortcut to PTYs whose backend runs as the same UID and primary GID as the
+         * owner. A run0 shell may run as another user (a root shell) or with another primary group (run0 -g),
+         * in which case owner_uid/owner_gid are only the authorization identity, so management takes the
+         * normal polkit check. Invalid credentials disable the shortcut. Note owner_gid is the caller's
+         * effective GID at connect time, so a caller running under newgrp/sg loses the shortcut for its own
+         * shell and falls through to polkit, which is the safe direction. */
+        if (!uid_is_valid(pty->backend_uid) || !gid_is_valid(pty->backend_gid) ||
+            pty->backend_uid != pty->owner_uid || pty->backend_gid != pty->owner_gid)
+                return UID_INVALID;
+
+        return pty->owner_uid;
+}
+
 static int vl_method_acquire_pty(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
         int r;
@@ -576,6 +592,8 @@ static int vl_method_acquire_pty(sd_varlink *link, sd_json_variant *parameters, 
                         return r;
         }
         _cleanup_free_ char *our_user = NULL, *joined_command_line = NULL, *escaped_working_directory = NULL, *joined_environment = NULL;
+        uid_t shell_backend_uid = UID_INVALID;
+        gid_t shell_backend_gid = GID_INVALID;
         if (p.backend_type == BACKEND_SHELL) {
                 /* For the shell backend always include the user the shell will run as and the command line
                  * it will execute in the polkit details, so that the authentication question can show
@@ -591,6 +609,40 @@ static int vl_method_acquire_pty(sd_varlink *link, sd_json_variant *parameters, 
                                         return log_oom();
 
                                 shell_user = our_user;
+                        }
+                }
+
+                /* Resolve the shell's execution credentials for the owner-management checks. Resolution
+                 * failure only disables the shortcut; the service manager reports any actual bad-user or
+                 * bad-group failure when starting the shell. */
+                r = get_user_creds(
+                                shell_user,
+                                USER_CREDS_ALLOW_MISSING,
+                                /* ret_username= */ NULL,
+                                &shell_backend_uid,
+                                &shell_backend_gid,
+                                /* ret_home= */ NULL,
+                                /* ret_shell= */ NULL);
+                if (r < 0) {
+                        log_debug_errno(r,
+                                        "Failed to resolve shell user '%s', disabling owner shortcut: %m",
+                                        shell_user);
+                        shell_backend_uid = UID_INVALID;
+                        shell_backend_gid = GID_INVALID;
+                }
+
+                if (p.group) {
+                        r = get_group_creds(
+                                        p.group,
+                                        USER_CREDS_ALLOW_MISSING,
+                                        /* ret_name= */ NULL,
+                                        &shell_backend_gid);
+                        if (r < 0) {
+                                log_debug_errno(r,
+                                                "Failed to resolve shell group '%s', disabling owner shortcut: %m",
+                                                p.group);
+                                shell_backend_uid = UID_INVALID;
+                                shell_backend_gid = GID_INVALID;
                         }
                 }
 
@@ -763,6 +815,10 @@ static int vl_method_acquire_pty(sd_varlink *link, sd_json_variant *parameters, 
         pty->owner_pidref = TAKE_PIDREF(peer_pidref);
         pty->owner_uid = uid;
         pty->owner_gid = gid;
+        /* Caller-controlled backends retain the existing owner shortcut. Shells use their resolved execution
+         * credentials, with any resolution failure disabling the shortcut. */
+        pty->backend_uid = p.backend_type == BACKEND_TAKE ? uid : shell_backend_uid;
+        pty->backend_gid = p.backend_type == BACKEND_TAKE ? gid : shell_backend_gid;
 
         /* Read back the settled terminal settings while the frontend fd is still open — for the
          * FRONTEND_TAKE case we close it below before handing it to the client, and would then no longer be
@@ -1104,6 +1160,8 @@ static int vl_method_enroll_pty(sd_varlink *link, sd_json_variant *parameters, s
         pty->owner_pidref = TAKE_PIDREF(peer_pidref);
         pty->owner_uid = uid;
         pty->owner_gid = gid;
+        pty->backend_uid = uid;
+        pty->backend_gid = gid;
 
         /* Apply any IPC-provided dimensions to the pty (merging them onto whatever is already in effect) and
          * read back the settled size. */
@@ -1230,15 +1288,15 @@ static int vl_method_monitor_pty(sd_varlink *link, sd_json_variant *parameters, 
         if (!pty)
                 return sd_varlink_error(link, "io.systemd.PTYBroker.NoSuchPty", /* parameters= */ NULL);
 
-        /* The owner of the pty may monitor it without further authentication. (Note that once the
-         * asynchronous polkit check completed the method call is dispatched again, and hence the lookup
-         * above is repeated.) */
+        /* The owner may monitor the PTY without further authentication when its backend uses the same
+         * credentials. (Note that once the asynchronous polkit check completed the method call is dispatched
+         * again, and hence the lookup above is repeated.) */
         r = varlink_verify_polkit_async_full(
                         link,
                         /* bus= */ NULL,
                         "io.systemd.PTYBroker.monitor-pty",
                         (const char**) STRV_MAKE("name", p.name),
-                        /* good_user= */ pty->owner_uid,
+                        /* good_user= */ pty_good_user(pty),
                         /* flags= */ 0,
                         &m->polkit_registry,
                         /* ret_admin= */ NULL);
@@ -1345,15 +1403,15 @@ static int vl_method_configure_pty(sd_varlink *link, sd_json_variant *parameters
         if (!pty)
                 return sd_varlink_error(link, "io.systemd.PTYBroker.NoSuchPty", /* parameters= */ NULL);
 
-        /* The owner of the pty may reconfigure it without further authentication. (Note that once the
-         * asynchronous polkit check completed the method call is dispatched again, and hence the lookup
-         * above is repeated.) */
+        /* The owner may reconfigure the PTY without further authentication when its backend uses the same
+         * credentials. (Note that once the asynchronous polkit check completed the method call is dispatched
+         * again, and hence the lookup above is repeated.) */
         r = varlink_verify_polkit_async_full(
                         link,
                         /* bus= */ NULL,
                         "io.systemd.PTYBroker.configure-pty",
                         (const char**) STRV_MAKE("name", p.name),
-                        /* good_user= */ pty->owner_uid,
+                        /* good_user= */ pty_good_user(pty),
                         /* flags= */ 0,
                         &m->polkit_registry,
                         /* ret_admin= */ NULL);
@@ -1485,15 +1543,15 @@ static int vl_method_hang_up_pty(sd_varlink *link, sd_json_variant *parameters, 
         if (!pty)
                 return sd_varlink_error(link, "io.systemd.PTYBroker.NoSuchPty", /* parameters= */ NULL);
 
-        /* The owner of the pty may hang it up without further authentication. (Note that once the
-         * asynchronous polkit check completed the method call is dispatched again, and hence the lookup
-         * above is repeated.) */
+        /* The owner may hang up the PTY without further authentication when its backend uses the same
+         * credentials. (Note that once the asynchronous polkit check completed the method call is dispatched
+         * again, and hence the lookup above is repeated.) */
         r = varlink_verify_polkit_async_full(
                         link,
                         /* bus= */ NULL,
                         "io.systemd.PTYBroker.hang-up-pty",
                         (const char**) STRV_MAKE("name", name),
-                        /* good_user= */ pty->owner_uid,
+                        /* good_user= */ pty_good_user(pty),
                         /* flags= */ 0,
                         &m->polkit_registry,
                         /* ret_admin= */ NULL);

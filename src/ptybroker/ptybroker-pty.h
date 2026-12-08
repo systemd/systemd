@@ -54,6 +54,12 @@ struct PseudoTTY {
         uid_t owner_uid;
         gid_t owner_gid;
 
+        /* Execution credentials of the backend. Caller-controlled backends (an fd the client already holds,
+         * or an enrolled PTY) take the owner's own credentials and so retain the owner-management shortcut;
+         * a shell takes its resolved user and primary group. Invalid credentials disable that shortcut. */
+        uid_t backend_uid;
+        gid_t backend_gid;
+
         /* A line-based buffer with the last few lines of output on this PTY */
         char **track_buffer;
         size_t track_buffer_next_line;
