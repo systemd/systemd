@@ -653,6 +653,8 @@ int pseudo_tty_new(PseudoTTY **ret) {
                 .owner_pidref = PIDREF_NULL,
                 .owner_uid = UID_INVALID,
                 .owner_gid = GID_INVALID,
+                .backend_uid = UID_INVALID,
+                .backend_gid = GID_INVALID,
         };
 
         *ret = TAKE_PTR(pty);
