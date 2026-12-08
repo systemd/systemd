@@ -762,6 +762,99 @@ TEST(x509_new_self_signed_no_digest) {
         }
 }
 
+/* A self-signed EC CA, and an RSA certificate it issued */
+static const char test_ec_ca_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBqDCCAU+gAwIBAgIUYQMzn/S6fYwm+D+1qR4/rP9fQiowCgYIKoZIzj0EAwIw\n"
+        "KTEnMCUGA1UEAwwec3lzdGVtZCB0ZXN0LWNyeXB0by11dGlsIEVDIENBMCAXDTI2\n"
+        "MTIwODExMTYxNVoYDzIxMjYxMTE0MTExNjE1WjApMScwJQYDVQQDDB5zeXN0ZW1k\n"
+        "IHRlc3QtY3J5cHRvLXV0aWwgRUMgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC\n"
+        "AAQ0dzq1o/+QLKsrwMtiVGFug1Ezs1gcefoUAq7hhaU3XlxGGd3ove/xOXXeMNAx\n"
+        "Z9tPv/rjZvvDz2zXDhrPmUaNo1MwUTAdBgNVHQ4EFgQUJWFdtF8zVJsPTUBOKqy+\n"
+        "nweka+QwHwYDVR0jBBgwFoAUJWFdtF8zVJsPTUBOKqy+nweka+QwDwYDVR0TAQH/\n"
+        "BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiAW3Gmv8rtF5W58WyH9BxW+nhv/LpTs\n"
+        "kOTCIesCnfx4HgIgfmrOXzm/fHkQMHzSDrLgY0baKUlk2YDFAACpQBMTmbA=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_rsa_certificate_by_ec_ca[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIICZzCCAg2gAwIBAgIUS2fNKciQe0iJkX/JWqMa4PmOylAwCgYIKoZIzj0EAwIw\n"
+        "KTEnMCUGA1UEAwwec3lzdGVtZCB0ZXN0LWNyeXB0by11dGlsIEVDIENBMCAXDTI2\n"
+        "MTIwODExMTYxNVoYDzIxMjYxMTE0MTExNjE1WjAtMSswKQYDVQQDDCJzeXN0ZW1k\n"
+        "IHRlc3QtY3J5cHRvLXV0aWwgUlNBIGJ5IEVDMIIBIjANBgkqhkiG9w0BAQEFAAOC\n"
+        "AQ8AMIIBCgKCAQEA4L5OzqPP6eIU78GAePh1BjHGmBHNBtDJOaqzHib3nwCRVe8H\n"
+        "ycU4rzGGhOaosR61oiJW+cdEd0mhq/j1iCWPNNPsKjII7sYW2BrT9Q7pJW6/K1mf\n"
+        "fgukKbUqmyQt2XqVWTaor3eeC9Z3jr8TSV6eycKEd1JnSFqNymVxaJGAXKyp2DIp\n"
+        "WCzvGTTswZqGygezywfeR3k8GnaDifV2OTd6vBvF3Pz7U6QrsF2DRZCe3DsJfNuA\n"
+        "h7nrzRpyx5+jEC4JGw/Dgax7iyLVwJXU3EJRrG4fQLKteCAyNVYeFZqTZ8WWknx4\n"
+        "xvDEv3uOIWjKlIYAJViQjx9+x8wNqrFmt7G7cQIDAQABo0IwQDAdBgNVHQ4EFgQU\n"
+        "2yf2TR3vq8FI06LBI0lCtgHe0LkwHwYDVR0jBBgwFoAUJWFdtF8zVJsPTUBOKqy+\n"
+        "nweka+QwCgYIKoZIzj0EAwIDSAAwRQIgEQ99N9rgUYjsOWOsbdZ8XaFkluvGKf2w\n"
+        "gd97BSnjCawCIQDvhsA3t/AQCz4nZz06yrJvHiBVEiKBSBq4M4zzER4mrQ==\n"
+        "-----END CERTIFICATE-----\n";
+
+TEST(pkcs7_new_out_of_band) {
+        struct {
+                const char *pem;
+                int algorithm;
+        } certificates[] = {
+                { test_rsa_certificate_by_ec_ca, NID_rsaEncryption     },
+                { test_ec_ca_certificate,        NID_ecdsa_with_SHA256 },
+        };
+
+        /* With an "out-of-band" signer the signature algorithm comes from the key of the certificate, not from
+         * the certificate's own signature, which its issuer made */
+        FOREACH_ELEMENT(c, certificates) {
+                _cleanup_(X509_freep) X509 *certificate = NULL;
+                ASSERT_OK(openssl_load_x509_certificate_from_pem(&IOVEC_MAKE_STRING(c->pem), &certificate, /* ret_more= */ NULL));
+
+                _cleanup_(PKCS7_freep) PKCS7 *p7 = NULL;
+                PKCS7_SIGNER_INFO *si = NULL;
+                ASSERT_OK(pkcs7_new(certificate, /* private_key= */ NULL, "SHA256", &p7, &si));
+
+                const ASN1_OBJECT *algorithm = NULL;
+                sym_X509_ALGOR_get0(&algorithm, /* pptype= */ NULL, /* ppval= */ NULL, si->digest_enc_alg);
+                ASSERT_EQ(sym_OBJ_obj2nid(algorithm), c->algorithm);
+
+                /* The key only picks the algorithm, the signature is made elsewhere */
+                ASSERT_NULL(si->pkey);
+        }
+
+        /* Keys that sign the data itself get their own algorithm, without parameters, while other keys that
+         * PKCS7_SIGNER_INFO_set() doesn't know are refused. OpenSSL supports ML-DSA since 3.5. */
+        FOREACH_STRING(algorithm, "ED25519", "ML-DSA-65", "RSA-PSS") {
+                sym_ERR_clear_error();
+                _cleanup_(EVP_PKEY_CTX_freep) EVP_PKEY_CTX *ctx = sym_EVP_PKEY_CTX_new_from_name(
+                                /* libctx= */ NULL, algorithm, /* propquery= */ NULL);
+                if (!ctx) {
+                        (void) log_openssl_errors(LOG_DEBUG, "%s is not supported by libcrypto, skipping", algorithm);
+                        continue;
+                }
+
+                _cleanup_(EVP_PKEY_freep) EVP_PKEY *key = NULL;
+                ASSERT_OK_POSITIVE(sym_EVP_PKEY_keygen_init(ctx));
+                ASSERT_OK_POSITIVE(sym_EVP_PKEY_keygen(ctx, &key));
+
+                _cleanup_(X509_freep) X509 *certificate = NULL;
+                ASSERT_OK(x509_new_self_signed(key, "systemd test", 30, &certificate));
+
+                _cleanup_(PKCS7_freep) PKCS7 *p7 = NULL;
+                PKCS7_SIGNER_INFO *si = NULL;
+                if (streq(algorithm, "RSA-PSS")) {
+                        ASSERT_ERROR(pkcs7_new(certificate, /* private_key= */ NULL, "SHA256", &p7, &si), EOPNOTSUPP);
+                        continue;
+                }
+                ASSERT_OK(pkcs7_new(certificate, /* private_key= */ NULL, "SHA256", &p7, &si));
+
+                const ASN1_OBJECT *object = NULL;
+                int parameter_type = 0;
+                sym_X509_ALGOR_get0(&object, &parameter_type, /* ppval= */ NULL, si->digest_enc_alg);
+                ASSERT_EQ(sym_OBJ_obj2nid(object), sym_OBJ_obj2nid(sym_OBJ_txt2obj(algorithm, /* no_name= */ 0)));
+                ASSERT_EQ(parameter_type, V_ASN1_UNDEF);
+                ASSERT_NULL(si->pkey);
+        }
+}
+
 TEST(openssl_ask_password_ui_nested) {
         OpenSSLAskPasswordUI *ui1 = NULL, *ui2 = NULL;
         AskPasswordRequest request = {
