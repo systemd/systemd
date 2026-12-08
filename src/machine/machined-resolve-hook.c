@@ -31,6 +31,11 @@ static int manager_make_machine_array(Manager *m, sd_json_variant **ret) {
                         continue;
                 if (!machine->started)
                         continue;
+                /* Only expose machines via DNS whose names are single-label, so that clients that register
+                 * a machine cannot hijack (or shadow) names within the global DNS namespace, e.g. by
+                 * registering a machine called "www.example.com". */
+                if (!dns_name_is_single_label(machine->name))
+                        continue;
 
                 r = sd_json_variant_append_arrayb(&array, SD_JSON_BUILD_STRING(machine->name));
                 if (r < 0)
@@ -59,7 +64,9 @@ int manager_notify_hook_filters(Manager *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to generate JSON array with machine names: %m");
 
-        r = varlink_many_notifybo(m->query_filter_subscriptions, SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array));
+        r = varlink_many_notifybo(m->query_filter_subscriptions,
+                                SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("filterLabelsMax", 1));
         if (r < 0)
                 return log_error_errno(r, "Failed to notify filter subscribers: %m");
 
@@ -85,7 +92,9 @@ int vl_method_query_filter(
         if (flags & SD_VARLINK_METHOD_MORE) {
                 /* If 'more' is set, this is a subscription request, keep track of the link */
 
-                r = sd_varlink_notifybo(link, SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array));
+                r = sd_varlink_notifybo(link,
+                                SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("filterLabelsMax", 1));
                 if (r < 0)
                         return log_error_errno(r, "Failed to notify filter subscribers: %m");
 
@@ -95,7 +104,9 @@ int vl_method_query_filter(
 
                 sd_varlink_ref(link);
         } else {
-                r = sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array));
+                r = sd_varlink_replybo(link,
+                                SD_JSON_BUILD_PAIR_VARIANT("filterDomains", array),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("filterLabelsMax", 1));
                 if (r < 0)
                         return log_error_errno(r, "Failed to notify filter subscribers: %m");
         }
@@ -126,71 +137,58 @@ int vl_method_resolve_record(
 
         _cleanup_free_ struct local_address *addresses = NULL;
         Machine *addresses_machine = NULL;
-        bool found = false, nxdomain = false;
+        bool found = false;
         int n_addresses = -1;
 
         DnsResourceKey *key;
         DNS_QUESTION_FOREACH(key, p.question) {
-                Machine *machine = hashmap_get(m->machines, dns_resource_key_name(key));
-                if (machine) {
-                        /* We found a perfect match, yay! */
-                        found = true;
+                const char *name = dns_resource_key_name(key);
 
-                        if (!dns_resource_key_is_address(key))
+                /* Only answer for single-label names, see above. Note that we do not claim any names below a
+                 * machine name either, as those are multi-label names again. */
+                Machine *machine = dns_name_is_single_label(name) ? hashmap_get(m->machines, name) : NULL;
+                if (!machine)
+                        continue;
+
+                /* We found a perfect match, yay! */
+                found = true;
+
+                if (!dns_resource_key_is_address(key))
+                        continue;
+
+                if (addresses_machine != machine) {
+                        addresses = mfree(addresses);
+                        n_addresses = machine_get_addresses(machine, &addresses);
+                        if (n_addresses < 0)
+                                return n_addresses;
+
+                        addresses_machine = machine;
+                }
+
+                int family = dns_type_to_af(key->type);
+                FOREACH_ARRAY(address, addresses, n_addresses) {
+                        if (address->family != family)
                                 continue;
 
-                        if (addresses_machine != machine) {
-                                addresses = mfree(addresses);
-                                n_addresses = machine_get_addresses(machine, &addresses);
-                                if (n_addresses < 0)
-                                        return n_addresses;
-
-                                addresses_machine = machine;
-                        }
-
-                        int family = dns_type_to_af(key->type);
-                        FOREACH_ARRAY(address, addresses, n_addresses) {
-                                if (address->family != family)
-                                        continue;
-
-                                _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
-                                r = dns_resource_record_new_address(&rr, address->family, &address->address, machine->name);
-                                if (r < 0)
-                                        return r;
-
-                                r = dns_answer_add_extend(
-                                                &answer,
-                                                rr,
-                                                machine->n_netif == 1 ? machine->netif[0] : -1,
-                                                DNS_ANSWER_AUTHENTICATED,
-                                                /* rrsig= */ NULL);
-                                if (r < 0)
-                                        return r;
-                        }
-                }
-
-                /* So this is not a direct match? Then check if we find a prefix match */
-                const char *q = dns_resource_key_name(key);
-                while (!nxdomain) {
-                        r = dns_name_parent(&q);
+                        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+                        r = dns_resource_record_new_address(&rr, address->family, &address->address, machine->name);
                         if (r < 0)
                                 return r;
-                        if (r == 0)
-                                break;
 
-                        nxdomain = hashmap_contains(m->machines, q);
+                        r = dns_answer_add_extend(
+                                        &answer,
+                                        rr,
+                                        machine->n_netif == 1 ? machine->netif[0] : -1,
+                                        DNS_ANSWER_AUTHENTICATED,
+                                        /* rrsig= */ NULL);
+                        if (r < 0)
+                                return r;
                 }
         }
 
-        if (!found) {
-                /* If we found a prefix match we own the subtree, and thus return NXDOMAIN because we know
-                 * that we only expose the machine A/AAAA records on the primary name, but nothing below. */
-                if (nxdomain)
-                        return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_INTEGER("rcode", DNS_RCODE_NXDOMAIN));
-
-                /* Otherwise we return an empty response, which means: continue with the usual lookup */
+        if (!found)
+                /* Return an empty response, which means: continue with the usual lookup */
                 return sd_varlink_reply(link, /* parameters= */ NULL);
-        }
 
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *ja = NULL;
         r = dns_answer_to_json(answer, &ja);
