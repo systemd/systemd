@@ -94,6 +94,7 @@ static void radv_reset(sd_radv *ra) {
         ra->recv_event_source = sd_event_source_disable_unref(ra->recv_event_source);
 
         ra->ra_sent = 0;
+        ra->last_multicast_usec = 0;
 }
 
 static sd_radv *radv_free(sd_radv *ra) {
@@ -191,6 +192,43 @@ static int radv_send_router(sd_radv *ra, const struct in6_addr *dst) {
                           &adv.nd_ra_hdr, ra->options, time_now);
 }
 
+static int radv_timeout(sd_event_source *s, uint64_t usec, void *userdata);
+
+static int radv_schedule_multicast(sd_radv *ra) {
+        usec_t time_now, t, next;
+        int r;
+
+        assert(ra);
+
+        r = sd_event_now(ra->event, CLOCK_BOOTTIME, &time_now);
+        if (r < 0)
+                return r;
+
+        /* RFC 4861, Section 6.2.6: a multicast response to a solicitation is delayed by a random time of up
+         * to MAX_RA_DELAY_TIME. If a multicast RA was sent within the last MIN_DELAY_BETWEEN_RAS, the random
+         * delay counts from MIN_DELAY_BETWEEN_RAS after that one instead. If the next advertisement is
+         * already due before that, there is nothing to do. */
+        t = time_now;
+        if (ra->last_multicast_usec > 0)
+                t = MAX(t, usec_add(ra->last_multicast_usec, RADV_MIN_DELAY_BETWEEN_RAS_USEC));
+        t = usec_add(t, random_u64_range(RADV_MAX_RA_DELAY_TIME_USEC));
+
+        if (sd_event_source_get_enabled(ra->timeout_event_source, /* ret= */ NULL) > 0 &&
+            sd_event_source_get_time(ra->timeout_event_source, &next) >= 0 &&
+            next <= t)
+                return 0;
+
+        log_radv(ra, "Received Router Solicitation, sending Router Advertisement in %s.",
+                 FORMAT_TIMESPAN(usec_sub_unsigned(t, time_now), USEC_PER_MSEC));
+
+        return event_reset_time(
+                        ra->event, &ra->timeout_event_source,
+                        CLOCK_BOOTTIME,
+                        t, MSEC_PER_SEC,
+                        radv_timeout, ra,
+                        ra->event_priority, "radv-timeout", /* force_reset= */ true);
+}
+
 static int radv_process_packet(sd_radv *ra, ICMP6Packet *packet) {
         int r;
 
@@ -212,7 +250,7 @@ static int radv_process_packet(sd_radv *ra, ICMP6Packet *packet) {
         struct in6_addr src;
         r = sd_ndisc_router_solicit_get_sender_address(rs, &src);
         if (r == -ENODATA) /* null address is allowed */
-                return sd_radv_send(ra); /* When an unsolicited RA, we need to also update timer. */
+                return radv_schedule_multicast(ra); /* The reply is multicast, so it is rate limited. */
         if (r < 0)
                 return log_radv_errno(ra, r, "Failed to get sender address of RS, ignoring: %m");
         if (in6_addr_equal(&src, &ra->ipv6ll))
@@ -280,8 +318,10 @@ int sd_radv_send(sd_radv *ra) {
                  * fatal: log and reschedule so we try again instead of stopping the RA engine for good.
                  * Solicited RAs already behave this way, see radv_process_packet(). */
                 log_radv_errno(ra, r, "Unable to send Router Advertisement, will retry later: %m");
-        else
+        else {
                 ra->ra_sent++;
+                ra->last_multicast_usec = time_now;
+        }
 
         /* RFC 4861, Section 6.2.4, sending initial Router Advertisements */
         if (ra->ra_sent <= RADV_MAX_INITIAL_RTR_ADVERTISEMENTS)
