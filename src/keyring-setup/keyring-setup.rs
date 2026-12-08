@@ -231,13 +231,25 @@ impl Keyring {
 /// As the VOA specification requires, usage of each certificate is checked against its purpose. An artifact
 /// verifier whose extended key usage permits neither code signing nor any usage is not enrolled. A trust
 /// anchor that is not a CA certificate is still enrolled and only logged about at notice level, since a
-/// self-signed leaf certificate doubling as its own anchor is common.
+/// self-signed leaf certificate doubling as its own anchor is common. Whatever its purpose, a certificate
+/// with an invalid extension, a critical extension that is not understood or a key of less than 112 bits of
+/// security is not enrolled. These are the checks UAPI.16 manifests apply to artifact verifiers too.
 fn check_usage(path: &CStr, x: &X509, mode: VoaMode) -> Result<()> {
     let flags = x.extension_flags();
     if flags & sys::EXFLAG_INVALID != 0 {
         return Err(log_warning_errno!(
             SYNTHETIC_ERRNO(EKEYREJECTED),
             "'{}' carries an invalid X.509 extension, ignoring.",
+            display(path)
+        ));
+    }
+
+    // RFC 5280, section 4.2: "A certificate-using system MUST reject the certificate if it encounters a
+    // critical extension it does not recognize"
+    if flags & sys::EXFLAG_CRITICAL != 0 {
+        return Err(log_warning_errno!(
+            SYNTHETIC_ERRNO(EKEYREJECTED),
+            "'{}' carries a critical X.509 extension that is not understood, ignoring.",
             display(path)
         ));
     }
@@ -267,6 +279,15 @@ fn check_usage(path: &CStr, x: &X509, mode: VoaMode) -> Result<()> {
             "'{}' is not a CA certificate, but placed among the trust anchors.",
             display(path)
         );
+    }
+
+    // A key that libcrypto cannot read cannot be rated, but the kernel might still know it
+    if x.security_bits().is_some_and(|bits| bits < 112) {
+        return Err(log_warning_errno!(
+            SYNTHETIC_ERRNO(EKEYREJECTED),
+            "'{}' carries a key of less than 112 bits of security, ignoring.",
+            display(path)
+        ));
     }
 
     Ok(())

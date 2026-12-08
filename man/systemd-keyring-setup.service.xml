@@ -155,7 +155,8 @@
     An artifact verifier is ignored if it has an extended key usage extension that permits neither code signing
     nor any extended key usage, or a key usage extension that does not permit digital signatures. A trust anchor
     that is not a CA certificate is enrolled nonetheless, since self-signed certificates that act as their own
-    trust anchor are common, but a message is logged about it. Certificates with invalid extensions are
+    trust anchor are common, but a message is logged about it. Certificates with invalid extensions, with critical
+    extensions that OpenSSL does not understand, or with a key of less than 112 bits of security are
     ignored.</para>
   </refsect1>
 

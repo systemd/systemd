@@ -104,6 +104,18 @@ impl X509 {
         Some(unsafe { sym!(sym_X509_get_extended_key_usage)(self.as_ptr()) })
     }
 
+    /// `EVP_PKEY_get_security_bits()` of `X509_get0_pubkey()`, the security strength of the key in bits. `None`
+    /// where libcrypto cannot read the key.
+    pub fn security_bits(&self) -> Option<c_int> {
+        // SAFETY: we own a live certificate, so libcrypto is loaded; the key is owned by the certificate.
+        let key = unsafe { sym!(sym_X509_get0_pubkey)(self.as_ptr()) };
+        if key.is_null() {
+            return None;
+        }
+        // SAFETY: as above, the key lives as long as the certificate.
+        Some(unsafe { sym!(sym_EVP_PKEY_get_security_bits)(key) })
+    }
+
     /// `X509_get0_subject_key_id()`, `None` without a subject key identifier.
     pub fn subject_key_id(&self) -> Option<Asn1String<'_>> {
         // SAFETY: we own a live certificate, so libcrypto is loaded; the identifier is owned by it.

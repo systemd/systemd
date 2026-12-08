@@ -2399,9 +2399,8 @@ static int uapi16_check_certificate_usage(X509 *cert, const char *path) {
         assert(cert);
         assert(path);
 
-        /* The checks keyring-setup's check_usage() applies to artifact verifiers, and that the certificate has
-         * no critical extension we don't understand, which RFC 5280, section 4.2 requires, and a key of at least
-         * 112 bits of security, as fsmanifest and erofs-utils check too. */
+        /* Same checks as keyring-setup's check_usage() applies to artifact verifiers, so that both
+         * consumers of the VOA hierarchy trust the same certificates. */
 
         uint32_t flags = sym_X509_get_extension_flags(cert);
         if (FLAGS_SET(flags, EXFLAG_INVALID))
