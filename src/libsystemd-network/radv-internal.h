@@ -58,7 +58,7 @@
 #define RADV_MAX_INITIAL_RTR_ADVERT_INTERVAL_USEC (16 * USEC_PER_SEC)
 #define RADV_MAX_INITIAL_RTR_ADVERTISEMENTS       3
 #define RADV_MAX_FINAL_RTR_ADVERTISEMENTS         3
-#define RADV_MIN_DELAY_BETWEEN_RAS                3
+#define RADV_MIN_DELAY_BETWEEN_RAS_USEC           (3 * USEC_PER_SEC)
 #define RADV_MAX_RA_DELAY_TIME_USEC               (500 * USEC_PER_MSEC)
 /* From RFC 8781 section 4.1
  * By default, the value of the Scaled Lifetime field SHOULD be set to the lesser of 3 x MaxRtrAdvInterval */
@@ -98,6 +98,7 @@ struct sd_radv {
 
         int fd;
         unsigned ra_sent;
+        usec_t last_multicast_usec; /* when the last multicast RA was sent */
         sd_event_source *recv_event_source;
         sd_event_source *timeout_event_source;
 };
