@@ -372,7 +372,8 @@ static int json_dispatch_features(const char *name, sd_json_variant *variant, sd
                 /* The specification requires ignoring unknown values, to allow future extensions */
                 ManifestField k = manifest_field_from_uapi16_feature(s);
                 if (k < 0) {
-                        json_log(e, flags|SD_JSON_DEBUG, 0, "Ignoring unknown feature '%s'.", s);
+                        _cleanup_free_ char *escaped = uapi16_escape(s);
+                        json_log(e, flags|SD_JSON_DEBUG, 0, "Ignoring unknown feature '%s'.", strna(escaped));
                         continue;
                 }
 
@@ -407,7 +408,8 @@ static int json_dispatch_order(const char *name, sd_json_variant *variant, sd_js
          * apart from an absent field, so that the field can still be refused where it is not permitted */
         *o = uapi16_order_from_string(sd_json_variant_string(variant));
         if (*o < 0) {
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown order '%s', ignoring.", sd_json_variant_string(variant));
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown order '%s', ignoring.", strna(escaped));
                 *o = _UAPI16_ORDER_UNKNOWN;
         }
 
@@ -604,7 +606,8 @@ static int json_dispatch_validity(const char *name, sd_json_variant *variant, sd
         /* The specification requires unknown values to be treated like "good", to allow future extensions */
         *v = uapi16_validity_from_string(sd_json_variant_string(variant));
         if (*v < 0) {
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown validity '%s', treating as 'good'.", sd_json_variant_string(variant));
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown validity '%s', treating as 'good'.", strna(escaped));
                 *v = UAPI16_GOOD;
         }
 
@@ -689,7 +692,8 @@ static int json_dispatch_extended_attributes(const char *name, sd_json_variant *
         sd_json_variant *nv;
         JSON_VARIANT_OBJECT_FOREACH(ns, nv, variant) {
                 if (!streq(ns, "user")) {
-                        json_log(nv, flags|SD_JSON_DEBUG, 0, "Ignoring unknown extended attribute namespace '%s'.", ns);
+                        _cleanup_free_ char *escaped = uapi16_escape(ns);
+                        json_log(nv, flags|SD_JSON_DEBUG, 0, "Ignoring unknown extended attribute namespace '%s'.", strna(escaped));
                         continue;
                 }
 
@@ -711,11 +715,17 @@ static int json_dispatch_extended_attributes(const char *name, sd_json_variant *
                 const char *k;
                 sd_json_variant *e;
                 JSON_VARIANT_OBJECT_FOREACH(k, e, nv) {
+                        /* A valid name can have the control characters of C1 still, hence escape it for every
+                         * message about it, the ones of json_dispatch_xattr_value() included */
+                        _cleanup_free_ char *escaped = uapi16_escape(k);
+                        if (!escaped)
+                                return json_log_oom(nv, flags);
+
                         if (!uapi16_xattr_name_is_valid(k))
-                                return json_log(nv, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid extended attribute name '%s', refusing.", k);
+                                return json_log(nv, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid extended attribute name '%s', refusing.", escaped);
 
                         _cleanup_(iovec_done) struct iovec value = {};
-                        r = json_dispatch_xattr_value(e, flags, k, &value);
+                        r = json_dispatch_xattr_value(e, flags, escaped, &value);
                         if (r < 0)
                                 return r;
 
@@ -846,8 +856,10 @@ static int json_dispatch_http_headers(const char *name, sd_json_variant *variant
         const char *k;
         sd_json_variant *e;
         JSON_VARIANT_OBJECT_FOREACH(k, e, variant) {
-                if (!http_field_name_is_valid(k))
-                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid HTTP field name in JSON field '%s': %s", strna(name), k);
+                if (!http_field_name_is_valid(k)) {
+                        _cleanup_free_ char *escaped = uapi16_escape(k);
+                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid HTTP field name in JSON field '%s': %s", strna(name), strna(escaped));
+                }
 
                 /* HTTP field names are case-insensitive, hence refuse duplicates regardless of case */
                 STRV_FOREACH_PAIR(a, b, l)
@@ -1218,8 +1230,10 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
         if (object.valid_since_usec == USEC_INFINITY)
                 object.valid_since_usec = 0;
 
-        if (object.media_type && !streq(object.media_type, UAPI16_MANIFEST_MEDIA_TYPE))
-                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Manifest object has unexpected media type '%s', refusing.", object.media_type);
+        if (object.media_type && !streq(object.media_type, UAPI16_MANIFEST_MEDIA_TYPE)) {
+                _cleanup_free_ char *escaped = uapi16_escape(object.media_type);
+                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Manifest object has unexpected media type '%s', refusing.", strna(escaped));
+        }
 
         if (!root) {
                 if (!object.media_type)
@@ -1365,8 +1379,10 @@ static int json_dispatch_signature_mechanism(const char *name, sd_json_variant *
         /* Unknown or unsupported mechanisms (such as "openpgp") are not an error: we just cannot verify with
          * them, hence store as invalid */
         *m = uapi16_signature_mechanism_from_string(sd_json_variant_string(variant));
-        if (*m < 0)
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unsupported signature mechanism '%s', ignoring.", sd_json_variant_string(variant));
+        if (*m < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unsupported signature mechanism '%s', ignoring.", strna(escaped));
+        }
 
         return 0;
 }
@@ -1391,14 +1407,211 @@ int dispatch_uapi16_signature_object(sd_json_variant *v, sd_json_dispatch_flags_
         if (r < 0)
                 return r;
 
-        if (!streq_ptr(o.media_type, UAPI16_SIGNATURE_MEDIA_TYPE))
-                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Signature object has unexpected media type '%s', refusing.", strnull(o.media_type));
+        if (!streq_ptr(o.media_type, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                _cleanup_free_ char *escaped = o.media_type ? uapi16_escape(o.media_type) : NULL;
+                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Signature object has unexpected media type '%s', refusing.", strnull(escaped));
+        }
 
         *ret = TAKE_STRUCT(o);
         return 0;
 }
 
+static Uapi16Digest uapi16_digests_no_weaker_than(int strength) {
+        /* The security strength of a digest in a signature is that of its collision resistance, i.e. half
+         * of its size in bits (NIST SP 800-57 Part 1) */
+        return (strength <= 128 ? UAPI16_DIGEST_SHA256 : 0) |
+               (strength <= 192 ? UAPI16_DIGEST_SHA384 : 0) |
+               (strength <= 256 ? UAPI16_DIGEST_SHA512 : 0);
+}
+
+Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size) {
+        /* Returns the digests a signature by a key of the type may be made with:
+         *
+         * - Ed25519 keys take SHA-512, as RFC 8419 requires. ML-DSA keys take SHA-512 and SLH-DSA keys of the
+         *   SHA-2 parameter sets the digest of their set, the digests RFC 9882 and RFC 9814, section 4 make
+         *   mandatory to support. Those RFCs allow others too, taking only these is our choice.
+         *
+         * - RSA (rsaEncryption) and EC keys take the digests that are no weaker than the key: RSA keys rated
+         *   by the size of their modulus, in the steps of NIST SP 800-57 Part 1, EC keys as OpenSSL rates
+         *   them.
+         *
+         * Everything else takes none: Ed448 and SLH-DSA with SHAKE want SHAKE digests, which we don't do,
+         * and other key types (RSA-PSS, DSA, SM2 and others) aren't used for manifests. fsmanifest and
+         * erofs-utils use the same table. */
+
+        switch (type) {
+
+        case UAPI16_KEY_RSA:
+                return uapi16_digests_no_weaker_than(size >= 15360 ? 256 : size >= 7680 ? 192 : size >= 3072 ? 128 : 112);
+
+        case UAPI16_KEY_EC:
+                return uapi16_digests_no_weaker_than(size);
+
+        case UAPI16_KEY_ED25519:
+        case UAPI16_KEY_ML_DSA:
+        case UAPI16_KEY_SLH_DSA_SHA2_192_256:
+                return UAPI16_DIGEST_SHA512;
+
+        case UAPI16_KEY_SLH_DSA_SHA2_128:
+                return UAPI16_DIGEST_SHA256;
+
+        default:
+                return 0;
+        }
+}
+
+Uapi16Digest uapi16_digest_from_nid(int nid) {
 #if HAVE_OPENSSL
+        /* OpenSSL takes RSA signature algorithms in place of their digest, as some signers put those there */
+        switch (nid) {
+
+        case NID_sha256:
+        case NID_sha256WithRSAEncryption:
+                return UAPI16_DIGEST_SHA256;
+
+        case NID_sha384:
+        case NID_sha384WithRSAEncryption:
+                return UAPI16_DIGEST_SHA384;
+
+        case NID_sha512:
+        case NID_sha512WithRSAEncryption:
+                return UAPI16_DIGEST_SHA512;
+
+        default:
+                return 0;
+        }
+#else
+        return 0;
+#endif
+}
+
+bool uapi16_openssl_cms_supports_ed25519(unsigned long version) {
+        /* OpenSSL only supports signature schemes without an explicit signing digest in CMS since 3.5 */
+        return version >= 0x30500000UL;
+}
+
+#if HAVE_OPENSSL
+static Uapi16KeyType uapi16_key_type(EVP_PKEY *key, int *ret_size) {
+        assert(key);
+        assert(ret_size);
+
+        /* The size is the one uapi16_digests_for_key_type() rates the key by */
+
+        switch (sym_EVP_PKEY_get_base_id(key)) {
+
+        case EVP_PKEY_RSA:
+                *ret_size = sym_EVP_PKEY_get_bits(key);
+                return UAPI16_KEY_RSA;
+
+        case EVP_PKEY_EC:
+                *ret_size = sym_EVP_PKEY_get_security_bits(key);
+                return UAPI16_KEY_EC;
+
+        case EVP_PKEY_ED25519:
+                return UAPI16_KEY_ED25519;
+        }
+
+        /* OpenSSL only knows these by their names */
+        static const struct {
+                const char *name;
+                Uapi16KeyType type;
+        } table[] = {
+                { "ML-DSA-44",         UAPI16_KEY_ML_DSA               },
+                { "ML-DSA-65",         UAPI16_KEY_ML_DSA               },
+                { "ML-DSA-87",         UAPI16_KEY_ML_DSA               },
+                { "SLH-DSA-SHA2-128s", UAPI16_KEY_SLH_DSA_SHA2_128     },
+                { "SLH-DSA-SHA2-128f", UAPI16_KEY_SLH_DSA_SHA2_128     },
+                { "SLH-DSA-SHA2-192s", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-192f", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-256s", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+                { "SLH-DSA-SHA2-256f", UAPI16_KEY_SLH_DSA_SHA2_192_256 },
+        };
+
+        FOREACH_ELEMENT(i, table)
+                if (sym_EVP_PKEY_is_a(key, i->name) > 0)
+                        return i->type;
+
+        return UAPI16_KEY_OTHER;
+}
+
+static Uapi16Digest uapi16_key_digests(EVP_PKEY *key) {
+        int size = 0;
+        Uapi16KeyType type = uapi16_key_type(key, &size);
+        return uapi16_digests_for_key_type(type, size);
+}
+
+static Uapi16Digest uapi16_signer_info_digest(CMS_SignerInfo *si) {
+        X509_ALGOR *algorithm = NULL;
+        const ASN1_OBJECT *object = NULL;
+
+        assert(si);
+
+        sym_CMS_SignerInfo_get0_algs(si, /* pk= */ NULL, /* signer= */ NULL, &algorithm, /* psig= */ NULL);
+        if (!algorithm)
+                return 0;
+
+        sym_X509_ALGOR_get0(&object, /* pptype= */ NULL, /* ppval= */ NULL, algorithm);
+        return uapi16_digest_from_nid(sym_OBJ_obj2nid(object));
+}
+
+static const char* uapi16_digest_to_string(Uapi16Digest digest) {
+        switch (digest) {
+
+        case UAPI16_DIGEST_SHA256:
+                return "SHA-256";
+
+        case UAPI16_DIGEST_SHA384:
+                return "SHA-384";
+
+        case UAPI16_DIGEST_SHA512:
+                return "SHA-512";
+
+        default:
+                return "an unknown digest";
+        }
+}
+
+static const EVP_MD* uapi16_digest_weakest(Uapi16Digest digests) {
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA256))
+                return sym_EVP_sha256();
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA384))
+                return sym_EVP_sha384();
+        if (FLAGS_SET(digests, UAPI16_DIGEST_SHA512))
+                return sym_EVP_sha512();
+
+        return NULL;
+}
+
+static const char* uapi16_certificate_refusal(X509 *cert) {
+        assert(cert);
+
+        /* Returns why we refuse to sign or verify manifests with the certificate, NULL if we don't. These
+         * are the checks keyring-setup's check_usage() applies to artifact verifiers too, so that both
+         * consumers of the VOA hierarchy trust the same certificates. */
+
+        uint32_t flags = sym_X509_get_extension_flags(cert);
+        if (FLAGS_SET(flags, EXFLAG_INVALID))
+                return "carries an invalid X.509 extension";
+
+        if (FLAGS_SET(flags, EXFLAG_CRITICAL))
+                return "carries a critical X.509 extension that is not understood";
+
+        if (FLAGS_SET(flags, EXFLAG_XKUSAGE) &&
+            (sym_X509_get_extended_key_usage(cert) & (XKU_CODE_SIGN|XKU_ANYEKU)) == 0)
+                return "is not a code signing certificate";
+
+        if (FLAGS_SET(flags, EXFLAG_KUSAGE) &&
+            !FLAGS_SET(sym_X509_get_key_usage(cert), KU_DIGITAL_SIGNATURE))
+                return "does not permit digital signatures";
+
+        /* A key that libcrypto cannot read cannot be rated, but it cannot sign or verify anything either */
+        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
+        if (key && sym_EVP_PKEY_get_security_bits(key) < 112)
+                return "carries a key of less than 112 bits of security";
+
+        return NULL;
+}
+
 struct Uapi16Signer {
         X509 *certificate; /* Not owned */
         CMS_ContentInfo *cms;
@@ -1435,6 +1648,10 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
         if (r < 0)
                 return r;
 
+        const char *refusal = uapi16_certificate_refusal(certificate);
+        if (refusal)
+                return log_error_errno(SYNTHETIC_ERRNO(EKEYREJECTED), "Signing certificate %s, refusing.", refusal);
+
         _cleanup_(uapi16_signer_freep) Uapi16Signer *s = new(Uapi16Signer, 1);
         if (!s)
                 return log_oom();
@@ -1454,32 +1671,45 @@ int uapi16_signer_new(X509 *certificate, EVP_PKEY *private_key, Uapi16Signer **r
          * attributes, so that the signature is over a small attribute set which in turn carries the digest
          * of the content, and mandates SHA-512 as digest algorithm. (Ed448 is not supported: RFC 8419 wants
          * SHAKE256 with a 512 bit output there, which does not fit our digest BIO chain on the verifying
-         * side, and OpenSSL's handling of that is hardly interoperable anyway.) */
-        const EVP_MD *md = NULL;
+         * side, and OpenSSL's handling of that is hardly interoperable anyway.)
+         *
+         * We sign with the weakest digest the key takes, see uapi16_digests_for_key_type(). The key is rated
+         * by its certificate, as the verifier does, since a provider doesn't necessarily say how strong its
+         * private key is. CMS_add1_signer() checks that the two belong together. */
         unsigned flags = CMS_DETACHED|CMS_BINARY|CMS_PARTIAL|CMS_NOATTR|CMS_NOSMIMECAP;
 
-        switch (sym_EVP_PKEY_get_base_id(private_key)) {
+        EVP_PKEY *key = sym_X509_get0_pubkey(certificate);
+        if (!key)
+                return log_openssl_errors(LOG_ERR, "Failed to get public key of certificate");
+
+        switch (sym_EVP_PKEY_get_base_id(key)) {
 
         case EVP_PKEY_ED25519:
-                /* OpenSSL < 3.2 refuses to combine EdDSA keys with an explicit digest, which CMS requires
-                 * however. It only fails once the signature is finalized, i.e. after all data went through,
-                 * hence check early. Check the version of the library we actually loaded, not the one we
-                 * were built against. */
-                if (sym_OpenSSL_version_num() < 0x30200000UL)
+                /* Older versions refuse EdDSA keys in CMS_add1_signer(), or only fail once the signature is
+                 * finalized, i.e. after all data went through, hence check early. Check the version of the
+                 * library we actually loaded, not the one we were built against. */
+                if (!uapi16_openssl_cms_supports_ed25519(sym_OpenSSL_version_num()))
                         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
-                                               "Signing with Ed25519 keys requires OpenSSL 3.2 or newer.");
+                                               "Signing with Ed25519 keys requires OpenSSL 3.5 or newer.");
 
-                md = sym_EVP_sha512();
                 flags &= ~CMS_NOATTR;
+                break;
+
+        case EVP_PKEY_RSA:
+        case EVP_PKEY_EC:
                 break;
 
         case EVP_PKEY_ED448:
                 return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Signing with Ed448 keys is not supported.");
 
         default:
-                /* Let OpenSSL pick the default digest for the key type */
-                break;
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Signing is only supported with RSA, EC and Ed25519 keys.");
         }
+
+        const EVP_MD *md = uapi16_digest_weakest(uapi16_key_digests(key));
+        if (!md)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Key takes no digest we support for signing.");
 
         /* Set up a detached signature, but don't provide the data yet: we'll feed it incrementally via the
          * BIO CMS_dataInit() gives us, and finalize once everything went through. */
@@ -1558,6 +1788,11 @@ int uapi16_signer_finish(Uapi16Signer *s, sd_json_variant **ret) {
 
 typedef struct Uapi16SignatureVerifier Uapi16SignatureVerifier;
 
+/* Each signature costs public key operations, for each of its signers and each of our certificates, hence
+ * bound both. A manifest has one signer per signature, and few signatures. */
+#define UAPI16_SIGNATURES_MAX 16U
+#define UAPI16_SIGNERS_MAX 8
+
 #if HAVE_OPENSSL
 struct Uapi16SignatureVerifier {
         X509 *const *certificates;      /* Not owned */
@@ -1584,6 +1819,36 @@ static Uapi16SignatureVerifier* uapi16_signature_verifier_free(Uapi16SignatureVe
 }
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Uapi16SignatureVerifier*, uapi16_signature_verifier_free);
+
+#if HAVE_OPENSSL
+static int uapi16_signature_verifier_check_certificate(X509 *cert) {
+        assert(cert);
+
+        /* Refuse the certificates that uapi16_load_voa_certificates() skips, so that the same checks apply to
+         * certificates from elsewhere, e.g. --certificate=. A certificate whose key takes no digest can never
+         * verify a manifest signature. That's no reason to refuse it, but say so, as otherwise all that's
+         * logged is that no signature verified. */
+
+        const char *refusal = uapi16_certificate_refusal(cert);
+        EVP_PKEY *key = sym_X509_get0_pubkey(cert);
+        if (!refusal && key && uapi16_key_digests(key) != 0)
+                return 0;
+
+        _cleanup_(OPENSSL_freep) void *subject =
+                sym_X509_NAME_oneline(sym_X509_get_subject_name(cert), /* buf= */ NULL, /* size= */ 0);
+        if (refusal)
+                return log_error_errno(SYNTHETIC_ERRNO(EKEYREJECTED), "Certificate '%s' %s, refusing.",
+                                       strna(subject), refusal);
+        if (!key)
+                log_warning("Certificate '%s' carries a key that cannot be read, it cannot verify any manifest signature.",
+                            strna(subject));
+        else
+                log_warning("Certificate '%s' carries a key of type %s, which takes no digest manifest signatures are made with, it cannot verify any of them.",
+                            strna(subject), strna(sym_EVP_PKEY_get0_type_name(key)));
+
+        return 0;
+}
+#endif
 
 static int uapi16_signature_verifier_new(
                 X509 *const *certificates,
@@ -1615,6 +1880,10 @@ static int uapi16_signature_verifier_new(
                 return log_oom();
 
         for (size_t i = 0; i < n_certificates; i++) {
+                r = uapi16_signature_verifier_check_certificate(certificates[i]);
+                if (r < 0)
+                        return r;
+
                 r = x509_fingerprint(certificates[i], v->fingerprints[i]);
                 if (r < 0)
                         return log_error_errno(r, "Failed to calculate certificate fingerprint: %m");
@@ -1723,17 +1992,67 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                 return 0;
         }
 
+        /* A manifest signature is a detached SignedData over data, in DER. Refuse anything else, so that a
+         * signature made for another purpose doesn't count just because its content happens to be the signed
+         * part, and so that systemd, fsmanifest and erofs-utils take the same signatures. OpenSSL parses BER
+         * too, and stops at the end of the object, hence check that the object is all there is, and that it
+         * encodes back to the same bytes. */
+        if (d != (const unsigned char*) sig->data.iov_base + sig->data.iov_len) {
+                log_warning("PKCS#7 signature is followed by other data, skipping.");
+                return 0;
+        }
+
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int der_size = sym_i2d_CMS_ContentInfo(cms, (unsigned char**) &der);
+        if (der_size < 0) {
+                log_openssl_errors(LOG_WARNING, "Failed to convert PKCS#7 signature to DER, skipping");
+                return 0;
+        }
+        if (!iovec_equal(&IOVEC_MAKE(der, der_size), &sig->data)) {
+                log_warning("PKCS#7 signature is not in DER, skipping.");
+                return 0;
+        }
+
         if (sym_OBJ_obj2nid(sym_CMS_get0_type(cms)) != NID_pkcs7_signed) {
                 log_warning("PKCS#7 signature is not of 'signed' type, skipping.");
                 return 0;
         }
 
+        if (sym_OBJ_obj2nid(sym_CMS_get0_eContentType(cms)) != NID_pkcs7_data) {
+                log_warning("PKCS#7 signature is not over data, skipping.");
+                return 0;
+        }
+
+        if (sym_CMS_is_detached(cms) != 1) {
+                log_warning("PKCS#7 signature is not detached, skipping.");
+                return 0;
+        }
+
         STACK_OF(CMS_SignerInfo) *sk = sym_CMS_get0_SignerInfos(cms);
+        int n_signers = sym_sk_CMS_SignerInfo_num(sk);
+        if (n_signers > UAPI16_SIGNERS_MAX) {
+                log_warning("PKCS#7 signature has %i signers, more than %i, skipping.", n_signers, UAPI16_SIGNERS_MAX);
+                return 0;
+        }
+
         for (size_t j = 0; j < v->n_certificates; j++) {
                 if (!uapi16_signature_verifier_certificate_applies(v, j, sig))
                         continue;
 
-                for (int i = 0; i < sym_sk_CMS_SignerInfo_num(sk); i++) {
+                EVP_PKEY *key = sym_X509_get0_pubkey(v->certificates[j]);
+                Uapi16Digest digests = key ? uapi16_key_digests(key) : 0;
+                if (digests == 0) {
+                        log_debug("Key of certificate takes no digest we verify, skipping.");
+                        continue;
+                }
+
+                if (sym_EVP_PKEY_get_base_id(key) == EVP_PKEY_ED25519 &&
+                    !uapi16_openssl_cms_supports_ed25519(sym_OpenSSL_version_num())) {
+                        log_warning("Verifying Ed25519 signatures requires OpenSSL 3.5 or newer, skipping.");
+                        continue;
+                }
+
+                for (int i = 0; i < n_signers; i++) {
                         CMS_SignerInfo *si = sym_sk_CMS_SignerInfo_value(sk, i);
 
                         tried = true;
@@ -1745,17 +2064,38 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
                         /* If there are signed attributes the signature covers those (and they in turn carry
                          * the digest of the data, which CMS_SignerInfo_verify_content() checks), otherwise
                          * the signature is directly over the digest of the data. Same logic as in
-                         * CMS_verify(). */
-                        if (sym_CMS_signed_get_attr_count(si) >= 0 &&
-                            sym_CMS_SignerInfo_verify(si) <= 0) {
+                         * CMS_verify(). Signed attributes have to say that the content is data too (RFC
+                         * 5652, section 11.1), which CMS_verify() doesn't check. */
+                        if (sym_CMS_signed_get_attr_count(si) >= 0) {
+                                const ASN1_OBJECT *content_type = sym_CMS_signed_get0_data_by_OBJ(
+                                                si, sym_OBJ_nid2obj(NID_pkcs9_contentType), /* lastpos= */ -3, V_ASN1_OBJECT);
+                                if (!content_type || sym_OBJ_obj2nid(content_type) != NID_pkcs7_data) {
+                                        log_debug("PKCS#7 signer has no contentType attribute of data, skipping.");
+                                        continue;
+                                }
+
+                                if (sym_CMS_SignerInfo_verify(si) <= 0) {
+                                        log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
+                                        continue;
+                                }
+                        }
+
+                        if (sym_CMS_SignerInfo_verify_content(si, v->bio) <= 0) {
                                 log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
                                 continue;
                         }
 
-                        if (sym_CMS_SignerInfo_verify_content(si, v->bio) > 0)
-                                return 1;
+                        /* CMS doesn't sign the digestAlgorithm field, hence only take the digests the key
+                         * takes, see uapi16_key_digests(). Check only now, so that this is never reported
+                         * for a signature by another key. */
+                        Uapi16Digest digest = uapi16_signer_info_digest(si);
+                        if (digest == 0 || !FLAGS_SET(digests, digest)) {
+                                log_warning("PKCS#7 signature is over %s, which its key doesn't take, skipping.",
+                                            uapi16_digest_to_string(digest));
+                                continue;
+                        }
 
-                        log_openssl_errors(LOG_DEBUG, "PKCS#7 signature verification failed");
+                        return 1;
                 }
         }
 
@@ -1777,7 +2117,8 @@ static int uapi16_manifest_next_record(
                 FILE *f,
                 struct iovec *buffer,
                 sd_json_variant **ret,
-                size_t *ret_bytes) {
+                size_t *ret_bytes,
+                size_t *ret_skipped) {
 
         int r;
 
@@ -1785,11 +2126,13 @@ static int uapi16_manifest_next_record(
         assert(buffer);
         assert(ret);
         assert(ret_bytes);
+        assert(ret_skipped);
 
         /* Extracts the next record from the stream. The bytes read from the stream are collected in
          * 'buffer', and the size of the record (including its record separator) is returned in 'ret_bytes',
          * so that the caller can pass the record's raw bytes to the signature verifier before consuming
-         * them from the buffer. */
+         * them from the buffer. Empty records in front of the record are skipped, but are included in
+         * 'ret_bytes' too, and their size is returned in 'ret_skipped'. */
 
         bool eof = false;
 
@@ -1803,8 +2146,16 @@ static int uapi16_manifest_next_record(
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse JSON-SEQ record: %m");
                         if (r > 0) {
+                                size_t n = buffer->iov_len - l;
+
+                                /* json_seq_extract() splits records at their record separators, hence the
+                                 * record itself starts at the last one of what it consumed. */
+                                const char *start = memrchr(buffer->iov_base, 0x1E, n);
+                                assert(start);
+
                                 *ret = TAKE_PTR(v);
-                                *ret_bytes = buffer->iov_len - l;
+                                *ret_bytes = n;
+                                *ret_skipped = start - (const char*) buffer->iov_base;
                                 return 1;
                         }
                 }
@@ -1812,6 +2163,7 @@ static int uapi16_manifest_next_record(
                 if (eof) {
                         *ret = NULL;
                         *ret_bytes = 0;
+                        *ret_skipped = 0;
                         return 0;
                 }
 
@@ -1833,6 +2185,21 @@ static int uapi16_manifest_next_record(
 
                 buffer->iov_len += k;
         }
+}
+
+static bool uapi16_record_has_data_after_object(const char *record, size_t size) {
+        assert(record || size == 0);
+
+        /* The record was parsed as JSON already, hence only JSON whitespace follows the object in it, i.e.
+         * WHITESPACE, and no NUL bytes. The first newline after the object ends the record, anything after
+         * that is more data. */
+
+        size_t n = size;
+        while (n > 0 && strchr(WHITESPACE, record[n-1]))
+                n--;
+
+        const char *nl = memchr(record + n, '\n', size - n);
+        return nl && nl != record + size - 1;
 }
 
 typedef struct Uapi16Placement {
@@ -1865,10 +2232,12 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
          * component, byte by byte, and orders a component before others it is a prefix of. */
 
         if (root->order == UAPI16_ORDER_CODEPOINT) {
-                if (p->previous_name && path_compare(p->previous_name, o->name) >= 0)
+                if (p->previous_name && path_compare(p->previous_name, o->name) >= 0) {
+                        _cleanup_free_ char *a = uapi16_escape(o->name), *b = uapi16_escape(p->previous_name);
                         return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
                                                "Manifest declares code point ordering, but file object '%s' does not sort after '%s', refusing.",
-                                               o->name, p->previous_name);
+                                               strna(a), strna(b));
+                }
 
                 r = free_and_strdup(&p->previous_name, o->name);
                 if (r < 0)
@@ -1877,8 +2246,10 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
 
         _cleanup_free_ char *parent = NULL;
         r = path_extract_directory(o->name, &parent);
-        if (r < 0 && r != -EDESTADDRREQ) /* EDESTADDRREQ → in the root directory */
-                return log_error_errno(r, "Failed to extract directory of '%s': %m", o->name);
+        if (r < 0 && r != -EDESTADDRREQ) { /* EDESTADDRREQ → in the root directory */
+                _cleanup_free_ char *escaped = uapi16_escape(o->name);
+                return log_error_errno(r, "Failed to extract directory of '%s': %m", strna(escaped));
+        }
 
         /* Close all directories the object is not located in */
         while (p->n_dirs > 0 && !streq_ptr(p->dirs[p->n_dirs - 1], parent)) {
@@ -1886,10 +2257,12 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
                 p->dirs[p->n_dirs] = mfree(p->dirs[p->n_dirs]);
         }
 
-        if (parent && p->n_dirs == 0)
+        if (parent && p->n_dirs == 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name);
                 return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
                                        "File object '%s' is not listed right after the directory it is located in, refusing.",
-                                       o->name);
+                                       strna(escaped));
+        }
 
         if (o->type == S_IFDIR && strv_extend_with_size(&p->dirs, &p->n_dirs, o->name) < 0)
                 return log_oom();
@@ -1923,17 +2296,15 @@ int uapi16_manifest_read(
         _cleanup_(uapi16_object_done) Uapi16Object root = UAPI16_OBJECT_NULL;
         _cleanup_(uapi16_placement_done) Uapi16Placement placement = {};
         size_t n_objects = 0;
+        unsigned n_signatures = 0;
         for (;; n_objects++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
-                size_t bytes = 0;
-                r = uapi16_manifest_next_record(f, &buffer, &v, &bytes);
+                size_t bytes = 0, skipped = 0;
+                r = uapi16_manifest_next_record(f, &buffer, &v, &bytes, &skipped);
                 if (r < 0)
                         return r;
                 if (r == 0)
                         break;
-
-                if (trailer_seen)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
 
                 const char *mt = NULL;
                 r = uapi16_object_media_type(v, &mt);
@@ -1950,9 +2321,33 @@ int uapi16_manifest_read(
                          * refused. The trailer object ends the manifest. Other objects of unknown media type
                          * are skipped, as the specification requires. */
 
-                        if (streq(mt, UAPI16_TRAILER_MEDIA_TYPE))
+                        if (streq(mt, UAPI16_TRAILER_MEDIA_TYPE)) {
+                                /* Nothing may follow the trailer object, not even an empty record or more
+                                 * whitespace than the newline that ends its record. A record that isn't
+                                 * followed by another one is only handed out once the stream ended, hence
+                                 * anything after it is still in the buffer. */
+                                if (bytes < buffer.iov_len ||
+                                    uapi16_record_has_data_after_object((const char*) buffer.iov_base + skipped, bytes - skipped))
+                                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
+
                                 trailer_seen = true;
-                        else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                        } else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                                /* Refuse more signature objects than a manifest needs, whatever their
+                                 * mechanism and key, and whether we verify them or not, so that what we take
+                                 * doesn't depend on that */
+                                if (++n_signatures > UAPI16_SIGNATURES_MAX)
+                                        return log_error_errno(SYNTHETIC_ERRNO(E2BIG),
+                                                               "Manifest carries more than %u signature objects, refusing.",
+                                                               UAPI16_SIGNATURES_MAX);
+
+                                /* The signed part ends right before the record separator of the first
+                                 * signature object, hence empty records in front of it are signed too. */
+                                if (!signature_seen && verifier) {
+                                        r = uapi16_signature_verifier_feed(verifier, buffer.iov_base, skipped);
+                                        if (r < 0)
+                                                return r;
+                                }
+
                                 _cleanup_(uapi16_signature_done) Uapi16Signature sig = UAPI16_SIGNATURE_NULL;
                                 r = dispatch_uapi16_signature_object(v, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, &sig);
                                 if (r < 0)
@@ -1962,14 +2357,13 @@ int uapi16_manifest_read(
 
                                 if (sig.mechanism < 0) {
                                         /* Signatures of mechanisms we do not support (e.g. "openpgp") are
-                                         * skipped, as if they were not there. Remember the mechanism though,
-                                         * so that we can explain the failure if there's no other signature. */
-                                        const char *mechanism = sd_json_variant_string(sd_json_variant_by_key(v, "mechanism"));
-
-                                        log_debug("Ignoring manifest signature of unsupported mechanism '%s'.", mechanism);
-
+                                         * skipped, as if they were not there, which the dispatcher logged.
+                                         * Remember the mechanism though, escaped as it comes from the
+                                         * manifest, so that we can explain the failure if there's no other
+                                         * signature. */
                                         if (!unsupported_mechanism) {
-                                                unsupported_mechanism = strdup(mechanism);
+                                                unsupported_mechanism = uapi16_escape(
+                                                                sd_json_variant_string(sd_json_variant_by_key(v, "mechanism")));
                                                 if (!unsupported_mechanism)
                                                         return log_oom();
                                         }
@@ -1993,7 +2387,8 @@ int uapi16_manifest_read(
                                         }
                                 }
                         } else {
-                                log_debug("Ignoring object of unknown media type '%s' in manifest.", mt);
+                                _cleanup_free_ char *escaped = uapi16_escape(mt);
+                                log_debug("Ignoring object of unknown media type '%s' in manifest.", strna(escaped));
 
                                 if (!signature_seen && verifier) {
                                         r = uapi16_signature_verifier_feed(verifier, buffer.iov_base, bytes);
@@ -2067,33 +2462,6 @@ void uapi16_certificates_free(X509 **certificates, size_t n) {
         free(certificates);
 }
 
-#if HAVE_OPENSSL
-static int uapi16_check_certificate_usage(X509 *cert, const char *path) {
-        assert(cert);
-        assert(path);
-
-        /* Same checks as keyring-setup's check_usage() applies to artifact verifiers, so that both
-         * consumers of the VOA hierarchy trust the same certificates. */
-
-        uint32_t flags = sym_X509_get_extension_flags(cert);
-        if (FLAGS_SET(flags, EXFLAG_INVALID))
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' carries an invalid X.509 extension, ignoring.", path);
-
-        if (FLAGS_SET(flags, EXFLAG_XKUSAGE) &&
-            (sym_X509_get_extended_key_usage(cert) & (XKU_CODE_SIGN|XKU_ANYEKU)) == 0)
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' is not a code signing certificate, ignoring.", path);
-
-        if (FLAGS_SET(flags, EXFLAG_KUSAGE) &&
-            !FLAGS_SET(sym_X509_get_key_usage(cert), KU_DIGITAL_SIGNATURE))
-                return log_warning_errno(SYNTHETIC_ERRNO(EKEYREJECTED),
-                                         "Certificate '%s' does not permit digital signatures, ignoring.", path);
-
-        return 0;
-}
-#endif
-
 int uapi16_load_voa_certificates(int root_fd, const char *context, X509 ***ret, size_t *ret_n) {
 #if HAVE_OPENSSL
         int r;
@@ -2164,8 +2532,11 @@ int uapi16_load_voa_certificates(int root_fd, const char *context, X509 ***ret, 
                         continue;
                 }
 
-                if (uapi16_check_certificate_usage(cert, f->original_path) < 0)
+                const char *refusal = uapi16_certificate_refusal(cert);
+                if (refusal) {
+                        log_warning("Certificate '%s' %s, ignoring.", f->original_path, refusal);
                         continue;
+                }
 
                 if (!GREEDY_REALLOC(certificates, n_certificates + 1))
                         return log_oom();

@@ -196,6 +196,55 @@ grep -F '\2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881  a\nb
 (cd "$WORK/escape" && sha256sum -c "$WORK/escape.sums")
 systemd-manifest verify --format=sha256sums "$WORK/escape" "$WORK/escape.sums"
 
+# What we log of a manifest is escaped: a name of a list manifest, and an extended attribute name we refuse
+printf 'missing\033]0;PWNED\007\n' >"$WORK/escape.list"
+(! systemd-manifest verify --format=list "$ROOT" "$WORK/escape.list" 2>"$WORK/escape-list.log")
+(! grep -F $'\e' "$WORK/escape-list.log")
+grep -F 'missing\x1b]0;PWNED\x07: Listed in manifest, but missing in tree.' "$WORK/escape-list.log" >/dev/null
+python3 - "$WORK/Uapi16Manifest" "$WORK/escape-xattr.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+o = json.loads(records[2])
+o['extendedAttributes'] = {'user': {'\x1b]0;PWNED\x07': {'text': 'x'}}}
+records[2] = json.dumps(o).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records))
+EOF
+(! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/escape-xattr.manifest" 2>"$WORK/escape-xattr.log")
+(! grep -F $'\e' "$WORK/escape-xattr.log")
+grep -F "Invalid extended attribute name '\x1b]0;PWNED\x07', refusing." "$WORK/escape-xattr.log" >/dev/null
+# … and so is a name with CSI, U+009B, which names can have, in the error about the order of the files
+python3 - "$WORK/Uapi16Manifest" "$WORK/escape-order.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+first, second = json.loads(records[2]), json.loads(records[3])
+first['name'], second['name'] = 'b\u009b2J', 'a'
+records[2], records[3] = json.dumps(first).encode() + b'\n', json.dumps(second).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records))
+EOF
+(! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/escape-order.manifest" 2>"$WORK/escape-order.log")
+(! grep -F $'\xc2\x9b' "$WORK/escape-order.log")
+grep -F "file object 'a' does not sort after 'b\xc2\x9b2J'" "$WORK/escape-order.log" >/dev/null
+
+# DEL and C1 go out escaped: CSI in a name, CSI in the name of an extended attribute and DEL and CSI in its
+# text, where the file system has those, and the manifest reads back, which it didn't with a raw DEL
+CONTROLS="$WORK/controls"
+mkdir "$CONTROLS"
+XATTR_FIELD=()
+python3 - "$CONTROLS" <<'EOF' && XATTR_FIELD=(--field=+user-xattr)
+import os, sys
+name = os.path.join(sys.argv[1], 'b\u009b2J')
+open(name, 'w').write('x')
+try:
+    os.setxattr(name, 'user.\u009b', '\x7f\u009b'.encode())
+except OSError:
+    sys.exit(1)
+EOF
+systemd-manifest make "${XATTR_FIELD[@]}" "$CONTROLS" >"$WORK/controls.manifest"
+(! grep -F $'\x7f' "$WORK/controls.manifest")
+(! grep -F $'\xc2\x9b' "$WORK/controls.manifest")
+grep -F '"name":"b\u009b2J"' "$WORK/controls.manifest" >/dev/null
+systemd-manifest verify "${XATTR_FIELD[@]}" --verify-signature=no "$CONTROLS" "$WORK/controls.manifest"
+
 : "Signing"
 if [[ -f /usr/share/mkosi.key && -f /usr/share/mkosi.crt ]] && command -v openssl >/dev/null; then
     # We sign if (and only if) a private key is specified, which requires a certificate, but not the other way round
@@ -230,6 +279,54 @@ EOF
     systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Signed"
     systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" <"$WORK/Signed"
     systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/Signed"
+
+    # … and so is an unknown feature, validity and media type at debug level, and the mechanism of a
+    # signature object we don't support in the error that refuses a manifest without another one
+    # Made with --field=, so that the manifest lists its features, which the unknown one joins
+    systemd-manifest make --field=size,hash "$ROOT" >"$WORK/Minimal"
+    python3 - "$WORK/Minimal" "$WORK/Escapes" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+evil = '\x1b]0;PWNED\x07\x1b[2J'
+root = json.loads(records[1])
+root['features'] = root.get('features', []) + [evil]
+root['validity'] = evil
+records[1] = json.dumps(root).encode() + b'\n'
+other = json.dumps({'mediaType': evil}).encode() + b'\n'
+signature = json.dumps({'mediaType': 'application/vnd.uapi.16.signature', 'mechanism': evil}).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records[:2] + [other] + records[2:-1] + [signature] + records[-1:]))
+EOF
+    (! SYSTEMD_LOG_LEVEL=debug systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Escapes" 2>"$WORK/escapes.log")
+    (! grep -F $'\e' "$WORK/escapes.log")
+    grep -F "Ignoring unknown feature '\x1b]0;PWNED\x07\x1b[2J'." "$WORK/escapes.log" >/dev/null
+    grep -F "mechanisms (e.g. '\x1b]0;PWNED\x07\x1b[2J')" "$WORK/escapes.log" >/dev/null
+
+    # … and a newline in a mechanism doesn't make a line of its own
+    python3 - "$WORK/Minimal" "$WORK/escape-newline.manifest" <<'EOF'
+import json, sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+signature = json.dumps({'mediaType': 'application/vnd.uapi.16.signature', 'mechanism': 'x\nManifest signature verified successfully.'}).encode() + b'\n'
+open(sys.argv[2], 'wb').write(b'\x1e'.join(records[:-1] + [signature] + records[-1:]))
+EOF
+    (! systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/escape-newline.manifest" 2>"$WORK/escape-newline.log")
+    (! grep -x 'Manifest signature verified successfully.*' "$WORK/escape-newline.log")
+    grep -F "(e.g. 'x\x0aManifest signature verified successfully.')" "$WORK/escape-newline.log" >/dev/null
+
+    # Up to 16 signature objects are taken, a 17th is refused, whether signatures are verified or not
+    repeat_signature() {
+        python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+# The signature object is the record in front of the trailer: repeat it
+open(sys.argv[3], 'wb').write(b'\x1e'.join(records[:-2] + records[-2:-1] * int(sys.argv[2]) + records[-1:]))
+EOF
+    }
+    repeat_signature "$WORK/Signed" 16 "$WORK/Signed16"
+    repeat_signature "$WORK/Signed" 17 "$WORK/Signed17"
+    systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Signed16"
+    systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/Signed16"
+    (! systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Signed17")
+    (! systemd-manifest verify --verify-signature=no "$ROOT" "$WORK/Signed17")
     # Without --certificate= the VOA hierarchy is consulted, which carries no certificate yet
     (! systemd-manifest verify "$ROOT" "$WORK/Signed")
     (! systemd-manifest verify --verify-signature=no --certificate=/usr/share/mkosi.crt "$ROOT" "$WORK/Signed")
@@ -265,10 +362,10 @@ EOF
     grep -c $'\e' "$WORK/Colored" >/dev/null
     sed 's/\x1b\[[0-9;]*m//g' "$WORK/Colored" | systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT"
 
-    # Ed25519 keys work too, but only with OpenSSL >= 3.2, see uapi16_signer_new(). OpenSSL's legacy PKCS7
+    # Ed25519 keys work too, but only with OpenSSL >= 3.5, see uapi16_signer_new(). OpenSSL's legacy PKCS7
     # tooling cannot handle EdDSA, hence cross-check with the CMS tooling only, which is the same wire format.
     openssl req -x509 -newkey ed25519 -nodes -keyout "$WORK/ed25519.key" -out "$WORK/ed25519.crt" -subj /CN=ed25519 -days 2 2>/dev/null
-    if systemd-analyze compare-versions "$(openssl version | cut -d' ' -f2)" ge 3.2; then
+    if systemd-analyze compare-versions "$(openssl version | cut -d' ' -f2)" ge 3.5; then
         systemd-manifest make --private-key="$WORK/ed25519.key" --certificate="$WORK/ed25519.crt" "$ROOT" >"$WORK/SignedEd25519"
         signature_object "$WORK/SignedEd25519" | jq -e '.mechanism == "pkcs7"' >/dev/null
         signature_object "$WORK/SignedEd25519" | jq -r '.data' | base64 -d >"$WORK/SignedEd25519.p7s"

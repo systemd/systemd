@@ -391,6 +391,16 @@ CHANGES WITH 263 in spe:
           returns NXDOMAIN for names below a machine name (e.g. "bar.foo" for
           a machine "foo"); these are now resolved via regular DNS.
 
+        * "systemd-keyutil pkcs7" and the offline signing of systemd-sbsign
+          now take the signature algorithm of a PKCS#7 signature from the
+          key of the certificate, not from the certificate's own signature.
+          So EC keys, and keys whose certificate a CA of another key type
+          issued, get the right algorithm, and Ed25519, Ed448, ML-DSA and
+          SLH-DSA keys get it without parameters rather than with NULL ones.
+          Certificates of RSA-PSS keys, and of other key types, are refused
+          now: what was written for them before only verified with
+          verifiers that ignore the algorithm, such as "openssl smime".
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
@@ -760,6 +770,24 @@ CHANGES WITH 263 in spe:
           the check. Plain file lists and SHA256SUMS are also supported, as
           is BSD mtree for output. See systemd-manifest(1) and
           https://uapi-group.org/specifications/specs/file_manifest/.
+
+        * Compared to the release candidates, manifest signatures now have
+          to be made over a digest that is at least as strong as the key,
+          hence manifests that a release candidate signed with a P-384,
+          P-521, brainpoolP384r1 or brainpoolP512r1 key, or with an RSA key
+          of 7680 bits or more, have to be signed again. Manifests with
+          anything after the trailer object, or with more than 16 signature
+          objects, are refused now, both even where signatures are not
+          verified, and PKCS#7 signatures that are not detached SignedData
+          over data in DER no longer verify. Certificates in the VOA
+          hierarchy with a critical extension that OpenSSL does not
+          understand or with a key of less than 112 bits of security are no
+          longer used for verifying manifests, nor enrolled by
+          systemd-keyring-setup, hence dm-verity images signed with them may
+          no longer activate. Certificates that are ignored in the VOA
+          hierarchy are now also refused for signing by "systemd-manifest
+          make" and systemd-repart, and for verifying by "systemd-manifest
+          verify --certificate=".
 
         * The shared MIME database now recognizes Uapi16Manifest files and
           files with the .Uapi16Manifest suffix as

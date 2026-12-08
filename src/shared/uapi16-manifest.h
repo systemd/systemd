@@ -10,6 +10,7 @@
 #include "manifest-util.h"
 #include "path-util.h"
 #include "string-util.h"
+#include "utf8.h"
 
 typedef struct Uapi16Contents {
         char *file;
@@ -181,6 +182,12 @@ bool uapi16_name_is_valid(const char *s) _pure_;
 /* Validates the name of an extended attribute (without namespace prefix) */
 bool uapi16_xattr_name_is_valid(const char *s) _pure_;
 
+/* Escapes a string of a manifest for a log message: the control characters of C0 and C1, DEL, TAB and LF, so
+ * that it neither drives a terminal nor makes a line of its own. Names may have the control characters of C1. */
+static inline char* uapi16_escape(const char *s) {
+        return utf8_escape_non_printable_full(s, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+}
+
 /* Validates the "fsLabel" field: valid UTF-8, no control characters */
 bool uapi16_fs_label_is_valid(const char *s) _pure_;
 
@@ -257,6 +264,34 @@ void uapi16_signature_done(Uapi16Signature *s);
 /* Parses a signature object, i.e. an object with the UAPI16_SIGNATURE_MEDIA_TYPE media type. */
 int dispatch_uapi16_signature_object(sd_json_variant *v, sd_json_dispatch_flags_t flags, Uapi16Signature *ret);
 
+/* The digests a PKCS#7 signature of a manifest can be made with, from the weakest to the strongest */
+typedef enum Uapi16Digest {
+        UAPI16_DIGEST_SHA256 = 1 << 0,
+        UAPI16_DIGEST_SHA384 = 1 << 1,
+        UAPI16_DIGEST_SHA512 = 1 << 2,
+} Uapi16Digest;
+
+/* The types of keys, as far as the digests they take differ */
+typedef enum Uapi16KeyType {
+        UAPI16_KEY_RSA,                  /* rsaEncryption */
+        UAPI16_KEY_EC,
+        UAPI16_KEY_ED25519,
+        UAPI16_KEY_ML_DSA,
+        UAPI16_KEY_SLH_DSA_SHA2_128,
+        UAPI16_KEY_SLH_DSA_SHA2_192_256,
+        UAPI16_KEY_OTHER,                /* Ed448, SLH-DSA with SHAKE, RSA-PSS, DSA, SM2 and others */
+} Uapi16KeyType;
+
+/* The digests a signature by a key of the type may be made with. 'size' is the size of the modulus of an RSA
+ * key, and the security strength of an EC key, in bits. */
+Uapi16Digest uapi16_digests_for_key_type(Uapi16KeyType type, int size);
+
+/* The digest the digestAlgorithm 'nid' of a SignerInfo stands for, 0 for one we don't take */
+Uapi16Digest uapi16_digest_from_nid(int nid);
+
+/* Whether OpenSSL of the version 'version', as OpenSSL_version_num() has it, signs and verifies Ed25519 in CMS */
+bool uapi16_openssl_cms_supports_ed25519(unsigned long version);
+
 /* Streaming PKCS#7 signer: created once, fed the bytes of every record as they are generated, and finished
  * into a signature object. */
 typedef struct Uapi16Signer Uapi16Signer;
@@ -274,7 +309,8 @@ typedef int (*uapi16_object_handler_t)(Uapi16Object *o, size_t index, void *user
  * record in memory, and enforces the structure of the manifest (leading object, file objects in tree order
  * and in the declared ordering, signature objects only after file objects, trailer last). Objects of unknown
  * media types are skipped. If certificates are
- * specified, a PKCS#7 signature by one of them is required. Note that it is only known at the very end
+ * specified, a PKCS#7 signature by one of them is required, and certificates that
+ * uapi16_load_voa_certificates() would skip are refused. Note that it is only known at the very end
  * whether the signature checks out, i.e. after the handler has been called for all file objects: callers
  * must discard what they collected if this returns an error. */
 int uapi16_manifest_read(

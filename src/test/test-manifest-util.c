@@ -25,6 +25,7 @@
 #include "json-util.h"
 #include "manifest-util.h"
 #include "mkdir.h"
+#include "memory-util.h"
 #include "memstream-util.h"
 #include "path-util.h"
 #include "rm-rf.h"
@@ -1735,6 +1736,141 @@ static const char test_code_signing_certificate[] =
         "g3cptbiTEUh3AiEAy4Ce+oXsq9tTlFpgMVXGo9tN8A4rwonfikMRJvBwxxU=\n"
         "-----END CERTIFICATE-----\n";
 
+/* Neither is acceptable either: the first one carries a critical extension nobody understands, the second one
+ * an RSA key of 1024 bits, i.e. of less than 112 bits of security */
+static const char test_critical_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBpTCCAUugAwIBAgIUEDjncs6u1y4t6yLAwnbl4J+acGUwCgYIKoZIzj0EAwIw\n"
+        "HTEbMBkGA1UEAwwSY3JpdGljYWwgZXh0ZW5zaW9uMCAXDTI2MTIwODExNDAyNFoY\n"
+        "DzIxMjYxMTE0MTE0MDI0WjAdMRswGQYDVQQDDBJjcml0aWNhbCBleHRlbnNpb24w\n"
+        "WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAR9aCGp3E5W6HtLqpFgr+k/Gxd49fNa\n"
+        "jPqFASwW7G3f9z1Ur3sknjXiwR+mtCvqbsrypHFe5GGyCzhu9nJEcXLBo2cwZTAd\n"
+        "BgNVHQ4EFgQUThNK6ZXh1ctQEVglykVTHipsgmAwHwYDVR0jBBgwFoAUThNK6ZXh\n"
+        "1ctQEVglykVTHipsgmAwDwYDVR0TAQH/BAUwAwEB/zASBgkrBgEEAYaNHwEBAf8E\n"
+        "AgUAMAoGCCqGSM49BAMCA0gAMEUCICrMYLqctwEJkSttsjgh1dNUf8i4WqqcjHk8\n"
+        "h+w42B/pAiEAtcaW2VMfvZfQCKy54WrtzkkWIV6WQqMQO0KogbNeq0s=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_rsa1024_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIICAjCCAWugAwIBAgIUSSUxue+H4DFIbFeM8lXVoEa680wwDQYJKoZIhvcNAQEL\n"
+        "BQAwEjEQMA4GA1UEAwwHcnNhMTAyNDAgFw0yNjEyMDgxMTQwMjRaGA8yMTI2MTEx\n"
+        "NDExNDAyNFowEjEQMA4GA1UEAwwHcnNhMTAyNDCBnzANBgkqhkiG9w0BAQEFAAOB\n"
+        "jQAwgYkCgYEA3Oj+YIpt4togyGc3/fby/goWVWsnYO/PQThx43H+T3GN/CJ2rnU5\n"
+        "6BgqEPADLkaD4idlqskjsIIp5B9IDubh8NtrYoDjSEoTCrYcdQYvt+UI3eMnd6Z6\n"
+        "tIGzKM9qefmMOVnVU7uYR6KvkIcdlOX+imgEa0uDZALKVbSl0Q5JHbcCAwEAAaNT\n"
+        "MFEwHQYDVR0OBBYEFIUnS81C2siNnssGocrPCEm2e5ctMB8GA1UdIwQYMBaAFIUn\n"
+        "S81C2siNnssGocrPCEm2e5ctMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQEL\n"
+        "BQADgYEARMmITyl2oYofW0fI8LSk+/J1+KCuAfrQoqIthzCH8m9X9jWm/NQ7lGRx\n"
+        "NNIeFL5gHaTFggkvjUnNbAeoeQ+U3FhaSoZbBbkogsMHOYKHq31arjXcg/Kexrob\n"
+        "6Z3VeP7yQb1+n527BzFK6w4inooTWOaN9jYbM3rXampaitQiIxA=\n"
+        "-----END CERTIFICATE-----\n";
+
+/* The private key of test_rsa1024_certificate */
+static const char test_rsa1024_private_key[] =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIICdwIBADANBgkqhkiG9w0BAQEFAASCAmEwggJdAgEAAoGBANzo/mCKbeLaIMhn\n"
+        "N/328v4KFlVrJ2Dvz0E4ceNx/k9xjfwidq51OegYKhDwAy5Gg+InZarJI7CCKeQf\n"
+        "SA7m4fDba2KA40hKEwq2HHUGL7flCN3jJ3emerSBsyjPann5jDlZ1VO7mEeir5CH\n"
+        "HZTl/opoBGtLg2QCylW0pdEOSR23AgMBAAECgYEAraYIr2KhVj0Yn+9jOCMyhzbu\n"
+        "r153qd9YD3CLNbqZqWEdtyBwIlrLlgHIr1+7YFjVuqQ1araJc2od+9ALGIus9e3J\n"
+        "wKDoFyd9rzwBN2kcgE5cRMA3sY4LbPEs0fXv5DQJeE6wJfZ2xU3eGTW5Nk8xuvDc\n"
+        "GwkZS6bNLQAEs8134GECQQDzrktiDoH50Nsm+5K5CRAQgbBjyYcQXm936H68OtXx\n"
+        "eXaA29zh90PLjyFVF3A8w3mK5zTawm7B+VlU2j1N7HflAkEA6BQAd4pBGQkBS9JU\n"
+        "7BxAsUNH/dgY1E07iK4BbAxjO1k0YtJIZ1nBhsQCaGBdvye8CMoQ/E+N3uqb0vnQ\n"
+        "DGTtawJBAO4/nxyEKrhhZ6O5nD6libtZ0Wf/BbsPWdTWz/KhY8Pwidh7Hn8gDnzb\n"
+        "uC9F90qxpAgW/ipUp42niZvYtM+XP7ECQAg55UZXdTVA93XLj80Kt1RRMTUTOtYT\n"
+        "or+Wg2BkFARfhhbWo1BegxiWzAsNF2WWL/kTyIRZAYtcP4e76R73WN8CQBFuTKZY\n"
+        "TQj3ZfImI7UOMQ4RlYWsZ2x0FXAhpN9vC2mi7OM8sTJPio83TfCnZNyMvBQQoo1A\n"
+        "/x1ocr/g7IYIOaQ=\n"
+        "-----END PRIVATE KEY-----\n";
+
+/* Certificates for the key of test_ec_certificate, the first four of which the certificate checks refuse */
+static const char test_ec_critical_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIByDCCAW2gAwIBAgIUSSMRC7OBkKMejB12F82BFKrPxUowCgYIKoZIzj0EAwIw\n"
+        "LjEsMCoGA1UEAwwjc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgY3JpdGljYWww\n"
+        "IBcNMjYxMjA4MTI1NjQxWhgPMjEyNjExMTQxMjU2NDFaMC4xLDAqBgNVBAMMI3N5\n"
+        "c3RlbWQgdGVzdC1tYW5pZmVzdC11dGlsIGNyaXRpY2FsMFkwEwYHKoZIzj0CAQYI\n"
+        "KoZIzj0DAQcDQgAEwHgSG+enFXMDxKY5h7TICD9npg7rpVLLNDAFGoYszbsLHQlA\n"
+        "A6j9KdmbZ7GAWDVtdWq2f7gw43k90JOsUxHRqqNnMGUwHQYDVR0OBBYEFOS6qnXK\n"
+        "agStyWcbtRVVw5qKsk7DMB8GA1UdIwQYMBaAFOS6qnXKagStyWcbtRVVw5qKsk7D\n"
+        "MA8GA1UdEwEB/wQFMAMBAf8wEgYJKwYBBAGGjR8BAQH/BAIFADAKBggqhkjOPQQD\n"
+        "AgNJADBGAiEAwlkV1mYD1yX5YHL0hiOSGCSgdpwYde7djDdm4gtXxnUCIQDB58of\n"
+        "sr6qkPb6x2AQ5zDDAtcIq4To9i1VYJWlLti0ZA==\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_invalid_extension_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBvTCCAWOgAwIBAgIUD2zH97kVMr21nXstHY7RFsOzZUYwCgYIKoZIzj0EAwIw\n"
+        "LTErMCkGA1UEAwwic3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgaW52YWxpZDAg\n"
+        "Fw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowLTErMCkGA1UEAwwic3lz\n"
+        "dGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgaW52YWxpZDBZMBMGByqGSM49AgEGCCqG\n"
+        "SM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQwBRqGLM27Cx0JQAOo\n"
+        "/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjXzBdMB0GA1UdDgQWBBTkuqp1ymoE\n"
+        "rclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErclnG7UVVcOairJOwzAP\n"
+        "BgNVHRMBAf8EBTADAQH/MAoGA1UdDwQDAQH/MAoGCCqGSM49BAMCA0gAMEUCIGmp\n"
+        "8/om9cvgCichAUFc6fd3ThtVfED6JjrqsTzImH6qAiEA8gLowHMTNj+2jyyev9XT\n"
+        "7xVL/BIOjFU160G/vPyCwvU=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_server_auth_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBzzCCAXSgAwIBAgIUJqAM0cOyOxashIzMzeNU/rVfkbgwCgYIKoZIzj0EAwIw\n"
+        "MTEvMC0GA1UEAwwmc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgc2VydmVyLWF1\n"
+        "dGgwIBcNMjYxMjA4MTI1NjQxWhgPMjEyNjExMTQxMjU2NDFaMDExLzAtBgNVBAMM\n"
+        "JnN5c3RlbWQgdGVzdC1tYW5pZmVzdC11dGlsIHNlcnZlci1hdXRoMFkwEwYHKoZI\n"
+        "zj0CAQYIKoZIzj0DAQcDQgAEwHgSG+enFXMDxKY5h7TICD9npg7rpVLLNDAFGoYs\n"
+        "zbsLHQlAA6j9KdmbZ7GAWDVtdWq2f7gw43k90JOsUxHRqqNoMGYwHQYDVR0OBBYE\n"
+        "FOS6qnXKagStyWcbtRVVw5qKsk7DMB8GA1UdIwQYMBaAFOS6qnXKagStyWcbtRVV\n"
+        "w5qKsk7DMA8GA1UdEwEB/wQFMAMBAf8wEwYDVR0lBAwwCgYIKwYBBQUHAwEwCgYI\n"
+        "KoZIzj0EAwIDSQAwRgIhAPGzbIwo2M52Z9191WaitUJBvSApTXcNTatdy3t2+BWP\n"
+        "AiEAxSMYqrxcmEaetv0gWc+RwW5CqTpoG22eLK3e+BcPEZw=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_key_cert_sign_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBzDCCAXOgAwIBAgIUEYUJlv/1Czg1WE9yMGvpqu22fsYwCgYIKoZIzj0EAwIw\n"
+        "MzExMC8GA1UEAwwoc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwga2V5LWNlcnQt\n"
+        "c2lnbjAgFw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowMzExMC8GA1UE\n"
+        "Awwoc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwga2V5LWNlcnQtc2lnbjBZMBMG\n"
+        "ByqGSM49AgEGCCqGSM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQw\n"
+        "BRqGLM27Cx0JQAOo/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjYzBhMB0GA1Ud\n"
+        "DgQWBBTkuqp1ymoErclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErcln\n"
+        "G7UVVcOairJOwzAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwICBDAKBggq\n"
+        "hkjOPQQDAgNHADBEAiAeAaCsY+oVQokpqSyHkWEUKhowN9F6YzcAmwwOhg6hWgIg\n"
+        "RsAggJZwhfvOFKxS8TzcrAWQ4v7A+S3J8hks6ZruHe8=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_code_signing_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIB4TCCAYagAwIBAgIUCR1S97D/Z5+Ji4ckRhmCWyfvff8wCgYIKoZIzj0EAwIw\n"
+        "MjEwMC4GA1UEAwwnc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgY29kZS1zaWdu\n"
+        "aW5nMCAXDTI2MTIwODEyNTY0MVoYDzIxMjYxMTE0MTI1NjQxWjAyMTAwLgYDVQQD\n"
+        "DCdzeXN0ZW1kIHRlc3QtbWFuaWZlc3QtdXRpbCBjb2RlLXNpZ25pbmcwWTATBgcq\n"
+        "hkjOPQIBBggqhkjOPQMBBwNCAATAeBIb56cVcwPEpjmHtMgIP2emDuulUss0MAUa\n"
+        "hizNuwsdCUADqP0p2ZtnsYBYNW11arZ/uDDjeT3Qk6xTEdGqo3gwdjAdBgNVHQ4E\n"
+        "FgQU5LqqdcpqBK3JZxu1FVXDmoqyTsMwHwYDVR0jBBgwFoAU5LqqdcpqBK3JZxu1\n"
+        "FVXDmoqyTsMwDwYDVR0TAQH/BAUwAwEB/zATBgNVHSUEDDAKBggrBgEFBQcDAzAO\n"
+        "BgNVHQ8BAf8EBAMCB4AwCgYIKoZIzj0EAwIDSQAwRgIhAJnPx2dUYvtvD1OAh9R6\n"
+        "fQWDUKx0KkJYL6ybF7Onu+vwAiEAueXJeZCh2coTeoDpq3xUuNEwNHb170rcMukw\n"
+        "r5Rt9tM=\n"
+        "-----END CERTIFICATE-----\n";
+
+static const char test_ec_any_eku_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBwjCCAWigAwIBAgIUZeTSKJQxoWcu0sK9gjmgKvHsqcEwCgYIKoZIzj0EAwIw\n"
+        "LTErMCkGA1UEAwwic3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgYW55LWVrdTAg\n"
+        "Fw0yNjEyMDgxMjU2NDFaGA8yMTI2MTExNDEyNTY0MVowLTErMCkGA1UEAwwic3lz\n"
+        "dGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgYW55LWVrdTBZMBMGByqGSM49AgEGCCqG\n"
+        "SM49AwEHA0IABMB4EhvnpxVzA8SmOYe0yAg/Z6YO66VSyzQwBRqGLM27Cx0JQAOo\n"
+        "/SnZm2exgFg1bXVqtn+4MON5PdCTrFMR0aqjZDBiMB0GA1UdDgQWBBTkuqp1ymoE\n"
+        "rclnG7UVVcOairJOwzAfBgNVHSMEGDAWgBTkuqp1ymoErclnG7UVVcOairJOwzAP\n"
+        "BgNVHRMBAf8EBTADAQH/MA8GA1UdJQQIMAYGBFUdJQAwCgYIKoZIzj0EAwIDSAAw\n"
+        "RQIhAI53xAwF/tPGbChRvrEyHOXNkScZMCsW4dJVcbbChymIAiBAZwrzF23ozcwE\n"
+        "kORCSTdK2TrLT+2GCXk9cV3Cq3B4iA==\n"
+        "-----END CERTIFICATE-----\n";
+
 static const char test_ed25519_private_key[] =
         "-----BEGIN PRIVATE KEY-----\n"
         "MC4CAQAwBQYDK2VwBCIEIGpz8IMVIuc/uA5D3DrtHeHjGit8aQ2+ef7nv0HNpp3a\n"
@@ -1750,6 +1886,97 @@ static const char test_ed25519_certificate[] =
         "0eECXh1IAOouMB8GA1UdIwQYMBaAFBwqhFuJLeDXDTFC0eECXh1IAOouMA8GA1Ud\n"
         "EwEB/wQFMAMBAf8wBQYDK2VwA0EALekT5ufk7cYnbL0rRqEPT4QSwI4d1PxAhClV\n"
         "DRsBeyQmU7+JHOJyWB2zHtlOjq7EqJEvehJ5WTD5JQ3ZXVC5Bg==\n"
+        "-----END CERTIFICATE-----\n";
+
+/* A P-384 key, which takes SHA-384 and SHA-512 */
+static const char test_p384_private_key[] =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIG2AgEAMBAGByqGSM49AgEGBSuBBAAiBIGeMIGbAgEBBDCQxBcA+UHq7AqhbDEn\n"
+        "BJahYgM7SBQ2ebQz2sH7LENmx3d7kh6jKC6qxZAvh/YVeT+hZANiAARcAKtzOjsL\n"
+        "MQNrVMCM+4PaSG69fBDXeVTbE42xGdt6MiigrIffZsRU3NO9qQKEbodOMl2rWjOO\n"
+        "Zopq6pXCGcsXbwvRiu5644bWvRqY9BFFkiUUMXE9TEQCrz0gnE1ObzM=\n"
+        "-----END PRIVATE KEY-----\n";
+
+static const char test_p384_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIB6TCCAXCgAwIBAgIUFN/6AWrWxo1D2fyn43dA0Apq/MwwCgYIKoZIzj0EAwIw\n"
+        "KzEpMCcGA1UEAwwgc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgUC0zODQwIBcN\n"
+        "MjYxMjA4MTExNjE1WhgPMjEyNjExMTQxMTE2MTVaMCsxKTAnBgNVBAMMIHN5c3Rl\n"
+        "bWQgdGVzdC1tYW5pZmVzdC11dGlsIFAtMzg0MHYwEAYHKoZIzj0CAQYFK4EEACID\n"
+        "YgAEXACrczo7CzEDa1TAjPuD2khuvXwQ13lU2xONsRnbejIooKyH32bEVNzTvakC\n"
+        "hG6HTjJdq1ozjmaKauqVwhnLF28L0YrueuOG1r0amPQRRZIlFDFxPUxEAq89IJxN\n"
+        "Tm8zo1MwUTAdBgNVHQ4EFgQU77iMNqP9usZeIXAPxYBrp1XssTkwHwYDVR0jBBgw\n"
+        "FoAU77iMNqP9usZeIXAPxYBrp1XssTkwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjO\n"
+        "PQQDAgNnADBkAjAoVVlsHJxE/1VQL+R1CXkG7D3g8rlFjSLhLIbnTu9f2Yfk6jnw\n"
+        "YOnGzBFy1kYxOpgCMCBfWVIlVduNMnjThn2lhrZt/VnB6NXcirmCghT1c/V3RLW0\n"
+        "FG6pupR/zFway5vXbw==\n"
+        "-----END CERTIFICATE-----\n";
+
+/* An RSA key of 2048 bits, which takes SHA-256, SHA-384 and SHA-512 */
+static const char test_rsa_private_key[] =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDJvXQlZ4OyC/87\n"
+        "q5d31JDhhss5jPCEbDDMSmEIW7dydn7o2O/Mcwe8BbkqZ6jTqh8nZHgf4xacwtJO\n"
+        "TC6UyN7FBsV1rPwkknnESW17wzVEHQygdkdgyVY163cP8MT8PXyB1sfk5FrW7DjT\n"
+        "CgEgK0kMK1lBROSZ1vSM4Ium/leUN+YpRhWoJiHcYwtktIJcNnVr14bTFnrkbtb4\n"
+        "t303xeDj4uh2XXMj234pD/1Fcp+dsh+RoZ2UYsfGiak9flwxtRD0d8jVNUe27hxs\n"
+        "NpIyJHchsMcjA0ZsUQogXG9Q3aVVzuvWUKMUtIplW5E4QsYPKJfA4beygnaoNcUC\n"
+        "X2ZToXRfAgMBAAECggEABCwueE2VTDvySf4pElnrqzZ6ApU3Lk38jmUlb6JR/4SS\n"
+        "6GcAQrbIXKuzojxlogcdQNfTojk0sQZYijUKK5qh/OpAcEglKO58pUItiQdHFUMS\n"
+        "jUkU/dv8M/5MRqCgumTdK+RQ2xucA2D8ZeUJk+xBRQaqgG6X2dS31ygXy1rsXczm\n"
+        "u1t3hgFcRhTk1XWQknEtTK8qWrGbm6Q198qqPB2HOFqyXvL6fS3GAZndxpnTEDiC\n"
+        "JT48aZMsFUwqfx5Zd66ugnqaGGc0eEX8c6cpLy7i9nSwrsSGEzEUnyFGWoYmK+56\n"
+        "uRp4OM2l+C0vIw9E/kvzNlfwkXnIjTMDz3ckgdkBVQKBgQD7cR1VTEzs4iGpJARK\n"
+        "8gLwutslJoJO08eXuwcUniof5fyXPxQ/17urRqneJ61U3IBwI9BkDzfsA8d97CX0\n"
+        "FF9iILnIgnxEkMapboVpS4a+la2moiVfFplXC/8nHUXCTg4ocQnLzlB+F30YLRsR\n"
+        "bavQZFB9TKDCgUcDyRj5HROvKwKBgQDNZa8l4FsXDd1+IyagOyDGiQxtaPlYHehi\n"
+        "FdCCg+8qrme9Bw+D6TTYw0LT9MTiHhmJU35hT5wM3sHUk8I/IDveAwfU4mN7jS+H\n"
+        "FAz5/6BuiyIrFme09oCumgCmMo3XHepgs1WCtV7ltyEs+zbN7PKgNktd00J9Sp1a\n"
+        "rSZTV1GVnQKBgByDj1gE9xRF8JtFwlbdawfxqLhlzZEy4weJ5huodA55/lMIjDtR\n"
+        "M68QrGLNDRL6jnYpGZC/SRAyvYTCKuurA8YU//yFD6KW6HB+YBK4xecHAlJLQQGv\n"
+        "hmQgsCa3YxnN0D011G6QTwB9mWoMc21eioVvWtFax0BHeM4tF+/oJDtRAoGAZyBb\n"
+        "3U+VTLD4eaGafi7R2PzskW54awaxK7Y6N52Ykrx4d484+gk4MHFxd0xZIhLszWdv\n"
+        "d9ppxoh9l4cMq3c6t9CbuQZl3p3XtCGcFlWDrp0K7clVDqYJnCDUnJ2bW9u4Vw8T\n"
+        "qwn3eK0G6jfDn4cNluVL1/L/WjsBYIq5SHT6EH0CgYALwyTLlY0aZjxHw4bdgCXr\n"
+        "gbZgG9FDWLSJebSQ21Ie2QytwP8Va7l/lsV0M2zY0M7xny3oJ+GNPtCDtWJCLCHS\n"
+        "MdZGiZNmWOf+6h40W9fOTTQ2LiJuibUlJdQZjQBxo9Mut9R+O8g5kEzAyGtFlwv0\n"
+        "hrZg+uU30KRaaIHXgz9mrg==\n"
+        "-----END PRIVATE KEY-----\n";
+
+static const char test_rsa_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIDPzCCAiegAwIBAgIUeW9JBZcjKuFPOlUpLJ7eWRehkiswDQYJKoZIhvcNAQEL\n"
+        "BQAwLjEsMCoGA1UEAwwjc3lzdGVtZCB0ZXN0LW1hbmlmZXN0LXV0aWwgUlNBLTIw\n"
+        "NDgwIBcNMjYxMjA4MTIyNTEyWhgPMjEyNjExMTQxMjI1MTJaMC4xLDAqBgNVBAMM\n"
+        "I3N5c3RlbWQgdGVzdC1tYW5pZmVzdC11dGlsIFJTQS0yMDQ4MIIBIjANBgkqhkiG\n"
+        "9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyb10JWeDsgv/O6uXd9SQ4YbLOYzwhGwwzEph\n"
+        "CFu3cnZ+6NjvzHMHvAW5Kmeo06ofJ2R4H+MWnMLSTkwulMjexQbFdaz8JJJ5xElt\n"
+        "e8M1RB0MoHZHYMlWNet3D/DE/D18gdbH5ORa1uw40woBICtJDCtZQUTkmdb0jOCL\n"
+        "pv5XlDfmKUYVqCYh3GMLZLSCXDZ1a9eG0xZ65G7W+Ld9N8Xg4+Lodl1zI9t+KQ/9\n"
+        "RXKfnbIfkaGdlGLHxompPX5cMbUQ9HfI1TVHtu4cbDaSMiR3IbDHIwNGbFEKIFxv\n"
+        "UN2lVc7r1lCjFLSKZVuROELGDyiXwOG3soJ2qDXFAl9mU6F0XwIDAQABo1MwUTAd\n"
+        "BgNVHQ4EFgQUtdhbQ2iIBi7p62fGf3DTInHOu74wHwYDVR0jBBgwFoAUtdhbQ2iI\n"
+        "Bi7p62fGf3DTInHOu74wDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOC\n"
+        "AQEAihZzmW6CQwDc11k4dsK/u5sdDT9WQ0E2T4G0o0wHrLPDW1mtNuC4Kdr/51YM\n"
+        "Gl2tXcPEqJR91UpcKwyzyGMwaXN2W0AImjGPB/1W9m6gN8fZFhd0AcymPMU7yjZ6\n"
+        "dQk8CRZtdk8fVLOAf8FZp03otXhWC+VmS1+yj38ePfeCe9wLxqMd9Dr/q144VQ6q\n"
+        "QpV/d8E1dFqOTEe5l5Zra/uemHl8li9F3Tv/znmm0drXv7p2nbItO5yBudCUalfU\n"
+        "BkEDxoUqOZvhMURkjrDak2P951jNTHYJqhM82Acany6lXQ2uAV8dc3EJTNef8Cn7\n"
+        "1G1uijeWr0WqvpYcObZ+QQ9+Vg==\n"
+        "-----END CERTIFICATE-----\n";
+
+/* A certificate whose key is of the algorithm 1.2.840.10045.2.127, which nobody knows */
+static const char test_unknown_key_certificate[] =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBlzCCAT2gAwIBAgIUVMWkx3xF3J114EdrjNXxoXDZrL4wCgYIKoZIzj0EAwIw\n"
+        "IDEeMBwGA1UEAwwVdW5rbm93biBrZXkgYWxnb3JpdGhtMCAXDTI2MTIwODEyMjUx\n"
+        "MloYDzIxMjYxMTE0MTIyNTEyWjAgMR4wHAYDVQQDDBV1bmtub3duIGtleSBhbGdv\n"
+        "cml0aG0wWTATBgcqhkjOPQJ/BggqhkjOPQMBBwNCAATolLON3/kDYnolwrCAmyAU\n"
+        "kjoU6HTwYvBLTivTcJj+cIRyG48Qy+cTle4aD+tZIu5ST01RD4A1Lg6I5GNfc2WJ\n"
+        "o1MwUTAdBgNVHQ4EFgQUQMqw8vbj71d1vvhK2G4+y2ISVXAwHwYDVR0jBBgwFoAU\n"
+        "QMqw8vbj71d1vvhK2G4+y2ISVXAwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQD\n"
+        "AgNIADBFAiEAguwaoWUoT1hBdO+I7GqPxZRGTiPS982xLDszfi+oARICIFTtp19E\n"
+        "eT1JKiL7/KkiVkv7wq2DnwW4ZkZAkH9EsvqW\n"
         "-----END CERTIFICATE-----\n";
 
 static char* strip_ansi(const char *s) {
@@ -2060,6 +2287,557 @@ TEST(manifest_uapi16_signed) {
         test_signed_one(tfd, ed25519_certificate, ed25519_private_key, ec_certificate);
 }
 
+static void unsigned_manifest(int tfd, char **ret_payload, char **ret_trailer) {
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *buf = NULL;
+        size_t size;
+
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        /* The trailer object is the last record, a signature covers everything in front of it */
+        const char *trailer = ASSERT_NOT_NULL(strrchr(buf, 0x1e));
+        *ret_payload = ASSERT_NOT_NULL(strndup(buf, trailer - buf));
+        *ret_trailer = ASSERT_NOT_NULL(strdup(trailer));
+}
+
+static char* record_format(sd_json_variant *v) {
+        _cleanup_free_ char *text = NULL;
+
+        ASSERT_OK(sd_json_variant_format(v, /* flags= */ 0, &text));
+        return ASSERT_NOT_NULL(strjoin("\x1e", text, "\n"));
+}
+
+static char* sign_with_signer(const char *payload, X509 *certificate, EVP_PKEY *private_key) {
+        _cleanup_(uapi16_signer_freep) Uapi16Signer *s = NULL;
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+
+        /* Signs the payload as manifests are signed, and returns the signature object as a record */
+
+        ASSERT_OK(uapi16_signer_new(certificate, private_key, &s));
+        ASSERT_OK(uapi16_signer_feed(s, payload, strlen(payload)));
+        ASSERT_OK(uapi16_signer_finish(s, &v));
+        return record_format(v);
+}
+
+static int read_signed(const char *payload, const char *signatures, const char *trailer, X509 *certificate) {
+        _cleanup_free_ char *buf = ASSERT_NOT_NULL(strjoin(payload, signatures, trailer));
+        size_t n_objects;
+
+        return read_buffer(buf, strlen(buf), &certificate, 1, &n_objects);
+}
+
+TEST(manifest_uapi16_signed_empty_records) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        size_t n_objects;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        _cleanup_(X509_freep) X509 *certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &certificate, &private_key, &ui);
+
+        _cleanup_free_ char *payload = NULL, *trailer = NULL;
+        unsigned_manifest(tfd, &payload, &trailer);
+
+        _cleanup_free_ char *signature = sign_with_signer(payload, certificate, private_key);
+        ASSERT_OK(read_signed(payload, signature, trailer, certificate));
+
+        /* The signature covers everything up to the record separator of the first signature object, empty
+         * records right in front of it included. So a signature over them verifies, and inserting them into
+         * a signed manifest breaks its signature. */
+        FOREACH_STRING(empty, "\x1e", "\x1e \n", "\x1e\n\x1e\t\r\n") {
+                _cleanup_free_ char *signed_part = ASSERT_NOT_NULL(strjoin(payload, empty)),
+                        *signature_empty = sign_with_signer(signed_part, certificate, private_key);
+
+                ASSERT_OK(read_signed(signed_part, signature_empty, trailer, certificate));
+                ASSERT_ERROR(read_signed(signed_part, signature, trailer, certificate), EBADMSG);
+        }
+
+        /* Nothing may follow the trailer object: no other record, not even an empty one, and no whitespace
+         * after the newline that ends its record, whether we verify or not */
+        _cleanup_free_ char *manifest = ASSERT_NOT_NULL(strjoin(payload, signature, trailer));
+        ASSERT_TRUE(endswith(manifest, "}\n"));
+
+        FOREACH_STRING(junk, "\x1e", "\x1e\n", "\x1e \n", "\n", " ", "\t\n") {
+                _cleanup_free_ char *appended = ASSERT_NOT_NULL(strjoin(manifest, junk));
+
+                ASSERT_ERROR(read_buffer(appended, strlen(appended), &certificate, 1, &n_objects), EBADMSG);
+                ASSERT_ERROR(read_buffer(appended, strlen(appended), /* certificates= */ NULL, /* n_certificates= */ 0, &n_objects), EBADMSG);
+        }
+
+        /* … but whitespace in front of that newline is fine, and so is leaving out the newline */
+        _cleanup_free_ char *no_newline = ASSERT_NOT_NULL(strndup(manifest, strlen(manifest) - 1));
+        ASSERT_OK(read_buffer(no_newline, strlen(no_newline), &certificate, 1, &n_objects));
+
+        _cleanup_free_ char *whitespace = ASSERT_NOT_NULL(strjoin(no_newline, " \t\r\n"));
+        ASSERT_OK(read_buffer(whitespace, strlen(whitespace), &certificate, 1, &n_objects));
+}
+
+/* How our signer makes PKCS#7 signatures with EC keys */
+#define TEST_CMS_FLAGS (CMS_DETACHED|CMS_BINARY|CMS_NOATTR|CMS_NOSMIMECAP)
+
+static int cms_finish(CMS_ContentInfo *cms, const char *payload, struct iovec *ret) {
+        _cleanup_(BIO_free_allp) BIO *bio = ASSERT_NOT_NULL(sym_CMS_dataInit(cms, /* icont= */ NULL));
+        ASSERT_EQ(sym_BIO_write(bio, payload, strlen(payload)), (int) strlen(payload));
+        if (sym_CMS_dataFinal(cms, bio) <= 0)
+                return -EOPNOTSUPP;
+
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int size = sym_i2d_CMS_ContentInfo(cms, (unsigned char**) &der);
+        ASSERT_GT(size, 0);
+        ASSERT_NOT_NULL(iovec_memdup(&IOVEC_MAKE(der, size), ret));
+        return 0;
+}
+
+static int sign_payload(
+                const char *payload,
+                X509 *certificate,
+                EVP_PKEY *private_key,
+                const EVP_MD *md,
+                unsigned flags,
+                unsigned n_signers,
+                struct iovec *ret) {
+
+        /* Makes a PKCS#7 signature of the payload with as many signers, all with the same key, so that we can
+         * check what the verifier takes. Returns -EOPNOTSUPP if OpenSSL can't make it. */
+
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *cms = ASSERT_NOT_NULL(sym_CMS_sign(
+                                /* signcert= */ NULL, /* pkey= */ NULL, /* certs= */ NULL, /* data= */ NULL, flags|CMS_PARTIAL));
+
+        for (unsigned i = 0; i < n_signers; i++)
+                if (!sym_CMS_add1_signer(cms, certificate, private_key, md, flags|(i > 0 ? CMS_NOCERTS : 0)))
+                        return -EOPNOTSUPP;
+
+        return cms_finish(cms, payload, ret);
+}
+
+static char* signature_record(const struct iovec *der, const char *key) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+
+        ASSERT_OK(sd_json_buildo(
+                        &v,
+                        SD_JSON_BUILD_PAIR_STRING("mediaType", UAPI16_SIGNATURE_MEDIA_TYPE),
+                        SD_JSON_BUILD_PAIR_STRING("mechanism", "pkcs7"),
+                        SD_JSON_BUILD_PAIR_CONDITION(!!key, "key", SD_JSON_BUILD_STRING(key)),
+                        SD_JSON_BUILD_PAIR_BASE64("data", der->iov_base, der->iov_len)));
+        return record_format(v);
+}
+
+static void der_to_ber(const struct iovec *der, struct iovec *ret) {
+        const uint8_t *p = ASSERT_NOT_NULL(der->iov_base);
+
+        /* Encodes the length of the outermost SEQUENCE with a leading zero octet, which BER allows and DER
+         * doesn't */
+
+        ASSERT_GE(der->iov_len, 2U);
+        ASSERT_EQ(p[0], 0x30);
+
+        size_t n = p[1] & 0x80 ? p[1] & 0x7f : 1, header = p[1] & 0x80 ? 2 + n : 2;
+        const uint8_t *length = p[1] & 0x80 ? p + 2 : p + 1;
+        ASSERT_LE(header, der->iov_len);
+
+        size_t size = 3 + n + der->iov_len - header;
+        _cleanup_free_ uint8_t *ber = ASSERT_NOT_NULL(new(uint8_t, size));
+        ber[0] = 0x30;
+        ber[1] = 0x80 | (n + 1);
+        ber[2] = 0;
+        memcpy(ber + 3, length, n);
+        memcpy(ber + 3 + n, p + header, der->iov_len - header);
+
+        *ret = IOVEC_MAKE(TAKE_PTR(ber), size);
+}
+
+static void replace_first(struct iovec *iov, const void *old, const void *new, size_t size) {
+        memcpy(ASSERT_NOT_NULL(memmem_safe(iov->iov_base, iov->iov_len, old, size)), new, size);
+}
+
+static void sign_payload_attribute_digested(const char *payload, X509 *certificate, EVP_PKEY *private_key, struct iovec *ret) {
+        static const uint8_t data[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01 },
+                digested[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x05 };
+
+        /* Makes a signature with signed attributes whose contentType attribute says id-digestedData, while
+         * eContentType says id-data. OpenSSL copies eContentType into the attribute when it signs, hence set up
+         * the CMS with id-digestedData first, and change eContentType back once it's signed. Both OIDs are of
+         * the same size, and the first of them is always eContentType's, as the CMS itself is id-signedData. */
+
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *empty = ASSERT_NOT_NULL(sym_CMS_sign(
+                                /* signcert= */ NULL, /* pkey= */ NULL, /* certs= */ NULL, /* data= */ NULL, CMS_DETACHED|CMS_BINARY|CMS_PARTIAL));
+        _cleanup_(OPENSSL_freep) void *der = NULL;
+        int size = sym_i2d_CMS_ContentInfo(empty, (unsigned char**) &der);
+        ASSERT_GT(size, 0);
+        replace_first(&IOVEC_MAKE(der, size), data, digested, sizeof(data));
+
+        const unsigned char *d = der;
+        _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *cms = ASSERT_NOT_NULL(sym_d2i_CMS_ContentInfo(NULL, &d, size));
+        ASSERT_NOT_NULL(sym_CMS_add1_signer(cms, certificate, private_key, sym_EVP_sha256(), CMS_BINARY|CMS_NOSMIMECAP));
+        ASSERT_OK(cms_finish(cms, payload, ret));
+        replace_first(ret, digested, data, sizeof(data));
+}
+
+TEST(manifest_uapi16_signature_shape) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        _cleanup_(X509_freep) X509 *certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &certificate, &private_key, &ui);
+
+        _cleanup_free_ char *payload = NULL, *trailer = NULL;
+        unsigned_manifest(tfd, &payload, &trailer);
+
+        /* A detached SignedData over data, in DER, as our signer makes it */
+        _cleanup_(iovec_done) struct iovec der = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 1, &der));
+        _cleanup_free_ char *signature = signature_record(&der, /* key= */ NULL);
+        ASSERT_OK(read_signed(payload, signature, trailer, certificate));
+
+        /* The same signature followed by other data */
+        _cleanup_(iovec_done) struct iovec trailing = {};
+        ASSERT_NOT_NULL(iovec_memdup(&der, &trailing));
+        ASSERT_NOT_NULL(iovec_append(&trailing, &IOVEC_MAKE_STRING("\xff\xff\xff\xff")));
+        _cleanup_free_ char *signature_trailing = signature_record(&trailing, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_trailing, trailer, certificate), EBADMSG);
+
+        /* … in BER */
+        _cleanup_(iovec_done) struct iovec ber = {};
+        der_to_ber(&der, &ber);
+        _cleanup_free_ char *signature_ber = signature_record(&ber, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_ber, trailer, certificate), EBADMSG);
+
+        /* A signature that carries the content */
+        _cleanup_(iovec_done) struct iovec attached = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS & ~CMS_DETACHED, 1, &attached));
+        _cleanup_free_ char *signature_attached = signature_record(&attached, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_attached, trailer, certificate), EBADMSG);
+
+        /* A signature over another type of content */
+        _cleanup_(iovec_done) struct iovec text = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS|CMS_ASCIICRLF, 1, &text));
+        _cleanup_free_ char *signature_text = signature_record(&text, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_text, trailer, certificate), EBADMSG);
+
+        /* A signature whose signed attributes say it's over another type of content */
+        _cleanup_(iovec_done) struct iovec digested = {};
+        sign_payload_attribute_digested(payload, certificate, private_key, &digested);
+        _cleanup_free_ char *signature_digested = signature_record(&digested, /* key= */ NULL);
+        ASSERT_ERROR(read_signed(payload, signature_digested, trailer, certificate), EBADMSG);
+
+        /* Signatures of up to 8 signers are tried, but not of more */
+        _cleanup_(iovec_done) struct iovec eight = {}, nine = {};
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 8, &eight));
+        ASSERT_OK(sign_payload(payload, certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 9, &nine));
+        _cleanup_free_ char *signature_eight = signature_record(&eight, /* key= */ NULL),
+                *signature_nine = signature_record(&nine, /* key= */ NULL);
+        ASSERT_OK(read_signed(payload, signature_eight, trailer, certificate));
+        ASSERT_ERROR(read_signed(payload, signature_nine, trailer, certificate), EBADMSG);
+
+        /* A manifest carries 16 signature objects at most, whatever key they name, and whether we verify them
+         * or not */
+        _cleanup_(iovec_done) struct iovec other = {};
+        ASSERT_OK(sign_payload("other", certificate, private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 1, &other));
+        _cleanup_free_ char *other_key = ASSERT_NOT_NULL(strrep("00", X509_FINGERPRINT_SIZE)),
+                *signature_other = signature_record(&other, /* key= */ NULL),
+                *signature_other_key = signature_record(&other, other_key),
+                *fifteen = ASSERT_NOT_NULL(strrep(signature_other, 15)),
+                *sixteen = ASSERT_NOT_NULL(strrep(signature_other, 16)),
+                *sixteen_other_key = ASSERT_NOT_NULL(strrep(signature_other_key, 16)),
+                *fifteen_then_ours = ASSERT_NOT_NULL(strjoin(fifteen, signature)),
+                *sixteen_then_ours = ASSERT_NOT_NULL(strjoin(sixteen, signature)),
+                *sixteen_other_key_then_ours = ASSERT_NOT_NULL(strjoin(sixteen_other_key, signature));
+        ASSERT_OK(read_signed(payload, fifteen_then_ours, trailer, certificate));
+        ASSERT_ERROR(read_signed(payload, sixteen_then_ours, trailer, certificate), E2BIG);
+        ASSERT_ERROR(read_signed(payload, sixteen_other_key_then_ours, trailer, certificate), E2BIG);
+
+        _cleanup_free_ char *unverified_sixteen = ASSERT_NOT_NULL(strjoin(payload, fifteen_then_ours, trailer)),
+                *unverified_seventeen = ASSERT_NOT_NULL(strjoin(payload, sixteen_then_ours, trailer));
+        size_t n_unverified;
+        ASSERT_OK(read_buffer(unverified_sixteen, strlen(unverified_sixteen), /* certificates= */ NULL, 0, &n_unverified));
+        ASSERT_ERROR(read_buffer(unverified_seventeen, strlen(unverified_seventeen), /* certificates= */ NULL, 0, &n_unverified), E2BIG);
+}
+
+TEST(manifest_uapi16_escape_controls) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        int r;
+
+        /* DEL and the control characters of C1 go out escaped, as libuapi16's writer writes them, so that no
+         * terminal takes them as commands: CSI, U+009B, in a name, which can have those of C1, CSI in the
+         * name of an extended attribute, and DEL and CSI in its text. A reader takes back what was written. */
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &t));
+        ASSERT_OK(write_string_file_at(tfd, "b\xc2\x9b" "2J", "x", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+        r = xsetxattr_full(tfd, "b\xc2\x9b" "2J", /* at_flags= */ 0, "user.\xc2\x9b", "\x7f\xc2\x9b", 3, /* xattr_flags= */ 0);
+        if (r < 0) {
+                ASSERT_TRUE(ERRNO_IS_NEG_NOT_SUPPORTED(r));
+                log_notice("User extended attributes not supported, testing the name only.");
+        }
+        bool xattrs = r >= 0;
+
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *buf = NULL;
+        size_t size, n_objects;
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        if (xattrs)
+                c.fields |= MANIFEST_FIELD_USER_XATTR;
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        ASSERT_NULL(memchr(buf, 0x7f, size));
+        ASSERT_NULL(memmem_safe(buf, size, "\xc2\x9b", 2));
+        ASSERT_NOT_NULL(strstr(buf, "\"name\":\"b\\u009b2J\""));
+        if (xattrs)
+                ASSERT_NOT_NULL(strstr(buf, "\"\\u009b\":{\"text\":\"\\u007f\\u009b\"}"));
+
+        ASSERT_OK(read_buffer(buf, size, /* certificates= */ NULL, 0, &n_objects));
+        ASSERT_EQ(n_objects, 2U);
+}
+
+TEST(uapi16_digests_for_key_type) {
+        const Uapi16Digest all = UAPI16_DIGEST_SHA256|UAPI16_DIGEST_SHA384|UAPI16_DIGEST_SHA512,
+                no_sha256 = UAPI16_DIGEST_SHA384|UAPI16_DIGEST_SHA512;
+
+        const struct {
+                Uapi16KeyType type;
+                int size;
+                Uapi16Digest digests;
+        } rows[] = {
+                /* RSA keys in the steps of NIST SP 800-57 Part 1, by the size of their modulus */
+                { UAPI16_KEY_RSA,                  0,     all                  },
+                { UAPI16_KEY_RSA,                  2048,  all                  },
+                { UAPI16_KEY_RSA,                  3071,  all                  },
+                { UAPI16_KEY_RSA,                  3072,  all                  },
+                { UAPI16_KEY_RSA,                  7679,  all                  },
+                { UAPI16_KEY_RSA,                  7680,  no_sha256            },
+                { UAPI16_KEY_RSA,                  15359, no_sha256            },
+                { UAPI16_KEY_RSA,                  15360, UAPI16_DIGEST_SHA512 },
+                /* EC keys by their security strength */
+                { UAPI16_KEY_EC,                   0,     all                  },
+                { UAPI16_KEY_EC,                   112,   all                  },
+                { UAPI16_KEY_EC,                   128,   all                  },
+                { UAPI16_KEY_EC,                   192,   no_sha256            },
+                { UAPI16_KEY_EC,                   256,   UAPI16_DIGEST_SHA512 },
+                /* The others by their type alone */
+                { UAPI16_KEY_ED25519,              0,     UAPI16_DIGEST_SHA512 },
+                { UAPI16_KEY_ML_DSA,               0,     UAPI16_DIGEST_SHA512 },
+                { UAPI16_KEY_SLH_DSA_SHA2_128,     0,     UAPI16_DIGEST_SHA256 },
+                { UAPI16_KEY_SLH_DSA_SHA2_192_256, 0,     UAPI16_DIGEST_SHA512 },
+                { UAPI16_KEY_OTHER,                0,     0                    },
+        };
+
+        FOREACH_ELEMENT(row, rows)
+                ASSERT_EQ(uapi16_digests_for_key_type(row->type, row->size), row->digests);
+}
+
+TEST(uapi16_digest_from_nid) {
+        static const struct {
+                int nid;
+                Uapi16Digest digest;
+        } rows[] = {
+                /* libcrypto takes the RSA signature algorithms in place of their digest */
+                { NID_sha256,                  UAPI16_DIGEST_SHA256 },
+                { NID_sha256WithRSAEncryption, UAPI16_DIGEST_SHA256 },
+                { NID_sha384,                  UAPI16_DIGEST_SHA384 },
+                { NID_sha384WithRSAEncryption, UAPI16_DIGEST_SHA384 },
+                { NID_sha512,                  UAPI16_DIGEST_SHA512 },
+                { NID_sha512WithRSAEncryption, UAPI16_DIGEST_SHA512 },
+                { NID_undef,                   0                    },
+                { NID_sha1,                    0                    },
+                { NID_sha224,                  0                    },
+                { NID_sha3_256,                0                    },
+                { NID_ecdsa_with_SHA256,       0                    },
+        };
+
+        FOREACH_ELEMENT(row, rows)
+                ASSERT_EQ(uapi16_digest_from_nid(row->nid), row->digest);
+}
+
+static int signature_digest(const char *manifest) {
+        const char *p = manifest;
+        size_t l = strlen(manifest);
+
+        /* Returns the digest algorithm of the first signer of the first signature object */
+
+        for (;;) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+                ASSERT_OK_POSITIVE(json_seq_extract(&p, &l, SD_JSON_PARSE_MUST_BE_OBJECT, /* eol= */ true, &v));
+
+                if (!streq_ptr(sd_json_variant_string(sd_json_variant_by_key(v, "mediaType")), UAPI16_SIGNATURE_MEDIA_TYPE))
+                        continue;
+
+                _cleanup_(uapi16_signature_done) Uapi16Signature sig = UAPI16_SIGNATURE_NULL;
+                ASSERT_OK(dispatch_uapi16_signature_object(v, /* flags= */ 0, &sig));
+
+                const unsigned char *d = sig.data.iov_base;
+                _cleanup_(CMS_ContentInfo_freep) CMS_ContentInfo *cms = ASSERT_NOT_NULL(sym_d2i_CMS_ContentInfo(NULL, &d, sig.data.iov_len));
+                CMS_SignerInfo *si = ASSERT_NOT_NULL(sym_sk_CMS_SignerInfo_value(sym_CMS_get0_SignerInfos(cms), 0));
+
+                X509_ALGOR *algorithm = NULL;
+                sym_CMS_SignerInfo_get0_algs(si, /* pk= */ NULL, /* signer= */ NULL, &algorithm, /* psig= */ NULL);
+
+                const ASN1_OBJECT *object = NULL;
+                sym_X509_ALGOR_get0(&object, /* pptype= */ NULL, /* ppval= */ NULL, ASSERT_NOT_NULL(algorithm));
+                return sym_OBJ_obj2nid(object);
+        }
+}
+
+TEST(manifest_uapi16_signature_digests) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        int r;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        _cleanup_(X509_freep) X509 *ec_certificate = NULL, *p384_certificate = NULL, *ed25519_certificate = NULL,
+                *rsa_certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *ec_private_key = NULL, *p384_private_key = NULL, *ed25519_private_key = NULL,
+                *rsa_private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ec_ui = NULL, *p384_ui = NULL, *ed25519_ui = NULL,
+                *rsa_ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &ec_certificate, &ec_private_key, &ec_ui);
+        load_key_pair(tfd, t, test_p384_private_key, test_p384_certificate, &p384_certificate, &p384_private_key, &p384_ui);
+        load_key_pair(tfd, t, test_ed25519_private_key, test_ed25519_certificate, &ed25519_certificate, &ed25519_private_key, &ed25519_ui);
+        load_key_pair(tfd, t, test_rsa_private_key, test_rsa_certificate, &rsa_certificate, &rsa_private_key, &rsa_ui);
+
+        _cleanup_free_ char *payload = NULL, *trailer = NULL;
+        unsigned_manifest(tfd, &payload, &trailer);
+
+        /* RSA and EC keys take the digests that are no weaker than the key: an RSA key of 2048 bits and a
+         * P-256 key all of them, a P-384 key everything but SHA-256. Ed25519 keys only take SHA-512 (RFC
+         * 8419), which OpenSSL can only do in CMS since 3.5. */
+        const EVP_MD *mds[] = { sym_EVP_sha256(), sym_EVP_sha384(), sym_EVP_sha512() };
+        FOREACH_ELEMENT(md, mds) {
+                _cleanup_(iovec_done) struct iovec ec_der = {}, p384_der = {}, rsa_der = {};
+                ASSERT_OK(sign_payload(payload, ec_certificate, ec_private_key, *md, TEST_CMS_FLAGS, 1, &ec_der));
+                ASSERT_OK(sign_payload(payload, p384_certificate, p384_private_key, *md, TEST_CMS_FLAGS, 1, &p384_der));
+                ASSERT_OK(sign_payload(payload, rsa_certificate, rsa_private_key, *md, TEST_CMS_FLAGS, 1, &rsa_der));
+                _cleanup_free_ char *ec_signature = signature_record(&ec_der, /* key= */ NULL),
+                        *p384_signature = signature_record(&p384_der, /* key= */ NULL),
+                        *rsa_signature = signature_record(&rsa_der, /* key= */ NULL);
+
+                ASSERT_OK(read_signed(payload, ec_signature, trailer, ec_certificate));
+                ASSERT_OK(read_signed(payload, rsa_signature, trailer, rsa_certificate));
+                if (*md == sym_EVP_sha256())
+                        ASSERT_ERROR(read_signed(payload, p384_signature, trailer, p384_certificate), EBADMSG);
+                else
+                        ASSERT_OK(read_signed(payload, p384_signature, trailer, p384_certificate));
+
+                if (sym_OpenSSL_version_num() < 0x30500000UL)
+                        continue;
+
+                _cleanup_(iovec_done) struct iovec ed25519_der = {};
+                r = sign_payload(payload, ed25519_certificate, ed25519_private_key, *md, TEST_CMS_FLAGS & ~CMS_NOATTR, 1, &ed25519_der);
+                if (r == -EOPNOTSUPP) {
+                        log_notice("OpenSSL can't sign with Ed25519 keys over %s, skipping.", sym_EVP_MD_get0_name(*md));
+                        continue;
+                }
+                ASSERT_OK(r);
+                _cleanup_free_ char *ed25519_signature = signature_record(&ed25519_der, /* key= */ NULL);
+
+                if (*md == sym_EVP_sha512())
+                        ASSERT_OK(read_signed(payload, ed25519_signature, trailer, ed25519_certificate));
+                else
+                        ASSERT_ERROR(read_signed(payload, ed25519_signature, trailer, ed25519_certificate), EBADMSG);
+        }
+
+        /* Some signers put the RSA signature algorithm where the digest goes, which libcrypto takes, hence so
+         * do we */
+        static const uint8_t sha256[] = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01 },
+                sha256_rsa[] = { 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b };
+        _cleanup_(iovec_done) struct iovec alias = {};
+        ASSERT_OK(sign_payload(payload, rsa_certificate, rsa_private_key, sym_EVP_sha256(), TEST_CMS_FLAGS, 1, &alias));
+        void *p;
+        while ((p = memmem_safe(alias.iov_base, alias.iov_len, sha256, sizeof(sha256))))
+                memcpy(p, sha256_rsa, sizeof(sha256_rsa));
+        _cleanup_free_ char *alias_signature = signature_record(&alias, /* key= */ NULL);
+        ASSERT_OK(read_signed(payload, alias_signature, trailer, rsa_certificate));
+
+        /* ML-DSA keys only take SHA-512, which OpenSSL can only do in CMS since 3.5, with signed attributes */
+        if (sym_OpenSSL_version_num() >= 0x30500000UL) {
+                _cleanup_(EVP_PKEY_CTX_freep) EVP_PKEY_CTX *ctx = ASSERT_NOT_NULL(sym_EVP_PKEY_CTX_new_from_name(
+                                        /* libctx= */ NULL, "ML-DSA-65", /* propquery= */ NULL));
+                _cleanup_(EVP_PKEY_freep) EVP_PKEY *ml_dsa_private_key = NULL;
+                _cleanup_(X509_freep) X509 *ml_dsa_certificate = NULL;
+                ASSERT_OK_POSITIVE(sym_EVP_PKEY_keygen_init(ctx));
+                ASSERT_OK_POSITIVE(sym_EVP_PKEY_keygen(ctx, &ml_dsa_private_key));
+                ASSERT_OK(x509_new_self_signed(ml_dsa_private_key, "systemd test-manifest-util ML-DSA-65", 30, &ml_dsa_certificate));
+
+                FOREACH_ELEMENT(md, mds) {
+                        _cleanup_(iovec_done) struct iovec ml_dsa_der = {};
+                        r = sign_payload(payload, ml_dsa_certificate, ml_dsa_private_key, *md, TEST_CMS_FLAGS & ~CMS_NOATTR, 1, &ml_dsa_der);
+                        if (r == -EOPNOTSUPP) {
+                                log_notice("OpenSSL can't sign with ML-DSA keys over %s, skipping.", sym_EVP_MD_get0_name(*md));
+                                continue;
+                        }
+                        ASSERT_OK(r);
+                        _cleanup_free_ char *ml_dsa_signature = signature_record(&ml_dsa_der, /* key= */ NULL);
+
+                        if (*md == sym_EVP_sha512())
+                                ASSERT_OK(read_signed(payload, ml_dsa_signature, trailer, ml_dsa_certificate));
+                        else
+                                ASSERT_ERROR(read_signed(payload, ml_dsa_signature, trailer, ml_dsa_certificate), EBADMSG);
+                }
+        }
+
+        /* A certificate whose key libcrypto can't read verifies nothing */
+        _cleanup_(X509_freep) X509 *unknown_certificate = NULL;
+        ASSERT_OK(openssl_load_x509_certificate_from_pem(&IOVEC_MAKE_STRING(test_unknown_key_certificate), &unknown_certificate, /* ret_more= */ NULL));
+        ASSERT_ERROR(read_signed(payload, alias_signature, trailer, unknown_certificate), EBADMSG);
+
+        /* Our signer uses the weakest digest the key takes */
+        struct {
+                X509 *certificate;
+                EVP_PKEY *private_key;
+                int digest;
+        } signers[] = {
+                { rsa_certificate,     rsa_private_key,     NID_sha256 },
+                { ec_certificate,      ec_private_key,      NID_sha256 },
+                { p384_certificate,    p384_private_key,    NID_sha384 },
+                { ed25519_certificate, ed25519_private_key, NID_sha512 },
+        };
+
+        FOREACH_ELEMENT(s, signers) {
+                _cleanup_(manifest_context_done) ManifestContext c;
+                _cleanup_free_ char *buf = NULL;
+                size_t size, n_objects;
+
+                context_init(&c, MANIFEST_FORMAT_UAPI16);
+                c.certificate = s->certificate;
+                c.private_key = s->private_key;
+                r = generate(&c, tfd, &buf, &size);
+                if (r == -EOPNOTSUPP) {
+                        log_notice("Key type not supported for signing by this OpenSSL version, skipping.");
+                        continue;
+                }
+                ASSERT_OK(r);
+
+                ASSERT_EQ(signature_digest(buf), s->digest);
+                ASSERT_OK(read_buffer(buf, size, &s->certificate, 1, &n_objects));
+        }
+}
+
+TEST(uapi16_openssl_cms_supports_ed25519) {
+        /* OpenSSL_version_num() of the last releases before 3.5, and of 3.5 and later ones */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30000160UL)); /* 3.0.22 */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30200060UL)); /* 3.2.6 */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30400080UL)); /* 3.4.8 */
+        ASSERT_TRUE(uapi16_openssl_cms_supports_ed25519(0x30500000UL));  /* 3.5.0 */
+        ASSERT_TRUE(uapi16_openssl_cms_supports_ed25519(0x30600050UL));  /* 3.6.5 */
+}
+
 TEST(uapi16_load_voa_certificates) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int rfd = -EBADF;
@@ -2103,11 +2881,85 @@ TEST(uapi16_load_voa_certificates) {
         ASSERT_EQ(n_certificates, 3U);
         uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
 
+        /* Neither are those with a critical extension we don't understand, or with a weak key */
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/g-certificate.pem", test_critical_extension_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/h-certificate.pem", test_rsa1024_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
+        ASSERT_EQ(n_certificates, 3U);
+        uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
+
+        /* A certificate whose key libcrypto can't read is loaded nonetheless, it never verifies anything though */
+        ASSERT_OK(write_string_file_at(rfd, "usr/share/voa/foo/manifest/default/x509/i-certificate.pem", test_unknown_key_certificate, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
+        ASSERT_EQ(n_certificates, 4U);
+        uapi16_certificates_free(TAKE_PTR(certificates), TAKE_GENERIC(n_certificates, size_t, 0));
+
         /* A mask in any load path applies to all of them */
         ASSERT_OK(mkdirat_parents(rfd, "run/voa/foo/manifest/default/x509/a-certificate.pem", 0755));
         ASSERT_OK_ERRNO(symlinkat("/dev/null", rfd, "run/voa/foo/manifest/default/x509/a-certificate.pem"));
         ASSERT_OK(uapi16_load_voa_certificates(rfd, "default", &certificates, &n_certificates));
-        ASSERT_EQ(n_certificates, 2U);
+        ASSERT_EQ(n_certificates, 3U);
+}
+
+TEST(uapi16_certificate_checks) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        if (dlopen_libcrypto(LOG_INFO) < 0)
+                return (void) log_tests_skipped("OpenSSL not available");
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        /* A signed manifest, to set up the verifier with each certificate */
+        _cleanup_(X509_freep) X509 *ec_certificate = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *ec_private_key = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ec_ui = NULL;
+        load_key_pair(tfd, t, test_ec_private_key, test_ec_certificate, &ec_certificate, &ec_private_key, &ec_ui);
+
+        _cleanup_(manifest_context_done) ManifestContext ec;
+        _cleanup_free_ char *signed_buf = NULL;
+        size_t signed_size;
+        context_init(&ec, MANIFEST_FORMAT_UAPI16);
+        ec.certificate = ec_certificate;
+        ec.private_key = ec_private_key;
+        ASSERT_OK(generate(&ec, tfd, &signed_buf, &signed_size));
+
+        /* We neither sign with nor verify against a certificate that the VOA hierarchy doesn't give us */
+        static const struct {
+                const char *private_key;
+                const char *certificate;
+                bool refused;
+        } table[] = {
+                { test_ec_private_key,      test_ec_critical_extension_certificate, true  },
+                { test_ec_private_key,      test_ec_invalid_extension_certificate,  true  },
+                { test_ec_private_key,      test_ec_server_auth_certificate,        true  },
+                { test_ec_private_key,      test_ec_key_cert_sign_certificate,      true  },
+                { test_rsa1024_private_key, test_rsa1024_certificate,               true  },
+                { test_ec_private_key,      test_ec_code_signing_certificate,       false },
+                { test_ec_private_key,      test_ec_any_eku_certificate,            false },
+        };
+
+        FOREACH_ELEMENT(i, table) {
+                _cleanup_(X509_freep) X509 *certificate = NULL;
+                _cleanup_(EVP_PKEY_freep) EVP_PKEY *private_key = NULL;
+                _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+                load_key_pair(tfd, t, i->private_key, i->certificate, &certificate, &private_key, &ui);
+
+                _cleanup_(manifest_context_done) ManifestContext c;
+                _cleanup_free_ char *buf = NULL;
+                size_t size, n_objects;
+
+                context_init(&c, MANIFEST_FORMAT_UAPI16);
+                c.certificate = certificate;
+                c.private_key = private_key;
+                if (i->refused) {
+                        ASSERT_ERROR(generate(&c, tfd, &buf, &size), EKEYREJECTED);
+                        ASSERT_ERROR(read_buffer(signed_buf, signed_size, &certificate, 1, &n_objects), EKEYREJECTED);
+                } else {
+                        ASSERT_OK(generate(&c, tfd, &buf, &size));
+                        ASSERT_OK(read_buffer(buf, size, &certificate, 1, &n_objects));
+                }
+        }
 }
 #endif
 

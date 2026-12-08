@@ -24,8 +24,10 @@ fi
 (! "$KEYRING_SETUP" --dry-run dm-verity)
 (! "$KEYRING_SETUP" --json=short .dm-verity)
 
-# The usage check keeps a certificate that cannot sign code out and reports it as bad input, while
-# one permitting any usage and a CA certificate placed among the trust anchors are accepted
+# The usage check keeps a certificate that cannot sign code out and reports it as bad input, and so
+# are certificates with a critical extension nobody understands or with a weak key, artifact verifiers
+# and trust anchors alike, while one permitting any usage and a CA certificate placed among the trust
+# anchors are accepted
 . /etc/os-release
 mkdir -p "/etc/voa/$ID/kernel-keyring/dm-verity/x509" "/etc/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=tls -days 1 \
@@ -37,6 +39,18 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=a
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=ca -days 1 \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
     -keyout /dev/null -out "/etc/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509/ca-certificate.pem"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=critical -days 1 \
+    -addext 1.3.6.1.4.1.99999.1=critical,DER:0500 \
+    -keyout /dev/null -out "/etc/voa/$ID/kernel-keyring/dm-verity/x509/critical-certificate.pem"
+openssl req -x509 -newkey rsa:1024 -nodes -subj /CN=weak -days 1 \
+    -keyout /dev/null -out "/etc/voa/$ID/kernel-keyring/dm-verity/x509/weak-certificate.pem"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=criticalca -days 1 \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -addext 1.3.6.1.4.1.99999.1=critical,DER:0500 \
+    -keyout /dev/null -out "/etc/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509/criticalca-certificate.pem"
+openssl req -x509 -newkey rsa:1024 -nodes -subj /CN=weakca -days 1 \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -keyout /dev/null -out "/etc/voa/$ID/trust-anchor-kernel-keyring/dm-verity/x509/weakca-certificate.pem"
 :>"/etc/voa/$ID/kernel-keyring/dm-verity/x509/empty-certificate.pem"
 truncate -s 2M "/etc/voa/$ID/kernel-keyring/dm-verity/x509/large-certificate.pem"
 rc=0
@@ -46,7 +60,11 @@ jq -e '.[0].certificates | any(endswith("/mkosi-certificate.pem")) and any(endsw
     and any(endswith("/trust-anchor-kernel-keyring/dm-verity/x509/ca-certificate.pem"))
     and (any(endswith("/tls-certificate.pem")) | not)
     and (any(endswith("/empty-certificate.pem")) | not)
-    and (any(endswith("/large-certificate.pem")) | not)' /tmp/keyring-setup.json
+    and (any(endswith("/large-certificate.pem")) | not)
+    and (any(endswith("/critical-certificate.pem")) | not)
+    and (any(endswith("/weak-certificate.pem")) | not)
+    and (any(endswith("/criticalca-certificate.pem")) | not)
+    and (any(endswith("/weakca-certificate.pem")) | not)' /tmp/keyring-setup.json
 
 # The .bpf spec looks up the bpf role
 mkdir -p "/etc/voa/$ID/kernel-keyring/bpf/x509"

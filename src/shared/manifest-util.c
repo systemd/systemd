@@ -692,6 +692,67 @@ static int manifest_mtree_item(
         return RECURSE_DIR_CONTINUE;
 }
 
+static int json_text_escape_controls(char **text) {
+        assert(text);
+        assert(*text);
+
+        /* sd-json escapes the control characters of C0 in strings, as JSON requires, but writes DEL and those
+         * of C1, U+0080 to U+009F, as they are. A terminal takes the latter as commands, and a name can have
+         * them. Escape them too, as \u007f and \u0080 to \u009f, as libuapi16's writer does, so that both
+         * write the same bytes. JSON text has them only in its strings, where the escape stands for the same
+         * character. In UTF-8, DEL is the byte 0x7f, and those of C1 are 0xc2 and a byte from 0x80 to 0x9f. */
+
+        size_t n = 0;
+        for (const char *p = *text; *p; p++)
+                if ((uint8_t) p[0] == 0x7f || ((uint8_t) p[0] == 0xc2 && (uint8_t) p[1] >= 0x80 && (uint8_t) p[1] <= 0x9f))
+                        n++;
+        if (n == 0)
+                return 0;
+
+        char *escaped = new(char, strlen(*text) + n * 5 + 1);
+        if (!escaped)
+                return -ENOMEM;
+
+        char *q = escaped;
+        for (const char *p = *text; *p; p++) {
+                uint8_t b = (uint8_t) *p;
+
+                if (b == 0xc2 && (uint8_t) p[1] >= 0x80 && (uint8_t) p[1] <= 0x9f)
+                        b = (uint8_t) *++p;
+                else if (b != 0x7f) {
+                        *q++ = *p;
+                        continue;
+                }
+
+                q = stpcpy(q, "\\u00");
+                *q++ = hexchar(b >> 4);
+                *q++ = hexchar(b);
+        }
+        *q = 0;
+
+        free_and_replace(*text, escaped);
+        return 0;
+}
+
+static int manifest_uapi16_format_object(sd_json_variant *v, sd_json_format_flags_t flags, char **ret) {
+        _cleanup_free_ char *text = NULL;
+        int r;
+
+        assert(v);
+        assert(ret);
+
+        r = sd_json_variant_format(v, flags, &text);
+        if (r < 0)
+                return log_error_errno(r, "Failed to format JSON object: %m");
+
+        r = json_text_escape_controls(&text);
+        if (r < 0)
+                return log_oom();
+
+        *ret = TAKE_PTR(text);
+        return 0;
+}
+
 static int manifest_uapi16_write_object_full(ManifestContext *c, sd_json_variant *j, bool sign) {
         int r;
 
@@ -711,36 +772,30 @@ static int manifest_uapi16_write_object_full(ManifestContext *c, sd_json_variant
         if (r < 0)
                 return log_error_errno(r, "Failed to sort JSON object: %m");
 
-        sd_json_format_flags_t flags = c->json_format_flags | SD_JSON_FORMAT_SEQ | SD_JSON_FORMAT_FLUSH;
+        sd_json_format_flags_t flags = c->json_format_flags | SD_JSON_FORMAT_SEQ | SD_JSON_FORMAT_FLUSH,
+                nocolor_flags = flags & ~(SD_JSON_FORMAT_COLOR|SD_JSON_FORMAT_COLOR_AUTO);
 
+        _cleanup_free_ char *text = NULL;
         if (sign && c->signer) {
-                sd_json_format_flags_t nocolor_flags = flags & ~(SD_JSON_FORMAT_COLOR|SD_JSON_FORMAT_COLOR_AUTO);
-
-                _cleanup_free_ char *text = NULL;
-                r = sd_json_variant_format(n, nocolor_flags, &text);
+                r = manifest_uapi16_format_object(n, nocolor_flags, &text);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to format JSON object: %m");
+                        return r;
 
                 r = uapi16_signer_feed(c->signer, text, strlen(text));
                 if (r < 0)
                         return r;
-
-                if (flags == nocolor_flags) {
-                        /* Do not format the thing again if color is off anyway */
-                        fputs(text, c->output);
-                        r = fflush_and_check(c->output);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to write JSON output: %m");
-
-                        return 0;
-                }
         }
 
-        r = sd_json_variant_dump(
-                        n,
-                        flags,
-                        c->output,
-                        /* prefix= */ NULL);
+        /* Do not format the thing again if color is off anyway */
+        if (!text || flags != nocolor_flags) {
+                text = mfree(text);
+                r = manifest_uapi16_format_object(n, flags, &text);
+                if (r < 0)
+                        return r;
+        }
+
+        fputs(text, c->output);
+        r = fflush_and_check(c->output);
         if (r < 0)
                 return log_error_errno(r, "Failed to write JSON output: %m");
 
@@ -1961,8 +2016,11 @@ _printf_(3, 4) static void manifest_verify_error(ManifestContext *c, const char 
         va_end(ap);
         if (r < 0)
                 (void) log_oom();
-        else
-                log_error("%s: %s", path ?: ".", m);
+        else {
+                /* The names of list and SHA256SUMS manifests, and of the tree, may carry control characters */
+                _cleanup_free_ char *p = uapi16_escape(path ?: "."), *e = uapi16_escape(m);
+                log_error("%s: %s", strna(p), strna(e));
+        }
 
         c->n_errors++;
 }
@@ -1981,12 +2039,16 @@ static int manifest_verify_hash(
         assert(inode_fd >= 0);
         assert(iovec_is_set(expected));
 
-        if (expected->iov_len != SHA256_DIGEST_SIZE)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unexpected hash size for '%s'.", path);
+        if (expected->iov_len != SHA256_DIGEST_SIZE) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unexpected hash size for '%s'.", strna(escaped));
+        }
 
         r = manifest_context_hash_fd(c, inode_fd, hash);
-        if (r < 0)
-                return log_error_errno(r, "Failed to calculate hash of '%s': %m", path);
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(r, "Failed to calculate hash of '%s': %m", strna(escaped));
+        }
 
         if (memcmp_nn(hash, SHA256_DIGEST_SIZE, expected->iov_base, expected->iov_len) != 0) {
                 manifest_verify_error(c, path, "Hash mismatch.");
@@ -2029,14 +2091,18 @@ static int manifest_stat_file(
                 manifest_verify_error(c, path, "Listed in manifest, but a symlink is in the way.");
                 return 0;
         }
-        if (r < 0)
-                return log_error_errno(r, "Failed to open '%s': %m", path);
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(r, "Failed to open '%s': %m", strna(escaped));
+        }
 
         struct statx sx;
         if (ret_sx || ret_hash) {
                 r = xstatx(fd, "", AT_EMPTY_PATH, (ret_sx ? statx_mask : 0) | (ret_hash ? STATX_TYPE : 0), &sx);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to stat '%s': %m", path);
+                if (r < 0) {
+                        _cleanup_free_ char *escaped = uapi16_escape(path);
+                        return log_error_errno(r, "Failed to stat '%s': %m", strna(escaped));
+                }
         }
 
         if (ret_hash) {
@@ -2046,8 +2112,10 @@ static int manifest_stat_file(
                                 return log_oom();
 
                         r = manifest_context_hash_fd(c, fd, h);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to calculate hash of '%s': %m", path);
+                        if (r < 0) {
+                                _cleanup_free_ char *escaped = uapi16_escape(path);
+                                return log_error_errno(r, "Failed to calculate hash of '%s': %m", strna(escaped));
+                        }
 
                         *ret_hash = IOVEC_MAKE(TAKE_PTR(h), SHA256_DIGEST_SIZE);
                 } else
@@ -2105,15 +2173,19 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (is_dir) {
                         if (!S_ISDIR(sx.stx_mode))
                                 manifest_verify_error(c, line, "Expected directory, but found non-directory.");
-                        else
-                                log_debug("'%s' exists and is a directory as expected.", line);
+                        else if (DEBUG_LOGGING) {
+                                _cleanup_free_ char *escaped = uapi16_escape(line);
+                                log_debug("'%s' exists and is a directory as expected.", strna(escaped));
+                        }
                 } else {
                         /* Directories are always listed with a trailing slash, hence an entry without one
                          * refers to a non-directory */
                         if (S_ISDIR(sx.stx_mode))
                                 manifest_verify_error(c, line, "Expected non-directory, but found directory.");
-                        else
-                                log_debug("'%s' exists.", line);
+                        else if (DEBUG_LOGGING) {
+                                _cleanup_free_ char *escaped = uapi16_escape(line);
+                                log_debug("'%s' exists.", strna(escaped));
+                        }
                 }
         }
 
@@ -2152,13 +2224,13 @@ static int verify_sha256sums_line(
                 return 0;
         }
 
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HASH)) {
-                if (!iovec_equal(digest, &hash))
-                        manifest_verify_error(c, filename, "Hash mismatch.");
-                else
-                        log_debug("'%s' exists and matches manifest.", filename);
-        } else
-                log_debug("'%s' exists.", filename);
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HASH) && !iovec_equal(digest, &hash))
+                manifest_verify_error(c, filename, "Hash mismatch.");
+        else if (DEBUG_LOGGING) {
+                _cleanup_free_ char *escaped = uapi16_escape(filename);
+                log_debug(FLAGS_SET(c->fields, MANIFEST_FIELD_HASH) ? "'%s' exists and matches manifest." : "'%s' exists.",
+                          strna(escaped));
+        }
 
         return 0;
 }
@@ -2258,8 +2330,10 @@ static int verify_user_xattrs(ManifestContext *c, const Uapi16Object *o, int fd)
                 manifest_verify_error(c, o->name, "Inode carries an extended attribute whose name cannot be represented in a manifest.");
                 return 0;
         }
-        if (r < 0)
-                return log_error_errno(r, "Failed to read extended attributes of '%s': %m", o->name ?: ".");
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                return log_error_errno(r, "Failed to read extended attributes of '%s': %m", strna(escaped));
+        }
 
         /* Both lists are sorted by name, hence compare them in one pass */
         size_t i = 0, j = 0;
@@ -2299,8 +2373,10 @@ static int verify_inode_flags(ManifestContext *c, const Uapi16Object *o, int fd)
                 return 0;
 
         r = manifest_read_inode_flags(fd, &f);
-        if (r < 0)
-                return log_error_errno(r, "Failed to read inode flags of '%s': %m", o->name ?: ".");
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                return log_error_errno(r, "Failed to read inode flags of '%s': %m", strna(escaped));
+        }
 
         BIT_FOREACH(b, (value ^ f) & mask) {
                 unsigned flag = 1U << b;
@@ -2340,8 +2416,10 @@ static int verify_fat_attrs(ManifestContext *c, const Uapi16Object *o, int fd, c
                 fat_mask &= ~ATTR_RO;
         if (o->name && IN_SET(o->type, S_IFREG, S_IFDIR) && fat_mask != 0) {
                 r = manifest_read_fat_attrs(fd, &a);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to read FAT attributes of '%s': %m", o->name);
+                if (r < 0) {
+                        _cleanup_free_ char *escaped = uapi16_escape(o->name);
+                        return log_error_errno(r, "Failed to read FAT attributes of '%s': %m", strna(escaped));
+                }
                 if (r > 0) {
                         BIT_FOREACH(b, (value ^ a) & fat_mask) {
                                 uint32_t attr = UINT32_C(1) << b;
@@ -2366,7 +2444,8 @@ static int verify_fat_attrs(ManifestContext *c, const Uapi16Object *o, int fd, c
 
         /* The specification says the FAT-specific fields have no effect on other file systems */
         if (mask != 0) {
-                log_debug("'%s' is not located on a FAT file system, not verifying FAT attributes.", empty_to_root(o->name));
+                _cleanup_free_ char *escaped = uapi16_escape(empty_to_root(o->name));
+                log_debug("'%s' is not located on a FAT file system, not verifying FAT attributes.", strna(escaped));
                 c->n_not_applicable += popcount(mask);
         }
 
@@ -2552,17 +2631,22 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
                 if (literal) {
                         _cleanup_free_ char *target = NULL;
                         r = readlinkat_malloc(fd, "", &target);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to read symlink '%s': %m", o->name ?: ".");
+                        if (r < 0) {
+                                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                                return log_error_errno(r, "Failed to read symlink '%s': %m", strna(escaped));
+                        }
 
                         if (iovec_memcmp(&IOVEC_MAKE_STRING(target), &literal->literal) != 0)
                                 manifest_verify_error(c, o->name, "Symlink target mismatch.");
                 }
         }
 
-        log_debug(c->n_errors == saved_errors ?
-                  "'%s' exists and matches manifest." :
-                  "'%s' exists but does not fully match manifest.", o->name ?: ".");
+        if (DEBUG_LOGGING) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                log_debug(c->n_errors == saved_errors ?
+                          "'%s' exists and matches manifest." :
+                          "'%s' exists but does not fully match manifest.", strna(escaped));
+        }
 
         return 0;
 }

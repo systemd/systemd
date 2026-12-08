@@ -1402,6 +1402,26 @@ EOF
     [[ ! -e "$S/target/signed-v1.bin" ]]
     "$SYSUPDATE" --definitions="$S/definitions" --verify=no update
     cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    # Up to 16 signature objects are taken, a 17th is refused, whether signatures are verified or not
+    repeat_signature() {
+        python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+records = open(sys.argv[1], 'rb').read().split(b'\x1e')
+# The signature object is the record in front of the trailer: repeat it
+open(sys.argv[3], 'wb').write(b'\x1e'.join(records[:-2] + records[-2:-1] * int(sys.argv[2]) + records[-1:]))
+EOF
+    }
+    repeat_signature "$S/Uapi16Manifest" 16 "$S/16.Uapi16Manifest"
+    repeat_signature "$S/Uapi16Manifest" 17 "$S/17.Uapi16Manifest"
+    rm "$S/target/signed-v1.bin"
+    sed -i "s|^ManifestPath=.*|ManifestPath=file://$S/16.Uapi16Manifest|" "$S/definitions/signed.transfer"
+    "$SYSUPDATE" --definitions="$S/definitions" update
+    cmp "$S/payload/signed-v1.bin" "$S/target/signed-v1.bin"
+    rm "$S/target/signed-v1.bin"
+    sed -i "s|^ManifestPath=.*|ManifestPath=file://$S/17.Uapi16Manifest|" "$S/definitions/signed.transfer"
+    (! "$SYSUPDATE" --definitions="$S/definitions" update)
+    (! "$SYSUPDATE" --definitions="$S/definitions" --verify=no update)
+    [[ ! -e "$S/target/signed-v1.bin" ]]
     rm -r "/run/voa/$VOA_OS/manifest"
 fi
 
@@ -1432,6 +1452,12 @@ cmp "$WORKDIR/uapi16/remote-v1.bin" "$WORKDIR/uapi16/import-decoded.bin"
 (! "$IMPORT" raw --direct --compression=gzip --verify-decoded="$(sha256_of "$WORKDIR/uapi16/alt-v1.bin")" \
         - "$WORKDIR/uapi16/import-decoded-bad.bin" <"$WORKDIR/uapi16/remote/remote-v1.bin.gz")
 (! "$IMPORT" raw --direct --verify-decoded=foobar - "$WORKDIR/uapi16/import-decoded-invalid.bin" <"$WORKDIR/uapi16/remote-v1.bin")
+
+# A URL that systemd-pull refuses goes out escaped in the error, such as one of a name with CSI, U+009B, which
+# names in UAPI.16 manifests can have, and which sysupdate makes into a URL
+(! "$PULL" raw --direct --verify=no "file:///tmp/x$(printf '\302\233')2J" "$WORKDIR/uapi16/pull-csi.bin" 2>"$WORKDIR/uapi16/pull-csi.log")
+(! grep -F $'\xc2\x9b' "$WORKDIR/uapi16/pull-csi.log")
+grep -F "URL 'file:///tmp/x\xc2\x9b2J' is not valid." "$WORKDIR/uapi16/pull-csi.log" >/dev/null
 
 rm -f "$CONFIGDIR"/01-uapi16-*.transfer
 rm -rf "$WORKDIR/uapi16"

@@ -121,6 +121,7 @@ DLSYM_PROTOTYPE(BN_set_word) = NULL;
 DLSYM_PROTOTYPE(BN_sub_word) = NULL;
 static DLSYM_PROTOTYPE(BN_to_ASN1_INTEGER) = NULL;
 DLSYM_PROTOTYPE(CMS_ContentInfo_free) = NULL;
+DLSYM_PROTOTYPE(CMS_SignerInfo_get0_algs) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_set1_signer_cert) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_verify) = NULL;
 DLSYM_PROTOTYPE(CMS_SignerInfo_verify_content) = NULL;
@@ -128,8 +129,11 @@ DLSYM_PROTOTYPE(CMS_add1_signer) = NULL;
 DLSYM_PROTOTYPE(CMS_dataFinal) = NULL;
 DLSYM_PROTOTYPE(CMS_dataInit) = NULL;
 DLSYM_PROTOTYPE(CMS_get0_SignerInfos) = NULL;
+DLSYM_PROTOTYPE(CMS_get0_eContentType) = NULL;
 DLSYM_PROTOTYPE(CMS_get0_type) = NULL;
+DLSYM_PROTOTYPE(CMS_is_detached) = NULL;
 DLSYM_PROTOTYPE(CMS_sign) = NULL;
+DLSYM_PROTOTYPE(CMS_signed_get0_data_by_OBJ) = NULL;
 DLSYM_PROTOTYPE(CMS_signed_get_attr_count) = NULL;
 DLSYM_PROTOTYPE(CRYPTO_free) = NULL;
 DLSYM_PROTOTYPE(ECDSA_SIG_free) = NULL;
@@ -227,16 +231,19 @@ DLSYM_PROTOTYPE(EVP_PKEY_free) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_fromdata) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_fromdata_init) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_generate) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get0_type_name) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get1_encoded_public_key) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_base_id) = NULL;
-static DLSYM_PROTOTYPE(EVP_PKEY_get_bits) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get_bits) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_bn_param) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_default_digest_name) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_group_name) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_id) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_octet_string_param) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_get_security_bits) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_get_size) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_get_utf8_string_param) = NULL;
+DLSYM_PROTOTYPE(EVP_PKEY_is_a) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_keygen) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_keygen_init) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_new) = NULL;
@@ -326,6 +333,7 @@ DLSYM_PROTOTYPE(PKCS7_sign) = NULL;
 DLSYM_PROTOTYPE(PKCS7_verify) = NULL;
 DLSYM_PROTOTYPE(SHA512) = NULL;
 DLSYM_PROTOTYPE(X509_ALGOR_free) = NULL;
+DLSYM_PROTOTYPE(X509_ALGOR_get0) = NULL;
 static DLSYM_PROTOTYPE(X509_ALGOR_set0) = NULL;
 DLSYM_PROTOTYPE(X509_ATTRIBUTE_free) = NULL;
 static DLSYM_PROTOTYPE(X509_NAME_add_entry_by_txt) = NULL;
@@ -346,7 +354,6 @@ DLSYM_PROTOTYPE(X509_get_extension_flags) = NULL;
 DLSYM_PROTOTYPE(X509_get_issuer_name) = NULL;
 DLSYM_PROTOTYPE(X509_get_key_usage) = NULL;
 DLSYM_PROTOTYPE(X509_get_pubkey) = NULL;
-static DLSYM_PROTOTYPE(X509_get_signature_info) = NULL;
 DLSYM_PROTOTYPE(X509_get_subject_name) = NULL;
 static DLSYM_PROTOTYPE(X509_getm_notAfter) = NULL;
 static DLSYM_PROTOTYPE(X509_getm_notBefore) = NULL;
@@ -518,6 +525,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(BN_sub_word),
                         DLSYM_ARG(BN_to_ASN1_INTEGER),
                         DLSYM_ARG(CMS_ContentInfo_free),
+                        DLSYM_ARG(CMS_SignerInfo_get0_algs),
                         DLSYM_ARG(CMS_SignerInfo_set1_signer_cert),
                         DLSYM_ARG(CMS_SignerInfo_verify),
                         DLSYM_ARG(CMS_SignerInfo_verify_content),
@@ -525,8 +533,11 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(CMS_dataFinal),
                         DLSYM_ARG(CMS_dataInit),
                         DLSYM_ARG(CMS_get0_SignerInfos),
+                        DLSYM_ARG(CMS_get0_eContentType),
                         DLSYM_ARG(CMS_get0_type),
+                        DLSYM_ARG(CMS_is_detached),
                         DLSYM_ARG(CMS_sign),
+                        DLSYM_ARG(CMS_signed_get0_data_by_OBJ),
                         DLSYM_ARG(CMS_signed_get_attr_count),
                         DLSYM_ARG(CRYPTO_free),
                         DLSYM_ARG(ECDSA_SIG_free),
@@ -624,6 +635,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(EVP_PKEY_fromdata),
                         DLSYM_ARG(EVP_PKEY_fromdata_init),
                         DLSYM_ARG(EVP_PKEY_generate),
+                        DLSYM_ARG(EVP_PKEY_get0_type_name),
                         DLSYM_ARG(EVP_PKEY_get1_encoded_public_key),
                         DLSYM_ARG(EVP_PKEY_get_base_id),
                         DLSYM_ARG(EVP_PKEY_get_bits),
@@ -632,8 +644,10 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(EVP_PKEY_get_group_name),
                         DLSYM_ARG(EVP_PKEY_get_id),
                         DLSYM_ARG(EVP_PKEY_get_octet_string_param),
+                        DLSYM_ARG(EVP_PKEY_get_security_bits),
                         DLSYM_ARG(EVP_PKEY_get_size),
                         DLSYM_ARG(EVP_PKEY_get_utf8_string_param),
+                        DLSYM_ARG(EVP_PKEY_is_a),
                         DLSYM_ARG(EVP_PKEY_keygen),
                         DLSYM_ARG(EVP_PKEY_keygen_init),
                         DLSYM_ARG(EVP_PKEY_new),
@@ -721,6 +735,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(PKCS7_verify),
                         DLSYM_ARG(SHA512),
                         DLSYM_ARG(X509_ALGOR_free),
+                        DLSYM_ARG(X509_ALGOR_get0),
                         DLSYM_ARG(X509_ALGOR_set0),
                         DLSYM_ARG(X509_ATTRIBUTE_free),
                         DLSYM_ARG(X509_NAME_add_entry_by_txt),
@@ -741,7 +756,6 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(X509_get_issuer_name),
                         DLSYM_ARG(X509_get_key_usage),
                         DLSYM_ARG(X509_get_pubkey),
-                        DLSYM_ARG(X509_get_signature_info),
                         DLSYM_ARG(X509_get_subject_name),
                         DLSYM_ARG(X509_getm_notAfter),
                         DLSYM_ARG(X509_getm_notBefore),
@@ -2321,6 +2335,21 @@ int digest_and_sign(
         return 0;
 }
 
+static bool pkcs7_key_signs_data(EVP_PKEY *key) {
+        assert(key);
+
+        /* Whether the key is of a scheme that signs the data itself rather than a digest of it, whose
+         * algorithm identifiers have no parameters (RFC 8419, RFC 9882, RFC 9814) */
+
+        const char *type = sym_EVP_PKEY_get0_type_name(key);
+        if (!type)
+                return false;
+
+        return STR_IN_SET(type, "ED25519", "ED448") ||
+                startswith(type, "ML-DSA-") ||
+                startswith(type, "SLH-DSA-");
+}
+
 int pkcs7_new(X509 *certificate, EVP_PKEY *private_key, const char *hash_algorithm, PKCS7 **ret_p7, PKCS7_SIGNER_INFO **ret_si) {
         int r;
 
@@ -2350,10 +2379,6 @@ int pkcs7_new(X509 *certificate, EVP_PKEY *private_key, const char *hash_algorit
         if (sym_PKCS7_add_certificate(p7, certificate) == 0)
                 return log_openssl_errors(LOG_DEBUG, "Failed to set PKCS7 certificate");
 
-        int x509_pknid = 0;
-        if (sym_X509_get_signature_info(certificate, /* mdnid= */ NULL, &x509_pknid, /* secbits= */ NULL, /* flags= */ NULL) == 0)
-                return log_openssl_errors(LOG_DEBUG, "Failed to get X509 digest NID");
-
         const EVP_MD *md = sym_EVP_get_digestbyname(hash_algorithm ?: "SHA256");
         if (!md)
                 return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Unsupported digest algorithm '%s'",
@@ -2363,10 +2388,28 @@ int pkcs7_new(X509 *certificate, EVP_PKEY *private_key, const char *hash_algorit
         if (!si)
                 return log_oom();
 
-        if (private_key) {
-                if (sym_PKCS7_SIGNER_INFO_set(si, certificate, private_key, md) <= 0)
+        /* For "out-of-band" signing the signature algorithm comes from the public key of the certificate,
+         * i.e. the key that makes the signature, and not from the certificate's own signature, which its
+         * issuer made. */
+        EVP_PKEY *key = private_key ?: sym_X509_get0_pubkey(certificate);
+        if (!key)
+                return log_openssl_errors(LOG_DEBUG, "Failed to get public key of certificate");
+
+        if (private_key ||
+            sym_EVP_PKEY_is_a(key, "RSA") > 0 ||
+            sym_EVP_PKEY_is_a(key, "EC") > 0 ||
+            sym_EVP_PKEY_is_a(key, "DSA") > 0) {
+                if (sym_PKCS7_SIGNER_INFO_set(si, certificate, key, md) <= 0)
                         return log_openssl_errors(LOG_DEBUG, "Failed to configure signer info");
-        } else {
+
+                /* For "out-of-band" signing the key was only needed to pick the algorithms, hence drop it
+                 * again so that PKCS7_dataFinal() doesn't try to sign with it. */
+                if (!private_key)
+                        sym_EVP_PKEY_free(TAKE_PTR(si->pkey));
+
+        } else if (pkcs7_key_signs_data(key)) {
+                /* PKCS7_SIGNER_INFO_set() only knows RSA, EC and DSA keys. For the others the signature
+                 * algorithm is the key's own, without parameters. */
                 if (sym_ASN1_INTEGER_set(si->version, 1) == 0)
                         return log_openssl_errors(LOG_DEBUG, "Failed to set signer info version");
 
@@ -2381,9 +2424,16 @@ int pkcs7_new(X509 *certificate, EVP_PKEY *private_key, const char *hash_algorit
                 if (sym_X509_ALGOR_set0(si->digest_alg, sym_OBJ_nid2obj(sym_EVP_MD_get_type(md)), V_ASN1_NULL, /* pval= */ NULL) == 0)
                         return log_openssl_errors(LOG_DEBUG, "Failed to set signer info digest algorithm");
 
-                if (sym_X509_ALGOR_set0(si->digest_enc_alg, sym_OBJ_nid2obj(x509_pknid), V_ASN1_NULL, /* pval= */ NULL) == 0)
+                ASN1_OBJECT *algorithm = sym_OBJ_txt2obj(sym_EVP_PKEY_get0_type_name(key), /* no_name= */ 0);
+                if (!algorithm)
+                        return log_openssl_errors(LOG_DEBUG, "Failed to look up the algorithm of the key");
+
+                if (sym_X509_ALGOR_set0(si->digest_enc_alg, algorithm, V_ASN1_UNDEF, /* pval= */ NULL) == 0)
                         return log_openssl_errors(LOG_DEBUG, "Failed to set signer info signing algorithm");
-        }
+        } else
+                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Out-of-band PKCS#7 signatures with keys of type %s are not supported.",
+                                       strna(sym_EVP_PKEY_get0_type_name(key)));
 
         if (sym_PKCS7_add_signer(p7, si) == 0)
                 return log_openssl_errors(LOG_DEBUG, "Failed to set PKCS7 signer info");

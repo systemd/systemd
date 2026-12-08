@@ -79,8 +79,9 @@
       <varlistentry>
         <term><command>pkcs7</command></term>
 
-        <listitem><para>This command embeds the PKCS#1 signature (RSA) provided with
-        <option>--signature=</option> in a PKCS#7 signature using the certificate given with
+        <listitem><para>This command embeds the signature provided with <option>--signature=</option>
+        (PKCS#1 v1.5 for RSA keys, ECDSA for EC keys, or one of Ed25519, Ed448, ML-DSA and SLH-DSA, which
+        sign the data itself) in a PKCS#7 signature using the certificate given with
         <option>--certificate=</option> and writes it to the file specified with <option>--output=</option>
         in PKCS#7 format (p7s). If <option>--content=</option> is provided it is included in the p7s,
         otherwise a "detached" signature is created. The <option>--hash-algorithm=</option> option, which
