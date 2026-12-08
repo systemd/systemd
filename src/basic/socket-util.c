@@ -1313,6 +1313,76 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+static int socket_refuse_fds(int fd) {
+        int r;
+
+        /* Refusing fds is only hardening. Hence, ignore failures when the kernel does not support
+         * SO_PASSRIGHTS (supported since kernel v6.16), or when an LSM or a cgroup BPF program denies
+         * setting it. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r) || ERRNO_IS_NEG_PRIVILEGE(r))
+                return 0;
+
+        return r;
+}
+
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        /* Like socket(), but always sets SOCK_CLOEXEC. For AF_UNIX sockets, unless XSOCKET_ACCEPT_FD is
+         * set, the kernel refuses to queue file descriptors passed via SCM_RIGHTS to the socket, as closing
+         * them might block indefinitely. Accepted sockets inherit this from a listening socket. On older
+         * kernels without SO_PASSRIGHTS, the socket accepts file descriptors. For other families, flags are
+         * ignored. */
+
+        assert(IN_SET(flags & XSOCKET_ACCEPT_FD, 0, XSOCKET_ACCEPT_FD));
+
+        fd = socket(family, type|SOCK_CLOEXEC, protocol);
+        if (fd < 0)
+                return -errno;
+
+        if (family == AF_UNIX && !FLAGS_SET(flags, XSOCKET_ACCEPT_FD)) {
+                r = socket_refuse_fds(fd);
+                if (r < 0)
+                        return r;
+        }
+
+        return TAKE_FD(fd);
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        int r;
+
+        assert(ret);
+
+        /* Same as xsocket_full(), but for a pair of connected sockets. XSOCKET_ACCEPT_FD0 and
+         * XSOCKET_ACCEPT_FD1 apply to ret[0] and ret[1], respectively. */
+
+        if (socketpair(family, type|SOCK_CLOEXEC, protocol, pair) < 0)
+                return -errno;
+
+        if (family == AF_UNIX) {
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD0)) {
+                        r = socket_refuse_fds(pair[0]);
+                        if (r < 0)
+                                return r;
+                }
+
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD1)) {
+                        r = socket_refuse_fds(pair[1]);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        ret[0] = TAKE_FD(pair[0]);
+        ret[1] = TAKE_FD(pair[1]);
+        return 0;
+}
+
 int socket_ioctl_fd(void) {
         int fd;
 
