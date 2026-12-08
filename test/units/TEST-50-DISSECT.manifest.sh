@@ -225,6 +225,26 @@ EOF
 (! grep -F $'\xc2\x9b' "$WORK/escape-order.log")
 grep -F "file object 'a' does not sort after 'b\xc2\x9b2J'" "$WORK/escape-order.log" >/dev/null
 
+# DEL and C1 go out escaped: CSI in a name, CSI in the name of an extended attribute and DEL and CSI in its
+# text, where the file system has those, and the manifest reads back, which it didn't with a raw DEL
+CONTROLS="$WORK/controls"
+mkdir "$CONTROLS"
+XATTR_FIELD=()
+python3 - "$CONTROLS" <<'EOF' && XATTR_FIELD=(--field=+user-xattr)
+import os, sys
+name = os.path.join(sys.argv[1], 'b\u009b2J')
+open(name, 'w').write('x')
+try:
+    os.setxattr(name, 'user.\u009b', '\x7f\u009b'.encode())
+except OSError:
+    sys.exit(1)
+EOF
+systemd-manifest make "${XATTR_FIELD[@]}" "$CONTROLS" >"$WORK/controls.manifest"
+(! grep -F $'\x7f' "$WORK/controls.manifest")
+(! grep -F $'\xc2\x9b' "$WORK/controls.manifest")
+grep -F '"name":"b\u009b2J"' "$WORK/controls.manifest" >/dev/null
+systemd-manifest verify "${XATTR_FIELD[@]}" --verify-signature=no "$CONTROLS" "$WORK/controls.manifest"
+
 : "Signing"
 if [[ -f /usr/share/mkosi.key && -f /usr/share/mkosi.crt ]] && command -v openssl >/dev/null; then
     # We sign if (and only if) a private key is specified, which requires a certificate, but not the other way round

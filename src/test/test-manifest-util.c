@@ -2567,6 +2567,42 @@ TEST(manifest_uapi16_signature_shape) {
         ASSERT_ERROR(read_buffer(unverified_seventeen, strlen(unverified_seventeen), /* certificates= */ NULL, 0, &n_unverified), E2BIG);
 }
 
+TEST(manifest_uapi16_escape_controls) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+        int r;
+
+        /* DEL and the control characters of C1 go out escaped, as libuapi16's writer writes them, so that no
+         * terminal takes them as commands: CSI, U+009B, in a name, which can have those of C1, CSI in the
+         * name of an extended attribute, and DEL and CSI in its text. A reader takes back what was written. */
+
+        ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &t));
+        ASSERT_OK(write_string_file_at(tfd, "b\xc2\x9b" "2J", "x", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_AVOID_NEWLINE));
+        r = xsetxattr_full(tfd, "b\xc2\x9b" "2J", /* at_flags= */ 0, "user.\xc2\x9b", "\x7f\xc2\x9b", 3, /* xattr_flags= */ 0);
+        if (r < 0) {
+                ASSERT_TRUE(ERRNO_IS_NEG_NOT_SUPPORTED(r));
+                log_notice("User extended attributes not supported, testing the name only.");
+        }
+        bool xattrs = r >= 0;
+
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *buf = NULL;
+        size_t size, n_objects;
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        if (xattrs)
+                c.fields |= MANIFEST_FIELD_USER_XATTR;
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        ASSERT_NULL(memchr(buf, 0x7f, size));
+        ASSERT_NULL(memmem_safe(buf, size, "\xc2\x9b", 2));
+        ASSERT_NOT_NULL(strstr(buf, "\"name\":\"b\\u009b2J\""));
+        if (xattrs)
+                ASSERT_NOT_NULL(strstr(buf, "\"\\u009b\":{\"text\":\"\\u007f\\u009b\"}"));
+
+        ASSERT_OK(read_buffer(buf, size, /* certificates= */ NULL, 0, &n_objects));
+        ASSERT_EQ(n_objects, 2U);
+}
+
 TEST(uapi16_digests_for_key_type) {
         const Uapi16Digest all = UAPI16_DIGEST_SHA256|UAPI16_DIGEST_SHA384|UAPI16_DIGEST_SHA512,
                 no_sha256 = UAPI16_DIGEST_SHA384|UAPI16_DIGEST_SHA512;
