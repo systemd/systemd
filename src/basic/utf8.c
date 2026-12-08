@@ -245,7 +245,7 @@ int unichar_console_width(char32_t c) {
         return unichar_iswide(c) ? 2 : 1;
 }
 
-char* utf8_escape_non_printable_full(const char *str, size_t console_width, bool force_ellipsis) {
+char* utf8_escape_non_printable_full(const char *str, size_t console_width, Utf8EscapeFlags flags) {
         char *p, *s, *prev_s;
         size_t n = 0; /* estimated print width */
 
@@ -264,7 +264,7 @@ char* utf8_escape_non_printable_full(const char *str, size_t console_width, bool
                 char *saved_s = s;
 
                 if (!*str) { /* done! */
-                        if (force_ellipsis)
+                        if (FLAGS_SET(flags, UTF8_ESCAPE_FORCE_ELLIPSIS))
                                 goto truncation;
                         else
                                 goto finish;
@@ -272,7 +272,9 @@ char* utf8_escape_non_printable_full(const char *str, size_t console_width, bool
 
                 len = utf8_encoded_valid_unichar(str, SIZE_MAX);
                 if (len > 0) {
-                        if (utf8_is_printable(str, len)) {
+                        /* TAB and LF count as printable, but are optionally escaped too */
+                        if (utf8_is_printable(str, len) &&
+                            !(FLAGS_SET(flags, UTF8_ESCAPE_TAB_NEWLINE) && IN_SET(*str, '\t', '\n'))) {
                                 int w;
 
                                 w = utf8_char_console_width(str);

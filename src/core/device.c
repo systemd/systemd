@@ -9,6 +9,7 @@
 #include "device.h"
 #include "device-private.h"
 #include "device-util.h"
+#include "escape.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "log.h"
@@ -156,9 +157,18 @@ static int device_load(Unit *u) {
         if (!u->description) {
                 /* Generate a description based on the path, to be used until the device is initialized
                    properly */
-                r = unit_name_to_path(u->id, &u->description);
+                _cleanup_free_ char *path = NULL;
+
+                r = unit_name_to_path(u->id, &path);
                 if (r < 0)
                         log_unit_debug_errno(u, r, "Failed to unescape name: %m");
+                else {
+                        r = unit_set_description(u, path);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
+                                log_unit_warning_errno(u, r, "Failed to set unit description, ignoring: %m");
+                }
         }
 
         return 0;
@@ -411,6 +421,7 @@ static int device_found_from_string_many(const char *name, DeviceFound *ret) {
 static int device_serialize(Unit *u, FILE *f, FDSet *fds) {
         Device *d = ASSERT_PTR(DEVICE(u));
         _cleanup_free_ char *s = NULL;
+        int r;
 
         assert(f);
         assert(fds);
@@ -418,8 +429,9 @@ static int device_serialize(Unit *u, FILE *f, FDSet *fds) {
         if (d->sysfs)
                 (void) serialize_item(f, "sysfs", d->sysfs);
 
-        if (d->path)
-                (void) serialize_item(f, "path", d->path);
+        r = serialize_item_escaped(f, "path-escaped", d->path);
+        if (r < 0)
+                return r;
 
         (void) serialize_item(f, "state", device_state_to_string(d->state));
 
@@ -468,7 +480,14 @@ static int device_deserialize_item(Unit *u, const char *key, const char *value, 
         if (streq(key, "sysfs"))
                 (void) device_deserialize_sysfs(d, value);
 
-        else if (streq(key, "path")) {
+        else if (streq(key, "path-escaped")) {
+                if (!d->path) {
+                        ssize_t l = cunescape(value, /* flags= */ 0, &d->path);
+                        if (l < 0)
+                                log_unit_debug_errno(u, l, "Failed to unescape device path '%s', ignoring: %m", value);
+                }
+
+        } else if (streq(key, "path")) { /* Older managers wrote the path verbatim. */
                 if (!d->path) {
                         d->path = strdup(value);
                         if (!d->path)
@@ -563,8 +582,10 @@ static int device_update_description(Unit *u, sd_device *dev, const char *path) 
         }
 
         r = unit_set_description(u, desc);
+        if (r == -ENOMEM)
+                return log_oom();
         if (r < 0)
-                return log_unit_error_errno(u, r, "Failed to set device description: %m");
+                log_unit_warning_errno(u, r, "Failed to set unit description, ignoring: %m");
 
         return 0;
 }

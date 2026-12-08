@@ -48,6 +48,7 @@
 #include "mountpoint-util.h"
 #include "nsflags.h"
 #include "nulstr-util.h"
+#include "object-tags.h"
 #include "open-file.h"
 #include "ordered-set.h"
 #include "parse-helpers.h"
@@ -88,10 +89,14 @@ static const struct {
 static int parse_socket_protocol(const char *s) {
         int r;
 
-        r = parse_ip_protocol(s);
+        /* An empty string resets the setting */
+        if (isempty(s))
+                return IPPROTO_IP;
+
+        r = socket_protocol_from_string(s);
         if (r < 0)
                 return r;
-        if (!IN_SET(r, IPPROTO_UDPLITE, IPPROTO_SCTP, IPPROTO_MPTCP))
+        if (!IN_SET(r, IPPROTO_UDPLITE, IPPROTO_SCTP, IPPROTO_MPTCP, IPPROTO_MPTCP | SOCKET_PROTOCOL_AUTO))
                 return -EPROTONOSUPPORT;
 
         return r;
@@ -361,6 +366,43 @@ int config_parse_unit_string_printf(
         }
 
         return config_parse_string(unit, filename, line, section, section_line, lvalue, ltype, k, data, userdata);
+}
+
+int config_parse_unit_description(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        _cleanup_free_ char *k = NULL;
+        Unit *u = ASSERT_PTR(userdata);
+        int r;
+
+        assert(filename);
+        assert(lvalue);
+        assert(rvalue);
+
+        r = unit_full_printf(u, rvalue, &k);
+        if (r < 0) {
+                log_syntax(unit, LOG_WARNING, filename, line, r, "Failed to resolve unit specifiers in '%s', ignoring: %m", rvalue);
+                return 0;
+        }
+
+        r = unit_set_description(u, k);
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r < 0) {
+                _cleanup_free_ char *escaped = cescape(k);
+                log_syntax(unit, LOG_WARNING, filename, line, r, "Unit description contains control characters or invalid UTF-8, ignoring: %s", strna(escaped));
+        }
+
+        return 0;
 }
 
 int config_parse_reboot_parameter(
@@ -3256,6 +3298,73 @@ int config_parse_documentation(
         if (b)
                 *b = NULL;
 
+        return 0;
+}
+
+int config_parse_tags(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        Unit *u = ASSERT_PTR(userdata);
+        int r;
+
+        assert(filename);
+        assert(lvalue);
+        assert(rvalue);
+
+        if (isempty(rvalue)) {
+                u->tags = strv_free(u->tags);
+                return 0;
+        }
+
+        _cleanup_strv_free_ char **added_tags = NULL;
+        for (const char *p = rvalue;;) {
+                _cleanup_free_ char *word = NULL;
+                r = extract_first_word(&p, &word, /* separators= */ NULL, /* flags= */ 0);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r, "Invalid syntax, ignoring: %s", rvalue);
+                        return 0;
+                }
+                if (r == 0)
+                        break;
+
+                _cleanup_free_ char *tag = NULL;
+                r = unit_full_printf(u, word, &tag);
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r, "Failed to resolve unit specifiers in '%s', ignoring: %m", word);
+                        continue;
+                }
+
+                if (!object_tag_is_valid(tag)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Unit tag is invalid, ignoring: %s", tag);
+                        continue;
+                }
+
+                r = strv_consume(&added_tags, TAKE_PTR(tag));
+                if (r < 0)
+                        return log_oom();
+        }
+
+        _cleanup_strv_free_ char **tags = NULL;
+        r = object_tags_edit(u->tags, added_tags, /* remove= */ NULL, &tags);
+        if (r == -E2BIG) {
+                log_syntax(unit, LOG_WARNING, filename, line, r, "Too many unit tags specified, ignoring.");
+                return 0;
+        }
+        if (r < 0)
+                return log_oom();
+
+        strv_free_and_replace(u->tags, tags);
         return 0;
 }
 
@@ -6407,6 +6516,7 @@ void unit_dump_config_items(FILE *f) {
                 { config_parse_exec_mount_propagation_flag,
                                                       "MOUNTFLAG" },
                 { config_parse_unit_string_printf,    "STRING" },
+                { config_parse_unit_description,      "STRING" },
                 { config_parse_trigger_unit,          "UNIT" },
                 { config_parse_timer,                 "TIMER" },
                 { config_parse_path_spec,             "PATH" },
@@ -6416,6 +6526,7 @@ void unit_dump_config_items(FILE *f) {
                 { config_parse_unit_condition_string, "CONDITION" },
                 { config_parse_unit_slice,            "SLICE" },
                 { config_parse_documentation,         "URL" },
+                { config_parse_tags,                  "TAGS" },
                 { config_parse_service_timeout,       "SECONDS" },
                 { config_parse_emergency_action,      "ACTION" },
                 { config_parse_set_status,            "STATUS" },

@@ -119,7 +119,7 @@ STATIC_DESTRUCTOR_REGISTER(arg_setenv, strv_freep);
 COMMAND(
         "machinectl\0",
         "Send control commands to or query the virtual machine and container registration manager.",
-        .man_pages = "machinectl(1)\0",
+        .man_page = "machinectl(1)",
         .pager_flags = &arg_pager_flags,
 );
 
@@ -1069,7 +1069,7 @@ static int verb_shell_machine(int argc, char *argv[], uintptr_t _data, void *use
         if (r < 0)
                 return bus_log_create_error(r);
 
-        path = argc < 3 || isempty(argv[2]) ? NULL : argv[2];
+        path = argc >= 3 ? empty_to_null(argv[2]) : NULL;
 
         r = sd_bus_message_append(m, "sss", machine, uid, path);
         if (r < 0)

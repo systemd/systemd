@@ -526,10 +526,8 @@ void fwupdate_install(const EFI_DEVICE_PATH *boot_disk_path) {
         assert(boot_disk_path);
         assert(!device_path_is_end(boot_disk_path));
 
-        if (!fwupdate_supported()) {
-                log_debug("UEFI capsule update services are unavailable, skipping firmware updates.");
-                return;
-        }
+        if (!fwupdate_supported())
+                return (void) log_debug("UEFI capsule update services are unavailable, skipping firmware updates.");
 
         /* Collect only variables whose capsules resolve on the boot disk. Variables for other disks must
          * neither be loaded nor have their status changed. */
@@ -564,7 +562,7 @@ void fwupdate_install(const EFI_DEVICE_PATH *boot_disk_path) {
         if (n_capsules == 0)
                 return (void) log_error("No capsules could be prepared out of %zu updates.", n_updates);
 
-        log_info("Applying %zu updates, and then resetting system.", n_capsules);
+        log_debug("Applying %zu updates, and then resetting system.", n_capsules);
         log_wait();
 
         EFI_RESET_TYPE reset_type = EfiResetWarm;
@@ -573,9 +571,10 @@ void fwupdate_install(const EFI_DEVICE_PATH *boot_disk_path) {
                 return;
 
         /* The update might already reboot, so might not get to this point. */
-        log_info("Applied %zu updates, resetting system.", n_capsules);
+        log_debug("Applied %zu updates, resetting system.", n_capsules);
         log_wait();
 
+        efi_gcov_exit();
         RT->ResetSystem(reset_type, EFI_SUCCESS, /* DataSize= */ 0, /* ResetData= */ NULL);
         assert_not_reached();
 }

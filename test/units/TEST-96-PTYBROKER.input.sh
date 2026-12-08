@@ -8,9 +8,9 @@ set -o pipefail
 # Talks the Varlink protocol (and the upgraded raw monitor stream) directly, so
 # that every byte travelling monitor→broker is under the test's control. Covers
 # plain keystrokes, an ANSI sequence split across two reads (which the broker
-# must hold back and reinsert intact), OSC 2811 replies (which must be excised
-# from the stream and applied to the PTY), and back-pressure once the payload
-# stops reading.
+# must hold back and reinsert intact), CSI 2048/48 window size reports (which must
+# be excised from the stream and applied to the PTY, also right after an aborted
+# string sequence), and back-pressure once the payload stops reading.
 
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
@@ -34,10 +34,11 @@ systemctl start systemd-ptybrokerd.socket
 # echoed back to the monitor, and then copies everything it reads to a file for
 # us to inspect. Being the service's main process it can be stopped and
 # continued via systemctl below. pid1 picks the pty's name, and sets its
-# description to the unit name, hence look it up via the latter.
+# description to the unit name, hence look it up via the latter. Open the output file before setting
+# raw mode: the monitor treats raw mode as its signal that the file is ready to read.
 systemd-run -u pty96-input.service \
     -p StandardInput=broker -p StandardOutput=broker \
-    bash -c 'stty raw -echo; exec cat >/tmp/pty96-input-received'
+    bash -ec 'exec >/tmp/pty96-input-received; stty raw -echo; exec cat'
 timeout 10 bash -c 'until ptyctl list | grep pty96-input.service >/dev/null; do sleep .5; done'
 
 PTY_NAME=$(varlinkctl --collect call /run/systemd/io.systemd.PTYBroker io.systemd.PTYBroker.ListPty '{}' | jq -r '.[] | select(.description == "pty96-input.service") | .name')
@@ -67,10 +68,14 @@ BUFFER_MAX = 4 * 1024 * 1024
 
 OSC = b'\x1b]'
 ST = b'\x1b\\'
+CSI = b'\x1b['
+
+# CSI 2048/48 (in-band window resize notifications)
+ENABLE_REPORTS = CSI + b'?2048h'
 
 
-def osc2811(*fields):
-    return OSC + b';'.join((b'2811',) + fields) + ST
+def size_report(lines, columns, height_pixels=0, width_pixels=0):
+    return CSI + b'48;%d;%d;%d;%dt' % (lines, columns, height_pixels, width_pixels)
 
 
 def get_size(fd):
@@ -125,7 +130,7 @@ sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 sock.connect('/run/systemd/io.systemd.PTYBroker')
 sock.sendall(json.dumps({
     'method': 'io.systemd.PTYBroker.MonitorPty',
-    'parameters': {'name': NAME, 'osc2811': True},
+    'parameters': {'name': NAME, 'inBandResize': True},
     'upgrade': True,
 }).encode() + b'\0')
 
@@ -184,13 +189,12 @@ def send(data):
 bfd = os.open(BACKEND, os.O_RDONLY | os.O_NOCTTY | os.O_CLOEXEC)
 wait_for_raw_mode()
 
-# The broker must ask us for our dimensions right away, declaring that it doesn't know them yet…
-expect_sequence(osc2811(b'?', b'columns=0', b'lines=0'))
+# The broker must enable window size reports right away…
+expect_sequence(ENABLE_REPORTS)
 
-# … apply what we report, and then resubscribe declaring the dimensions it just learnt
-send(osc2811(b'columns=80', b'lines=24'))
+# … and apply what we report
+send(size_report(24, 80))
 wait_for_size(24, 80)
-expect_sequence(osc2811(b'?', b'columns=80', b'lines=24'))
 
 expected = b''  # Everything the payload should have received so far
 
@@ -200,8 +204,8 @@ send(marker)
 expected += marker
 assert wait_for_received(marker) == expected
 
-# An ANSI sequence other than OSC 2811 must reach the payload intact, even if it arrives at the broker in
-# two parts: the broker cannot know whether to excise a sequence before it has seen its end, hence must
+# An ANSI sequence other than a size report must reach the payload intact, even if it arrives at the broker
+# in two parts: the broker cannot know whether to excise a sequence before it has seen its end, hence must
 # hold the incomplete part back meanwhile, and reinsert it once the rest arrives.
 seq = OSC + b'52;c;cHR5OTU=' + ST
 send(seq[:8])
@@ -213,27 +217,43 @@ send(marker)
 expected += seq + marker
 assert wait_for_received(marker) == expected
 
-# An OSC 2811 report on the other hand must be excised from the stream (also if it arrives in two parts),
-# and its dimensions applied to the pty, after which the broker resubscribes
-seq = osc2811(b'columns=100', b'lines=40')
-send(seq[:10])
+# A size report on the other hand must be excised from the stream (also if it arrives in two parts, and
+# carries sub-parameters), and its dimensions applied to the pty
+seq = CSI + b'48;40:1;100;800;1000t'
+send(seq[:6])
 time.sleep(0.5)
-send(seq[10:])
+send(seq[6:])
 marker = b'hello-pty96-input-marker-3\n'
 send(marker)
 expected += marker
 assert wait_for_received(marker) == expected
 wait_for_size(40, 100)
-expect_sequence(osc2811(b'?', b'columns=100', b'lines=40'))
 
-# An OSC 2811 request (as opposed to a report) is not addressed to the broker, and must pass through
-seq = osc2811(b'?', b'columns=1', b'lines=1')
+# Other CSI sequences, including other XTWINOPS reports and the enable request itself, are not addressed to
+# the broker, and must pass through
+seq = CSI + b'8;1;1t' + ENABLE_REPORTS
 send(seq)
 marker = b'hello-pty96-input-marker-4\n'
 send(marker)
 expected += seq + marker
 assert wait_for_received(marker) == expected
 assert get_size(bfd) == (40, 100), get_size(bfd)
+
+# An ESC within a string sequence (here DCS) that does not introduce ST aborts it, and begins a new sequence.
+# A size report following such an ESC must hence be excised too, while the aborted sequence before it passes
+# through. Split right after that ESC, so that the broker has to hold back the aborted sequence including the
+# ESC, and pick up the new sequence at the reinserted ESC once the rest arrives.
+aborted = b'\x1bPfoo'
+seq = aborted + size_report(30, 90)
+send(seq[:len(aborted) + 1])
+time.sleep(0.5)
+assert received() == expected, f'Incomplete sequence leaked to the payload: {received()!r}'
+send(seq[len(aborted) + 1:])
+marker = b'hello-pty96-input-marker-5\n'
+send(marker)
+expected += aborted + marker
+assert wait_for_received(marker) == expected
+wait_for_size(30, 90)
 
 # Back-pressure: if the payload stops reading, the broker must buffer a bounded amount of input and then
 # stop accepting more, rather than growing its buffers without bounds or dropping data. Once the payload
@@ -263,7 +283,7 @@ assert sent >= BUFFER_MAX, f'Broker stalled prematurely, after {sent} bytes'
 
 kill_payload('SIGCONT')
 send(view)
-marker = b'hello-pty96-input-marker-5\n'
+marker = b'hello-pty96-input-marker-6\n'
 send(marker)
 expected += bulk + marker
 assert wait_for_received(marker, timeout=60) == expected

@@ -116,3 +116,21 @@ Links:
 [https://github.com/systemd/systemd](https://github.com/systemd/systemd)
 
 [https://uapi-group.org/specifications/specs/boot_loader_specification/](https://uapi-group.org/specifications/specs/boot_loader_specification/)
+
+---
+
+The video below shows systemd-boot in action.
+
+<video controls preload="metadata" width="400"
+       style="display: block; max-width: 100%; margin: 0 auto"
+       src="/assets/sd-boot.webm">
+  <track default kind="captions" srclang="en" label="English" src="/assets/sd-boot.vtt">
+</video>
+
+The video shows the boot menu in a virtual machine.
+The captions say what is going on, and the keys that are pressed are shown above the captions.
+
+<!--
+  To recreate the video:
+    tools/sd-boot-demo.py --output-dir=docs/assets docs/assets/sd-boot.json
+-->

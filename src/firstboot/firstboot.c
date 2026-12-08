@@ -45,10 +45,10 @@
 #include "lock-util.h"
 #include "loop-util.h"
 #include "machine-credential.h"
-#include "machine-tags.h"
 #include "main-func.h"
 #include "memory-util.h"
 #include "mount-util.h"
+#include "object-tags.h"
 #include "os-util.h"
 #include "parse-argument.h"
 #include "password-quality-util.h"
@@ -194,7 +194,7 @@ static void context_done(Context *c) {
 COMMAND(
         "systemd-firstboot\0",
         "Configure basic settings of the system.",
-        .man_pages = "systemd-firstboot(1)\0",
+        .man_page = "systemd-firstboot(1)",
 );
 
 static bool welcome_done = false;
@@ -1454,6 +1454,11 @@ static int process_kernel_cmdline(Context *c, int rfd) {
         assert(c);
         assert(rfd >= 0);
 
+        if (!c->kernel_cmdline) {
+                log_debug("Creation of /etc/kernel/cmdline was not requested, skipping.");
+                return 0;
+        }
+
         pfd = chase_and_open_parent_at(rfd, rfd, "/etc/kernel/cmdline",
                                        CHASE_MKDIR_0755|CHASE_WARN|CHASE_NOFOLLOW,
                                        &f);
@@ -1465,11 +1470,6 @@ static int process_kernel_cmdline(Context *c, int rfd) {
                 log_debug("Found /etc/kernel/cmdline, assuming kernel command line has been configured.");
         if (r <= 0)
                 return r;
-
-        if (!c->kernel_cmdline) {
-                log_debug("Creation of /etc/kernel/cmdline was not requested, skipping.");
-                return 0;
-        }
 
         r = write_string_file_full_label(pfd, "cmdline", c->kernel_cmdline,
                                    WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_SYNC|WRITE_STRING_FILE_ATOMIC|WRITE_STRING_FILE_LABEL,
@@ -2520,7 +2520,7 @@ static int vl_method_configure(sd_varlink *link, sd_json_variant *parameters, sd
         if (c.machine_tags) {
                 _cleanup_strv_free_ char **tags = NULL;
 
-                r = machine_tags_from_strv(c.machine_tags, /* graceful= */ false, &tags);
+                r = object_tags_from_strv(c.machine_tags, /* graceful= */ false, &tags);
                 if (r < 0)
                         return sd_varlink_error_invalid_parameter_name(link, "settings.machineTags");
 
@@ -2632,6 +2632,12 @@ static int run(int argc, char *argv[]) {
                         arg_prompt_locale = arg_prompt_keymap = arg_prompt_keymap_auto = arg_prompt_timezone = arg_prompt_hostname = arg_prompt_root_password = arg_prompt_root_shell = false;
                 } else if (mode == FIRSTBOOT_HEADLESS) {
                         log_debug("Found systemd.firstboot=headless kernel command line argument, skipping interactive prompts but keeping non-interactive auto-configuration.");
+                        arg_headless = true;
+                } else if (r == 0 && fd_is_dev_null(STDIN_FILENO) > 0) {
+                        /* systemd-firstboot.service uses StandardInput=tty-graceful, which connects stdin to
+                         * /dev/null if there is no usable console. An explicit systemd.firstboot=yes still
+                         * prompts, and fails. */
+                        log_info("Standard input is /dev/null, skipping interactive prompts.");
                         arg_headless = true;
                 }
         }

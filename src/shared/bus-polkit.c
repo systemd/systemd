@@ -845,7 +845,7 @@ static bool varlink_allow_interactive_authentication(sd_varlink *link) {
 
         sd_json_variant *b;
         b = sd_json_variant_by_key(v, "allowInteractiveAuthentication");
-        if (b) {
+        if (b && !sd_json_variant_is_null(b)) {
                 if (sd_json_variant_is_boolean(b))
                         return sd_json_variant_boolean(b);
 
@@ -923,6 +923,12 @@ int varlink_verify_polkit_async_full(
                         return r;
                 }
         }
+
+        /* One-way requests are not kept after the handler returns, so we cannot retry them when polkit replies.
+         * Reject them unless the checks above already granted access. */
+        if (!sd_varlink_wants_reply(link))
+                return log_debug_errno(SYNTHETIC_ERRNO(EACCES),
+                                       "Cannot query polkit for '%s' on a one-way call, refusing.", action);
 
         _cleanup_(sd_bus_unrefp) sd_bus *mybus = NULL;
         if (!bus) {

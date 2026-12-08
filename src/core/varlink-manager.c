@@ -270,8 +270,8 @@ int vl_method_reload_manager(sd_varlink *link, sd_json_variant *parameters, sd_v
         varlink_log_caller(link, manager, "Reload");
 
         /* See method_reload(). */
-        if (manager->pending_reload_message_vl || manager->pending_reload_message_dbus) {
-                log_warning("Reloading request rejected, reply to previous reload still pending.");
+        if (!manager_can_reload(manager)) {
+                log_warning("Reloading request rejected, another conflicting operation is still pending.");
                 return sd_varlink_error_errno(link, -EBUSY);
         }
 
@@ -317,14 +317,28 @@ int vl_method_reexecute_manager(sd_varlink *link, sd_json_variant *parameters, s
 
         varlink_log_caller(link, manager, "Reexecute");
 
+        /* See method_reload(). */
+        if (!manager_can_reload(manager)) {
+                log_warning("Reexecution request rejected, another conflicting operation is still pending.");
+                return sd_varlink_error_errno(link, -EBUSY);
+        }
+
         /* Check the rate limit after the authorization succeeds, to avoid denial-of-service issues. */
         if (!ratelimit_below(&manager->reload_reexec_ratelimit)) {
                 log_warning("Reexecution request rejected due to rate limit.");
                 return sd_varlink_error(link, VARLINK_ERROR_MANAGER_RATE_LIMIT_REACHED, /* parameters= */ NULL);
         }
 
-        /* We don't send a reply back here, the client should just wait for us disconnecting. */
+        /* The connection is passed across the reexecution, and we send the reply once the new manager
+         * process is up, the same way as for reloads. That way the caller knows when the reexecution
+         * finished. */
+        r = sd_varlink_set_serialize_pending(link, true);
+        if (r < 0)
+                return r;
 
+        manager->pending_reload_message_vl = sd_varlink_ref(link);
+
+        manager->pending_reexecute_message_vl = sd_varlink_ref(link);
         manager->objective = MANAGER_REEXECUTE;
 
         return 1;
@@ -345,12 +359,7 @@ int vl_method_enqueue_marked_jobs_manager(sd_varlink *link, sd_json_variant *par
         if (r < 0)
                 return r;
 
-        r = varlink_verify_polkit_async(
-                        link,
-                        manager->system_bus,
-                        "org.freedesktop.systemd1.manage-units",
-                        /* details= */ NULL,
-                        &manager->polkit_registry);
+        r = varlink_verify_manage_units_async(link, manager, /* details= */ NULL);
         if (r <= 0)
                 return r;
 

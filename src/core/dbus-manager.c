@@ -912,12 +912,12 @@ static int method_enqueue_unit_job_many(sd_bus_message *message, void *userdata,
                 if (r < 0)
                         return r;
 
-                r = bus_verify_manage_units_async_full(
-                                u,
-                                jtype,
-                                N_("Authentication is required to manage unit '$(unit)'."),
-                                message,
-                                reterr_error);
+                const UnitPolkitDetails details = {
+                        .unit = u,
+                        .verb = jtype,
+                        .message = N_("Authentication is required to manage unit '$(unit)'."),
+                };
+                r = bus_verify_manage_units_async(m, message, &details, reterr_error);
                 if (r < 0)
                         return r;
                 if (r == 0)
@@ -1251,13 +1251,12 @@ static int method_start_transient_unit(sd_bus_message *message, void *userdata, 
         if (mode < 0)
                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Job mode %s is invalid.", smode);
 
-        r = bus_verify_manage_units_async_impl(
-                        m,
-                        name,
-                        "start",
-                        N_("Authentication is required to start transient unit '$(unit)'."),
-                        message,
-                        reterr_error);
+        const UnitPolkitDetails details = {
+                .id = name,
+                .verb = "start",
+                .message = N_("Authentication is required to start transient unit '$(unit)'."),
+        };
+        r = bus_verify_manage_units_async(m, message, &details, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1334,7 +1333,7 @@ static int method_clear_jobs(sd_bus_message *message, void *userdata, sd_bus_err
         if (r < 0)
                 return r;
 
-        r = bus_verify_manage_units_async(m, message, reterr_error);
+        r = bus_verify_manage_units_async(m, message, /* details= */ NULL, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1355,7 +1354,7 @@ static int method_reset_failed(sd_bus_message *message, void *userdata, sd_bus_e
         if (r < 0)
                 return r;
 
-        r = bus_verify_manage_units_async(m, message, reterr_error);
+        r = bus_verify_manage_units_async(m, message, /* details= */ NULL, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1706,11 +1705,14 @@ static int method_reload(sd_bus_message *message, void *userdata, sd_bus_error *
 
         /* The reply to the previous Reload() is normally sent before the next request is dispatched.
          * If it is still pending, refuse rather than drop it. Do this before the rate limit check, so
-         * that a refused request doesn't use up a token. */
-        if (m->pending_reload_message_dbus || m->pending_reload_message_vl) {
-                log_warning("Reloading request rejected, reply to previous reload still pending.");
-                return sd_bus_error_set_errnof(reterr_error, EBUSY,
-                                               "Reload() request rejected, previous reload still in progress.");
+         * that a refused request doesn't use up a token. Refuse also when a reexecution request is
+         * still pending or the manager already has an objective, as the reload would otherwise
+         * silently cancel it. */
+        if (!manager_can_reload(m)) {
+                log_warning("Reloading request rejected, another conflicting operation is still pending.");
+                return sd_bus_error_set_errnof(
+                                reterr_error, EBUSY,
+                                "Reload() request rejected, another conflicting operation is still pending.");
         }
 
         /* Check the rate limit after the authorization succeeds, to avoid denial-of-service issues. */
@@ -1754,6 +1756,14 @@ static int method_reexecute(sd_bus_message *message, void *userdata, sd_bus_erro
         /* Write a log message noting the unit or process who requested the Reexecute() */
         log_caller(message, m, "Reexecution");
 
+        /* See method_reload(). Also, a pending reexecution request must not be replied to twice. */
+        if (!manager_can_reload(m)) {
+                log_warning("Reexecution request rejected, another conflicting operation is still pending.");
+                return sd_bus_error_set_errnof(
+                                reterr_error, EBUSY,
+                                "Reexecute() request rejected, another conflicting operation is still pending.");
+        }
+
         /* Check the rate limit after the authorization succeeds, to avoid denial-of-service issues. */
         if (!ratelimit_below(&m->reload_reexec_ratelimit)) {
                 log_warning("Reexecution request rejected due to rate limit.");
@@ -1765,6 +1775,7 @@ static int method_reexecute(sd_bus_message *message, void *userdata, sd_bus_erro
         /* We don't send a reply back here, the client should
          * just wait for us disconnecting. */
 
+        m->pending_reexecute_message_dbus = sd_bus_message_ref(message);
         m->objective = MANAGER_REEXECUTE;
         return 1;
 }
@@ -2255,7 +2266,7 @@ static int method_enqueue_marked_jobs(sd_bus_message *message, void *userdata, s
         if (r < 0)
                 return r;
 
-        r = bus_verify_manage_units_async(m, message, reterr_error);
+        r = bus_verify_manage_units_async(m, message, /* details= */ NULL, reterr_error);
         if (r < 0)
                 return r;
         if (r == 0)

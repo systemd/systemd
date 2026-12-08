@@ -763,6 +763,13 @@ char* strip_tab_ansi(char **ibuf, size_t *_isz, size_t highlight[2]) {
                         e = ansi_seq_parser_feed(&parser, *i);
                         if (e < 0)
                                 return NULL;
+                        if (e == ANSI_SEQ_EVENT_RESTART) {
+                                /* The ESC preceding the current character aborted a string sequence, and
+                                 * begins a new one. Both are dropped, and they are adjacent, hence just keep
+                                 * 'begin', and drop them both in one go later on. */
+                                assert(begin);
+                                continue;
+                        }
                         if (e != ANSI_SEQ_EVENT_ABORT)
                                 break;
 
@@ -1158,7 +1165,9 @@ bool string_is_safe(const char *p, StringSafeFlags flags) {
          *   • UTF-8 valid (well, technically we skip this test if STRING_ASCII is set, since that is a tighter test)
          */
 
-        if (FLAGS_SET(flags, STRING_ALLOW_EMPTY) ? !p : isempty(p))
+        if (!p)
+                return FLAGS_SET(flags, STRING_ALLOW_NULL);
+        if (!FLAGS_SET(flags, STRING_ALLOW_EMPTY) && isempty(p))
                 return false;
 
         if (!FLAGS_SET(flags, STRING_ASCII) && !utf8_is_valid(p))
@@ -1442,13 +1451,6 @@ size_t strnspn(const char *str, const char *accept, size_t n) {
                 ;
 
         return i;
-}
-
-char* strdupspn(const char *a, const char *accept) {
-        if (isempty(a) || isempty(accept))
-                return strdup("");
-
-        return strndup(a, strspn(a, accept));
 }
 
 char* strdupcspn(const char *a, const char *reject) {

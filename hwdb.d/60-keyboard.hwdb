@@ -258,6 +258,11 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV*15-51:pvr*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*ANV*15-52:pvr*
  KEYBOARD_KEY_f5=prog1                                  # NitroSense button
 
+# Nitro AN16-42
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*AN16-42:pvr*
+ KEYBOARD_KEY_f0=kbdillumdown                           # Fn+F11
+ KEYBOARD_KEY_ef=kbdillumup                             # Fn+F12
+
 ###########################################################
 # Alienware
 ###########################################################
@@ -678,8 +683,6 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHaierComputer:pn7G-Series:*
 
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHewlett-Packard*:pn*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pn*:*
- KEYBOARD_KEY_66=pickup_phone                           # Pickup phone button
- KEYBOARD_KEY_65=hangup_phone                           # Hangup phone button
  KEYBOARD_KEY_81=fn_esc
  KEYBOARD_KEY_89=battery                                # Fn+F8
  KEYBOARD_KEY_8a=screenlock                             # Fn+F6
@@ -707,10 +710,13 @@ evdev:atkbd:dmi:*:svnHP:pnHPOmniBookUltraFlipLaptop14-fh0xxx:*
  KEYBOARD_KEY_82=unknown                                # Mic mute, handled by hp-wmi
  KEYBOARD_KEY_ab=!unknown                               # Brightness Down and Up keys, handled by acpi-video
 
+# HP Laptop 15-fc0xxx (board 8DC7)
+evdev:atkbd:dmi:*:svnHP:pnHPLaptop15-fc0xxx:*:rn8DC7:*
+ KEYBOARD_KEY_ab=!unknown                               # Extra scancode from both brightness keys
+
 # Pavilion
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHewlett-Packard*:pn*[pP][aA][vV][iI][lL][iI][oO][nN]*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pn*[pP][aA][vV][iI][lL][iI][oO][nN]*:*
- KEYBOARD_KEY_66=backspace
  KEYBOARD_KEY_88=media                                  # FIXME: quick play
  KEYBOARD_KEY_b7=print
  KEYBOARD_KEY_d8=!touchpad_off                          # touchpad off
@@ -743,7 +749,7 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pn*[sS][pP][eE][cC][tT][rR][eE]*x360Convert
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPSpectrex360Convertible13*:*
 # ENVY x360 13
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPENVYx360Convertible13*:*
- KEYBOARD_KEY_82=micmute                                # Microphone mute button
+ KEYBOARD_KEY_82=unknown                                # Mic mute, handled by hp-wmi
  KEYBOARD_KEY_d7=unknown                                # EC emits e057 on every lid open
 
 # Spectre x360 16 2022
@@ -792,7 +798,6 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHewlett-Packard*:pn*2570p*:*
 # 2170p running coreboot
 evdev:atkbd:dmi:bvncoreboot:bvr*:bd*:svnHewlett-Packard*:pn*EliteBook2170p:*
 evdev:atkbd:dmi:bvncoreboot:bvr*:bd*:svnHP*:pn*EliteBook2170p:*
- KEYBOARD_KEY_66=backspace
  KEYBOARD_KEY_be=battery                                # Fn+F2
  KEYBOARD_KEY_d7=switchvideomode                        # Fn+F4
  KEYBOARD_KEY_a3=mute                                   # Fn+F5
@@ -871,6 +876,8 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPZBook*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHP*:pnHPZBookStudioG5*:*
  KEYBOARD_KEY_64=calendar                               # Calendar icon (Fn + F12)
  KEYBOARD_KEY_6d=displaytoggle                          # Display icon
+ KEYBOARD_KEY_66=pickup_phone                           # Pickup phone button
+ KEYBOARD_KEY_65=hangup_phone                           # Hangup phone button
 
 # HP ZBook 15 G2
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHewlett-Packard*:pnHPZBook15G2:*
@@ -939,6 +946,8 @@ evdev:atkbd:dmi:bvnHP*:bvr*:bd*:svnHP*:pnHPProBookx360435G7*:pvr*
 evdev:atkbd:dmi:bvn*:bvr*:svnHP*:pnHP*mt44*Mobile*Thin*Client*:*
  KEYBOARD_KEY_64=calendar                               # Calendar icon (Fn + F12)
  KEYBOARD_KEY_6d=displaytoggle                          # Display icon
+ KEYBOARD_KEY_66=pickup_phone                           # Pickup phone button
+ KEYBOARD_KEY_65=hangup_phone                           # Hangup phone button
  KEYBOARD_KEY_81=micmute                                # Fn+F8; Microphone mute button
  KEYBOARD_KEY_85=unknown                                # lid close; also reported via special evdev
  KEYBOARD_KEY_f8=wlan                                   # Wireless HW switch button
@@ -995,6 +1004,13 @@ evdev:name:Huawei WMI hotkeys:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnMACH-WX9:*
 evdev:name:Huawei WMI hotkeys:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnEUL-WX9:*
  KEYBOARD_KEY_281=unknown                               # Brightness Down, also emitted by acpi-video, ignore
  KEYBOARD_KEY_282=unknown                               # Brightness Up, also emitted by acpi-video, ignore
+
+# Huawei MateBook X (MRGFG-XX)
+evdev:atkbd:dmi:bvn*:bvr*:svnHUAWEI*:pnMRGFG-XX:*
+ KEYBOARD_KEY_a0=!mute                                  # Mute, no release event sent
+
+evdev:name:Huawei WMI hotkeys:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnMRGFG-XX:*
+ KEYBOARD_KEY_284=reserved                              # Mute, also emitted by the AT keyboard, ignore
 
 ###########################################################
 # Infinix
@@ -1205,7 +1221,9 @@ evdev:name:Ideapad extra buttons:dmi:*:svnLENOVO:pn21MV:pvrThinkBook14G7ARP:*
  KEYBOARD_KEY_13e=unknown                               # Fn+F4 mic mute, also emitted as scan code 0x8, ignore
 
 # Lenovo ThinkBook 16 G7 ARP (Type 21MW)
+# Lenovo ThinkBook 14 G7 IML (Type 21MR)
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21MW*:pvr*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21MR*:pvr*
  KEYBOARD_KEY_ae=!volumedown
  KEYBOARD_KEY_b0=!volumeup
 
@@ -1621,6 +1639,12 @@ evdev:atkbd:dmi:bvn*:bvr*:svnMEDION*:pnP15645MD61587*:*
  KEYBOARD_KEY_b0=!volumeup
  KEYBOARD_KEY_19=!p
  KEYBOARD_KEY_df=sleep
+
+# Akoya E6246
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMEDION*:pnE6246*:*
+ KEYBOARD_KEY_a0=!mute
+ KEYBOARD_KEY_ae=!volumedown
+ KEYBOARD_KEY_b0=!volumeup
 
 # FID2060
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnMEDION*:pn*FID2060*:*

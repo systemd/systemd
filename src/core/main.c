@@ -118,6 +118,7 @@
 #include "unit-name.h"
 #include "user-util.h"
 #include "utf8.h"
+#include "varlink.h"
 #include "verbs.h"
 #include "version.h"
 #include "virt.h"
@@ -1045,7 +1046,7 @@ static int redirect_telinit(char *argv[], char **args) {
 COMMAND(
         "systemd\0",
         "Start and monitor system and user services.",
-        .man_pages = "systemd(1)\0",
+        .man_page = "systemd(1)",
         .option_namespace = "systemd",
         .pager_flags = &arg_pager_flags,
 );
@@ -1668,7 +1669,7 @@ static int bump_unix_max_dgram_qlen(void) {
         unsigned long v;
         int r;
 
-        /* Let's bump the net.unix.max_dgram_qlen sysctl. The kernel default of 16 is simply too low. We set
+        /* Let's bump the net.unix.max_dgram_qlen sysctl. The kernel default of 10 is simply too low. We set
          * the value really really early during boot, so that it is actually applied to all our sockets,
          * including the $NOTIFY_SOCKET one. */
 
@@ -1708,7 +1709,11 @@ static int fixup_environment(void) {
         r = proc_cmdline_get_key("TERM", /* flags= */ 0, &term);
         if (r < 0)
                 return r;
-        if (r > 0) {
+        if (term && !term_env_valid(term)) {
+                log_warning("Invalid TERM= setting on kernel command line, ignoring.");
+                term = mfree(term);
+        }
+        if (term) {
                 /* If we pick up $TERM, then also pick up $COLORTERM, $NO_COLOR */
                 FOREACH_STRING(v, "COLORTERM", "NO_COLOR") {
                         _cleanup_free_ char *vv = NULL;
@@ -1723,6 +1728,10 @@ static int fixup_environment(void) {
                 r = proc_cmdline_get_key("systemd.tty.term.console", /* flags= */ 0, &term);
                 if (r < 0)
                         return r;
+                if (term && !term_env_valid(term)) {
+                        log_warning("Invalid systemd.tty.term.console= setting on kernel command line, ignoring.");
+                        term = mfree(term);
+                }
         }
 
         if (!term)
@@ -1862,12 +1871,24 @@ static int fallback_shutdown(ManagerObjective objective, int retval) {
          * This skips the cleanup systemd-shutdown normally does (unmounting file systems, detaching storage,
          * killing remaining processes, switching into the exitrd). */
 
+        bool in_container = detect_container() > 0;
+
+        /* In a container, prefer exiting over reboot(RB_POWER_OFF/RB_HALT_SYSTEM) when shutting down, so
+         * that our exit status is propagated to the container manager. (For reboots we stick to reboot(),
+         * since that is how the container manager learns that a reboot was requested.) */
+        if (in_container && IN_SET(objective, MANAGER_EXIT, MANAGER_POWEROFF, MANAGER_HALT)) {
+                log_info("Exiting container.");
+                exit(retval);
+        }
+
         switch (objective) {
 
         case MANAGER_KEXEC:
-                log_info("Rebooting with kexec.");
-                (void) kexec();
-                /* If we are still here kexec didn't work, fall back to a plain reboot. */
+                if (!in_container) {
+                        log_info("Rebooting with kexec.");
+                        (void) kexec();
+                        /* If we are still here kexec didn't work, fall back to a plain reboot. */
+                }
                 _fallthrough_;
 
         case MANAGER_REBOOT:
@@ -1876,13 +1897,7 @@ static int fallback_shutdown(ManagerObjective objective, int retval) {
                 cmd = RB_AUTOBOOT;
                 break;
 
-        case MANAGER_EXIT:
-                if (detect_container() > 0) {
-                        log_info("Exiting container.");
-                        exit(retval);
-                }
-                _fallthrough_;
-
+        case MANAGER_EXIT: /* We cannot exit() on the host, fall back to another method. */
         case MANAGER_POWEROFF:
                 log_info("Powering off.");
                 cmd = RB_POWER_OFF;
@@ -1898,6 +1913,13 @@ static int fallback_shutdown(ManagerObjective objective, int retval) {
         }
 
         (void) reboot(cmd);
+        if (ERRNO_IS_PRIVILEGE(errno) && in_container) {
+                /* If we are in a container, and we lacked CAP_SYS_BOOT just exit, this will kill our
+                 * container for good. */
+                log_info("Exiting container.");
+                exit(retval);
+        }
+
         return log_error_errno(errno, "Failed to shut down: %m");
 }
 
@@ -1972,10 +1994,8 @@ static void cmdline_take_random_seed(void) {
                             arg_random_seed_size, suggested);
 
         r = random_write_entropy(-1, arg_random_seed, arg_random_seed_size, /* credit= */ true);
-        if (r < 0) {
-                log_warning_errno(r, "Failed to credit entropy specified on kernel command line, ignoring: %m");
-                return;
-        }
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to credit entropy specified on kernel command line, ignoring: %m");
 
         log_notice("Successfully credited entropy passed on kernel command line.\n"
                    "Note that the seed provided this way is accessible to unprivileged programs. "
@@ -2007,9 +2027,9 @@ static void initialize_core_pattern(bool skip_setup) {
         if (getpid_cached() != 1)
                 return;
 
-        r = write_string_file("/proc/sys/kernel/core_pattern", arg_early_core_pattern, WRITE_STRING_FILE_DISABLE_BUFFER);
+        r = sysctl_write_verify("kernel/core_pattern", arg_early_core_pattern);
         if (r < 0)
-                log_warning_errno(r, "Failed to write '%s' to /proc/sys/kernel/core_pattern, ignoring: %m",
+                log_warning_errno(r, "Failed to set kernel.core_pattern to '%s', ignoring: %m",
                                   arg_early_core_pattern);
 }
 
@@ -2052,16 +2072,12 @@ static void apply_protect_system(bool skip_setup) {
         if (skip_setup || getpid_cached() != 1 || arg_protect_system == 0)
                 return;
 
-        if (arg_protect_system < 0 && !in_initrd()) {
-                log_debug("ProtectSystem=auto selected, but not running in an initrd, skipping.");
-                return;
-        }
+        if (arg_protect_system < 0 && !in_initrd())
+                return (void) log_debug("ProtectSystem=auto selected, but not running in an initrd, skipping.");
 
         r = make_mount_point("/usr");
-        if (r < 0) {
-                log_warning_errno(r, "Failed to make /usr/ a mount point, ignoring: %m");
-                return;
-        }
+        if (r < 0)
+                return (void) log_warning_errno(r, "Failed to make /usr/ a mount point, ignoring: %m");
 
         if (mount_nofollow_verbose(
                         LOG_WARNING,
@@ -2497,8 +2513,14 @@ static int invoke_main_loop(
 
                         r = prepare_reexecute(m, &arg_serialization, ret_fds, /* switching_root= */ false);
                         if (r < 0) {
-                                *ret_error_message = "Failed to prepare for reexecution";
-                                return r;
+                                if (m->n_reloading > 0)
+                                        m->n_reloading--;
+                                log_warning_errno(r, "Failed to prepare for reexecution, continuing: %m");
+                                bus_send_pending_reexecute_error(m, r);
+                                manager_varlink_send_pending_reexecute_error(m, r);
+                                m->objective = MANAGER_OK;
+                                m->send_reloading_done = true;
+                                continue;
                         }
 
                         log_notice("Reexecuting.");
@@ -2960,10 +2982,8 @@ static void fallback_rlimit_nofile(const struct rlimit *saved_rlimit_nofile) {
         /* Make sure forked processes get limits based on the original kernel setting */
 
         rl = newdup(struct rlimit, saved_rlimit_nofile, 1);
-        if (!rl) {
-                log_oom();
-                return;
-        }
+        if (!rl)
+                return (void) log_oom();
 
         /* Bump the hard limit for system services to a substantially higher value. The default
          * hard limit current kernels set is pretty low (4K), mostly for historical
@@ -2998,10 +3018,8 @@ static void fallback_rlimit_memlock(const struct rlimit *saved_rlimit_memlock) {
                 return;
 
         rl = newdup(struct rlimit, saved_rlimit_memlock, 1);
-        if (!rl) {
-                log_oom();
-                return;
-        }
+        if (!rl)
+                return (void) log_oom();
 
         if (arg_runtime_scope == RUNTIME_SCOPE_SYSTEM)  {
                 /* Raise the default limit to 8M also on old kernels and in containers (8M is the kernel

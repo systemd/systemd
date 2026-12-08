@@ -398,8 +398,15 @@ static int tpm2_generate_report_try(
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *event_log = NULL;
         sd_json_variant *i;
         JSON_VARIANT_ARRAY_FOREACH(i, reply) {
-                sd_json_variant *record = sd_json_variant_by_key(i, "record");
-                if (!record)
+                sd_json_variant *record = NULL;
+
+                static const sd_json_dispatch_field dispatch_table[] = {
+                        { "record", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_variant_noref, 0, SD_JSON_MANDATORY },
+                        {}
+                };
+
+                r = sd_json_dispatch(i, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &record);
+                if (r < 0)
                         return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Reply from io.systemd.PCRLock.ReadEventLog lacks 'record' field.");
 
                 r = sd_json_variant_append_array(&event_log, record);
@@ -555,6 +562,10 @@ int tpm2_generate_report(
                 r = tpm2_nv_index_to_handle(c, nv_index, /* session= */ NULL, &nv_public, /* ret_name= */ NULL, &nv_handle);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to obtain handle and public area for NvPCR '%s'", name);
+                if (r == 0) {
+                        log_debug("NvPCR '%s' is not initialized, skipping.", name);
+                        continue;
+                }
 
                 _cleanup_free_ char *authenticated_data = NULL;
                 r = make_nvpcr_report_authenticated_data(name, priority, &authenticated_data);

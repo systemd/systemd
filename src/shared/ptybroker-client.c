@@ -10,7 +10,7 @@
 #include "string-util.h"
 #include "terminal-util.h"
 
-int pty_broker_connect(RuntimeScope scope, sd_varlink **ret) {
+int pty_broker_connect_full(RuntimeScope scope, int log_level, sd_varlink **ret) {
         int r;
 
         assert(ret);
@@ -18,15 +18,19 @@ int pty_broker_connect(RuntimeScope scope, sd_varlink **ret) {
         _cleanup_free_ char *socket_path = NULL;
         r = runtime_directory_generic(scope, "systemd/io.systemd.PTYBroker", &socket_path);
         if (r < 0)
-                return log_error_errno(r, "Failed to determine ptybrokerd socket path: %m");
+                return log_full_errno(log_level, r, "Failed to determine ptybrokerd socket path: %m");
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
         r = sd_varlink_connect_address(&vl, socket_path);
         if (r < 0)
-                return log_error_errno(r, "Failed to connect to ptybrokerd: %m");
+                return log_full_errno(log_level, r, "Failed to connect to ptybrokerd: %m");
 
         *ret = TAKE_PTR(vl);
         return 0;
+}
+
+int pty_broker_connect(RuntimeScope scope, sd_varlink **ret) {
+        return pty_broker_connect_full(scope, LOG_ERR, ret);
 }
 
 int pty_broker_terminal_settings_to_json(sd_json_variant **ret) {
@@ -108,7 +112,7 @@ int pty_broker_acquire_pty(
                         SD_JSON_BUILD_PAIR_STRING("frontendType", frontend_type),
                         SD_JSON_BUILD_PAIR_STRING("backendType", "take"),
                         SD_JSON_BUILD_PAIR_BOOLEAN("monitor", true),
-                        SD_JSON_BUILD_PAIR_BOOLEAN("osc2811", true), /* The PTY forwarder implements the emulator side */
+                        SD_JSON_BUILD_PAIR_BOOLEAN("inBandResize", true), /* The PTY forwarder implements the terminal side */
                         SD_JSON_BUILD_PAIR_CONDITION(!!name, "name", SD_JSON_BUILD_STRING(name)),
                         SD_JSON_BUILD_PAIR_VARIANT("terminalSettings", ts),
                         SD_JSON_BUILD_PAIR_BOOLEAN("allowInteractiveAuthentication", allow_interactive_auth));
@@ -228,7 +232,7 @@ int pty_broker_enroll_pty(
                         SD_JSON_BUILD_PAIR_BOOLEAN("monitor", true),
                         SD_JSON_BUILD_PAIR_CONDITION(ignore_hangup, "hangUpOnDisconnect", SD_JSON_BUILD_BOOLEAN(true)),
                         SD_JSON_BUILD_PAIR_CONDITION(ignore_hangup, "ignoreHangup", SD_JSON_BUILD_BOOLEAN(true)),
-                        SD_JSON_BUILD_PAIR_BOOLEAN("osc2811", true), /* The PTY forwarder implements the emulator side */
+                        SD_JSON_BUILD_PAIR_BOOLEAN("inBandResize", true), /* The PTY forwarder implements the terminal side */
                         SD_JSON_BUILD_PAIR_CONDITION(!!name, "name", SD_JSON_BUILD_STRING(name)),
                         SD_JSON_BUILD_PAIR_VARIANT("terminalSettings", ts),
                         SD_JSON_BUILD_PAIR_BOOLEAN("allowInteractiveAuthentication", allow_interactive_auth));
@@ -269,6 +273,37 @@ int pty_broker_enroll_pty(
         *ret_monitor_fd = TAKE_FD(input_fd);
         if (ret_name)
                 *ret_name = TAKE_PTR(assigned_name);
+
+        return 0;
+}
+
+int pty_broker_hang_up_pty(RuntimeScope scope, const char *name) {
+        _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
+        const char *error_id = NULL;
+        int r;
+
+        assert(name);
+
+        /* Asks ptybrokerd to hang up the pseudo TTY registered under the specified name. Succeeds if it is
+         * already gone. */
+
+        r = pty_broker_connect(scope, &vl);
+        if (r < 0)
+                return r;
+
+        r = sd_varlink_callbo(
+                        vl,
+                        "io.systemd.PTYBroker.HangUpPty",
+                        /* ret_parameters= */ NULL,
+                        &error_id,
+                        SD_JSON_BUILD_PAIR_STRING("name", name));
+        if (r < 0)
+                return log_error_errno(r, "Failed to call HangUpPty(): %m");
+        if (streq_ptr(error_id, "io.systemd.PTYBroker.NoSuchPty"))
+                return 0; /* Already gone */
+        if (error_id)
+                return log_error_errno(sd_varlink_error_to_errno(error_id, /* parameters= */ NULL),
+                                       "Failed to hang up PTY '%s': %s", name, error_id);
 
         return 0;
 }

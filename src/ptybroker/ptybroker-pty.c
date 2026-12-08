@@ -119,7 +119,7 @@ PseudoTTY* pseudo_tty_free(PseudoTTY *pty) {
                 log_debug_errno(r, "Failed to issue hangup method call replies, ignoring: %m");
 
         while (pty->monitors)
-                pseudo_tty_monitor_free(pty->monitors);
+                pseudo_tty_monitor_drain_and_free(pty->monitors);
 
         if (pty->in_free_queue) {
                 assert(pty->manager);
@@ -259,15 +259,15 @@ static int pseudo_tty_read(PseudoTTY *pty) {
 int pseudo_tty_sync_winsize(PseudoTTY *pty) {
         assert(pty);
 
-        /* Determines the minimum terminal dimensions of all monitors that track their dimensions via OSC
-         * 2811, and propagates them to the pty. */
+        /* Determines the minimum terminal dimensions of all monitors that track their dimensions via mode
+         * 2048 size reports, and propagates them to the pty. */
 
         if (pty->frontend_fd < 0)
                 return 0;
 
         unsigned columns = 0, lines = 0;
         LIST_FOREACH(monitors, m, pty->monitors) {
-                if (!m->osc_winsize)
+                if (!m->inband_resize)
                         continue;
 
                 if (m->columns > 0)
@@ -288,7 +288,7 @@ int pseudo_tty_sync_winsize(PseudoTTY *pty) {
         return terminal_settings_sync_size_fd(&pty->terminal_settings, pty->frontend_fd, pty->backend_path);
 }
 
-static int pseudo_tty_set_events_full(PseudoTTY *pty, bool rearm) {
+static int pseudo_tty_set_events_full(PseudoTTY *pty, uint32_t rearm) {
         int r;
 
         assert(pty);
@@ -316,10 +316,11 @@ static int pseudo_tty_set_events_full(PseudoTTY *pty, bool rearm) {
         /* We watch the frontend edge-triggered, since in ignore-hangup mode EPOLLHUP would otherwise be
          * reported continuously while the backend is closed. sd-event re-registers edge-triggered event
          * sources on every call, and the kernel then immediately reports any pending EPOLLHUP again, hence
-         * only re-arm if the mask actually changed, or if we stopped reading before hitting EAGAIN, and thus
-         * need to be woken up again for the remaining data. */
+         * only re-arm if the mask actually changed, or if the caller asks us to for one of the events in the
+         * mask: if we stopped reading before hitting EAGAIN, and thus need to be woken up again for the
+         * remaining data, or if data was queued for writing after our last write attempt. */
         events |= EPOLLET;
-        if (!rearm || !FLAGS_SET(events, EPOLLIN)) {
+        if ((events & rearm) == 0) {
                 uint32_t current;
                 r = sd_event_source_get_io_events(pty->io_event_source, &current);
                 if (r < 0)
@@ -336,7 +337,7 @@ static int pseudo_tty_set_events_full(PseudoTTY *pty, bool rearm) {
 }
 
 int pseudo_tty_set_events(PseudoTTY *pty) {
-        return pseudo_tty_set_events_full(pty, /* rearm= */ false);
+        return pseudo_tty_set_events_full(pty, /* rearm= */ 0);
 }
 
 static int pseudo_tty_log_line(PseudoTTY *pty, const char *line) {
@@ -608,8 +609,15 @@ static int io_callback(sd_event_source *s, int fd, uint32_t revents, void *userd
         while (k > 0);
         r = k;
 
+        /* Processing the pty output might queue replies to the payload's queries in our write buffer (see
+         * pseudo_tty_monitor_reply_mode()). If the write loop above emptied the buffer without hitting
+         * EAGAIN, EPOLLOUT might still be in our event mask, and since we watch edge-triggered we'd not be
+         * woken up for them. Hence re-arm in that case. */
+        size_t queued = pty->frontend_write_buffer.iov_len;
+
         k = pseudo_tty_read_queued(pty, /* min_budget= */ 0);
-        bool rearm = k > 0;
+        uint32_t rearm = (k > 0 ? EPOLLIN : 0) |
+                (pty->frontend_write_buffer.iov_len > queued ? EPOLLOUT : 0);
         RET_GATHER(r, k);
 
         RET_GATHER(r, pseudo_tty_process_hangup(pty, revents));
@@ -813,6 +821,21 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
         if (pty->pin_fd < 0)
                 return -ENOTTY;
 
+        /* Read whatever output is still queued in the kernel, just like we do when the backend hung up by
+         * itself. Do so before forking off the child below: hanging up the backend discards the output still
+         * queued in the frontend's flip buffers (the kernel's pty_flush_buffer() flushes those of the peer).
+         * If we fail below, the pty stays as it is, hence remember whether we have to re-arm the event
+         * source, like io_callback() does. */
+        uint32_t rearm = 0;
+        if (pty->frontend_fd >= 0) {
+                size_t queued = pty->frontend_write_buffer.iov_len;
+
+                if (pseudo_tty_read_queued(pty, PSEUDO_TTY_HANGUP_DRAIN_MIN) > 0)
+                        rearm |= EPOLLIN;
+                if (pty->frontend_write_buffer.iov_len > queued)
+                        rearm |= EPOLLOUT;
+        }
+
         int pin_fd = pty->pin_fd;
 
         /* NB: until the child event source takes ownership of the child below, an error path kills and
@@ -825,8 +848,10 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
                         /* n_except_fds= */ 1,
                         FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGKILL,
                         /* ret= */ &pidref);
-        if (r < 0)
+        if (r < 0) {
+                (void) pseudo_tty_set_events_full(pty, rearm);
                 return log_error_errno(r, "Failed to fork off vhangup() child: %m");
+        }
         if (r == 0) {
                 _cleanup_close_ int fd = fd_reopen(pin_fd, O_RDWR|O_NOCTTY);
                 if (fd < 0)
@@ -854,17 +879,24 @@ int pseudo_tty_vhangup(PseudoTTY *pty) {
                         WEXITED,
                         vhangup_callback,
                         pty);
-        if (r < 0)
+        if (r < 0) {
+                (void) pseudo_tty_set_events_full(pty, rearm);
                 return log_error_errno(r, "Failed to watch vhangup() child: %m");
+        }
 
         r = sd_event_source_set_child_process_own(pty->vhangup_event_source, /* own= */ true);
         if (r < 0) {
                 pty->vhangup_event_source = sd_event_source_disable_unref(pty->vhangup_event_source);
+                (void) pseudo_tty_set_events_full(pty, rearm);
                 return log_error_errno(r, "Failed to pass ownership of vhangup() child to event source: %m");
         }
 
         /* The event source owns the child now, hence disarm the cleanup handler */
         pidref_done(&pidref);
+
+        /* We close the frontend below, hence flush out any incomplete line we read */
+        if (pty->frontend_fd >= 0)
+                (void) pseudo_tty_process_line(pty, /* force_flush= */ true);
 
         pty->io_event_source = sd_event_source_disable_unref(pty->io_event_source);
         pty->frontend_fd = safe_close(pty->frontend_fd);

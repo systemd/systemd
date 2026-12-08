@@ -24,6 +24,7 @@
 #include "log.h"
 #include "main-func.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "percent-util.h"
 #include "pidref.h"
 #include "proc-cmdline.h"
@@ -32,6 +33,7 @@
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
+#include "time-util.h"
 #include "vconsole-util.h"
 #include "verbs.h"
 
@@ -39,9 +41,14 @@ COMMAND(
         "systemd-vconsole-setup\0",
         "Configure the virtual consoles.",
         .argspec = "[TTY]\0",
-        .man_pages = "systemd-vconsole-setup.service(8)\0",
+        .man_page = "systemd-vconsole-setup.service(8)",
         .option_namespace = "common",
 );
+
+/* How many times we try to configure the source VC if it gets hung up under our feet, and how long we wait
+ * between attempts. */
+#define VC_SETUP_ATTEMPTS_MAX 5U
+#define VC_SETUP_RETRY_DELAY_USEC (200 * USEC_PER_MSEC)
 
 typedef struct Context {
         char *keymap;
@@ -304,6 +311,16 @@ static int verify_vc_display_mode(int fd) {
         return mode != KD_TEXT ? -EBUSY : 0;
 }
 
+static bool vc_is_hung_up(int fd) {
+        /* When a tty is hung up, either explicitly via vhangup()/TIOCVHANGUP or implicitly by the kernel when
+         * a session leader that has the tty as its controlling terminal exits (e.g. a unit with
+         * StandardInput=tty finishing), every file descriptor that is open on it at that moment is switched
+         * to hung_up_tty_fops. From then on all ioctls on such an fd fail with EIO, while freshly opened fds
+         * work fine. */
+
+        return verify_vc_kbmode(fd) == -EIO;
+}
+
 static int verify_vc_support_font(int fd) {
         struct console_font_op cfo = {
                 .op        = KD_FONT_OP_GET,
@@ -376,15 +393,16 @@ static int keyboard_load_and_wait(const char *vc, Context *c, bool utf8) {
         if (streq(keymap, "@kernel"))
                 return 0;
 
-        if (access(KBD_LOADKEYS, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_LOADKEYS "' is available: %m");
-
-                log_notice("'" KBD_LOADKEYS "' is not available, skipping keyboard mapping setup.");
+        _cleanup_free_ char *loadkeys = NULL;
+        r = find_executable("loadkeys", &loadkeys);
+        if (r == -ENOENT) {
+                log_notice("'loadkeys' is not available, skipping keyboard mapping setup.");
                 return 0; /* Report that we skipped this */
         }
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if 'loadkeys' is available: %m");
 
-        args[i++] = KBD_LOADKEYS;
+        args[i++] = loadkeys;
         args[i++] = "-q";
         args[i++] = "-C";
         args[i++] = vc;
@@ -411,7 +429,7 @@ static int keyboard_load_and_wait(const char *vc, Context *c, bool utf8) {
                 _exit(EXIT_FAILURE);
         }
 
-        r = pidref_wait_for_terminate_and_check(KBD_LOADKEYS, &pidref, WAIT_LOG);
+        r = pidref_wait_for_terminate_and_check("loadkeys", &pidref, WAIT_LOG);
         if (r < 0)
                 return r;
         if (r != EXIT_SUCCESS)
@@ -445,13 +463,14 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
         if (!font && !font_map && !font_unimap && font_scale != 200)
                 return 0;
 
-        if (access(KBD_SETFONT, X_OK) < 0) {
-                if (errno != ENOENT)
-                        return log_error_errno(errno, "Failed to check if '" KBD_SETFONT "' is available: %m");
-
-                log_notice("'" KBD_SETFONT "' is not available, skipping console font setup.");
+        _cleanup_free_ char *setfont = NULL;
+        r = find_executable("setfont", &setfont);
+        if (r == -ENOENT) {
+                log_notice("'setfont' is not available, skipping console font setup.");
                 return 0; /* Report that we skipped this */
         }
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if 'setfont' is available: %m");
 
         /* The kernel refuses to operate on the font of a vc in KD_GRAPHICS (e.g. an explicitly specified vc
          * running a splash screen), hence skip the font setup like setup_remaining_vcs() does.
@@ -474,7 +493,7 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
                 return 0; /* Report that we skipped this */
         }
 
-        args[i++] = KBD_SETFONT;
+        args[i++] = setfont;
         args[i++] = "-C";
         args[i++] = vc;
         if (font_scale == 200)
@@ -509,15 +528,15 @@ static int font_load_and_wait(int fd, const char *vc, Context *c) {
 
         /* setfont returns EX_OSERR when ioctl(KDFONTOP/PIO_FONTX/PIO_FONTX) fails. Let's be generous and not
          * treat this as an error. */
-        r = pidref_wait_for_terminate_and_check(KBD_SETFONT, &pidref, WAIT_LOG_ABNORMAL);
+        r = pidref_wait_for_terminate_and_check("setfont", &pidref, WAIT_LOG_ABNORMAL);
         if (r < 0)
                 return r; /* WAIT_LOG_ABNORMAL means we already have logged about these kinds of errors */
         if (r == EX_OSERR) {
-                log_notice(KBD_SETFONT " failed with a \"system error\" (EX_OSERR), ignoring.");
+                log_notice("setfont failed with a \"system error\" (EX_OSERR), ignoring.");
                 return 0; /* Report that we skipped this */
         }
         if (r != EXIT_SUCCESS)
-                return log_error_errno(SYNTHETIC_ERRNO(EPROTO), KBD_SETFONT " failed with exit status %i.", r);
+                return log_error_errno(SYNTHETIC_ERRNO(EPROTO), "setfont failed with exit status %i.", r);
 
         return 1; /* Report that we did something */
 }
@@ -564,10 +583,9 @@ static void setup_remaining_vcs(int src_fd, unsigned src_idx, bool utf8) {
                          * max_font_size 65536 in drivers/tty/vt/vt.c for more details.
                          */
                         fontbuf = malloc_multiply((cfo.width + 7) / 8 * 32, cfo.charcount);
-                        if (!fontbuf) {
-                                log_oom();
-                                return;
-                        }
+                        if (!fontbuf)
+                                return (void) log_oom();
+
                         /* get fonts from the source console */
                         cfo.data = fontbuf;
                         r = ioctl(src_fd, KDFONTOP, &cfo);
@@ -740,10 +758,99 @@ static int verify_source_vc(char **ret_path, const char *src_vc) {
         return TAKE_FD(fd);
 }
 
+static int open_source_vc(const char *src_vc, char **ret_path, unsigned *ret_idx, int *ret_fd) {
+        _cleanup_free_ char *path = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        unsigned idx = 0;
+
+        assert(ret_path);
+        assert(ret_idx);
+        assert(ret_fd);
+
+        /* Returns 1 on success. Returns 0 if no source VC is specified and all allocated VCs are busy. Any
+         * other error is logged and returned as negative errno. */
+
+        if (src_vc) {
+                fd = verify_source_vc(&path, src_vc);
+                if (fd < 0)
+                        return fd;
+        } else {
+                fd = find_source_vc(&path, &idx);
+                if (fd == -EBUSY) {
+                        *ret_path = NULL;
+                        *ret_idx = 0;
+                        *ret_fd = -EBADF;
+                        return 0;
+                }
+                if (fd < 0)
+                        return log_error_errno(fd, "No virtual console that can be configured found: %m");
+        }
+
+        *ret_path = TAKE_PTR(path);
+        *ret_idx = idx;
+        *ret_fd = TAKE_FD(fd);
+        return 1;
+}
+
+static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8) {
+        _cleanup_close_ int lock_fd = -EBADF;
+
+        assert(fd >= 0);
+        assert(vc);
+        assert(c);
+
+        /* Returns 1 on success, negative errno (already logged) on failure, or 0 if the source VC got hung up
+         * while we were at it, in which case the caller should retry with a freshly opened fd. */
+
+        /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
+         * performed for services with TTYVHangup=yes. */
+        lock_fd = lock_dev_console();
+        if (ERRNO_IS_NEG_DEVICE_ABSENT(lock_fd))
+                log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
+        else if (lock_fd < 0)
+                log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+
+        (void) toggle_utf8_vc(vc, fd, utf8);
+
+        int setfont_status = font_load_and_wait(fd, vc, c);
+        int loadkeys_status = keyboard_load_and_wait(vc, c, utf8);
+
+        /* The lock above only protects us against PID1 resetting the TTY. It does not help against the
+         * kernel hanging up the VC when a session leader that has it as its controlling terminal exits, or
+         * against anybody else calling vhangup(). If that happened while we were busy, the failures seen
+         * above are not genuine, and even if everything appeared to succeed, the hangup reset the termios
+         * settings. Retrying on the hung up fd can never succeed, hence let the caller start over with a
+         * fresh one, without copying the settings of the source VC to the remaining ones. */
+        if (vc_is_hung_up(fd))
+                return 0;
+
+        if (idx > 0) {
+                if (setfont_status == 0)
+                        log_notice("Configuration of first virtual console was skipped, ignoring remaining ones.");
+                else if (setfont_status < 0)
+                        log_warning("Configuration of first virtual console failed, ignoring remaining ones.");
+                else {
+                        setup_remaining_vcs(fd, idx, utf8);
+
+                        /* setup_remaining_vcs() reads the font and unicode map from the source VC, which
+                         * might have been hung up in the meantime too. */
+                        if (vc_is_hung_up(fd))
+                                return 0;
+                }
+        }
+
+        if (setfont_status < 0)
+                return setfont_status;
+        if (loadkeys_status < 0)
+                return loadkeys_status;
+
+        return 1;
+}
+
 static int run(int argc, char **argv) {
         _cleanup_(context_done) Context c = CONTEXT_NULL;
         _cleanup_free_ char *vc = NULL;
-        _cleanup_close_ int fd = -EBADF, lock_fd = -EBADF;
+        _cleanup_close_ int fd = -EBADF;
         bool utf8;
         unsigned idx = 0;
         int r;
@@ -757,52 +864,51 @@ static int run(int argc, char **argv) {
 
         umask(0022);
 
-        if (args[0]) {
-                fd = verify_source_vc(&vc, args[0]);
-                if (fd < 0)
-                        return fd;
-        } else {
-                fd = find_source_vc(&vc, &idx);
-                if (fd < 0 && fd != -EBUSY)
-                        return log_error_errno(fd, "No virtual console that can be configured found: %m");
-        }
+        r = open_source_vc(args[0], &vc, &idx, &fd);
+        if (r < 0)
+                return r;
 
         utf8 = is_locale_utf8();
         (void) toggle_utf8_sysfs(utf8);
 
-        if (fd < 0) {
+        if (r == 0) {
                 /* We found only busy VCs, which might happen during the boot process when the boot splash is
                  * displayed on the only allocated VC. In this case we don't interfere and avoid initializing
                  * the VC partially as some operations are likely to fail. */
                 log_notice("All allocated virtual consoles are busy, will not configure key mapping and font.");
-                return EXIT_SUCCESS;
+                return 0;
         }
 
         context_load_config(&c);
 
-        /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
-         * performed for services with TTYVHangup=yes. */
-        lock_fd = lock_dev_console();
-        if (ERRNO_IS_NEG_DEVICE_ABSENT(lock_fd))
-                log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
-        else if (lock_fd < 0)
-                log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+        for (unsigned attempt = 1;; attempt++) {
+                r = setup_vcs(fd, vc, idx, &c, utf8);
+                if (r != 0)
+                        return r;
 
-        (void) toggle_utf8_vc(vc, fd, utf8);
+                if (attempt >= VC_SETUP_ATTEMPTS_MAX)
+                        return log_error_errno(SYNTHETIC_ERRNO(EIO),
+                                               "Virtual console %s was hung up while being configured, giving up after %u attempts.",
+                                               vc, attempt);
 
-        int setfont_status = font_load_and_wait(fd, vc, &c);
-        int loadkeys_status = keyboard_load_and_wait(vc, &c, utf8);
+                log_notice("Virtual console %s was hung up while being configured, retrying (attempt %u/%u).",
+                           vc, attempt + 1, VC_SETUP_ATTEMPTS_MAX);
 
-        if (idx > 0) {
-                if (setfont_status == 0)
-                        log_notice("Configuration of first virtual console was skipped, ignoring remaining ones.");
-                else if (setfont_status < 0)
-                        log_warning("Configuration of first virtual console failed, ignoring remaining ones.");
-                else
-                        setup_remaining_vcs(fd, idx, utf8);
+                fd = safe_close(fd);
+                vc = mfree(vc);
+
+                (void) usleep_safe(VC_SETUP_RETRY_DELAY_USEC);
+
+                r = open_source_vc(args[0], &vc, &idx, &fd);
+                if (r < 0)
+                        return r;
+                if (r == 0) {
+                        /* The VCs became busy (e.g. taken over by a boot splash or a display server) while we
+                         * were waiting to retry. Whoever owns them now is in charge, leave them alone. */
+                        log_notice("All allocated virtual consoles became busy, not retrying to configure key mapping and font.");
+                        return 0;
+                }
         }
-
-        return (setfont_status >= 0 && loadkeys_status >= 0) ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
-DEFINE_MAIN_FUNCTION_WITH_POSITIVE_FAILURE(run);
+DEFINE_MAIN_FUNCTION(run);

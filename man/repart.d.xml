@@ -391,6 +391,46 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>FixedOffsetBytes=</varname></term>
+
+        <listitem><para>Pins this partition to an explicit byte offset from the beginning of the disk. Takes
+        a size in bytes, with the usual K, M, G, T, … suffixes (to the base of 1024). When set, newly
+        created partitions are placed exactly at the specified offset rather than being automatically
+        positioned after previous partitions. The setting only governs the placement of newly created
+        partitions: if the partition already exists on disk at a different offset it is left untouched and
+        a warning is emitted. The offset must be non-zero and a multiple of the device sector size.
+        Assigning an empty string resets the setting, so that the partition is placed automatically
+        again.</para>
+
+        <para>This setting is primarily intended for embedded platforms where a bootloader image must reside
+        at a specific sector offset that precedes the normal first usable LBA of a GPT partition table.
+        When creating a new partition table from scratch and the configured offset is below the default
+        first usable LBA, <command>systemd-repart</command> automatically lowers the GPT first LBA to
+        accommodate it. On existing partition tables the first usable LBA is not modified; an offset below
+        the first usable LBA of the existing partition table is refused, and so is replacing an existing
+        partition table with <option>--empty=force</option>, as the first usable LBA cannot be lowered in that
+        case. Use a blank device or <option>--empty=create</option> instead. Offsets that fall into the GPT
+        header or the partition entry array at the beginning of the disk are refused as well.</para>
+
+        <para>Partitions with a fixed offset are allocated before all other partitions, from the same free
+        space as them. Only their position is fixed: their size is determined like for any other partition,
+        i.e. it is bounded by <varname>SizeMinBytes=</varname> and <varname>SizeMaxBytes=</varname> and
+        weighted by <varname>Weight=</varname>. Any space that remains between a fixed-offset partition and
+        the next fixed-offset or existing partition may hence be used for other partitions, or for growing
+        the partition. To keep the size of the partition exact, set <varname>SizeMinBytes=</varname> and
+        <varname>SizeMaxBytes=</varname> to the same value. The offset of the partition is not rounded to
+        the grain size, see <option>--grain-size=</option> in
+        <citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+        which continues to apply to all other partitions. New partitions with a fixed offset must be placed
+        in the free space in front of the first existing partition, or on an empty disk, and must not
+        overlap with each other. A partition with a fixed offset cannot be combined with
+        <varname>Priority=</varname> or <varname>SupplementFor=</varname>, and cannot be the target of
+        <varname>SupplementFor=</varname> of another partition.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>CopyBlocks=</varname></term>
 
         <listitem><para>Takes a path to a regular file, block device node, char device node or directory, or
@@ -600,6 +640,41 @@
         attributes.</para>
 
         <xi:include href="version-info.xml" xpointer="v249"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>MakeMountNodes=</varname></term>
+
+        <listitem><para>Takes one or more absolute paths, separated by whitespace, each declaring a directory
+        to create within the new file system that is intended to be over-mounted by another file system.
+        Behaviour is similar to <varname>MakeDirectories=</varname>, but the specified directories are
+        created with an access mode of 0000 and the immutable file attribute (see
+        <citerefentry project='man-pages'><refentrytitle>chattr</refentrytitle><manvolnum>1</manvolnum></citerefentry>)
+        set on them, if the file system supports it. This makes the directories unusable unless they are
+        properly over-mounted, so that no files may accidentally be placed in them, for example if the file
+        system that shall be mounted on them is missing. Missing parent directories are created like with
+        <varname>MakeDirectories=</varname>, i.e. with an access mode of 0755. If a listed directory already
+        exists (for example because it has been created via <varname>CopyFiles=</varname> or
+        <varname>MakeDirectories=</varname>), it must be empty, and its access mode is adjusted. The mount
+        nodes are created after all other directories, files and symlinks, hence a mount node must not
+        contain any paths listed in <varname>CopyFiles=</varname>, <varname>MakeDirectories=</varname> or
+        <varname>MakeSymlinks=</varname>. The root directory cannot be used as mount node, and mount nodes
+        cannot be nested. This option may be used more than once.</para>
+
+        <para>For example, a root file system might use <literal>MakeMountNodes=/usr /home /srv</literal> to
+        create the mount points for the respective partitions.</para>
+
+        <para>Note that the immutable attribute is only set if the file system is populated by mounting it,
+        as it is not carried over by <command>mkfs</command> when the file system is populated from a staging
+        directory. A staging directory is used if no loop device (or block device partition) is available
+        for the target (for example with <option>--offline=yes</option>), for read-only file systems, and for
+        btrfs file systems with <varname>Compression=</varname> set. Moreover, if the
+        file system is populated from a staging directory and <command>systemd-repart</command> runs without
+        the <constant>CAP_DAC_READ_SEARCH</constant> capability, the directories are created with an access
+        mode of 0500 instead of 0000, as <command>mkfs</command> would otherwise be unable to read
+        them.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
 
       <varlistentry>
@@ -1001,7 +1076,7 @@
         the <option>--manifest</option> option of
         <citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry> is
         used. The manifest describes the file system tree the partition was populated with (via
-        <varname>CopyFiles=</varname>, <varname>MakeDirectories=</varname>, <varname>MakeSymlinks=</varname>),
+        <varname>CopyFiles=</varname>, <varname>MakeDirectories=</varname>, <varname>MakeMountNodes=</varname>, <varname>MakeSymlinks=</varname>),
         in the <ulink url="https://uapi-group.org/specifications/specs/file_manifest/">UAPI.16 File
         Manifest</ulink> format, i.e. what
         <citerefentry><refentrytitle>systemd-manifest</refentrytitle><manvolnum>1</manvolnum></citerefentry>
@@ -1323,7 +1398,7 @@
     <title>Specifiers</title>
 
     <para>Specifiers may be used in the <varname>Label=</varname>, <varname>CopyBlocks=</varname>,
-    <varname>CopyFiles=</varname>, <varname>MakeDirectories=</varname>, <varname>MakeSymlinks=</varname>,
+    <varname>CopyFiles=</varname>, <varname>MakeDirectories=</varname>, <varname>MakeMountNodes=</varname>, <varname>MakeSymlinks=</varname>,
     <varname>SplitName=</varname>, <varname>ManifestName=</varname> settings. The following expansions are
     understood:</para>
       <table class='specifiers'>

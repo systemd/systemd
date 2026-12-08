@@ -106,6 +106,10 @@ All tools:
   are understood, too (us, ms, s, min, h, d, w, month, y). If it is not set or set
   to 0, then the built-in default is used.
 
+* `$SYSTEMD_POLKIT_AGENT_FALLBACK=` — takes a boolean. If false, the polkit
+  agent spawned on the terminal takes precedence over any agent registered for
+  the session.
+
 * `$SYSTEMD_MEMPOOL=0` — if set, the internal memory caching logic employed by
   hash tables is turned off, and libc `malloc()` is used for all allocations.
 
@@ -435,6 +439,16 @@ All tools:
   `/usr/share/musl/locale`, `/share/musl/locale` and for compatibility reasons
   `/usr/share/i18n/locales/musl` will be searched.
 
+`systemd-creds`, `systemd-firstboot`:
+
+* `$SYSTEMD_ADDON_STUB=` — path to the systemd-stub addon stub to build addons
+  from, with `systemd-creds make-addon` or `systemd-firstboot --addon=`. If
+  unset, the stub for the architecture of the local system,
+  `/usr/lib/systemd/boot/efi/addon<ARCH>.efi.stub`, is used. Set this to build
+  addons for a different architecture. Not honoured by the
+  `io.systemd.Credentials.MakeAddon` Varlink method, which always uses the
+  default stub.
+
 `systemd-resolved`:
 
 * `$SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME` — if set to "0", `systemd-resolved`
@@ -642,6 +656,16 @@ disk images with `--image=` or similar:
   modules (.so). This is useful for debugging token modules: set this
   environment variable to the build directory and you are set. This variable
   is only supported when systemd is compiled in developer mode.
+
+Tools that use a TPM2, such as `systemd-cryptsetup`, `systemd-cryptenroll`,
+`systemd-pcrlock` and the libcryptsetup TPM2 token plugin:
+
+* `$SYSTEMD_TPM2_DEVICE` – selects the TPM2 to use when none is given
+  explicitly, in place of the auto-detected TPM2 device node. Takes either a
+  device node path such as `/dev/tpmrm1`, or a TCTI driver name and its
+  configuration separated by a colon, for example `swtpm:path=/run/swtpm/sock`
+  for a software TPM. If set to the empty string, the TCTI selection logic of
+  tpm2-tss is used.
 
 Various tools that read passwords from the TTY, such as `systemd-cryptenroll`,
 `systemd-dissect` and `homectl`:

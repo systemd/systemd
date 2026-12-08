@@ -131,10 +131,12 @@ TEST(drop_privileges) {
                 _exit(EXIT_SUCCESS);
         }
 
-        if (have_effective_cap(CAP_NET_RAW) <= 0) /* The remaining two tests only work if we have CAP_NET_RAW
-                                                   * in the first place. If we are run in some restricted
-                                                   * container environment we might not. */
-                return;
+        /* The remaining two tests only work if we can actually create raw sockets. Note that checking for
+         * CAP_NET_RAW is not enough, as we may be running in a user namespace. */
+        int sock = RET_NERRNO(socket(AF_INET, SOCK_RAW, IPPROTO_UDP));
+        if (ERRNO_IS_NEG_PRIVILEGE(sock))
+                return (void) log_tests_skipped_errno(sock, "Failed to create raw socket");
+        sock = safe_close(ASSERT_OK(sock));
 
         r = ASSERT_OK(pidref_safe_fork("test-cap", FORK_WAIT|FORK_DEATHSIG_SIGKILL|FORK_LOG, /* ret= */ NULL));
         if (r == 0) {
@@ -203,6 +205,50 @@ TEST(apply_ambient_caps) {
                 test_apply_ambient_caps_impl();
                 _exit(EXIT_SUCCESS);
         }
+}
+
+TEST(drop_to_ambient) {
+        const uint64_t chown_mask = UINT64_C(1) << CAP_CHOWN;
+        CapabilityQuintet before, after;
+        int r;
+
+        if (getuid() != 0 || test_uid == UID_INVALID || userns_has_single_user())
+                return (void) log_tests_skipped("need root and a non-root UID");
+        if (!run_ambient || have_effective_cap(CAP_CHOWN) <= 0 || have_effective_cap(CAP_SETUID) <= 0)
+                return (void) log_tests_skipped("required capabilities not available");
+
+        r = ASSERT_OK(pidref_safe_fork("test-cap", FORK_WAIT|FORK_DEATHSIG_SIGKILL|FORK_LOG, /* ret= */ NULL));
+        if (r != 0)
+                return;
+
+        /* Follow the executor's UID change, deferred PAM ambient setup and final securebits setup. */
+        ASSERT_OK(prctl_safe(PR_SET_KEEPCAPS, 1, 0, 0, 0));
+        ASSERT_OK_ERRNO(setresuid(test_uid, test_uid, test_uid));
+        ASSERT_OK(capability_ambient_set_apply(chown_mask, /* also_inherit= */ true));
+        ASSERT_OK(keep_capability(CAP_CHOWN));
+        ASSERT_OK(prctl_safe(PR_SET_KEEPCAPS, 0, 0, 0, 0));
+        ASSERT_OK(capability_gain_cap_setpcap());
+
+        PidRef self = PIDREF_MAKE_FROM_PID(getpid_cached());
+        ASSERT_OK(pidref_get_capability(&self, &before));
+        ASSERT_OK(capability_drop_to_ambient());
+        ASSERT_OK(pidref_get_capability(&self, &after));
+        ASSERT_EQ(after.permitted, chown_mask);
+        ASSERT_EQ(after.effective, chown_mask);
+        ASSERT_EQ(after.ambient, chown_mask);
+        ASSERT_EQ(after.inheritable, before.inheritable);
+        ASSERT_EQ(after.bounding, before.bounding);
+
+        /* An empty ambient set must clear permitted and effective, but leave inheritable alone. */
+        ASSERT_OK(prctl_safe(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0));
+        ASSERT_OK(capability_drop_to_ambient());
+        ASSERT_OK(pidref_get_capability(&self, &after));
+        ASSERT_EQ(after.permitted, UINT64_C(0));
+        ASSERT_EQ(after.effective, UINT64_C(0));
+        ASSERT_EQ(after.ambient, UINT64_C(0));
+        ASSERT_EQ(after.inheritable, before.inheritable);
+        ASSERT_EQ(after.bounding, before.bounding);
+        _exit(EXIT_SUCCESS);
 }
 
 TEST(ensure_cap_64_bit) {

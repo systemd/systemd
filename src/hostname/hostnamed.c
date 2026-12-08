@@ -34,9 +34,9 @@
 #include "json-util.h"
 #include "label-util.h"
 #include "log.h"
-#include "machine-tags.h"
 #include "main-func.h"
 #include "nulstr-util.h"
+#include "object-tags.h"
 #include "os-util.h"
 #include "parse-util.h"
 #include "service-util.h"
@@ -1332,6 +1332,18 @@ static int property_get_machine_id(
         return bus_property_get_id128(bus, path, interface, property, reply, &id, error);
 }
 
+static int get_file_system_id(sd_id128_t *ret) {
+        int r;
+
+        assert(ret);
+
+        r = id128_get_var_fs_uuid(ret);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read UUID of file system backing /var/, ignoring: %m");
+
+        return 0;
+}
+
 static int property_get_boot_id(
                 sd_bus *bus,
                 const char *path,
@@ -1347,6 +1359,22 @@ static int property_get_boot_id(
         r = sd_id128_get_boot(&id);
         if (r < 0)
                 return r;
+
+        return bus_property_get_id128(bus, path, interface, property, reply, &id, error);
+}
+
+static int property_get_file_system_id(
+                sd_bus *bus,
+                const char *path,
+                const char *interface,
+                const char *property,
+                sd_bus_message *reply,
+                void *userdata,
+                sd_bus_error *error) {
+
+        sd_id128_t id = SD_ID128_NULL;
+
+        (void) get_file_system_id(&id);
 
         return bus_property_get_id128(bus, path, interface, property, reply, &id, error);
 }
@@ -1677,14 +1705,14 @@ static int method_set_tags(sd_bus_message *m, void *userdata, sd_bus_error *erro
 
         strv_sort_uniq(tags);
 
-        if (strv_length(tags) > MACHINE_TAGS_MAX)
+        if (strv_length(tags) > OBJECT_TAGS_MAX)
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Too many machine tags specified.");
 
         _cleanup_free_ char *j = strv_join(tags, ":");
         if (!j)
                 return log_oom();
 
-        r = machine_tag_list_is_valid(tags, /* to_add= */ true);
+        r = object_tag_list_is_valid(tags, /* to_add= */ true);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1735,7 +1763,7 @@ static int method_add_and_remove_tags(sd_bus_message *m, void *userdata, sd_bus_
         if (r < 0)
                 return r;
 
-        r = machine_tag_list_is_valid(add, /* to_add= */ true);
+        r = object_tag_list_is_valid(add, /* to_add= */ true);
         if (r < 0)
                 return r;
         if (r == 0) {
@@ -1743,7 +1771,7 @@ static int method_add_and_remove_tags(sd_bus_message *m, void *userdata, sd_bus_
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid tags to add '%s'", strna(j));
         }
 
-        r = machine_tag_list_is_valid(remove, /* to_add= */ false);
+        r = object_tag_list_is_valid(remove, /* to_add= */ false);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1758,7 +1786,7 @@ static int method_add_and_remove_tags(sd_bus_message *m, void *userdata, sd_bus_
                 return log_error_errno(r, "Failed to parse current machine tags: %m");
 
         _cleanup_strv_free_ char **tags = NULL;
-        r = machine_tags_edit(current, add, remove, &tags);
+        r = object_tags_edit(current, add, remove, &tags);
         if (r == -E2BIG)
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Too many machine tags specified.");
         if (r < 0)
@@ -1930,7 +1958,7 @@ static int build_describe_response(Context *c, bool privileged, sd_json_variant 
         _cleanup_strv_free_ char **os_release_pairs = NULL, **machine_info_pairs = NULL;
         usec_t firmware_date = USEC_INFINITY, eol = USEC_INFINITY;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
-        sd_id128_t machine_id, boot_id, product_uuid = SD_ID128_NULL;
+        sd_id128_t machine_id, boot_id, product_uuid = SD_ID128_NULL, file_system_id = SD_ID128_NULL;
         unsigned local_cid = VMADDR_CID_ANY;
         struct utsname u;
         int r;
@@ -1988,6 +2016,8 @@ static int build_describe_response(Context *c, bool privileged, sd_json_variant 
         if (r < 0)
                 return log_error_errno(r, "Failed to get boot ID: %m");
 
+        (void) get_file_system_id(&file_system_id);
+
         (void) vsock_get_local_cid(&local_cid);
 
         (void) load_os_release_pairs(/* root= */ NULL, &os_release_pairs);
@@ -2034,6 +2064,8 @@ static int build_describe_response(Context *c, bool privileged, sd_json_variant 
                         JSON_BUILD_PAIR_FINITE_USEC("FirmwareDate", firmware_date),
                         SD_JSON_BUILD_PAIR_ID128("MachineID", machine_id),
                         SD_JSON_BUILD_PAIR_ID128("BootID", boot_id),
+                        SD_JSON_BUILD_PAIR_CONDITION(!sd_id128_is_null(file_system_id), "FileSystemID", SD_JSON_BUILD_ID128(file_system_id)),
+                        SD_JSON_BUILD_PAIR_CONDITION(sd_id128_is_null(file_system_id), "FileSystemID", SD_JSON_BUILD_NULL),
                         SD_JSON_BUILD_PAIR_CONDITION(!sd_id128_is_null(product_uuid), "ProductUUID", SD_JSON_BUILD_ID128(product_uuid)),
                         SD_JSON_BUILD_PAIR_CONDITION(sd_id128_is_null(product_uuid), "ProductUUID", SD_JSON_BUILD_NULL),
                         SD_JSON_BUILD_PAIR_CONDITION(local_cid != VMADDR_CID_ANY, "VSockCID", SD_JSON_BUILD_UNSIGNED(local_cid)),
@@ -2109,6 +2141,7 @@ static const sd_bus_vtable hostname_vtable[] = {
         SD_BUS_PROPERTY("FirmwareDate", "t", property_get_firmware_date, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("MachineID", "ay", property_get_machine_id, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("BootID", "ay", property_get_boot_id, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("FileSystemID", "ay", property_get_file_system_id, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("VSockCID", "u", property_get_vsock_cid, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("ChassisAssetTag", "s", property_get_chassis_asset_tag, 0, SD_BUS_VTABLE_PROPERTY_CONST),
 
@@ -2539,20 +2572,20 @@ static int vl_method_set_tags(sd_varlink *link, sd_json_variant *parameters, sd_
         bool reset = sd_json_variant_by_key(parameters, "set");
 
         if (reset) {
-                r = machine_tag_list_is_valid(p.set, /* to_add= */ true);
+                r = object_tag_list_is_valid(p.set, /* to_add= */ true);
                 if (r < 0)
                         return r;
                 if (r == 0)
                         return sd_varlink_error_invalid_parameter_name(link, "set");
         }
 
-        r = machine_tag_list_is_valid(p.add, /* to_add= */ true);
+        r = object_tag_list_is_valid(p.add, /* to_add= */ true);
         if (r < 0)
                 return r;
         if (r == 0)
                 return sd_varlink_error_invalid_parameter_name(link, "add");
 
-        r = machine_tag_list_is_valid(p.remove, /* to_add= */ false);
+        r = object_tag_list_is_valid(p.remove, /* to_add= */ false);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -2568,7 +2601,7 @@ static int vl_method_set_tags(sd_varlink *link, sd_json_variant *parameters, sd_
         /* Use either the explicitly specified tag list or the current one as the basis, then apply the
          * additions and removals on top. */
         _cleanup_strv_free_ char **tags = NULL;
-        r = machine_tags_edit(reset ? p.set : current, p.add, p.remove, &tags);
+        r = object_tags_edit(reset ? p.set : current, p.add, p.remove, &tags);
         if (r == -E2BIG)
                 return sd_varlink_error_invalid_parameter_name(link, "add");
         if (r < 0)
@@ -2703,7 +2736,7 @@ static bool context_check_idle(void *userdata) {
 COMMAND(
         "systemd-hostnamed\0",
         "Manage the system hostname and related metadata.",
-        .man_pages = "systemd-hostnamed.service(8)\0",
+        .man_page = "systemd-hostnamed.service(8)",
         .option_namespace = "service",
         .option_groups =
                 "Options\0"

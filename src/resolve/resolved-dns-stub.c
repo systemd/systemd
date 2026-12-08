@@ -665,11 +665,12 @@ static int dns_stub_send_reply(
         return dns_stub_send(q->manager, q->stub_listener_extra, q->request_stream, q->request_packet, reply);
 }
 
-static int dns_stub_send_failure(
+static int dns_stub_send_failure_full(
                 Manager *m,
                 DnsStubListenerExtra *l,
                 DnsStream *s,
                 DnsPacket *p,
+                DnsQuestion *question,
                 int rcode,
                 bool authenticated) {
 
@@ -683,7 +684,7 @@ static int dns_stub_send_failure(
         r = dns_stub_make_reply_packet(
                         &reply,
                         dns_packet_payload_size_max(p),
-                        p->question,
+                        question,
                         &truncated);
         if (r < 0)
                 return log_debug_errno(r, "Failed to make failure packet: %m");
@@ -705,6 +706,19 @@ static int dns_stub_send_failure(
                 return log_debug_errno(r, "Failed to build failure packet: %m");
 
         return dns_stub_send(m, l, s, p, reply);
+}
+
+static int dns_stub_send_failure(
+                Manager *m,
+                DnsStubListenerExtra *l,
+                DnsStream *s,
+                DnsPacket *p,
+                int rcode,
+                bool authenticated) {
+
+        assert(p);
+
+        return dns_stub_send_failure_full(m, l, s, p, p->question, rcode, authenticated);
 }
 
 int dns_stub_patch_bypass_reply_packet(
@@ -942,27 +956,34 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
         if (!l && /* l == NULL if this is the main stub */
             !address_is_proxy(p->family, &p->destination) && /* don't restrict needlessly for 127.0.0.54 */
             (in_addr_is_localhost(p->family, &p->sender) <= 0 ||
-             in_addr_is_localhost(p->family, &p->destination) <= 0)) {
-                log_warning("Got packet on unexpected (i.e. non-localhost) IP range, ignoring.");
-                return;
-        }
+             in_addr_is_localhost(p->family, &p->destination) <= 0))
+                return (void) log_warning("Got packet on unexpected (i.e. non-localhost) IP range, ignoring.");
 
-        if (manager_packet_from_our_transaction(m, p)) {
-                log_debug("Got our own packet looped back, ignoring.");
-                return;
-        }
+        if (manager_packet_from_our_transaction(m, p))
+                return (void) log_debug("Got our own packet looped back, ignoring.");
 
         queries_by_packet = l ? &l->queries_by_packet : &m->stub_queries_by_packet;
         existing = hashmap_get(*queries_by_packet, p);
-        if (existing && dns_packet_equal(existing->request_packet, p)) {
-                log_debug("Got repeat packet from client, ignoring.");
-                return;
-        }
+        if (existing && dns_packet_equal(existing->request_packet, p))
+                return (void) log_debug("Got repeat packet from client, ignoring.");
 
         r = dns_packet_extract(p);
         if (r < 0) {
                 log_debug_errno(r, "Failed to extract resources from incoming packet, ignoring packet: %m");
                 dns_stub_send_failure(m, l, s, p, DNS_RCODE_FORMERR, /* authenticated= */ false);
+                return;
+        }
+
+        if (DNS_PACKET_QDCOUNT(p) > 1) {
+                /* RFC 9619, Section 4. We check this only after extracting the packet, so that the reply
+                 * reflects the query's EDNS settings. Don't echo back the question section though, as we
+                 * consider it malformed. */
+                log_debug("Got query with more than one question, replying with FORMERR.");
+                dns_stub_send_failure_full(
+                                m, l, s, p,
+                                /* question= */ NULL,
+                                DNS_RCODE_FORMERR,
+                                /* authenticated= */ false);
                 return;
         }
 
@@ -992,10 +1013,8 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
         }
 
         r = hashmap_ensure_allocated(queries_by_packet, &stub_packet_hash_ops);
-        if (r < 0) {
-                log_oom();
-                return;
-        }
+        if (r < 0)
+                return (void) log_oom();
 
         if (address_is_proxy(p->family, &p->destination)) {
                 _cleanup_free_ char *dipa = NULL;
@@ -1046,10 +1065,9 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
                  * is disconnected early */
 
                 r = set_ensure_put(&s->queries, /* hash_ops= */ NULL, q);
-                if (r < 0) {
-                        log_oom();
-                        return;
-                }
+                if (r < 0)
+                        return (void) log_oom();
+
                 assert(r > 0);
         }
 
@@ -1077,7 +1095,10 @@ static int on_dns_stub_packet_internal(sd_event_source *s, int fd, uint32_t reve
         if (r <= 0)
                 return r;
 
-        if (dns_packet_validate_query(p) > 0) {
+        p->destination_port = l ? dns_stub_listener_extra_port(l) : 53;
+
+        r = dns_packet_validate_query(p);
+        if (r > 0 || r == -ETOOMANYREFS) { /* -ETOOMANYREFS → more than one question, answered with FORMERR */
                 log_debug("Got DNS stub UDP query packet for id %u", DNS_PACKET_ID(p));
 
                 dns_stub_process_query(m, l, NULL, p);
@@ -1098,11 +1119,14 @@ static int on_dns_stub_packet_extra(sd_event_source *s, int fd, uint32_t revents
 }
 
 static int on_dns_stub_stream_packet(DnsStream *s, DnsPacket *p) {
+        int r;
+
         assert(s);
         assert(s->manager);
         assert(p);
 
-        if (dns_packet_validate_query(p) > 0) {
+        r = dns_packet_validate_query(p);
+        if (r > 0 || r == -ETOOMANYREFS) { /* -ETOOMANYREFS → more than one question, answered with FORMERR */
                 log_debug("Got DNS stub TCP query packet for id %u", DNS_PACKET_ID(p));
 
                 dns_stub_process_query(s->manager, s->stub_listener_extra, s, p);

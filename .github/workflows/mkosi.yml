@@ -5,23 +5,30 @@
 name: mkosi
 
 on:
+  schedule:
+    - cron: "30 2 * * *"
+
   push:
     branches:
-      - main
       - v[0-9]+-stable
     paths:
       - "**"
       - "!README*"
       - "!LICENSE*"
       - "!LICENSES/**"
-      - "!TODO"
+      - "!NEWS"
+      - "!TODO.md"
+      - "!NEWS"
+      - "!AGENTS.md"
+      - "!CLAUDE.md"
+      - "!CITATION.cff"
       - "!docs/**"
       - "!man/**"
       - "!catalog/**"
       - "!shell-completion/**"
       - "!po/**"
       - "!.**"
-      - ".github/**"
+      - ".github/workflows/mkosi.yml"
 
   pull_request:
     branches:
@@ -32,26 +39,39 @@ on:
       - "!README*"
       - "!LICENSE*"
       - "!LICENSES/**"
-      - "!TODO"
+      - "!NEWS"
+      - "!TODO.md"
+      - "!NEWS"
+      - "!AGENTS.md"
+      - "!CLAUDE.md"
+      - "!CITATION.cff"
       - "!docs/**"
       - "!man/**"
       - "!catalog/**"
       - "!shell-completion/**"
       - "!po/**"
       - "!.**"
-      - ".github/**"
+      - ".github/workflows/mkosi.yml"
+
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   ci:
-    # Don't run on pushes to forks, only on pushes to the upstream repositories
-    if: github.event_name != 'push' || github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable'
+    # Don't run on pushes to forks, only on pushes to the upstream repositories.
+    # The scheduled run is for the main branch, so it only runs in the main repository.
+    if: >
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && github.repository == 'systemd/systemd') ||
+      (github.event_name == 'schedule' && github.repository == 'systemd/systemd')
     runs-on: ${{ matrix.runner || 'ubuntu-24.04' }}
-    concurrency:
-      group: ${{ github.workflow }}-${{ matrix.distro }}-${{ matrix.release }}-${{ github.ref }}-${{ matrix.runner || 'ubuntu-24.04' }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -64,12 +84,8 @@ jobs:
           - distro: debian
             release: stable
             rust: 1
-          - distro: debian
-            release: testing
-            shim: 1
-            rust: 1
-          - distro: debian
-            release: testing
+          - distro: ubuntu
+            release: resolute
             runner: ubuntu-24.04-arm
             no_qemu: 1
             no_kvm: 1
@@ -78,8 +94,9 @@ jobs:
             release: noble
           - distro: ubuntu
             release: resolute
+            shim: 1
           - distro: fedora
-            release: "44"
+            release: "45"
             sanitizers: address,undefined
             llvm: 1
           - distro: fedora
@@ -95,13 +112,13 @@ jobs:
           - distro: nura
             release: edge
             libc: musl
-            skip: TEST-92-TPM2-SWTPM
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: systemd/mkosi@131adaca5eb5f1551bc564ae4497ff940890a374
+          allow-unsafe-pr-checkout: true
+      - uses: systemd/mkosi@e54e81d6d992e6120ad34f6af68d6a381d438cab
         with:
           # Bootstrapping a Nura tools tree on the Ubuntu host needs apk
           apk: ${{ matrix.distro == 'nura' }}
@@ -169,6 +186,26 @@ jobs:
 
           [Distribution]
           Mirror=https://cdn.opensuse.org/
+          EOF
+          fi
+
+          # TEMPORARY: pin the mirror, like for opensuse above. One CDN edge of download.cf.centos.org serves
+          # a stale repomd.xml.asc, so dnf fails with "repomd.xml GPG signature verification error" whenever
+          # it picks that mirror from the metalink: https://gitlab.com/CentOS/infra/tracker/-/work_items/2023
+          # With Mirror= set, mkosi looks for EPEL next to the mirror, so point it at the right place too.
+          # The mirror is also used for the tools tree and the subimages, but they only get the environment
+          # variables listed in PassEnvironment=.
+          if [ "${{ matrix.distro }}" = centos ]; then
+              tee -a mkosi/mkosi.local.conf <<EOF
+
+          [Distribution]
+          Mirror=https://mirror.stream.centos.org
+
+          [Config]
+          PassEnvironment=EPEL_MIRROR
+
+          [Build]
+          Environment=EPEL_MIRROR=https://dl.fedoraproject.org/pub
           EOF
           fi
 
@@ -245,7 +282,6 @@ jobs:
             TEST_NO_QEMU="${{ matrix.no_qemu || 0 }}" \
             TEST_NO_KVM="${{ matrix.no_kvm || 0 }}" \
             TEST_RUNNER="${{ matrix.runner || 'ubuntu-24.04' }}" \
-            TEST_SKIP="${{ matrix.skip }}" \
             meson test \
             -C build \
             --timeout-multiplier="${timeout_multiplier:-1}" \
@@ -258,12 +294,12 @@ jobs:
             "${MAX_LINES[@]}"
 
       - name: Fix journal ownership
-        if: failure() && (github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable')
+        if: failure() && github.repository == 'systemd/systemd'
         run: sudo chown -R "$(id -u):$(id -g)" build/test/journal build/meson-logs || true
 
       - name: Archive failed test journals
         uses: actions/upload-artifact@v7
-        if: failure() && (github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable')
+        if: failure() && github.repository == 'systemd/systemd'
         with:
           name: ci-mkosi-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.distro }}-${{ matrix.release }}-${{ matrix.runner || 'ubuntu-24.04' }}-failed-test-journals
           path: |

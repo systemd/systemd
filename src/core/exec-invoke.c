@@ -507,6 +507,7 @@ static int fixup_input(
 static int setup_input(
                 const ExecContext *context,
                 const ExecParameters *params,
+                bool console_usable,
                 int socket_fd,
                 int broker_fd,
                 const int named_iofds[static 3]) {
@@ -538,10 +539,16 @@ static int setup_input(
 
         case EXEC_INPUT_TTY:
         case EXEC_INPUT_TTY_FORCE:
-        case EXEC_INPUT_TTY_FAIL: {
+        case EXEC_INPUT_TTY_FAIL:
+        case EXEC_INPUT_TTY_GRACEFUL: {
                 _cleanup_close_ int tty_fd = -EBADF;
                 _cleanup_free_ char *resolved = NULL;
                 const char *tty_path;
+
+                if (!console_usable) {
+                        log_debug("No usable console, connecting standard input to /dev/null.");
+                        return open_null_as(O_RDONLY, STDIN_FILENO);
+                }
 
                 tty_path = ASSERT_PTR(exec_context_tty_path(context));
 
@@ -703,6 +710,7 @@ fallback:
 static int setup_output(
                 const ExecContext *context,
                 const ExecParameters *params,
+                bool console_usable,
                 int fileno,
                 int socket_fd,
                 int broker_fd,
@@ -761,11 +769,18 @@ static int setup_output(
         } else {
                 assert(fileno == STDOUT_FILENO);
 
+                o = context->std_output;
+        }
+
+        /* This needs to come before inheriting stdout from stdin, as the /dev/null stdin is not writable */
+        if (!console_usable && IN_SET(o, EXEC_OUTPUT_INHERIT, EXEC_OUTPUT_TTY)) {
+                log_debug("No usable console, connecting %s to the journal.",
+                          fileno == STDOUT_FILENO ? "stdout" : "stderr");
+                o = EXEC_OUTPUT_JOURNAL;
+        } else if (fileno == STDOUT_FILENO) {
                 r = maybe_inherit_stdout_from_stdin(context, i, broker_fd);
                 if (r != 0)
                         return r;
-
-                o = context->std_output;
         }
 
         switch (o) {
@@ -1265,8 +1280,47 @@ static int enforce_user(
         return 0;
 }
 
-#if HAVE_PAM
+static int attach_to_subcgroup(
+                const ExecContext *context,
+                const CGroupContext *cgroup_context,
+                const ExecParameters *params,
+                const char *prefix) { /* may be NULL */
 
+        _cleanup_free_ char *subgroup = NULL;
+        int r;
+
+        assert(context);
+        assert(cgroup_context);
+        assert(params);
+
+        /* If we're a control process that needs a subgroup, we've already been spawned into it as otherwise
+         * we'd violate the "no inner processes" rule, so no need to do anything. */
+        if (exec_params_needs_control_subcgroup(params))
+                return 0;
+
+        r = exec_params_get_cgroup_path(params, cgroup_context, prefix, &subgroup);
+        if (r < 0)
+                return log_error_errno(r, "Failed to acquire cgroup path: %m");
+        /* No subgroup required? Then there's nothing to do. */
+        if (r == 0)
+                return 0;
+
+        r = cg_attach(subgroup, /* pid= */ 0);
+        if (r == -EUCLEAN)
+                return log_error_errno(r,
+                                "Failed to attach process " PID_FMT " to cgroup '%s', "
+                                "because the cgroup or one of its parents or "
+                                "siblings is in the threaded mode.",
+                                getpid_cached(), subgroup);
+        if (r < 0)
+                return log_error_errno(r,
+                                "Failed to attach process " PID_FMT " to cgroup %s: %m",
+                                getpid_cached(), subgroup);
+
+        return 0;
+}
+
+#if HAVE_PAM
 static int log_oom_return_pam_buf_err(void) {
         log_oom();
         return PAM_BUF_ERR;
@@ -1401,49 +1455,17 @@ static int pam_close_session_and_delete_credentials(pam_handle_t *pamh, int flag
 
         return r != PAM_SUCCESS ? r : s;
 }
-#endif
 
-static int attach_to_subcgroup(
-                const ExecContext *context,
-                const CGroupContext *cgroup_context,
-                const ExecParameters *params,
-                const char *prefix) { /* may be NULL */
+static int null_conv(
+                int num_msg,
+                const struct pam_message *msg[],
+                struct pam_response **ret,
+                void *userdata) {
 
-        _cleanup_free_ char *subgroup = NULL;
-        int r;
-
-        assert(context);
-        assert(cgroup_context);
-        assert(params);
-
-        /* If we're a control process that needs a subgroup, we've already been spawned into it as otherwise
-         * we'd violate the "no inner processes" rule, so no need to do anything. */
-        if (exec_params_needs_control_subcgroup(params))
-                return 0;
-
-        r = exec_params_get_cgroup_path(params, cgroup_context, prefix, &subgroup);
-        if (r < 0)
-                return log_error_errno(r, "Failed to acquire cgroup path: %m");
-        /* No subgroup required? Then there's nothing to do. */
-        if (r == 0)
-                return 0;
-
-        r = cg_attach(subgroup, /* pid= */ 0);
-        if (r == -EUCLEAN)
-                return log_error_errno(r,
-                                "Failed to attach process " PID_FMT " to cgroup '%s', "
-                                "because the cgroup or one of its parents or "
-                                "siblings is in the threaded mode.",
-                                getpid_cached(), subgroup);
-        if (r < 0)
-                return log_error_errno(r,
-                                "Failed to attach process " PID_FMT " to cgroup %s: %m",
-                                getpid_cached(), subgroup);
-
-        return 0;
+        /* A conversation function that refuses any conversation. */
+        return PAM_CONV_ERR;
 }
 
-#if HAVE_PAM
 static int exec_context_get_tty_for_pam(const ExecContext *context, char **ret) {
         _cleanup_free_ char *tty = NULL;
         int r;
@@ -1506,7 +1528,6 @@ static int exec_context_get_tty_for_pam(const ExecContext *context, char **ret) 
         *ret = TAKE_PTR(tty);
         return 1;
 }
-#endif
 
 static int setup_pam(
                 const ExecContext *context,
@@ -1515,11 +1536,11 @@ static int setup_pam(
                 const char *user,
                 uid_t uid,
                 gid_t gid,
-                char ***env, /* updated on success */
+                char ***env,                    /* input/output, updated on success */
+                pam_handle_t **ret_pam_handle,  /* output only, set on success */
                 bool needs_sandboxing,
                 int exec_fd) {
 
-#if HAVE_PAM
         AskPasswordConvData conv_data = {
                 .context = context,
                 .params = params,
@@ -1547,6 +1568,7 @@ static int setup_pam(
         assert(uid_is_valid(uid));
         assert(gid_is_valid(gid));
         assert(env);
+        assert(ret_pam_handle);
 
         /* We set up PAM in the parent process, then fork. The child will then stay around until killed via
          * PR_GET_PDEATHSIG or systemd via the cgroup logic. It will then remove the PAM session again. The
@@ -1615,7 +1637,7 @@ static int setup_pam(
         if (r < 0)
                 goto fail;
         if (r == 0) {
-                int ret = EXIT_PAM;
+                int ret = EXIT_PAM, end_flags = PAM_DATA_SILENT;
 
                 if (needs_sandboxing && exec_needs_cgroup_namespace(context) && params->cgroup_path) {
                         /* Move PAM process into subgroup immediately if the main process hasn't been moved
@@ -1675,6 +1697,7 @@ static int setup_pam(
 
                 /* If our parent died we'll end the session */
                 if (getppid() != parent_pid) {
+                        end_flags = 0;
                         pam_code = pam_close_session_and_delete_credentials(pamh, flags);
                         if (pam_code != PAM_SUCCESS)
                                 goto child_finish;
@@ -1683,17 +1706,38 @@ static int setup_pam(
                 ret = 0;
 
         child_finish:
-                /* NB: pam_end() when called in child processes should set PAM_DATA_SILENT to let the module
-                 * know about this. See pam_end(3) */
-                (void) sym_pam_end(pamh, pam_code | flags | PAM_DATA_SILENT);
+                /* Note that the roles are swapped compared to what pam_end(3) describes: we are the forked
+                 * off process, but it is our parent that executes the payload and hence calls pam_end() with
+                 * PAM_DATA_SILENT (see finish_pam()), while we stay around for the lifetime of the session. Hence,
+                 * if we ended the session, call pam_end() without PAM_DATA_SILENT here, so that the modules
+                 * do their full cleanup, including of external state. If we get here while our parent is
+                 * still around (i.e. we failed early, or we got SIGTERM from the cgroup kill logic before
+                 * the payload exited), the session was not closed and might still be in use, hence leave
+                 * external state alone and pass PAM_DATA_SILENT.
+                 *
+                 * In either case, pass the status without PAM_SILENT from 'flags': it is not a flag
+                 * pam_end() knows, and it would be passed on to the cleanup handlers of the modules as part
+                 * of the status. */
+                (void) sym_pam_end(pamh, pam_code | end_flags);
                 _exit(ret);
         }
 
         barrier_set_role(&barrier, BARRIER_PARENT);
 
-        /* If the child was forked off successfully it will do all the cleanups, so forget about the handle
-         * here. */
-        pamh = NULL;
+        /* If the child was forked off successfully it will do all the cleanups, including the final
+         * pam_end(). We are the process that is going to execute the payload, hence we follow the PAM
+         * convention and call pam_end() with PAM_DATA_SILENT, but only after we changed the UID, see
+         * finish_pam(). Until then we need to keep the handle around. It references our conversation
+         * function, whose data lives on our stack, and which shouldn't be used at that point anyway,
+         * hence replace it by one that refuses any conversation. */
+        pam_code = sym_pam_set_item(pamh, PAM_CONV, &(const struct pam_conv) { .conv = null_conv });
+        if (pam_code != PAM_SUCCESS) {
+                /* We cannot let the handle outlive the conversation data, and the child is already
+                 * running, hence call pam_end() right away, even though it is too early. */
+                pam_syslog_pam_error(pamh, LOG_WARNING, pam_code,
+                                     "Failed to reset PAM conversation function, calling pam_end() early: @PAMERR@");
+                (void) sym_pam_end(TAKE_PTR(pamh), PAM_SUCCESS | PAM_DATA_SILENT);
+        }
 
         /* Unblock SIGTERM again in the parent */
         assert_se(sigprocmask(SIG_SETMASK, &old_ss, NULL) >= 0);
@@ -1707,7 +1751,9 @@ static int setup_pam(
         if (!barrier_place_and_sync(&barrier))
                 log_error("PAM initialization failed");
 
-        return strv_free_and_replace(*env, e);
+        strv_free_and_replace(*env, e);
+        *ret_pam_handle = TAKE_PTR(pamh);
+        return 0;
 
 fail:
         if (pam_code != PAM_SUCCESS) {
@@ -1720,15 +1766,67 @@ fail:
                 if (close_session)
                         pam_code = pam_close_session_and_delete_credentials(pamh, flags);
 
-                (void) sym_pam_end(pamh, pam_code | flags);
+                /* The pam_code argument here communicates to the session end logic how to do the cleanup.
+                 * See the comment for the sym_pam_end() call above. */
+                (void) sym_pam_end(pamh, pam_code);
         }
 
         closelog();
         return r;
-#else
-        return 0;
-#endif
 }
+
+static int finish_pam(
+                pam_handle_t *pam_handle,
+                uint64_t context_ambient_set,
+                uint64_t *capability_ambient_set) {
+
+        uint64_t ambient_after_pam;
+        int r;
+
+        assert(capability_ambient_set);
+
+        if (!pam_handle)
+                return 0;
+
+        /* Called in the process that is going to execute the payload, after the UID was changed.
+         *
+         * setresuid() cleared the ambient capabilities. Raise the ones we want to carry over again first,
+         * so that modules which act in pam_end() find (and possibly replace) what earlier modules set up. */
+        if (*capability_ambient_set != 0) {
+                r = capability_ambient_set_apply(*capability_ambient_set, /* also_inherit= */ false);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to apply ambient capabilities (before pam_end()): %m");
+        }
+
+        /* Follow the PAM convention and let the modules know that we are about to execute the payload by
+         * calling pam_end() with PAM_DATA_SILENT (see pam_end(3)), with the credentials of the target user
+         * already in place. This is needed for example by pam_cap's "defer" option, which applies the
+         * configured capabilities at this point. Note that by now all fds not passed to the payload are
+         * closed, including the ones the PAM modules keep in their data, hence the cleanup handlers must
+         * not touch them if PAM_DATA_SILENT is set. Pass plain PAM_SUCCESS, i.e. without PAM_SILENT,
+         * since modules such as pam_cap only act if the status is PAM_SUCCESS. */
+        (void) sym_pam_end(pam_handle, PAM_SUCCESS | PAM_DATA_SILENT);
+
+        /* The PAM modules might have opened the log again, but we don't want this fd around. */
+        closelog();
+
+        /* The modules might have changed the ambient capabilities, and replaced the inheritable set too.
+         * What they left in the ambient set replaces what PAM contributed before, and both sets are
+         * (re)applied. */
+        r = capability_get_ambient(&ambient_after_pam);
+        if (r < 0)
+                return log_error_errno(r, "Failed to query ambient caps: %m");
+
+        *capability_ambient_set = context_ambient_set | ambient_after_pam;
+        if (*capability_ambient_set != 0) {
+                r = capability_ambient_set_apply(*capability_ambient_set, /* also_inherit= */ true);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to apply ambient capabilities (after pam_end()): %m");
+        }
+
+        return 0;
+}
+#endif
 
 static void rename_process_from_path(const char *path) {
         int r;
@@ -2407,7 +2505,6 @@ static int build_environment(
         _cleanup_strv_free_ char **e = NULL;
         _cleanup_free_ char *_username = NULL, *_home = NULL, *_shell = NULL;
         size_t n = 0;
-        pid_t exec_pid;
         int r;
 
         assert(c);
@@ -2416,21 +2513,12 @@ static int build_environment(
         assert(pressure_path);
         assert(ret);
 
-        exec_pid = needs_sandboxing && exec_needs_pid_namespace(c, p) ? 1 : getpid_cached();
+        /* $LISTEN_PID, $LISTEN_PIDFDID, $WATCHDOG_PID and $SYSTEMD_EXEC_PID are set later by
+         * build_pid_environment(), since with PrivatePIDs= the payload is a child we fork off after this
+         * point. */
 
         if (p->n_socket_fds + p->n_stashed_fds > 0) {
                 _cleanup_free_ char *joined = NULL;
-
-                r = strv_extendf_with_size(&e, &n, "LISTEN_PID="PID_FMT, exec_pid);
-                if (r < 0)
-                        return r;
-
-                uint64_t pidfdid;
-                if (pidfd_get_inode_id_self_cached(&pidfdid) >= 0) {
-                        r = strv_extendf_with_size(&e, &n, "LISTEN_PIDFDID=%"PRIu64, pidfdid);
-                        if (r < 0)
-                                return r;
-                }
 
                 r = strv_extendf_with_size(&e, &n, "LISTEN_FDS=%zu", p->n_socket_fds + p->n_stashed_fds);
                 if (r < 0)
@@ -2446,10 +2534,6 @@ static int build_environment(
         }
 
         if ((p->flags & EXEC_SET_WATCHDOG) && p->watchdog_usec > 0) {
-                r = strv_extendf_with_size(&e, &n, "WATCHDOG_PID="PID_FMT, exec_pid);
-                if (r < 0)
-                        return r;
-
                 r = strv_extendf_with_size(&e, &n, "WATCHDOG_USEC="USEC_FMT, p->watchdog_usec);
                 if (r < 0)
                         return r;
@@ -2583,10 +2667,6 @@ static int build_environment(
                         return r;
         }
 
-        r = strv_extendf_with_size(&e, &n, "SYSTEMD_EXEC_PID=" PID_FMT, exec_pid);
-        if (r < 0)
-                return r;
-
         for (PressureResource t = 0; t < _PRESSURE_RESOURCE_MAX; t++) {
                 if (!pressure_path[t])
                         continue;
@@ -2644,6 +2724,46 @@ static int build_environment(
         }
 
         *ret = TAKE_PTR(e);
+        return 0;
+}
+
+static int build_pid_environment(const ExecParameters *p, char ***env) {
+        int r;
+
+        assert(p);
+        assert(env);
+
+        /* Sets the variables that refer to the process that execs the payload. Must be called in that
+         * process, i.e. after we forked into the PID namespace for PrivatePIDs=. A value set explicitly by
+         * the unit takes precedence. */
+
+        if (p->n_socket_fds + p->n_stashed_fds > 0) {
+                if (!strv_env_get(*env, "LISTEN_PID")) {
+                        r = strv_env_assignf(env, "LISTEN_PID", PID_FMT, getpid_cached());
+                        if (r < 0)
+                                return r;
+                }
+
+                uint64_t pidfdid;
+                if (!strv_env_get(*env, "LISTEN_PIDFDID") && pidfd_get_inode_id_self_cached(&pidfdid) >= 0) {
+                        r = strv_env_assignf(env, "LISTEN_PIDFDID", "%" PRIu64, pidfdid);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        if ((p->flags & EXEC_SET_WATCHDOG) && p->watchdog_usec > 0 && !strv_env_get(*env, "WATCHDOG_PID")) {
+                r = strv_env_assignf(env, "WATCHDOG_PID", PID_FMT, getpid_cached());
+                if (r < 0)
+                        return r;
+        }
+
+        if (!strv_env_get(*env, "SYSTEMD_EXEC_PID")) {
+                r = strv_env_assignf(env, "SYSTEMD_EXEC_PID", PID_FMT, getpid_cached());
+                if (r < 0)
+                        return r;
+        }
+
         return 0;
 }
 
@@ -3758,6 +3878,7 @@ static int setup_smack(
 static int compile_bind_mounts(
                 const ExecContext *context,
                 const ExecParameters *params,
+                PinnedResource *rootfs,
                 uid_t exec_directory_uid, /* only used for id-mapped mounts Exec directories */
                 gid_t exec_directory_gid, /* only used for id-mapped mounts Exec directories */
                 BindMount **ret_bind_mounts,
@@ -3771,6 +3892,7 @@ static int compile_bind_mounts(
 
         assert(context);
         assert(params);
+        assert(rootfs);
         assert(ret_bind_mounts);
         assert(ret_n_bind_mounts);
         assert(ret_empty_directories);
@@ -3811,7 +3933,7 @@ static int compile_bind_mounts(
                         continue;
 
                 if (exec_directory_is_private(context, t) &&
-                    !exec_context_with_rootfs(context)) {
+                    pinned_resource_is_host_root(rootfs)) {
                         char *private_root;
 
                         /* So this is for a dynamic user, and we need to make sure the process can access its own
@@ -3845,7 +3967,7 @@ static int compile_bind_mounts(
                                 return -ENOMEM;
 
                         if (exec_directory_is_private(context, t) &&
-                            exec_context_with_rootfs(context))
+                            !pinned_resource_is_host_root(rootfs))
                                 /* When RootDirectory= or RootImage= are set, then the symbolic link to the private
                                  * directory is not created on the root directory. So, let's bind-mount the directory
                                  * on the 'non-private' place. */
@@ -3883,6 +4005,7 @@ static int compile_bind_mounts(
 static int compile_symlinks(
                 const ExecContext *context,
                 const ExecParameters *params,
+                PinnedResource *rootfs,
                 bool setup_os_release_symlink,
                 char ***ret_symlinks) {
 
@@ -3891,6 +4014,7 @@ static int compile_symlinks(
 
         assert(context);
         assert(params);
+        assert(rootfs);
         assert(ret_symlinks);
 
         for (ExecDirectoryType dt = 0; dt < _EXEC_DIRECTORY_TYPE_MAX; dt++)
@@ -3911,7 +4035,7 @@ static int compile_symlinks(
                         }
 
                         if (!exec_directory_is_private(context, dt) ||
-                            exec_context_with_rootfs(context) ||
+                            !pinned_resource_is_host_root(rootfs) ||
                             FLAGS_SET(i->flags, EXEC_DIRECTORY_ONLY_CREATE))
                                 continue;
 
@@ -3942,6 +4066,170 @@ static int compile_symlinks(
         }
 
         *ret_symlinks = TAKE_PTR(symlinks);
+
+        return 0;
+}
+
+static int access_mounts_add(
+                const char *root_directory, /* the root directory in use, to translate plain paths into, may be NULL */
+                const char *e,
+                AccessMountMode mode,
+                bool root_relative, /* the path is relative to the root directory already */
+                AccessMount **access_mounts,
+                size_t *n_access_mounts) {
+
+        bool ignore = false;
+
+        assert(e);
+        assert(access_mounts);
+        assert(n_access_mounts);
+
+        /* Look for any prefixes */
+        if (startswith(e, "-")) {
+                e++;
+                ignore = true;
+        }
+        if (startswith(e, "+")) {
+                e++;
+                root_relative = true;
+        }
+
+        if (!path_is_absolute(e))
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Path is not absolute: %s", e);
+
+        if (root_directory && !root_relative) {
+                /* The path is relative to the host's root directory, hence translate it into one
+                 * relative to the root directory: strip the root directory prefix. Paths outside
+                 * the root directory are ignored, as nothing below them is visible inside the root
+                 * anyway (and always were). Note that path_startswith_full() also returns NULL for
+                 * an exact match, hence the special case for the root directory itself. */
+                const char *translated = path_startswith_full(e, root_directory,
+                                                              PATH_STARTSWITH_RETURN_LEADING_SLASH);
+                if (translated)
+                        e = translated;
+                else if (path_equal(e, root_directory))
+                        e = "/";
+                else {
+                        log_debug("%s is outside of root directory, ignoring.", e);
+                        return 0;
+                }
+        }
+
+        _cleanup_free_ char *path = strdup(e);
+        if (!path)
+                return -ENOMEM;
+
+        if (!GREEDY_REALLOC(*access_mounts, *n_access_mounts + 1))
+                return -ENOMEM;
+
+        (*access_mounts)[(*n_access_mounts)++] = (AccessMount) {
+                .path = TAKE_PTR(path),
+                .mode = mode,
+                .ignore = ignore,
+        };
+
+        return 0;
+}
+
+static int access_mounts_add_many(
+                const char *root_directory,
+                char * const *paths,
+                AccessMountMode mode,
+                AccessMount **access_mounts,
+                size_t *n_access_mounts) {
+
+        int r;
+
+        assert(access_mounts);
+        assert(n_access_mounts);
+
+        STRV_FOREACH(i, paths) {
+                r = access_mounts_add(root_directory, *i, mode, /* root_relative = */ false,
+                                      access_mounts, n_access_mounts);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+/* Compile ReadWritePaths= and friends: parse the '-'/'+' prefixes, and translate the paths that are
+ * relative to the host's root directory into paths relative to the root directory, as the mount
+ * namespace is assembled in a staging copy of the root directory. */
+static int compile_access_mounts(
+                const ExecContext *context,
+                const PinnedResource *rootfs,
+                char * const *pressure_path,
+                bool needs_sandboxing,
+                AccessMount **ret_access_mounts,
+                size_t *ret_n_access_mounts) {
+
+        int r;
+
+        assert(context);
+        assert(rootfs);
+        assert(pressure_path);
+        assert(ret_access_mounts);
+        assert(ret_n_access_mounts);
+
+        AccessMount *access_mounts = NULL;
+        size_t n_access_mounts = 0;
+        CLEANUP_ARRAY(access_mounts, n_access_mounts, access_mount_free_many);
+
+        /* Plain paths are relative to the host's root directory. When the root in use is the
+         * configured root directory, translate them into paths relative to the root directory. When
+         * another root takes precedence (RootImage=, RootDirectoryFileDescriptor=, RootMStack=), or
+         * the command is not chrooted into it (RootDirectoryStartOnly=yes control processes), keep
+         * them relative to the root as-is. Use the configured path rather than the pinned one for
+         * the translation: the latter is resolved (symlinks followed) and replaced by the ephemeral
+         * copy when RootEphemeral= is used, while the paths are spelled like in the unit file. */
+        const char *root_directory = rootfs->directory ? context->root_directory : NULL;
+
+        r = access_mounts_add_many(root_directory, context->read_write_paths, ACCESS_MOUNT_READ_WRITE,
+                                   &access_mounts, &n_access_mounts);
+        if (r < 0)
+                return r;
+
+        /* We need to make the pressure paths writable even if /sys/fs/cgroups is made read-only, as
+         * the service will need to write to them in order to start the notifications. They are
+         * cgroupfs paths as the service sees them inside its namespace (they are also exported in
+         * $MEMORY_PRESSURE_WATCH), hence relative to the root directory. */
+        if (exec_is_cgroup_mount_read_only(context))
+                for (PressureResource t = 0; t < _PRESSURE_RESOURCE_MAX; t++) {
+                        if (!pressure_path[t] || streq(pressure_path[t], "/dev/null"))
+                                continue;
+
+                        r = access_mounts_add(root_directory, pressure_path[t], ACCESS_MOUNT_READ_WRITE,
+                                              /* root_relative = */ true,
+                                              &access_mounts, &n_access_mounts);
+                        if (r < 0)
+                                return r;
+                }
+
+        if (needs_sandboxing) {
+                r = access_mounts_add_many(root_directory, context->read_only_paths, ACCESS_MOUNT_READ_ONLY,
+                                           &access_mounts, &n_access_mounts);
+                if (r < 0)
+                        return r;
+
+                r = access_mounts_add_many(root_directory, context->inaccessible_paths, ACCESS_MOUNT_INACCESSIBLE,
+                                           &access_mounts, &n_access_mounts);
+                if (r < 0)
+                        return r;
+
+                r = access_mounts_add_many(root_directory, context->exec_paths, ACCESS_MOUNT_EXEC,
+                                           &access_mounts, &n_access_mounts);
+                if (r < 0)
+                        return r;
+
+                r = access_mounts_add_many(root_directory, context->no_exec_paths, ACCESS_MOUNT_NOEXEC,
+                                           &access_mounts, &n_access_mounts);
+                if (r < 0)
+                        return r;
+        }
+
+        *ret_access_mounts = TAKE_PTR(access_mounts);
+        *ret_n_access_mounts = n_access_mounts;
 
         return 0;
 }
@@ -3987,6 +4275,73 @@ static bool insist_on_sandboxing(
         return false;
 }
 
+static int make_ephemeral_copy(
+                ExecRuntime *runtime,
+                const PinnedResource *rootfs,
+                const char *new_root,
+                char **reterr_path) {
+
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(runtime);
+        assert(rootfs);
+        assert(new_root);
+        assert(reterr_path);
+
+        if (rootfs->image) {
+                log_debug("Making ephemeral copy of %s to %s", rootfs->image, new_root);
+
+                fd = copy_file(rootfs->image, new_root, O_EXCL, 0600,
+                               COPY_LOCK_BSD|COPY_CRTIME|COPY_NOCOW_AFTER);
+                if (fd < 0) {
+                        *reterr_path = strdup(rootfs->image);
+                        return log_debug_errno(fd, "Failed to copy image %s to %s: %m",
+                                               rootfs->image, new_root);
+                }
+        } else {
+                int src_fd;
+                const char *src_path;
+
+                if (rootfs->directory) {
+                        src_fd = AT_FDCWD;
+                        src_path = rootfs->directory;
+
+                        log_debug("Making ephemeral snapshot of %s to %s", rootfs->directory, new_root);
+                } else {
+                        /* RootDirectoryFileDescriptor= */
+                        src_fd = ASSERT_FD(rootfs->directory_fd);
+                        src_path = NULL;
+
+                        log_debug("Making ephemeral snapshot of the root directory to %s", new_root);
+                }
+
+                fd = btrfs_subvol_snapshot_at(
+                                src_fd, src_path,
+                                AT_FDCWD, new_root,
+                                BTRFS_SNAPSHOT_FALLBACK_COPY |
+                                BTRFS_SNAPSHOT_FALLBACK_DIRECTORY |
+                                BTRFS_SNAPSHOT_RECURSIVE |
+                                BTRFS_SNAPSHOT_LOCK_BSD);
+                if (fd < 0) {
+                        if (rootfs->directory) {
+                                *reterr_path = strdup(rootfs->directory);
+                                return log_debug_errno(fd, "Failed to snapshot directory %s to %s: %m",
+                                                       rootfs->directory, new_root);
+                        }
+
+                        return log_debug_errno(fd, "Failed to snapshot the root directory to %s: %m", new_root);
+                }
+        }
+
+        /* Queue the fd, so that subsequent spawns of the service can reuse the copy. */
+        r = send_one_fd(runtime->ephemeral_storage_socket[1], fd, MSG_DONTWAIT);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to queue file descriptor on ephemeral storage socket: %m");
+
+        return TAKE_FD(fd);
+}
+
 static int setup_ephemeral(
                 const ExecContext *context,
                 ExecRuntime *runtime,
@@ -4002,7 +4357,7 @@ static int setup_ephemeral(
         assert(rootfs);
         assert(reterr_path);
 
-        if (!rootfs->image && !rootfs->directory)
+        if (!rootfs->image && !rootfs->directory && rootfs->directory_fd < 0)
                 return 0;
 
         if (!runtime->ephemeral_copy)
@@ -4021,55 +4376,31 @@ static int setup_ephemeral(
 
         CLEANUP_POSIX_UNLOCK(runtime->ephemeral_storage_socket[0]);
 
+        /* Either an fd is queued already, i.e. the ephemeral copy is set up and we reuse it, or
+         * nothing is queued yet and we make the copy now. */
         fd = receive_one_fd(runtime->ephemeral_storage_socket[0], MSG_PEEK|MSG_DONTWAIT);
-        if (fd >= 0)
-                /* We got an fd! That means ephemeral has already been set up, so nothing to do here. */
-                return 0;
-        if (fd != -EAGAIN)
+        if (fd == -EAGAIN) {
+                fd = make_ephemeral_copy(runtime, rootfs, new_root, reterr_path);
+                if (fd < 0)
+                        return fd;
+        } else if (fd < 0)
                 return log_debug_errno(fd, "Failed to receive file descriptor queued on ephemeral storage socket: %m");
 
-        if (rootfs->image) {
-                log_debug("Making ephemeral copy of %s to %s", rootfs->image, new_root);
-
-                fd = copy_file(rootfs->image, new_root, O_EXCL, 0600,
-                               COPY_LOCK_BSD|COPY_CRTIME|COPY_NOCOW_AFTER);
-                if (fd < 0) {
-                        *reterr_path = strdup(rootfs->image);
-                        return log_debug_errno(fd, "Failed to copy image %s to %s: %m",
-                                               rootfs->image, new_root);
-                }
-        } else {
-                assert(rootfs->directory);
-
-                log_debug("Making ephemeral snapshot of %s to %s", rootfs->directory, new_root);
-
-                fd = btrfs_subvol_snapshot_at(
-                                AT_FDCWD, rootfs->directory,
-                                AT_FDCWD, new_root,
-                                BTRFS_SNAPSHOT_FALLBACK_COPY |
-                                BTRFS_SNAPSHOT_FALLBACK_DIRECTORY |
-                                BTRFS_SNAPSHOT_RECURSIVE |
-                                BTRFS_SNAPSHOT_LOCK_BSD);
-                if (fd < 0) {
-                        *reterr_path = strdup(rootfs->directory);
-                        return log_debug_errno(fd, "Failed to snapshot directory %s to %s: %m",
-                                               rootfs->directory, new_root);
-                }
-        }
-
-        r = send_one_fd(runtime->ephemeral_storage_socket[1], fd, MSG_DONTWAIT);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to queue file descriptor on ephemeral storage socket: %m");
-
+        /* Switch the pinned root fs over to the ephemeral copy. */
         if (rootfs->image) {
                 free_and_replace(rootfs->image, new_root);
                 close_and_replace(rootfs->image_fd, fd);
-        } else {
-                assert(rootfs->directory);
-
+        } else if (rootfs->directory) {
                 free_and_replace(rootfs->directory, new_root);
                 close_and_replace(rootfs->directory_fd, fd);
+        } else {
+                /* RootDirectoryFileDescriptor=: keep this an fd-based root (i.e. don't set the path),
+                 * so that the mount namespace semantics stay the same as without RootEphemeral=. */
+                close_and_replace(rootfs->directory_fd, fd);
         }
+
+        /* The pinned directory switched over to the ephemeral copy, invalidate the host root cache. */
+        rootfs->directory_fd_is_host_root = -1;
 
         return 1;
 }
@@ -4136,6 +4467,9 @@ static int pin_rootfs(
         assert(ret);
         assert(reterr_path);
 
+        /* If more than one root is configured, the first one that is set is used:
+         * RootDirectoryFileDescriptor=, RootImage=, RootDirectory=, RootMStack=. */
+
         if (!FLAGS_SET(params->flags, EXEC_APPLY_CHROOT)) {
                 *ret = PINNED_RESOURCE_NULL;
                 return 0;
@@ -4148,6 +4482,7 @@ static int pin_rootfs(
 
                 *ret = (PinnedResource) {
                         .directory_fd = TAKE_FD(fd),
+                        .directory_fd_is_host_root = -1,
                         .image_fd = -EBADF,
                 };
 
@@ -4192,6 +4527,7 @@ static int pin_rootfs(
                         .image = TAKE_PTR(result.path),
                         .image_fd = TAKE_FD(reopened_fd),
                         .directory_fd = -EBADF,
+                        .directory_fd_is_host_root = -1,
                 };
 
                 return r;
@@ -4222,6 +4558,7 @@ static int pin_rootfs(
                 *ret = (PinnedResource) {
                         .directory = TAKE_PTR(result.path),
                         .directory_fd = TAKE_FD(result.fd),
+                        .directory_fd_is_host_root = -1,
                         .image_fd = -EBADF,
                 };
 
@@ -4262,6 +4599,7 @@ static int pin_rootfs(
                         .mstack_loaded = TAKE_PTR(mstack),
                         .image_fd = -EBADF,
                         .directory_fd = -EBADF,
+                        .directory_fd_is_host_root = -1,
                 };
 
                 return r;
@@ -4276,7 +4614,7 @@ static int apply_mount_namespace(
                 const ExecContext *context,
                 const ExecParameters *params,
                 const ExecRuntime *runtime,
-                const PinnedResource *rootfs,
+                PinnedResource *rootfs,
                 char *const *pressure_path,
                 bool needs_sandboxing,
                 uid_t exec_directory_uid,
@@ -4288,15 +4626,15 @@ static int apply_mount_namespace(
                 char **reterr_path) {
 
         _cleanup_(verity_settings_done) VeritySettings verity = VERITY_SETTINGS_DEFAULT;
-        _cleanup_strv_free_ char **empty_directories = NULL, **symlinks = NULL,
-                        **read_write_paths_cleanup = NULL;
+        _cleanup_strv_free_ char **empty_directories = NULL, **symlinks = NULL;
         _cleanup_free_ char *creds_path = NULL, *incoming_dir = NULL, *propagate_dir = NULL,
                 *private_namespace_dir = NULL, *host_os_release_stage = NULL;
         const char *tmp_dir = NULL, *var_tmp_dir = NULL;
-        char **read_write_paths;
         bool setup_os_release_symlink;
         BindMount *bind_mounts = NULL;
         size_t n_bind_mounts = 0;
+        AccessMount *access_mounts = NULL;
+        size_t n_access_mounts = 0;
         int r;
 
         assert(context);
@@ -4308,37 +4646,17 @@ static int apply_mount_namespace(
         assert(reterr_path);
 
         CLEANUP_ARRAY(bind_mounts, n_bind_mounts, bind_mount_free_many);
+        CLEANUP_ARRAY(access_mounts, n_access_mounts, access_mount_free_many);
 
-        r = compile_bind_mounts(context, params, exec_directory_uid, exec_directory_gid, &bind_mounts, &n_bind_mounts, &empty_directories);
+        r = compile_bind_mounts(context, params, rootfs, exec_directory_uid, exec_directory_gid,
+                                &bind_mounts, &n_bind_mounts, &empty_directories);
         if (r < 0)
                 return r;
 
-        /* We need to make the pressure paths writable even if /sys/fs/cgroups is made read-only, as the
-         * service will need to write to them in order to start the notifications. */
-        bool need_pressure_rw = false;
-        for (PressureResource t = 0; t < _PRESSURE_RESOURCE_MAX; t++)
-                if (pressure_path[t] && !streq(pressure_path[t], "/dev/null")) {
-                        need_pressure_rw = true;
-                        break;
-                }
-
-        if (exec_is_cgroup_mount_read_only(context) && need_pressure_rw) {
-                read_write_paths_cleanup = strv_copy(context->read_write_paths);
-                if (!read_write_paths_cleanup)
-                        return -ENOMEM;
-
-                for (PressureResource t = 0; t < _PRESSURE_RESOURCE_MAX; t++) {
-                        if (!pressure_path[t] || streq(pressure_path[t], "/dev/null"))
-                                continue;
-
-                        r = strv_extend(&read_write_paths_cleanup, pressure_path[t]);
-                        if (r < 0)
-                                return r;
-                }
-
-                read_write_paths = read_write_paths_cleanup;
-        } else
-                read_write_paths = context->read_write_paths;
+        r = compile_access_mounts(context, rootfs, pressure_path, needs_sandboxing,
+                                  &access_mounts, &n_access_mounts);
+        if (r < 0)
+                return r;
 
         if (needs_sandboxing) {
                 /* The runtime struct only contains the parent of the private /tmp, which is non-accessible
@@ -4362,7 +4680,7 @@ static int apply_mount_namespace(
 
         /* Symlinks (exec dirs, os-release) are set up after other mounts, before they are made read-only. */
         setup_os_release_symlink = needs_sandboxing && exec_context_get_effective_mount_apivfs(context) && pinned_resource_is_set(rootfs);
-        r = compile_symlinks(context, params, setup_os_release_symlink, &symlinks);
+        r = compile_symlinks(context, params, rootfs, setup_os_release_symlink, &symlinks);
         if (r < 0)
                 return r;
 
@@ -4426,12 +4744,8 @@ static int apply_mount_namespace(
                 .root_image_options = context->root_image_options,
                 .root_image_policy = context->root_image_policy ?: &image_policy_service,
 
-                .read_write_paths = read_write_paths,
-                .read_only_paths = needs_sandboxing ? context->read_only_paths : NULL,
-                .inaccessible_paths = needs_sandboxing ? context->inaccessible_paths : NULL,
-
-                .exec_paths = needs_sandboxing ? context->exec_paths : NULL,
-                .no_exec_paths = needs_sandboxing ? context->no_exec_paths : NULL,
+                .access_mounts = access_mounts,
+                .n_access_mounts = n_access_mounts,
 
                 .empty_directories = empty_directories,
                 .symlinks = symlinks,
@@ -5056,7 +5370,7 @@ static bool exec_needs_cap_sys_admin(const ExecContext *context, const ExecParam
                context->bind_log_sockets > 0 ||
                context->n_bind_mounts > 0 ||
                context->n_temporary_filesystems > 0 ||
-               exec_context_with_rootfs_strict(context) ||
+               exec_context_with_rootfs(context) ||
                !strv_isempty(context->extension_directories) ||
                context->n_mount_images > 0 ||
                context->n_extension_images > 0 ||
@@ -5130,7 +5444,7 @@ static int setup_delegated_namespaces(
                 const ExecContext *context,
                 ExecParameters *params,
                 const ExecRuntime *runtime,
-                const PinnedResource *rootfs,
+                PinnedResource *rootfs,
                 bool delegate,
                 char *const *pressure_path,
                 uid_t uid,
@@ -5279,8 +5593,18 @@ static int setup_delegated_namespaces(
                                 &error_path);
                 if (r < 0) {
                         *reterr_exit_status = EXIT_NAMESPACE;
-                        return log_error_errno(r, "Failed to set up mount namespacing%s%s: %m",
-                                               error_path ? ": " : "", strempty(error_path));
+                        if (r == -ENOENT && error_path)
+                                return log_error_errno(r,
+                                                       "Required path '%s' not found while mounting (if "
+                                                       "configured in a setting such as InaccessiblePaths= "
+                                                       "or BindPaths=, prefix with '-' to make it optional)",
+                                                       error_path);
+                        if (error_path)
+                                return log_error_errno(r,
+                                                       "Failed to set up mount namespacing, "
+                                                       "while processing '%s': %m",
+                                                       error_path);
+                        return log_error_errno(r, "Failed to set up mount namespacing: %m");
                 }
 
                 log_debug("Set up %smount namespace", delegate ? "delegated " : "");
@@ -5466,7 +5790,8 @@ static int send_handoff_timestamp(
 
 static void prepare_terminal(
                 const ExecContext *context,
-                ExecParameters *p) {
+                ExecParameters *p,
+                bool console_usable) {
 
         _cleanup_close_ int lock_fd = -EBADF;
 
@@ -5481,6 +5806,10 @@ static void prepare_terminal(
          * exec_context_apply_tty_size() below would just time out: the broker's frontend does not answer
          * it. */
         if (exec_context_has_broker(context))
+                return;
+
+        /* Without a console, StandardInput=tty-graceful connected "tty" and "inherit" stdout to the journal */
+        if (!console_usable && context->std_output != EXEC_OUTPUT_NAMED_FD && p->stdout_fd < 0)
                 return;
 
         /* We only try to reset things if we there's the chance our stdout points to a TTY */
@@ -5569,10 +5898,12 @@ static int setup_term_environment(const ExecContext *context, char ***env) {
                                         return -ENOMEM;
 
                                 r = proc_cmdline_get_key(key, /* flags= */ 0, &cmdline);
-                                if (r > 0)
-                                        return strv_env_assign(env, "TERM", cmdline);
                                 if (r < 0)
                                         log_debug_errno(r, "Failed to read '%s' from kernel cmdline, ignoring: %m", key);
+                                else if (term_env_valid(cmdline))
+                                        return strv_env_assign(env, "TERM", cmdline);
+                                else if (r > 0)
+                                        log_debug("Invalid %s= setting on kernel command line, ignoring.", key);
                         }
 
                         /* This handles real virtual terminals (returning "linux") and
@@ -5679,9 +6010,11 @@ int exec_invoke(
             context->std_output == EXEC_OUTPUT_SOCKET ||
             context->std_error == EXEC_OUTPUT_SOCKET) {
 
-                if (params->n_socket_fds != 1)
+                if (params->n_socket_fds != 1) {
+                        *exit_status = EXIT_FDS;
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Expected exactly one socket, got %zu.",
                                                params->n_socket_fds);
+                }
 
                 socket_fd = TAKE_FD(params->fds[0]);
                 free(params->fd_names[0]);
@@ -5811,14 +6144,21 @@ int exec_invoke(
                 return log_error_errno(errno, "Failed to create new process session: %m");
         }
 
+        /* Decide this once, so that the TTY reset, stdin, stdout and stderr all agree */
+        bool console_usable = !exec_context_tty_graceful_without_console(context, params);
+
         /* Now, reset the TTY associated to this service "destructively" (i.e. possibly even hang up or
          * disallocate the VT), to get rid of any prior uses of the device. Note that we do not keep any fd
          * open here, hence some of the settings made here might vanish again, depending on the TTY driver
          * used. A 2nd ("constructive") initialization after we opened the input/output fds we actually want
          * will fix this. Note that we pass a NULL invocation ID here – as exec_context_tty_reset() expects
          * the invocation ID associated with the OSC 3008 context ID to close. But we don't want to close any
-         * OSC 3008 context here, and opening a fresh OSC 3008 context happens a bit further down. */
-        exec_context_tty_reset(context, params, /* invocation_id= */ SD_ID128_NULL);
+         * OSC 3008 context here, and opening a fresh OSC 3008 context happens a bit further down. Without a
+         * usable console there is nothing to reset, and a ttynull console would only delay us by not
+         * answering the terminal size query. A passed in stdout TTY still needs it, and the console is never
+         * touched then. */
+        if (console_usable || params->stdout_fd >= 0)
+                exec_context_tty_reset(context, params, /* invocation_id= */ SD_ID128_NULL);
 
         if (params->shall_confirm_spawn && exec_context_shall_confirm_spawn(context)) {
                 _cleanup_free_ char *cmdline = NULL;
@@ -5984,8 +6324,10 @@ int exec_invoke(
                 if (r > 0) {
                         /* If there is a subcgroup required, let's make sure to create it now. */
                         r = cg_create(subcgroup);
-                        if (r < 0)
+                        if (r < 0) {
+                                *exit_status = EXIT_CGROUP;
                                 return log_error_errno(r, "Failed to create subcgroup '%s': %m", subcgroup);
+                        }
                 }
 
                 /* If we need a cgroup namespace, we cannot yet move the service to its configured subgroup,
@@ -6036,7 +6378,7 @@ int exec_invoke(
                 }
         }
 
-        r = setup_input(context, params, socket_fd, broker_fd, named_iofds);
+        r = setup_input(context, params, console_usable, socket_fd, broker_fd, named_iofds);
         if (r < 0) {
                 *exit_status = EXIT_STDIN;
                 return log_error_errno(r, "Failed to set up standard input: %m");
@@ -6049,13 +6391,13 @@ int exec_invoke(
                 return log_error_errno(r, "Failed to extract filename from path %s: %m", command->path);
         }
 
-        r = setup_output(context, params, STDOUT_FILENO, socket_fd, broker_fd, named_iofds, fname, uid, gid, &journal_stream_dev, &journal_stream_ino);
+        r = setup_output(context, params, console_usable, STDOUT_FILENO, socket_fd, broker_fd, named_iofds, fname, uid, gid, &journal_stream_dev, &journal_stream_ino);
         if (r < 0) {
                 *exit_status = EXIT_STDOUT;
                 return log_error_errno(r, "Failed to set up standard output: %m");
         }
 
-        r = setup_output(context, params, STDERR_FILENO, socket_fd, broker_fd, named_iofds, fname, uid, gid, &journal_stream_dev, &journal_stream_ino);
+        r = setup_output(context, params, console_usable, STDERR_FILENO, socket_fd, broker_fd, named_iofds, fname, uid, gid, &journal_stream_dev, &journal_stream_ino);
         if (r < 0) {
                 *exit_status = EXIT_STDERR;
                 return log_error_errno(r, "Failed to set up standard error output: %m");
@@ -6065,7 +6407,7 @@ int exec_invoke(
          * settings. Note: this is a "constructive" reset, it prepares things for us to use. This is
          * different from the "destructive" TTY reset further up. Also note: we apply this on stdin/stdout in
          * case this is a tty, regardless if we opened it ourselves or got it passed in pre-opened. */
-        prepare_terminal(context, params);
+        prepare_terminal(context, params, console_usable);
 
         if (context->oom_score_adjust_set) {
                 /* When we can't make this change due to EPERM, then let's silently skip over it. User
@@ -6340,12 +6682,16 @@ int exec_invoke(
                  * of time. */
 
                 r = mountfsd_connect(&mountfsd_link);
-                if (r < 0)
+                if (r < 0) {
+                        *exit_status = EXIT_NAMESPACE;
                         return log_error_errno(r, "Failed to connect to mountfsd: %m");
+                }
 
                 r = nsresource_connect(&nsresource_link);
-                if (r < 0)
+                if (r < 0) {
+                        *exit_status = EXIT_USER;
                         return log_error_errno(r, "Failed to connect to nsresourced: %m");
+                }
         }
 
         needs_mount_namespace = exec_needs_mount_namespace(context, params);
@@ -6435,6 +6781,10 @@ int exec_invoke(
         needs_setuid = needs_sandboxing && !FLAGS_SET(command->flags, EXEC_COMMAND_NO_SETUID);
 
         uint64_t capability_ambient_set = context->capability_ambient_set;
+#if HAVE_PAM
+        pam_handle_t *pam_handle = NULL;
+        bool pam_keep_caps = false;
+#endif
 
         /* Check CAP_SYS_ADMIN before we enter user namespace to see if we can mount /proc even though its masked. */
         have_cap_sys_admin = have_effective_cap(CAP_SYS_ADMIN) > 0;
@@ -6472,13 +6822,16 @@ int exec_invoke(
                 /* Let's call into PAM after we set up our own idea of resource limits so that pam_limits
                  * wins here. (See above.) */
 
+#if HAVE_PAM
                 /* All fds passed in the fds array will be closed in the pam child process. */
-                r = setup_pam(context, cgroup_context, params, username, uid, gid, &accum_env,
+                r = setup_pam(context, cgroup_context, params, username, uid, gid,
+                              &accum_env, &pam_handle,
                               needs_sandboxing, params->exec_fd);
                 if (r < 0) {
                         *exit_status = EXIT_PAM;
                         return log_error_errno(r, "Failed to set up PAM session: %m");
                 }
+#endif
 
                 /* PAM modules might have set some ambient caps. Query them here and merge them into
                  * the caps we want to set in the end, so that we don't end up unsetting them. */
@@ -6716,6 +7069,14 @@ int exec_invoke(
         /* With PrivatePIDs=, this releases the parent process that set up the connections */
         keep_parent_fd = safe_close(keep_parent_fd);
 
+        /* This process will exec the payload, with or without PrivatePIDs= (in which case we forked into
+         * the new PID namespace above). */
+        r = build_pid_environment(params, &accum_env);
+        if (r < 0) {
+                *exit_status = EXIT_MEMORY;
+                return log_oom();
+        }
+
         /* We don't need the pinned rootfs anymore at this point. Close the fds now, so that they are
          * definitely gone before we do our fd rearrangements below. */
         pinned_resource_done(&rootfs);
@@ -6849,6 +7210,21 @@ int exec_invoke(
 
                 bset = context->capability_bounding_set;
 
+#if HAVE_PAM
+                /* pam_cap with "defer" needs the permitted set to survive until pam_end(). Check before
+                 * seccomp also enables KEEP_CAPS, so we can tell whether it was already set on entry. */
+                if (pam_handle && uid_is_valid(uid) && uid != 0 && getuid() == 0) {
+                        int bits = prctl_safe(PR_GET_SECUREBITS, 0, 0, 0, 0);
+                        if (bits >= 0 && (bits & (SECBIT_KEEP_CAPS|SECBIT_NO_SETUID_FIXUP)) == 0) {
+                                r = prctl_safe(PR_SET_KEEPCAPS, 1, 0, 0, 0);
+                                if (r < 0)
+                                        log_debug_errno(r, "Failed to enable keep capabilities flag for PAM, ignoring: %m");
+                                else
+                                        pam_keep_caps = true;
+                        }
+                }
+#endif
+
 #if HAVE_SECCOMP
                 /* If the service has any form of a seccomp filter and it allows dropping privileges, we'll
                  * keep the needed privileges to apply it even if we're not root. */
@@ -6913,6 +7289,24 @@ int exec_invoke(
                                 return log_error_errno(r, "Failed to change UID to " UID_FMT ": %m", uid);
                         }
 
+#if HAVE_PAM
+                        /* Now that the UID is changed, tell the PAM modules that we are about to execute
+                         * the payload. This might update the set of ambient capabilities. */
+                        r = finish_pam(TAKE_PTR(pam_handle), context->capability_ambient_set, &capability_ambient_set);
+                        if (r < 0) {
+                                *exit_status = EXIT_PAM;
+                                return r;
+                        }
+
+                        /* If we turned on the keep capabilities flag for PAM, turn it off again, it has
+                         * served its purpose. The secure bits are brought into their final state below. */
+                        if (pam_keep_caps && !keep_seccomp_privileges) {
+                                r = prctl_safe(PR_SET_KEEPCAPS, 0, 0, 0, 0);
+                                if (r < 0)
+                                        log_debug_errno(r, "Failed to disable keep capabilities flag, ignoring: %m");
+                        }
+#endif
+
                         if (keep_seccomp_privileges) {
                                 if (!BIT_SET(capability_ambient_set, CAP_SETUID)) {
                                         r = drop_capability(CAP_SETUID);
@@ -6936,8 +7330,11 @@ int exec_invoke(
                         }
 
                         if (capability_ambient_set != 0) {
-
-                                /* Raise the ambient capabilities after user change. */
+                                /* Raise the ambient capabilities after user change. Note that we may have
+                                 * called capability_ambient_set_apply above in pam_end(). Instead of trying
+                                 * to figure out if that happened and if the capability adjustments in between
+                                 * may have changed the ambient capability set, we adjust ambient caps again.
+                                 */
                                 r = capability_ambient_set_apply(capability_ambient_set, /* also_inherit= */ false);
                                 if (r < 0) {
                                         *exit_status = EXIT_CAPABILITIES;
@@ -7023,6 +7420,24 @@ int exec_invoke(
                                 return log_error_errno(r, "Failed to set process secure bits: %m");
                         }
                 }
+
+#if HAVE_PAM
+                /* Don't change what enforce_user() would have retained for AmbientCapabilities= or
+                 * SecureBits= without PAM. pam_keep_caps accounts for the securebits in effect at the UID
+                 * change; entering a user namespace may have reset the inherited bits restored above. */
+                const bool drop_pam_caps = pam_keep_caps &&
+                        context->capability_ambient_set == 0 && context->secure_bits == 0;
+
+                /* NoNewPrivileges= uses the old permitted set as the ceiling for file capabilities.
+                 * Drop the excess before filters can deny capset(), unless we still need it for seccomp. */
+                if (drop_pam_caps && !keep_seccomp_privileges) {
+                        r = capability_drop_to_ambient();
+                        if (r < 0) {
+                                *exit_status = EXIT_CAPABILITIES;
+                                return log_error_errno(r, "Failed to drop capabilities retained for PAM: %m");
+                        }
+                }
+#endif
 
                 if (context_has_no_new_privileges(context)) {
                         r = proc_set_nnp();
@@ -7191,6 +7606,18 @@ int exec_invoke(
                                 *exit_status = EXIT_USER;
                                 return log_error_errno(r, "Failed to drop keep capabilities flag: %m");
                         }
+
+#if HAVE_PAM
+                        /* The bounding set is now restored, and seccomp_allows_drop_privileges() ensured
+                         * that this filter allows us to drop the remaining capabilities. */
+                        if (drop_pam_caps) {
+                                r = capability_drop_to_ambient();
+                                if (r < 0) {
+                                        *exit_status = EXIT_CAPABILITIES;
+                                        return log_error_errno(r, "Failed to drop capabilities retained for PAM: %m");
+                                }
+                        }
+#endif
                 }
 #endif
         }

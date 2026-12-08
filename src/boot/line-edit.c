@@ -32,6 +32,7 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
         /* Edit the line and return true if it should be executed, false if not. */
 
         assert(line_in);
+        assert(x_max > 0);
 
         len = strlen16(*line_in);
         size = len + 1024;
@@ -43,6 +44,10 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
                 EFI_STATUS err;
                 uint64_t key;
                 size_t j, cursor_color = EFI_TEXT_ATTR_SWAP(COLOR_EDIT);
+
+                assert(first <= len);
+                assert(first + cursor <= len);
+                assert(cursor < x_max);
 
                 j = MIN(len - first, x_max);
                 memcpy(print, line + first, j * sizeof(char16_t));
@@ -123,7 +128,7 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
                 case KEYPRESS(EFI_CONTROL_PRESSED, 0, 'f'):
                 case KEYPRESS(EFI_CONTROL_PRESSED, 0, CHAR_CTRL('f')):
                         /* forward-char */
-                        if (first + cursor == len)
+                        if (first + cursor >= len)
                                 continue;
                         cursor_right(&cursor, &first, x_max, len);
                         continue;
@@ -179,9 +184,7 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
                 case KEYPRESS(0, SCAN_DELETE, 0):
                 case KEYPRESS(EFI_CONTROL_PRESSED, 0, 'd'):
                 case KEYPRESS(EFI_CONTROL_PRESSED, 0, CHAR_CTRL('d')):
-                        if (len == 0)
-                                continue;
-                        if (first + cursor == len)
+                        if (first + cursor >= len)
                                 continue;
                         for (size_t i = first + cursor; i < len; i++)
                                 line[i] = line[i+1];
@@ -216,8 +219,7 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
                                 line[i] = line[i+1];
                         clear = 1;
                         len--;
-                        if (cursor > 0)
-                                cursor--;
+                        cursor_left(&cursor, &first);
                         if (cursor > 0 || first == 0)
                                 continue;
                         /* show full line if it fits */
@@ -227,13 +229,9 @@ bool line_edit(char16_t **line_in, size_t x_max, size_t y_pos) {
                                 continue;
                         }
                         /* jump left to see what we delete */
-                        if (first > 10) {
-                                first -= 10;
-                                cursor = 10;
-                        } else {
-                                cursor = first;
-                                first = 0;
-                        }
+                        size_t jump = MIN3(first, (size_t) 10, x_max - 1);
+                        first -= jump;
+                        cursor = jump;
                         continue;
 
                 case KEYPRESS(0, 0, ' ') ... KEYPRESS(0, 0, '~'):

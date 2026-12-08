@@ -1,0 +1,214 @@
+WEBVTT
+
+00:00:00.001 --> 00:00:06.001
+systemd–boot in a virtual machine. The menu is shown, and the default entry would be booted when the countdown ends.
+
+00:00:06.001 --> 00:00:11.504
+Any key stops the countdown. ↑ and ↓ select an entry.
+
+00:00:08.001 --> 00:00:08.601 line:8% position:95% align:end
+↓
+
+00:00:09.253 --> 00:00:09.853 line:8% position:95% align:end
+↓
+
+00:00:11.504 --> 00:00:17.504
+There are two “Fedora Linux 45” entries, so the kernel version is shown to tell them apart. There is only one “Fedora Linux 44” entry, so it is shown without.
+
+00:00:17.504 --> 00:00:22.708
+macOS and Windows are detected automatically.
+
+00:00:19.005 --> 00:00:19.605 line:8% position:95% align:end
+↓
+
+00:00:20.456 --> 00:00:21.056 line:8% position:95% align:end
+↓
+
+00:00:22.708 --> 00:00:26.960
+An entry to reboot into the firmware setup is added too.
+
+00:00:24.208 --> 00:00:24.808 line:8% position:95% align:end
+↓
+
+00:00:26.960 --> 00:00:34.115
+“l” / “w” / “a” jump to the next Linux / Windows / macOS entry.
+
+00:00:28.960 --> 00:00:29.560 line:8% position:95% align:end
+w
+
+00:00:30.412 --> 00:00:31.012 line:8% position:95% align:end
+a
+
+00:00:31.863 --> 00:00:32.463 line:8% position:95% align:end
+l
+
+00:00:34.115 --> 00:00:39.867
+“h” shows a short list of keys.
+
+00:00:35.615 --> 00:00:36.215 line:8% position:95% align:end
+h
+
+00:00:39.867 --> 00:00:48.371
+“d” makes the selected entry the preferred one. It is marked with ►, and the choice is stored in an EFI variable, so it is still in effect after a reboot.
+
+00:00:42.867 --> 00:00:43.467 line:8% position:95% align:end
+↓
+
+00:00:44.119 --> 00:00:44.719 line:8% position:95% align:end
+d
+
+00:00:48.371 --> 00:00:55.627
+“+” and “–” make the countdown longer or shorter. This is stored in an EFI variable too.
+
+00:00:50.371 --> 00:00:50.971 line:8% position:95% align:end
++
+
+00:00:51.623 --> 00:00:52.223 line:8% position:95% align:end
++
+
+00:00:52.875 --> 00:00:53.475 line:8% position:95% align:end
+–
+
+00:00:55.627 --> 00:01:00.379
+“e” opens an editor for the kernel command line of the selected entry.
+
+00:00:57.627 --> 00:00:58.227 line:8% position:95% align:end
+e
+
+00:01:00.379 --> 00:01:11.277
+The usual shell keys work: ←, →, Home and End, Ctrl–w to delete a word, Ctrl–k to delete to the end of the line.
+
+00:01:02.880 --> 00:01:03.480 line:8% position:95% align:end
+End
+
+00:01:04.132 --> 00:01:04.732 line:8% position:95% align:end
+Ctrl–w
+
+00:01:05.383 --> 00:01:05.983 line:8% position:95% align:end
+Ctrl–w
+
+00:01:06.636 --> 00:01:07.236 line:8% position:95% align:end
+s
+
+00:01:06.738 --> 00:01:07.338 line:8% position:95% align:end
+y
+
+00:01:06.840 --> 00:01:07.440 line:8% position:95% align:end
+s
+
+00:01:06.942 --> 00:01:07.542 line:8% position:95% align:end
+t
+
+00:01:07.043 --> 00:01:07.643 line:8% position:95% align:end
+e
+
+00:01:07.145 --> 00:01:07.745 line:8% position:95% align:end
+m
+
+00:01:07.246 --> 00:01:07.846 line:8% position:95% align:end
+d
+
+00:01:07.348 --> 00:01:07.948 line:8% position:95% align:end
+.
+
+00:01:07.449 --> 00:01:08.049 line:8% position:95% align:end
+u
+
+00:01:07.551 --> 00:01:08.151 line:8% position:95% align:end
+n
+
+00:01:07.652 --> 00:01:08.252 line:8% position:95% align:end
+i
+
+00:01:07.754 --> 00:01:08.354 line:8% position:95% align:end
+t
+
+00:01:07.855 --> 00:01:08.455 line:8% position:95% align:end
+=
+
+00:01:07.957 --> 00:01:08.557 line:8% position:95% align:end
+r
+
+00:01:08.058 --> 00:01:08.658 line:8% position:95% align:end
+e
+
+00:01:08.160 --> 00:01:08.760 line:8% position:95% align:end
+s
+
+00:01:08.262 --> 00:01:08.862 line:8% position:95% align:end
+c
+
+00:01:08.363 --> 00:01:08.963 line:8% position:95% align:end
+u
+
+00:01:08.465 --> 00:01:09.065 line:8% position:95% align:end
+e
+
+00:01:08.566 --> 00:01:09.166 line:8% position:95% align:end
+.
+
+00:01:08.668 --> 00:01:09.268 line:8% position:95% align:end
+t
+
+00:01:08.769 --> 00:01:09.369 line:8% position:95% align:end
+a
+
+00:01:08.871 --> 00:01:09.471 line:8% position:95% align:end
+r
+
+00:01:08.973 --> 00:01:09.573 line:8% position:95% align:end
+g
+
+00:01:09.074 --> 00:01:09.674 line:8% position:95% align:end
+e
+
+00:01:09.175 --> 00:01:09.775 line:8% position:95% align:end
+t
+
+00:01:11.277 --> 00:01:17.529
+Enter boots the entry with the edited command line. The change is not saved. Esc returns to the menu.
+
+00:01:15.277 --> 00:01:15.877 line:8% position:95% align:end
+Esc
+
+00:01:17.529 --> 00:01:23.283
+“v” shows the version of systemd–boot and of the firmware.
+
+00:01:19.029 --> 00:01:19.629 line:8% position:95% align:end
+v
+
+00:01:23.283 --> 00:01:38.791
+“p” prints the configuration of systemd–boot, and then each entry.
+
+00:01:25.283 --> 00:01:25.883 line:8% position:95% align:end
+p
+
+00:01:29.536 --> 00:01:30.136 line:8% position:95% align:end
+Space
+
+00:01:32.788 --> 00:01:33.388 line:8% position:95% align:end
+Space
+
+00:01:37.040 --> 00:01:37.640 line:8% position:95% align:end
+q
+
+00:01:38.791 --> 00:01:49.296
+“r” switches to the next console resolution, which helps when the text is too small on a HiDPI display. “R” goes back to the default. (The firmware of this virtual machine only offers text modes that look alike.)
+
+00:01:42.291 --> 00:01:42.891 line:8% position:95% align:end
+r
+
+00:01:45.543 --> 00:01:46.143 line:8% position:95% align:end
+R
+
+00:01:49.296 --> 00:01:59.358
+We'll now boot an entry with Enter. In this demonstration the kernel is a dummy, so this will fail and the firmware will start systemd–boot again.
+
+00:01:54.296 --> 00:01:54.896 line:8% position:95% align:end
+Enter
+
+00:01:59.359 --> 00:02:14.359
+The machine was restarted. The timeout was previously set, so the menu is shown. A default entry was set, so it selected.
+
+00:02:14.359 --> 00:02:16.359
+The video will restart now…

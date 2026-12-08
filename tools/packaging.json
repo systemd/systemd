@@ -12,7 +12,7 @@
   "fedora": {
     "url": "https://src.fedoraproject.org/rpms/systemd.git",
     "branch": "rawhide",
-    "commit": "fa6e75f6f0d04702f1bad8b86ceaec32087afa31"
+    "commit": "4d92276b8e2ec1d5ed53a369000e41178b8a453d"
   },
   "hyperscale": {
     "url": "https://gitlab.com/CentOS/Hyperscale/rpms/systemd.git",
@@ -22,7 +22,7 @@
   "nura": {
     "url": "https://gitlab.postmarketos.org/postmarketOS/pmaports",
     "branch": "main",
-    "commit": "7a6b81a4f1a7a510d088a5874bebcf2b200b69b3"
+    "commit": "48c5e3bcef63db9313f2663644622f92d10aae44"
   },
   "opensuse": {
     "url": "https://github.com/bmwiedemann/openSUSE",

@@ -30,6 +30,7 @@ enable systemd-homed-activate.service
 enable systemd-journalctl-metrics.socket
 enable systemd-journald-audit.socket
 enable systemd-journald-metrics.socket
+enable systemd-keyring-setup.service
 enable systemd-logind-metrics.socket
 enable systemd-mountfsd.socket
 enable systemd-network-generator.service
@@ -46,6 +47,7 @@ enable systemd-report-diskspace.socket
 enable systemd-report-files.socket
 enable systemd-report-hwmon.socket
 enable systemd-report-netstat.socket
+enable systemd-report-power-source.socket
 enable systemd-report-sign-plain.socket
 enable systemd-report-sign-tpm2.socket
 enable systemd-report-sign-tsm.socket

@@ -60,7 +60,7 @@ cp -vf /usr/lib/systemd/tests/unit-tests/manual/test-sleep "${CORE_TEST_BIN:?}"
 cp -vf /usr/lib/systemd/tests/unit-tests/manual/test-sleep "${CORE_TEST_UNPRIV_BIN:?}"
 # Simple script that spawns given "fake" binary and then kills it with
 # given signal
-cat >"${MAKE_DUMP_SCRIPT:?}" <<\EOF
+cat >"${MAKE_DUMP_SCRIPT:?}" <<'EOF'
 #!/usr/bin/env bash
 set -ex
 
@@ -101,6 +101,8 @@ maybe_reload_coredumpd
 "$MAKE_DUMP_SCRIPT" "$CORE_TEST_BIN" "SIGABRT"
 # Wait a bit for the coredumps to get processed
 timeout 30 bash -c "while [[ \$(coredumpctl list -q --no-legend $CORE_TEST_BIN | wc -l) -lt 4 ]]; do sleep 1; done"
+OUT="$(coredumpctl list --field=COREDUMP_PID 'MESSAGE_ID=00000000000000000000000000000000')"
+[[ -z "$OUT" ]]
 rm -fv /run/systemd/coredump.conf.d/99-external.conf
 maybe_reload_coredumpd
 
@@ -156,6 +158,16 @@ coredumpctl --directory=/var/log/journal
 coredumpctl --file="/var/log/journal/$(</etc/machine-id)"/*.journal
 coredumpctl --since=@0
 coredumpctl --since=yesterday --until=tomorrow
+(! coredumpctl --since=tomorrow -1)
+(! coredumpctl info --since=tomorrow)
+(! coredumpctl dump --since=tomorrow -o /dev/null)
+(! coredumpctl debug --debugger=/bin/true --since=tomorrow)
+(! coredumpctl --until=@0 -1)
+(! coredumpctl info --until=@0)
+(! coredumpctl dump --until=@0 -o /dev/null)
+(! coredumpctl debug --debugger=/bin/true --until=@0)
+# Date bounds must preserve the implicit -1 for info without matches.
+coredumpctl info --since=@0 --until=tomorrow --json=short | jq -se 'length == 1'
 # We should have a couple of externally stored coredumps
 coredumpctl --field=COREDUMP_FILENAME | tee /tmp/coredumpctl.out
 grep "/var/lib/systemd/coredump/core" /tmp/coredumpctl.out
@@ -280,6 +292,114 @@ test -s /tmp/core.output
 rm -f /tmp/core.{output,redirected}
 (! "${UNPRIV_CMD[@]}" coredumpctl dump "$CORE_TEST_BIN" >/dev/null)
 
+# A root process that only changes its real UID to an unprivileged user remains dumpable, but its core dump
+# must not be made accessible to that user, neither via the core file nor via the journal.
+TESTUSER_UID="$(id -u testuser)"
+printf '[Coredump]\nStorage=external' >/run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+(
+    ulimit -c unlimited
+    python3 -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-ruid-dump')
+os.setresuid($TESTUSER_UID, 0, 0)
+os.kill(os.getpid(), signal.SIGSEGV)
+"
+) || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-ruid-dump | wc -l) -ge 1 ]]; do sleep 1; done"
+rm -fv /run/systemd/coredump.conf.d/99-external.conf
+maybe_reload_coredumpd
+coredumpctl info COREDUMP_COMM=test-ruid-dump
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-ruid-dump)" "$TESTUSER_UID"
+RUID_CORE="$(coredumpctl list -1 --field=COREDUMP_FILENAME COREDUMP_COMM=test-ruid-dump)"
+test -s "$RUID_CORE"
+(! "${UNPRIV_CMD[@]}" cat "$RUID_CORE" >/dev/null)
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-ruid-dump)
+(! "${UNPRIV_CMD[@]}" coredumpctl dump COREDUMP_COMM=test-ruid-dump >/dev/null)
+
+# Same, but without a core file (RLIMIT_CORE=0), so that only the checks that do not need the core file
+# apply: the metadata must not end up in the user's journal either.
+(
+    ulimit -c 0
+    python3 -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-ruid-nocd')
+os.setresuid($TESTUSER_UID, 0, 0)
+os.kill(os.getpid(), signal.SIGSEGV)
+"
+) || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-ruid-nocd | wc -l) -ge 1 ]]; do sleep 1; done"
+coredumpctl info COREDUMP_COMM=test-ruid-nocd
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-ruid-nocd)" "$TESTUSER_UID"
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-ruid-nocd)
+
+# Counter-check: a plain process of the user without a core file must still get access to the metadata
+"${UNPRIV_CMD[@]}" bash -c "
+ulimit -c 0
+python3 -c \"
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('test-user-nocd')
+os.kill(os.getpid(), signal.SIGSEGV)
+\"
+" || :
+timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=test-user-nocd | wc -l) -ge 1 ]]; do sleep 1; done"
+assert_eq "$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM=test-user-nocd)" "$TESTUSER_UID"
+"${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-user-nocd
+
+# Crashes a python process that sets its comm name to $1, invoked via the command line in the remaining
+# arguments, with Storage=external, and checks that the core file is not accessible to the process' owner.
+crash_and_check_restricted() {
+    local comm="${1:?}"
+    shift
+
+    printf '[Coredump]\nStorage=external' >/run/systemd/coredump.conf.d/99-external.conf
+    maybe_reload_coredumpd
+    # Use -I so that python doesn't look up the user record of the UID (which might not exist and hence
+    # pull in nss-systemd, which in sanitizer builds installs a SIGSEGV handler that swallows the crash),
+    # and turn off ASan's SIGSEGV handling for good measure. If the ASan runtime gets loaded anyway (via a
+    # user record lookup of the UID somewhere along the way), it by default also lowers the soft
+    # RLIMIT_CORE to 1, which makes the kernel skip the core dump. Hence turn that off too, and raise the
+    # soft limit again in case it was already lowered before we got to set ASAN_OPTIONS.
+    "$@" env ASAN_OPTIONS=handle_segv=0:disable_coredump=0 \
+        bash -c 'ulimit -c unlimited && exec "$@"' bash python3 -I -c "
+import os, signal
+with open('/proc/self/comm', 'w') as f:
+    f.write('$comm')
+os.kill(os.getpid(), signal.SIGSEGV)
+" || :
+    timeout 30 bash -c "until [[ \$(coredumpctl list -q --no-legend COREDUMP_COMM=$comm | wc -l) -ge 1 ]]; do sleep 1; done"
+    rm -fv /run/systemd/coredump.conf.d/99-external.conf
+    maybe_reload_coredumpd
+
+    coredumpctl info COREDUMP_COMM="$comm"
+    local uid core
+    uid="$(coredumpctl list -1 --field=COREDUMP_UID COREDUMP_COMM="$comm")"
+    core="$(coredumpctl list -1 --field=COREDUMP_FILENAME COREDUMP_COMM="$comm")"
+    test -s "$core"
+    # Use setpriv rather than --uid=, as the latter requires a user record for the UID
+    (! systemd-run --wait --pipe -p LimitCORE=0 -- \
+        setpriv --reuid="$uid" --regid="$uid" --clear-groups cat "$core" >/dev/null)
+}
+
+RUN_AS_TESTUSER=(systemd-run --wait --pipe --uid=testuser -p LimitCORE=infinity)
+
+# A process that holds capabilities must not get access to its core dump
+crash_and_check_restricted test-caps-dump "${RUN_AS_TESTUSER[@]}" -p AmbientCapabilities=CAP_NET_RAW --
+(! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-caps-dump)
+
+# Neither does a process in a different user namespace
+if "${RUN_AS_TESTUSER[@]}" -- unshare --user --map-current-user true; then
+    crash_and_check_restricted test-userns-dmp "${RUN_AS_TESTUSER[@]}" -- unshare --user --map-current-user
+    (! "${UNPRIV_CMD[@]}" coredumpctl info COREDUMP_COMM=test-userns-dmp)
+fi
+
+# Nor does a process running under a container UID
+crash_and_check_restricted test-cntr-dump systemd-run --wait --pipe -p LimitCORE=infinity -- \
+    setpriv --reuid=524288 --regid=524288 --clear-groups
+
 # --backtrace mode
 # Pass one of the existing journal coredump records to systemd-coredump.
 # Use our PID as the source to be able to create a PIDFD and to make matching easier.
@@ -292,6 +412,8 @@ journalctl -b -n 1 --output=export --output-fields=MESSAGE,COREDUMP COREDUMP_EXE
     /usr/lib/systemd/systemd-coredump --backtrace $$ 0 0 6 1679509902 12345 youmachine 1
 # Wait a bit for the coredumps to get processed
 timeout 30 bash -c "while [[ \$(coredumpctl list -q --no-legend $$ | wc -l) -lt 3 ]]; do sleep 1; done"
+OUT="$(coredumpctl list --field=MESSAGE_ID 'MESSAGE_ID=1f4e0a44a88649939aaea34fc6da8c95' | sort -u)"
+[[ "$OUT" == "1f4e0a44a88649939aaea34fc6da8c95" ]]
 coredumpctl info $$
 coredumpctl info COREDUMP_TIMESTAMP=1679509900000000
 coredumpctl info COREDUMP_TIMESTAMP=1679509901000000
@@ -345,7 +467,7 @@ if pkgconf --atleast-version 0.192 libdw &&
     # combination with `unshare --mount` ensures the "outside" systemd-coredump process won't be able to
     # access the crashed binary (and hence won't be able to symbolize its stacktrace) unless
     # EnterNamespace=yes is used
-    cat >"$MAKE_STACKTRACE_DUMP" <<\EOF
+    cat >"$MAKE_STACKTRACE_DUMP" <<'EOF'
 #!/usr/bin/bash -eux
 
 TARGET="/tmp/${1:?}"

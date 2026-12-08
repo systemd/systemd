@@ -155,10 +155,8 @@ TEST(config_parse_exec) {
         _cleanup_(unit_freep) Unit *u = NULL;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -465,10 +463,8 @@ TEST(config_parse_bind_paths) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -530,10 +526,8 @@ TEST(config_parse_log_extra_fields) {
         ExecContext c = {};
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -644,13 +638,12 @@ TEST(install_printf, .sd_booted = true) {
 
         /* gcc-12.0.1-0.9.fc36.x86_64 insist that streq(…, NULL) is called,
          * even though the call is inside of a conditional where the pointer is checked. :( */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wnonnull"
+        DISABLE_WARNING_NONNULL;
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%g", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%G", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%u", NULL);
         expect(RUNTIME_SCOPE_GLOBAL, i2, "%U", NULL);
-#pragma GCC diagnostic pop
+        REENABLE_WARNING;
 
         expect(RUNTIME_SCOPE_SYSTEM, i3, "%n", "name@inst.service");
         expect(RUNTIME_SCOPE_SYSTEM, i3, "%N", "name@inst");
@@ -918,10 +911,8 @@ TEST(config_parse_unit_env_file) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1098,10 +1089,8 @@ TEST(unit_is_recursive_template_dependency) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1192,10 +1181,8 @@ TEST(config_parse_open_file) {
         int r;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1251,10 +1238,8 @@ TEST(config_parse_service_refresh_on_reload) {
         _cleanup_(unit_freep) Unit *u = NULL;
 
         r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
-        if (manager_errno_skip_test(r)) {
-                log_notice_errno(r, "Skipping test: manager_new: %m");
-                return;
-        }
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
 
         ASSERT_OK(r);
         ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
@@ -1304,6 +1289,57 @@ TEST(config_parse_service_refresh_on_reload) {
                                 /* data= */ NULL, u));
         ASSERT_TRUE(SERVICE(u)->refresh_on_reload_set);
         ASSERT_EQ(SERVICE(u)->refresh_on_reload_flags, SERVICE_REFRESH_ON_RELOAD_DEFAULT & ~SERVICE_RELOAD_EXTENSIONS);
+}
+
+TEST(config_parse_unit_description) {
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+
+        ASSERT_NOT_NULL(u = unit_new(m, sizeof(Service)));
+        ASSERT_OK_ZERO(unit_add_name(u, "foobar.service"));
+
+        ASSERT_OK(config_parse_unit_description(
+                                /* unit= */ NULL, "fake", 1, "section", 1,
+                                "Description", /* ltype= */ 0, "\"Foo\" \\Bar\\ – ünïcödé",
+                                /* data= */ NULL, u));
+        ASSERT_STREQ(u->description, "\"Foo\" \\Bar\\ – ünïcödé");
+
+        ASSERT_OK(config_parse_unit_description(
+                                /* unit= */ NULL, "fake", 1, "section", 1,
+                                "Description", /* ltype= */ 0, "Unit %n",
+                                /* data= */ NULL, u));
+        ASSERT_STREQ(u->description, "Unit foobar.service");
+
+        /* Invalid values are ignored, and the old description is kept */
+        FOREACH_STRING(s, "foo\tbar", "foo\x1b[0m", "\xff")
+                ASSERT_OK(config_parse_unit_description(
+                                        /* unit= */ NULL, "fake", 1, "section", 1,
+                                        "Description", /* ltype= */ 0, s,
+                                        /* data= */ NULL, u));
+        ASSERT_STREQ(u->description, "Unit foobar.service");
+
+        /* The empty string resets the description */
+        ASSERT_OK(config_parse_unit_description(
+                                /* unit= */ NULL, "fake", 1, "section", 1,
+                                "Description", /* ltype= */ 0, "",
+                                /* data= */ NULL, u));
+        ASSERT_NULL(u->description);
+
+        /* Descriptions derived from arbitrary strings (such as mount points) are escaped */
+        ASSERT_OK(unit_set_description_escaped(u, "/mnt/a\tb\nc\x1b\xff/ü"));
+        ASSERT_STREQ(u->description, "/mnt/a\\x09b\\x0ac\\x1b\xef\xbf\xbd/ü");
+        ASSERT_TRUE(unit_description_is_valid(u->description));
+
+        ASSERT_OK(unit_set_description_escaped(u, "/foo\\bar"));
+        ASSERT_STREQ(u->description, "/foo\\bar");
 }
 
 static int intro(void) {

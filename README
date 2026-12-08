@@ -69,8 +69,7 @@ REQUIREMENTS:
            still function, but upstream support and testing are limited.
 
         Linux kernel ≥ 5.15 for MPOL_PREFERRED_MANY NUMA policy
-                     ≥ 6.3 for MFD_EXEC/MFD_NOEXEC_SEAL, F_SEAL_EXEC, tmpfs noswap option,
-                               and nsfs ioctls from 32-bit userspace on 64-bit kernels
+                     ≥ 6.3 for MFD_EXEC/MFD_NOEXEC_SEAL, F_SEAL_EXEC, and tmpfs noswap option
                      ≥ 6.5 for name_to_handle_at() AT_HANDLE_FID, SO_PEERPIDFD/SO_PASSPIDFD,
                                and MOVE_MOUNT_BENEATH
                      ≥ 6.6 for quota support on tmpfs
@@ -297,8 +296,8 @@ REQUIREMENTS:
                 NOTE: If using dbus < 1.9.18, you should override the default
                 policy directory (--with-dbuspolicydir=/etc/dbus-1/system.d).
         polkit (optional)
-        gnupg >= 2.4 (optional, for signature verification in: importctl,
-                      systemd-sysupdate)
+        gnupg >= 2.4.8 or >= 2.5.5 (optional, for signature verification in:
+                      importctl, systemd-sysupdate)
 
         To build in directory build/:
           meson setup build/ && ninja -C build/
@@ -505,10 +504,8 @@ VALGRIND:
         systemd-shutdown.
 
 STABLE BRANCHES AND BACKPORTS:
-        Stable branches with backported patches are available in the
-        systemd-stable repo at https://github.com/systemd/systemd-stable.
-
-        Stable branches are started for certain releases of systemd and named
-        after them, e.g. v238-stable. Stable branches are managed by
-        distribution maintainers on an as needed basis. See
+        Stable branches with backported patches are available in the main
+        repository at https://github.com/systemd/systemd. They are started for
+        certain releases of systemd and named after them, e.g. v256-stable, and
+        are maintained by distribution maintainers on an as needed basis. See
         https://systemd.io/BACKPORTS for some more information and examples.

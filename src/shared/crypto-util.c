@@ -33,6 +33,12 @@
 int OSSL_set_max_threads(OSSL_LIB_CTX *ctx, uint64_t max_threads);
 uint64_t OSSL_get_max_threads(OSSL_LIB_CTX *ctx);
 
+/* Newer headers may hide the legacy APIs, but we may still load an older libcrypto at runtime. */
+#  ifdef OPENSSL_NO_DEPRECATED_4_1
+int ASN1_STRING_length(const ASN1_STRING *x);
+int ASN1_STRING_set(ASN1_STRING *str, const void *data, int len);
+#  endif
+
 struct OpenSSLAskPasswordUI {
         AskPasswordRequest request;
         UI_METHOD *method;
@@ -52,10 +58,16 @@ DLSYM_PROTOTYPE(ASN1_OCTET_STRING_free) = NULL;
 DLSYM_PROTOTYPE(ASN1_OCTET_STRING_it) = NULL;
 DLSYM_PROTOTYPE(ASN1_OCTET_STRING_set) = NULL;
 DLSYM_PROTOTYPE(ASN1_STRING_get0_data) = NULL;
-DLSYM_PROTOTYPE(ASN1_STRING_length) = NULL;
+DLSYM_PROTOTYPE(ASN1_STRING_get_length) = NULL;
+DISABLE_WARNING_DEPRECATED_DECLARATIONS;
+static DLSYM_PROTOTYPE(ASN1_STRING_length) = NULL;
+REENABLE_WARNING;
 DLSYM_PROTOTYPE(ASN1_STRING_new) = NULL;
-DLSYM_PROTOTYPE(ASN1_STRING_set) = NULL;
+DISABLE_WARNING_DEPRECATED_DECLARATIONS;
+static DLSYM_PROTOTYPE(ASN1_STRING_set) = NULL;
+REENABLE_WARNING;
 DLSYM_PROTOTYPE(ASN1_STRING_set0) = NULL;
+DLSYM_PROTOTYPE(ASN1_STRING_set1_data) = NULL;
 DLSYM_PROTOTYPE(ASN1_STRING_type) = NULL;
 DLSYM_PROTOTYPE(ASN1_TIME_free) = NULL;
 DLSYM_PROTOTYPE(ASN1_TIME_set) = NULL;
@@ -195,13 +207,16 @@ static DLSYM_PROTOTYPE(EVP_MD_get_type) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_free) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_new) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_new_from_name) = NULL;
+static DLSYM_PROTOTYPE(EVP_PKEY_CTX_new_from_pkey) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_new_id) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_CTX_set0_rsa_oaep_label) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid) = NULL;
+static DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_params) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_rsa_keygen_bits) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_rsa_oaep_md) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_rsa_padding) = NULL;
 DLSYM_PROTOTYPE(EVP_PKEY_CTX_set_signature_md) = NULL;
+static DLSYM_PROTOTYPE(EVP_PKEY_CTX_settable_params) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_derive) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_derive_init) = NULL;
 static DLSYM_PROTOTYPE(EVP_PKEY_derive_set_peer) = NULL;
@@ -263,8 +278,10 @@ static DLSYM_PROTOTYPE(OSSL_get_max_threads) = NULL;
 DLSYM_PROTOTYPE(OSSL_PARAM_construct_BN) = NULL;
 DLSYM_PROTOTYPE(OSSL_PARAM_construct_end) = NULL;
 DLSYM_PROTOTYPE(OSSL_PARAM_construct_octet_string) = NULL;
+static DLSYM_PROTOTYPE(OSSL_PARAM_construct_uint) = NULL;
 DLSYM_PROTOTYPE(OSSL_PARAM_construct_utf8_string) = NULL;
 DLSYM_PROTOTYPE(OSSL_PARAM_free) = NULL;
+static DLSYM_PROTOTYPE(OSSL_PARAM_locate_const) = NULL;
 static DLSYM_PROTOTYPE(OSSL_PROVIDER_try_load) = NULL;
 static DLSYM_PROTOTYPE(OSSL_STORE_INFO_free) = NULL;
 static DLSYM_PROTOTYPE(OSSL_STORE_INFO_get1_CERT) = NULL;
@@ -396,6 +413,24 @@ static DLSYM_PROTOTYPE(UI_set_result) = NULL;
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL_RENAME(UI_METHOD*, sym_UI_destroy_method, UI_destroy_methodp, NULL);
 #endif
 
+static size_t missing_ASN1_STRING_get_length(const ASN1_STRING *x) {
+        return MAX(sym_ASN1_STRING_length(x), 0);
+}
+
+static int missing_ASN1_STRING_set1_data(ASN1_STRING *str, const uint8_t *data, size_t len) {
+        if (sym_ASN1_STRING_type(str) == V_ASN1_BIT_STRING) {
+                log_debug("Cannot set ASN.1 bit string data with ASN1_STRING_set1_data().");
+                return 0;
+        }
+
+        if (len > INT_MAX) {
+                log_debug("ASN.1 string data is too large for ASN1_STRING_set(): %zu bytes.", len);
+                return 0;
+        }
+
+        return sym_ASN1_STRING_set(str, data, (int) len);
+}
+
 #endif
 
 int dlopen_libcrypto(int log_level) {
@@ -405,9 +440,14 @@ int dlopen_libcrypto(int log_level) {
 
         LIBCRYPTO_NOTE(suggested);
 
+        if (libcrypto_dl)
+                return 0;
+
         FOREACH_STRING(soname, "libcrypto.so.4", "libcrypto.so.3") {
+                _cleanup_(dlclosep) void *dl = NULL;
+
                 r = dlopen_many_sym_or_warn(
-                        &libcrypto_dl,
+                        &dl,
                         soname,
                         LOG_DEBUG,
                         DLSYM_ARG(ASN1_ANY_it),
@@ -423,9 +463,7 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(ASN1_OCTET_STRING_it),
                         DLSYM_ARG(ASN1_OCTET_STRING_set),
                         DLSYM_ARG(ASN1_STRING_get0_data),
-                        DLSYM_ARG(ASN1_STRING_length),
                         DLSYM_ARG(ASN1_STRING_new),
-                        DLSYM_ARG(ASN1_STRING_set),
                         DLSYM_ARG(ASN1_STRING_set0),
                         DLSYM_ARG(ASN1_STRING_type),
                         DLSYM_ARG(ASN1_TIME_free),
@@ -566,13 +604,16 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(EVP_PKEY_CTX_free),
                         DLSYM_ARG(EVP_PKEY_CTX_new),
                         DLSYM_ARG(EVP_PKEY_CTX_new_from_name),
+                        DLSYM_ARG(EVP_PKEY_CTX_new_from_pkey),
                         DLSYM_ARG(EVP_PKEY_CTX_new_id),
                         DLSYM_ARG(EVP_PKEY_CTX_set0_rsa_oaep_label),
                         DLSYM_ARG(EVP_PKEY_CTX_set_ec_paramgen_curve_nid),
+                        DLSYM_ARG(EVP_PKEY_CTX_set_params),
                         DLSYM_ARG(EVP_PKEY_CTX_set_rsa_keygen_bits),
                         DLSYM_ARG(EVP_PKEY_CTX_set_rsa_oaep_md),
                         DLSYM_ARG(EVP_PKEY_CTX_set_rsa_padding),
                         DLSYM_ARG(EVP_PKEY_CTX_set_signature_md),
+                        DLSYM_ARG(EVP_PKEY_CTX_settable_params),
                         DLSYM_ARG(EVP_PKEY_derive),
                         DLSYM_ARG(EVP_PKEY_derive_init),
                         DLSYM_ARG(EVP_PKEY_derive_set_peer),
@@ -632,8 +673,10 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(OSSL_PARAM_construct_BN),
                         DLSYM_ARG(OSSL_PARAM_construct_end),
                         DLSYM_ARG(OSSL_PARAM_construct_octet_string),
+                        DLSYM_ARG(OSSL_PARAM_construct_uint),
                         DLSYM_ARG(OSSL_PARAM_construct_utf8_string),
                         DLSYM_ARG(OSSL_PARAM_free),
+                        DLSYM_ARG(OSSL_PARAM_locate_const),
                         DLSYM_ARG(OSSL_PROVIDER_try_load),
                         DLSYM_ARG(OSSL_STORE_INFO_free),
                         DLSYM_ARG(OSSL_STORE_INFO_get1_CERT),
@@ -728,8 +771,36 @@ int dlopen_libcrypto(int log_level) {
                         DLSYM_ARG(i2d_PublicKey),
                         DLSYM_ARG(i2d_X509),
                         DLSYM_ARG(i2d_X509_NAME));
-                if (r >= 0)
-                        break;
+                if (r < 0)
+                        continue;
+
+                sym_ASN1_STRING_get_length = NULL;
+                sym_ASN1_STRING_set1_data = NULL;
+                sym_ASN1_STRING_length = NULL;
+                sym_ASN1_STRING_set = NULL;
+
+                DLSYM_OPTIONAL(dl, ASN1_STRING_get_length);
+                DLSYM_OPTIONAL(dl, ASN1_STRING_set1_data);
+                if (!sym_ASN1_STRING_get_length)
+                        DLSYM_OPTIONAL(dl, ASN1_STRING_length);
+                if (!sym_ASN1_STRING_set1_data)
+                        DLSYM_OPTIONAL(dl, ASN1_STRING_set);
+
+                if ((!sym_ASN1_STRING_get_length && !sym_ASN1_STRING_length) ||
+                    (!sym_ASN1_STRING_set1_data && !sym_ASN1_STRING_set)) {
+                        r = log_debug_errno(SYNTHETIC_ERRNO(ELIBBAD),
+                                            "Required ASN.1 string APIs are missing from '%s'.", soname);
+                        continue;
+                }
+
+                /* The new APIs use size_t rather than int, so the legacy symbols need wrappers. */
+                if (!sym_ASN1_STRING_get_length)
+                        sym_ASN1_STRING_get_length = missing_ASN1_STRING_get_length;
+                if (!sym_ASN1_STRING_set1_data)
+                        sym_ASN1_STRING_set1_data = missing_ASN1_STRING_set1_data;
+
+                libcrypto_dl = TAKE_PTR(dl);
+                break;
         }
         if (r < 0) {
                 log_full_errno(log_level, r, "Neither libcrypto.so.4 nor libcrypto.so.3 could be loaded");
@@ -918,6 +989,27 @@ int openssl_pubkey_to_pem(EVP_PKEY *pkey, char **ret) {
 
         if (sym_PEM_write_PUBKEY(f, pkey) <= 0)
                 return log_openssl_errors(LOG_DEBUG, "Failed to write public key in PEM format");
+
+        return memstream_finalize(&m, ret, /* ret_size= */ NULL);
+}
+
+int x509_to_pem(X509 *cert, char **ret) {
+        int r;
+
+        assert(cert);
+        assert(ret);
+
+        r = dlopen_libcrypto(LOG_DEBUG);
+        if (r < 0)
+                return r;
+
+        _cleanup_(memstream_done) MemStream m = {};
+        FILE *f = memstream_init(&m);
+        if (!f)
+                return -ENOMEM;
+
+        if (sym_PEM_write_X509(f, cert) <= 0)
+                return log_openssl_errors(LOG_DEBUG, "Failed to write certificate in PEM format");
 
         return memstream_finalize(&m, ret, /* ret_size= */ NULL);
 }
@@ -2174,16 +2266,43 @@ int digest_and_sign(
         if (!mdctx)
                 return log_openssl_errors(LOG_DEBUG, "Failed to create new EVP_MD_CTX");
 
+        /* Will be set by EVP_DigestSignInit(), and freed with mdctx. */
+        EVP_PKEY_CTX *pctx = NULL;
         /* Note that a NULL 'md' (message digest algorithm) means to sign the provided data directly, without
          * hashing it first, as long as a suitable signing algorithm is used that supports this, such as
          * Ed25519 (PureEdDSA). For such algorithms callers may pass an already calculated digest as input. */
-        if (sym_EVP_DigestSignInit(mdctx, /* pctx= */ NULL, md, NULL, privkey) != 1) {
+        if (sym_EVP_DigestSignInit(mdctx, &pctx, md, NULL, privkey) != 1) {
                 /* Distro security policies often disable support for SHA-1. Let's return a recognizable
                  * error for that case. */
                 bool invalid_digest = ERR_GET_REASON(sym_ERR_peek_last_error()) == EVP_R_INVALID_DIGEST;
                 r = log_openssl_errors(LOG_DEBUG, "Failed to initialize signature context");
                 return invalid_digest ? -EADDRNOTAVAIL : r;
         }
+
+#ifdef OSSL_SIGNATURE_PARAM_NONCE_TYPE
+        /* Enable enable deterministic ECDSA signature, if possible. That depends on the key type (can't work
+         * with RSA keys), requires a message digest (required for ECDSA, but may be NULL with other key
+         * types), and OpenSSL >= 3.2. */
+        const OSSL_PARAM *settable = sym_EVP_PKEY_CTX_settable_params(pctx);
+        if (md && settable && sym_OSSL_PARAM_locate_const(settable, OSSL_SIGNATURE_PARAM_NONCE_TYPE)) {
+                /* value to be set, 1 means deterministic */
+                unsigned nonce_type = 1;
+                /* The digest parameter must be set explicitly with nonce-type, see
+                 * man:provider-signature(7). Use the selected signature digest. */
+                _cleanup_free_ char *digest_name = strdup(sym_EVP_MD_get0_name(md));
+                if (!digest_name)
+                        return log_oom_debug();
+                OSSL_PARAM params[3] = {
+                        sym_OSSL_PARAM_construct_uint(OSSL_SIGNATURE_PARAM_NONCE_TYPE, &nonce_type),
+                        sym_OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, digest_name, strlen(digest_name)),
+                        sym_OSSL_PARAM_construct_end(),
+                };
+                r = sym_EVP_PKEY_CTX_set_params(pctx, params);
+                if (!r)
+                        return log_openssl_errors(LOG_DEBUG, "Failed to enable deterministic ECDSA.");
+                log_debug("Enabled deterministic ECDSA signature (RFC 6979).");
+        }
+#endif
 
         /* Determine signature size */
         size_t ss;
@@ -2532,7 +2651,7 @@ static int load_key_from_engine(
 #endif
 }
 
-static int openssl_load_private_key_from_file(const char *path, EVP_PKEY **ret) {
+int openssl_load_private_key_from_file(const char *path, EVP_PKEY **ret) {
         _cleanup_(erase_and_freep) char *rawkey = NULL;
         _cleanup_(BIO_freep) BIO *kb = NULL;
         _cleanup_(EVP_PKEY_freep) EVP_PKEY *pk = NULL;
@@ -2541,6 +2660,10 @@ static int openssl_load_private_key_from_file(const char *path, EVP_PKEY **ret) 
 
         assert(path);
         assert(ret);
+
+        r = dlopen_libcrypto(LOG_DEBUG);
+        if (r < 0)
+                return r;
 
         r = read_full_file_full(
                         AT_FDCWD, path, UINT64_MAX, SIZE_MAX,
@@ -2641,7 +2764,7 @@ static int openssl_ask_password_ui_read(UI *ui, UI_STRING *uis) {
 }
 #endif
 
-static int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret) {
+int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret) {
         assert(request);
         assert(ret);
 
@@ -2911,6 +3034,87 @@ int openssl_load_x509_certificate(
                                 certificate,
                                 certificate_source);
 
+        return 0;
+}
+
+int openssl_load_key_pair(
+                KeySourceType private_key_source_type,
+                const char *private_key_source,
+                const char *private_key,
+                CertificateSourceType certificate_source_type,
+                const char *certificate_source,
+                const char *certificate,
+                const char *public_key,
+                const AskPasswordRequest *request,
+                EVP_PKEY **ret_private_key,
+                X509 **ret_certificate,
+                EVP_PKEY **ret_public_key,
+                OpenSSLAskPasswordUI **ret_user_interface) {
+
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        _cleanup_(EVP_PKEY_freep) EVP_PKEY *privkey = NULL, *pubkey = NULL;
+        _cleanup_(X509_freep) X509 *cert = NULL;
+        int r;
+
+        assert(!private_key || (request && ret_private_key && ret_user_interface));
+
+        /* Tools call this with the keys from their command line, which may all be unset. Some of them, like
+         * systemd-repart, run without libcrypto, so we only load it when there is a key to load. */
+        if (private_key || certificate || public_key) {
+                r = dlopen_libcrypto(LOG_ERR);
+                if (r < 0)
+                        return r;
+        }
+
+        /* With a PKCS#11 token behind an engine or provider, the private key only works with the
+         * certificate if the certificate was loaded first. Otherwise signing with the key hangs later. */
+        if (certificate) {
+                r = openssl_load_x509_certificate(certificate_source_type, certificate_source, certificate, &cert);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to load X.509 certificate from %s: %m", certificate);
+        }
+
+        if (private_key) {
+                r = openssl_load_private_key(
+                                private_key_source_type,
+                                private_key_source,
+                                private_key,
+                                request,
+                                &privkey,
+                                &ui);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to load private key from %s: %m", private_key);
+        }
+
+        if (ret_public_key && public_key) {
+                _cleanup_free_ char *pem = NULL;
+                size_t pem_size;
+
+                r = read_full_file(public_key, &pem, &pem_size);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to read public key %s: %m", public_key);
+
+                r = openssl_pubkey_from_pem(pem, pem_size, &pubkey);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to parse public key %s: %m", public_key);
+        } else if (ret_public_key && cert) {
+                pubkey = sym_X509_get_pubkey(cert);
+                if (!pubkey)
+                        return log_openssl_errors(LOG_ERR, "Failed to extract public key from certificate %s", certificate);
+        } else if (ret_public_key && privkey) {
+                r = openssl_extract_public_key(privkey, &pubkey);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to extract public key from private key %s: %m", private_key);
+        }
+
+        if (ret_private_key)
+                *ret_private_key = TAKE_PTR(privkey);
+        if (ret_certificate)
+                *ret_certificate = TAKE_PTR(cert);
+        if (ret_public_key)
+                *ret_public_key = TAKE_PTR(pubkey);
+        if (ret_user_interface)
+                *ret_user_interface = TAKE_PTR(ui);
         return 0;
 }
 #endif

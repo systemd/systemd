@@ -249,6 +249,7 @@ typedef struct Unit {
 
         char *description;
         char **documentation;
+        char **tags;
 
         /* The SELinux context used for checking access to this unit read off the unit file at load time (do
          * not confuse with the selinux_context field in ExecContext which is the SELinux context we'll set
@@ -846,7 +847,9 @@ int unit_add_two_dependencies_by_name(Unit *u, UnitDependency d, UnitDependency 
 int unit_add_exec_dependencies(Unit *u, ExecContext *c);
 
 int unit_choose_id(Unit *u, const char *name);
+bool unit_description_is_valid(const char *description) _pure_;
 int unit_set_description(Unit *u, const char *description);
+int unit_set_description_escaped(Unit *u, const char *s);
 
 void unit_release_resources(Unit *u);
 
@@ -981,6 +984,7 @@ CGroupRuntime* unit_setup_cgroup_runtime(Unit *u);
 
 const char* unit_escape_setting(const char *s, UnitWriteFlags flags, char **buf);
 char* unit_concat_strv(char **l, UnitWriteFlags flags);
+char* unit_escape_line_continuations(const char *s);
 
 int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const char *data);
 int unit_write_settingf(Unit *u, UnitWriteFlags flags, const char *name, const char *format, ...) _printf_(4,5);
@@ -1114,6 +1118,15 @@ int unit_queue_job_check_and_mangle_type(Unit *u, JobType *type, bool reload_if_
 
 int parse_unit_marker(const char *marker, unsigned *settings, unsigned *mask);
 unsigned unit_normalize_markers(unsigned existing_markers, unsigned new_markers);
+
+typedef struct UnitPolkitDetails {
+        const Unit *unit;
+        const char *id;
+        const char *verb;
+        const char *message;
+} UnitPolkitDetails;
+
+int unit_polkit_details(const UnitPolkitDetails *details, char ***ret);
 
 /* Trying to log with too many fields is going to fail. We need at least also MESSAGE=,
  * but we generally log a few extra in most cases. So let's reserve 10. Anything

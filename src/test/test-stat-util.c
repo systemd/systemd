@@ -129,8 +129,12 @@ TEST(inode_same) {
         ASSERT_OK_POSITIVE(inode_same_at(fd1, /* filea= */ NULL, fd1, /* fileb= */ NULL, AT_EMPTY_PATH));
         ASSERT_OK_POSITIVE(inode_same_at(fd2, /* filea= */ NULL, fd2, /* fileb= */ NULL, AT_EMPTY_PATH|AT_SYMLINK_NOFOLLOW));
 
+        ASSERT_OK_POSITIVE(fd_is_dev_null(fd1));
+        ASSERT_OK_ZERO(fd_is_dev_null(fd));
+
         safe_close(fd2);
         fd2 = ASSERT_OK(xopenat(AT_FDCWD, "/dev/urandom", O_RDONLY));
+        ASSERT_OK_ZERO(fd_is_dev_null(fd2));
 
         ASSERT_OK_EQ(inode_same_at(fd1, /* filea= */ NULL, fd2, /* fileb= */ NULL, AT_EMPTY_PATH), 0);
         ASSERT_OK_EQ(inode_same_at(fd2, /* filea= */ NULL, fd1, /* fileb= */ NULL, AT_EMPTY_PATH), 0);
@@ -201,6 +205,16 @@ TEST(path_is_fs_type) {
         ASSERT_ERROR(path_is_fs_type("/i-dont-exist", BTRFS_SUPER_MAGIC), ENOENT);
 }
 
+TEST(is_fs_types) {
+        struct statfs sfs = { .f_type = (statfs_f_type_t) BTRFS_SUPER_MAGIC };
+
+        ASSERT_TRUE(is_fs_types(&sfs, BTRFS_SUPER_MAGIC));
+        ASSERT_TRUE(is_fs_types(&sfs, BTRFS_SUPER_MAGIC, TMPFS_MAGIC));
+        ASSERT_TRUE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, BTRFS_SUPER_MAGIC));
+        ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC));
+        ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, CGROUP2_SUPER_MAGIC));
+}
+
 TEST(path_is_temporary_fs) {
         int r;
 
@@ -216,6 +230,59 @@ TEST(path_is_temporary_fs) {
                 ASSERT_OK_POSITIVE(path_is_temporary_fs("/run"));
         ASSERT_OK_EQ(path_is_temporary_fs("/proc"), 0);
         ASSERT_ERROR(path_is_temporary_fs("/i-dont-exist"), ENOENT);
+}
+
+TEST(is_regular_fs) {
+        static const statfs_f_type_t regular_magics[] = {
+                EXT4_SUPER_MAGIC,
+                BTRFS_SUPER_MAGIC,
+                XFS_SUPER_MAGIC,
+                TMPFS_MAGIC,
+                RAMFS_MAGIC,
+                NFS_SUPER_MAGIC,
+                OVERLAYFS_SUPER_MAGIC,
+        };
+        static const statfs_f_type_t api_magics[] = {
+                PROC_SUPER_MAGIC,
+                SYSFS_MAGIC,
+                CGROUP_SUPER_MAGIC,
+                CGROUP2_SUPER_MAGIC,
+                DEVPTS_SUPER_MAGIC,
+                MQUEUE_MAGIC,
+                ANON_INODE_FS_MAGIC,
+                PIPEFS_MAGIC,
+                SOCKFS_MAGIC,
+                TRACEFS_MAGIC,
+                DEBUGFS_MAGIC,
+                SECURITYFS_MAGIC,
+                CONFIGFS_MAGIC,
+                RPC_PIPEFS_SUPER_MAGIC,
+                BPF_FS_MAGIC,
+                SELINUX_MAGIC,
+                NSFS_MAGIC,
+                PID_FS_MAGIC,
+        };
+
+        FOREACH_ELEMENT(m, regular_magics) {
+                struct statfs s = { .f_type = *m };
+                ASSERT_TRUE(is_regular_fs(&s));
+        }
+
+        FOREACH_ELEMENT(m, api_magics) {
+                struct statfs s = { .f_type = *m };
+                ASSERT_FALSE(is_regular_fs(&s));
+        }
+
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_POSITIVE(fd_is_regular_fs(tfd));
+        ASSERT_OK(fd_verify_regular_fs(tfd));
+
+        if (path_is_fs_type("/proc", PROC_SUPER_MAGIC) > 0) {
+                _cleanup_close_ int pfd = ASSERT_OK(xopenat(AT_FDCWD, "/proc/version", O_PATH));
+                ASSERT_OK_ZERO(fd_is_regular_fs(pfd));
+                ASSERT_ERROR(fd_verify_regular_fs(pfd), EMEDIUMTYPE);
+        }
 }
 
 TEST(path_is_read_only_fs) {
@@ -320,6 +387,23 @@ TEST(fd_verify_linked) {
         ASSERT_OK(fd_verify_linked(fd));
         ASSERT_OK_ERRNO(unlinkat(tfd, "hoge", 0));
         ASSERT_ERROR(fd_verify_linked(fd), EIDRM);
+}
+
+TEST(mode_has_negative_permissions) {
+        ASSERT_FALSE(mode_has_negative_permissions(0755));
+        ASSERT_FALSE(mode_has_negative_permissions(0750));
+        ASSERT_FALSE(mode_has_negative_permissions(0700));
+        ASSERT_FALSE(mode_has_negative_permissions(0644));
+        ASSERT_FALSE(mode_has_negative_permissions(0751));
+        ASSERT_FALSE(mode_has_negative_permissions(0077));
+        ASSERT_FALSE(mode_has_negative_permissions(01777));
+        ASSERT_FALSE(mode_has_negative_permissions(S_IFDIR|02755));
+
+        ASSERT_TRUE(mode_has_negative_permissions(0705));
+        ASSERT_TRUE(mode_has_negative_permissions(0745));
+        ASSERT_TRUE(mode_has_negative_permissions(0604));
+        ASSERT_TRUE(mode_has_negative_permissions(0007));
+        ASSERT_TRUE(mode_has_negative_permissions(S_IFDIR|02705));
 }
 
 static int intro(void) {

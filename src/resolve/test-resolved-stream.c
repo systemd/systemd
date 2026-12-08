@@ -22,11 +22,12 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "random-util.h"
-#include "resolved-dns-server.h"
 #include "resolved-dns-stream.h"
 #include "resolved-dnstls.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 #include "sparse-endian.h"
+#include "ssl-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -107,7 +108,7 @@ static void *tcp_dns_server(void *p) {
         _cleanup_close_ int bindfd = -EBADF, acceptfd = -EBADF;
 
         bindfd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
-        ASSERT_OK_ERRNO(setsockopt(bindfd, SOL_SOCKET, SO_REUSEADDR, &(int){1}, sizeof(int)));
+        ASSERT_OK(setsockopt_int(bindfd, SOL_SOCKET, SO_REUSEADDR, /* value= */ true));
         ASSERT_OK_ERRNO(bind(bindfd, &server_address.sa, sockaddr_len(&server_address)));
         ASSERT_OK_ERRNO(listen(bindfd, 1));
         acceptfd = ASSERT_OK_ERRNO(accept4(bindfd, NULL, NULL, SOCK_CLOEXEC));
@@ -154,7 +155,7 @@ static void *tls_dns_server(void *p) {
                 /* Child */
                 r = execvp_safe("openssl", STRV_MAKE("openssl", "s_server", "-accept", bind_str,
                                                      "-key", key_path, "-cert", cert_path,
-                                                     "-quiet", "-naccept", "1"));
+                                                     "-quiet", "-naccept", "3"));
                 log_error_errno(r, "Failed to execute openssl: %m");
                 log_error("exec failed, is something wrong with the 'openssl' command?");
                 _exit(EXIT_FAILURE);
@@ -205,12 +206,44 @@ static int on_stream_complete_do_nothing(DnsStream *s, int error) {
         return 0;
 }
 
+#if ENABLE_DNS_OVER_TLS
+static int stream_error = 0;
+
+static int on_stream_complete_save_error(DnsStream *s, int error) {
+        stream_error = error;
+        return 0;
+}
+#endif
+
+static int connect_to_server(void) {
+        _cleanup_close_ int fd = -EBADF;
+        int r = -1;
+
+        /* The server may not be up immediately, so try to connect a few times before failing */
+        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+
+        for (int i = 0; i < 100; i++) {
+                r = connect(fd, &server_address.sa, sockaddr_len(&server_address));
+                if (r >= 0)
+                        break;
+                usleep_safe(EVENT_TIMEOUT_USEC / 100);
+        }
+        ASSERT_OK_ERRNO(r);
+
+        /* systemd-resolved uses (and requires) the socket to be in nonblocking mode */
+        ASSERT_OK_ERRNO(fcntl(fd, F_SETFL, O_NONBLOCK));
+
+        return TAKE_FD(fd);
+}
+
 static void test_dns_stream(bool tls) {
         Manager manager = {};
+#if ENABLE_DNS_OVER_TLS
+        _cleanup_(dnstls_server_data_done) DnsTlsServerData server_data = {};
+#endif
          _cleanup_(dns_stream_unrefp) DnsStream *stream = NULL;
         _cleanup_(sd_event_unrefp) sd_event *event = NULL;
         _cleanup_close_ int clientfd = -EBADF;
-        int r;
 
         void *(*server_entrypoint)(void *);
         pthread_t server_thread;
@@ -239,36 +272,25 @@ static void test_dns_stream(bool tls) {
         ASSERT_EQ(pthread_mutex_lock(&server_lock), 0);
         ASSERT_EQ(pthread_create(&server_thread, NULL, server_entrypoint, &server_lock), 0);
 
-        /* Create a socket client and connect to the TCP or TLS server
-         * The server may not be up immediately, so try to connect a few times before failing */
-        clientfd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
-
-        for (int i = 0; i < 100; i++) {
-                r = connect(clientfd, &server_address.sa, sockaddr_len(&server_address));
-                if (r >= 0)
-                        break;
-                usleep_safe(EVENT_TIMEOUT_USEC / 100);
-        }
-        ASSERT_OK_ERRNO(r);
-
-        /* systemd-resolved uses (and requires) the socket to be in nonblocking mode */
-        ASSERT_OK_ERRNO(fcntl(clientfd, F_SETFL, O_NONBLOCK));
+        /* Create a socket client and connect to the TCP or TLS server */
+        clientfd = connect_to_server();
 
         /* Initialize DNS stream (disabling the default self-destruction
-           behaviour when no complete callback is set) */
+           behaviour when no complete callback is set). It takes over the fd only on success. */
         ASSERT_OK(dns_stream_new(&manager, &stream, DNS_STREAM_LOOKUP, DNS_PROTOCOL_DNS,
-                                 TAKE_FD(clientfd), /* tfo_address= */ NULL, on_stream_packet, on_stream_complete_do_nothing,
+                                 clientfd, /* tfo_address= */ NULL, on_stream_packet, on_stream_complete_do_nothing,
                                  DNS_STREAM_DEFAULT_TIMEOUT_USEC));
+        TAKE_FD(clientfd);
 #if ENABLE_DNS_OVER_TLS
         if (tls) {
-                DnsServer server = {
-                        .manager = &manager,
-                        .family = server_address.sa.sa_family,
-                        .address = *sockaddr_in_addr(&server_address.sa),
-                };
-
                 ASSERT_OK(dnstls_manager_init(&manager));
-                ASSERT_OK(dnstls_stream_connect_tls(stream, &server));
+                ASSERT_OK(dnstls_stream_connect_tls(
+                                        stream,
+                                        /* server_name= */ NULL,
+                                        server_address.sa.sa_family,
+                                        sockaddr_in_addr(&server_address.sa),
+                                        /* verify= */ manager.dns_over_tls_mode == DNS_OVER_TLS_YES,
+                                        &server_data));
         }
 #endif
 
@@ -314,8 +336,71 @@ static void test_dns_stream(bool tls) {
         n_received_packets = 0;
 
 #if ENABLE_DNS_OVER_TLS
-        if (tls)
+        if (tls) {
+                /* Shutting down the stream saves the TLS session for resumption, along with the fact that
+                 * the server certificate wasn't verified */
+                ASSERT_OK(dnstls_stream_shutdown(stream, /* error= */ 0));
+                ASSERT_NOT_NULL(server_data.session);
+                ASSERT_FALSE(server_data.session_verified);
+
+                /* Close the connection, so that the server accepts the next one */
+                stream = dns_stream_unref(stream);
+
+                /* A session negotiated with verification is kept and offered for resumption when
+                 * verification is required. The server's self-signed certificate never verifies, hence
+                 * pretend that it was, and only check that the session isn't dropped when connecting. */
+                SSL_SESSION *session = server_data.session;
+                server_data.session_verified = true;
+                clientfd = connect_to_server();
+                ASSERT_OK(dns_stream_new(&manager, &stream, DNS_STREAM_LOOKUP, DNS_PROTOCOL_DNS,
+                                         clientfd, /* tfo_address= */ NULL, on_stream_packet, on_stream_complete_do_nothing,
+                                         DNS_STREAM_DEFAULT_TIMEOUT_USEC));
+                TAKE_FD(clientfd);
+                ASSERT_OK(dnstls_stream_connect_tls(
+                                        stream,
+                                        /* server_name= */ NULL,
+                                        server_address.sa.sa_family,
+                                        sockaddr_in_addr(&server_address.sa),
+                                        /* verify= */ true,
+                                        &server_data));
+                ASSERT_PTR_EQ(server_data.session, session);
+                ASSERT_TRUE(server_data.session_verified);
+                stream = dns_stream_unref(stream);
+                server_data.session_verified = false;
+
+                /* Once verification is required, that session must not be resumed, as resuming a session
+                 * skips verifying the certificate. Hence it is forgotten, a full handshake is done, and that
+                 * fails, as the server's self-signed certificate doesn't verify. */
+                clientfd = connect_to_server();
+                ASSERT_OK(dns_stream_new(&manager, &stream, DNS_STREAM_LOOKUP, DNS_PROTOCOL_DNS,
+                                         clientfd, /* tfo_address= */ NULL, on_stream_packet, on_stream_complete_save_error,
+                                         DNS_STREAM_DEFAULT_TIMEOUT_USEC));
+                TAKE_FD(clientfd);
+                ASSERT_OK(dnstls_stream_connect_tls(
+                                        stream,
+                                        /* server_name= */ NULL,
+                                        server_address.sa.sa_family,
+                                        sockaddr_in_addr(&server_address.sa),
+                                        /* verify= */ true,
+                                        &server_data));
+                ASSERT_NULL(server_data.session);
+
+                while (stream_error == 0)
+                        ASSERT_OK_POSITIVE(sd_event_run(event, EVENT_TIMEOUT_USEC));
+
+                /* Make sure the handshake failed because the certificate didn't verify, and not for some
+                 * other reason */
+                ASSERT_EQ(stream_error, ECONNREFUSED);
+                ASSERT_EQ(sym_SSL_get_verify_result(stream->dnstls_data.ssl),
+                          (long) X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT);
+                ASSERT_EQ(n_received_packets, 0U);
+
+                /* A failed handshake leaves no session to resume */
+                ASSERT_NULL(server_data.session);
+
+                stream = dns_stream_unref(stream);
                 dnstls_manager_free(&manager);
+        }
 #endif
 
         /* Stop the DNS server */
@@ -324,6 +409,21 @@ static void test_dns_stream(bool tls) {
         ASSERT_EQ(pthread_mutex_destroy(&server_lock), 0);
 
         log_info("test-resolved-stream: Finished %s test", tls ? "TLS" : "TCP");
+}
+
+TEST(dns_stream_without_tls) {
+        test_dns_stream(/* tls= */ false);
+}
+
+TEST(dns_stream_with_tls) {
+#if ENABLE_DNS_OVER_TLS
+        if (system("openssl version >/dev/null 2>&1") != 0)
+                return (void) log_tests_skipped("openssl command does not seem to be available");
+
+        test_dns_stream(/* tls= */ true);
+#else
+        return (void) log_tests_skipped("DNS over TLS is disabled");
+#endif
 }
 
 static int try_isolate_network(void) {
@@ -374,27 +474,21 @@ static int try_isolate_network(void) {
         return 0;
 }
 
-int main(int argc, char **argv) {
+static int intro(void) {
+        int r;
+
         server_address = (union sockaddr_union) {
                 .in.sin_family = AF_INET,
                 .in.sin_port = htobe16(random_u64_range(UINT16_MAX - 1024) + 1024),
                 .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK)
         };
-        int r;
-
-        test_setup_logging(LOG_DEBUG);
 
         r = try_isolate_network();
         if (ERRNO_IS_NEG_PRIVILEGE(r))
                 return log_tests_skipped("lacking privileges");
         ASSERT_OK(r);
 
-        test_dns_stream(/* tls= */ false);
-#if ENABLE_DNS_OVER_TLS
-        if (system("openssl version >/dev/null 2>&1") != 0)
-                return log_tests_skipped("Skipping TLS test since the 'openssl' command does not seem to be available");
-        test_dns_stream(/* tls= */ true);
-#endif
-
-        return 0;
+        return EXIT_SUCCESS;
 }
+
+DEFINE_TEST_MAIN_WITH_INTRO(LOG_DEBUG, intro);

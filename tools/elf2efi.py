@@ -248,7 +248,36 @@ class BadSectionError(ValueError):
     "One of the sections is in a bad state"
 
 
-def iter_copy_sections(file: elffile.ELFFile) -> typing.Iterator[PeSection]:
+def is_x86_reserved_got(file: elffile.ELFFile, elf_s: elf.sections.Section) -> bool:
+    if file['e_machine'] not in ('EM_386', 'EM_X86_64'):
+        return False
+    word_size = file.elfclass // 8
+    if elf_s['sh_size'] != 3 * word_size:
+        return False
+
+    dynamic = file.get_section_by_name('.dynamic')
+    if dynamic is None:
+        return False
+    if any(tag['d_tag'] in ('DT_NEEDED', 'DT_JMPREL') for tag in dynamic.iter_tags()):
+        return False
+    if not any(
+        tag['d_val'] & elf.enums.ENUM_DT_FLAGS['DF_BIND_NOW'] for tag in dynamic.iter_tags('DT_FLAGS')
+    ):
+        return False
+
+    # With immediate binding GNU ld folds the three reserved .got.plt words into .got.
+    if elf_s.data() != dynamic['sh_addr'].to_bytes(word_size, byteorder='little') + bytes(2 * word_size):
+        return False
+
+    start = elf_s['sh_addr']
+    return not any(
+        start <= reloc['r_offset'] < start + elf_s['sh_size']
+        for table in dynamic.get_relocation_tables().values()
+        for reloc in table.iter_relocations()
+    )
+
+
+def iter_copy_sections(file: elffile.ELFFile, coverage: bool) -> typing.Iterator[PeSection]:
     pe_s = None
 
     # This is essentially the same as copying by ELF load segments, except that we assemble them
@@ -272,10 +301,15 @@ def iter_copy_sections(file: elffile.ELFFile) -> typing.Iterator[PeSection]:
             or elf_s['sh_size'] == 0
         ):
             continue
-        if elf_s['sh_type'] not in ['SHT_PROGBITS', 'SHT_NOBITS']:
+        # SHT_INIT_ARRAY/SHT_FINI_ARRAY are plain arrays of function pointers (e.g. from
+        # gcov-instrumented objects). Accept them only for instrumented coverage builds: a
+        # regular build would otherwise ship constructors that never execute in the firmware.
+        allowed_types = ['SHT_PROGBITS', 'SHT_NOBITS']
+        if coverage:
+            allowed_types += ['SHT_INIT_ARRAY', 'SHT_FINI_ARRAY']
+        if elf_s['sh_type'] not in allowed_types:
             raise BadSectionError(f'Unknown section {elf_s.name} with type {elf_s["sh_type"]}')
-        if elf_s.name == '.got':
-            # FIXME: figure out why those sections are inserted
+        if elf_s.name == '.got' and not is_x86_reserved_got(file, elf_s):
             print('WARNING: Non-empty .got section', file=sys.stderr)
 
         if elf_s['sh_flags'] & elf.constants.SH_FLAGS.SHF_EXECINSTR:
@@ -310,11 +344,12 @@ def iter_copy_sections(file: elffile.ELFFile) -> typing.Iterator[PeSection]:
 def convert_sections(
     file: elffile.ELFFile,
     opt: PeOptionalHeader,
+    coverage: bool,
 ) -> list[PeSection]:
     last_vma = (0, 0)
     sections = []
 
-    for pe_s in iter_copy_sections(file):
+    for pe_s in iter_copy_sections(file, coverage):
         # Truncate the VMA to the nearest page and insert appropriate padding. This should not
         # cause any overlap as this is pretty much how ELF *segments* are loaded/mmapped anyways.
         # The ELF sections inside should also be properly aligned as we reuse the ELF VMA layout
@@ -600,7 +635,7 @@ def elf2efi(args: argparse.Namespace) -> None:
     else:
         opt.ImageBase = (0x100000000 + opt.ImageBase) & 0x1FFFF0000
 
-    sections = convert_sections(file, opt)
+    sections = convert_sections(file, opt, args.efi_coverage)
     copy_sections(file, opt, args.copy_sections, sections)
     pe_reloc_s = convert_elf_relocations(file, opt, sections, args.minimum_sections)
 
@@ -691,6 +726,11 @@ def create_parser() -> argparse.ArgumentParser:
         type=str,
         default='',
         help='Copy these sections if found',
+    )
+    parser.add_argument(
+        '--efi-coverage',
+        action='store_true',
+        help='Accept SHT_INIT_ARRAY/SHT_FINI_ARRAY sections of gcov-instrumented builds',
     )
     return parser
 

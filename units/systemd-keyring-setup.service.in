@@ -53,3 +53,6 @@ RuntimeDirectoryPreserve=yes
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service @module
+
+[Install]
+WantedBy=sysinit.target

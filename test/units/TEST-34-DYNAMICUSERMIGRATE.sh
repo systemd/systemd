@@ -125,7 +125,7 @@ test_check_writable() {
         rm -rf "/var/lib/$i" "/var/lib/private/$i"
     done
 
-    cat >/run/systemd/system/testservice-34-check-writable.service <<\EOF
+    cat >/run/systemd/system/testservice-34-check-writable.service <<'EOF'
 [Unit]
 Description=Check writable directories when DynamicUser= with StateDirectory=
 
@@ -163,7 +163,7 @@ EOF
 test_check_idmapped_mounts() {
     rm -rf /var/lib/testidmapped /var/lib/private/testidmapped
 
-    cat >/run/systemd/system/testservice-34-check-idmapped.service <<\EOF
+    cat >/run/systemd/system/testservice-34-check-idmapped.service <<'EOF'
 [Unit]
 Description=Check id-mapped directories when DynamicUser=yes with StateDirectory
 
@@ -195,7 +195,7 @@ EOF
 test_check_idmapped_mounts_root() {
     rm -rf /var/lib/testidmapped /var/lib/private/testidmapped
 
-    cat >/run/systemd/system/testservice-34-check-idmapped.service <<\EOF
+    cat >/run/systemd/system/testservice-34-check-idmapped.service <<'EOF'
 [Unit]
 Description=Check id-mapped directories when DynamicUser=no with StateDirectory
 

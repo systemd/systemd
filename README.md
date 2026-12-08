@@ -34,9 +34,11 @@ When preparing patches for systemd, please follow our [Coding Style Guidelines](
 
 If you are looking for support, please contact our [mailing list](https://lists.freedesktop.org/mailman/listinfo/systemd-devel), join our [IRC channel #systemd on libera.chat](https://web.libera.chat/#systemd) or [Matrix channel](https://matrix.to/#/#systemd-project:matrix.org)
 
-Stable branches with backported patches are available in the [stable repo](https://github.com/systemd/systemd-stable).
+Stable branches with backported patches are available in the [main repo](https://github.com/systemd/systemd/branches/all?query=-stable).
 
 We have a security bug bounty program sponsored by the [Sovereign Tech Fund](https://www.sovereigntechfund.de/) hosted on [YesWeHack](https://yeswehack.com/programs/systemd-bug-bounty-program)
 
 Repositories with distribution packages built from git main are [available on OBS](https://software.opensuse.org//download.html?project=system%3Asystemd&package=systemd),
 and also repositories with [packages built from the latest stable release](https://software.opensuse.org//download.html?project=system%3Asystemd%3Astable&package=systemd)
+
+System extension images (`systemd-X.Y.<arch>.sysext.raw.zst`) built from git main are also available on OBS for [Fedora](https://download.opensuse.org/repositories/system:/systemd/fedora_45_images/), [openSUSE](https://download.opensuse.org/repositories/system:/systemd/openSUSE_Tumbleweed_images/), [Arch Linux](https://download.opensuse.org/repositories/system:/systemd/arch_images/) and [Ubuntu](https://download.opensuse.org/repositories/system:/systemd/ubuntu_26.04_images/).

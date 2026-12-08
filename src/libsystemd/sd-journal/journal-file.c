@@ -810,9 +810,16 @@ static int journal_file_check_keep_free(JournalFile *f, uint64_t old_size, uint6
                 return 0;
         }
 
+        /* Return ENOSPC rather than E2BIG here: the file itself is within its size limits, it's the file
+         * system that has no room left once the space we are supposed to keep free is accounted for. */
         available = LESS_BY(u64_multiply_safe(svfs.f_bfree, svfs.f_bsize), f->metrics.keep_free);
         if (new_size - old_size > available)
-                return -E2BIG;
+                return log_debug_errno(SYNTHETIC_ERRNO(ENOSPC),
+                                       "Not enough free disk space to grow journal file '%s' by %s (%s available after keeping %s free).",
+                                       f->path,
+                                       FORMAT_BYTES(new_size - old_size),
+                                       FORMAT_BYTES(available),
+                                       FORMAT_BYTES(f->metrics.keep_free));
 
         return 0;
 }
@@ -1589,6 +1596,10 @@ static int journal_file_link_data(
         o->data.next_hash_offset = o->data.next_field_offset = 0;
         o->data.entry_offset = o->data.entry_array_offset = 0;
         o->data.n_entries = 0;
+        if (JOURNAL_HEADER_COMPACT(f->header)) {
+                o->data.compact.tail_entry_array_offset = 0;
+                o->data.compact.tail_entry_array_n_entries = 0;
+        }
 
         h = hash % m;
         p = le64toh(f->data_hash_table[h].tail_hash_offset);
@@ -1889,6 +1900,19 @@ bool journal_field_valid(const char *p, size_t l, bool allow_protected) {
         return true;
 }
 
+bool journal_field_and_data_valid(const void *p, size_t sz, bool allow_protected) {
+        assert(p);
+
+        if (sz == SIZE_MAX)
+                sz = strlen(p);
+
+        const char *eq = memchr(p, '=', sz);
+        if (!eq)
+                return false;
+
+        return journal_field_valid(p, eq - (const char*) p, allow_protected);
+}
+
 static int journal_file_append_field(
                 JournalFile *f,
                 const void *field,
@@ -2030,6 +2054,12 @@ static int journal_file_append_data(
                 memcpy_safe(journal_file_data_payload_field(f, o), data, size);
         else {
                 assert(c >= 0 && c < _COMPRESSION_MAX && c != COMPRESSION_NONE);
+                assert(rsize < size);
+
+                /* The compressor might have used the rest of the output buffer as scratch space. The next
+                 * object will be placed right after the compressed payload, i.e. into this space, hence
+                 * make sure we don't leave anything behind there. */
+                memzero(journal_file_data_payload_field(f, o) + rsize, size - rsize);
 
                 o->object.size = htole64(journal_file_data_payload_offset(f) + rsize);
                 o->object.flags |= COMPRESSION_TO_OBJECT_FLAG(c);
@@ -2347,7 +2377,7 @@ static int link_entry_into_array(
                 le32_t *tidx,
                 uint64_t p) {
 
-        uint64_t n = 0, ap = 0, q, i, a, hidx;
+        uint64_t n = 0, ap = 0, q, i, a, hidx, sz;
         Object *o;
         int r;
 
@@ -2382,19 +2412,36 @@ static int link_entry_into_array(
                 a = le64toh(o->entry_array.next_entry_array_offset);
         }
 
-        if (hidx > n)
-                n = (hidx+1) * 2;
-        else
-                n = n * 2;
+        /* If we get here, all existing entry arrays are fully used, hence the index we write to in the
+         * new array must be the first one. If it isn't, the index fields are corrupted, and we'd write
+         * beyond the array we are about to allocate. */
+        if (i != 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                       "Entry array index %" PRIu64 " is %" PRIu64 " items beyond end of entry array chain, refusing.",
+                                       tidx ? (uint64_t) le32toh(*tidx) : hidx, i);
+
+        if (hidx > n) {
+                if (!ADD_SAFE(&n, hidx, 1))
+                        return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array index too large, refusing.");
+        }
+
+        if (!MUL_ASSIGN_SAFE(&n, 2))
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array size too large, refusing.");
 
         if (n < 4)
                 n = 4;
 
-        r = journal_file_append_object(f, OBJECT_ENTRY_ARRAY,
-                                       offsetof(Object, entry_array.items) + n * journal_file_entry_array_item_size(f),
-                                       &o, &q);
+        if (!MUL_SAFE(&sz, n, journal_file_entry_array_item_size(f)) ||
+            !INC_SAFE(&sz, offsetof(Object, entry_array.items)))
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Entry array object size too large, refusing.");
+
+        r = journal_file_append_object(f, OBJECT_ENTRY_ARRAY, sz, &o, &q);
         if (r < 0)
                 return r;
+
+        /* journal_file_append_object() does not initialize the object payload, hence make sure we don't
+         * follow any garbage left in the space we just allocated. */
+        o->entry_array.next_entry_array_offset = 0;
 
         r = journal_file_auth_put_object(f, OBJECT_ENTRY_ARRAY, o, q);
         if (r < 0)
@@ -2529,7 +2576,7 @@ static int journal_file_link_entry(
                  * those if they don't require a new entry array to be allocated. */
 
                 k = journal_file_link_entry_item(f, offset, items[i].object_offset);
-                if (k == -E2BIG)
+                if (IN_SET(k, -E2BIG, -ENOSPC))
                         r = k;
                 else if (k < 0)
                         return k;

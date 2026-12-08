@@ -14,6 +14,7 @@
 #include "io-uring-filter.h"
 #include "ioprio-util.h"
 #include "iovec-util.h"
+#include "journal-file.h"
 #include "json-util.h"
 #include "manager.h"
 #include "mountpoint-util.h"
@@ -1044,6 +1045,7 @@ struct TransientExecContextParameters {
         const char *user;
         const char *group;
         char **supplementary_groups;
+        char **log_extra_fields;
         bool io_uring_filter_set;
         bool io_uring_filter_allow_list;
         char **io_uring_filter;
@@ -1123,6 +1125,7 @@ TransientExecContextParameters* transient_exec_context_parameters_free(Transient
 
         strv_free(p->environment);
         strv_free(p->supplementary_groups);
+        strv_free(p->log_extra_fields);
         strv_free(p->io_uring_filter);
         transient_set_credential_array_free(p->set_credentials, p->n_set_credentials);
         transient_set_credential_array_free(p->set_credentials_encrypted, p->n_set_credentials_encrypted);
@@ -1143,7 +1146,10 @@ static int dispatch_transient_io_uring_filter(const char *name, sd_json_variant 
         const char *bad_field = NULL;
         int r;
 
-        r = sd_json_dispatch_full(variant, dispatch, /* bad= */ NULL, flags, p, &bad_field);
+        if (sd_json_variant_is_null(variant))
+                return 0;
+
+        r = sd_json_dispatch_full(variant, dispatch, /* bad= */ NULL, /* flags= */ 0, p, &bad_field);
         if (r < 0) {
                 if (bad_field)
                         varlink_propagate_bad_field(bad_field, /* child_bad_field= */ NULL, &p->bad_field);
@@ -1163,9 +1169,9 @@ static int dispatch_transient_io_uring_filter(const char *name, sd_json_variant 
 
 static int dispatch_transient_working_directory(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
         static const sd_json_dispatch_field dispatch[] = {
-                { "path",      SD_JSON_VARIANT_STRING,  sd_json_dispatch_string,  offsetof(TransientWorkingDirectory, path),       0 },
-                { "home",      SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(TransientWorkingDirectory, home),       0 },
-                { "missingOK", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(TransientWorkingDirectory, missing_ok), 0 },
+                { "path",      SD_JSON_VARIANT_STRING,  sd_json_dispatch_string,  offsetof(TransientWorkingDirectory, path),       SD_JSON_NULLABLE },
+                { "home",      SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(TransientWorkingDirectory, home),       SD_JSON_NULLABLE },
+                { "missingOK", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(TransientWorkingDirectory, missing_ok), SD_JSON_NULLABLE },
                 {}
         };
 
@@ -1174,7 +1180,10 @@ static int dispatch_transient_working_directory(const char *name, sd_json_varian
         const char *bad_field = NULL;
         int r;
 
-        r = sd_json_dispatch_full(variant, dispatch, /* bad= */ NULL, flags, wd, &bad_field);
+        if (sd_json_variant_is_null(variant))
+                return 0;
+
+        r = sd_json_dispatch_full(variant, dispatch, /* bad= */ NULL, /* flags= */ 0, wd, &bad_field);
         if (r < 0) {
                 if (bad_field)
                         varlink_propagate_bad_field(bad_field, /* child_bad_field= */ NULL, &p->bad_field);
@@ -1323,6 +1332,46 @@ static int apply_exec_environment(Unit *u, ExecContext *c, TransientExecContextP
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
                                        r == -E2BIG ? "Too many environment assignments." : "Invalid Environment list.");
         return r;
+}
+
+static int apply_exec_log_extra_fields(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        assert(c);
+        assert(p);
+
+        if (!p->log_extra_fields)
+                return 0;
+
+        size_t n = strv_length(p->log_extra_fields);
+        if (n == 0) {
+                exec_context_free_log_extra_fields(c);
+                unit_write_setting(u, UNIT_RUNTIME|UNIT_PRIVATE, "LogExtraFields", "LogExtraFields=");
+                return 0;
+        }
+        if (n > LOG_EXTRA_FIELDS_MAX || c->n_log_extra_fields > LOG_EXTRA_FIELDS_MAX - n)
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Too many extra log fields.");
+
+        STRV_FOREACH(field, p->log_extra_fields)
+                if (!journal_field_and_data_valid(*field, SIZE_MAX, /* allow_protected= */ false))
+                        return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid extra log field: %s", *field);
+
+        if (!GREEDY_REALLOC(c->log_extra_fields, c->n_log_extra_fields + n))
+                return -ENOMEM;
+
+        STRV_FOREACH(field, p->log_extra_fields) {
+                _cleanup_free_ char *quoted = unit_concat_strv(STRV_MAKE(*field), UNIT_ESCAPE_SPECIFIERS|UNIT_ESCAPE_C);
+                if (!quoted)
+                        return -ENOMEM;
+
+                unit_write_settingf(u, UNIT_RUNTIME|UNIT_PRIVATE, "LogExtraFields", "LogExtraFields=%s", quoted);
+        }
+
+        STRV_FOREACH(field, p->log_extra_fields) {
+                char *value = TAKE_PTR(*field);
+
+                c->log_extra_fields[c->n_log_extra_fields++] = IOVEC_MAKE_STRING(value);
+        }
+
+        return 0;
 }
 
 static int apply_exec_nice(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
@@ -1593,11 +1642,11 @@ typedef struct TransientExecProperty {
 /* Preserve [] so apply can distinguish an explicit reset from an absent setting. */
 #define EXEC_PROPERTY_STRV(json, field)                                                 \
         { json, SD_JSON_VARIANT_ARRAY, varlink_dispatch_strv_preserve_empty,            \
-          offsetof(TransientExecContextParameters, field), SD_JSON_NULLABLE, apply_exec_##field }
+          offsetof(TransientExecContextParameters, field), 0, apply_exec_##field }
 
 /* Settable dispatchers update both the value and its _set flag in the parameter structure. */
 #define EXEC_PROPERTY_SETTABLE_FULL(json, type, dispatch_fn, apply_fn)                  \
-        { json, type, dispatch_fn, 0, SD_JSON_NULLABLE, apply_fn }
+        { json, type, dispatch_fn, 0, 0, apply_fn }
 
 #define EXEC_PROPERTY_SETTABLE(json, field, type) \
         EXEC_PROPERTY_SETTABLE_FULL(json, type, varlink_dispatch_settable_##field, apply_exec_##field)
@@ -1654,6 +1703,7 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_ENUM         ("StandardInput",          std_input,  dispatch_exec_input),
         EXEC_PROPERTY_ENUM         ("StandardOutput",         std_output, dispatch_exec_output),
         EXEC_PROPERTY_ENUM         ("StandardError",          std_error,  dispatch_exec_output),
+        EXEC_PROPERTY_STRV         ("LogExtraFields",         log_extra_fields),
         EXEC_PROPERTY_STRING       ("TTYPath",                tty_path),
         EXEC_PROPERTY_SETTABLE_APPLY("SetCredential",          set_credentials,           SD_JSON_VARIANT_ARRAY),
         EXEC_PROPERTY_SETTABLE_APPLY("SetCredentialEncrypted", set_credentials_encrypted, SD_JSON_VARIANT_ARRAY),
@@ -1703,11 +1753,15 @@ int transient_exec_context_dispatch(
         /* Build dispatch table only once, its constant. */
         static sd_json_dispatch_field exec_dispatch[ELEMENTSOF(exec_properties) + 1] = {};
         static bool exec_dispatch_set = false;
-
         const char *bad_field = NULL;
         int r;
 
         assert(ret);
+
+        if (sd_json_variant_is_null(variant)) {
+                *ret = NULL;
+                return 0;
+        }
 
         if (!exec_dispatch_set) {
                 FOREACH_ELEMENT(prop, exec_properties)
@@ -1716,7 +1770,7 @@ int transient_exec_context_dispatch(
                                 .type = prop->json_type,
                                 .callback = prop->dispatch,
                                 .offset = prop->parse_offset,
-                                .flags = prop->json_flags,
+                                .flags = SD_JSON_NULLABLE | prop->json_flags,
                         };
                 exec_dispatch_set = true;
         }

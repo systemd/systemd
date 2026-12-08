@@ -21,8 +21,8 @@ typedef struct CommandDescription {
         const char *names;             /* nulstr with the main command name and potentially aliases */
         const char *abstract;          /* concrete abstract */
         const char *argspec;           /* optional nulstr with specifications of positional args */
-        const char *footer;            /* optional footer to print right above man page links */
-        const char *man_pages;         /* nulstr with man page names */
+        const char *footer;            /* optional footer to print right above the man page link */
+        const char *man_page;          /* optional man page name */
         const char *option_namespace;  /* optional option namespace for this command */
         const char *option_groups;     /* optional nulstr with option groups for this command */
         const PagerFlags *pager_flags; /* optional pointer to the runtime pager flags variable */
@@ -180,7 +180,7 @@ static inline int verb_help_auto(int argc, char **argv, uintptr_t data, void *us
 }
 
 /* Print the help for a single verb: the synopsis, the one-line help as abstract, the options from
- * the verb's option namespace (see VERB_SCOPE_NS*), and the man page links of the command the verb
+ * the verb's option namespace (see VERB_SCOPE_NS*), and the man page link of the command the verb
  * belongs to. The verb is attributed to the closest preceding COMMAND() in the verbs section, so:
  * name must refer to an existing verb owned by such a command (asserted otherwise), verb names
  * must be unique across the whole binary, commands with COMMAND_VERBS_SHARED are not

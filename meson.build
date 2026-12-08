@@ -28,8 +28,8 @@ else
         project_minor_version = '0'
 endif
 
-libsystemd_version = '0.45.0'
-libudev_version = '1.7.15'
+libsystemd_version = '0.46.0'
+libudev_version = '1.7.16'
 
 conf = configuration_data()
 conf.set_quoted('PROJECT_URL', 'https://systemd.io/')
@@ -703,10 +703,6 @@ endif
 
 cpp = ' '.join(cc.cmd_array() + get_option('c_args')) + ' -E'
 
-# new in GCC 10
-have = cc.has_argument('-Wzero-length-bounds')
-conf.set10('HAVE_WARNING_ZERO_LENGTH_BOUNDS', have)
-
 # new in GCC 15
 have = cc.has_argument('-Wzero-as-null-pointer-constant')
 conf.set10('HAVE_WARNING_ZERO_AS_NULL_POINTER_CONSTANT', have)
@@ -787,18 +783,11 @@ ln_s = ln.full_path() + ' -frsT -- "${DESTDIR:-}@0@" "${DESTDIR:-}@1@"'
 # If -Dxxx-path option is found, use that. Otherwise, use the default from the
 # middle column; a full path is used directly, a relative path is converted to
 # /usr/bin/foo or /usr/sbin/foo, depending on whether split-bin is enabled.
-progs = [['quotaon',     'quotaon'                           ],
-         ['quotacheck',  'quotacheck'                        ],
-         ['kmod',        '/usr/bin/kmod'                     ],
-         ['kexec',       'kexec'                             ],
-         ['sulogin',     'sulogin'                           ],
+progs = [['sulogin',     'sulogin'                           ],
          ['swapon',      'swapon'                            ],
          ['swapoff',     'swapoff'                           ],
-         ['agetty',      'agetty'                            ],
          ['mount',       '/usr/bin/mount',                   'MOUNT_PATH'],
          ['umount',      '/usr/bin/umount',                  'UMOUNT_PATH'],
-         ['loadkeys',    '/usr/bin/loadkeys',                'KBD_LOADKEYS'],
-         ['setfont',     '/usr/bin/setfont',                 'KBD_SETFONT'],
          ['nologin',     'nologin'                           ],
          ['sftp-server', '/usr/libexec/openssh/sftp-server', 'SFTP_SERVER'],
         ]
@@ -1796,6 +1785,9 @@ conf.set10('ENABLE_VMSPAWN', feature.allowed())
 feature = get_option('nspawn')
 conf.set10('ENABLE_NSPAWN', feature.allowed())
 
+feature = get_option('ptybroker').disable_auto_if(conf.get('BUILD_MODE_DEVELOPER') == 0)
+conf.set10('ENABLE_PTYBROKER', feature.allowed())
+
 conf.set10('DEFAULT_MOUNTFSD_TRUSTED_DIRECTORIES', get_option('default-mountfsd-trusted-directories'))
 
 conf.set10('ENABLE_BATTERY_CHECK', get_option('battery-check').allowed())
@@ -1953,15 +1945,20 @@ have = get_option('bootloader').require(
 conf.set10('ENABLE_BOOTLOADER', have)
 conf.set_quoted('EFI_MACHINE_TYPE_NAME', efi_arch)
 
-efi_arch_alt = ''
-efi_cpu_family_alt = ''
-if have and efi_arch == 'x64' and cc.links('''
+if (have and efi_arch == 'x64' and
+    get_option('efi-secondary-arch').allowed() and
+    get_option('efi-secondary-arch').require(
+            cc.links('''
                 #include <limits.h>
                 int main(int argc, char *argv[]) {
                         return __builtin_popcount(argc - CHAR_MAX);
-                }''', args : ['-m32', '-march=i686'], name : '32bit build possible')
+                }''', args : ['-m32', '-march=i686'], name : 'ia32 EFI program compiles')
+    ).allowed())
         efi_arch_alt = 'ia32'
         efi_cpu_family_alt = 'x86'
+else
+        efi_arch_alt = ''
+        efi_cpu_family_alt = ''
 endif
 
 want_ukify = get_option('ukify').allowed()
@@ -3074,8 +3071,8 @@ endif
 if install_tests
         install_subdir('mkosi',
                        install_dir : testsdir,
-                       exclude_files : ['mkosi.local.conf', 'mkosi.key', 'mkosi.crt'],
-                       exclude_directories : ['mkosi.local', 'mkosi.tools'])
+                       exclude_files : ['mkosi.local.conf', 'mkosi.key', 'mkosi.crt', 'mkosi.tools.manifest'],
+                       exclude_directories : ['mkosi.local', 'mkosi.packages', 'mkosi.tools'])
 endif
 
 ############################################################
@@ -3549,6 +3546,7 @@ foreach tuple : [
         ['oomd'],
         ['portabled'],
         ['pstore'],
+        ['ptybroker'],
         ['quotacheck'],
         ['randomseed'],
         ['repart'],

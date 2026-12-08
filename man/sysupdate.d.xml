@@ -758,6 +758,17 @@
         resources, as well as inline data that is encoded, must consist of the file and nothing else, other
         such sources are ignored.</para>
 
+        <para>Entries with a <literal>url</literal> field may carry an <literal>httpHeaders</literal> object,
+        listing additional HTTP header fields (e.g. <literal>Authorization</literal>) to send when downloading
+        the URL. These fields are only sent to the origin (i.e. the combination of scheme, host and port) of
+        the URL: if the server redirects to a different origin, the fields are left out of the request to the
+        new location. Entries that list header fields relating to connection management, transfer and
+        content encoding, ranges or caching (such as <literal>Host</literal>, <literal>Range</literal> or
+        <literal>Accept-Encoding</literal>), which are managed by the download logic itself, are
+        ignored. Note that the header fields are part of the manifest, and hence protected by its signature,
+        but not kept confidential: credentials should only be placed in manifests that are not publicly
+        accessible.</para>
+
         <para>The extended attributes in the <literal>user</literal> namespace listed in the
         <literal>extendedAttributes</literal> field of a file object of a UAPI.16 manifest are applied to the
         file or directory created when installing it. This is done on a best-effort basis: if the file system
@@ -874,7 +885,16 @@
 
         <para>The extended attributes are taken from the <literal>extendedAttributes</literal> field of the
         file objects in UAPI.16 manifests (see <varname>ManifestFormat=</varname>), as well as from the files
-        and directories in the file system, for local sources. When an instance is installed from a source
+        and directories in the file system, for local sources. Note that
+        <citerefentry><refentrytitle>systemd-manifest</refentrytitle><manvolnum>1</manvolnum></citerefentry>
+        and <command>systemd-dissect --uapi16</command> do not
+        include extended attributes in generated manifests by default, hence use
+        <command>systemd-manifest make --field=+user-xattr</command> to generate manifests that carry
+        them. The partition table manifest generated with <command>systemd-repart --manifest-gpt=</command>
+        (which is the one suitable for consumption by <command>systemd-sysupdate</command>) always carries
+        the extended attributes set with <option>--match-xattr-image-id=</option> and related options of
+        <citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+        regardless of <option>--manifest-fields=</option>. When an instance is installed from a source
         with a UAPI.16 manifest, the <literal>user</literal> extended attributes listed in the manifest are
         applied to the file or directory created (see <varname>ManifestFormat=</varname> above), hence the
         restrictions are retained. Installed instances are checked only if <varname>MatchXAttr=</varname> is

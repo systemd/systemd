@@ -415,6 +415,7 @@ int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         { EFI_LOADER_FEATURE_FACTORY_RESET_VARIABLES, "Loader erases EFI variables on request"  },
                         { EFI_LOADER_FEATURE_FIRMWARE_UPDATE,         "Support for installing fwupd updates"    },
                         { EFI_LOADER_FEATURE_ENTRY_ADDONS,            "Loader passes entry addons to stub"      },
+                        { EFI_LOADER_FEATURE_TYPE1_EFI_NEXT_BOOT,     "Support Type #1 efi-next-boot field"     },
                 };
                 static const struct {
                         uint64_t flag;
@@ -434,6 +435,7 @@ int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         { EFI_STUB_FEATURE_MULTI_PROFILE_UKI,         "Stub understands profile selector"                           },
                         { EFI_STUB_FEATURE_SMBIOS_MEASURED,           "Stub measures SMBIOS information"                            },
                         { EFI_STUB_FEATURE_ENTRY_ADDONS,              "Pick up addons passed by loader for entry"                   },
+                        { EFI_STUB_FEATURE_TOFU_ADDONS,               "Trusts unsigned addons on first use"                         },
                 };
                 _cleanup_free_ char *fw_type = NULL, *fw_info = NULL, *loader = NULL, *loader_path = NULL, *stub = NULL, *stub_path = NULL,
                         *current_entry = NULL, *oneshot_entry = NULL, *preferred_entry = NULL, *default_entry = NULL, *sysfail_entry = NULL,

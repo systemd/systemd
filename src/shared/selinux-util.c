@@ -341,10 +341,8 @@ void mac_selinux_maybe_reload(void) {
          * Relevant libselinux commit: https://github.com/SELinuxProject/selinux/commit/05bdc03130d741e53e1fb45a958d0a2c184be503
          * Debian Bullseye is going to ship libselinux 3.1, so stay compatible for backports. */
         policyload = sym_selinux_status_policyload();
-        if (policyload < 0) {
-                log_debug_errno(errno, "Failed to get SELinux policyload from status page: %m");
-                return;
-        }
+        if (policyload < 0)
+                return (void) log_debug_errno(errno, "Failed to get SELinux policyload from status page: %m");
 
         if (policyload != last_policyload) {
                 mac_selinux_reload(policyload);
@@ -548,25 +546,6 @@ int mac_selinux_fix_full(
 #else
         return 0;
 #endif
-}
-
-int mac_selinux_apply(const char *path, const char *label) {
-
-        assert(path);
-
-#if HAVE_SELINUX
-        int r;
-
-        r = selinux_init(/* force= */ false);
-        if (r <= 0)
-                return r;
-
-        assert(label);
-
-        if (sym_setfilecon_raw(path, label) < 0)
-                return log_selinux_enforcing_errno(errno, "Failed to set SELinux security context %s on path %s: %m", label, path);
-#endif
-        return 0;
 }
 
 int mac_selinux_apply_fd(int fd, const char *path, const char *label) {

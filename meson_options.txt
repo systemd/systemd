@@ -52,17 +52,17 @@ option('build-static', type : 'boolean', value : false,
        description : 'build static versions of supported binaries')
 
 # Paths to programs
-option('agetty-path', type : 'string', description : 'path to agetty')
-option('kexec-path', type : 'string', description : 'path to kexec')
-option('kmod-path', type : 'string', description : 'path to kmod')
-option('loadkeys-path', type : 'string', description : 'path to loadkeys')
+option('agetty-path', type : 'string', deprecated : true, description : 'unused, agetty is looked up at runtime')
+option('kexec-path', type : 'string', deprecated : true, description : 'unused, kexec is looked up at runtime')
+option('kmod-path', type : 'string', deprecated : true, description : 'unused, kmod is looked up at runtime')
+option('loadkeys-path', type : 'string', deprecated : true, description : 'unused, loadkeys is looked up at runtime')
 option('localegen-path', type : 'string', value : '',
        description : 'absolute path to the locale-gen binary in case the system is using locale-gen')
 option('mount-path', type : 'string', description : 'path to mount')
 option('nologin-path', type : 'string', description : 'path to nologin')
-option('quotacheck-path', type : 'string', description : 'path to quotacheck')
-option('quotaon-path', type : 'string', description : 'path to quotaon')
-option('setfont-path', type : 'string', description : 'path to setfont')
+option('quotacheck-path', type : 'string', deprecated : true, description : 'unused, quotacheck is looked up at runtime')
+option('quotaon-path', type : 'string', deprecated : true, description : 'unused, quotaon is looked up at runtime')
+option('setfont-path', type : 'string', deprecated : true, description : 'unused, setfont is looked up at runtime')
 option('sftp-server-path', type : 'string', description : 'path to the SFTP server binary')
 option('sulogin-path', type : 'string', description : 'path to sulogin')
 option('swapoff-path', type : 'string', description : 'path to swapoff')
@@ -157,7 +157,7 @@ option('user-path', type : 'string',
        description : '$PATH to use for user sessions')
 option('www-target', type : 'string',
        description : 'the address and dir to upload docs too',
-       value : 'www.freedesktop.org:/srv/www.freedesktop.org/www/software/systemd')
+       value : 'annarchy.freedesktop.org:/srv/www.freedesktop.org/www/software/systemd')
 
 # Enablement and installation of components
 option('analyze', type: 'boolean', value: true,
@@ -238,6 +238,8 @@ option('portabled', type : 'boolean',
        description : 'install the systemd-portabled stack')
 option('pstore', type : 'boolean',
        description : 'install the pstore archival tool')
+option('ptybroker', type : 'feature',
+       description : 'install systemd-ptybroker and associated files')
 option('quotacheck', type : 'boolean',
        description : 'support for the quotacheck tools')
 option('randomseed', type : 'boolean',
@@ -589,6 +591,8 @@ option('sbat-distro-version', type : 'string',
        description : 'SBAT distribution package version, e.g. 248-7.fc34')
 option('sbat-distro-url', type : 'string',
        description : 'SBAT distribution URL, e.g. https://src.fedoraproject.org/rpms/systemd')
+option('efi-secondary-arch', type : 'feature',
+       description : 'Build for secondary EFI architecture too')
 option('efi-color-normal', type : 'string', value : 'lightgray,black',
        description : 'general boot loader color in "foreground,background" form, see constants from eficon.h')
 option('efi-color-entry', type : 'string', value : 'lightgray,black',
@@ -597,10 +601,12 @@ option('efi-color-highlight', type : 'string', value : 'black,lightgray',
        description : 'boot loader color for selected entries')
 option('efi-color-edit', type : 'string', value : 'black,lightgray',
        description : 'boot loader color for option line edit')
-option('efi-stub-extra-sections', type : 'integer', value : 120,
+option('efi-stub-extra-sections', type : 'integer', value : 512,
        description : 'minimum number of sections to keep free in stub PE header')
 option('efi-addon-extra-sections', type : 'integer', value : 15,
        description : 'minimum number of sections to keep free in addon PE header')
+option('efi-coverage', type : 'boolean', value : false,
+       description : 'gcov instrumentation for the EFI binaries, the .gcda files are written to the ESP at exit')
 
 option('bashcompletiondir', type : 'string',
        description : 'directory for bash completion scripts ["no" disables]')

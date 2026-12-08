@@ -22,8 +22,10 @@
 #include "login-util.h"
 #include "parse-util.h"
 #include "path-util.h"
+#include "pidfd-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "runtime-scope.h"
 #include "set.h"
 #include "special.h"
 #include "stat-util.h"
@@ -594,6 +596,19 @@ int cg_pidref_get_path(const PidRef *pidref, char **ret_path) {
         return 0;
 }
 
+int cg_pidref_get_cgroupid(const PidRef *pidref, uint64_t *ret) {
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        if (pidref->fd < 0)
+                return -ENOMEDIUM;
+
+        /* Cgroup ID lookup via pidfd is supported since Linux 6.13. */
+        return pidfd_get_cgroupid(pidref->fd, ret);
+}
+
 int cg_is_empty(const char *path) {
         _cleanup_free_ char *t = NULL;
         int r;
@@ -1060,6 +1075,10 @@ static const char* skip_user_prefix(const char *path) {
 
         /* Alternatively skip the user session if it is in the path... */
         return skip_session(e);
+}
+
+RuntimeScope cg_path_runtime_scope(const char *path) {
+        return skip_user_prefix(path) ? RUNTIME_SCOPE_USER : RUNTIME_SCOPE_SYSTEM;
 }
 
 int cg_path_get_user_unit_full(const char *path, char **ret_unit, char **ret_subgroup) {

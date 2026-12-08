@@ -14,6 +14,8 @@ typedef enum SocketAddressBindIPv6Only {
 DECLARE_STRING_TABLE_LOOKUP(socket_address_bind_ipv6_only, SocketAddressBindIPv6Only);
 DECLARE_STRING_TABLE_LOOKUP_FROM_STRING(socket_address_bind_ipv6_only_or_bool, SocketAddressBindIPv6Only);
 
+int socket_bind_unix_path_label(int fd, const char *path, mode_t directory_mode, mode_t socket_mode);
+
 int socket_address_listen(
                 const SocketAddress *a,
                 int flags,

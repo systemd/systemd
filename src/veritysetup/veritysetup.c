@@ -42,6 +42,7 @@ static struct iovec arg_root_hash_signature = {};
 static bool arg_root_hash_signature_auto = false;
 static bool arg_root_hash_signature_required = false;
 static char *arg_tpm2_measure_nvpcr = NULL;
+static bool arg_tpm2_measure_nvpcr_set = false;
 
 STATIC_DESTRUCTOR_REGISTER(arg_hash, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_salt, freep);
@@ -285,6 +286,10 @@ static int parse_options(const char *options) {
                         r = isempty(val) ? 0 : parse_boolean(val);
                         if (r == 0) {
                                 arg_tpm2_measure_nvpcr = mfree(arg_tpm2_measure_nvpcr);
+                                /* Flag measurement as explicitly disabled so as not to fall back to
+                                 * measuring by default on =no. */
+                                arg_tpm2_measure_nvpcr_set = true;
+
                                 continue;
                         }
                         if (r > 0)
@@ -296,6 +301,8 @@ static int parse_options(const char *options) {
 
                         if (free_and_strdup(&arg_tpm2_measure_nvpcr, val) < 0)
                                 return log_oom();
+
+                        arg_tpm2_measure_nvpcr_set = true;
                 } else
                         log_warning("Encountered unknown option '%s', ignoring.", word);
         }
@@ -306,7 +313,7 @@ static int parse_options(const char *options) {
 COMMAND(
         "systemd-veritysetup\0",
         "Attach or detach a verity-protected block device.",
-        .man_pages = "systemd-veritysetup@.service(8)\0",
+        .man_page = "systemd-veritysetup@.service(8)",
         .option_namespace = "common",
 );
 
@@ -335,6 +342,16 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 r = parse_options(options);
                 if (r < 0)
                         return log_error_errno(r, "Failed to parse options: %m");
+        }
+
+        /* The service can start again after the initrd activated the volume. The data device might lack
+         * the udev properties for root-hash-signature=auto then. root-hash-signature-required=yes would
+         * then refuse a volume that is already active. We check for an active volume before we look at
+         * the data device. */
+        status = sym_crypt_status(/* cd= */ NULL, volume);
+        if (IN_SET(status, CRYPT_ACTIVE, CRYPT_BUSY)) {
+                log_info("Volume %s already active.", volume);
+                return 0;
         }
 
         if (empty_or_dash(root_hash) || streq_ptr(root_hash, "auto"))
@@ -386,12 +403,6 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 return log_error_errno(r, "Failed to open verity device %s: %m", verity_device);
 
         cryptsetup_enable_logging(cd);
-
-        status = sym_crypt_status(cd, volume);
-        if (IN_SET(status, CRYPT_ACTIVE, CRYPT_BUSY)) {
-                log_info("Volume %s already active.", volume);
-                return 0;
-        }
 
         if (arg_superblock) {
                 p = (struct crypt_params_verity) {
@@ -464,10 +475,12 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                         return log_error_errno(r, "Failed to set up verity device '%s': %m", volume);
         }
 
-        (void) pcrextend_verity_now(
-                        volume,
-                        &IOVEC_MAKE(rh, rh_size),
-                        signature_validated ? &arg_root_hash_signature : NULL);
+        if (!arg_tpm2_measure_nvpcr_set || arg_tpm2_measure_nvpcr)
+                (void) pcrextend_verity_now(
+                                arg_tpm2_measure_nvpcr ?: "verity",
+                                volume,
+                                &IOVEC_MAKE(rh, rh_size),
+                                signature_validated ? &arg_root_hash_signature : NULL);
 
         return 0;
 }

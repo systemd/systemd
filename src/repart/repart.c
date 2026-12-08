@@ -20,6 +20,7 @@
 #include "blockdev-util.h"
 #include "btrfs-util.h"
 #include "build.h"
+#include "capability-util.h"
 #include "chase.h"
 #include "chattr-util.h"
 #include "conf-files.h"
@@ -52,6 +53,7 @@
 #include "io-util.h"
 #include "iso9660.h"
 #include "json-util.h"
+#include "libfido2-util.h"      /* IWYU pragma: keep */
 #include "libmount-util.h"
 #include "list.h"
 #include "loop-util.h"
@@ -274,7 +276,7 @@ COMMAND(
         "systemd-repart\0",
         "Grow and add partitions to a partition table, and generate disk images (DDIs).",
         .argspec = "[DEVICE]\0",
-        .man_pages = "systemd-repart(8)\0",
+        .man_page = "systemd-repart(8)",
         .pager_flags = &arg_pager_flags,
 );
 
@@ -525,6 +527,7 @@ typedef struct Partition {
 
         uint64_t partno;
         uint64_t offset;
+        uint64_t fixed_offset; /* UINT64_MAX = auto-placed */
 
         struct fdisk_partition *current_partition;
         struct fdisk_partition *new_partition;
@@ -547,6 +550,7 @@ typedef struct Partition {
         char **exclude_files_source;
         char **exclude_files_target;
         char **make_directories;
+        char **make_mount_nodes;
         char **make_symlinks;
         OrderedHashmap *subvolumes;
         char *default_subvolume;
@@ -613,6 +617,7 @@ typedef struct Partition {
 
 struct FreeArea {
         Partition *after;
+        uint64_t begin; /* Where the area starts, only used if 'after' is NULL */
         uint64_t size;
         uint64_t allocated;
 };
@@ -626,7 +631,7 @@ struct Context {
         FreeArea **free_areas;
         size_t n_free_areas;
 
-        uint64_t start, end, total;
+        uint64_t end, total;
 
         struct fdisk_context *fdisk_context;
         int fdisk_context_fd;
@@ -845,6 +850,7 @@ static Partition *partition_new(Context *c) {
                 .padding_max = UINT64_MAX,
                 .partno = UINT64_MAX,
                 .offset = UINT64_MAX,
+                .fixed_offset = UINT64_MAX,
                 .copy_blocks_fd = -EBADF,
                 .manifest_fd = -EBADF,
                 .copy_blocks_offset = UINT64_MAX,
@@ -916,6 +922,7 @@ static Partition* partition_free(Partition *p) {
         strv_free(p->exclude_files_source);
         strv_free(p->exclude_files_target);
         strv_free(p->make_directories);
+        strv_free(p->make_mount_nodes);
         strv_free(p->make_symlinks);
         ordered_hashmap_free(p->subvolumes);
         free(p->default_subvolume);
@@ -973,6 +980,7 @@ static void partition_foreignize(Partition *p) {
         p->exclude_files_source = strv_free(p->exclude_files_source);
         p->exclude_files_target = strv_free(p->exclude_files_target);
         p->make_directories = strv_free(p->make_directories);
+        p->make_mount_nodes = strv_free(p->make_mount_nodes);
         p->make_symlinks = strv_free(p->make_symlinks);
         p->subvolumes = ordered_hashmap_free(p->subvolumes);
         p->default_subvolume = mfree(p->default_subvolume);
@@ -1067,7 +1075,6 @@ static Context* context_new(
 
         *context = (Context) {
                 .definitions = TAKE_PTR(d),
-                .start = UINT64_MAX,
                 .end = UINT64_MAX,
                 .total = UINT64_MAX,
                 .seed = seed,
@@ -1154,6 +1161,7 @@ static void context_disarm_auto_removal(Context *context) {
 
 static int context_add_free_area(
                 Context *context,
+                uint64_t begin,
                 uint64_t size,
                 Partition *after) {
 
@@ -1161,6 +1169,7 @@ static int context_add_free_area(
 
         assert(context);
         assert(!after || !after->padding_area);
+        assert(after || begin != UINT64_MAX);
 
         if (!GREEDY_REALLOC(context->free_areas, context->n_free_areas + 1))
                 return -ENOMEM;
@@ -1172,6 +1181,7 @@ static int context_add_free_area(
         *a = (FreeArea) {
                 .size = size,
                 .after = after,
+                .begin = begin,
         };
 
         context->free_areas[context->n_free_areas++] = a;
@@ -1389,6 +1399,17 @@ static uint64_t partition_min_size_with_padding(const Context *context, const Pa
                 return round_up_size(p->offset + sz, context->grain_size) - p->offset;
         }
 
+        if (p->fixed_offset != UINT64_MAX) {
+                /* New partitions with a fixed offset are not necessarily aligned either, so do the same.
+                 * If the end doesn't fit into 64 bits, the partition can't fit anywhere, hence say so by
+                 * returning the maximum. */
+                uint64_t end;
+                if (!ADD_SAFE(&end, p->fixed_offset, sz) || end > UINT64_MAX - context->grain_size)
+                        return UINT64_MAX;
+
+                return round_up_size(end, context->grain_size) - p->fixed_offset;
+        }
+
         /* If this is a new partition we'll place it aligned, hence we just need to round up the required size here */
         return round_up_size(sz, context->grain_size);
 }
@@ -1486,6 +1507,22 @@ static bool context_allocate_partitions(Context *context, uint64_t *ret_largest_
                     free_area_min_end(context, context->free_areas[i]))
                         return false;
 
+        /* Partitions with a fixed offset have no freedom in where they are placed, hence allocate them
+         * first, from the free area that was set up for them when loading the partition table. */
+        LIST_FOREACH(partitions, p, context->partitions) {
+                if (p->fixed_offset == UINT64_MAX || p->dropped || PARTITION_IS_FOREIGN(p) ||
+                    PARTITION_SUPPRESSED(p) || PARTITION_EXISTS(p))
+                        continue;
+
+                assert(p->allocated_to_area);
+
+                uint64_t required = partition_min_size_with_padding(context, p);
+                if (free_area_available_for_new_partitions(context, p->allocated_to_area) < required)
+                        return false;
+
+                p->allocated_to_area->allocated += required;
+        }
+
         /* A simple first-fit algorithm. We return true if we can fit the partitions in, otherwise false. */
         LIST_FOREACH(partitions, p, context->partitions) {
                 bool fits = false;
@@ -1500,11 +1537,20 @@ static bool context_allocate_partitions(Context *context, uint64_t *ret_largest_
 
                 /* For existing partitions, we should verify that they'll actually fit */
                 if (PARTITION_EXISTS(p)) {
-                        if (p->current_size + p->current_padding < required)
+                        /* The padding after a partition is measured from the grain-aligned end of the partition,
+                         * i.e. it does not include the space between the actual end of the partition and the next
+                         * grain boundary, if the partition isn't aligned. Take that into account, so that we
+                         * don't refuse partitions that are already as large as they need to be. */
+                        assert(p->offset != UINT64_MAX);
+                        if (round_up_size(p->offset + p->current_size, context->grain_size) - p->offset + p->current_padding < required)
                                 return false; /* 😢 We won't be able to grow to the required min size! */
 
                         continue;
                 }
+
+                /* Fixed-offset partitions were already allocated above */
+                if (p->fixed_offset != UINT64_MAX)
+                        continue;
 
                 /* For new partitions, see if there's a free area big enough */
                 for (size_t i = 0; i < context->n_free_areas; i++) {
@@ -1917,10 +1963,13 @@ static void context_place_partitions(Context *context) {
                         assert(a->after->new_padding != UINT64_MAX);
 
                         start = a->after->offset + a->after->new_size + a->after->new_padding;
+                        start = round_up_size(start, context->grain_size);
                 } else
-                        start = context->start;
+                        /* Areas not following a partition start at an explicit offset. For areas that
+                         * hold a fixed-offset partition this is exactly the offset of that partition,
+                         * which is placed first, hence don't round. */
+                        start = a->begin;
 
-                start = round_up_size(start, context->grain_size);
                 left = a->size;
 
                 LIST_FOREACH(partitions, p, context->partitions) {
@@ -1928,6 +1977,8 @@ static void context_place_partitions(Context *context) {
 
                         if (p->allocated_to_area != a)
                                 continue;
+
+                        assert(p->fixed_offset == UINT64_MAX || p->fixed_offset == start);
 
                         p->offset = start;
                         p->partno = find_unused_partno(context, p);
@@ -2127,6 +2178,42 @@ static int config_parse_size4096(
                 log_syntax(unit, LOG_NOTICE, filename, line, r, "Rounded %s= size %" PRIu64 " %s %" PRIu64 ", a multiple of 4096.",
                            lvalue, parsed, glyph(GLYPH_ARROW_RIGHT), *sz);
 
+        return 0;
+}
+
+static int config_parse_offset_bytes(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        uint64_t *offset = ASSERT_PTR(data), parsed;
+        int r;
+
+        assert(rvalue);
+
+        /* An empty assignment resets the offset back to the auto-placed default. */
+        if (isempty(rvalue)) {
+                *offset = UINT64_MAX;
+                return 0;
+        }
+
+        r = parse_size(rvalue, 1024, &parsed);
+        if (r < 0)
+                return log_syntax(unit, LOG_ERR, filename, line, r,
+                                  "Failed to parse offset value: %s", rvalue);
+
+        if (parsed == 0)
+                return log_syntax(unit, LOG_ERR, filename, line, SYNTHETIC_ERRNO(EINVAL),
+                                  "%s= must not be zero.", lvalue);
+
+        *offset = parsed;
         return 0;
 }
 
@@ -2466,7 +2553,7 @@ static int config_parse_make_dirs(
                 r = specifier_printf(word, PATH_MAX-1, system_and_tmp_specifier_table, arg_root, /* userdata= */ NULL, &d);
                 if (r < 0) {
                         log_syntax(unit, LOG_WARNING, filename, line, r,
-                                   "Failed to expand specifiers in MakeDirectories= parameter, ignoring: %s", word);
+                                   "Failed to expand specifiers in %s= parameter, ignoring: %s", lvalue, word);
                         continue;
                 }
 
@@ -3123,6 +3210,7 @@ static bool partition_needs_populate(const Partition *p) {
 
         return p->n_copy_files > 0 ||
                 !strv_isempty(p->make_directories) ||
+                !strv_isempty(p->make_mount_nodes) ||
                 !strv_isempty(p->make_symlinks) ||
                 partition_add_validatefs(p) ||
                 (p->suppressing_supplement && partition_needs_populate(p->supplemented_by));
@@ -3210,6 +3298,7 @@ static int partition_read_definition(
                 { "Partition", "SizeMaxBytes",             config_parse_size4096,         -1,                                  &p->size_max                },
                 { "Partition", "PaddingMinBytes",          config_parse_size4096,          1,                                  &p->padding_min             },
                 { "Partition", "PaddingMaxBytes",          config_parse_size4096,         -1,                                  &p->padding_max             },
+                { "Partition", "FixedOffsetBytes",         config_parse_offset_bytes,      0,                                  &p->fixed_offset            },
                 { "Partition", "FactoryReset",             config_parse_bool,              0,                                  &p->factory_reset           },
                 { "Partition", "CopyBlocks",               config_parse_copy_blocks,       0,                                  p                           },
                 { "Partition", "Format",                   config_parse_fstype,            0,                                  &p->format                  },
@@ -3217,6 +3306,7 @@ static int partition_read_definition(
                 { "Partition", "ExcludeFiles",             config_parse_exclude_files,     0,                                  &p->exclude_files_source    },
                 { "Partition", "ExcludeFilesTarget",       config_parse_exclude_files,     0,                                  &p->exclude_files_target    },
                 { "Partition", "MakeDirectories",          config_parse_make_dirs,         0,                                  &p->make_directories        },
+                { "Partition", "MakeMountNodes",            config_parse_make_dirs,         0,                                  &p->make_mount_nodes        },
                 { "Partition", "MakeSymlinks",             config_parse_make_symlinks,     0,                                  &p->make_symlinks           },
                 { "Partition", "Encrypt",                  config_parse_encrypt,           0,                                  &p->encrypt                 },
                 { "Partition", "Verity",                   config_parse_verity,            0,                                  &p->verity                  },
@@ -3295,13 +3385,25 @@ static int partition_read_definition(
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
                                   "Type= not defined, refusing.");
 
+        STRV_FOREACH(a, p->make_mount_nodes) {
+                if (empty_or_root(*a))
+                        return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
+                                          "MakeMountNodes= may not be used for the root directory, refusing.");
+
+                /* A mount node must be empty, hence refuse mount nodes below other mount nodes */
+                STRV_FOREACH(b, p->make_mount_nodes)
+                        if (a != b && path_startswith(*a, *b))
+                                return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
+                                                  "MakeMountNodes= path '%s' is located below '%s', refusing.", *a, *b);
+        }
+
         if ((p->copy_blocks_path || p->copy_blocks_auto) && (p->format || partition_needs_populate(p)))
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
-                                  "Format=/CopyFiles=/MakeDirectories=/MakeSymlinks= and CopyBlocks= cannot be combined, refusing.");
+                                  "Format=/CopyFiles=/MakeDirectories=/MakeMountNodes=/MakeSymlinks= and CopyBlocks= cannot be combined, refusing.");
 
         if (p->block_device_replace && (p->format || partition_needs_populate(p)))
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
-                                  "Format=/CopyFiles=/MakeDirectories=/MakeSymlinks= and BlockDeviceReplace= cannot be combined, refusing.");
+                                  "Format=/CopyFiles=/MakeDirectories=/MakeMountNodes=/MakeSymlinks= and BlockDeviceReplace= cannot be combined, refusing.");
 
         if ((p->copy_blocks_path || p->copy_blocks_auto) && p->block_device_replace)
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
@@ -3310,6 +3412,14 @@ static int partition_read_definition(
         if (p->block_device_replace && arg_offline == 1)
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
                                   "BlockDeviceReplace= is incompatible with --offline=yes, refusing.");
+
+        if (p->fixed_offset != UINT64_MAX && p->priority != 0)
+                return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
+                                  "FixedOffsetBytes= and Priority= cannot be combined, refusing.");
+
+        if (p->fixed_offset != UINT64_MAX && p->supplement_for_name)
+                return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
+                                  "FixedOffsetBytes= and SupplementFor= cannot be combined, refusing.");
 
         if (p->volume_name && !filename_is_valid(p->volume_name))
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
@@ -3329,7 +3439,7 @@ static int partition_read_definition(
 
         if (partition_needs_populate(p) && streq_ptr(p->format, "swap"))
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
-                                  "Format=swap and CopyFiles=/MakeDirectories=/MakeSymlinks= cannot be combined, refusing.");
+                                  "Format=swap and CopyFiles=/MakeDirectories=/MakeMountNodes=/MakeSymlinks= cannot be combined, refusing.");
 
         if (!p->format) {
                 const char *format = NULL;
@@ -3374,7 +3484,7 @@ static int partition_read_definition(
 
         if (partition_needs_populate(p) && !mkfs_supports_root_option(p->format) && geteuid() != 0)
                 return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EPERM),
-                                  "Need to be root to populate %s filesystems with CopyFiles=/MakeDirectories=/MakeSymlinks=.",
+                                  "Need to be root to populate %s filesystems with CopyFiles=/MakeDirectories=/MakeMountNodes=/MakeSymlinks=.",
                                   p->format);
 
         if (p->format && fstype_is_ro(p->format) && !partition_needs_populate(p))
@@ -3400,7 +3510,7 @@ static int partition_read_definition(
         if (IN_SET(p->verity, VERITY_HASH, VERITY_SIG)) {
                 if (p->format || partition_needs_populate(p))
                         return log_syntax(NULL, LOG_ERR, path, 1, SYNTHETIC_ERRNO(EINVAL),
-                                          "CopyFiles=/Format=/MakeDirectories=/MakeSymlinks= cannot be used with Verity=%s.",
+                                          "CopyFiles=/Format=/MakeDirectories=/MakeMountNodes=/MakeSymlinks= cannot be used with Verity=%s.",
                                           verity_mode_to_string(p->verity));
 
                 /* Later we check that the same CopyBlocks= type (auto vs path) is used for the entire verity set.
@@ -3982,6 +4092,10 @@ static int context_read_definitions(Context *context) {
                         return log_syntax(NULL, LOG_ERR, p->definition_path, 1, SYNTHETIC_ERRNO(EINVAL),
                                           "SupplementFor= target uses CopyBlocks=/Encrypt=/Verity=");
 
+                if (tgt->fixed_offset != UINT64_MAX)
+                        return log_syntax(NULL, LOG_ERR, p->definition_path, 1, SYNTHETIC_ERRNO(EINVAL),
+                                          "SupplementFor= target uses FixedOffsetBytes=, refusing.");
+
                 if (!check_cross_def_ranges_valid(p->size_min, p->size_max, tgt->size_min, tgt->size_max))
                         return log_syntax(NULL, LOG_ERR, p->definition_path, 1, SYNTHETIC_ERRNO(EINVAL),
                                           "SizeMinBytes= larger than SizeMaxBytes= when merged with SupplementFor= target.");
@@ -4039,6 +4153,116 @@ static int context_open_mode(Context *context) {
         return ASSERT_PTR(context)->dry_run ? O_RDONLY : O_RDWR;
 }
 
+static int context_scan_fixed_partitions(
+                Context *context,
+                unsigned long secsz,
+                uint64_t *ret_fixed_region_begin) {
+
+        uint64_t fixed_region_begin = UINT64_MAX;
+
+        assert(context);
+        assert(ret_fixed_region_begin);
+
+        LIST_FOREACH(partitions, p, context->partitions) {
+                if (p->fixed_offset == UINT64_MAX)
+                        continue;
+                if (p->dropped || PARTITION_IS_FOREIGN(p) || PARTITION_SUPPRESSED(p))
+                        continue;
+
+                if (p->fixed_offset % secsz != 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "FixedOffsetBytes= value %" PRIu64 " for partition %s is not a "
+                                               "multiple of the sector size %lu, refusing.",
+                                               p->fixed_offset, p->definition_path, secsz);
+
+                fixed_region_begin = MIN(fixed_region_begin, p->fixed_offset);
+        }
+
+        *ret_fixed_region_begin = fixed_region_begin;
+        return 0;
+}
+
+static int partition_compare_fixed_offset(Partition *const *a, Partition *const *b) {
+        assert(a);
+        assert(b);
+
+        return CMP((*a)->fixed_offset, (*b)->fixed_offset);
+}
+
+static int context_add_initial_free_areas(
+                Context *context,
+                uint64_t first_lba,
+                uint64_t end,
+                uint64_t grain_size) {
+
+        _cleanup_free_ Partition **fixed = NULL;
+        size_t n_fixed = 0;
+        uint64_t cursor;
+        int r;
+
+        assert(context);
+
+        /* Adds the free areas covering the space in front of the first existing partition (or the whole
+         * disk, if there are none). New partitions with a fixed offset are allocated from this space too:
+         * the space is split at their offsets, so that each of them is the first partition of its own
+         * free area, and everything not used by them remains available to the other partitions. */
+
+        fixed = new(Partition*, MAX(context->n_partitions, (size_t) 1));
+        if (!fixed)
+                return log_oom();
+
+        LIST_FOREACH(partitions, p, context->partitions) {
+                if (p->fixed_offset == UINT64_MAX || p->dropped || PARTITION_IS_FOREIGN(p) || PARTITION_SUPPRESSED(p))
+                        continue;
+
+                if (PARTITION_EXISTS(p)) {
+                        if (p->offset != p->fixed_offset)
+                                log_warning("Partition %s has FixedOffsetBytes= set to %" PRIu64
+                                            " but already exists at offset %" PRIu64 ", ignoring.",
+                                            p->definition_path, p->fixed_offset, p->offset);
+                        continue;
+                }
+
+                if (p->fixed_offset < first_lba)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "Partition %s has FixedOffsetBytes= set to %" PRIu64 ", which is below "
+                                               "the first usable LBA of the existing partition table (%" PRIu64 "), refusing.",
+                                               p->definition_path, p->fixed_offset, first_lba);
+
+                fixed[n_fixed++] = p;
+        }
+
+        typesafe_qsort(fixed, n_fixed, partition_compare_fixed_offset);
+
+        cursor = round_up_size(first_lba, grain_size);
+
+        /* Space in front of the first fixed offset is just a regular free area */
+        if (n_fixed > 0) {
+                uint64_t until = round_down_size(fixed[0]->fixed_offset, grain_size);
+
+                if (until > cursor) {
+                        r = context_add_free_area(context, cursor, until - cursor, /* after= */ NULL);
+                        if (r < 0)
+                                return r;
+                }
+        } else if (end > cursor)
+                return context_add_free_area(context, cursor, end - cursor, /* after= */ NULL);
+
+        for (size_t i = 0; i < n_fixed; i++) {
+                Partition *p = fixed[i];
+                uint64_t until = i + 1 < n_fixed ? round_down_size(fixed[i+1]->fixed_offset, grain_size) : end;
+
+                /* The area starts exactly at the offset of the partition, it is not grain-aligned. */
+                r = context_add_free_area(context, p->fixed_offset, LESS_BY(until, p->fixed_offset), /* after= */ NULL);
+                if (r < 0)
+                        return r;
+
+                p->allocated_to_area = context->free_areas[context->n_free_areas - 1];
+        }
+
+        return 0;
+}
+
 static int context_load_partition_table(Context *context) {
         _cleanup_close_ int fd = -EBADF;
         _cleanup_(fdisk_unref_contextp) struct fdisk_context *c = NULL;
@@ -4047,7 +4271,7 @@ static int context_load_partition_table(Context *context) {
         bool from_scratch = false;
         sd_id128_t disk_uuid;
         size_t n_partitions;
-        uint64_t grainsz, fs_secsz = DEFAULT_FILESYSTEM_SECTOR_SIZE;
+        uint64_t grainsz, fs_secsz = DEFAULT_FILESYSTEM_SECTOR_SIZE, fixed_region_begin = UINT64_MAX;
         int r;
 
         assert(context);
@@ -4055,7 +4279,6 @@ static int context_load_partition_table(Context *context) {
         assert(!context->fdisk_context);
         assert(context->fdisk_context_fd < 0);
         assert(!context->free_areas);
-        assert(context->start == UINT64_MAX);
         assert(context->end == UINT64_MAX);
         assert(context->total == UINT64_MAX);
 
@@ -4169,6 +4392,12 @@ static int context_load_partition_table(Context *context) {
 
         log_debug("Sector size of device is %lu bytes. Using default filesystem sector size of %" PRIu64 " and grain size of %" PRIu64 ".", secsz, fs_secsz, grainsz);
 
+        /* Scan for partitions with FixedOffsetBytes= so we can configure libfdisk before creating
+         * the GPT label (first_usable_lba is baked in at fdisk_create_disklabel time). */
+        r = context_scan_fixed_partitions(context, secsz, &fixed_region_begin);
+        if (r < 0)
+                return r;
+
         switch (context->empty) {
 
         case EMPTY_REFUSE:
@@ -4213,9 +4442,47 @@ static int context_load_partition_table(Context *context) {
         }
 
         if (from_scratch) {
+                /* Lower first_lba before creating the GPT so libfdisk initializes
+                 * first_usable_lba in the GPT header correctly. */
+                if (fixed_region_begin != UINT64_MAX) {
+                        fdisk_sector_t cur = sym_fdisk_get_first_lba(c);
+                        fdisk_sector_t want = fixed_region_begin / secsz;
+
+                        /* The minimum safe first usable LBA is just past the GPT header and
+                         * partition entry array: LBA 0 = PMBR, LBA 1 = GPT header,
+                         * LBA 2..33 = 128 partition entries × 128 bytes on a 512-byte disk. */
+                        fdisk_sector_t gpt_min = 2 + DIV_ROUND_UP(128U * 128U, secsz);
+                        if (want < gpt_min)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                       "FixedOffsetBytes= value %" PRIu64 " for a partition falls "
+                                                       "within the GPT metadata area (below offset %" PRIu64 "), refusing.",
+                                                       fixed_region_begin, (uint64_t) gpt_min * secsz);
+
+                        if (want < cur) {
+                                sym_fdisk_set_first_lba(c, want);
+                                log_debug("Lowered first LBA from %" PRIu64 " to %" PRIu64
+                                          " to accommodate fixed-offset partition.",
+                                          cur, want);
+                        }
+                        /* last_lba is set to the end of the disk by libfdisk and does not need
+                         * raising. Fixed-offset partitions that exceed the disk bounds are rejected
+                         * when the initial free areas are set up. */
+                }
+
                 r = sym_fdisk_create_disklabel(c, "gpt");
                 if (r < 0)
                         return log_error_errno(r, "Failed to create GPT disk label: %m");
+
+                /* If the device already had a label, libfdisk resets the first LBA when creating the new
+                 * one, discarding the lowered value from above. There is no way to carry it over, hence
+                 * refuse instead of failing later with a misleading error. */
+                if (fixed_region_begin != UINT64_MAX &&
+                    sym_fdisk_get_first_lba(c) > fixed_region_begin / secsz)
+                        return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                               "FixedOffsetBytes= value %" PRIu64 " is below the default first usable offset, "
+                                               "which cannot be lowered while replacing the existing partition table of %s. "
+                                               "Use a blank device or --empty=create instead.",
+                                               fixed_region_begin, context->node);
 
                 r = derive_uuid(context->seed, "disk-uuid", &disk_uuid);
                 if (r < 0)
@@ -4327,7 +4594,7 @@ static int context_load_partition_table(Context *context) {
                                         return r;
 
                                 if (pp->current_padding > 0) {
-                                        r = context_add_free_area(context, pp->current_padding, pp);
+                                        r = context_add_free_area(context, /* begin= */ UINT64_MAX, pp->current_padding, pp);
                                         if (r < 0)
                                                 return r;
                                 }
@@ -4375,7 +4642,7 @@ static int context_load_partition_table(Context *context) {
                                 return r;
 
                         if (np->current_padding > 0) {
-                                r = context_add_free_area(context, np->current_padding, np);
+                                r = context_add_free_area(context, /* begin= */ UINT64_MAX, np->current_padding, np);
                                 if (r < 0)
                                         return r;
                         }
@@ -4406,33 +4673,18 @@ add_initial_free_area:
 
         assert(last_lba >= first_lba);
 
-        if (left_boundary == UINT64_MAX) {
-                /* No partitions at all? Then the whole disk is up for grabs. */
+        assert(left_boundary == UINT64_MAX || left_boundary >= first_lba);
 
-                first_lba = round_up_size(first_lba, grainsz);
-                last_lba = round_down_size(last_lba, grainsz);
+        /* Add the space in front of the first existing partition, or the whole disk if there are none */
+        r = context_add_initial_free_areas(
+                        context,
+                        first_lba,
+                        round_down_size(left_boundary != UINT64_MAX ? left_boundary : last_lba, grainsz),
+                        grainsz);
+        if (r < 0)
+                return r;
 
-                if (last_lba > first_lba) {
-                        r = context_add_free_area(context, last_lba - first_lba, /* after= */ NULL);
-                        if (r < 0)
-                                return r;
-                }
-        } else {
-                /* Add space left of first partition */
-                assert(left_boundary >= first_lba);
-
-                first_lba = round_up_size(first_lba, grainsz);
-                left_boundary = round_down_size(left_boundary, grainsz);
-                last_lba = round_down_size(last_lba, grainsz);
-
-                if (left_boundary > first_lba) {
-                        r = context_add_free_area(context, left_boundary - first_lba, /* after= */ NULL);
-                        if (r < 0)
-                                return r;
-                }
-        }
-
-        context->start = first_lba;
+        last_lba = round_down_size(last_lba, grainsz);
         context->end = last_lba;
         context->total = nsectors;
         context->disk_uuid = disk_uuid;
@@ -4489,7 +4741,6 @@ static void context_unload_partition_table(Context *context) {
                         p->supplement_for->suppressing_supplement = true;
         }
 
-        context->start = UINT64_MAX;
         context->end = UINT64_MAX;
         context->total = UINT64_MAX;
         context->disk_uuid = SD_ID128_NULL;
@@ -5117,7 +5368,7 @@ static int context_discard_range(
         if (size <= 0)
                 return 0;
 
-        assert_se((fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
         if (fstat(fd, &st) < 0)
                 return -errno;
@@ -5502,7 +5753,7 @@ static int partition_target_prepare(
         assert(p);
         assert(ret);
 
-        assert_se((whole_fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        whole_fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
         t = new(PartitionTarget, 1);
         if (!t)
@@ -5656,7 +5907,7 @@ static int partition_target_sync(Context *context, Partition *p, PartitionTarget
         assert(p);
         assert(t);
 
-        assert_se((whole_fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        whole_fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
         log_info("Syncing future partition %"PRIu64" contents to disk.", p->partno);
 
@@ -6179,6 +6430,11 @@ static int partition_encrypt(Context *context, Partition *p, PartitionTarget *ta
                                 &pcrlock_policy.nv_handle,
                                 flags,
                                 &(Argon2IdParameters) {},
+                                /* fido2_cid= */ NULL,
+                                /* fido2_public_key= */ NULL,
+                                /* fido2_public_key_algorithm= */ NULL,
+                                /* fido2_public_key_tag= */ NULL,
+                                /* fido2_flags= */ 0,
                                 &v);
                 if (r < 0)
                         return log_error_errno(r, "Failed to prepare TPM2 JSON token object: %m");
@@ -6443,7 +6699,6 @@ static int sign_verity_roothash(
                 struct iovec *ret_signature) {
 
 #if HAVE_OPENSSL
-        _cleanup_(BIO_freep) BIO *rb = NULL;
         _cleanup_(PKCS7_freep) PKCS7 *p7 = NULL;
         _cleanup_free_ char *hex = NULL;
         _cleanup_free_ uint8_t *sig = NULL;
@@ -6464,13 +6719,33 @@ static int sign_verity_roothash(
         if (!hex)
                 return log_oom();
 
-        rb = sym_BIO_new_mem_buf(hex, -1);
-        if (!rb)
-                return log_oom();
+        /* pkcs7_new() doesn't check that the private key belongs to the certificate. A signature made with
+         * another key fails to verify when the image is activated. */
+        if (sym_EVP_PKEY_eq(sym_X509_get0_pubkey(context->certificate), context->private_key) != 1)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Private key does not match the certificate.");
 
-        p7 = sym_PKCS7_sign(context->certificate, context->private_key, /* certs= */ NULL, rb, PKCS7_DETACHED|PKCS7_NOATTR|PKCS7_BINARY);
-        if (!p7)
-                return log_openssl_errors(LOG_ERR, "Failed to calculate PKCS7 signature");
+        /* PKCS7_sign() signs with a random nonce for ECDSA keys. The signature then differs on every build.
+         * We set up the signer info with pkcs7_new() instead and sign with digest_and_sign(), which uses
+         * deterministic nonces (RFC 6979) if the key supports them. Without signed attributes,
+         * PKCS7_sign() signs the digest of the content the same way, so a signature with an RSA key stays
+         * the same. */
+        PKCS7_SIGNER_INFO *si;
+        r = pkcs7_new(context->certificate, context->private_key, "SHA256", &p7, &si);
+        if (r < 0)
+                return log_error_errno(r, "Failed to set up PKCS7 signature: %m");
+
+        if (sym_PKCS7_set_detached(p7, true) == 0)
+                return log_openssl_errors(LOG_ERR, "Failed to set PKCS7 detached attribute");
+
+        _cleanup_free_ void *enc_digest = NULL;
+        size_t enc_digest_size;
+        r = digest_and_sign(sym_EVP_sha256(), context->private_key, hex, SIZE_MAX, &enc_digest, &enc_digest_size);
+        if (r < 0)
+                return log_error_errno(r, "Failed to calculate PKCS7 signature: %m");
+        if (enc_digest_size > INT_MAX)
+                return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "PKCS7 signature too large.");
+
+        sym_ASN1_STRING_set0(si->enc_digest, TAKE_PTR(enc_digest), (int) enc_digest_size);
 
         sigsz = sym_i2d_PKCS7(p7, &sig);
         if (sigsz < 0)
@@ -6509,16 +6784,12 @@ static int iovec_roothash_from_uuid_pair(
         return 0;
 }
 
-static const VeritySettings *lookup_verity_settings_by_uuid_pair(sd_id128_t data_uuid, sd_id128_t hash_uuid) {
-        _cleanup_(iovec_done) struct iovec roothash = {};
-        int r;
-
-        r = iovec_roothash_from_uuid_pair(data_uuid, hash_uuid, &roothash);
-        if (r < 0)
-                return NULL;
+static const VeritySettings *lookup_verity_settings_by_roothash(const struct iovec *roothash) {
+        assert(roothash);
+        assert(iovec_is_set(roothash));
 
         VeritySettings key = {
-                .root_hash = roothash,
+                .root_hash = *roothash,
         };
 
         return set_get(arg_verity_settings, &key);
@@ -6558,7 +6829,7 @@ static int partition_format_verity_sig(Context *context, Partition *p) {
                         return log_error_errno(r, "Unable to derive roothash: %m");
         }
 
-        verity_settings = lookup_verity_settings_by_uuid_pair(rp->current_uuid, hp->current_uuid);
+        verity_settings = lookup_verity_settings_by_roothash(&hp->roothash);
 
         if (!verity_settings) {
 #if HAVE_OPENSSL
@@ -6577,7 +6848,7 @@ static int partition_format_verity_sig(Context *context, Partition *p) {
 
         (void) partition_hint(p, context->node, &hint);
 
-        assert_se((whole_fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        whole_fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
         _cleanup_(iovec_done) struct iovec sig_free = {};
         const struct iovec *roothash, *sig;
@@ -6627,6 +6898,15 @@ static int partition_format_verity_sig(Context *context, Partition *p) {
                 return log_error_errno(errno, "Failed to synchronize partition %s: %m", strna(hint));
 
         return 0;
+}
+
+static bool verity_roothash_pending(const Partition *rp, const Partition *hp) {
+        assert(rp);
+        assert(hp);
+
+        return !iovec_is_set(&hp->roothash) &&
+               ((!PARTITION_EXISTS(rp) && rp->copy_blocks_fd < 0) ||
+                (!PARTITION_EXISTS(hp) && hp->copy_blocks_fd < 0));
 }
 
 static int progress_bytes(uint64_t n_bytes, uint64_t bps, void *userdata) {
@@ -6694,8 +6974,23 @@ static int context_copy_blocks(Context *context) {
                         continue;
 
                 /* For offline signing case */
-                if (!set_isempty(arg_verity_settings) && partition_designator_is_verity_sig(p->type.designator))
-                        return partition_format_verity_sig(context, p);
+                if (!set_isempty(arg_verity_settings) && p->copy_blocks_fd < 0 &&
+                    p->verity == VERITY_SIG) {
+                        Partition *hp, *rp;
+
+                        assert_se(hp = p->siblings[VERITY_HASH]);
+                        assert_se(rp = p->siblings[VERITY_DATA]);
+
+                        /* The root hash is only available after new data/hash partitions are formatted. */
+                        if (verity_roothash_pending(rp, hp))
+                                continue;
+
+                        r = partition_format_verity_sig(context, p);
+                        if (r < 0)
+                                return r;
+
+                        continue;
+                }
 
                 if (p->copy_blocks_fd < 0)
                         continue;
@@ -7018,15 +7313,19 @@ static int make_subvolumes_hashmap(const Partition *p, Hashmap **ret) {
         }
 
         if (p->suppressing_supplement) {
-                Hashmap *supplemented_by;
+                _cleanup_hashmap_free_ Hashmap *supplemented_by = NULL;
 
                 r = make_subvolumes_hashmap(p->supplemented_by, &supplemented_by);
                 if (r < 0)
                         return r;
 
-                r = hashmap_merge(hashmap, supplemented_by);
-                if (r < 0)
-                        return log_oom();
+                if (!hashmap)
+                        hashmap = TAKE_PTR(supplemented_by);
+                else {
+                        r = hashmap_move(hashmap, supplemented_by);
+                        if (r < 0)
+                                return log_oom();
+                }
         }
 
         *ret = TAKE_PTR(hashmap);
@@ -7064,15 +7363,19 @@ static int make_subvolumes_by_source_inode_hashmap(
         }
 
         if (p->suppressing_supplement) {
-                Hashmap *supplemented_by;
+                _cleanup_hashmap_free_ Hashmap *supplemented_by = NULL;
 
                 r = make_subvolumes_by_source_inode_hashmap(p->supplemented_by, source, target, &supplemented_by);
                 if (r < 0)
                         return r;
 
-                r = hashmap_merge(hashmap, supplemented_by);
-                if (r < 0)
-                        return log_oom();
+                if (!hashmap)
+                        hashmap = TAKE_PTR(supplemented_by);
+                else {
+                        r = hashmap_move(hashmap, supplemented_by);
+                        if (r < 0)
+                                return log_oom();
+                }
         }
 
         *ret = TAKE_PTR(hashmap);
@@ -7351,6 +7654,129 @@ static int do_make_directories(Partition *p, const char *root) {
         return 0;
 }
 
+static bool partition_has_mount_nodes(const Partition *p) {
+        assert(p);
+
+        return !strv_isempty(p->make_mount_nodes) ||
+                (p->suppressing_supplement && !strv_isempty(p->supplemented_by->make_mount_nodes));
+}
+
+static int do_make_mount_nodes(Partition *p, const char *root, mode_t mode) {
+        _cleanup_hashmap_free_ Hashmap *subvolumes = NULL;
+        _cleanup_free_ char **override_dirs = NULL;
+        usec_t ts = parse_source_date_epoch();
+        int r;
+
+        assert(p);
+        assert(root);
+
+        /* Creates empty directories with the specified access mode (normally 0000), intended to be
+         * over-mounted by other file systems. The immutable flag is applied separately, in
+         * do_make_mount_nodes_immutable(), once all files have been written, since it would otherwise
+         * prohibit any further changes to them. */
+
+        r = make_subvolumes_hashmap(p, &subvolumes);
+        if (r < 0)
+                return r;
+
+        if (p->suppressing_supplement) {
+                r = shallow_join_strv(&override_dirs, p->make_mount_nodes, p->supplemented_by->make_mount_nodes);
+                if (r < 0)
+                        return r;
+        }
+
+        STRV_FOREACH(d, override_dirs ?: p->make_mount_nodes) {
+                _cleanup_free_ char *parent = NULL, *fn = NULL;
+
+                r = path_extract_directory(*d, &parent);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to extract parent directory of '%s': %m", *d);
+
+                r = path_extract_filename(*d, &fn);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to extract file name of '%s': %m", *d);
+
+                r = mkdir_p_root_full(root, parent, UID_INVALID, GID_INVALID, 0755, ts, subvolumes);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to create parent directory of '%s' in file system: %m", *d);
+
+                _cleanup_close_ int pfd = chase_and_open(parent, root, CHASE_PREFIX_ROOT, O_DIRECTORY, /* ret_path= */ NULL);
+                if (pfd < 0)
+                        return log_error_errno(pfd, "Failed to open parent directory of '%s' in file system: %m", *d);
+
+                bool existed_already = false;
+                r = RET_NERRNO(mkdirat(pfd, fn, mode));
+                if (r == -EEXIST)
+                        existed_already = true;
+                else if (r < 0)
+                        return log_error_errno(r, "Failed to create mount node '%s' in file system: %m", *d);
+
+                /* Only pin the mount node via O_PATH, so that we never have to open the (inaccessible)
+                 * directory for reading, and this works without privileges too. */
+                _cleanup_close_ int fd = xopenat(pfd, fn, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                if (fd < 0)
+                        return log_error_errno(fd, "Failed to open mount node '%s': %m", *d);
+
+                if (existed_already) {
+                        /* Already exists (e.g. created via CopyFiles=), it must be empty, and we adjust the
+                         * access mode. */
+                        r = dir_is_empty_at(fd, /* path= */ NULL, /* ignore_hidden_or_backup= */ false);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to check if mount node '%s' is empty: %m", *d);
+                        if (r == 0)
+                                return log_error_errno(SYNTHETIC_ERRNO(ENOTEMPTY), "Mount node '%s' is not empty, refusing.", *d);
+
+                        r = fchmod_opath(fd, mode);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to set access mode of mount node '%s': %m", *d);
+                }
+
+                if (ts != USEC_INFINITY) {
+                        r = futimens_opath(fd, (const struct timespec[2]) { *TIMESPEC_STORE(ts), *TIMESPEC_STORE(ts) });
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to set timestamp of mount node '%s': %m", *d);
+                }
+
+                r = clamp_directory_mtime(pfd, ts);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to set timestamp of parent directory of '%s': %m", *d);
+        }
+
+        return 0;
+}
+
+static int do_make_mount_nodes_immutable(Partition *p, const char *root) {
+        _cleanup_free_ char **override_dirs = NULL;
+        int r;
+
+        assert(p);
+        assert(root);
+
+        /* Marks the mount nodes immutable, so that nothing can be placed in them unless they are
+         * over-mounted. This is not done when populating via a staging directory, since mkfs does not
+         * carry over inode flags anyway. */
+
+        if (p->suppressing_supplement) {
+                r = shallow_join_strv(&override_dirs, p->make_mount_nodes, p->supplemented_by->make_mount_nodes);
+                if (r < 0)
+                        return r;
+        }
+
+        STRV_FOREACH(d, override_dirs ?: p->make_mount_nodes) {
+                _cleanup_close_ int fd = chase_and_open(*d, root, CHASE_PREFIX_ROOT|CHASE_NOFOLLOW, O_DIRECTORY, /* ret_path= */ NULL);
+                if (fd < 0)
+                        return log_error_errno(fd, "Failed to open mount node '%s': %m", *d);
+
+                r = chattr_fd(fd, FS_IMMUTABLE_FL, FS_IMMUTABLE_FL);
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                        log_debug_errno(r, "File system does not support the immutable flag, not setting it on mount node '%s': %m", *d);
+                else if (r < 0)
+                        return log_error_errno(r, "Failed to set immutable flag on mount node '%s': %m", *d);
+        }
+
+        return 0;
+}
+
 static int do_make_symlinks(Partition *p, const char *root) {
         usec_t ts = parse_source_date_epoch();
         int r;
@@ -7580,7 +8006,7 @@ static int partition_manifest_prepare(Context *context, Partition *p) {
         return 0;
 }
 
-static int partition_manifest_write(Context *context, Partition *p, const char *root) {
+static int partition_manifest_write(Context *context, Partition *p, const char *root, bool staging) {
         int r;
 
         assert(context);
@@ -7588,10 +8014,30 @@ static int partition_manifest_write(Context *context, Partition *p, const char *
         assert(root);
 
         /* Generates a UAPI.16 manifest of the (fully populated) file system tree at 'root' into the temporary
-         * file set up by partition_manifest_prepare(). Called from whichever process populated the tree. */
+         * file set up by partition_manifest_prepare(). Called from whichever process populated the tree.
+         *
+         * If 'staging' is true, 'root' is a staging directory the file system is later created from, rather
+         * than the mounted file system itself. In that case the fields describing the file system (rather
+         * than the tree) would describe the file system the staging directory is located on, hence omit
+         * them. The same applies to the FAT attributes and the inode flags: the former are not carried by
+         * the staging directory at all, and the latter are not carried over into the file system by mkfs
+         * (and might be set on the staging tree for unrelated reasons, e.g. NOCOW inherited from /var/tmp/
+         * or set by copy_tree()). */
 
         if (!partition_wants_manifest(p))
                 return 0;
+
+        ManifestField fields = arg_manifest_fields;
+        if (staging) {
+                ManifestField m = fields & (MANIFEST_FIELD_FS_UUID|MANIFEST_FIELD_FS_LABEL|MANIFEST_FIELD_FAT_SERIAL|
+                                            MANIFEST_FIELD_READ_ONLY|MANIFEST_FIELD_FLAG_HIDDEN|MANIFEST_FIELD_FLAG_SYSTEM|MANIFEST_FIELD_FLAG_ARCHIVE|
+                                            MANIFEST_FIELD_FLAG_APPEND_ONLY|MANIFEST_FIELD_FLAG_IMMUTABLE|MANIFEST_FIELD_FLAG_NO_ATIME|
+                                            MANIFEST_FIELD_FLAG_NO_COW|MANIFEST_FIELD_FLAG_NO_DUMP);
+                if (m != 0) {
+                        log_notice("%s file system is populated from a staging directory, not recording file system identity, FAT attributes and inode flags in manifest.", p->format);
+                        fields &= ~m;
+                }
+        }
 
         assert(p->manifest_fd >= 0);
 
@@ -7611,7 +8057,7 @@ static int partition_manifest_write(Context *context, Partition *p, const char *
 
         _cleanup_(manifest_context_done) ManifestContext c = MANIFEST_CONTEXT_NULL;
         c.format = MANIFEST_FORMAT_UAPI16;
-        c.fields = arg_manifest_fields;
+        c.fields = fields;
         c.output = f;
 #if HAVE_OPENSSL
         c.certificate = context->manifest_certificate;
@@ -7690,6 +8136,21 @@ static int partition_populate_directory(Context *context, Partition *p, char **r
         if (r < 0)
                 return r;
 
+        /* Created after everything else, so that the emptiness check covers all other population steps.
+         *
+         * mkfs reads the staging directory with our privileges. Without CAP_DAC_READ_SEARCH it cannot
+         * descend into (or even list) directories with access mode 0000, hence make the mount nodes
+         * accessible to the owner in that case. */
+        mode_t mount_node_mode = 0000;
+        if (partition_has_mount_nodes(p) && have_effective_cap(CAP_DAC_READ_SEARCH) <= 0) {
+                log_notice("Lacking privileges to populate %s file system with inaccessible directories, creating MakeMountNodes= directories with access mode 0500 instead.", p->format);
+                mount_node_mode = 0500;
+        }
+
+        r = do_make_mount_nodes(p, root, mount_node_mode);
+        if (r < 0)
+                return r;
+
         r = do_make_validatefs_xattrs(p, root);
         if (r < 0)
                 return r;
@@ -7698,7 +8159,7 @@ static int partition_populate_directory(Context *context, Partition *p, char **r
         if (r < 0)
                 return r;
 
-        r = partition_manifest_write(context, p, root);
+        r = partition_manifest_write(context, p, root, /* staging= */ true);
         if (r < 0)
                 return r;
 
@@ -7759,7 +8220,15 @@ static int partition_populate_filesystem(Context *context, Partition *p, const c
                 if (do_make_symlinks(p, fs) < 0)
                         _exit(EXIT_FAILURE);
 
+                if (do_make_mount_nodes(p, fs, 0000) < 0)
+                        _exit(EXIT_FAILURE);
+
                 if (do_make_validatefs_xattrs(p, fs) < 0)
+                        _exit(EXIT_FAILURE);
+
+                /* Must happen before the subvolumes are made read-only, as btrfs refuses changing inode
+                 * flags on read-only subvolumes. */
+                if (do_make_mount_nodes_immutable(p, fs) < 0)
                         _exit(EXIT_FAILURE);
 
                 if (make_subvolumes_read_only(p, fs) < 0)
@@ -7768,7 +8237,7 @@ static int partition_populate_filesystem(Context *context, Partition *p, const c
                 if (set_default_subvolume(p, fs) < 0)
                         _exit(EXIT_FAILURE);
 
-                if (final && partition_manifest_write(context, p, fs) < 0)
+                if (final && partition_manifest_write(context, p, fs, /* staging= */ false) < 0)
                         _exit(EXIT_FAILURE);
 
                 r = syncfs_path(AT_FDCWD, fs);
@@ -7987,7 +8456,7 @@ static int check_mkfs(const Context *context) {
                         continue;
 
                 /* For offline signing case */
-                if (!set_isempty(arg_verity_settings) && partition_designator_is_verity_sig(p->type.designator))
+                if (!set_isempty(arg_verity_settings) && p->verity == VERITY_SIG)
                         continue;
 
                 /* Minimized partitions will use the copy blocks logic so skip those here. */
@@ -8027,10 +8496,6 @@ static int context_mkfs(Context *context) {
 
                 if (partition_defer(context, p))
                         continue;
-
-                /* For offline signing case */
-                if (!set_isempty(arg_verity_settings) && partition_designator_is_verity_sig(p->type.designator))
-                        return partition_format_verity_sig(context, p);
 
                 /* Minimized partitions will use the copy blocks logic so skip those here. */
                 if (p->copy_blocks_fd >= 0)
@@ -8809,7 +9274,7 @@ static int context_apply_match_xattrs(Context *context) {
         /* Applies the "user.uapi.match_…" extended attributes to the image itself, via the fd we already
          * have open for it. (The split-out partition files get them in context_split().) */
 
-        assert_se((fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
         struct stat st;
         if (fstat(fd, &st) < 0)
@@ -8851,7 +9316,7 @@ static int context_split(Context *context) {
                         continue;
 
                 if (fd < 0) {
-                        assert_se((fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+                        fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
 
                         r = read_attr_fd(fd, &attrs);
                         if (r < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
@@ -9149,7 +9614,7 @@ static int context_manifest_gpt(Context *context) {
          * and one object per partition, carrying the GPT metadata, the partition's size and the hash of its
          * contents, and referencing the partition's bytes inside the image by their offset as source. */
 
-        assert_se((fd = sym_fdisk_get_devfd(context->fdisk_context)) >= 0);
+        fd = ASSERT_SE_NONNEG(sym_fdisk_get_devfd(context->fdisk_context));
         assert(context->total != UINT64_MAX);
 
         r = manifest_gpt_path(context, &path);
@@ -9185,11 +9650,23 @@ static int context_manifest_gpt(Context *context) {
                         return log_error_errno(r, "Failed to build extended attributes JSON object: %m");
         }
 
+        /* The objects carry sizes and hashes, the GPT fields, and extended attributes if configured. Declare
+         * that, since the default set of features lacks most of these. Note that if the features of the
+         * individual partition attribute flags are listed, the absence of their fields means the flag is
+         * cleared. */
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *features = NULL;
+        r = uapi16_features_build_json(
+                        MANIFEST_FIELD_SIZE|MANIFEST_FIELD_HASH|_MANIFEST_FIELD_GPT_ALL|(xattrs ? MANIFEST_FIELD_USER_XATTR : 0),
+                        &features);
+        if (r < 0)
+                return log_error_errno(r, "Failed to build features JSON array: %m");
+
         /* The root object carries the fields of the GPT header */
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
         r = sd_json_buildo(
                         &v,
                         SD_JSON_BUILD_PAIR("mediaType", JSON_BUILD_CONST_STRING(UAPI16_MANIFEST_MEDIA_TYPE)),
+                        SD_JSON_BUILD_PAIR_VARIANT("features", features),
                         SD_JSON_BUILD_PAIR_UUID("gptDiskUuid", context->disk_uuid));
         if (r < 0)
                 return log_error_errno(r, "Failed to build JSON object: %m");
@@ -9275,8 +9752,8 @@ static int context_manifest_gpt(Context *context) {
 
                 /* For existing partitions report the flags on disk (we never change them), for new ones
                  * the flags we just wrote. The individual flag fields are derived from these, so that they
-                 * are consistent with "gptFlags", i.e. are left out for partition types that do not
-                 * support them. */
+                 * are consistent with "gptFlags". As their features are listed, they are only included if
+                 * set, as their absence means they are cleared. */
                 uint64_t flags;
                 if (PARTITION_EXISTS(p)) {
                         r = fdisk_partition_get_attrs_as_uint64(p->current_partition, &flags);
@@ -9294,12 +9771,9 @@ static int context_manifest_gpt(Context *context) {
                                 SD_JSON_BUILD_PAIR_UUID("gptUuid", uuid),
                                 SD_JSON_BUILD_PAIR_UUID("gptTypeUuid", p->type.uuid),
                                 SD_JSON_BUILD_PAIR_UNSIGNED("gptFlags", flags),
-                                SD_JSON_BUILD_PAIR_CONDITION(p->no_auto >= 0 && gpt_partition_type_knows_no_auto(p->type),
-                                                             "gptFlagNoAuto", SD_JSON_BUILD_BOOLEAN(FLAGS_SET(flags, SD_GPT_FLAG_NO_AUTO))),
-                                SD_JSON_BUILD_PAIR_CONDITION(p->growfs >= 0 && gpt_partition_type_knows_growfs(p->type),
-                                                             "gptFlagGrowFileSystem", SD_JSON_BUILD_BOOLEAN(FLAGS_SET(flags, SD_GPT_FLAG_GROWFS))),
-                                SD_JSON_BUILD_PAIR_CONDITION(p->read_only >= 0 && gpt_partition_type_knows_read_only(p->type),
-                                                             "readOnly", SD_JSON_BUILD_BOOLEAN(FLAGS_SET(flags, SD_GPT_FLAG_READ_ONLY))),
+                                SD_JSON_BUILD_PAIR_CONDITION(FLAGS_SET(flags, SD_GPT_FLAG_NO_AUTO), "gptFlagNoAuto", SD_JSON_BUILD_BOOLEAN(true)),
+                                SD_JSON_BUILD_PAIR_CONDITION(FLAGS_SET(flags, SD_GPT_FLAG_GROWFS), "gptFlagGrowFileSystem", SD_JSON_BUILD_BOOLEAN(true)),
+                                SD_JSON_BUILD_PAIR_CONDITION(FLAGS_SET(flags, SD_GPT_FLAG_READ_ONLY), "readOnly", SD_JSON_BUILD_BOOLEAN(true)),
                                 SD_JSON_BUILD_PAIR_CONDITION(!!xattrs, "extendedAttributes", SD_JSON_BUILD_VARIANT(xattrs)),
                                 SD_JSON_BUILD_PAIR_VARIANT("contents", contents));
                 if (r < 0)
@@ -10682,7 +11156,7 @@ static int context_fstab(Context *context) {
                                         p->type.designator,
                                         p->format,
                                         /* rw= */ true,
-                                        /* discard= */ !IN_SET(p->type.designator, PARTITION_ESP, PARTITION_XBOOTLDR),
+                                        /* discard= */ false,
                                         &options,
                                         /* ret_ms_flags= */ NULL);
                         if (r < 0)
@@ -10814,7 +11288,7 @@ static int context_crypttab(Context *context, bool late) {
                 fprintf(f, "%s UUID=%s %s %s\n",
                         p->encrypted_volume->name ?: volume,
                         SD_ID128_TO_UUID_STRING(p->luks_uuid),
-                        isempty(p->encrypted_volume->keyfile) ? "-" : p->encrypted_volume->keyfile,
+                        empty_to_dash(p->encrypted_volume->keyfile),
                         strempty(p->encrypted_volume->options));
         }
 
@@ -11194,87 +11668,68 @@ static int context_load_keys(Context *context) {
 
         assert(context);
 
-        if (arg_certificate) {
-                if (arg_certificate_source_type == OPENSSL_CERTIFICATE_SOURCE_FILE) {
-                        r = parse_path_argument(arg_certificate, /* suppress_root= */ false, &arg_certificate);
-                        if (r < 0)
-                                return r;
-                }
-
-                r = openssl_load_x509_certificate(
-                                arg_certificate_source_type,
-                                arg_certificate_source,
-                                arg_certificate,
-                                &context->certificate);
+        if (arg_certificate && arg_certificate_source_type == OPENSSL_CERTIFICATE_SOURCE_FILE) {
+                r = parse_path_argument(arg_certificate, /* suppress_root= */ false, &arg_certificate);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to load X.509 certificate from %s: %m", arg_certificate);
+                        return r;
         }
 
-        if (arg_private_key) {
-                if (arg_private_key_source_type == OPENSSL_KEY_SOURCE_FILE) {
-                        r = parse_path_argument(arg_private_key, /* suppress_root= */ false, &arg_private_key);
-                        if (r < 0)
-                                return r;
-                }
-
-                r = openssl_load_private_key(
-                                arg_private_key_source_type,
-                                arg_private_key_source,
-                                arg_private_key,
-                                &(AskPasswordRequest) {
-                                        .tty_fd = -EBADF,
-                                        .id = "repart-private-key-pin",
-                                        .keyring = arg_private_key,
-                                        .credential = "repart.private-key-pin",
-                                        .until = USEC_INFINITY,
-                                        .hup_fd = -EBADF,
-                                },
-                                &context->private_key,
-                                &context->ui);
+        if (arg_private_key && arg_private_key_source_type == OPENSSL_KEY_SOURCE_FILE) {
+                r = parse_path_argument(arg_private_key, /* suppress_root= */ false, &arg_private_key);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to load private key from %s: %m", arg_private_key);
+                        return r;
         }
 
-        if (arg_manifest_certificate) {
-                if (arg_manifest_certificate_source_type == OPENSSL_CERTIFICATE_SOURCE_FILE) {
-                        r = parse_path_argument(arg_manifest_certificate, /* suppress_root= */ false, &arg_manifest_certificate);
-                        if (r < 0)
-                                return r;
-                }
+        r = openssl_load_key_pair(
+                        arg_private_key_source_type,
+                        arg_private_key_source,
+                        arg_private_key,
+                        arg_certificate_source_type,
+                        arg_certificate_source,
+                        arg_certificate,
+                        /* public_key= */ NULL,
+                        ASK_PASSWORD_PRIVATE_KEY_PIN("repart", arg_private_key),
+                        &context->private_key,
+                        &context->certificate,
+                        /* ret_public_key= */ NULL,
+                        &context->ui);
+        if (r < 0)
+                return r;
 
-                r = openssl_load_x509_certificate(
-                                arg_manifest_certificate_source_type,
-                                arg_manifest_certificate_source,
-                                arg_manifest_certificate,
-                                &context->manifest_certificate);
+        if (arg_manifest_certificate && arg_manifest_certificate_source_type == OPENSSL_CERTIFICATE_SOURCE_FILE) {
+                r = parse_path_argument(arg_manifest_certificate, /* suppress_root= */ false, &arg_manifest_certificate);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to load X.509 certificate from %s: %m", arg_manifest_certificate);
+                        return r;
         }
 
-        if (arg_manifest_private_key) {
-                if (arg_manifest_private_key_source_type == OPENSSL_KEY_SOURCE_FILE) {
-                        r = parse_path_argument(arg_manifest_private_key, /* suppress_root= */ false, &arg_manifest_private_key);
-                        if (r < 0)
-                                return r;
-                }
-
-                r = openssl_load_private_key(
-                                arg_manifest_private_key_source_type,
-                                arg_manifest_private_key_source,
-                                arg_manifest_private_key,
-                                &(AskPasswordRequest) {
-                                        .tty_fd = -EBADF,
-                                        .id = "repart-manifest-private-key-pin",
-                                        .keyring = arg_manifest_private_key,
-                                        .credential = "repart.manifest-private-key-pin",
-                                        .until = USEC_INFINITY,
-                                        .hup_fd = -EBADF,
-                                },
-                                &context->manifest_private_key,
-                                &context->manifest_ui);
+        if (arg_manifest_private_key && arg_manifest_private_key_source_type == OPENSSL_KEY_SOURCE_FILE) {
+                r = parse_path_argument(arg_manifest_private_key, /* suppress_root= */ false, &arg_manifest_private_key);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to load private key from %s: %m", arg_manifest_private_key);
+                        return r;
         }
+
+        r = openssl_load_key_pair(
+                        arg_manifest_private_key_source_type,
+                        arg_manifest_private_key_source,
+                        arg_manifest_private_key,
+                        arg_manifest_certificate_source_type,
+                        arg_manifest_certificate_source,
+                        arg_manifest_certificate,
+                        /* public_key= */ NULL,
+                        &(AskPasswordRequest) {
+                                .tty_fd = -EBADF,
+                                .id = "repart-manifest-private-key-pin",
+                                .keyring = arg_manifest_private_key,
+                                .credential = "repart.manifest-private-key-pin",
+                                .until = USEC_INFINITY,
+                                .hup_fd = -EBADF,
+                        },
+                        &context->manifest_private_key,
+                        &context->manifest_certificate,
+                        /* ret_public_key= */ NULL,
+                        &context->manifest_ui);
+        if (r < 0)
+                return r;
 
 #endif
         return 0;
@@ -11981,8 +12436,9 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("manifest-fields", "FIELDS",
                             "Fields to include in manifests of populated partitions (mode, uid, gid, size, hash, "
-                            "symlink, device, hardlink, mtime, user-xattr, user-name, group-name, all, default, "
-                            "none, or +/- prefixed to adjust)"):
+                            "symlink, device, hardlink, mtime, user-xattr, user-name, group-name, flag-append-only, "
+                            "flag-immutable, flag-no-atime, flag-no-cow, flag-no-dump, read-only, flag-hidden, flag-system, "
+                            "flag-archive, fs-uuid, fs-label, fat-serial, all, default, none, or +/- prefixed to adjust)"):
                         r = manifest_fields_from_string(opts.arg, &arg_manifest_fields);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse field list: %s", opts.arg);
@@ -12551,7 +13007,7 @@ static int determine_auto_size(
                 uint64_t *ret_foreign_size,
                 uint64_t *ret_minimal_size) {
 
-        uint64_t current_size, foreign_size, minimal_size;
+        uint64_t current_size, foreign_size, minimal_size, fixed_end = 0, other_size = 0;
 
         assert(c);
 
@@ -12595,6 +13051,31 @@ static int determine_auto_size(
                         return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "Image would grow too large, refusing.");
 
                 minimal_size += m;
+
+                /* New partitions with a fixed offset sit at that offset, no matter how much space comes before
+                 * them. Everything else might not fit in front of them, so it has to be accounted for after
+                 * them. */
+                if (p->fixed_offset != UINT64_MAX && !PARTITION_EXISTS(p)) {
+                        uint64_t end;
+
+                        if (!ADD_SAFE(&end, p->fixed_offset, m))
+                                return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "Image would grow too large, refusing.");
+
+                        fixed_end = MAX(fixed_end, end);
+                } else if (!INC_SAFE(&other_size, m))
+                        return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "Image would grow too large, refusing.");
+        }
+
+        /* If there are fixed offset partitions, the image has to be large enough to hold them and everything
+         * else behind them. This is conservative, as other partitions might fit in front of them. */
+        if (fixed_end > 0) {
+                uint64_t needed;
+
+                if (!ADD_SAFE(&needed, fixed_end, other_size) ||
+                    !INC_SAFE(&needed, (16 * 1024) + c->sector_size))
+                        return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "Image would grow too large, refusing.");
+
+                minimal_size = MAX(minimal_size, needed);
         }
 
         if (current_size != 0)
@@ -12627,9 +13108,13 @@ static void context_sort_partitions(Context *context) {
         LIST_HEAD(Partition, dropped_partitions) = NULL;
 
         while ((p = LIST_POP(partitions, context->partitions))) {
-                if (p->allocated_to_area)
-                        LIST_APPEND(partitions, new_partitions, p);
-                else if (p->dropped)
+                if (p->allocated_to_area) {
+                        /* Partitions with a fixed offset must come first in their free area */
+                        if (p->fixed_offset != UINT64_MAX)
+                                LIST_PREPEND(partitions, new_partitions, p);
+                        else
+                                LIST_APPEND(partitions, new_partitions, p);
+                } else if (p->dropped)
                         LIST_APPEND(partitions, dropped_partitions, p);
                 else
                         LIST_APPEND(partitions, existing_partitions, p);
@@ -12653,9 +13138,12 @@ static void context_sort_partitions(Context *context) {
                 FreeArea *a = p->allocated_to_area;
                 Partition *cursor = a->after;
 
-                /* Advance past partitions of this area that we already inserted */
+                /* Advance past partitions of this area that we already inserted, and, for areas that
+                 * don't follow a partition, past those of areas that start earlier. */
                 LIST_FOREACH(partitions, q, context->partitions)
-                        if (q->allocated_to_area == a)
+                        if (q->allocated_to_area == a ||
+                            (!a->after && q->allocated_to_area && !q->allocated_to_area->after &&
+                             q->allocated_to_area->begin < a->begin))
                                 cursor = q;
 
                 LIST_INSERT_AFTER(partitions, context->partitions, cursor, p);

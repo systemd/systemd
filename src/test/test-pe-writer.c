@@ -8,6 +8,7 @@
 #include "memfd-util.h"
 #include "memory-util.h"
 #include "pe-binary.h"
+#include "pe-test-util.h"
 #include "pe-writer.h"
 #include "string-util.h"
 #include "tests.h"
@@ -17,11 +18,9 @@
 #  include "crypto-util.h"
 #endif
 
-#define PE_OFFSET 0x40U
-#define OPTIONAL_HEADER_SIZE 0xf0U
-#define SECTION_TABLE_OFFSET (PE_OFFSET + offsetof(PeHeader, optional) + OPTIONAL_HEADER_SIZE)
 #define FILE_ALIGNMENT 0x200U
 #define SECTION_ALIGNMENT 0x1000U
+#define DATA_ALIGNMENT 0x1000U
 #define STUB_SIZE 0x800U
 #define STUB_DLL_CHARACTERISTICS UINT16_C(0x0160)
 
@@ -34,27 +33,16 @@ static uint8_t* build_stub(size_t size, uint32_t size_of_headers) {
 
         uint8_t *stub = ASSERT_NOT_NULL(new0(uint8_t, size));
 
-        ((IMAGE_DOS_HEADER*) stub)->e_magic = htole16(0x5A4D);
-        ((IMAGE_DOS_HEADER*) stub)->e_lfanew = htole32(PE_OFFSET);
-
-        PeHeader *h = (PeHeader*) (stub + PE_OFFSET);
-        h->signature = htole32(UINT32_C(0x00004550));
-        h->pe.Machine = htole16(UINT16_C(0x8664));
-        h->pe.NumberOfSections = htole16(2);
-        h->pe.SizeOfOptionalHeader = htole16(OPTIONAL_HEADER_SIZE);
-        h->pe.Characteristics = htole16(UINT16_C(0x0022));
-        h->optional.Magic = htole16(UINT16_C(0x020B));
+        PeHeader *h = pe_test_init_headers(stub, size, /* n_sections= */ 2);
         h->optional.SizeOfInitializedData = htole32(0x400);
         h->optional.SectionAlignment = htole32(SECTION_ALIGNMENT);
         h->optional.FileAlignment = htole32(FILE_ALIGNMENT);
         h->optional.SizeOfImage = htole32(0x3000);
         h->optional.SizeOfHeaders = htole32(size_of_headers);
         h->optional.CheckSum = htole32(0x1234);
-        h->optional.Subsystem = htole16(IMAGE_SUBSYSTEM_EFI_APPLICATION);
         h->optional.DllCharacteristics = htole16(STUB_DLL_CHARACTERISTICS);
-        h->optional.pe32plus_NumberOfRvaAndSizes = htole32(16);
 
-        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + SECTION_TABLE_OFFSET);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
         s[0] = (IMAGE_SECTION_HEADER) {
                 .Name = ".text",
                 .VirtualSize = htole32(0x180),
@@ -104,7 +92,7 @@ TEST(add_sections) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         static const char cmdline[] = "console=ttyS0";
         _cleanup_close_ int cmdline_fd = ASSERT_OK(memfd_new_and_seal_string("cmdline", cmdline));
@@ -190,11 +178,127 @@ TEST(add_sections) {
         ASSERT_MEMEQ(first, second, end);
 }
 
+static void write_aligned(const uint8_t *stub, size_t size, PeHeader **ret_pe_header, IMAGE_SECTION_HEADER **ret_sections) {
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, size));
+        _cleanup_(pe_writer_freep) PeWriter *w = NULL;
+        ASSERT_OK(pe_writer_new(fd, PE_WRITER_ALIGN_DATA, &w));
+
+        _cleanup_close_ int cmdline_fd = ASSERT_OK(memfd_new_and_seal_string("cmdline", "quiet"));
+        PeWriterSection *ws;
+        ASSERT_OK(pe_writer_add_section(w, ".cmdline", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, &ws));
+        ASSERT_OK(pe_writer_section_append_fd(ws, cmdline_fd, /* offset= */ 0, 5));
+
+        _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
+        ASSERT_OK(pe_writer_write(w, out));
+        ASSERT_OK(pe_load_headers_and_sections(out, ret_pe_header, ret_sections));
+        assert_section_data(out, *ret_pe_header, *ret_sections, ".cmdline", "quiet", 5);
+}
+
+TEST(align_data) {
+        /* With PE_WRITER_ALIGN_DATA, the data of each new section starts at a multiple of the data
+         * alignment. The stub and the raw sizes stay unchanged, and the space in front of each new section
+         * contains zeroes. A second writer that reads the output keeps the offsets of the aligned sections
+         * and adds its section after them. */
+        _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
+        _cleanup_(pe_writer_freep) PeWriter *w = NULL;
+        ASSERT_OK(pe_writer_new(fd, PE_WRITER_ALIGN_DATA, &w));
+
+        _cleanup_close_ int cmdline_fd = ASSERT_OK(memfd_new_and_seal_string("cmdline", "quiet")),
+                            linux_fd = ASSERT_OK(memfd_new_and_seal_string("linux", "kernel"));
+        PeWriterSection *s;
+        ASSERT_OK(pe_writer_add_section(w, ".cmdline", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, &s));
+        ASSERT_OK(pe_writer_section_append_fd(s, cmdline_fd, /* offset= */ 0, 5));
+        ASSERT_OK(pe_writer_add_section(w, ".linux", IMAGE_SCN_CNT_CODE|IMAGE_SCN_MEM_READ, &s));
+        ASSERT_OK(pe_writer_section_append_fd(s, linux_fd, /* offset= */ 0, 6));
+
+        _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
+        ASSERT_OK(pe_writer_write(w, out));
+
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        ASSERT_OK(pe_load_headers_and_sections(out, &pe_header, &sections));
+        ASSERT_EQ(le32toh(pe_header->optional.FileAlignment), FILE_ALIGNMENT);
+        ASSERT_EQ(le32toh(pe_header->optional.SizeOfHeaders), 0x400U);
+        ASSERT_EQ(le32toh(sections[0].PointerToRawData), 0x400U);
+        ASSERT_EQ(le32toh(sections[0].SizeOfRawData), 0x200U);
+        ASSERT_EQ(le32toh(sections[1].PointerToRawData), 0x600U);
+        ASSERT_EQ(le32toh(sections[1].SizeOfRawData), 0x200U);
+        ASSERT_EQ(le32toh(sections[2].PointerToRawData), DATA_ALIGNMENT);
+        ASSERT_EQ(le32toh(sections[2].SizeOfRawData), FILE_ALIGNMENT);
+        ASSERT_EQ(le32toh(sections[3].PointerToRawData), 2 * DATA_ALIGNMENT);
+        ASSERT_EQ(le32toh(sections[3].SizeOfRawData), FILE_ALIGNMENT);
+
+        assert_section_data(out, pe_header, sections, ".sbat", stub_sbat, strlen(stub_sbat));
+        assert_section_data(out, pe_header, sections, ".cmdline", "quiet", 5);
+        assert_section_data(out, pe_header, sections, ".linux", "kernel", 6);
+        assert_zero(out, STUB_SIZE, DATA_ALIGNMENT - STUB_SIZE);
+        assert_zero(out, DATA_ALIGNMENT + 5, DATA_ALIGNMENT - 5);
+        ASSERT_OK_EQ_ERRNO(lseek(out, 0, SEEK_END), (off_t) (2 * DATA_ALIGNMENT + FILE_ALIGNMENT));
+
+        /* A second writer without the flag adds .pcrsig to the output, like ukify --join-pcrsig does. */
+        _cleanup_(pe_writer_freep) PeWriter *w2 = NULL;
+        ASSERT_OK(pe_writer_new(out, /* flags= */ 0, &w2));
+        _cleanup_close_ int pcrsig_fd = ASSERT_OK(memfd_new_and_seal_string("pcrsig", "signature"));
+        ASSERT_OK(pe_writer_add_section(w2, ".pcrsig", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, &s));
+        ASSERT_OK(pe_writer_section_append_fd(s, pcrsig_fd, /* offset= */ 0, 9));
+
+        _cleanup_close_ int out2 = ASSERT_OK(memfd_new("output"));
+        ASSERT_OK(pe_writer_write(w2, out2));
+
+        _cleanup_free_ PeHeader *pe_header2 = NULL;
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections2 = NULL;
+        ASSERT_OK(pe_load_headers_and_sections(out2, &pe_header2, &sections2));
+        ASSERT_EQ(le32toh(sections2[2].PointerToRawData), DATA_ALIGNMENT);
+        ASSERT_EQ(le32toh(sections2[3].PointerToRawData), 2 * DATA_ALIGNMENT);
+        ASSERT_EQ(le32toh(sections2[4].PointerToRawData), 2 * DATA_ALIGNMENT + FILE_ALIGNMENT);
+        assert_section_data(out2, pe_header2, sections2, ".cmdline", "quiet", 5);
+        assert_section_data(out2, pe_header2, sections2, ".linux", "kernel", 6);
+        assert_section_data(out2, pe_header2, sections2, ".pcrsig", "signature", 9);
+}
+
+TEST(align_data_small_section_alignment) {
+        /* The section alignment of the stub is smaller than the data alignment. The PE format then requires
+         * file offsets that match the virtual addresses, so the data of new sections stays at multiples of
+         * the file alignment. */
+        _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
+        PeHeader *h = (PeHeader*) (stub + PE_TEST_PE_OFFSET);
+        h->optional.SectionAlignment = htole32(FILE_ALIGNMENT);
+
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        write_aligned(stub, STUB_SIZE, &pe_header, &sections);
+        ASSERT_EQ(le32toh(sections[2].PointerToRawData), STUB_SIZE);
+}
+
+TEST(align_data_larger_file_alignment) {
+        /* The file alignment of the stub is larger than the data alignment. The data of new sections starts
+         * at multiples of the file alignment. */
+        size_t size = 0x6000;
+        _cleanup_free_ uint8_t *stub = build_stub(size, 0x400);
+        PeHeader *h = (PeHeader*) (stub + PE_TEST_PE_OFFSET);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
+        h->optional.FileAlignment = h->optional.SectionAlignment = htole32(0x2000);
+        memmove(stub + 0x4000, stub + 0x600, 0x200);
+        memmove(stub + 0x2000, stub + 0x400, 0x200);
+        memset(stub + 0x400, 0, 0x400);
+        s[0].VirtualAddress = s[0].PointerToRawData = htole32(0x2000);
+        s[1].VirtualAddress = s[1].PointerToRawData = htole32(0x4000);
+        s[0].SizeOfRawData = s[1].SizeOfRawData = htole32(0x2000);
+
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        write_aligned(stub, size, &pe_header, &sections);
+        ASSERT_EQ(le32toh(pe_header->optional.FileAlignment), 0x2000U);
+        ASSERT_EQ(le32toh(sections[2].PointerToRawData), 0x6000U);
+        ASSERT_EQ(le32toh(sections[2].SizeOfRawData), 0x2000U);
+}
+
 TEST(find_and_replace_section) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
         size_t index;
 
         ASSERT_OK(pe_writer_find_section(w, ".text", /* start= */ 0, &index));
@@ -228,7 +332,7 @@ TEST(find_and_replace_section) {
 
 TEST(replace_section_memory_overlap) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
-        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + SECTION_TABLE_OFFSET);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
 
         /* Map .sbat 0x100 bytes after .text. .text has 0x200 bytes of raw data, but growing it beyond 0x100
          * bytes maps it over .sbat. */
@@ -237,7 +341,7 @@ TEST(replace_section_memory_overlap) {
 
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         ASSERT_OK(pe_writer_replace_section(w, /* index= */ 0, &IOVEC_MAKE((uint8_t[0x100]) {}, 0x100)));
         ASSERT_ERROR(pe_writer_replace_section(w, /* index= */ 0, &IOVEC_MAKE((uint8_t[0x101]) {}, 0x101)), ENOSPC);
@@ -246,12 +350,12 @@ TEST(replace_section_memory_overlap) {
 TEST(header_space) {
         /* SizeOfHeaders ends right after the section table. Rounding it up to the file alignment adds room
          * for more section headers. */
-        _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER));
+        _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, PE_TEST_SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER));
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
-        size_t free_slots = (FILE_ALIGNMENT - SECTION_TABLE_OFFSET) / sizeof(IMAGE_SECTION_HEADER) - 2;
+        size_t free_slots = (FILE_ALIGNMENT - PE_TEST_SECTION_TABLE_OFFSET) / sizeof(IMAGE_SECTION_HEADER) - 2;
         ASSERT_GT(free_slots, 0U);
         for (size_t i = 0; i < free_slots; i++)
                 ASSERT_OK(pe_writer_add_section(w, ".data", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, /* ret= */ NULL));
@@ -272,11 +376,11 @@ TEST(header_space) {
 
 TEST(header_space_not_empty) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
-        stub[SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER)] = 'x';
+        stub[PE_TEST_SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER)] = 'x';
 
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
         ASSERT_ERROR(pe_writer_add_section(w, ".data", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, /* ret= */ NULL), EOPNOTSUPP);
 }
 
@@ -284,7 +388,7 @@ TEST(section_names) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         ASSERT_ERROR(pe_writer_add_section(w, ".12345678", /* characteristics= */ 0, /* ret= */ NULL), EINVAL);
         ASSERT_ERROR(pe_writer_add_section(w, "", /* characteristics= */ 0, /* ret= */ NULL), EINVAL);
@@ -305,7 +409,7 @@ TEST(append_fd_out_of_range) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
         PeWriterSection *s;
 
         ASSERT_OK(pe_writer_add_section(w, ".linux", /* characteristics= */ 0, &s));
@@ -318,7 +422,7 @@ TEST(dll_characteristics) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         pe_writer_clear_dll_characteristics(w, IMAGE_DLLCHARACTERISTICS_NX_COMPAT);
 
@@ -332,12 +436,61 @@ TEST(dll_characteristics) {
 }
 
 TEST(misaligned_section) {
+        /* Stripping a stub after linking leaves section data that isn't aligned to the file alignment. Here,
+         * the .sbat data starts 8 bytes after the file alignment and its raw size is half of it. */
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
-        ((IMAGE_SECTION_HEADER*) (stub + SECTION_TABLE_OFFSET))[1].SizeOfRawData = htole32(0x100);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
+        memmove(stub + 0x608, stub + 0x600, 0x100);
+        memset(stub + 0x600, 0xaa, 8);
+        s[1].PointerToRawData = htole32(0x608);
+        s[1].SizeOfRawData = htole32(0x100);
 
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_ERROR(pe_writer_new(fd, &w), EOPNOTSUPP);
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
+
+        _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
+        ASSERT_OK(pe_writer_write(w, out));
+
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        ASSERT_OK(pe_load_headers_and_sections(out, &pe_header, &sections));
+        ASSERT_EQ(le32toh(sections[0].PointerToRawData), 0x400U);
+        ASSERT_EQ(le32toh(sections[0].SizeOfRawData), 0x200U);
+        ASSERT_EQ(le32toh(sections[1].PointerToRawData), 0x800U);
+        ASSERT_EQ(le32toh(sections[1].SizeOfRawData), 0x200U);
+        assert_section_data(out, pe_header, sections, ".sbat", stub_sbat, strlen(stub_sbat));
+
+        /* The data in front of the moved section stays in place, and the padding is zero. */
+        uint8_t before[8];
+        ASSERT_OK_EQ_ERRNO(pread(out, before, sizeof(before), 0x600), (ssize_t) sizeof(before));
+        ASSERT_EQ(before[0], 0xaa);
+        assert_zero(out, 0x608, 0x800 - 0x608);
+        assert_zero(out, 0x800 + 0x100, 0x100);
+
+        /* The data after the section moves with it. */
+        ASSERT_OK_EQ_ERRNO(lseek(out, 0, SEEK_END), (off_t) (0xa00 + STUB_SIZE - 0x708));
+
+        /* The data of a signed image can't move without breaking the signature. */
+        _cleanup_close_ int signed_fd = ASSERT_OK(memfd_new("signed"));
+        ASSERT_OK_EQ_ERRNO(pwrite(signed_fd, stub, STUB_SIZE, 0), (ssize_t) STUB_SIZE);
+        static const uint8_t signature[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        ASSERT_OK(pe_append_signature(signed_fd, signature, sizeof(signature)));
+        _cleanup_(pe_writer_freep) PeWriter *signed_w = NULL;
+        ASSERT_ERROR(pe_writer_new(signed_fd, /* flags= */ 0, &signed_w), EOPNOTSUPP);
+}
+
+TEST(misaligned_section_order) {
+        /* The .text data follows the .sbat data, so moving the .sbat data would move the .text data too. */
+        _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
+        s[0].PointerToRawData = htole32(0x600);
+        s[1].PointerToRawData = htole32(0x400);
+        s[1].SizeOfRawData = htole32(0x100);
+
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
+        _cleanup_(pe_writer_freep) PeWriter *w = NULL;
+        ASSERT_ERROR(pe_writer_new(fd, /* flags= */ 0, &w), EOPNOTSUPP);
 }
 
 TEST(trailing_data) {
@@ -347,7 +500,7 @@ TEST(trailing_data) {
         memset(stub + STUB_SIZE, 'x', 0x10);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, size));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
         ASSERT_OK(pe_writer_write(w, out));
@@ -376,14 +529,14 @@ TEST(short_file) {
         /* The file ends after the section table, before the end of the headers that SizeOfHeaders
          * declares. New sections must not be placed inside the headers. */
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x300);
-        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + SECTION_TABLE_OFFSET);
+        IMAGE_SECTION_HEADER *s = (IMAGE_SECTION_HEADER*) (stub + PE_TEST_SECTION_TABLE_OFFSET);
         s[0].SizeOfRawData = s[0].PointerToRawData = 0;
         s[1].SizeOfRawData = s[1].PointerToRawData = 0;
 
-        size_t size = SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER);
+        size_t size = PE_TEST_SECTION_TABLE_OFFSET + 2 * sizeof(IMAGE_SECTION_HEADER);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, size));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         _cleanup_close_ int cmdline_fd = ASSERT_OK(memfd_new_and_seal_string("cmdline", "quiet"));
         PeWriterSection *ws;
@@ -406,7 +559,7 @@ TEST(output_is_input) {
         _cleanup_close_ int fd = ASSERT_OK(memfd_new("stub"));
         ASSERT_OK_EQ_ERRNO(pwrite(fd, stub, STUB_SIZE, 0), (ssize_t) STUB_SIZE);
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         _cleanup_close_ int cmdline_fd = ASSERT_OK(memfd_new("cmdline"));
         ASSERT_OK_EQ_ERRNO(pwrite(cmdline_fd, "quiet", 5, 0), (ssize_t) 5);
@@ -426,7 +579,7 @@ static uint8_t* build_stub_with_symbols(size_t extra, size_t *ret_size) {
         size_t symbols_size = 2 * 18, size = STUB_SIZE + symbols_size + 8 + extra;
         uint8_t *stub = build_stub(size, 0x400);
 
-        PeHeader *h = (PeHeader*) (stub + PE_OFFSET);
+        PeHeader *h = (PeHeader*) (stub + PE_TEST_PE_OFFSET);
         h->pe.PointerToSymbolTable = htole32(STUB_SIZE);
         h->pe.NumberOfSymbols = htole32(2);
         memset(stub + STUB_SIZE, 'x', symbols_size);
@@ -444,7 +597,7 @@ TEST(symbol_table_trailing_data) {
         _cleanup_free_ uint8_t *stub = build_stub_with_symbols(1, &size);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, size));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
         ASSERT_OK(pe_writer_write(w, out));
@@ -466,7 +619,7 @@ TEST(symbol_table_certificate_table) {
          * reads the certificate's dwLength as the string table size. The string table then ends at the end
          * of the file, but the certificate table must be kept. */
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
-        ((PeHeader*) (stub + PE_OFFSET))->pe.PointerToSymbolTable = htole32(STUB_SIZE);
+        ((PeHeader*) (stub + PE_TEST_PE_OFFSET))->pe.PointerToSymbolTable = htole32(STUB_SIZE);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new("stub"));
         ASSERT_OK_EQ_ERRNO(pwrite(fd, stub, STUB_SIZE, 0), (ssize_t) STUB_SIZE);
 
@@ -474,7 +627,7 @@ TEST(symbol_table_certificate_table) {
         ASSERT_OK(pe_append_signature(fd, signature, sizeof(signature)));
 
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
         _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
         ASSERT_OK(pe_writer_write(w, out));
         ASSERT_OK_EQ_ERRNO(lseek(out, 0, SEEK_END), (off_t) (STUB_SIZE + 16));
@@ -489,7 +642,7 @@ TEST(symbol_table) {
         _cleanup_free_ uint8_t *stub = build_stub_with_symbols(/* extra= */ 0, &size);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, size));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
         ASSERT_OK(pe_writer_write(w, out));
@@ -506,7 +659,7 @@ TEST(signature) {
         _cleanup_free_ uint8_t *stub = build_stub(STUB_SIZE, 0x400);
         _cleanup_close_ int fd = ASSERT_OK(memfd_new_and_seal("stub", stub, STUB_SIZE));
         _cleanup_(pe_writer_freep) PeWriter *w = NULL;
-        ASSERT_OK(pe_writer_new(fd, &w));
+        ASSERT_OK(pe_writer_new(fd, /* flags= */ 0, &w));
 
         ASSERT_OK(pe_writer_add_section(w, ".cmdline", IMAGE_SCN_CNT_INITIALIZED_DATA|IMAGE_SCN_MEM_READ, /* ret= */ NULL));
         _cleanup_close_ int out = ASSERT_OK(memfd_new("output"));
@@ -543,7 +696,7 @@ TEST(signature) {
         /* ukify keeps the signature of a signed image when it replaces a section, so the writer does
          * too. */
         _cleanup_(pe_writer_freep) PeWriter *w2 = NULL;
-        ASSERT_OK(pe_writer_new(out, &w2));
+        ASSERT_OK(pe_writer_new(out, /* flags= */ 0, &w2));
         size_t index;
         ASSERT_OK(pe_writer_find_section(w2, ".sbat", /* start= */ 0, &index));
         ASSERT_OK(pe_writer_replace_section(w2, index, &IOVEC_MAKE_STRING("sbat,1,new\n")));
@@ -581,7 +734,7 @@ TEST(signature_malformed_certificate_table) {
         ASSERT_OK_ERRNO(ftruncate(fd, STUB_SIZE + 16 + 3));
         le32_t size = htole32(16 + 3);
         ASSERT_OK_EQ_ERRNO(pwrite(fd, &size, sizeof(size),
-                                  PE_OFFSET + offsetof(PeHeader, optional.pe32plus_DataDirectory[IMAGE_DATA_DIRECTORY_INDEX_CERTIFICATION_TABLE].Size)),
+                                  PE_TEST_PE_OFFSET + offsetof(PeHeader, optional.pe32plus_DataDirectory[IMAGE_DATA_DIRECTORY_INDEX_CERTIFICATION_TABLE].Size)),
                            (ssize_t) sizeof(size));
         ASSERT_ERROR(pe_append_signature(fd, signature, sizeof(signature)), EBADMSG);
 }

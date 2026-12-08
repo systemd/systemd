@@ -40,12 +40,6 @@ typedef struct DissectedPartition {
                 .mount_node_fd = -EBADF,                                \
                 .fsmount_fd = -EBADF,                                   \
         })
-#define TAKE_PARTITION(p)                                       \
-        ({                                                      \
-                DissectedPartition *_pp = &(p), _p = *_pp;      \
-                *_pp = DISSECTED_PARTITION_NULL;                \
-                _p;                                             \
-        })
 
 typedef enum DissectImageFlags {
         DISSECT_IMAGE_DEVICE_READ_ONLY          = 1 << 0,  /* Make device read-only */
@@ -209,7 +203,6 @@ static inline bool dissected_image_is_bootable_uefi(DissectedImage *m) {
 bool dissected_image_is_portable(DissectedImage *m) _pure_;
 bool dissected_image_is_initrd(DissectedImage *m) _pure_;
 
-DecryptedImage* decrypted_image_ref(DecryptedImage *p);
 DecryptedImage* decrypted_image_unref(DecryptedImage *p);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DecryptedImage*, decrypted_image_unref);
 
@@ -221,15 +214,9 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(ImageFilter*, image_filter_free);
 bool image_filter_test(const ImageFilter *filter, PartitionDesignator d, const char *label);
 int image_filter_parse(const char *s, ImageFilter **ret);
 
+bool dm_verity_require_signatures(void);
 int verity_settings_load(VeritySettings *verity, const char *image, const char *root_hash_path, const char *root_hash_sig_path);
 int verity_validate_signature_userspace(const struct iovec *root_hash, const struct iovec *root_hash_sig, const char *root);
-
-static inline bool verity_settings_set(const VeritySettings *settings) {
-        return settings &&
-                (iovec_is_set(&settings->root_hash) ||
-                 iovec_is_set(&settings->root_hash_sig) ||
-                 settings->data_path);
-}
 
 void verity_settings_done(VeritySettings *verity);
 VeritySettings* verity_settings_free(VeritySettings *v);
@@ -309,7 +296,10 @@ int mountfsd_connect(sd_varlink **ret);
  * operations under the original identity, until the connection is closed. The 'link' parameter may be passed
  * as NULL in which case a short-lived connection is created, just to execute the requested operation. */
 
-int mountfsd_mount_image_fd(sd_varlink *vl, int image_fd, int userns_fd, const MountOptions *options, const ImagePolicy *image_policy, const VeritySettings *verity, DissectImageFlags flags, DissectedImage **ret);
+int mountfsd_mount_image_fd_full(sd_varlink *vl, int image_fd, int userns_fd, const MountOptions *options, const ImagePolicy *image_policy, const VeritySettings *verity, DissectImageFlags flags, bool pin_image_policy, DissectedImage **ret, ImagePolicy **ret_pinned_image_policy);
+static inline int mountfsd_mount_image_fd(sd_varlink *vl, int image_fd, int userns_fd, const MountOptions *options, const ImagePolicy *image_policy, const VeritySettings *verity, DissectImageFlags flags, DissectedImage **ret) {
+        return mountfsd_mount_image_fd_full(vl, image_fd, userns_fd, options, image_policy, verity, flags, /* pin_image_policy= */ false, ret, /* ret_pinned_image_policy= */ NULL);
+}
 int mountfsd_mount_image(sd_varlink *vl, const char *path, int userns_fd, const MountOptions *options, const ImagePolicy *image_policy, const VeritySettings *verity, DissectImageFlags flags, DissectedImage **ret);
 int mountfsd_mount_directory_fd(sd_varlink *vl, int directory_fd, int userns_fd, DissectImageFlags flags, int *ret_mount_fd);
 int mountfsd_mount_directory(sd_varlink *vl, const char *path, int userns_fd, DissectImageFlags flags, int *ret_mount_fd);

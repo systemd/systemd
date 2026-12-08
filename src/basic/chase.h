@@ -13,7 +13,8 @@ typedef enum ChaseFlags {
         CHASE_STEP               = 1 << 6,  /* Just execute a single step of the normalization */
         CHASE_NOFOLLOW           = 1 << 7,  /* Do not follow the path's right-most component. With ret_fd, when the path's
                                              * right-most component refers to symlink, return O_PATH fd of the symlink. */
-        CHASE_WARN               = 1 << 8,  /* Emit an appropriate warning when an error is encountered.
+        CHASE_WARN               = 1 << 8,  /* Emit an appropriate warning when an error is encountered or when
+                                             * negative group permissions are found on the way.
                                              * Note: this may do an NSS lookup, hence this flag cannot be used in PID 1. */
         CHASE_PROHIBIT_SYMLINKS  = 1 << 9,  /* Refuse all symlinks */
         CHASE_PARENT             = 1 << 10, /* Chase the parent directory of the given path. Note that the
@@ -40,6 +41,7 @@ typedef enum ChaseFlags {
                                              * chase_and_stat*(). Keep this in mind */
         CHASE_EXTRACT_FILENAME_HARDER = CHASE_EXTRACT_FILENAME | (1 << 18), /* Return "." if there is no filename. */
         CHASE_EMPTY_PATH         = 1 << 19, /* An empty path refers to the inode of dir_fd itself. */
+        CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);

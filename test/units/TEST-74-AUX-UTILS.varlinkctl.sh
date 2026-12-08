@@ -36,6 +36,9 @@ varlinkctl introspect -j /run/systemd/journal/io.systemd.journal | jq --seq .
 
 varlinkctl introspect /run/systemd/journal/io.systemd.journal io.systemd.Journal
 varlinkctl introspect -j /run/systemd/journal/io.systemd.journal io.systemd.Journal | jq .
+# The JSON rendering carries the media type and the interface name and keeps methods, not only the raw reply.
+varlinkctl introspect -j /run/systemd/journal/io.systemd.journal io.systemd.Journal |
+    jq -e '.mediaType == "application/vnd.uapi.20.interface" and .name == "io.systemd.Journal" and any(.symbols[]; .kind == "method")'
 
 varlinkctl list-registry
 varlinkctl list-registry -j | jq .
@@ -218,16 +221,8 @@ varlinkctl info /run/systemd/io.systemd.Manager
 varlinkctl introspect /run/systemd/io.systemd.Manager io.systemd.Manager
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}'
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
-# This will disconnect and fail, as the manager reexec and drops connections
-varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}' ||:
-# Wait for the manager to finish re-exec before proceeding — the user manager
-# tests below use systemd-run which requires a functional PID 1.
-for _ in {1..10}; do
-    if systemctl is-system-running 2>/dev/null | grep -E 'running|degraded' >/dev/null; then
-        break
-    fi
-    sleep 1
-done
+# The connection is passed across reexecution, and the reply is sent once the manager is back
+varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}'
 
 # test io.systemd.Manager in user manager
 testuser_uid=$(id -u testuser)

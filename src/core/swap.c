@@ -342,7 +342,7 @@ static int swap_add_extras(Swap *s) {
         path_simplify(s->what);
 
         if (!UNIT(s)->description) {
-                r = unit_set_description(UNIT(s), s->what);
+                r = unit_set_description_escaped(UNIT(s), s->what);
                 if (r < 0)
                         return r;
         }

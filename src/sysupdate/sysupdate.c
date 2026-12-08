@@ -88,7 +88,7 @@ STATIC_DESTRUCTOR_REGISTER(arg_transfer_source, freep);
 COMMAND(
         "systemd-sysupdate\0",
         "Update OS images.",
-        .man_pages = "systemd-sysupdate(8)\0",
+        .man_page = "systemd-sysupdate(8)",
         .pager_flags = &arg_pager_flags,
         .flags = COMMAND_EXPERIMENTAL,
 );
@@ -4031,7 +4031,7 @@ static int verb_enable_component(int argc, char *argv[], uintptr_t _data, void *
                 if (r < 0)
                         return log_error_errno(r, "Failed to write drop-in for component '%s': %m", *name);
 
-                log_info("Component '%s' %s.", *name, enable ? "enabled" : "disabled");
+                log_info("Component '%s' %s.", *name, enabled_disabled(enable));
         }
 
         return 0;

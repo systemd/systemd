@@ -37,7 +37,9 @@
     <option>--private-network</option> in
     <citerefentry><refentrytitle>systemd-nspawn</refentrytitle><manvolnum>1</manvolnum></citerefentry>).
     Note that the name that is resolved is the one registered with <command>systemd-machined</command>, which
-    may be different than the hostname configured inside of the container.</para>
+    may be different than the hostname configured inside of the container. Only containers whose names
+    consist of a single label (i.e. contain no dots) are resolved, in order to ensure that registered
+    containers cannot shadow names of the global DNS namespace.</para>
 
     <para>Note that this NSS module only makes available names of the containers running immediately below
     the current system context. It does not provide host name resolution for containers running side-by-side

@@ -4,11 +4,35 @@
 name: Differential ShellCheck
 on:
   push:
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/README*'
+      - '!LICENSE*'
+      - '!LICENSES/**'
+      - '!NEWS'
+      - '!TODO.md'
+      - '!po/**'
     branches:
       - main
   pull_request:
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/README*'
+      - '!LICENSE*'
+      - '!LICENSES/**'
+      - '!NEWS'
+      - '!TODO.md'
+      - '!po/**'
     branches:
       - main
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -16,6 +40,7 @@ permissions:
 jobs:
   lint:
     if: >
+      github.event_name != 'pull_request_target' &&
       github.event.repository.name != 'systemd-security' &&
       (github.event_name != 'push' || github.repository == 'systemd/systemd')
     runs-on: ubuntu-24.04
@@ -29,6 +54,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
 
       - name: Differential ShellCheck
         uses: redhat-plumbers-in-action/differential-shellcheck@f51c7c0d32777d00de777131d25918617a246415

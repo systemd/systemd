@@ -46,6 +46,7 @@
 #include "mount-util.h"
 #include "mountpoint-util.h"
 #include "netlink-internal.h"
+#include "object-tags.h"
 #include "path-util.h"
 #include "process-util.h"
 #include "quota-util.h"
@@ -66,6 +67,7 @@
 #include "unit.h"
 #include "unit-name.h"
 #include "user-util.h"
+#include "utf8.h"
 #include "varlink.h"
 
 /* Thresholds for logging at INFO level about resource consumption */
@@ -366,10 +368,20 @@ int unit_choose_id(Unit *u, const char *name) {
         return 0;
 }
 
+bool unit_description_is_valid(const char *description) {
+        /* Descriptions are free-form human readable text, but end up in unit files and other line-based
+         * formats. Hence, refuse control characters (newlines in particular) and invalid UTF-8. Empty or
+         * NULL means "unset" and is OK. */
+        return string_is_safe(description, STRING_ALLOW_NULL|STRING_ALLOW_EMPTY|STRING_ALLOW_BACKSLASHES|STRING_ALLOW_QUOTES|STRING_ALLOW_GLOBS);
+}
+
 int unit_set_description(Unit *u, const char *description) {
         int r;
 
         assert(u);
+
+        if (!unit_description_is_valid(description))
+                return -EINVAL;
 
         r = free_and_strdup(&u->description, empty_to_null(description));
         if (r < 0)
@@ -378,6 +390,22 @@ int unit_set_description(Unit *u, const char *description) {
                 unit_add_to_dbus_queue(u);
 
         return 0;
+}
+
+int unit_set_description_escaped(Unit *u, const char *s) {
+        _cleanup_free_ char *e = NULL;
+
+        assert(u);
+        assert(s);
+
+        /* Sets the description from an arbitrary string, for example a file system path read from the
+         * kernel, escaping control characters and invalid UTF-8 so that the result is always valid. */
+
+        e = utf8_escape_non_printable_full(s, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+        if (!e)
+                return -ENOMEM;
+
+        return unit_set_description(u, e);
 }
 
 static bool unit_success_failure_handler_has_jobs(Unit *unit) {
@@ -450,7 +478,7 @@ bool unit_may_gc(Unit *u) {
         if (u->in_dbus_queue)
                 return false;
 
-        if (sd_bus_track_count(u->bus_track) > 0)
+        if (sd_bus_track_count(u->bus_track) > 0 || !strv_isempty(u->deserialized_refs))
                 return false;
 
         state = unit_active_state(u);
@@ -528,6 +556,15 @@ void unit_add_to_gc_queue(Unit *u) {
         u->in_gc_queue = true;
 }
 
+static bool unit_has_untracked_bus_clients(Unit *u) {
+        assert(u);
+
+        /* While the API bus is being set up, the subscribers and the clients referencing the unit that we
+         * deserialized aren't tracked again yet, see api_bus_instance_id_reply(). */
+        return u->manager->api_bus && !u->manager->api_bus_ready &&
+                (!strv_isempty(u->manager->subscribed_as_strv) || !strv_isempty(u->deserialized_refs));
+}
+
 void unit_add_to_dbus_queue(Unit *u) {
         assert(u);
         assert(u->type != _UNIT_TYPE_INVALID);
@@ -538,7 +575,9 @@ void unit_add_to_dbus_queue(Unit *u) {
         /* Shortcut things if nobody cares */
         if (sd_bus_track_count(u->manager->subscribed) <= 0 &&
             sd_bus_track_count(u->bus_track) <= 0 &&
-            set_isempty(u->manager->private_buses)) {
+            !unit_has_untracked_bus_clients(u) &&
+            set_isempty(u->manager->private_buses) &&
+            !u->varlink_unit_change) {
                 u->sent_dbus_new_signal = true;
                 return;
         }
@@ -892,6 +931,7 @@ Unit* unit_free(Unit *u) {
 
         free(u->description);
         strv_free(u->documentation);
+        strv_free(u->tags);
         free(u->fragment_path);
         free(u->source_path);
         strv_free(u->dropin_paths);
@@ -1335,7 +1375,7 @@ int unit_add_exec_dependencies(Unit *u, ExecContext *c) {
                 r = unit_add_mounts_for(u, "/var/tmp/", UNIT_DEPENDENCY_FILE, UNIT_MOUNT_WANTS);
                 if (r < 0)
                         return r;
-        } else if (c->private_var_tmp == PRIVATE_TMP_DISCONNECTED && !exec_context_with_rootfs(c)) {
+        } else if (c->private_var_tmp == PRIVATE_TMP_DISCONNECTED && !exec_context_with_separate_rootfs(c)) {
                 /* Even if PrivateTmp=disconnected, we still require /var/tmp/ mountpoint to be present,
                  * i.e. /var/ needs to be mounted. See comments in unit_patch_contexts(). */
                 r = unit_add_mounts_for(u, "/var/", UNIT_DEPENDENCY_FILE, UNIT_MOUNT_WANTS);
@@ -1384,7 +1424,8 @@ int unit_add_exec_dependencies(Unit *u, ExecContext *c) {
         } else if (IN_SET(c->std_output, EXEC_OUTPUT_JOURNAL, EXEC_OUTPUT_JOURNAL_AND_CONSOLE,
                                          EXEC_OUTPUT_KMSG, EXEC_OUTPUT_KMSG_AND_CONSOLE) ||
                    IN_SET(c->std_error,  EXEC_OUTPUT_JOURNAL, EXEC_OUTPUT_JOURNAL_AND_CONSOLE,
-                                         EXEC_OUTPUT_KMSG, EXEC_OUTPUT_KMSG_AND_CONSOLE)) {
+                                         EXEC_OUTPUT_KMSG, EXEC_OUTPUT_KMSG_AND_CONSOLE) ||
+                   exec_context_tty_graceful_on_console(c)) { /* may fall back to the journal */
 
                 r = unit_add_dependency_by_name(u, UNIT_AFTER, SPECIAL_JOURNALD_SOCKET, /* add_reference= */ true, UNIT_DEPENDENCY_FILE);
                 if (r < 0)
@@ -1696,6 +1737,24 @@ static int unit_validate_on_termination_job_modes(Unit *u) {
         return 0;
 }
 
+static int unit_validate(Unit *u) {
+        int r;
+
+        assert(u);
+
+        r = unit_validate_on_termination_job_modes(u);
+        if (r < 0)
+                return r;
+
+        if (u->job_running_timeout != USEC_INFINITY && u->job_running_timeout > u->job_timeout)
+                log_unit_warning(u, "JobRunningTimeoutSec= is greater than JobTimeoutSec=, it has no effect.");
+
+        if (u->survive_final_kill_signal && !MANAGER_IS_SYSTEM(u->manager))
+                log_unit_warning(u, "SurviveFinalKillSignal= is only supported in the system manager, ignoring.");
+
+        return 0;
+}
+
 int unit_load(Unit *u) {
         int r;
 
@@ -1749,12 +1808,9 @@ int unit_load(Unit *u) {
                 if (r < 0)
                         goto fail;
 
-                r = unit_validate_on_termination_job_modes(u);
+                r = unit_validate(u);
                 if (r < 0)
                         goto fail;
-
-                if (u->job_running_timeout != USEC_INFINITY && u->job_running_timeout > u->job_timeout)
-                        log_unit_warning(u, "JobRunningTimeoutSec= is greater than JobTimeoutSec=, it has no effect.");
 
                 /* We finished loading, let's ensure our parents recalculate the members mask */
                 unit_invalidate_cgroup_members_masks(u);
@@ -3523,7 +3579,21 @@ int unit_set_default_slice(Unit *u) {
         if (UNIT_GET_SLICE(u))
                 return 0;
 
-        if (u->instance) {
+        _cleanup_free_ char *app_id = NULL;
+        if (MANAGER_IS_USER(u->manager)) {
+                r = unit_name_to_app_id(u->id, &app_id);
+                if (r < 0 && r != -EINVAL)
+                        log_unit_debug_errno(u, r, "Unexpected error parsing XDG app ID, ignoring: %m");
+        }
+
+        if (app_id) {
+                _cleanup_free_ char *escaped = unit_name_escape(app_id);
+                if (!escaped)
+                        return -ENOMEM;
+
+                slice_name = strjoina("app-", escaped, ".slice");
+
+        } else if (u->instance) {
                 _cleanup_free_ char *prefix = NULL, *escaped = NULL;
 
                 /* Implicitly place all instantiated units in their
@@ -3850,10 +3920,7 @@ int unit_coldplug(Unit *u) {
 
         u->coldplugged = true;
 
-        STRV_FOREACH(i, u->deserialized_refs)
-                RET_GATHER(r, bus_unit_track_add_name(u, *i));
-
-        u->deserialized_refs = strv_free(u->deserialized_refs);
+        RET_GATHER(r, bus_unit_coldplug_bus_track(u));
 
         if (UNIT_VTABLE(u)->coldplug)
                 RET_GATHER(r, UNIT_VTABLE(u)->coldplug(u));
@@ -4431,9 +4498,9 @@ static PrivateTmp unit_get_private_var_tmp(const Unit *u, const ExecContext *c) 
         if (u->default_dependencies)
                 return PRIVATE_TMP_DISCONNECTED;
 
-        /* When RootImage=/RootDirectory= is enabled, /var/ should be prepared by the image or directory,
-         * hence we can mount a disconnected tmpfs on /var/tmp/. */
-        if (exec_context_with_rootfs(c))
+        /* When RootImage=/RootDirectory= (with a path other than "/") is enabled, /var/ should be
+         * prepared by the image or directory, hence we can mount a disconnected tmpfs on /var/tmp/. */
+        if (exec_context_with_separate_rootfs(c))
                 return PRIVATE_TMP_DISCONNECTED;
 
         /* Even if DefaultDependencies=no, enable disconnected tmpfs when
@@ -4466,7 +4533,7 @@ static PrivateTmp unit_get_private_tmp(const Unit *u, const ExecContext *c) {
 
         if (c->private_tmp != PRIVATE_TMP_CONNECTED ||
             u->default_dependencies ||
-            exec_context_with_rootfs(c))
+            exec_context_with_separate_rootfs(c))
                 return c->private_tmp;
 
         /* Even if DefaultDependencies=no, honour tmpfs setting when
@@ -4800,8 +4867,46 @@ char* unit_concat_strv(char **l, UnitWriteFlags flags) {
         return TAKE_PTR(result);
 }
 
+char* unit_escape_line_continuations(const char *s) {
+        size_t n_breaks = 0;
+        bool escaped = false;
+
+        assert(s);
+
+        /* The unit file parser joins a line ending in an unescaped backslash with the next one. The
+         * settings we write are never meant to continue on the next line, hence append a space to such
+         * lines: the parser decides about line continuation before stripping trailing whitespace, hence
+         * the value is read back unmodified. Note that the parser also considers CR a line terminator. */
+
+        for (const char *p = s; *p; p++)
+                if (IN_SET(*p, '\n', '\r'))
+                        n_breaks++;
+
+        /* Worst case, we add one space before each line break and one at the end, plus the trailing NUL
+         * byte. (This overestimates a bit, since CR+LF counts as two breaks here.) */
+        size_t sz = strlen(s) + n_breaks + 2;
+        char *t = new(char, sz);
+        if (!t)
+                return NULL;
+
+        for (char *q = t;; s++) {
+                if (IN_SET(*s, '\n', '\r', 0)) {
+                        if (escaped)
+                                *(q++) = ' ';
+                        escaped = false;
+                } else
+                        escaped = !escaped && *s == '\\';
+
+                *(q++) = *s;
+                if (*s == 0) {
+                        assert((size_t) (q - t) <= sz);
+                        return t;
+                }
+        }
+}
+
 int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const char *data) {
-        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL;
+        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL, *fixed = NULL;
         const char *dir, *wrapped;
         int r;
 
@@ -4813,6 +4918,10 @@ int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const ch
                 return 0;
 
         data = unit_escape_setting(data, flags, &escaped);
+        if (!data)
+                return -ENOMEM;
+
+        data = fixed = unit_escape_line_continuations(data);
         if (!data)
                 return -ENOMEM;
 
@@ -5403,10 +5512,8 @@ void unit_warn_if_dir_nonempty(Unit *u, const char* where) {
         r = dir_is_empty(where, /* ignore_hidden_or_backup= */ false);
         if (r > 0 || r == -ENOTDIR)
                 return;
-        if (r < 0) {
-                log_unit_warning_errno(u, r, "Failed to check directory %s: %m", where);
-                return;
-        }
+        if (r < 0)
+                return (void) log_unit_warning_errno(u, r, "Failed to check directory %s: %m", where);
 
         log_unit_struct(u, LOG_NOTICE,
                         LOG_MESSAGE_ID(SD_MESSAGE_OVERMOUNTING_STR),
@@ -7324,4 +7431,67 @@ unsigned unit_normalize_markers(unsigned existing_markers, unsigned new_markers)
                 CLEAR_BIT(markers, UNIT_MARKER_NEEDS_START);
 
         return markers;
+}
+
+int unit_polkit_details(const UnitPolkitDetails *details, char ***ret) {
+        _cleanup_strv_free_ char **out = NULL;
+        int r;
+
+        assert(details);
+        assert(ret);
+
+        const char *id = details->id;
+        if (!id && details->unit)
+                id = details->unit->id;
+        if (id) {
+                r = strv_extend_many(&out, "unit", id);
+                if (r < 0)
+                        return -ENOMEM;
+        }
+
+        if (details->verb) {
+                r = strv_extend_many(&out, "verb", details->verb);
+                if (r < 0)
+                        return -ENOMEM;
+        }
+
+        if (details->message) {
+                r = strv_extend_many(&out,
+                                     "polkit.message", details->message,
+                                     "polkit.gettext_domain", GETTEXT_PACKAGE);
+                if (r < 0)
+                        return -ENOMEM;
+        }
+
+        if (!details->unit) {
+                *ret = TAKE_PTR(out);
+                return 0;
+        }
+
+        STRV_FOREACH(tag, details->unit->tags) {
+                _cleanup_free_ char *tag_name = NULL, *tag_value = NULL;
+                r = object_tag_split(*tag, &tag_name, &tag_value);
+                if (r < 0 && r != -ENODATA)
+                        return r;
+
+                if (r == -ENODATA) {
+                        /* machine-tags were designed with a quirk, that it's permissible for un-parameterized
+                         * and parameterized tags to have colliding names. This means we must use different
+                         * namespaces */
+                        tag_name = strjoin("btag.", *tag);
+                        tag_value = strdup("1");
+                } else {
+                        _cleanup_free_ char *prefixed_name = strjoin("tag.", tag_name);
+                        free_and_replace(tag_name, prefixed_name);
+                }
+                if (!tag_name || !tag_value)
+                        return -ENOMEM;
+
+                r = strv_consume_pair(&out, TAKE_PTR(tag_name), TAKE_PTR(tag_value));
+                if (r < 0)
+                        return -ENOMEM;
+        }
+
+        *ret = TAKE_PTR(out);
+        return 0;
 }

@@ -27,6 +27,7 @@
 #include "parse-util.h"
 #include "path-util.h"
 #include "string-util.h"
+#include "strv.h"
 
 /* Chunk size to use when writing zeroes manually, see blockdev_zero_out() */
 #define ZERO_OUT_BUFFER_SIZE (64U*U64_KB)
@@ -524,10 +525,11 @@ int blockdev_partscan_enabled_fd(int fd) {
         return blockdev_partscan_enabled(dev);
 }
 
-static int blockdev_is_encrypted(const char *sysfs_path, unsigned depth_left) {
+static int blockdev_data_is_protected(const char *sysfs_path, DataProtectFlags flags, unsigned depth_left) {
         _cleanup_free_ char *p = NULL, *uuids = NULL;
         _cleanup_closedir_ DIR *d = NULL;
-        int r, found_encrypted = false;
+        bool found_protected = false;
+        int r;
 
         assert(sysfs_path);
 
@@ -543,12 +545,26 @@ static int blockdev_is_encrypted(const char *sysfs_path, unsigned depth_left) {
                 if (r < 0)
                         return r;
 
-                /* The DM device's uuid attribute is prefixed with "CRYPT-" if this is a dm-crypt device. */
-                if (startswith(uuids, "CRYPT-"))
-                        return true;
+                /* The DM device's uuid attribute is prefixed with "CRYPT-" if the device has been set up
+                 * by libcryptsetup, followed by the type of the device. Standalone dm-integrity devices
+                 * ("CRYPT-INTEGRITY-") do not encrypt (and are not dm-verity either), hence never count
+                 * them. The same applies to internal helper devices libcryptsetup sets up below the actual
+                 * dm-crypt device ("CRYPT-SUBDEV-"), for example the dm-integrity device used for LUKS2
+                 * authenticated encryption: if such a device is used directly, nothing is encrypted.
+                 * Everything else except dm-verity is dm-crypt (LUKS, plain, BitLocker, TrueCrypt, …). */
+                const char *e = startswith(uuids, "CRYPT-");
+                if (e) {
+                        if (startswith(e, "VERITY-")) {
+                                if (FLAGS_SET(flags, DATA_PROTECT_VERITY))
+                                        return true;
+                        } else if (!STARTSWITH_SET(e, "INTEGRITY-", "SUBDEV-")) {
+                                if (FLAGS_SET(flags, DATA_PROTECT_CRYPT))
+                                        return true;
+                        }
+                }
         }
 
-        /* Not a dm-crypt device itself. But maybe it is on top of one? Follow the links in the "slaves/"
+        /* Not a matching device itself. But maybe it is on top of one? Follow the links in the "slaves/"
          * subdir. */
 
         p = mfree(p);
@@ -581,22 +597,32 @@ static int blockdev_is_encrypted(const char *sysfs_path, unsigned depth_left) {
                 if (!q)
                         return -ENOMEM;
 
-                r = blockdev_is_encrypted(q, depth_left - 1);
+                r = blockdev_data_is_protected(q, flags, depth_left - 1);
                 if (r < 0)
                         return r;
-                if (r == 0) /* we found one that is not encrypted? then propagate that immediately */
+                if (r == 0) /* we found one that is not protected? then propagate that immediately */
                         return false;
 
-                found_encrypted = true;
+                found_protected = true;
         }
 
-        return found_encrypted;
+        return found_protected;
 }
 
-int fd_is_encrypted(int fd) {
+int fd_data_is_protected(int fd, DataProtectFlags flags) {
         char p[SYS_BLOCK_PATH_MAX("")];
         dev_t devt;
         int r;
+
+        assert(fd >= 0);
+
+        /* Checks whether the block device backing the file system the specified fd is located on is
+         * protected by dm-crypt and/or dm-verity, as selected by the flags parameter. A device passes the
+         * check if it is protected itself (the devices it is stacked on are not checked then), or if it is
+         * stacked on top of other block devices that all pass the check (recursively).
+         *
+         * Note that dm-crypt provides confidentiality, while dm-verity only authenticates and does not
+         * encrypt. */
 
         r = get_block_device_fd(fd, &devt);
         if (r < 0)
@@ -606,23 +632,19 @@ int fd_is_encrypted(int fd) {
 
         xsprintf_sys_block_path(p, NULL, devt);
 
-        return blockdev_is_encrypted(p, 10 /* safety net: maximum recursion depth */);
+        return blockdev_data_is_protected(p, flags, 10 /* safety net: maximum recursion depth */);
 }
 
-int path_is_encrypted(const char *path) {
-        char p[SYS_BLOCK_PATH_MAX("")];
-        dev_t devt;
-        int r;
+int path_data_is_protected(const char *path, DataProtectFlags flags) {
+        _cleanup_close_ int fd = -EBADF;
 
-        r = get_block_device(path, &devt);
-        if (r < 0)
-                return r;
-        if (r == 0) /* doesn't have a block device */
-                return false;
+        assert(path);
 
-        xsprintf_sys_block_path(p, NULL, devt);
+        fd = xopenat(AT_FDCWD, path, O_RDONLY|O_NOFOLLOW);
+        if (fd < 0)
+                return fd;
 
-        return blockdev_is_encrypted(p, 10 /* safety net: maximum recursion depth */);
+        return fd_data_is_protected(fd, flags);
 }
 
 int fd_get_whole_disk(int fd, bool backing, dev_t *ret) {

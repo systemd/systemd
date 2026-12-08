@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "sd-id128.h"
+#include "sd-varlink.h"
 
 #include "alloc-util.h"
 #include "bpf-restrict-fsaccess.h"
 #include "dbus.h"
+#include "dbus-job.h"
 #include "dynamic-user.h"
 #include "fd-util.h"
 #include "fdset.h"
@@ -205,6 +207,11 @@ int manager_serialize(
         bus_track_serialize(m->subscribed, f, "subscribed");
         (void) serialize_strv(f, "subscribed", m->subscribed_as_strv);
 
+        /* The held back JobRemoved signals stay around on daemon-reload (in contrast to reexec), hence only
+         * pass them along if we'll go away. */
+        if (m->objective != MANAGER_RELOAD)
+                bus_job_serialize_held_removed_signals(m, f);
+
         r = dynamic_user_serialize(m, f, fds);
         if (r < 0)
                 return r;
@@ -223,6 +230,33 @@ int manager_serialize(
         r = varlink_server_serialize(m->metrics_varlink_server, "metrics", f, fds);
         if (r < 0)
                 return r;
+
+        /* We don't destroy the varlink servers on daemon-reload (in contrast to reexec), hence only pass
+         * the connections along if we'll go away. This needs to be after the sockets are serialized,
+         * since the servers are set up when they are deserialized. Anything referencing connections
+         * needs to come after this. Failures are not fatal: the connections are dropped then, as they
+         * were before we started passing them on. */
+        if (m->objective != MANAGER_RELOAD) {
+                r = varlink_server_serialize_connections(m->varlink_server, "varlink-server-connections", f, fds);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to serialize varlink connections, ignoring: %m");
+
+                r = varlink_server_serialize_connections(m->metrics_varlink_server, "varlink-server-metrics-connections", f, fds);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to serialize metrics varlink connections, ignoring: %m");
+
+                r = varlink_serialize_connection_id(m->pending_reload_message_vl, "varlink-pending-reload-connection", f);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to serialize varlink connection of pending reload, ignoring: %m");
+
+                /* In the user manager this is a client connection to systemd-oomd, which we'll establish
+                 * anew. */
+                if (MANAGER_IS_SYSTEM(m)) {
+                        r = varlink_serialize_connection_id(m->managed_oom_varlink, "managed-oom-varlink-connection", f);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to serialize managed OOM varlink connection, ignoring: %m");
+                }
+        }
 
         r = bpf_restrict_fsaccess_serialize(m, f, fds);
         if (r < 0)
@@ -486,15 +520,11 @@ static void manager_deserialize_uid_refs_one_internal(
         assert(value);
 
         r = parse_uid(value, &uid);
-        if (r < 0 || uid == 0) {
-                log_debug("Unable to parse UID/GID reference serialization: %s", value);
-                return;
-        }
+        if (r < 0 || uid == 0)
+                return (void) log_debug("Unable to parse UID/GID reference serialization: %s", value);
 
-        if (hashmap_ensure_allocated(uid_refs, &trivial_hash_ops) < 0) {
-                log_oom();
-                return;
-        }
+        if (hashmap_ensure_allocated(uid_refs, &trivial_hash_ops) < 0)
+                return (void) log_oom();
 
         c = PTR_TO_UINT32(hashmap_get(*uid_refs, UID_TO_PTR(uid)));
         if (c & DESTROY_IPC_FLAG)
@@ -503,10 +533,8 @@ static void manager_deserialize_uid_refs_one_internal(
         c |= DESTROY_IPC_FLAG;
 
         r = hashmap_replace(*uid_refs, UID_TO_PTR(uid), UINT32_TO_PTR(c));
-        if (r < 0) {
-                log_debug_errno(r, "Failed to add UID/GID reference entry: %m");
-                return;
-        }
+        if (r < 0)
+                return (void) log_debug_errno(r, "Failed to add UID/GID reference entry: %m");
 }
 
 static void manager_deserialize_uid_refs_one(Manager *m, const char *value) {
@@ -529,10 +557,10 @@ static void deserialize_restrict_fsaccess(Manager *m, const char *l, FDSet *fds)
                 if (!val)
                         continue;
                 fd = deserialize_fd(fds, val);
-                if (fd < 0) {
-                        log_warning_errno(fd, "bpf-restrict-fsaccess: Failed to deserialize FD for %s: %m", *name);
-                        return;
-                }
+                if (fd < 0)
+                        return (void) log_warning_errno(fd, "bpf-restrict-fsaccess: Failed to deserialize FD for %s: %m",
+                                                        *name);
+
                 close_and_replace(m->restrict_fsaccess_link_fds[name - restrict_fsaccess_link_names], fd);
                 return;
         }
@@ -564,10 +592,9 @@ static void deserialize_restrict_fsaccess(Manager *m, const char *l, FDSet *fds)
                 return;
 
         fd = deserialize_fd(fds, val);
-        if (fd < 0) {
-                log_warning_errno(fd, "bpf-restrict-fsaccess: Failed to deserialize FD for .bss map: %m");
-                return;
-        }
+        if (fd < 0)
+                return (void) log_warning_errno(fd, "bpf-restrict-fsaccess: Failed to deserialize FD for .bss map: %m");
+
         close_and_replace(m->restrict_fsaccess_bss_map_fd, fd);
 }
 
@@ -779,6 +806,25 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                         r = strv_extend(&m->subscribed_as_strv, val);
                         if (r < 0)
                                 return r;
+                } else if ((val = startswith(l, "held-job-removed="))) {
+
+                        r = bus_job_deserialize_held_removed_signal(m, val);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
+                                log_notice_errno(r,
+                                                 "Failed to deserialize held back JobRemoved signal '%s', ignoring: %m",
+                                                 val);
+                } else if ((val = startswith(l, "varlink-server-metrics-connections="))) {
+                        r = manager_setup_varlink_metrics_server(m);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to setup metrics varlink server, ignoring: %m");
+                        else {
+                                r = varlink_server_deserialize_connections(m->metrics_varlink_server, val, fds);
+                                if (r < 0)
+                                        log_warning_errno(r, "Failed to deserialize metrics varlink connections, ignoring: %m");
+                        }
+
                 } else if ((val = startswith(l, "varlink-server-metrics-"))) {
                         if (m->objective == MANAGER_RELOAD)
                                 /* We don't destroy varlink server on daemon-reload (in contrast to reexec) -> skip! */
@@ -789,6 +835,37 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                                 log_warning_errno(r, "Failed to setup metrics varlink server, ignoring: %m");
                         else
                                 (void) varlink_server_deserialize_one(m->metrics_varlink_server, val, fds);
+
+                } else if ((val = startswith(l, "varlink-server-connections="))) {
+                        r = manager_setup_varlink_server(m);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to setup varlink server, ignoring: %m");
+                        else {
+                                r = varlink_server_deserialize_connections(m->varlink_server, val, fds);
+                                if (r < 0)
+                                        log_warning_errno(r, "Failed to deserialize varlink connections, ignoring: %m");
+                        }
+
+                } else if ((val = startswith(l, "varlink-pending-reload-connection="))) {
+                        sd_varlink *link;
+
+                        r = manager_varlink_claim_connection(m, val, /* flags= */ 0, &link);
+                        if (r >= 0) {
+                                sd_varlink_unref(m->pending_reload_message_vl);
+                                m->pending_reload_message_vl = sd_varlink_ref(link);
+                        }
+
+                } else if ((val = startswith(l, "managed-oom-varlink-connection="))) {
+                        sd_varlink *link;
+
+                        if (!MANAGER_IS_SYSTEM(m))
+                                continue;
+
+                        r = manager_varlink_claim_connection(m, val, /* flags= */ 0, &link);
+                        if (r >= 0) {
+                                sd_varlink_unref(m->managed_oom_varlink);
+                                m->managed_oom_varlink = sd_varlink_ref(link);
+                        }
 
                 } else if ((val = startswith(l, "varlink-server-"))) {
                         if (m->objective == MANAGER_RELOAD)
@@ -857,5 +934,11 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                 }
         }
 
-        return manager_deserialize_units(m, f, fds);
+        r = manager_deserialize_units(m, f, fds);
+
+        /* Everything that references varlink connections with pending method calls has been deserialized
+         * now. Disconnect whatever is left, so that the clients don't wait for replies that never come. */
+        manager_varlink_disconnect_unclaimed(m);
+
+        return r;
 }

@@ -22,7 +22,7 @@ Conflicts=rescue.service
 Before=rescue.service
 
 [Service]
-ExecStart=-{{AGETTY}} --noreset --noclear - ${TERM}
+ExecStart=-agetty --noreset --noclear - ${TERM}
 Type=idle
 Restart=always
 RestartSec=0
