@@ -468,7 +468,8 @@
         <replaceable>CONTEXT</replaceable> is configured with <option>--voa-context=</option>. Only artifact
         verifiers are supported, i.e. the certificates are trusted as they are, and are not checked against
         trust anchors. Verification fails if no certificates are found. If disabled, signature objects in the
-        manifest are ignored. The <option>list</option> and <option>sha256sums</option> formats carry no
+        manifest are ignored. Either way, manifests with more than 16 signature objects are refused. The
+        <option>list</option> and <option>sha256sums</option> formats carry no
         signatures, hence for these this option has no effect, except that explicitly enabling it results in
         an error. Requires OpenSSL.</para>
 

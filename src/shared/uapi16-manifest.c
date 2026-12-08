@@ -1558,6 +1558,11 @@ int uapi16_signer_finish(Uapi16Signer *s, sd_json_variant **ret) {
 
 typedef struct Uapi16SignatureVerifier Uapi16SignatureVerifier;
 
+/* Each signature costs public key operations, for each of its signers and each of our certificates, hence
+ * bound both. A manifest has one signer per signature, and few signatures. */
+#define UAPI16_SIGNATURES_MAX 16U
+#define UAPI16_SIGNERS_MAX 8
+
 #if HAVE_OPENSSL
 struct Uapi16SignatureVerifier {
         X509 *const *certificates;      /* Not owned */
@@ -1760,11 +1765,17 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
         }
 
         STACK_OF(CMS_SignerInfo) *sk = sym_CMS_get0_SignerInfos(cms);
+        int n_signers = sym_sk_CMS_SignerInfo_num(sk);
+        if (n_signers > UAPI16_SIGNERS_MAX) {
+                log_warning("PKCS#7 signature has %i signers, more than %i, skipping.", n_signers, UAPI16_SIGNERS_MAX);
+                return 0;
+        }
+
         for (size_t j = 0; j < v->n_certificates; j++) {
                 if (!uapi16_signature_verifier_certificate_applies(v, j, sig))
                         continue;
 
-                for (int i = 0; i < sym_sk_CMS_SignerInfo_num(sk); i++) {
+                for (int i = 0; i < n_signers; i++) {
                         CMS_SignerInfo *si = sym_sk_CMS_SignerInfo_value(sk, i);
 
                         tried = true;
@@ -1990,6 +2001,7 @@ int uapi16_manifest_read(
         _cleanup_(uapi16_object_done) Uapi16Object root = UAPI16_OBJECT_NULL;
         _cleanup_(uapi16_placement_done) Uapi16Placement placement = {};
         size_t n_objects = 0;
+        unsigned n_signatures = 0;
         for (;; n_objects++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
                 size_t bytes = 0, skipped = 0;
@@ -2025,6 +2037,14 @@ int uapi16_manifest_read(
 
                                 trailer_seen = true;
                         } else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                                /* Refuse more signature objects than a manifest needs, whatever their
+                                 * mechanism and key, and whether we verify them or not, so that what we take
+                                 * doesn't depend on that */
+                                if (++n_signatures > UAPI16_SIGNATURES_MAX)
+                                        return log_error_errno(SYNTHETIC_ERRNO(E2BIG),
+                                                               "Manifest carries more than %u signature objects, refusing.",
+                                                               UAPI16_SIGNATURES_MAX);
+
                                 /* The signed part ends right before the record separator of the first
                                  * signature object, hence empty records in front of it are signed too. */
                                 if (!signature_seen && verifier) {
