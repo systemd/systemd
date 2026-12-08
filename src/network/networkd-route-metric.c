@@ -396,24 +396,30 @@ int config_parse_route_metric(
         Route *route = ASSERT_PTR(userdata);
         int r;
 
-        if (isempty(rvalue)) {
+        if (isempty(rvalue))
                 route_metric_unset(&route->metric, ltype);
-                TAKE_PTR(route);
-                return 1;
+        else {
+                uint32_t k;
+
+                r = config_section_parse(table, ELEMENTSOF(table),
+                                         unit, filename, line, section, section_line, lvalue, ltype, rvalue, &k);
+                if (r <= 0)
+                        return r;
+
+                r = route_metric_set_full(&route->metric, ltype, k, /* force= */ true);
+                if (r < 0)
+                        return log_oom();
         }
 
-        uint32_t k;
-        r = config_section_parse(table, ELEMENTSOF(table),
-                                 unit, filename, line, section, section_line, lvalue, ltype, rvalue, &k);
-        if (r <= 0)
-                return r;
+        if (ltype == RTAX_RTO_MIN) {
+                /* The kernel uses the route's minimum RTO only if the corresponding lock bit is set. */
+                uint32_t lock = route_metric_get(&route->metric, RTAX_LOCK);
+                SET_FLAG(lock, 1U << RTAX_RTO_MIN, route_metric_get(&route->metric, RTAX_RTO_MIN) != 0);
 
-        if (route_metric_set_full(
-                            &route->metric,
-                            ltype,
-                            k,
-                            /* force= */ true) < 0)
-                return log_oom();
+                r = route_metric_set(&route->metric, RTAX_LOCK, lock);
+                if (r < 0)
+                        return log_oom();
+        }
 
         return 1;
 }
