@@ -2658,6 +2658,15 @@ TEST(manifest_uapi16_signature_digests) {
         }
 }
 
+TEST(uapi16_openssl_cms_supports_ed25519) {
+        /* OpenSSL_version_num() of the last releases before 3.5, and of 3.5 and later ones */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30000160UL)); /* 3.0.22 */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30200060UL)); /* 3.2.6 */
+        ASSERT_FALSE(uapi16_openssl_cms_supports_ed25519(0x30400080UL)); /* 3.4.8 */
+        ASSERT_TRUE(uapi16_openssl_cms_supports_ed25519(0x30500000UL));  /* 3.5.0 */
+        ASSERT_TRUE(uapi16_openssl_cms_supports_ed25519(0x30600050UL));  /* 3.6.5 */
+}
+
 TEST(uapi16_load_voa_certificates) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int rfd = -EBADF;

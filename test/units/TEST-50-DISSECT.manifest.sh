@@ -281,10 +281,10 @@ EOF
     grep -c $'\e' "$WORK/Colored" >/dev/null
     sed 's/\x1b\[[0-9;]*m//g' "$WORK/Colored" | systemd-manifest verify --certificate=/usr/share/mkosi.crt "$ROOT"
 
-    # Ed25519 keys work too, but only with OpenSSL >= 3.2, see uapi16_signer_new(). OpenSSL's legacy PKCS7
+    # Ed25519 keys work too, but only with OpenSSL >= 3.5, see uapi16_signer_new(). OpenSSL's legacy PKCS7
     # tooling cannot handle EdDSA, hence cross-check with the CMS tooling only, which is the same wire format.
     openssl req -x509 -newkey ed25519 -nodes -keyout "$WORK/ed25519.key" -out "$WORK/ed25519.crt" -subj /CN=ed25519 -days 2 2>/dev/null
-    if systemd-analyze compare-versions "$(openssl version | cut -d' ' -f2)" ge 3.2; then
+    if systemd-analyze compare-versions "$(openssl version | cut -d' ' -f2)" ge 3.5; then
         systemd-manifest make --private-key="$WORK/ed25519.key" --certificate="$WORK/ed25519.crt" "$ROOT" >"$WORK/SignedEd25519"
         signature_object "$WORK/SignedEd25519" | jq -e '.mechanism == "pkcs7"' >/dev/null
         signature_object "$WORK/SignedEd25519" | jq -r '.data' | base64 -d >"$WORK/SignedEd25519.p7s"
