@@ -10,6 +10,7 @@
 #include "manifest-util.h"
 #include "path-util.h"
 #include "string-util.h"
+#include "utf8.h"
 
 typedef struct Uapi16Contents {
         char *file;
@@ -180,6 +181,12 @@ bool uapi16_name_is_valid(const char *s) _pure_;
 
 /* Validates the name of an extended attribute (without namespace prefix) */
 bool uapi16_xattr_name_is_valid(const char *s) _pure_;
+
+/* Escapes a string of a manifest for a log message: the control characters of C0 and C1, DEL, TAB and LF, so
+ * that it neither drives a terminal nor makes a line of its own. Names may have the control characters of C1. */
+static inline char* uapi16_escape(const char *s) {
+        return utf8_escape_non_printable_full(s, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+}
 
 /* Validates the "fsLabel" field: valid UTF-8, no control characters */
 bool uapi16_fs_label_is_valid(const char *s) _pure_;

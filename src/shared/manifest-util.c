@@ -1961,8 +1961,11 @@ _printf_(3, 4) static void manifest_verify_error(ManifestContext *c, const char 
         va_end(ap);
         if (r < 0)
                 (void) log_oom();
-        else
-                log_error("%s: %s", path ?: ".", m);
+        else {
+                /* The names of list and SHA256SUMS manifests, and of the tree, may carry control characters */
+                _cleanup_free_ char *p = uapi16_escape(path ?: "."), *e = uapi16_escape(m);
+                log_error("%s: %s", strna(p), strna(e));
+        }
 
         c->n_errors++;
 }
@@ -1981,12 +1984,16 @@ static int manifest_verify_hash(
         assert(inode_fd >= 0);
         assert(iovec_is_set(expected));
 
-        if (expected->iov_len != SHA256_DIGEST_SIZE)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unexpected hash size for '%s'.", path);
+        if (expected->iov_len != SHA256_DIGEST_SIZE) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unexpected hash size for '%s'.", strna(escaped));
+        }
 
         r = manifest_context_hash_fd(c, inode_fd, hash);
-        if (r < 0)
-                return log_error_errno(r, "Failed to calculate hash of '%s': %m", path);
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(r, "Failed to calculate hash of '%s': %m", strna(escaped));
+        }
 
         if (memcmp_nn(hash, SHA256_DIGEST_SIZE, expected->iov_base, expected->iov_len) != 0) {
                 manifest_verify_error(c, path, "Hash mismatch.");
@@ -2029,14 +2036,18 @@ static int manifest_stat_file(
                 manifest_verify_error(c, path, "Listed in manifest, but a symlink is in the way.");
                 return 0;
         }
-        if (r < 0)
-                return log_error_errno(r, "Failed to open '%s': %m", path);
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(path);
+                return log_error_errno(r, "Failed to open '%s': %m", strna(escaped));
+        }
 
         struct statx sx;
         if (ret_sx || ret_hash) {
                 r = xstatx(fd, "", AT_EMPTY_PATH, (ret_sx ? statx_mask : 0) | (ret_hash ? STATX_TYPE : 0), &sx);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to stat '%s': %m", path);
+                if (r < 0) {
+                        _cleanup_free_ char *escaped = uapi16_escape(path);
+                        return log_error_errno(r, "Failed to stat '%s': %m", strna(escaped));
+                }
         }
 
         if (ret_hash) {
@@ -2046,8 +2057,10 @@ static int manifest_stat_file(
                                 return log_oom();
 
                         r = manifest_context_hash_fd(c, fd, h);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to calculate hash of '%s': %m", path);
+                        if (r < 0) {
+                                _cleanup_free_ char *escaped = uapi16_escape(path);
+                                return log_error_errno(r, "Failed to calculate hash of '%s': %m", strna(escaped));
+                        }
 
                         *ret_hash = IOVEC_MAKE(TAKE_PTR(h), SHA256_DIGEST_SIZE);
                 } else
@@ -2105,15 +2118,19 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (is_dir) {
                         if (!S_ISDIR(sx.stx_mode))
                                 manifest_verify_error(c, line, "Expected directory, but found non-directory.");
-                        else
-                                log_debug("'%s' exists and is a directory as expected.", line);
+                        else if (DEBUG_LOGGING) {
+                                _cleanup_free_ char *escaped = uapi16_escape(line);
+                                log_debug("'%s' exists and is a directory as expected.", strna(escaped));
+                        }
                 } else {
                         /* Directories are always listed with a trailing slash, hence an entry without one
                          * refers to a non-directory */
                         if (S_ISDIR(sx.stx_mode))
                                 manifest_verify_error(c, line, "Expected non-directory, but found directory.");
-                        else
-                                log_debug("'%s' exists.", line);
+                        else if (DEBUG_LOGGING) {
+                                _cleanup_free_ char *escaped = uapi16_escape(line);
+                                log_debug("'%s' exists.", strna(escaped));
+                        }
                 }
         }
 
@@ -2152,13 +2169,13 @@ static int verify_sha256sums_line(
                 return 0;
         }
 
-        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HASH)) {
-                if (!iovec_equal(digest, &hash))
-                        manifest_verify_error(c, filename, "Hash mismatch.");
-                else
-                        log_debug("'%s' exists and matches manifest.", filename);
-        } else
-                log_debug("'%s' exists.", filename);
+        if (FLAGS_SET(c->fields, MANIFEST_FIELD_HASH) && !iovec_equal(digest, &hash))
+                manifest_verify_error(c, filename, "Hash mismatch.");
+        else if (DEBUG_LOGGING) {
+                _cleanup_free_ char *escaped = uapi16_escape(filename);
+                log_debug(FLAGS_SET(c->fields, MANIFEST_FIELD_HASH) ? "'%s' exists and matches manifest." : "'%s' exists.",
+                          strna(escaped));
+        }
 
         return 0;
 }
@@ -2258,8 +2275,10 @@ static int verify_user_xattrs(ManifestContext *c, const Uapi16Object *o, int fd)
                 manifest_verify_error(c, o->name, "Inode carries an extended attribute whose name cannot be represented in a manifest.");
                 return 0;
         }
-        if (r < 0)
-                return log_error_errno(r, "Failed to read extended attributes of '%s': %m", o->name ?: ".");
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                return log_error_errno(r, "Failed to read extended attributes of '%s': %m", strna(escaped));
+        }
 
         /* Both lists are sorted by name, hence compare them in one pass */
         size_t i = 0, j = 0;
@@ -2299,8 +2318,10 @@ static int verify_inode_flags(ManifestContext *c, const Uapi16Object *o, int fd)
                 return 0;
 
         r = manifest_read_inode_flags(fd, &f);
-        if (r < 0)
-                return log_error_errno(r, "Failed to read inode flags of '%s': %m", o->name ?: ".");
+        if (r < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                return log_error_errno(r, "Failed to read inode flags of '%s': %m", strna(escaped));
+        }
 
         BIT_FOREACH(b, (value ^ f) & mask) {
                 unsigned flag = 1U << b;
@@ -2340,8 +2361,10 @@ static int verify_fat_attrs(ManifestContext *c, const Uapi16Object *o, int fd, c
                 fat_mask &= ~ATTR_RO;
         if (o->name && IN_SET(o->type, S_IFREG, S_IFDIR) && fat_mask != 0) {
                 r = manifest_read_fat_attrs(fd, &a);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to read FAT attributes of '%s': %m", o->name);
+                if (r < 0) {
+                        _cleanup_free_ char *escaped = uapi16_escape(o->name);
+                        return log_error_errno(r, "Failed to read FAT attributes of '%s': %m", strna(escaped));
+                }
                 if (r > 0) {
                         BIT_FOREACH(b, (value ^ a) & fat_mask) {
                                 uint32_t attr = UINT32_C(1) << b;
@@ -2366,7 +2389,8 @@ static int verify_fat_attrs(ManifestContext *c, const Uapi16Object *o, int fd, c
 
         /* The specification says the FAT-specific fields have no effect on other file systems */
         if (mask != 0) {
-                log_debug("'%s' is not located on a FAT file system, not verifying FAT attributes.", empty_to_root(o->name));
+                _cleanup_free_ char *escaped = uapi16_escape(empty_to_root(o->name));
+                log_debug("'%s' is not located on a FAT file system, not verifying FAT attributes.", strna(escaped));
                 c->n_not_applicable += popcount(mask);
         }
 
@@ -2552,17 +2576,22 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
                 if (literal) {
                         _cleanup_free_ char *target = NULL;
                         r = readlinkat_malloc(fd, "", &target);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to read symlink '%s': %m", o->name ?: ".");
+                        if (r < 0) {
+                                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                                return log_error_errno(r, "Failed to read symlink '%s': %m", strna(escaped));
+                        }
 
                         if (iovec_memcmp(&IOVEC_MAKE_STRING(target), &literal->literal) != 0)
                                 manifest_verify_error(c, o->name, "Symlink target mismatch.");
                 }
         }
 
-        log_debug(c->n_errors == saved_errors ?
-                  "'%s' exists and matches manifest." :
-                  "'%s' exists but does not fully match manifest.", o->name ?: ".");
+        if (DEBUG_LOGGING) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name ?: ".");
+                log_debug(c->n_errors == saved_errors ?
+                          "'%s' exists and matches manifest." :
+                          "'%s' exists but does not fully match manifest.", strna(escaped));
+        }
 
         return 0;
 }

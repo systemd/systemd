@@ -372,7 +372,8 @@ static int json_dispatch_features(const char *name, sd_json_variant *variant, sd
                 /* The specification requires ignoring unknown values, to allow future extensions */
                 ManifestField k = manifest_field_from_uapi16_feature(s);
                 if (k < 0) {
-                        json_log(e, flags|SD_JSON_DEBUG, 0, "Ignoring unknown feature '%s'.", s);
+                        _cleanup_free_ char *escaped = uapi16_escape(s);
+                        json_log(e, flags|SD_JSON_DEBUG, 0, "Ignoring unknown feature '%s'.", strna(escaped));
                         continue;
                 }
 
@@ -407,7 +408,8 @@ static int json_dispatch_order(const char *name, sd_json_variant *variant, sd_js
          * apart from an absent field, so that the field can still be refused where it is not permitted */
         *o = uapi16_order_from_string(sd_json_variant_string(variant));
         if (*o < 0) {
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown order '%s', ignoring.", sd_json_variant_string(variant));
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown order '%s', ignoring.", strna(escaped));
                 *o = _UAPI16_ORDER_UNKNOWN;
         }
 
@@ -604,7 +606,8 @@ static int json_dispatch_validity(const char *name, sd_json_variant *variant, sd
         /* The specification requires unknown values to be treated like "good", to allow future extensions */
         *v = uapi16_validity_from_string(sd_json_variant_string(variant));
         if (*v < 0) {
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown validity '%s', treating as 'good'.", sd_json_variant_string(variant));
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown validity '%s', treating as 'good'.", strna(escaped));
                 *v = UAPI16_GOOD;
         }
 
@@ -689,7 +692,8 @@ static int json_dispatch_extended_attributes(const char *name, sd_json_variant *
         sd_json_variant *nv;
         JSON_VARIANT_OBJECT_FOREACH(ns, nv, variant) {
                 if (!streq(ns, "user")) {
-                        json_log(nv, flags|SD_JSON_DEBUG, 0, "Ignoring unknown extended attribute namespace '%s'.", ns);
+                        _cleanup_free_ char *escaped = uapi16_escape(ns);
+                        json_log(nv, flags|SD_JSON_DEBUG, 0, "Ignoring unknown extended attribute namespace '%s'.", strna(escaped));
                         continue;
                 }
 
@@ -711,11 +715,17 @@ static int json_dispatch_extended_attributes(const char *name, sd_json_variant *
                 const char *k;
                 sd_json_variant *e;
                 JSON_VARIANT_OBJECT_FOREACH(k, e, nv) {
+                        /* A valid name can have the control characters of C1 still, hence escape it for every
+                         * message about it, the ones of json_dispatch_xattr_value() included */
+                        _cleanup_free_ char *escaped = uapi16_escape(k);
+                        if (!escaped)
+                                return json_log_oom(nv, flags);
+
                         if (!uapi16_xattr_name_is_valid(k))
-                                return json_log(nv, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid extended attribute name '%s', refusing.", k);
+                                return json_log(nv, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid extended attribute name '%s', refusing.", escaped);
 
                         _cleanup_(iovec_done) struct iovec value = {};
-                        r = json_dispatch_xattr_value(e, flags, k, &value);
+                        r = json_dispatch_xattr_value(e, flags, escaped, &value);
                         if (r < 0)
                                 return r;
 
@@ -846,8 +856,10 @@ static int json_dispatch_http_headers(const char *name, sd_json_variant *variant
         const char *k;
         sd_json_variant *e;
         JSON_VARIANT_OBJECT_FOREACH(k, e, variant) {
-                if (!http_field_name_is_valid(k))
-                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid HTTP field name in JSON field '%s': %s", strna(name), k);
+                if (!http_field_name_is_valid(k)) {
+                        _cleanup_free_ char *escaped = uapi16_escape(k);
+                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Invalid HTTP field name in JSON field '%s': %s", strna(name), strna(escaped));
+                }
 
                 /* HTTP field names are case-insensitive, hence refuse duplicates regardless of case */
                 STRV_FOREACH_PAIR(a, b, l)
@@ -1218,8 +1230,10 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
         if (object.valid_since_usec == USEC_INFINITY)
                 object.valid_since_usec = 0;
 
-        if (object.media_type && !streq(object.media_type, UAPI16_MANIFEST_MEDIA_TYPE))
-                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Manifest object has unexpected media type '%s', refusing.", object.media_type);
+        if (object.media_type && !streq(object.media_type, UAPI16_MANIFEST_MEDIA_TYPE)) {
+                _cleanup_free_ char *escaped = uapi16_escape(object.media_type);
+                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Manifest object has unexpected media type '%s', refusing.", strna(escaped));
+        }
 
         if (!root) {
                 if (!object.media_type)
@@ -1365,8 +1379,10 @@ static int json_dispatch_signature_mechanism(const char *name, sd_json_variant *
         /* Unknown or unsupported mechanisms (such as "openpgp") are not an error: we just cannot verify with
          * them, hence store as invalid */
         *m = uapi16_signature_mechanism_from_string(sd_json_variant_string(variant));
-        if (*m < 0)
-                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unsupported signature mechanism '%s', ignoring.", sd_json_variant_string(variant));
+        if (*m < 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(sd_json_variant_string(variant));
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unsupported signature mechanism '%s', ignoring.", strna(escaped));
+        }
 
         return 0;
 }
@@ -1391,8 +1407,10 @@ int dispatch_uapi16_signature_object(sd_json_variant *v, sd_json_dispatch_flags_
         if (r < 0)
                 return r;
 
-        if (!streq_ptr(o.media_type, UAPI16_SIGNATURE_MEDIA_TYPE))
-                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Signature object has unexpected media type '%s', refusing.", strnull(o.media_type));
+        if (!streq_ptr(o.media_type, UAPI16_SIGNATURE_MEDIA_TYPE)) {
+                _cleanup_free_ char *escaped = o.media_type ? uapi16_escape(o.media_type) : NULL;
+                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Signature object has unexpected media type '%s', refusing.", strnull(escaped));
+        }
 
         *ret = TAKE_STRUCT(o);
         return 0;
@@ -2214,10 +2232,12 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
          * component, byte by byte, and orders a component before others it is a prefix of. */
 
         if (root->order == UAPI16_ORDER_CODEPOINT) {
-                if (p->previous_name && path_compare(p->previous_name, o->name) >= 0)
+                if (p->previous_name && path_compare(p->previous_name, o->name) >= 0) {
+                        _cleanup_free_ char *a = uapi16_escape(o->name), *b = uapi16_escape(p->previous_name);
                         return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
                                                "Manifest declares code point ordering, but file object '%s' does not sort after '%s', refusing.",
-                                               o->name, p->previous_name);
+                                               strna(a), strna(b));
+                }
 
                 r = free_and_strdup(&p->previous_name, o->name);
                 if (r < 0)
@@ -2226,8 +2246,10 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
 
         _cleanup_free_ char *parent = NULL;
         r = path_extract_directory(o->name, &parent);
-        if (r < 0 && r != -EDESTADDRREQ) /* EDESTADDRREQ → in the root directory */
-                return log_error_errno(r, "Failed to extract directory of '%s': %m", o->name);
+        if (r < 0 && r != -EDESTADDRREQ) { /* EDESTADDRREQ → in the root directory */
+                _cleanup_free_ char *escaped = uapi16_escape(o->name);
+                return log_error_errno(r, "Failed to extract directory of '%s': %m", strna(escaped));
+        }
 
         /* Close all directories the object is not located in */
         while (p->n_dirs > 0 && !streq_ptr(p->dirs[p->n_dirs - 1], parent)) {
@@ -2235,10 +2257,12 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
                 p->dirs[p->n_dirs] = mfree(p->dirs[p->n_dirs]);
         }
 
-        if (parent && p->n_dirs == 0)
+        if (parent && p->n_dirs == 0) {
+                _cleanup_free_ char *escaped = uapi16_escape(o->name);
                 return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
                                        "File object '%s' is not listed right after the directory it is located in, refusing.",
-                                       o->name);
+                                       strna(escaped));
+        }
 
         if (o->type == S_IFDIR && strv_extend_with_size(&p->dirs, &p->n_dirs, o->name) < 0)
                 return log_oom();
@@ -2333,14 +2357,13 @@ int uapi16_manifest_read(
 
                                 if (sig.mechanism < 0) {
                                         /* Signatures of mechanisms we do not support (e.g. "openpgp") are
-                                         * skipped, as if they were not there. Remember the mechanism though,
-                                         * so that we can explain the failure if there's no other signature. */
-                                        const char *mechanism = sd_json_variant_string(sd_json_variant_by_key(v, "mechanism"));
-
-                                        log_debug("Ignoring manifest signature of unsupported mechanism '%s'.", mechanism);
-
+                                         * skipped, as if they were not there, which the dispatcher logged.
+                                         * Remember the mechanism though, escaped as it comes from the
+                                         * manifest, so that we can explain the failure if there's no other
+                                         * signature. */
                                         if (!unsupported_mechanism) {
-                                                unsupported_mechanism = strdup(mechanism);
+                                                unsupported_mechanism = uapi16_escape(
+                                                                sd_json_variant_string(sd_json_variant_by_key(v, "mechanism")));
                                                 if (!unsupported_mechanism)
                                                         return log_oom();
                                         }
@@ -2364,7 +2387,8 @@ int uapi16_manifest_read(
                                         }
                                 }
                         } else {
-                                log_debug("Ignoring object of unknown media type '%s' in manifest.", mt);
+                                _cleanup_free_ char *escaped = uapi16_escape(mt);
+                                log_debug("Ignoring object of unknown media type '%s' in manifest.", strna(escaped));
 
                                 if (!signature_seen && verifier) {
                                         r = uapi16_signature_verifier_feed(verifier, buffer.iov_base, bytes);

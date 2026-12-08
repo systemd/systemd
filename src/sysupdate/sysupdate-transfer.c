@@ -1952,7 +1952,8 @@ static int instance_apply_user_xattrs(Instance *i, const char *path) {
                         break;
                 }
                 if (r < 0) {
-                        log_warning_errno(r, "Failed to set extended attribute '%s' on '%s', ignoring: %m", n, path);
+                        _cleanup_free_ char *escaped = uapi16_escape(n);
+                        log_warning_errno(r, "Failed to set extended attribute '%s' on '%s', ignoring: %m", strna(escaped), path);
                         continue;
                 }
 

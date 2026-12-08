@@ -727,6 +727,11 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
         assert(rr);
         assert(o);
 
+        /* The name can have the control characters of C1, hence escape it for the messages below */
+        _cleanup_free_ char *name = uapi16_escape(o->name);
+        if (!name)
+                return log_oom();
+
         /* Validates the "contents" array of a file object, i.e. the list of alternative sources the file may
          * be acquired from. Resolves relative "file" references against Path= into absolute URLs, and drops
          * entries we cannot make use of. Returns > 0 if the object is usable (i.e. at least one source
@@ -748,7 +753,8 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                 if (c->file) {
                         /* Refuse "%" for the same reason as in sha256sums_line() */
                         if (!uapi16_name_is_valid(c->file) || strchr(c->file, '%')) {
-                                log_warning("File '%s' refers to invalid file name '%s' in its contents, ignoring source.", o->name, c->file);
+                                _cleanup_free_ char *file = uapi16_escape(c->file);
+                                log_warning("File '%s' refers to invalid file name '%s' in its contents, ignoring source.", name, strna(file));
                                 usable = false;
                         } else {
                                 /* "file" references are relative to Path=, even if the manifest itself is
@@ -756,16 +762,22 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                                  * no "contents" at all */
                                 _cleanup_free_ char *url = NULL;
                                 r = import_url_append_component(rr->path, c->file, &url);
-                                if (r < 0)
-                                        return log_error_errno(r, "Failed to build URL for '%s': %m", c->file);
+                                if (r < 0) {
+                                        _cleanup_free_ char *file = uapi16_escape(c->file);
+                                        return log_error_errno(r, "Failed to build URL for '%s': %m", strna(file));
+                                }
 
                                 free_and_replace(c->url, url);
                                 c->file = mfree(c->file);
                         }
 
                 } else if (c->url) {
-                        if (!http_url_is_valid(c->url) && !file_url_is_valid(c->url)) {
-                                log_warning("File '%s' refers to invalid URL '%s' in its contents, ignoring source.", o->name, c->url);
+                        /* RFC 3986 has no control characters in URLs, and we'd pass them on to our logs and to
+                         * the command line of systemd-pull otherwise */
+                        if (string_has_cc(c->url, /* ok= */ NULL) ||
+                            (!http_url_is_valid(c->url) && !file_url_is_valid(c->url))) {
+                                _cleanup_free_ char *escaped = uapi16_escape(c->url);
+                                log_warning("File '%s' refers to invalid URL '%s' in its contents, ignoring source.", name, strna(escaped));
                                 usable = false;
                         }
                 }
@@ -775,14 +787,15 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                          * refuse them. The specification says to consider such sources unsuitable. */
                         STRV_FOREACH_PAIR(a, b, c->http_headers)
                                 if (http_field_name_is_client_owned(*a)) {
-                                        log_warning("File '%s' has a source with HTTP header field '%s' we manage ourselves, ignoring source.", o->name, *a);
+                                        log_warning("File '%s' has a source with HTTP header field '%s' we manage ourselves, ignoring source.", name, *a);
                                         usable = false;
                                         break;
                                 }
                 }
 
                 if (usable && c->encoding && !uapi16_encoding_is_supported(c->encoding)) {
-                        log_warning("File '%s' has a source with unsupported encoding '%s', ignoring source.", o->name, c->encoding);
+                        _cleanup_free_ char *escaped = uapi16_escape(c->encoding);
+                        log_warning("File '%s' has a source with unsupported encoding '%s', ignoring source.", name, strna(escaped));
                         usable = false;
                 }
 
@@ -792,11 +805,11 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                 if (usable && !whole) {
                         if (!c->url && c->encoding) {
                                 /* We cannot cut into encoded inline data, and leave decoding to systemd-import */
-                                log_warning("File '%s' has encoded inline data that carries more than the file, ignoring source.", o->name);
+                                log_warning("File '%s' has encoded inline data that carries more than the file, ignoring source.", name);
                                 usable = false;
                         } else if (c->url && rr->type == RESOURCE_URL_TAR) {
                                 /* systemd-pull can only acquire a range of a source for raw images */
-                                log_warning("File '%s' has a source that carries more than the file, which is not supported for tarballs, ignoring source.", o->name);
+                                log_warning("File '%s' has a source that carries more than the file, which is not supported for tarballs, ignoring source.", name);
                                 usable = false;
                         }
                 }
@@ -811,7 +824,7 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                                 if (!iovec_memdup(&o->sha256, &c->encoded_sha256))
                                         return log_oom();
                         } else if (!iovec_is_set(&o->sha256)) {
-                                log_warning("File '%s' has a source without SHA256 digest that does not consist of the file alone, and no SHA256 digest of its own, ignoring source.", o->name);
+                                log_warning("File '%s' has a source without SHA256 digest that does not consist of the file alone, and no SHA256 digest of its own, ignoring source.", name);
                                 usable = false;
                         }
                 }
@@ -830,7 +843,7 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
         }
 
         if (o->n_contents > 0 && n == 0) {
-                log_warning("File '%s' has no usable source, skipping.", o->name);
+                log_warning("File '%s' has no usable source, skipping.", name);
                 o->n_contents = 0;
                 return 0;
         }
@@ -865,42 +878,47 @@ static int uapi16_process_object(Uapi16Object *object, size_t index, void *userd
                 return 0;
         }
 
+        /* The name can have the control characters of C1, hence escape it for the messages below */
+        _cleanup_free_ char *name = uapi16_escape(object->name);
+        if (!name)
+                return log_oom();
+
         /* Ignore non-regular files */
         if (!S_ISREG(object->type)) {
-                log_debug("Skipping file '%s' as it is not a regular file.", object->name);
+                log_debug("Skipping file '%s' as it is not a regular file.", name);
                 return 0;
         }
 
         /* Ignore files whose partition type does not match the one of the partitions we'd write them to */
         if (object->gpt_type_uuid_set && pc->match_partition_type &&
             !sd_id128_equal(object->gpt_type_uuid, pc->match_partition_type->uuid)) {
-                log_debug("Skipping file '%s' as its partition type does not match the target's.", object->name);
+                log_debug("Skipping file '%s' as its partition type does not match the target's.", name);
                 return 0;
         }
 
         r = uapi16_object_check_validity(object);
         if (r < 0) {
                 if (verify_freshness()) {
-                        log_warning_errno(r, "File '%s' marked invalid, skipping: %m", object->name);
+                        log_warning_errno(r, "File '%s' marked invalid, skipping: %m", name);
                         return 0;
                 }
 
-                log_warning_errno(r, "File '%s' marked invalid, but freshness checks disabled, proceeding.", object->name);
+                log_warning_errno(r, "File '%s' marked invalid, but freshness checks disabled, proceeding.", name);
         }
 
         if (object->size == UINT64_MAX) {
-                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' lacks a size, skipping.", object->name);
+                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' lacks a size, skipping.", name);
                 return 0;
         }
 
         if (!iovec_is_set(&object->sha256)) {
-                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' lacks a SHA256 digest, skipping.", object->name);
+                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' lacks a SHA256 digest, skipping.", name);
                 return 0;
         }
 
         /* Refuse "%" for the same reason as in sha256sums_line() */
         if (strchr(object->name, '%')) {
-                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' contains a '%%' character, skipping.", object->name);
+                log_warning_errno(SYNTHETIC_ERRNO(EBADMSG), "File '%s' contains a '%%' character, skipping.", name);
                 return 0;
         }
 
@@ -918,7 +936,7 @@ static int uapi16_process_object(Uapi16Object *object, size_t index, void *userd
         /* Skip instances restricted to other systems via extended attributes */
         r = xattr_match_filter_test_uapi16_object(pc->filter, object);
         if (r < 0)
-                return log_error_errno(r, "Failed to check extended attributes of '%s' listed in manifest: %m", object->name);
+                return log_error_errno(r, "Failed to check extended attributes of '%s' listed in manifest: %m", name);
         if (r == 0)
                 return 0;
 
