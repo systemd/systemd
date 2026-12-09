@@ -24,14 +24,11 @@ create_container() {
     # unconfine the container, otherwise some tests fail
     #
     # disable automatic cgroup setup, instead let pid1 figure it out in mount_setup().
-    # This is especially important to ensure we get unified cgroup hierarchy
-    #
-    # FIXME: remove cgroup workarounds once the host runs on unified hierarchy
     sudo tee "/var/lib/lxc/$CONTAINER/config.systemd_upstream" <<EOF
 lxc.apparmor.profile = unconfined
 lxc.mount.auto =
 lxc.mount.auto = proc:mixed sys:mixed
-lxc.init.cmd = /sbin/init systemd.unified_cgroup_hierarchy=1 systemd.mask=netplan-configure.service
+lxc.init.cmd = /sbin/init systemd.mask=netplan-configure.service
 EOF
 
     sudo lxc-start -n "$CONTAINER" --define "lxc.include=/var/lib/lxc/$CONTAINER/config.systemd_upstream"
