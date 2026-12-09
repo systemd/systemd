@@ -1010,6 +1010,15 @@ static int verb_call(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (r < 0)
                 return r;
 
+        /* Always accept fds, as otherwise the server fails to send replies that come with fds. They are
+         * passed to the command if --exec is specified, and closed otherwise. */
+        bool process_fds = false;
+        r = sd_varlink_set_allow_fd_passing_input(vl, true);
+        if (r < 0)
+                log_debug_errno(r, "Unable to enable file descriptor receiving, ignoring: %m");
+        else
+                process_fds = true;
+
         if (arg_push_fds.n_fds > 0) {
                 r = sd_varlink_set_allow_fd_passing_output(vl, true);
                 if (r < 0)
@@ -1101,15 +1110,6 @@ static int verb_call(int argc, char *argv[], uintptr_t _data, void *userdata) {
         } else {
                 sd_json_variant *reply = NULL;
                 const char *error = NULL;
-                bool process_fds = false;
-
-                if (arg_exec) {
-                        r = sd_varlink_set_allow_fd_passing_input(vl, true);
-                        if (r < 0)
-                                log_debug_errno(r, "Unable to enable file descriptor receiving, ignoring: %m");
-                        else
-                                process_fds = true;
-                }
 
                 r = sd_varlink_call(vl, method, jp, &reply, &error);
                 if (r < 0)
