@@ -1815,7 +1815,7 @@ CGroupMask unit_get_delegate_mask(Unit *u) {
 
         /* If delegation is turned on, then turn on selected controllers.
          *
-         * Note that on the unified hierarchy it is safe to delegate controllers to unprivileged services. */
+         * Note that it is safe to delegate controllers to unprivileged services. */
 
         if (!unit_cgroup_delegate(u))
                 return 0;
@@ -1903,9 +1903,9 @@ CGroupMask unit_get_target_mask(Unit *u) {
         CGroupMask own_mask, mask;
 
         /* This returns the cgroup mask of all controllers to enable for a specific cgroup, i.e. everything
-         * it needs itself, plus all that its children need, plus all that its siblings need. This is
-         * primarily useful on the legacy cgroup hierarchy, where we need to duplicate each cgroup in each
-         * hierarchy that shall be enabled for it. */
+         * it needs itself, plus all that its children need, plus all that its siblings need. The siblings
+         * count because a cgroup can only enable a controller for all of its children at once, so this is
+         * what the unit's cgroup ends up with. */
 
         own_mask = unit_get_own_mask(u);
 
@@ -1923,10 +1923,8 @@ CGroupMask unit_get_target_mask(Unit *u) {
 CGroupMask unit_get_enable_mask(Unit *u) {
         CGroupMask mask;
 
-        /* This returns the cgroup mask of all controllers to enable
-         * for the children of a specific cgroup. This is primarily
-         * useful for the unified cgroup hierarchy, where each cgroup
-         * controls which controllers are enabled for its children. */
+        /* This returns the cgroup mask of all controllers to enable for the children of a specific cgroup,
+         * i.e. what we write to its cgroup.subtree_control. */
 
         mask = unit_get_members_mask(u);
         mask &= u->manager->cgroup_supported;
@@ -2182,7 +2180,7 @@ static int unit_update_cgroup(
         (void) unit_watch_cgroup(u);
         (void) unit_watch_cgroup_memory(u);
 
-        /* For v2 we preserve enabled controllers in delegated units, adjust others, */
+        /* We preserve enabled controllers in delegated units, adjust others. */
         if (created || !unit_cgroup_delegate(u)) {
                 CGroupMask result_mask = 0;
 
