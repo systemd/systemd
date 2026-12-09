@@ -994,6 +994,8 @@ int unit_write_settingf(Unit *u, UnitWriteFlags flags, const char *name, const c
 
 int unit_kill_context(Unit *u, KillOperation k);
 
+StopMotivation unit_stop_motivation(Unit *u);
+
 int unit_make_transient(Unit *u);
 int manager_setup_transient_unit(Manager *m, const char *name, Unit **ret, sd_bus_error *reterr_error);
 
