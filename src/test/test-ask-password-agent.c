@@ -169,13 +169,13 @@ static void wait_requests(const char *directory, size_t count) {
 
 static void reply_request(const char *file, const char *reply) {
         _cleanup_free_ char *socket_name = NULL;
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         const ConfigTableItem items[] = {
                 { "Ask", "Socket", config_parse_string, CONFIG_PARSE_STRING_SAFE, &socket_name },
                 {}
         };
 
-        ASSERT_OK_ERRNO(fd);
+        ASSERT_OK(fd);
         ASSERT_OK(config_parse(/* unit= */ NULL, file, /* f= */ NULL, "Ask\0", config_item_table_lookup, items,
                                CONFIG_PARSE_RELAXED|CONFIG_PARSE_WARN, /* userdata= */ NULL, /* ret_stat= */ NULL));
         ASSERT_NOT_NULL(socket_name);
