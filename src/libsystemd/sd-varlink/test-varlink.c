@@ -441,7 +441,7 @@ TEST(sync_call_disconnect) {
                 _cleanup_close_pair_ int connfd[2] = EBADF_PAIR;
                 _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
 
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
                 ASSERT_OK(sd_varlink_connect_fd(&c, TAKE_FD(connfd[1])));
 
                 /* Close the server side, so that the call fails */
@@ -468,7 +468,7 @@ TEST(sync_call_bad_message) {
                 _cleanup_close_pair_ int connfd[2] = EBADF_PAIR;
                 _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
 
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
                 ASSERT_OK(sd_varlink_connect_fd(&c, TAKE_FD(connfd[1])));
 
                 /* Send an unparsable message from the server side */
@@ -494,7 +494,7 @@ TEST(sync_call_timeout) {
                 _cleanup_close_pair_ int connfd[2] = EBADF_PAIR;
                 _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
 
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
                 ASSERT_OK(sd_varlink_connect_fd(&c, TAKE_FD(connfd[1])));
                 ASSERT_OK(sd_varlink_set_relative_timeout(c, 50 * USEC_PER_MSEC));
 
@@ -523,7 +523,7 @@ TEST(invalid_parameter) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "foo.mytest.Invalid", method_invalid));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -648,7 +648,7 @@ TEST(mandatory_type_with_optional_field) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "foo.mytest.MandatoryTypeWithOptionalField", method_mandatory_type_with_optional_field));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -689,7 +689,7 @@ TEST(sentinel_error) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.ErrorSentinel", method_with_error_sentinel));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -729,7 +729,7 @@ TEST(sentinel_empty) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.EmptySentinel", method_with_empty_sentinel));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -769,7 +769,7 @@ TEST(sentinel_with_explicit_reply) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.SentinelButReply", method_with_sentinel_but_reply));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -825,7 +825,7 @@ TEST(sentinel_oneway) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.Pong", method_oneway_sentinel_pong));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -911,7 +911,8 @@ static void run_fd_association_after_oneway(bool bounded) {
                         "io.test.OnewayPulse", method_fd_association_oneway,
                         "io.test.DeliverFD", method_fd_association_receive));
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sockets));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                                   XSOCKET_ACCEPT_FD0, sockets));
         ASSERT_OK(sd_varlink_server_add_connection(server, sockets[0], /* ret= */ NULL));
         TAKE_FD(sockets[0]);
         ASSERT_OK(sd_varlink_connect_fd(&client, sockets[1]));
@@ -997,7 +998,7 @@ TEST(fd_association_after_continued_reply) {
         ASSERT_OK(sd_varlink_server_attach_event(server, event, /* priority= */ 0));
         ASSERT_OK(sd_varlink_server_bind_method(
                         server, "io.test.DeliverReplies", method_fd_association_reply));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sockets));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, sockets));
         ASSERT_OK(sd_varlink_server_add_connection(server, sockets[0], /* ret= */ NULL));
         TAKE_FD(sockets[0]);
         ASSERT_OK(sd_varlink_connect_fd(&client, sockets[1]));
@@ -1039,7 +1040,7 @@ TEST(fiber_sentinel_error) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberSentinelError", method_fiber_sentinel_error));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -1079,7 +1080,7 @@ TEST(fiber_errno) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberErrno", method_fiber_errno));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -1118,7 +1119,7 @@ TEST(fiber_no_reply) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberNoReply", method_fiber_no_reply));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -1174,7 +1175,7 @@ TEST(fiber_stash) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberStash", method_fiber_stash));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -1227,7 +1228,7 @@ TEST(fiber_cancel_on_disconnect) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberSuspend", method_fiber_suspend));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1282,7 +1283,7 @@ TEST(fiber_no_cancel_after_reply) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberReplyThenSuspend", method_fiber_reply_then_suspend));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1315,7 +1316,7 @@ TEST(fiber_no_cancel_oneway) {
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.FiberSuspend", method_fiber_suspend));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1365,7 +1366,7 @@ TEST(idle_connection_frees_input_buffer) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.NotifyAndWait", method_notify_and_wait));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1459,7 +1460,7 @@ static void observe_channel_setup(sd_event *e, sd_varlink_server **ret_server, s
                         "io.test.NotifyOnce", method_notify_once));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1658,7 +1659,7 @@ TEST(observe_channel_no_event) {
         /* The channel needs the event loop of the link, so a link without one has to be refused with
          * -ENOPKG. The link has to stay usable after the failure. */
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         safe_close(connfd[0]);
 
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
@@ -1742,7 +1743,7 @@ static void run_sentinel_with_fds(bool use_fiber) {
                 ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.FDSentinel", method_with_fd_sentinel));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -1811,7 +1812,7 @@ TEST(notify_then_error) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.NotifyThenError", method_with_notify_then_error));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -2099,8 +2100,7 @@ static int upgrade_pipelining_client_fiber(void *arg) {
         /* Connect a raw socket and pipeline: upgrade JSON + \0 + raw data in a single write.
          * This tests that the server's byte-by-byte reading (SD_VARLINK_SERVER_UPGRADABLE)
          * doesn't consume the raw data into the varlink input buffer. */
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
-        ASSERT_FD(fd);
+        ASSERT_OK(fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(connect_unix_path(fd, AT_FDCWD, arg));
 
         /* Build pipelined message: upgrade JSON + \0 + raw payload, all in one write */
@@ -2475,7 +2475,8 @@ TEST(ctrunc) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.CTrunc", method_ctrunc));
 
         int connfd[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                                   XSOCKET_ACCEPT_FD0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -2544,7 +2545,7 @@ static void test_method_flags_one(const char *flags, int expected_error) {
         int r;
 
         ASSERT_OK(sd_varlink_server_new(&s, /* flags= */ 0));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fds));
         ASSERT_OK(sd_varlink_server_add_connection(s, fds[0], &v));
         TAKE_FD(fds[0]);
         sd_varlink_ref(v);
@@ -2613,7 +2614,7 @@ static void test_method_reply(sd_varlink_server *s, const char *request, const c
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fds));
         ASSERT_OK(sd_varlink_server_add_connection(s, fds[0], &v));
         TAKE_FD(fds[0]);
         sd_varlink_ref(v);
@@ -2705,7 +2706,7 @@ TEST(add_connection_failure_cleanup) {
         ASSERT_NULL(sd_varlink_server_set_userdata(s, &c));
 
         ASSERT_OK(sd_varlink_server_set_connections_per_uid_max(s, 1));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
 
         int bad_fd = ASSERT_OK(memfd_new("closed-fd"));
         ASSERT_OK_ERRNO(close(bad_fd));
@@ -2934,7 +2935,7 @@ TEST(async_call_after_pinned_reply) {
         ASSERT_OK(sd_varlink_server_bind_method(s, "io.test.Echo", method_echo));
         ASSERT_OK(varlink_server_bind_fiber(s, "io.test.Upgrade", method_upgrade));
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, connfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, connfd));
         ASSERT_OK(sd_varlink_server_add_connection(s, connfd[0], /* ret= */ NULL));
 
         t = (PinnedReplyTest) {
@@ -3081,7 +3082,7 @@ TEST(serialize_server) {
 
         /* Connection 1: a streaming method call, kept across serialization */
         int stream_fds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, stream_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, stream_fds));
         ASSERT_OK(sd_varlink_server_add_connection(s, stream_fds[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *stream_client = NULL;
@@ -3093,7 +3094,7 @@ TEST(serialize_server) {
 
         /* Connection 2: a pending method call, not kept across serialization */
         int hang_fds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, hang_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, hang_fds));
         ASSERT_OK(sd_varlink_server_add_connection(s, hang_fds[0], /* ret= */ NULL));
 
         unsigned hang_disconnected = 0;
@@ -3106,7 +3107,7 @@ TEST(serialize_server) {
 
         /* Connection 3: an idle connection with a partially received request, driven by hand */
         int raw_fds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, raw_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, raw_fds));
         _cleanup_close_ int raw_fd = raw_fds[1];
         sd_varlink *raw_server_link = NULL;
         ASSERT_OK(sd_varlink_server_add_connection(s, raw_fds[0], &raw_server_link));
@@ -3214,7 +3215,7 @@ TEST(serialize_client) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = make_serialize_server(e);
 
         int sfds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sfds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, sfds));
         ASSERT_OK(sd_varlink_server_add_connection(s, sfds[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -3300,7 +3301,7 @@ TEST(serialize_refused) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = make_serialize_server(e);
 
         int sfds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sfds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, sfds));
         ASSERT_OK(sd_varlink_server_add_connection(s, sfds[0], /* ret= */ NULL));
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *c = NULL;
@@ -3342,7 +3343,7 @@ TEST(serialize_upgrading) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = make_serialize_server(e);
 
         int sfds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sfds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, sfds));
         _cleanup_close_ int raw_fd = sfds[1];
         ASSERT_OK(sd_varlink_server_add_connection(s, sfds[0], /* ret= */ NULL));
 
@@ -3381,7 +3382,7 @@ TEST(serialize_unclaimed) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = make_serialize_server(e);
 
         int sfds[2];
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sfds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, sfds));
         ASSERT_OK(sd_varlink_server_add_connection(s, sfds[0], /* ret= */ NULL));
 
         /* The client is not attached to the event loop, we only care about the server side here */
