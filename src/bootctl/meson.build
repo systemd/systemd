@@ -34,4 +34,85 @@ executables += [
                         'bootspec-util.c',
                 ),
         },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-install.c',
+                        'test-bootctl-support.c',
+                        'bootctl-install.c',
+                        'bootctl-random-seed.c',
+                        'bootctl-util.c',
+                ),
+                'conditions' : [
+                          'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-random-seed.c',
+                        'test-bootctl-support.c',
+                        'bootctl-random-seed.c',
+                        'bootctl-util.c',
+                ),
+                'conditions' : [
+                        'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-status.c',
+                        'test-bootctl-support.c',
+                        'bootctl-status.c',
+                        'bootctl-util.c',
+                        'bootspec-util.c',
+                ),
+                'conditions' : [
+                        'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-link.c',
+                        'test-bootctl-support.c',
+                        'bootctl-link.c',
+                        'bootctl-unlink.c',
+                        'bootspec-util.c',
+                ),
+                'conditions' : [
+                          'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-unlink.c',
+                        'test-bootctl-support.c',
+                        'bootctl-unlink.c',
+                        'bootctl-cleanup.c',
+                        'bootctl-uki.c',
+                        'bootctl-util.c',
+                        'bootspec-util.c',
+                ),
+                'conditions' : [
+                        'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
 ]
