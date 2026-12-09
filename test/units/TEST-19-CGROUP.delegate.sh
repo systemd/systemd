@@ -58,6 +58,26 @@ testcase_controllers() {
     grep -qv io /sys/fs/cgroup/system.slice/cgroup.controllers
 }
 
+testcase_v1_controllers() {
+    # A list of only cgroup v1 controllers must not be mistaken for the empty list, which resets the setting
+
+    systemd-run --unit=test-v1-0.service --property="Delegate=cpuacct blkio devices" sleep infinity
+    assert_eq "$(systemctl show -P Delegate test-v1-0.service)" "yes"
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-0.service)" ""
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P Delegate test-v1-0.service)" "yes"
+    systemctl stop test-v1-0.service
+
+    systemd-run --unit=test-v1-1.service \
+                --property="Delegate=memory devices" \
+                --property="Delegate=blkio" \
+                sleep infinity
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-1.service)" "memory"
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-1.service)" "memory"
+    systemctl stop test-v1-1.service
+}
+
 testcase_attributes() {
     # Test if delegation also works for some of the more recent attrs the kernel might or might not support
     for attr in cgroup.threads memory.oom.group memory.reclaim ; do
