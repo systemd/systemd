@@ -122,7 +122,7 @@ TEST(journal_send_huge) {
                 ASSERT_OK_ERRNO(mount("tmpfs", "/run", "tmpfs", /* mountflags= */ 0, "mode=0755"));
                 ASSERT_OK(mkdir_p("/run/systemd/journal", 0755));
 
-                sock = ASSERT_OK_ERRNO(socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0));
+                sock = ASSERT_OK(xsocket_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD));
                 r = ASSERT_OK(sockaddr_un_set_path(&sa.un, "/run/systemd/journal/socket"));
                 ASSERT_OK_ERRNO(bind(sock, &sa.sa, r));
 
