@@ -236,6 +236,20 @@ systemd-tmpfiles --create --prefix /var/log/journal</programlisting>
 
         <xi:include href="version-info.xml" xpointer="v258"/></listitem>
       </varlistentry>
+
+      <varlistentry>
+        <term>SIGTERM</term>
+
+        <listitem><para>Request termination. Before exiting, all messages already queued in the sockets are
+        processed and written to the journal (with a time limit). If the service manager indicates that it
+        is switching root right now, via the stop motivation value enqueued with the signal
+        (<literal>final-switch-root</literal>, see
+        <citerefentry><refentrytitle>systemd.kill</refentrytitle><manvolnum>5</manvolnum></citerefentry>),
+        the queued messages are not processed but left for the instance in the host, and
+        <command>systemd-journald</command> exits immediately.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
     </variablelist>
   </refsect1>
 
