@@ -12,6 +12,7 @@
 #include "fs-util.h"
 #include "log.h"
 #include "parse-util.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "vsock-util.h"
 
@@ -95,7 +96,7 @@ int vsock_get_local_cid(unsigned *ret) {
 }
 
 int vsock_open_or_warn(int *ret) {
-        _cleanup_close_ int fd = RET_NERRNO(socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int fd = xsocket(AF_VSOCK, SOCK_STREAM, /* protocol= */ 0);
         if (ERRNO_IS_NEG_NOT_SUPPORTED(fd))
                 log_debug_errno(fd, "AF_VSOCK is not available, ignoring: %m");
         else if (fd < 0)
