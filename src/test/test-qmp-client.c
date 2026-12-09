@@ -141,7 +141,7 @@ static void run_qmp_test(sd_fiber_func_t mock_fn, sd_fiber_func_t client_fn) {
         _cleanup_close_pair_ int qmp_fds[2] = EBADF_PAIR;
 
         ASSERT_OK(sd_event_new(&event));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, qmp_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, qmp_fds));
 
         ASSERT_OK(qmp_client_connect_fd(&client, TAKE_FD(qmp_fds[0])));
         ASSERT_OK(qmp_client_attach_event(client, event, SD_EVENT_PRIORITY_NORMAL));
@@ -230,7 +230,7 @@ TEST(json_stream_split_crlf_delimiter) {
         const char part1[] = "{\"ok\":true}\r";
         const char part2[] = "\n{\"two\":2}\r\n";
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
         ASSERT_OK(json_stream_init(&s, &params));
         int fd = TAKE_FD(fds[0]);
         ASSERT_OK(json_stream_connect_fd_pair(&s, fd, fd));
@@ -257,7 +257,7 @@ TEST(json_stream_fd_passing_disconnect) {
         _cleanup_(json_stream_done) JsonStream s = {};
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
         mock_qmp_init(&s, TAKE_FD(fds[1]));
         ASSERT_OK(json_stream_set_allow_fd_passing_input(&s, /* enabled= */ true, /* with_sockopt= */ true));
 
@@ -284,7 +284,7 @@ TEST(json_stream_fd_association_split_crlf_delimiter) {
         const struct iovec second = CONST_IOVEC_MAKE_STRING("{\"second\":true}\r\n");
         eventfd_t value;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
         ASSERT_OK(json_stream_init(&s, &params));
         int fd = TAKE_FD(fds[0]);
         ASSERT_OK(json_stream_connect_fd_pair(&s, fd, fd));
@@ -330,7 +330,7 @@ static void test_json_stream_packet_batch(int type) {
         const struct iovec batch = CONST_IOVEC_MAKE_STRING("{\"first\":true}\r\n{\"second\":true}\r\n");
         eventfd_t value;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, type|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, type, /* protocol= */ 0, fds));
         ASSERT_OK(json_stream_init(&s, &params));
         int fd = TAKE_FD(fds[0]);
         ASSERT_OK(json_stream_connect_fd_pair(&s, fd, fd));
@@ -461,7 +461,7 @@ TEST(qmp_call_future_without_event) {
         _cleanup_(sd_future_cancel_unrefp) sd_future *f = NULL;
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
         ASSERT_OK(qmp_client_connect_fd(&client, TAKE_FD(fds[0])));
         ASSERT_NULL(qmp_client_get_event(client));
 
@@ -531,7 +531,7 @@ static int qmp_client_call_interrupted_fiber(void *userdata) {
         _cleanup_free_ char *error_desc = NULL;
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
         ASSERT_OK(qmp_client_connect_fd(&client, TAKE_FD(fds[0])));
         ASSERT_OK(qmp_client_attach_event(client, sd_fiber_get_event(), SD_EVENT_PRIORITY_NORMAL));
         QmpInterruptedCall c = { .fd = TAKE_FD(fds[1]), .caller = sd_fiber_get_current(), .error = error };
@@ -648,7 +648,7 @@ TEST(qmp_client_invoke_failure_closes_fds) {
         int saved_fd_value;
         bool callback_fired = false;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, qmp_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, qmp_fds));
         qmp_fds[1] = safe_close(qmp_fds[1]);
 
         fd_to_pass = ASSERT_OK_ERRNO(eventfd(0, EFD_CLOEXEC));
