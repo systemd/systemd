@@ -391,6 +391,16 @@ CHANGES WITH 263 in spe:
           returns NXDOMAIN for names below a machine name (e.g. "bar.foo" for
           a machine "foo"); these are now resolved via regular DNS.
 
+        * sd-varlink clients now refuse file descriptors on the AF_UNIX
+          sockets they create, until receiving file descriptors is enabled via
+          sd_varlink_set_allow_fd_passing_input(). This uses SO_PASSRIGHTS and
+          hence requires kernel ≥ v6.16. A server that sends file descriptors
+          to a client that did not enable this now fails to send the reply
+          with EPERM. Previously, the client received the reply and the file
+          descriptors were dropped. This prevents clients from receiving file
+          descriptors they did not ask for. Use "varlinkctl call --exec" to
+          receive replies that come with file descriptors.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
