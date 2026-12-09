@@ -45,6 +45,7 @@
 #include "smack-util.h"
 #include "socket.h"
 #include "socket-netlink.h"
+#include "socket-util.h"
 #include "special.h"
 #include "string-table.h"
 #include "string-util.h"
@@ -1507,6 +1508,7 @@ static int socket_address_listen_do(
         fd = socket_address_listen(
                         address,
                         SOCK_NONBLOCK,
+                        s->pass_rights ? XSOCKET_ACCEPT_FD : 0,
                         s->backlog,
                         s->bind_ipv6_only,
                         s->bind_to_device,

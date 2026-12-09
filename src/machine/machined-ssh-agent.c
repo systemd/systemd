@@ -385,6 +385,7 @@ static int ssh_agent_listen_socket(const char *path, int *ret) {
         int fd = socket_address_listen(
                         &address,
                         SOCK_NONBLOCK,
+                        /* xsocket_flags= */ 0,
                         SOMAXCONN_DELUXE,
                         SOCKET_ADDRESS_DEFAULT,
                         /* bind_to_device= */ NULL,

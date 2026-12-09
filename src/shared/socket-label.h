@@ -19,6 +19,7 @@ int socket_bind_unix_path_label(int fd, const char *path, mode_t directory_mode,
 int socket_address_listen(
                 const SocketAddress *a,
                 int flags,
+                XSocketFlags xsocket_flags,
                 int backlog,
                 SocketAddressBindIPv6Only only,
                 const char *bind_to_device,

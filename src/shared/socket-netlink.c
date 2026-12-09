@@ -221,6 +221,7 @@ int make_socket_fd(int log_level, const char* address, int type, int flags) {
         fd = socket_address_listen(
                         &a,
                         type | flags,
+                        XSOCKET_ACCEPT_FD,
                         SOMAXCONN_DELUXE, SOCKET_ADDRESS_DEFAULT,
                         /* bind_to_device= */ NULL,
                         /* reuse_port= */ false,

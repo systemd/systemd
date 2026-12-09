@@ -3,7 +3,6 @@
 #include <netinet/in.h>
 #include <unistd.h>
 
-#include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
 #include "log.h"
@@ -93,6 +92,7 @@ int socket_bind_unix_path_label(int fd, const char *path, mode_t directory_mode,
 int socket_address_listen(
                 const SocketAddress *a,
                 int flags,
+                XSocketFlags xsocket_flags,
                 int backlog,
                 SocketAddressBindIPv6Only only,
                 const char *bind_to_device,
@@ -125,7 +125,7 @@ int socket_address_listen(
                         return r;
         }
 
-        fd = RET_NERRNO(socket(socket_address_family(a), a->type | flags | SOCK_CLOEXEC, a->protocol));
+        fd = xsocket_full(socket_address_family(a), a->type | flags, a->protocol, xsocket_flags);
 
         if (selinux_label)
                 mac_selinux_create_socket_clear();
