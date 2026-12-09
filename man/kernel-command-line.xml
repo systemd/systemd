@@ -786,7 +786,9 @@
         sequences to terminals other than pseudo-terminals (e.g. serial consoles) to query their dimensions
         and terminfo name, and hence does not wait for replies that might never come. The dimensions known
         to the kernel and the default <varname>$TERM</varname> are used instead, unless configured with the
-        options above. Pseudo-terminals are always queried. Defaults to true.</para>
+        options above. Pseudo-terminals are always queried. Defaults to false on platforms whose serial
+        console is known to be usually unattended (currently Amazon EC2, identified by the DMI system vendor
+        <literal>Amazon EC2</literal>), and to true otherwise.</para>
 
         <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>

@@ -2660,6 +2660,35 @@ static int terminal_query_feed(TerminalQueryContext *c, char ch) {
         }
 }
 
+static bool platform_has_unattended_serial_console(void) {
+        static int cached = -1;
+        _cleanup_free_ char *vendor = NULL;
+        int r;
+
+        /* Some platforms connect their serial ports to a remote console service that is usually not
+         * attended, so that queries sent there go unanswered as a rule. We identify them by the DMI
+         * system vendor, which can be read as soon as /sys is mounted, i.e. before PID 1 sets up
+         * the console, both in the initrd and after switching root. For EC2, unlike detect_vm(),
+         * this also covers bare-metal instances. */
+
+        if (cached >= 0)
+                return cached;
+
+        r = read_one_line_file("/sys/class/dmi/id/sys_vendor", &vendor);
+        if (r < 0) {
+                if (r != -ENOENT)
+                        log_debug_errno(r, "Failed to read DMI system vendor, assuming serial console may be attended: %m");
+                return (cached = false);
+        }
+
+        cached = STR_IN_SET(vendor,
+                            "Amazon EC2"); /* EC2 Serial Console, on VMs and bare-metal instances alike */
+        if (cached)
+                log_debug("Serial console of '%s' is usually unattended, not sending ANSI queries to it by default.", vendor);
+
+        return cached;
+}
+
 static bool terminal_query_allowed(int fd) {
         bool b;
         int r;
@@ -2671,7 +2700,7 @@ static bool terminal_query_allowed(int fd) {
          * ports in particular, might have nothing attached that could ever answer, in which case every query
          * costs a full CONSOLE_ANSI_SEQUENCE_TIMEOUT_USEC. That cannot be detected (many such ports report
          * all modem lines as permanently asserted), hence allow turning the queries off for them via the
-         * kernel command line. */
+         * kernel command line, and default to off on platforms known to have such a console. */
 
         r = terminal_is_pty_fd(fd);
         if (r < 0)
@@ -2685,7 +2714,7 @@ static bool terminal_query_allowed(int fd) {
         else if (r > 0)
                 return b;
 
-        return true;
+        return !platform_has_unattended_serial_console();
 }
 
 int terminal_query(
