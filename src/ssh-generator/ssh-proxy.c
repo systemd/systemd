@@ -49,9 +49,9 @@ static int process_vsock_cid(unsigned cid, const char *port) {
         if (r < 0)
                 return log_error_errno(r, "Failed to parse vsock port: %s", port);
 
-        _cleanup_close_ int fd = socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket(AF_VSOCK, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate AF_VSOCK socket: %m");
+                return log_error_errno(fd, "Failed to allocate AF_VSOCK socket: %m");
 
         if (connect(fd, &sa.sa, sockaddr_len(&sa)) < 0)
                 return log_error_errno(errno, "Failed to connect to vsock:%u:%u: %m", sa.vm.svm_cid, sa.vm.svm_port);
@@ -96,21 +96,21 @@ static int connect_mptcp(const union sockaddr_union *sa, socklen_t salen) {
         if (r < 0)
                 return log_oom_debug();
 
-        _cleanup_close_ int fd = socket(sa->sa.sa_family, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_MPTCP);
+        _cleanup_close_ int fd = xsocket(sa->sa.sa_family, SOCK_STREAM, IPPROTO_MPTCP);
         if (fd < 0) {
                 /* The kernel was built without MPTCP support (EPROTONOSUPPORT), it has been turned off for
                  * the network namespace via net.mptcp.enabled=0 (ENOPROTOOPT), or it is blocked in some
                  * other way (for example by a seccomp filter returning some other "not supported"
                  * error). In that case, fall back to plain TCP. Note that if the peer doesn't support MPTCP
                  * the kernel will transparently fall back to TCP on its own during connection setup. */
-                if (!ERRNO_IS_NOT_SUPPORTED(errno))
-                        return log_debug_errno(errno, "Failed to allocate MPTCP socket: %m");
+                if (!ERRNO_IS_NEG_NOT_SUPPORTED(fd))
+                        return log_debug_errno(fd, "Failed to allocate MPTCP socket: %m");
 
-                log_debug_errno(errno, "MPTCP not available, falling back to TCP: %m");
+                log_debug_errno(fd, "MPTCP not available, falling back to TCP: %m");
 
-                fd = socket(sa->sa.sa_family, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_TCP);
+                fd = xsocket(sa->sa.sa_family, SOCK_STREAM, IPPROTO_TCP);
                 if (fd < 0)
-                        return log_debug_errno(errno, "Failed to allocate TCP socket: %m");
+                        return log_debug_errno(fd, "Failed to allocate TCP socket: %m");
         }
 
         /* ssh only enables SO_KEEPALIVE (as per TCPKeepAlive=yes) on sockets it connects itself, not on
@@ -229,9 +229,9 @@ static int process_unix(const char *path) {
                 path = prefixed;
         }
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate AF_UNIX socket: %m");
+                return log_error_errno(fd, "Failed to allocate AF_UNIX socket: %m");
 
         r = connect_unix_path(fd, AT_FDCWD, path);
         if (r < 0)
@@ -380,9 +380,9 @@ static int process_vsock_mux(const char *path, const char *port) {
                 path = prefixed;
         }
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate AF_UNIX socket: %m");
+                return log_error_errno(fd, "Failed to allocate AF_UNIX socket: %m");
 
         r = connect_unix_path(fd, AT_FDCWD, path);
         if (r < 0)
