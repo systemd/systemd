@@ -7,17 +7,17 @@
 
 static SD_VARLINK_DEFINE_STRUCT_TYPE(
                 Feature,
-                SD_VARLINK_FIELD_COMMENT("Identifier of the feature. Corresponds to the file name of a sysupdate.features(5) file, without the .feature suffix."),
+                SD_VARLINK_FIELD_COMMENT("Identifier of the feature. Corresponds to the file name of a sysupdate.feature(5) file, without the .feature suffix."),
                 SD_VARLINK_DEFINE_FIELD(id, SD_VARLINK_STRING, 0),
-                SD_VARLINK_FIELD_COMMENT("A short human readable description of the feature, see Description= in sysupdate.features(5)."),
+                SD_VARLINK_FIELD_COMMENT("A short human readable description of the feature, see Description= in sysupdate.feature(5)."),
                 SD_VARLINK_DEFINE_FIELD(description, SD_VARLINK_STRING, SD_VARLINK_NULLABLE),
-                SD_VARLINK_FIELD_COMMENT("URLs to documentation about the feature, see Documentation= in sysupdate.features(5)."),
+                SD_VARLINK_FIELD_COMMENT("URLs to documentation about the feature, see Documentation= in sysupdate.feature(5)."),
                 SD_VARLINK_DEFINE_FIELD(documentation, SD_VARLINK_STRING, SD_VARLINK_NULLABLE|SD_VARLINK_ARRAY),
-                SD_VARLINK_FIELD_COMMENT("URLs to AppStream catalog XML files describing the feature, see AppStream= in sysupdate.features(5). Currently at most one URL is supported."),
+                SD_VARLINK_FIELD_COMMENT("URLs to AppStream catalog XML files describing the feature, see AppStream= in sysupdate.feature(5). Currently at most one URL is supported."),
                 SD_VARLINK_DEFINE_FIELD(appStream, SD_VARLINK_STRING, SD_VARLINK_NULLABLE|SD_VARLINK_ARRAY),
-                SD_VARLINK_FIELD_COMMENT("Whether the feature is enabled, see Enabled= in sysupdate.features(5). If unset, the feature is disabled."),
+                SD_VARLINK_FIELD_COMMENT("Whether the feature is enabled, see Enabled= in sysupdate.feature(5). If unset, the feature is disabled."),
                 SD_VARLINK_DEFINE_FIELD(enabled, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
-                SD_VARLINK_FIELD_COMMENT("Whether the feature is suggested for enablement, see Suggest= in sysupdate.features(5). If unset, the feature is not suggested."),
+                SD_VARLINK_FIELD_COMMENT("Whether the feature is suggested for enablement, see Suggest= in sysupdate.feature(5). If unset, the feature is not suggested."),
                 SD_VARLINK_DEFINE_FIELD(suggested, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 
 static SD_VARLINK_DEFINE_ENUM_TYPE(
@@ -180,9 +180,9 @@ SD_VARLINK_DEFINE_INTERFACE_FULL(
                 &vl_type_ComponentSuccessAction,
                 SD_VARLINK_SYMBOL_COMMENT("Action to take if updating a component failed."),
                 &vl_type_ComponentFailureAction,
-                SD_VARLINK_SYMBOL_COMMENT("A target, i.e. a component offered by the provider along with its metadata, mirroring sysupdate.components(5)."),
+                SD_VARLINK_SYMBOL_COMMENT("A target, i.e. a component offered by the provider along with its metadata, mirroring sysupdate.component(5)."),
                 &vl_type_Target,
-                SD_VARLINK_SYMBOL_COMMENT("An optional feature, mirroring sysupdate.features(5)."),
+                SD_VARLINK_SYMBOL_COMMENT("An optional feature, mirroring sysupdate.feature(5)."),
                 &vl_type_Feature,
                 SD_VARLINK_SYMBOL_COMMENT("The type of a source or target resource of a transfer."),
                 &vl_type_ResourceType,
