@@ -24,9 +24,9 @@ int dhcp6_network_bind_udp_socket(int ifindex, const struct in6_addr *local_addr
 
         assert(ifindex > 0);
 
-        s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, IPPROTO_UDP);
+        s = xsocket(AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK, IPPROTO_UDP);
         if (s < 0)
-                return -errno;
+                return s;
 
         r = setsockopt_int(s, IPPROTO_IPV6, IPV6_V6ONLY, /* value= */ true);
         if (r < 0)

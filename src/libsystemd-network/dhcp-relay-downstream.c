@@ -6,7 +6,6 @@
 
 #include "dhcp-message.h"
 #include "dhcp-relay-internal.h"
-#include "errno-util.h"
 #include "ether-addr-util.h"
 #include "fd-util.h"
 #include "hashmap.h"
@@ -375,7 +374,7 @@ static int downstream_acquire_raw_socket(sd_dhcp_relay_interface *interface) {
 
         /* This is a send-only socket, hence it is opened with protocol=0, and do not call bind().
          * The interface binding will be done on send. */
-        _cleanup_close_ int fd = RET_NERRNO(socket(AF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, /* protocol= */ 0));
+        _cleanup_close_ int fd = xsocket(AF_PACKET, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
                 return fd;
 
