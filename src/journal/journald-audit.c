@@ -16,6 +16,7 @@
 #include "journald-manager.h"
 #include "log.h"
 #include "log-ratelimit.h"
+#include "socket-util.h"
 #include "stdio-util.h"
 #include "string-util.h"
 #include "time-util.h"
@@ -529,15 +530,17 @@ int manager_open_audit(Manager *m) {
                         .nl.nl_groups = AUDIT_NLGRP_READLOG,
                 };
 
-                m->audit_fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_AUDIT);
-                if (m->audit_fd < 0) {
-                        if (ERRNO_IS_NOT_SUPPORTED(errno))
+                r = xsocket(AF_NETLINK, SOCK_RAW|SOCK_NONBLOCK, NETLINK_AUDIT);
+                if (r < 0) {
+                        if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
                                 log_debug("Audit not supported in the kernel.");
                         else
-                                log_warning_errno(errno, "Failed to create audit socket, ignoring: %m");
+                                log_warning_errno(r, "Failed to create audit socket, ignoring: %m");
 
                         return 0;
                 }
+
+                m->audit_fd = r;
 
                 if (bind(m->audit_fd, &sa.sa, sizeof(sa.nl)) < 0) {
                         log_warning_errno(errno,
