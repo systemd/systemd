@@ -48,6 +48,16 @@
                 </defaults>
         </action>
 
+        <action id="org.freedesktop.import1.pull-custom-root">
+                <description gettext-domain="systemd">Download a disk image to a custom directory</description>
+                <message gettext-domain="systemd">Authentication is required to download a disk image to the directory $(image_root).</message>
+                <defaults>
+                        <allow_any>auth_admin</allow_any>
+                        <allow_inactive>auth_admin</allow_inactive>
+                        <allow_active>auth_admin</allow_active>
+                </defaults>
+        </action>
+
         <action id="org.freedesktop.import1.cancel">
                 <description gettext-domain="systemd">Cancel transfer of a disk image</description>
                 <message gettext-domain="systemd">Authentication is required to cancel the ongoing transfer of a disk image.</message>
