@@ -68,12 +68,16 @@ static const uint16_t tpm2_pcr_bank_preference[] = {
         TPM2_ALG_SHA1,
 };
 
-/* The reduced preference list used when re-deriving the bank for legacy enrollments that did not record one
- * (see tpm2_get_best_pcr_bank_legacy()). Such enrollments were sealed by code that only ever considered
- * SHA256 and SHA1, so they can only be bound to one of those two banks. We must restrict the choice to exactly this set. */
+/* The preference list used when re-deriving the bank for enrollments that did not record one (see
+ * tpm2_get_best_pcr_bank_legacy()). Legacy enrollments were sealed by code that only ever considered SHA256
+ * and SHA1, so they can only be bound to one of those two banks, and these must come first. Enrollments
+ * without PCRs don't record a bank either, but for them the bank does not enter the policy, so any active
+ * bank works: fall back to SHA384 and SHA512 if the firmware reports neither SHA256 nor SHA1. */
 static const uint16_t tpm2_pcr_bank_preference_legacy[] = {
         TPM2_ALG_SHA256,
         TPM2_ALG_SHA1,
+        TPM2_ALG_SHA384,
+        TPM2_ALG_SHA512,
 };
 
 static int pcr_bank_from_efi_active(
@@ -8235,7 +8239,8 @@ int tpm2_unseal(Tpm2Context *c,
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Number of provided known policy hashes (%zu) does not match policy requirements (%zu or 0).", n_known_policy_hash, n_shards);
 
         /* Older code did not save the pcr_bank, and unsealing needed to detect the best pcr bank to use,
-         * so we need to handle that legacy situation. Use the legacy variant, which only ever picks SHA256 or SHA1. */
+         * so we need to handle that legacy situation. Enrollments without PCRs don't save it either. Use
+         * the legacy variant, which prefers SHA256 and SHA1. */
         if (pcr_bank == UINT16_MAX) {
                 r = tpm2_get_best_pcr_bank_legacy(c, hash_pcr_mask|pubkey_pcr_mask, &pcr_bank);
                 if (r < 0)
