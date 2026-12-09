@@ -4,6 +4,8 @@
 #include "resolved-forward.h"
 
 #define MDNS_PORT 5353
+/* RFC 6762 section 8.3: announcements go out at least twice, one second apart. Goodbyes are repeated
+ * the same way. */
 #define MDNS_ANNOUNCE_DELAY (1 * USEC_PER_SEC)
 
 /* RFC 6762 section 17: "Even when fragmentation is used, a Multicast DNS packet, including IP and UDP
@@ -22,6 +24,10 @@ int manager_mdns_ipv6_fd(Manager *m);
 void manager_mdns_stop(Manager *m);
 void manager_mdns_maybe_stop(Manager *m);
 int manager_mdns_start(Manager *m);
+
+int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p);
+
+int mdns_enumeration_service_ptr_new(const char *service_type, DnsResourceRecord **ret);
 
 void mdns_announcement_max_sizes(
                 int family,
