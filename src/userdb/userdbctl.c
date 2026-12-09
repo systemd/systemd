@@ -1096,9 +1096,9 @@ static int verb_display_services(int argc, char *argv[], uintptr_t _data, void *
                 _cleanup_free_ char *no = NULL;
                 _cleanup_close_ int fd = -EBADF;
 
-                fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
                 if (fd < 0)
-                        return log_error_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
+                        return log_error_errno(fd, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
 
                 r = connect_unix_path(fd, dirfd(d), de->d_name);
                 if (r < 0) {
