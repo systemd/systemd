@@ -2381,20 +2381,18 @@ static bool unit_has_mask_realized(
         /* Returns true if this unit is fully realized. We check four things:
          *
          * 1. Whether the cgroup was created at all
-         * 2. Whether the cgroup was created in all the hierarchies we need it to be created in (in case of cgroup v1)
-         * 3. Whether the cgroup has all the right controllers enabled (in case of cgroup v2)
+         * 2. Whether the controllers that are available in the cgroup are the ones we expect, i.e. the ones
+         *    the parent cgroup enables for its children
+         * 3. Whether the cgroup has all the right controllers enabled for its own children
          * 4. Whether the invalidation mask is currently zero
          *
-         * If you wonder why we mask the target realization and enable mask with CGROUP_MASK_V1/CGROUP_MASK_V2: note
-         * that there are three sets of bitmasks: CGROUP_MASK_V1 (for real cgroup v1 controllers), CGROUP_MASK_V2 (for
-         * real cgroup v2 controllers) and CGROUP_MASK_BPF (for BPF-based pseudo-controllers). Now, cgroup_realized_mask
-         * is only matters for cgroup v1 controllers, and cgroup_enabled_mask only used for cgroup v2, and if they
-         * differ in the others, we don't really care. (After all, the cgroup_enabled_mask tracks with controllers are
-         * enabled through cgroup.subtree_control, and since the BPF pseudo-controllers don't show up there, they
-         * simply don't matter. */
+         * Note that we compare the masks on the real controllers (CGROUP_MASK_V2) only. The BPF-based
+         * pseudo-controllers (CGROUP_MASK_BPF) do not show up in cgroup.subtree_control, hence they are
+         * never part of cgroup_enabled_mask, and a change of the BPF settings of a unit always comes with
+         * an explicit invalidation of the unit, hence there is no need to compare them here. */
 
         return crt->cgroup_path &&
-                ((crt->cgroup_realized_mask ^ target_mask) & CGROUP_MASK_V1) == 0 &&
+                ((crt->cgroup_realized_mask ^ target_mask) & CGROUP_MASK_V2) == 0 &&
                 ((crt->cgroup_enabled_mask ^ enable_mask) & CGROUP_MASK_V2) == 0 &&
                 crt->cgroup_invalidated_mask == 0;
 }
@@ -2416,7 +2414,7 @@ static bool unit_has_mask_disables_realized(
          * already removed. */
 
         return !crt->cgroup_path ||
-                (FLAGS_SET(target_mask, crt->cgroup_realized_mask & CGROUP_MASK_V1) &&
+                (FLAGS_SET(target_mask, crt->cgroup_realized_mask & CGROUP_MASK_V2) &&
                  FLAGS_SET(enable_mask, crt->cgroup_enabled_mask & CGROUP_MASK_V2));
 }
 
@@ -2437,7 +2435,7 @@ static bool unit_has_mask_enables_realized(
          * we want to add is already added. */
 
         return crt->cgroup_path &&
-                ((crt->cgroup_realized_mask | target_mask) & CGROUP_MASK_V1) == (crt->cgroup_realized_mask & CGROUP_MASK_V1) &&
+                ((crt->cgroup_realized_mask | target_mask) & CGROUP_MASK_V2) == (crt->cgroup_realized_mask & CGROUP_MASK_V2) &&
                 ((crt->cgroup_enabled_mask | enable_mask) & CGROUP_MASK_V2) == (crt->cgroup_enabled_mask & CGROUP_MASK_V2);
 }
 
