@@ -1106,9 +1106,14 @@ int bus_socket_connect(sd_bus *b) {
                                   b->description ? " " : "", strempty(b->description), strnull(pretty));
                 }
 
-                b->input_fd = socket(b->sockaddr.sa.sa_family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-                if (b->input_fd < 0)
-                        return -errno;
+                /* Accept fds only if we are going to negotiate fd passing. They are accepted already during
+                 * the authentication, as we send BEGIN without waiting for AGREE_UNIX_FD, and the server may
+                 * send fds right after receiving BEGIN. */
+                r = xsocket_full(b->sockaddr.sa.sa_family, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                                 b->accept_fd ? XSOCKET_ACCEPT_FD : 0);
+                if (r < 0)
+                        return r;
+                b->input_fd = r;
 
                 r = bind_description(b, b->input_fd, b->sockaddr.sa.sa_family);
                 if (r < 0)
@@ -1194,9 +1199,13 @@ int bus_socket_exec(sd_bus *b) {
                           b->exec_argv && !line ? "…" : "");
         }
 
-        r = socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, s);
+        /* Refuse fds on our end unless we are going to negotiate fd passing, see bus_socket_connect(). The
+         * child's end is configured by the child. */
+        r = xsocketpair_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                             (b->accept_fd ? XSOCKET_ACCEPT_FD0 : 0) | XSOCKET_ACCEPT_FD1,
+                             s);
         if (r < 0)
-                return -errno;
+                return r;
 
         r = pidref_safe_fork_full(
                         "(sd-busexec)",
