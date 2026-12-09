@@ -2133,4 +2133,49 @@ testcase_cap_net_bind_service() {
     rm -fr "$root"
 }
 
+testcase_shutdown_stop_motivation() {
+    local tmpdir verb value
+
+    if ! command -v python3 >/dev/null; then
+        echo "python3 not available, skipping."
+        return 0
+    fi
+
+    # Check that systemd-shutdown enqueues SIGTERM with a value indicating what's going on
+    tmpdir="$(mktemp -d /var/tmp/TEST-13-NSPAWN.shutdown-stop-motivation.XXX)"
+    create_receive_sigterm_script "$tmpdir/receive-sigterm.py"
+    cat >"$tmpdir/init.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eux
+# On reboot we are invoked a second time
+[[ -e /shared/result ]] && exit 0
+python3 /shared/receive-sigterm.py /shared/result &
+until [[ -e /shared/result.ready ]]; do sleep .1; done
+exec /usr/lib/systemd/systemd-shutdown "$1"
+EOF
+    chmod +x "$tmpdir/init.sh"
+
+    # Note that kexec is not available in containers, and turned into a regular reboot.
+    while read -r verb value; do
+        rm -f "$tmpdir"/result{,.ready}
+        timeout 60 systemd-nspawn --register=no \
+                                  --volatile=yes \
+                                  --directory=/ \
+                                  --bind-ro=/etc \
+                                  --inaccessible=/etc/machine-id \
+                                  --bind="$tmpdir:/shared" \
+                                  /shared/init.sh "$verb" </dev/null
+        # SI_QUEUE is -1
+        assert_eq "$(cat "$tmpdir/result")" "-1 $value"
+    done <<EOF
+exit 0x100b
+kexec 0x100d
+reboot 0x100d
+halt 0x100e
+poweroff 0x100f
+EOF
+
+    rm -fr "$tmpdir"
+}
+
 run_testcases
