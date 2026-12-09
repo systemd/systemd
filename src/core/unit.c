@@ -5154,12 +5154,52 @@ static int operation_to_signal(
         }
 }
 
+StopMotivation unit_stop_motivation(Unit *u) {
+        /* The target whose queued start job indicates the respective motivation */
+        static const char* const table[_STOP_MOTIVATION_MAX] = {
+                [STOP_MOTIVATION_SWITCH_ROOT] = SPECIAL_INITRD_SWITCH_ROOT_TARGET,
+                [STOP_MOTIVATION_EXIT]        = SPECIAL_EXIT_TARGET,
+                [STOP_MOTIVATION_SOFT_REBOOT] = SPECIAL_SOFT_REBOOT_TARGET,
+                [STOP_MOTIVATION_KEXEC]       = SPECIAL_KEXEC_TARGET,
+                [STOP_MOTIVATION_REBOOT]      = SPECIAL_REBOOT_TARGET,
+                [STOP_MOTIVATION_HALT]        = SPECIAL_HALT_TARGET,
+                [STOP_MOTIVATION_POWEROFF]    = SPECIAL_POWEROFF_TARGET,
+        };
+
+        assert(u);
+
+        /* Returns a best guess what motivates the unit to be stopped right now, based on other queued
+         * jobs. If the system is about to go down or transition out of the initrd that wins over a pending
+         * restart of the unit, since the latter is not going to happen anyway. If multiple such targets are
+         * queued the most destructive one wins, hence iterate from the top of the enum down. */
+
+        for (StopMotivation m = _STOP_MOTIVATION_MAX - 1; m >= 0; m--) {
+                if (!table[m])
+                        continue;
+
+                Unit *t = manager_get_unit(u->manager, table[m]);
+                if (t && unit_has_job_type(t, JOB_START))
+                        return m;
+        }
+
+        /* A restart job is executing the stop half right now, or a start job is waiting for the stop to
+         * complete. Note that a running start job means we are cleaning up after a failed start, which is
+         * not a restart. */
+        if (u->job &&
+            (u->job->type == JOB_RESTART ||
+             (u->job->type == JOB_START && u->job->state == JOB_WAITING)))
+                return STOP_MOTIVATION_RESTART;
+
+        return _STOP_MOTIVATION_INVALID;
+}
+
 static int unit_kill_context_one(
                 Unit *u,
                 const PidRef *pidref,
                 const char *type,
                 bool is_alien,
                 int sig,
+                int queue_value,
                 bool send_sighup,
                 cg_kill_log_func_t log_func) {
 
@@ -5176,7 +5216,7 @@ static int unit_kill_context_one(
         if (log_func)
                 log_func(pidref, sig, u);
 
-        r = pidref_kill_and_sigcont(pidref, sig);
+        r = pidref_kill_and_sigcont_full(pidref, sig, queue_value);
         if (r == -ESRCH)
                 return !is_alien;
         if (r < 0) {
@@ -5246,12 +5286,22 @@ int unit_kill_context(Unit *u, KillOperation k) {
                 IN_SET(k, KILL_TERMINATE, KILL_TERMINATE_AND_LOG) &&
                 sig != SIGHUP;
 
+        /* If SIGTERM is used as stop signal, let's enqueue it with a value that tells the processes what
+         * likely motivates the stop. If no motivation is known this is 0, in which case the signal is sent
+         * with plain kill(). The value is informational only: processes not interested in it won't notice
+         * the difference, and if the kernel cannot enqueue it, SIGTERM is still delivered, just without the
+         * value. We don't do this for other signals, as they might be interpreted differently with a value
+         * attached. */
+        int queue_value =
+                IN_SET(k, KILL_TERMINATE, KILL_TERMINATE_AND_LOG, KILL_RESTART) && sig == SIGTERM ?
+                stop_motivation_to_sigqueue_value(unit_stop_motivation(u)) : 0;
+
         bool is_alien;
         PidRef *main_pid = unit_main_pid_full(u, &is_alien);
-        r = unit_kill_context_one(u, main_pid, "main", is_alien, sig, send_sighup, log_func);
+        r = unit_kill_context_one(u, main_pid, "main", is_alien, sig, queue_value, send_sighup, log_func);
         wait_for_exit = wait_for_exit || r > 0;
 
-        r = unit_kill_context_one(u, unit_control_pid(u), "control", /* is_alien= */ false, sig, send_sighup, log_func);
+        r = unit_kill_context_one(u, unit_control_pid(u), "control", /* is_alien= */ false, sig, queue_value, send_sighup, log_func);
         wait_for_exit = wait_for_exit || r > 0;
 
         CGroupRuntime *crt = unit_get_cgroup_runtime(u);
@@ -5288,9 +5338,10 @@ int unit_kill_context(Unit *u, KillOperation k) {
                 if (r < 0)
                         return r;
 
-                r = cg_kill_recursive(
+                r = cg_kill_recursive_full(
                                 crt->cgroup_path,
                                 sig,
+                                queue_value,
                                 CGROUP_SIGCONT|CGROUP_IGNORE_SELF,
                                 pid_set,
                                 log_func, u);

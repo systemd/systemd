@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+#pragma once
+
+#include "forward.h"
+
+/* What likely motivates a unit stop. The service manager doesn't actually know why a stop was requested, but
+ * it can look at other queued jobs that suggest what's going on. Ordered by "destructiveness": if multiple
+ * motivations apply, the highest one wins.
+ *
+ * Note that the numeric values of this enum are externally visible API: offset by
+ * STOP_MOTIVATION_SIGQUEUE_BASE they are the values enqueued along with SIGTERM stop signals, as documented
+ * in systemd.kill(5) and exported as SD_STOP_MOTIVATION_* in sd-daemon.h. Hence never reorder or renumber
+ * the existing entries, new ones may only be appended (and thus have to be more destructive than all
+ * existing ones). */
+typedef enum StopMotivation {
+        STOP_MOTIVATION_RESTART,     /* A restart or start job is queued for the unit */
+        STOP_MOTIVATION_SWITCH_ROOT, /* initrd-switch-root.target is queued (i.e. leaving the initrd) */
+        STOP_MOTIVATION_EXIT,        /* exit.target is queued (i.e. container or user manager exit) */
+        STOP_MOTIVATION_SOFT_REBOOT,
+        STOP_MOTIVATION_KEXEC,
+        STOP_MOTIVATION_REBOOT,
+        STOP_MOTIVATION_HALT,
+        STOP_MOTIVATION_POWEROFF,
+        _STOP_MOTIVATION_MAX,
+        _STOP_MOTIVATION_INVALID = -EINVAL, /* No specific motivation known */
+} StopMotivation;
+
+DECLARE_STRING_TABLE_LOOKUP_TO_STRING(stop_motivation, StopMotivation);
+
+/* The values enqueued with SIGTERM start at this base, to keep them away from small values third-party
+ * senders might use for their own purposes. The range up to STOP_MOTIVATION_SIGQUEUE_END is reserved. */
+#define STOP_MOTIVATION_SIGQUEUE_BASE 0x1000
+#define STOP_MOTIVATION_SIGQUEUE_END  0x1100
+assert_cc(STOP_MOTIVATION_SIGQUEUE_BASE + _STOP_MOTIVATION_MAX <= STOP_MOTIVATION_SIGQUEUE_END);
+
+/* Returns the value to enqueue along with a SIGTERM stop signal for the specified motivation, or 0 if no
+ * motivation is known, in which case the signal shall be sent with plain kill(). */
+int stop_motivation_to_sigqueue_value(StopMotivation m) _const_;
