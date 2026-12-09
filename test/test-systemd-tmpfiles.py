@@ -10,6 +10,7 @@ import grp
 import os
 import pwd
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -238,17 +239,41 @@ def test_base64():
 
 def test_conditionalized_execute_bit():
     c = subprocess.run(
-        exe_with_args + ['--version', '|', 'grep', '-F', '+ACL'],
-        shell=True,
-        stdout=subprocess.DEVNULL,
+        exe_with_args + ['--version'],
+        stdout=subprocess.PIPE,
+        check=True,
+        text=True,
     )
-    if c.returncode != 0:
-        return 0
+    if '+ACL' not in c.stdout.split():
+        return
+
+    for tool in ('getfacl', 'setfacl'):
+        if shutil.which(tool) is None:
+            print(f'Skip ACL tests: {tool} is not available')
+            return
+
+    for kind, ids in (('uid', (0, 65534)), ('gid', (0,))):
+        ranges = [tuple(map(int, line.split())) for line in Path(f'/proc/self/{kind}_map').read_text().splitlines()]
+        if any(not any(start <= id_ < start + count for start, _, count in ranges) for id_ in ids):
+            print(f'Skip ACL tests: required {kind}s are not mapped')
+            return
 
     d = tempfile.TemporaryDirectory(prefix='test-acl.', dir=temp_dir.name)
     temp = Path(d.name) / 'cond_exec'
     temp.touch()
     temp.chmod(0o644)
+
+    c = subprocess.run(
+        ['setfacl', '-m', 'u:0:rw-,u:65534:rw-,g:0:rw-', temp],
+        stderr=subprocess.PIPE,
+        text=True,
+        env=os.environ | {'LC_ALL': 'C'},
+    )
+    if c.returncode != 0 and 'Operation not supported' in c.stderr:
+        print(f'Skip ACL tests: {c.stderr.strip()}')
+        return
+    c.check_returncode()
+    subprocess.run(['setfacl', '-b', temp], check=True)
 
     test_line(f'a {temp} - - - - u:root:Xwr', user=False, returncode=0)
     c = subprocess.run(
@@ -259,6 +284,16 @@ def test_conditionalized_execute_bit():
     )
     assert 'user:root:rw-' in c.stdout
 
+    for line in (f'a {temp.parent} - - - - u:root:rwX', f'a+ {temp.parent} - - - - u:root:rwX'):
+        test_line(line, user=False, returncode=0)
+        c = subprocess.run(
+            ['getfacl', '-Ec', temp.parent],
+            stdout=subprocess.PIPE,
+            check=True,
+            text=True,
+        )
+        assert 'user:root:rwx' in c.stdout.splitlines()
+
     temp.chmod(0o755)
     test_line(f'a+ {temp} - - - - u:root:Xwr,g:root:rX', user=False, returncode=0)
     c = subprocess.run(
@@ -268,6 +303,134 @@ def test_conditionalized_execute_bit():
         text=True,
     )
     assert 'user:root:rwx' in c.stdout and 'group:root:r-x' in c.stdout
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'g::--x,m::rw-', temp], check=True)
+    test_line(f'a+ {temp} - - - - u:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:root:rw-' in c.stdout.splitlines()
+    assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'g::--x,m::rw-', temp], check=True)
+    for _ in range(2):
+        test_line(f'a {temp} - - - - u:root:rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'user:root:rw-' in c.stdout.splitlines()
+        assert 'group::---' in c.stdout.splitlines()
+        assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'g::r-x,m::---', temp], check=True)
+    for _ in range(2):
+        test_line(f'a {temp} - - - - u:root:rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'group::---' in c.stdout.splitlines()
+        assert 'user:root:rw-' in c.stdout.splitlines()
+        assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'u:root:rw-,m::rw-', temp], check=True)
+    for _ in range(2):
+        test_line(f'a {temp} - - - - u:root:rwx,u:65534:rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-nEc', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'user:65534:rwx' in c.stdout.splitlines()
+        assert 'mask::rwx' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'u:root:rwx,m::rwx', temp], check=True)
+    test_line(f'a+ {temp} - - - - m::rw-,u:65534:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-nEc', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:65534:rw-' in c.stdout.splitlines()
+    assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'u:root:rwx,m::rwx', temp], check=True)
+    test_line(f'a+ {temp} - - - - u:root:rw-,u:65534:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-nEc', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:65534:rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    test_line(f'a {temp} - - - - u:root:rwx,m::rw-,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:root:rwx' in c.stdout.splitlines()
+    assert 'group:root:rw-' in c.stdout.splitlines()
+    assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'u:root:rw-,m::rw-', temp], check=True)
+    test_line(f'a+ {temp} - - - - u:root:rwx,m::rwx,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:root:rwx' in c.stdout.splitlines()
+    assert 'group:root:rwx' in c.stdout.splitlines()
+    assert 'mask::rwx' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    subprocess.run(['setfacl', '-m', 'u:root:rw-,m::rw-', temp], check=True)
+    test_line(f'a+ {temp} - - - - u:root:rwx,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:root:rwx' in c.stdout.splitlines()
+    assert 'group:root:rw-' in c.stdout.splitlines()
+    assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    test_line(f'a {temp} - - - - m::--x,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'group:root:rw-' in c.stdout.splitlines()
+    assert 'mask::--x' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    test_line(f'a {temp} - - - - u::--x,m::rw-,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user::--x' in c.stdout.splitlines()
+    assert 'group:root:rwx' in c.stdout.splitlines()
+    assert 'mask::rw-' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o600)
+    test_line(f'a {temp} - - - - u:root:rwx,m::rwx,g:root:rwX', user=False, returncode=0)
+    c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+    assert 'user:root:rwx' in c.stdout.splitlines()
+    assert 'group:root:rwx' in c.stdout.splitlines()
+    assert 'mask::rwx' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o670)
+    for _ in range(3):
+        test_line(f'a {temp} - - - - u:root:rw-,u::rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'user::rwx' in c.stdout.splitlines()
+        assert 'group::rwx' in c.stdout.splitlines()
+        assert 'mask::rwx' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o670)
+    for _ in range(3):
+        test_line(f'a {temp} - - - - u:root:rw-,g::rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'user:root:rw-' in c.stdout.splitlines()
+        assert 'group::rwx' in c.stdout.splitlines()
+        assert 'mask::rwx' in c.stdout.splitlines()
+
+    subprocess.run(['setfacl', '-b', temp], check=True)
+    temp.chmod(0o640)
+    subprocess.run(['setfacl', '-m', 'g::r--,m::rwx', temp], check=True)
+    for _ in range(3):
+        test_line(f'a {temp} - - - - u:root:rwX', user=False, returncode=0)
+        c = subprocess.run(['getfacl', '-Ec', temp], stdout=subprocess.PIPE, check=True, text=True)
+        assert 'group::r--' in c.stdout.splitlines()
+        assert 'user:root:rw-' in c.stdout.splitlines()
 
 
 def test_negative_permissions():
