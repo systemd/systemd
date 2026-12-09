@@ -18,6 +18,7 @@
 #include "hostname-setup.h"
 #include "iovec-util.h"
 #include "network-common.h"
+#include "networkd-address-pool.h"
 #include "networkd-address.h"
 #include "networkd-dhcp-server.h"
 #include "networkd-dhcp-server-bus.h"
@@ -232,7 +233,7 @@ static int link_get_dhcp_server_lease_file(Link *link, int *ret_dir_fd, char **r
         }
 }
 
-int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *address, union in_addr_union *ret) {
+int address_acquire_from_dhcp_server(Link *link, const Address *address, union in_addr_union *ret) {
         int r;
 
         assert(link);
@@ -250,6 +251,34 @@ int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *addr
 
         if (!link_dhcp4_server_enabled(link))
                 return -ENOENT;
+
+        /* The previous instance may still be around: when the carrier is lost, the address is dropped, but
+         * the server is only stopped, and when the carrier comes back, it is started again with the pool it
+         * was configured with. Keep its address then, or it would hand out leases in a subnet the link is no
+         * longer in. Unless something else took the subnet in the meantime: then drop the server, so that
+         * it is configured again for the address acquired from the pool instead. */
+        if (link->dhcp_server) {
+                union in_addr_union a = { .in.s_addr = link->dhcp_server->address };
+                struct in_addr netmask = { .s_addr = link->dhcp_server->netmask };
+
+                if (in4_addr_is_set(&a.in) && in4_addr_netmask_to_prefixlen(&netmask) == address->prefixlen) {
+                        if (!address_pool_prefix_is_taken(link->manager, link, AF_INET, &a, address->prefixlen)) {
+                                *ret = a;
+                                return 0;
+                        }
+
+                        log_link_debug(link, "The subnet of the DHCP server, %s, is in use elsewhere now, configuring the server again.",
+                                       IN_ADDR_PREFIX_TO_STRING(AF_INET, &a, address->prefixlen));
+
+                        link->dhcp_server = sd_dhcp_server_unref(link->dhcp_server);
+                        r = link_request_dhcp_server(link);
+                        if (r < 0)
+                                return r;
+
+                        /* The leases file names the same subnet. */
+                        return -ENOENT;
+                }
+        }
 
         _cleanup_free_ char *lease_file = NULL;
         int dir_fd;
@@ -276,6 +305,9 @@ int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *addr
                                          STRERROR(r));
 
         if (prefixlen != address->prefixlen)
+                return -ENOENT;
+
+        if (address_pool_prefix_is_taken(link->manager, link, AF_INET, &(union in_addr_union) { .in = a }, prefixlen))
                 return -ENOENT;
 
         ret->in = a;
