@@ -613,8 +613,8 @@ int cg_is_empty(const char *path) {
         _cleanup_free_ char *t = NULL;
         int r;
 
-        /* Check if the cgroup hierarchy under 'path' is empty. On cgroup v2 it's exposed via the "populated"
-         * attribute of "cgroup.events". */
+        /* Check if the cgroup hierarchy under 'path' is empty. This is exposed via the "populated" attribute
+         * of "cgroup.events". */
 
         assert(path);
 
