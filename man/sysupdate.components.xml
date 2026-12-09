@@ -34,7 +34,7 @@
     <title>Description</title>
 
     <para>A "Component" is a set of
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>
     transfer definitions that
     <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>
     updates independently from the rest of the OS.
@@ -160,7 +160,7 @@
 
         <listitem><para>Specifies the minimum resp. maximum version to permit for all transfers of this
         component, with the same semantics as the settings of the same name in the [Transfer] section of
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
         versions older than <varname>MinVersion=</varname> are considered obsolete, versions newer than
         <varname>MaxVersion=</varname> are considered too new, and neither are selected for updating. If
         a transfer of the component specifies its own bounds, the more restrictive one applies. Both
@@ -174,7 +174,7 @@
 
         <listitem><para>Takes one or more version strings to mark as "protected" for all transfers of
         this component, with the same semantics as the setting of the same name in the [Transfer] section
-        of <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
+        of <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
         protected versions are never removed while making room for new versions. Versions listed here are
         added to those a transfer protects on its own. This setting supports specifier expansion.</para>
 
@@ -278,7 +278,7 @@
       <title>A Separately Updated Container Image</title>
 
       <para>We'll use the hypothetical "foobarOS" described in
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
       example base OS.
       foobarOS ships a container image that many, but not all, deployments want to run. The image has its own
       release cadence and version number, entirely separate from the base OS, so it is a poor fit for an
@@ -359,7 +359,7 @@ SuggestOnVirtualization=!vm
     components, each carrying the same kind of information as the component definition files described
     above, and the feature and transfer definition files described in
     <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
-    and <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+    and <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
     Note that, unlike in the configuration files, no specifier expansion is applied to strings returned by
     a provider, and the <varname>SuggestOn…=</varname> conditions are not available. Providers are only
     consulted while operating on the host (i.e. when none of <option>--root=</option>,
@@ -382,7 +382,7 @@ SuggestOnVirtualization=!vm
     use URLs of the form
     <literal>provider:[/run/systemd/sysupdate/provider/<replaceable>name</replaceable>]/<replaceable>resource</replaceable></literal>
     in the <varname>Path=</varname> field of the sources of its transfers, see
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
     details.</para>
 
     <para>Since the definitions of provider-backed components do not live in the file system, the
@@ -400,7 +400,7 @@ SuggestOnVirtualization=!vm
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
