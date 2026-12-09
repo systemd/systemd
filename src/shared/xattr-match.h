@@ -4,7 +4,7 @@
 #include "forward.h"
 
 /* Properties of the system resources may be restricted to via "user.uapi.match_…" extended attributes, see
- * MatchXAttr= in sysupdate.d(5) and systemd.v(7). Each extended attribute carries a NUL separated list of
+ * MatchXAttr= in sysupdate.transfer(5) and systemd.v(7). Each extended attribute carries a NUL separated list of
  * entries. */
 typedef enum XAttrMatch {
         XATTR_MATCH_HOSTNAME,           /* globs */

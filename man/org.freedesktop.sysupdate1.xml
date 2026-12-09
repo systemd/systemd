@@ -401,7 +401,7 @@ node /org/freedesktop/sysupdate1/target/host {
       For <literal>machine</literal>, <literal>portable</literal>, <literal>extension</literal>, and
       <literal>confext</literal> targets, this is the file path to the image. For <literal>component</literal>
       and <literal>host</literal> targets, this is the name of a
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>
       directory.</para>
 
       <para>The <varname>Name</varname> property exposes the name of this target. Note that the name is

@@ -827,7 +827,7 @@
           takes a single entry (a shell-style glob pattern, or a version comparison expression for the two
           version options) and may be specified multiple times to add further entries to the list. If the
           empty string is specified the list is reset. See <varname>MatchXAttr=</varname> in
-          <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+          <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
           details about the semantics of these extended attributes.</para>
 
           <para>The extended attributes are applied to the image file itself (if it is a regular file, rather
@@ -907,7 +907,7 @@
           one. Such a manifest is suitable for consumption by
           <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
           see <varname>ManifestFormat=</varname> in
-          <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+          <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
           <xi:include href="version-info.xml" xpointer="v263"/></listitem>
         </varlistentry>

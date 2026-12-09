@@ -3,20 +3,21 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="sysupdate.d" conditional='ENABLE_SYSUPDATE'
+<refentry id="sysupdate.transfer" conditional='ENABLE_SYSUPDATE'
           xmlns:xi="http://www.w3.org/2001/XInclude">
 
   <refentryinfo>
-    <title>sysupdate.d</title>
+    <title>sysupdate.transfer</title>
     <productname>systemd</productname>
   </refentryinfo>
 
   <refmeta>
-    <refentrytitle>sysupdate.d</refentrytitle>
+    <refentrytitle>sysupdate.transfer</refentrytitle>
     <manvolnum>5</manvolnum>
   </refmeta>
 
   <refnamediv>
+    <refname>sysupdate.transfer</refname>
     <refname>sysupdate.d</refname>
     <refpurpose>Transfer Definition Files for Automatic Updates</refpurpose>
   </refnamediv>
@@ -27,6 +28,13 @@
       <member><filename>/run/sysupdate.d/*.transfer</filename></member>
       <member><filename>/usr/local/lib/sysupdate.d/*.transfer</filename></member>
       <member><filename>/usr/lib/sysupdate.d/*.transfer</filename></member>
+    </simplelist></para>
+
+    <para><simplelist>
+      <member><filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename></member>
+      <member><filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename></member>
+      <member><filename>/usr/local/lib/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename></member>
+      <member><filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename></member>
     </simplelist></para>
   </refsynopsisdiv>
 
@@ -46,7 +54,7 @@
     command reads these files and uses them to determine which local resources should be updated, and then
     executes the update. Transfer definitions for components may also be acquired dynamically from component
     providers, see
-    <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+    <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
     <para>Both the remote HTTP/HTTPS source and the local target typically exist in multiple, concurrent
     versions, in order to implement flexible update schemes, e.g. A/B updating (or a superset thereof,
@@ -65,7 +73,7 @@
 
     <para>Transfers may be grouped together into sets that can be individually enabled or disabled by the
     system administrator, called "Optional Features":
-    <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+    <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
     </para>
 
     <para>Each <filename>*.transfer</filename> file contains three sections: [Transfer], [Source] and [Target].</para>
@@ -595,7 +603,7 @@
         <term><varname>Features=</varname></term>
 
         <listitem><para>A space-separated list of
-        <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>
         that this transfer belongs to, by name.
         This option may be specified more than once, in which case the specified list of features is merged.
         If the empty string is assigned to this option, the list is reset and all prior assignments will have
@@ -675,7 +683,7 @@
         Verification hence works the same way as for HTTP/HTTPS sources; in particular
         <varname>Verify=yes</varname> requires the service to offer the signature file too. This is
         primarily useful in combination with component providers, see
-        <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+        <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
         <para>For all other source resource types this must be a local path in the file system, referring to
         a local directory to find the versions of this resource in.</para>
@@ -1398,8 +1406,8 @@ CurrentSymlink=myContainer</programlisting></para>
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>

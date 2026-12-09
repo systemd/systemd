@@ -109,6 +109,42 @@ foreach tuple : manpages
         endif
 endforeach
 
+# Old names of renamed man pages: installed as symlinks to the new pages, so that they continue to work,
+# but unlike the aliases above not listed in the pages themselves.
+legacy_manpages = [
+        # [old name, new name, section, condition]
+        ['sysupdate.components', 'sysupdate.component', '5', 'ENABLE_SYSUPDATE'],
+        ['sysupdate.features', 'sysupdate.feature', '5', 'ENABLE_SYSUPDATE'],
+]
+
+foreach tuple : legacy_manpages
+        old = tuple[0]
+        new = tuple[1]
+        section = tuple[2]
+        condition = tuple[3]
+
+        have = true
+        foreach word : condition.split()
+                if conf.get(word) != 1
+                        have = false
+                        break
+                endif
+        endforeach
+
+        if have and xsltproc.found()
+                if want_man
+                        install_symlink(old + '.' + section,
+                                        pointing_to : new + '.' + section,
+                                        install_dir : get_option('mandir') / ('man' + section))
+                endif
+                if want_html
+                        install_symlink(old + '.html',
+                                        pointing_to : new + '.html',
+                                        install_dir : docdir / 'html')
+                endif
+        endif
+endforeach
+
 ############################################################
 
 have_lxml = run_command(xml_helper_py, check: false).returncode() == 0
