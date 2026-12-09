@@ -394,7 +394,7 @@ TEST(netns_get_nsid) {
 
 TEST(af_unix_get_qlen) {
         int r;
-        _cleanup_close_ int unix_fd = ASSERT_FD(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int unix_fd = ASSERT_FD(xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(socket_autobind(unix_fd, /* ret_name= */ NULL));
         ASSERT_OK_ERRNO(listen(unix_fd, 123));
 
@@ -405,7 +405,8 @@ TEST(af_unix_get_qlen) {
         ASSERT_OK(r);
         ASSERT_EQ(q, 0U);
 
-        _cleanup_close_ int conn_fd = ASSERT_FD(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        _cleanup_close_ int conn_fd = ASSERT_FD(xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK,
+                                                        /* protocol= */ 0));
         union sockaddr_union sa;
         socklen_t salen = sizeof(sa);
         ASSERT_OK_ERRNO(getsockname(unix_fd, &sa.sa, &salen));
@@ -414,7 +415,8 @@ TEST(af_unix_get_qlen) {
         ASSERT_OK(af_unix_get_qlen(unix_fd, &q));
         ASSERT_EQ(q, 1U);
 
-        _cleanup_close_ int conn2_fd = ASSERT_FD(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        _cleanup_close_ int conn2_fd = ASSERT_FD(xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK,
+                                                         /* protocol= */ 0));
         ASSERT_OK(connect(conn2_fd, &sa.sa, salen));
 
         ASSERT_OK(af_unix_get_qlen(unix_fd, &q));
@@ -456,7 +458,7 @@ TEST(make_socket_fd_long_path) {
         ASSERT_TRUE(S_ISSOCK(st.st_mode));
         ASSERT_EQ(st.st_mode & 0777, 0644u);
 
-        _cleanup_close_ int cfd = ASSERT_OK_ERRNO(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int cfd = ASSERT_OK(xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(connect_unix_path(cfd, AT_FDCWD, path));
         safe_close(ASSERT_OK_ERRNO(accept4(fd, NULL, NULL, SOCK_CLOEXEC)));
 }

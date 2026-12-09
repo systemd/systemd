@@ -75,8 +75,8 @@ TEST(fork_journal_remote_long_path) {
                         SD_ID128_FORMAT_VAL(boot_id));
         ASSERT_NOT_NULL(entry);
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
-        ASSERT_OK_ERRNO(fd);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
+        ASSERT_OK(fd);
         ASSERT_OK(connect_unix_path(fd, AT_FDCWD, socket_path));
         ASSERT_OK(loop_write(fd, entry, SIZE_MAX));
 
