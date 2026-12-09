@@ -156,7 +156,7 @@ static int interface_open_socket(sd_dhcp_relay_interface *interface) {
 
         assert(interface);
 
-        _cleanup_close_ int fd = RET_NERRNO(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        _cleanup_close_ int fd = xsocket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
                 return fd;
 

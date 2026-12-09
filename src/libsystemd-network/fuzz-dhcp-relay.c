@@ -9,6 +9,7 @@
 #include "fuzz.h"
 #include "in-addr-util.h"
 #include "iovec-util.h"
+#include "socket-util.h"
 #include "tests.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -34,7 +35,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_OK(sd_dhcp_relay_interface_set_address(upstream, &a.in, 24));
 
         _cleanup_close_pair_ int upstream_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, upstream_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, upstream_fd));
         upstream->socket_fd = TAKE_FD(upstream_fd[0]);
         ASSERT_OK(sd_dhcp_relay_interface_start(upstream));
 
@@ -50,7 +51,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_OK(sd_dhcp_relay_downstream_set_virtual_subnet_selection(downstream, &IOVEC_MAKE_STRING("test-virtual-net")));
 
         _cleanup_close_pair_ int downstream_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, downstream_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, downstream_fd));
         downstream->socket_fd = TAKE_FD(downstream_fd[0]);
         ASSERT_OK(sd_dhcp_relay_interface_start(downstream));
 
