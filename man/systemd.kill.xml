@@ -144,6 +144,21 @@
         <constant>SIGTERM</constant> as termination request regardless of the value, and should only use it
         to adjust how they terminate. No value is enqueued with any other signal configured here.</para>
 
+        <para>When the service manager switches root or soft-reboots, and when
+        <citerefentry><refentrytitle>systemd-shutdown</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        terminates the processes remaining at the very end of system shutdown, these processes are sent
+        <constant>SIGTERM</constant> (regardless of this setting), enqueued with one of the following values,
+        indicating the transition taking place right now: <constant>0x1008</constant> for
+        <literal>final-switch-root</literal>, <constant>0x1009</constant> for
+        <literal>final-soft-reboot</literal>, <constant>0x100A</constant> for <literal>final-exit</literal>,
+        <constant>0x100B</constant> for <literal>final-kexec</literal>, <constant>0x100C</constant> for
+        <literal>final-reboot</literal>, <constant>0x100D</constant> for <literal>final-halt</literal>,
+        <constant>0x100E</constant> for <literal>final-poweroff</literal> (available as
+        <constant>SD_STOP_MOTIVATION_FINAL_SWITCH_ROOT</constant>, … in <filename>sd-daemon.h</filename>).
+        Unlike the values listed above, these are not a guess. On switch root and soft-reboot the transition
+        happens right away without waiting for the processes to exit, while on shutdown they are given a
+        short time to exit before they are killed.</para>
+
         <xi:include href="version-info.xml" xpointer="v187"/>
         </listitem>
       </varlistentry>

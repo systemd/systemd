@@ -45,6 +45,7 @@
 #include "rlimit-util.h"
 #include "shutdown.h"
 #include "signal-util.h"
+#include "stop-motivation.h"
 #include "string-util.h"
 #include "switch-root.h"
 #include "terminal-util.h"
@@ -420,6 +421,7 @@ static int run(int argc, char *argv[]) {
         _cleanup_free_ char *cgroup = NULL;
         dual_timestamp shutdown_late_start;
         size_t n_luo_fds = 0;
+        StopMotivation motivation;
         int cmd, r;
 
         LIBMOUNT_NOTE(recommended);
@@ -477,17 +479,22 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 goto error;
 
-        if (streq(arg_verb, "reboot"))
+        if (streq(arg_verb, "reboot")) {
                 cmd = RB_AUTOBOOT;
-        else if (streq(arg_verb, "poweroff"))
+                motivation = STOP_MOTIVATION_FINAL_REBOOT;
+        } else if (streq(arg_verb, "poweroff")) {
                 cmd = RB_POWER_OFF;
-        else if (streq(arg_verb, "halt"))
+                motivation = STOP_MOTIVATION_FINAL_POWEROFF;
+        } else if (streq(arg_verb, "halt")) {
                 cmd = RB_HALT_SYSTEM;
-        else if (streq(arg_verb, "kexec"))
+                motivation = STOP_MOTIVATION_FINAL_HALT;
+        } else if (streq(arg_verb, "kexec")) {
                 cmd = LINUX_REBOOT_CMD_KEXEC;
-        else if (streq(arg_verb, "exit"))
+                motivation = STOP_MOTIVATION_FINAL_KEXEC;
+        } else if (streq(arg_verb, "exit")) {
                 cmd = RB_POWER_OFF; /* Only in containers, see redirect_verb(). We'll not actually call reboot() then. */
-        else {
+                motivation = STOP_MOTIVATION_FINAL_EXIT;
+        } else {
                 r = log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unknown action '%s'.", arg_verb);
                 goto error;
         }
@@ -528,10 +535,10 @@ static int run(int argc, char *argv[]) {
         (void) disable_binfmt();
 
         log_info("Sending SIGTERM to remaining processes...");
-        broadcast_signal(SIGTERM, /* wait_for_exit= */ true, /* send_sighup= */ true, arg_timeout);
+        broadcast_signal(SIGTERM, motivation, /* wait_for_exit= */ true, /* send_sighup= */ true, arg_timeout);
 
         log_info("Sending SIGKILL to remaining processes...");
-        broadcast_signal(SIGKILL, /* wait_for_exit= */ true, /* send_sighup= */ false, arg_timeout);
+        broadcast_signal(SIGKILL, _STOP_MOTIVATION_INVALID, /* wait_for_exit= */ true, /* send_sighup= */ false, arg_timeout);
 
         bool need_umount = !in_container, need_swapoff = !in_container, need_loop_detach = !in_container,
              need_dm_detach = !in_container, need_md_detach = !in_container,
