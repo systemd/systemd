@@ -228,9 +228,9 @@ static int connect_logger_as(
         assert(ident);
         assert(nfd >= 0);
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         r = connect_journal_socket(fd, context->log_namespace, uid, gid);
         if (r < 0)
@@ -292,9 +292,9 @@ static int acquire_path(const char *path, int flags, mode_t mode) {
 
         /* So, it appears the specified path could be an AF_UNIX socket. Let's see if we can connect to it. */
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         r = connect_unix_path(fd, AT_FDCWD, path);
         if (IN_SET(r, -ENOTSOCK, -EINVAL))
@@ -2845,9 +2845,9 @@ static int bpffs_prepare(
         if (r < 0)
                 return log_debug_errno(errno, "Failed to create pipe: %m");
 
-        r = socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, socket_fds);
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, XSOCKET_ACCEPT_FD, socket_fds);
         if (r < 0)
-                return log_debug_errno(errno, "Failed to create socket pair: %m");
+                return log_debug_errno(r, "Failed to create socket pair: %m");
 
         r = pidref_safe_fork("(sd-bpffs)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL, ret_pid);
         if (r < 0)
@@ -5240,9 +5240,9 @@ static int connect_unix_harder(const OpenFile *of, int ofd) {
         FOREACH_ELEMENT(i, socket_types) {
                 _cleanup_close_ int fd = -EBADF;
 
-                fd = socket(AF_UNIX, *i|SOCK_CLOEXEC, 0);
+                fd = xsocket_full(AF_UNIX, *i, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
                 if (fd < 0)
-                        return log_debug_errno(errno, "Failed to create socket for '%s': %m", of->path);
+                        return log_debug_errno(fd, "Failed to create socket for '%s': %m", of->path);
 
                 r = RET_NERRNO(connect(fd, &addr.sa, sa_len));
                 if (r >= 0)
