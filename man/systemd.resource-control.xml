@@ -914,13 +914,13 @@ CPUWeight=20   DisableControllers=cpu              /          \
           If not specified, a rule will be matched for any transport protocol.</para>
 
           <para>An optional <replaceable>ip-port</replaceable> value must lie within the inclusive range
-          0…65535. An explicit value of <constant>0</constant> matches a bind request for a dynamically
-          assigned port. A range of sequential ports is described by
+          1…65535. A range of sequential ports is described by
           <replaceable>ip-port-range</replaceable> := <replaceable>ip-port-low</replaceable><constant>-</constant><replaceable>ip-port-high</replaceable>,
           where <replaceable>ip-port-low</replaceable> is smaller than or equal to <replaceable>ip-port-high</replaceable>
-          and both are within the inclusive range 0…65535.</para>
+          and both are within the inclusive range 1…65535.</para>
 
-          <para>A special value <constant>any</constant> can be used to apply a rule to any address family, transport protocol and any port with a positive value.</para>
+          <para>A special value <constant>any</constant> can be used to apply a rule to any address family,
+          transport protocol and any port.</para>
 
           <para>To allow multiple rules assign <varname>SocketBindAllow=</varname> or <varname>SocketBindDeny=</varname> multiple times.
           To clear the existing assignments pass an empty <varname>SocketBindAllow=</varname> or <varname>SocketBindDeny=</varname>
