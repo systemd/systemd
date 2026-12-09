@@ -15,7 +15,9 @@ conformance scorecard testcase:
            killing the publisher with SIGKILL simulates a publisher vanishing
            without goodbye. Probing (section 8.1) is intentionally omitted: the
            test links are dedicated and conflict-free, and the device under
-           test is the host's resolved, not this peer.
+           test is the host's resolved, not this peer. With --reply-from ADDR,
+           replies go by unicast to the querier instead, sent from ADDR with
+           an IP TTL of 255 (section 11).
 
   listen   Passively capture mDNS traffic on one interface and print one
            greppable line per question/record seen, e.g.:
@@ -310,6 +312,11 @@ class Publisher:
         self.goodbye_on_exit = args.goodbye_on_exit
         self.suppress_known_answers = args.suppress_known_answers
         self.announce_count = args.announce_count
+        self.reply_from = socket.inet_aton(args.reply_from) if args.reply_from else None
+        if self.reply_from:
+            # RFC 6762 section 11 asks for an IP TTL of 255 on every response, unicast ones
+            # included; multicast ones get it from IP_MULTICAST_TTL already.
+            self.sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 255)
 
     def records(self, ttl):
         srv_rdata = struct.pack('>HHH', 0, 0, self.port) + encode_name(self.host_name)
@@ -344,7 +351,16 @@ class Publisher:
                 return True
         return False
 
-    def handle_query(self, buf):
+    def send_reply(self, packet, source):
+        if not self.reply_from:
+            self.sock.sendto(packet, (MDNS_GROUP, MDNS_PORT))
+            return
+        # By unicast to the querier, from the given address: struct in_pktinfo's ipi_spec_dst
+        # picks the source address of the packet.
+        pktinfo = struct.pack('@i4s4s', 0, self.reply_from, bytes(4))
+        self.sock.sendmsg([packet], [(socket.IPPROTO_IP, IP_PKTINFO, pktinfo)], 0, source)
+
+    def handle_query(self, buf, source):
         try:
             _, flags, questions, known = parse_packet(buf)
         except (ValueError, struct.error) as e:
@@ -391,7 +407,7 @@ class Publisher:
             elif names_equal(name, '.'.join(self.host_name)) and qtype in (TYPE_A, TYPE_ANY):
                 answers.append(r['a'])
         if answers:
-            self.sock.sendto(make_response(answers, additionals), (MDNS_GROUP, MDNS_PORT))
+            self.send_reply(make_response(answers, additionals), source)
             log(f'REPLY questions={",".join(loggable(q[0]) for q in questions)}')
 
     def run(self):
@@ -404,6 +420,9 @@ class Publisher:
         # RFC 6762 section 8.3: multiple announcements, at least one second apart.
         announced = 0
         next_announce = time.monotonic()
+        if self.announce_count == 0:
+            # Nothing to wait for: ready at once.
+            log('ANNOUNCED total=0')
         while not stopping:
             try:
                 if announced < self.announce_count and time.monotonic() >= next_announce:
@@ -417,14 +436,14 @@ class Publisher:
                         # the publisher to provoke a goodbye.
                         log(f'ANNOUNCED total={announced}')
                 for key, _ in selector.select(timeout=0.1):
-                    data, _, msg_flags, _ = key.fileobj.recvmsg(9000)
+                    data, _, msg_flags, source = key.fileobj.recvmsg(9000)
                     if msg_flags & socket.MSG_TRUNC:
                         # A clipped query cannot be answered faithfully, and unanswered
                         # queries are what the absence scenarios score -- the survived-gate
                         # greps this marker, so the run fails as a harness error instead.
                         log('PUBLISHER-ERROR truncated datagram')
                         continue
-                    self.handle_query(data)
+                    self.handle_query(data, source)
             except OSError as e:
                 # Scenarios score absences on the assumption the publisher kept
                 # answering; a send that dies (ENOBUFS, a link going away) must
@@ -593,6 +612,11 @@ def main():
         help='honour known answers in queries (RFC 6762 section 7.1) instead of always replying',
     )
     publish_parser.add_argument('--goodbye-on-exit', action='store_true')
+    publish_parser.add_argument(
+        '--reply-from',
+        metavar='ADDR',
+        help='reply by unicast to the querier, from this address (RFC 6762 section 11)',
+    )
 
     listen_parser = subparsers.add_parser('listen')
     listen_parser.add_argument('--iface', required=True)
