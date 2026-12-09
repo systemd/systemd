@@ -60,6 +60,13 @@ conformance scorecard testcase:
            record would, then capture like listen for --duration. The send
            is logged as an ANNOUNCE line, which delays are measured from.
 
+  reflect  Answer every probe for --name (a query carrying proposed records in
+           its authority section, section 8.1) with a response holding those
+           very records, as a host repeating what it hears would, logging a
+           REFLECT line each time, and capture like listen for --duration --
+           without the multicast loopback, so that every response in the
+           capture is someone else's.
+
 Known-answer suppression (section 7.1) is deliberately not implemented in
 publish mode: re-answering maintenance queries merely refreshes the cache of
 the device under test, which is what the "service stays alive" scenarios want.
@@ -583,6 +590,64 @@ def announce(args):
     capture(sock, args.duration)
 
 
+def probed_records(buf):
+    """The records a probe proposes, from its authority section, as answers for a response of
+    our own. Names inside the rdata are written out in full: a compression pointer into the
+    probe means nothing in another packet."""
+    _, _, qdcount, ancount, nscount, _ = struct.unpack_from('>HHHHHH', buf, 0)
+    offset = 12
+    for _ in range(qdcount):
+        _, offset = parse_name(buf, offset)
+        offset += 4
+    for _ in range(ancount):
+        _, offset = parse_name(buf, offset)
+        offset += 10 + struct.unpack_from('>H', buf, offset + 8)[0]
+    records = []
+    for _ in range(nscount):
+        name, offset = parse_name(buf, offset)
+        rtype, _, ttl, rdlength = struct.unpack_from('>HHIH', buf, offset)
+        offset += 10
+        rdata = buf[offset : offset + rdlength]
+        if rtype == TYPE_SRV:
+            target, _ = parse_name(buf, offset + 6)
+            rdata = rdata[:6] + encode_name(tuple(target.split('.')))
+        elif rtype == TYPE_PTR:
+            target, _ = parse_name(buf, offset)
+            rdata = encode_name(tuple(target.split('.')))
+        # Unique records go out with the cache-flush bit, as in any response (section 10.2).
+        records.append(make_record(tuple(name.split('.')), rtype, ttl, rdata, flush=rtype != TYPE_PTR))
+        offset += rdlength
+    return records
+
+
+def reflect(args):
+    sock = open_socket(args.iface)
+    # Our own responses are not looped back, so that every response in the capture is
+    # somebody else's: the reflected records look exactly like the prober's own.
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_LOOP, 0)
+    log(f'LISTENING iface={args.iface}')
+    selector = selectors.DefaultSelector()
+    selector.register(sock, selectors.EVENT_READ)
+    deadline = time.monotonic() + args.duration
+    while (now := time.monotonic()) < deadline:
+        for key, _ in selector.select(timeout=min(0.25, deadline - now)):
+            buf, dst = recv_with_dst(key.fileobj)
+            log_packet(buf, dst)
+            try:
+                _, flags, questions, records = parse_packet(buf)
+                if flags & FLAG_QR or not any(r[0] == 'ns' for r in records):
+                    continue
+                if not any(names_equal(q[0], args.name) for q in questions):
+                    continue
+                reflected = probed_records(buf)
+            except (ValueError, struct.error, AssertionError) as e:
+                # A probe we could not reflect must not pass for one nobody answered.
+                log(f'MALFORMED reflect: {e}')
+                continue
+            sock.sendto(make_response(reflected), (MDNS_GROUP, MDNS_PORT))
+            log(f'REFLECT name={loggable(args.name)} records={len(reflected)}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest='mode', required=True)
@@ -671,6 +736,11 @@ def main():
     )
     announce_parser.add_argument('--duration', type=float, default=3)
 
+    reflect_parser = subparsers.add_parser('reflect')
+    reflect_parser.add_argument('--iface', required=True)
+    reflect_parser.add_argument('--name', required=True, help='answer probes for this name')
+    reflect_parser.add_argument('--duration', type=float, default=15)
+
     args = parser.parse_args()
     if args.mode == 'query' and args.compress_witness and args.witness_qname != args.qname:
         parser.error('--compress-witness needs --witness-qname to equal --qname')
@@ -682,6 +752,7 @@ def main():
         'listen': lambda: listen(args),
         'query': lambda: query(args),
         'announce': lambda: announce(args),
+        'reflect': lambda: reflect(args),
     }[args.mode]()
     return 0
 
