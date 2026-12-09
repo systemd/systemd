@@ -11,8 +11,7 @@ int report_cgroup_tasks_send(
                 const char *path,
                 const char *unit) {
 
-        /* Each of these is the only value in its family, so they're sent without fields, like the
-         * original TasksCurrent family */
+        /* Each of these is the only value in its family, so they're sent without fields */
         static const struct {
                 const char *attribute;
                 CGroupMetricFamily family;

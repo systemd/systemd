@@ -304,25 +304,12 @@ static const MetricFamily cgroup_metric_family_table[] = {
         },
         [CGROUP_MEMORY_STAT_BYTES] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryStatBytes",
-                "Per unit metric: memory stat usage values in bytes "
-                "(type=anon|file|kernel|kernel_stack|pagetables|sec_pagetables|percpu|sock|vmalloc|"
-                "shmem|zswap|zswapped|file_mapped|file_dirty|file_writeback|swapcached|anon_thp|"
-                "file_thp|shmem_thp|inactive_anon|active_anon|inactive_file|active_file|unevictable|"
-                "slab_reclaimable|slab_unreclaimable|slab|hugetlb|zswap_incomp)",
+                "Per unit metric: memory stat usage values in bytes. Types are memory usage fields from memory.stat.",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_MEMORY_STAT_EVENTS] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryStatEvents",
-                "Per unit metric: memory stat event counters "
-                "(type=workingset_refault_anon|workingset_refault_file|workingset_activate_anon|"
-                "workingset_activate_file|workingset_restore_anon|workingset_restore_file|"
-                "workingset_nodereclaim|pswpin|pswpout|pgscan|pgsteal|pgscan_kswapd|pgscan_direct|"
-                "pgscan_khugepaged|pgscan_proactive|pgsteal_kswapd|pgsteal_direct|pgsteal_khugepaged|"
-                "pgsteal_proactive|pgfault|pgmajfault|pgrefill|pgactivate|pgdeactivate|pglazyfree|"
-                "pglazyfreed|swpin_zero|swpout_zero|zswpin|zswpout|zswpwb|thp_fault_alloc|"
-                "thp_collapse_alloc|thp_swpout|thp_swpout_fallback|numa_pages_migrated|"
-                "numa_pte_updates|numa_hint_faults|pgdemote_kswapd|pgdemote_direct|"
-                "pgdemote_khugepaged|pgdemote_proactive)",
+                "Per unit metric: memory stat event counters. Types are event count fields from memory.stat.",
                 METRIC_FAMILY_TYPE_COUNTER,
         },
         [CGROUP_MEMORY_USAGE] = {

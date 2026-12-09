@@ -27,7 +27,7 @@ int report_cgroup_pressure_send(
 
         int r;
 
-        /* mf[0..3] are PressureAvg10, PressureAvg60, PressureAvg300 and PressureStallSeconds */
+        /* Within this context, mf[0..3] are PressureAvg10, PressureAvg60, PressureAvg300 and PressureStallSeconds */
         assert(mf && mf[0].name && mf[1].name && mf[2].name && mf[3].name);
         assert(link);
         assert(cgroup_fs_path);
