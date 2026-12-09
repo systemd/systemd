@@ -996,9 +996,9 @@ static int open_vsock(void) {
                 .vm.svm_port = VMADDR_PORT_ANY,
         };
 
-        _cleanup_close_ int vsock_fd = socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int vsock_fd = xsocket(AF_VSOCK, SOCK_STREAM, /* protocol= */ 0);
         if (vsock_fd < 0)
-                return log_error_errno(errno, "Failed to open AF_VSOCK socket: %m");
+                return log_error_errno(vsock_fd, "Failed to open AF_VSOCK socket: %m");
 
         if (bind(vsock_fd, &bind_addr.sa, sizeof(bind_addr.vm)) < 0)
                 return log_error_errno(errno, "Failed to bind to VSOCK address %u:%u: %m", bind_addr.vm.svm_cid, bind_addr.vm.svm_port);
@@ -1657,8 +1657,9 @@ static int start_tpm(
                 return r;
 
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
-        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair) < 0)
-                return log_error_errno(errno, "Failed to create TPM socketpair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create TPM socketpair: %m");
 
         _cleanup_strv_free_ char **argv = NULL;
         argv = strv_new(swtpm, "socket", "--tpm2", "--tpmstate");
@@ -1779,9 +1780,9 @@ static int start_virtiofsd(
         if (asprintf(&listen_address, "%s/sock-%"PRIx64, runtime_dir, random_u64()) < 0)
                 return log_oom();
 
-        _cleanup_close_ int sock = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int sock = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (sock < 0)
-                return log_error_errno(errno, "Failed to create unix socket: %m");
+                return log_error_errno(sock, "Failed to create unix socket: %m");
 
         r = bind_unix_path(sock, AT_FDCWD, listen_address);
         if (r < 0)
@@ -1793,9 +1794,9 @@ static int start_virtiofsd(
         /* The socket path contains the machine name and doesn't fit into sun_path if the name is long. QEMU
          * can only connect to paths that fit, so we connect to virtiofsd ourselves and pass the connected
          * socket to QEMU. */
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to create unix socket: %m");
+                return log_error_errno(fd, "Failed to create unix socket: %m");
 
         r = connect_unix_path(fd, AT_FDCWD, listen_address);
         if (r < 0)
@@ -2422,8 +2423,9 @@ static int qemu_config_add_qmp_monitor(FILE *config_file, int bridge_fds[2], int
         assert(pass_fds);
         assert(n_pass_fds);
 
-        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, bridge_fds) < 0)
-                return log_error_errno(errno, "Failed to create QMP socketpair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, bridge_fds);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create QMP socketpair: %m");
 
         if (!GREEDY_REALLOC(*pass_fds, *n_pass_fds + 1))
                 return log_oom();
