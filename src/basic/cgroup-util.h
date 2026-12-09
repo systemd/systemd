@@ -141,9 +141,17 @@ int cg_read_subgroup(DIR *d, char **ret);
 
 typedef int (*cg_kill_log_func_t)(const PidRef *pid, int sig, void *userdata);
 
-int cg_kill(const char *path, int sig, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata);
+/* If value is non-zero, the signal is enqueued with sigqueue() carrying it, otherwise sent with kill(), see
+ * pidref_kill_full(). */
+int cg_kill_full(const char *path, int sig, int value, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata);
+static inline int cg_kill(const char *path, int sig, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata) {
+        return cg_kill_full(path, sig, /* value= */ 0, flags, killed_pids, log_kill, userdata);
+}
 int cg_kill_kernel_sigkill(const char *path, uint64_t *ret_n_pids_killed);
-int cg_kill_recursive(const char *path, int sig, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata);
+int cg_kill_recursive_full(const char *path, int sig, int value, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata);
+static inline int cg_kill_recursive(const char *path, int sig, CGroupFlags flags, Set *killed_pids, cg_kill_log_func_t log_kill, void *userdata) {
+        return cg_kill_recursive_full(path, sig, /* value= */ 0, flags, killed_pids, log_kill, userdata);
+}
 
 int cg_split_spec(const char *spec, char **ret_controller, char **ret_path);
 
