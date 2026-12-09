@@ -154,9 +154,9 @@ int device_monitor_new_full(sd_device_monitor **ret, MonitorNetlinkGroup group, 
         }
 
         if (fd < 0) {
-                sock = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+                sock = xsocket(AF_NETLINK, SOCK_RAW|SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
                 if (sock < 0)
-                        return log_monitor_errno(m, errno, "Failed to create socket: %m");
+                        return log_monitor_errno(m, sock, "Failed to create socket: %m");
         }
 
         m = new(sd_device_monitor, 1);
