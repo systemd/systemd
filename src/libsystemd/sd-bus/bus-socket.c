@@ -128,6 +128,25 @@ bool bus_socket_auth_needs_write(sd_bus *b) {
         return false;
 }
 
+static int bus_socket_refuse_fds_unless_negotiated(sd_bus *b) {
+        int r;
+
+        assert(b);
+
+        /* If fd passing was not negotiated, the peer won't send fds, hence make the kernel refuse them. The
+         * input fd might not be an AF_UNIX socket, the kernel might not support SO_PASSRIGHTS, and an LSM or
+         * a cgroup BPF program might deny setting it. */
+
+        if (b->can_fds)
+                return 0;
+
+        r = setsockopt_int(b->input_fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        if (r == -ENOTSOCK || ERRNO_IS_NEG_NOT_SUPPORTED(r) || ERRNO_IS_NEG_PRIVILEGE(r))
+                return 0;
+
+        return r;
+}
+
 static int bus_socket_auth_verify_client(sd_bus *b) {
         char *l, *lines[4] = {};
         sd_id128_t peer;
@@ -227,6 +246,10 @@ static int bus_socket_auth_verify_client(sd_bus *b) {
 
         b->rbuffer_size -= (lines[i] - (char*) b->rbuffer);
         memmove(b->rbuffer, lines[i], b->rbuffer_size);
+
+        r = bus_socket_refuse_fds_unless_negotiated(b);
+        if (r < 0)
+                return r;
 
         r = bus_start_running(b);
         if (r < 0)
@@ -445,6 +468,11 @@ static int bus_socket_auth_verify_server(sd_bus *b) {
 
                                 b->rbuffer_size -= (e + 2 - (char*) b->rbuffer);
                                 memmove(b->rbuffer, e + 2, b->rbuffer_size);
+
+                                r = bus_socket_refuse_fds_unless_negotiated(b);
+                                if (r < 0)
+                                        return r;
+
                                 return bus_start_running(b);
                         }
 
