@@ -467,9 +467,9 @@ static int dns_scope_socket(
                 }
         }
 
-        fd = socket(sa.sa.sa_family, type|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket(sa.sa.sa_family, type|SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         if (type == SOCK_STREAM) {
                 r = setsockopt_int(fd, IPPROTO_TCP, TCP_NODELAY, /* value= */ true);
