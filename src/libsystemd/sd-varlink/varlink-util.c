@@ -303,9 +303,10 @@ ssize_t varlink_execute_directory_full(
                         continue;
                 }
 
-                _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                _cleanup_close_ int socket_fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK,
+                                                        /* protocol= */ 0);
                 if (socket_fd < 0)
-                        return log_debug_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
+                        return log_debug_errno(socket_fd, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
 
                 r = connect_unix_path(socket_fd, fd, de->d_name);
                 if (r < 0) {
