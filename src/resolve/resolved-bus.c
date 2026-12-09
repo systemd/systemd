@@ -1916,6 +1916,12 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (m->mdns_support != RESOLVE_SUPPORT_YES)
                 return sd_bus_error_set(error, SD_BUS_ERROR_NOT_SUPPORTED, "Support for MulticastDNS is disabled");
 
+        /* The shutdown goodbyes are out and we are about to exit, so the service would never be
+         * announced. Refuse, so that the client can retry against the next instance. */
+        if (m->mdns_shutting_down)
+                return sd_bus_error_set(error, BUS_ERROR_RESOLVE_SHUTTING_DOWN,
+                                        "Refusing to register a DNS-SD service while shutting down");
+
         service = new0(DnssdRegisteredService, 1);
         if (!service)
                 return log_oom();
@@ -2076,9 +2082,13 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
          * bus, hence keep the bus track object pinned for the lifetime of the service. */
         service->bus_track = TAKE_PTR(bus_track);
 
-        TAKE_PTR(service);
+        s = TAKE_PTR(service);
 
-        manager_refresh_rrs(m);
+        r = dnssd_registered_service_publish(s);
+        if (r < 0) {
+                dnssd_registered_service_free(s);
+                return r;
+        }
 
         return sd_bus_reply_method_return(message, "o", path);
 }
