@@ -1625,8 +1625,9 @@ static int socket_address_listen_in_cgroup(
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         _cleanup_close_ int fd = -EBADF;
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, pair) < 0)
-                return log_unit_error_errno(UNIT(s), errno, "Failed to create communication channel: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to create communication channel: %m");
 
         r = unit_fork_helper_process(UNIT(s), "(sd-listen)", /* into_cgroup= */ true, &pid);
         if (r < 0)
@@ -3165,8 +3166,9 @@ static int socket_accept_in_cgroup(Socket *s, SocketPort *p, int fd) {
         if (bpf_program_supported() <= 0)
                 goto shortcut;
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, pair) < 0)
-                return log_unit_error_errno(UNIT(s), errno, "Failed to create communication channel: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to create communication channel: %m");
 
         r = unit_fork_helper_process(UNIT(s), "(sd-accept)", /* into_cgroup= */ true, &pid);
         if (r < 0)
