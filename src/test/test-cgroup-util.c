@@ -348,6 +348,10 @@ TEST(escape, .sd_booted = true) {
         test_escape_one("tasks", "_tasks");
         if (access("/sys/fs/cgroup/cpu", F_OK) == 0)
                 test_escape_one("cpu.service", "_cpu.service");
+        test_escape_one("cpuacct.service", "_cpuacct.service");
+        test_escape_one("blkio.slice", "_blkio.slice");
+        test_escape_one("devices.slice", "_devices.slice");
+        test_escape_one("devices", "devices");
         test_escape_one("_foobar", "__foobar");
         test_escape_one("", "_");
         test_escape_one("_", "__");

@@ -1977,7 +1977,9 @@
           ignored. Valid controllers are <literal>cpu</literal>, <literal>io</literal>,
           <literal>memory</literal>, and <literal>pids</literal>. Even if available in the kernel, a
           particular controller may not be available if it was disabled on the kernel command line with
-          <varname>cgroup_disable=controller</varname>.</para>
+          <varname>cgroup_disable=controller</varname>. The controllers which only existed on cgroup v1
+          (<literal>cpuacct</literal>, <literal>blkio</literal> and <literal>devices</literal>) are never
+          available.</para>
 
           <para>Alternatively, two special strings <literal>v1</literal> and <literal>v2</literal> may be
           specified (without any controller names). <literal>v2</literal> will pass if the unified v2 cgroup
