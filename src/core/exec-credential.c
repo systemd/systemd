@@ -1287,8 +1287,10 @@ int unit_refresh_credentials(Unit *u) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to check if main process resides in a separate mount namespace: %m");
                 if (r == 0) {
-                        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, tunnel_fds) < 0)
-                                return log_error_errno(errno, "Failed to allocate socket pair: %m");
+                        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                                             XSOCKET_ACCEPT_FD, tunnel_fds);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to allocate socket pair: %m");
 
                         /* User units with PrivateUsers=self only map the user manager's own identity. Keep it
                          * in that case, but still become root when a managed UID/GID range is mapped. */

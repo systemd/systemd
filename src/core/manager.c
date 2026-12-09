@@ -1105,9 +1105,9 @@ static int manager_setup_notify(Manager *m) {
                 m->notify_socket = mfree(m->notify_socket);
                 m->notify_event_source = sd_event_source_disable_unref(m->notify_event_source);
 
-                fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                fd = xsocket_full(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
                 if (fd < 0)
-                        return log_error_errno(errno, "Failed to allocate notification socket: %m");
+                        return log_error_errno(fd, "Failed to allocate notification socket: %m");
 
                 (void) fd_increase_rxbuf(fd, MANAGER_SOCKET_RCVBUF_SIZE);
 
@@ -1188,12 +1188,9 @@ static int manager_setup_user_lookup_fd(Manager *m) {
                 safe_close_pair(m->user_lookup_fds);
                 m->user_lookup_event_source = sd_event_source_disable_unref(m->user_lookup_event_source);
 
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, m->user_lookup_fds) < 0)
-                        return log_error_errno(errno, "Failed to allocate user lookup socket: %m");
-
-                r = setsockopt_int(m->user_lookup_fds[0], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
-                if (r < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
-                        log_warning_errno(r, "Failed to turn off SO_PASSRIGHTS on user lookup socket, ignoring: %m");
+                r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, m->user_lookup_fds);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to allocate user lookup socket: %m");
 
                 (void) fd_increase_rxbuf(m->user_lookup_fds[0], MANAGER_SOCKET_RCVBUF_SIZE);
         }
@@ -1227,8 +1224,9 @@ static int manager_setup_handoff_timestamp_fd(Manager *m) {
                 m->handoff_timestamp_event_source = sd_event_source_disable_unref(m->handoff_timestamp_event_source);
                 safe_close_pair(m->handoff_timestamp_fds);
 
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, m->handoff_timestamp_fds) < 0)
-                        return log_error_errno(errno, "Failed to allocate handoff timestamp socket: %m");
+                r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, m->handoff_timestamp_fds);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to allocate handoff timestamp socket: %m");
 
                 /* Make sure children never have to block */
                 (void) fd_increase_rxbuf(m->handoff_timestamp_fds[0], MANAGER_SOCKET_RCVBUF_SIZE);
@@ -1236,10 +1234,6 @@ static int manager_setup_handoff_timestamp_fd(Manager *m) {
                 r = setsockopt_int(m->handoff_timestamp_fds[0], SOL_SOCKET, SO_PASSCRED, /* value= */ true);
                 if (r < 0)
                         return log_error_errno(r, "Failed to enable SO_PASSCRED on handoff timestamp socket: %m");
-
-                r = setsockopt_int(m->handoff_timestamp_fds[0], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
-                if (r < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
-                        log_warning_errno(r, "Failed to turn off SO_PASSRIGHTS on handoff timestamp socket, ignoring: %m");
 
                 /* Mark the receiving socket as O_NONBLOCK (but leave sending side as-is) */
                 r = fd_nonblock(m->handoff_timestamp_fds[0], /* nonblock= */ true);
@@ -1274,8 +1268,10 @@ static int manager_setup_pidref_transport_fd(Manager *m) {
                 m->pidref_event_source = sd_event_source_disable_unref(m->pidref_event_source);
                 safe_close_pair(m->pidref_transport_fds);
 
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, m->pidref_transport_fds) < 0)
-                        return log_error_errno(errno, "Failed to allocate pidref socket: %m");
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, m->pidref_transport_fds);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to allocate pidref socket: %m");
 
                 /* Make sure children never have to block */
                 (void) fd_increase_rxbuf(m->pidref_transport_fds[0], MANAGER_SOCKET_RCVBUF_SIZE);
