@@ -17,6 +17,12 @@
 #define MANAGER_SEARCH_DOMAINS_MAX 1024
 #define MANAGER_DNS_SERVERS_MAX 256
 
+/* RFC 6762 section 8.1: "If fifteen conflicts occur within any ten-second period, then the host MUST wait
+ * at least five seconds before each successive additional probe attempt." */
+#define DNSSD_CONFLICT_BURST 15U
+#define DNSSD_CONFLICT_PERIOD_USEC (10 * USEC_PER_SEC)
+#define DNSSD_CONFLICT_DELAY_USEC (5 * USEC_PER_SEC)
+
 typedef struct Manager {
         sd_event *event;
 
@@ -90,9 +96,21 @@ typedef struct Manager {
         int mdns_ipv6_fd;
         sd_event_source *mdns_ipv4_event_source;
         sd_event_source *mdns_ipv6_event_source;
+        /* Holds the exit for a second, the grace second, for the shutdown goodbyes' second transmission. */
+        sd_event_source *mdns_goodbye_retransmit_event_source;
+        /* Times the second transmission of runtime withdrawals. */
+        sd_event_source *mdns_withdrawal_retransmit_event_source;
+        usec_t mdns_withdrawal_queued_since;
+        /* Set when the shutdown goodbyes go out, after which nothing may publish the records again. */
+        bool mdns_shutting_down;
 
         /* DNS-SD */
         Hashmap *dnssd_registered_services;
+        /* Runs an announcement pass after a service lost a conflict, which renames it. */
+        sd_event_source *dnssd_rename_event_source;
+        /* When the last DNSSD_CONFLICT_BURST conflicts happened, the oldest at dnssd_conflict_next. */
+        usec_t dnssd_conflict_usec[DNSSD_CONFLICT_BURST];
+        size_t dnssd_conflict_next;
 
         /* dbus */
         sd_bus *bus;
@@ -191,6 +209,12 @@ int manager_find_ifindex(Manager *m, int family, const union in_addr_union *in_a
 LinkAddress* manager_find_link_address(Manager *m, int family, const union in_addr_union *in_addr);
 
 void manager_refresh_rrs(Manager *m);
+void manager_arm_mdns_withdrawal_retransmit(Manager *m);
+
+/* Only for test-dns-scope */
+int manager_dispatch_exit_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata);
+int on_mdns_exit(sd_event_source *s, void *userdata);
+
 int manager_next_hostname(Manager *m);
 
 bool manager_packet_from_local_address(Manager *m, DnsPacket *p);
@@ -231,6 +255,7 @@ void manager_reset_server_features(Manager *m);
 void manager_cleanup_saved_user(Manager *m);
 
 bool manager_next_dnssd_names(Manager *m);
+void manager_schedule_dnssd_rename(Manager *m, bool conflict);
 
 bool manager_server_is_stub(Manager *m, DnsServer *s);
 

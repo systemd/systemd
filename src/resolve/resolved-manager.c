@@ -662,9 +662,19 @@ static void manager_set_defaults(Manager *m) {
 }
 
 static int manager_dispatch_reload_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *old_dnssd_rrs = NULL;
+        _cleanup_hashmap_free_ Hashmap *renamed_dnssd_names = NULL;
         Manager *m = ASSERT_PTR(userdata);
         Link *l;
         int r;
+
+        /* A reload during the grace second would republish what the goodbyes took back, so leave
+         * the configuration to the next instance. This skips the notify-reload messages too, which PID 1
+         * refuses after our STOPPING=1. */
+        if (m->mdns_shutting_down) {
+                log_debug("Not reloading the configuration, already shutting down.");
+                return 0;
+        }
 
         (void) notify_reloading();
 
@@ -672,6 +682,10 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         dns_server_unlink_on_reload(m->fallback_dns_servers);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
+        /* Snapshot the file-sourced services' records before dropping them, so that whatever does
+         * not come back out of dnssd_load() below can be withdrawn. */
+        dnssd_snapshot_file_service_rrs(m, &old_dnssd_rrs);
+        dnssd_snapshot_renamed_names(m, &renamed_dnssd_names);
         dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
         m->unicast_scope = dns_scope_free(m->unicast_scope);
         m->delegates = hashmap_free(m->delegates);
@@ -695,6 +709,14 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 log_info("Config file reloaded.");
 
         (void) dnssd_load(m);
+        dnssd_restore_renamed_names(m, renamed_dnssd_names);
+
+        /* Send goodbyes for service records that did not survive the reload, or peers would keep
+         * the vanished services listed until their TTLs expire. */
+        r = dnssd_withdraw_filtered(m, old_dnssd_rrs, /* except= */ NULL);
+        if (r < 0)
+                log_warning_errno(r, "Failed to withdraw dropped DNS-SD records on reload, ignoring: %m");
+
         (void) manager_load_delegates(m);
 
         /* The default scope configuration is influenced by the manager's configuration (modes, etc.), so
@@ -729,9 +751,203 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         return 0;
 }
 
+static bool manager_needs_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* The goodbyes withdraw DNS-SD services only, never the host's address records, so without a
+         * registered service there is nothing to send. Once they are out, the frozen zones still hold the
+         * records of services unregistered during the grace second, for the second transmission. */
+        if (!m->mdns_shutting_down && hashmap_isempty(m->dnssd_registered_services))
+                return false;
+
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (dns_scope_shutdown_goodbye_has_content(scope))
+                        return true;
+
+        return false;
+}
+
+static void manager_send_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* Set the flag first: it makes the goodbyes below leave out the host's own records, and it stops a
+         * pending re-announcement, a completing probe or a query answer from republishing the withdrawn
+         * records while the event loop keeps running during the grace second. It is manager-wide, so it
+         * also covers scopes created after this point. */
+        m->mdns_shutting_down = true;
+
+        /* Nothing may be left to send, e.g. on a stop held only for a withdrawal's second transmission. */
+        if (!manager_needs_mdns_goodbyes(m))
+                return;
+
+        /* Send mDNS goodbye packets (RFC 6762 section 10.1, records with TTL=0) for our published DNS-SD
+         * services, so that peers drop them within a second instead of waiting out the TTL. */
+        log_debug("Sending mDNS goodbye announcements for the published DNS-SD services.");
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                (void) dns_scope_announce(scope, /* goodbye= */ true);
+}
+
+static void manager_flush_pending_withdrawals(Manager *m) {
+        assert(m);
+
+        m->mdns_withdrawal_retransmit_event_source =
+                sd_event_source_disable_unref(m->mdns_withdrawal_retransmit_event_source);
+
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                dns_scope_flush_pending_withdrawals(scope);
+}
+
+/* Runs while the event loop exits: timers no longer fire, but packets can still be sent. */
+int on_mdns_exit(sd_event_source *s, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        /* Say goodbye on the way out, unless a stop signal already did. manager_free() is too late for
+         * that: link_free() finds the event loop finished, and dns_scope_announce() does nothing then. */
+        if (!m->mdns_shutting_down)
+                manager_send_mdns_goodbyes(m);
+
+        /* Send the queued withdrawals' second transmission now, as their timer no longer can. */
+        manager_flush_pending_withdrawals(m);
+        return 0;
+}
+
+/* A stop holds the exit until the shutdown goodbyes and the queued withdrawals have gone out twice. */
+static int manager_exit_once_retransmitted(Manager *m) {
+        assert(m);
+
+        if (m->mdns_goodbye_retransmit_event_source || m->mdns_withdrawal_retransmit_event_source)
+                return 0;
+
+        return sd_event_exit(m->event, /* code= */ 0);
+}
+
+static int on_mdns_goodbye_retransmit(sd_event_source *s, usec_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        manager_send_mdns_goodbyes(m);
+
+        m->mdns_goodbye_retransmit_event_source =
+                sd_event_source_disable_unref(m->mdns_goodbye_retransmit_event_source);
+        return manager_exit_once_retransmitted(m);
+}
+
+static int on_mdns_withdrawal_retransmit(sd_event_source *s, usec_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        manager_flush_pending_withdrawals(m);
+
+        if (m->mdns_shutting_down)
+                return manager_exit_once_retransmitted(m);
+
+        return 0;
+}
+
+/* Arm the timer that sends the runtime withdrawals a second time, one second after the first, like an
+ * announcement (RFC 6762 section 8.3). Best effort, as the first goodbye already went out. */
+void manager_arm_mdns_withdrawal_retransmit(Manager *m) {
+        usec_t n, deadline;
+        int r;
+
+        assert(m);
+
+        /* One second is the minimum gap, so a batch queued while the timer is armed pushes the deadline
+         * out, but by one more second at most, or a steady stream of withdrawals could defer it forever.
+         * Past that cap the whole queue goes out together, including batches queued less than a second
+         * ago. */
+        n = now(CLOCK_BOOTTIME);
+
+        if (!m->mdns_withdrawal_retransmit_event_source)
+                m->mdns_withdrawal_queued_since = n;
+
+        /* Clamp an overdue deadline to 'n', which keeps 'deadline - n' in the log line below from
+         * underflowing. */
+        deadline = MIN(n + MDNS_ANNOUNCE_DELAY,
+                       MAX(n, m->mdns_withdrawal_queued_since + 2 * MDNS_ANNOUNCE_DELAY));
+
+        if (m->mdns_withdrawal_retransmit_event_source) {
+                r = sd_event_source_set_time(m->mdns_withdrawal_retransmit_event_source, deadline);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to defer mDNS withdrawal retransmission, ignoring: %m");
+                        return;
+                }
+        } else {
+                r = sd_event_add_time(
+                                m->event,
+                                &m->mdns_withdrawal_retransmit_event_source,
+                                CLOCK_BOOTTIME,
+                                deadline,
+                                /* accuracy= */ 0,
+                                on_mdns_withdrawal_retransmit,
+                                m);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to arm mDNS withdrawal retransmission, ignoring: %m");
+                        return;
+                }
+
+                (void) sd_event_source_set_description(
+                                m->mdns_withdrawal_retransmit_event_source, "mdns-withdrawal-retransmit");
+        }
+
+        log_debug("Scheduling the mDNS withdrawal retransmission in %s.",
+                  FORMAT_TIMESPAN(deadline - n, USEC_PER_MSEC));
+}
+
+int manager_dispatch_exit_signal(
+                sd_event_source *s,
+                const struct signalfd_siginfo *si,
+                void *userdata) {
+
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        /* A second stop signal during the grace second: exit right away. */
+        if (m->mdns_shutting_down)
+                return sd_event_exit(m->event, /* code= */ 0);
+
+        /* Nothing published that needs a goodbye, and no withdrawal waiting for its second transmission?
+         * Then nothing holds the exit. */
+        if (!manager_needs_mdns_goodbyes(m) && !m->mdns_withdrawal_retransmit_event_source) {
+                log_debug("No DNS-SD services to withdraw, exiting right away.");
+                return sd_event_exit(m->event, /* code= */ 0);
+        }
+
+        /* Send the goodbyes on the way out, then hold the exit for one second and send them again, like an
+         * announcement (RFC 6762 section 8.3). The event loop keeps running and serving meanwhile. */
+        manager_send_mdns_goodbyes(m);
+        /* Send STOPPING=1 before holding the exit: the services are withdrawn and registrations
+         * refused, so the unit must not look ready for the grace second. Sending it again when the
+         * loop returns is harmless. */
+        (void) sd_notify(/* unset_environment= */ false, NOTIFY_STOPPING_MESSAGE);
+
+        /* A withdrawal waiting for its second transmission holds the exit too, until that goes out, so that
+         * it comes a second after the first rather than right after it. The goodbyes may then have had
+         * nothing to carry yet, as every record was probing: their pass at the end of the second covers
+         * the records whose probes finished meanwhile. Count the second from now rather than from the
+         * loop's wakeup, as sending the goodbyes can take a while. */
+        r = sd_event_add_time(
+                        m->event,
+                        &m->mdns_goodbye_retransmit_event_source,
+                        CLOCK_BOOTTIME,
+                        usec_add(now(CLOCK_BOOTTIME), MDNS_ANNOUNCE_DELAY),
+                        /* accuracy= */ 0,
+                        on_mdns_goodbye_retransmit,
+                        m);
+        if (r < 0) {
+                log_debug_errno(r,
+                                "Failed to schedule mDNS goodbye retransmission, exiting immediately: %m");
+                return sd_event_exit(m->event, /* code= */ 0);
+        }
+
+        (void) sd_event_source_set_description(
+                        m->mdns_goodbye_retransmit_event_source, "mdns-goodbye-retransmit");
+
+        log_debug("Holding the exit for the mDNS goodbye retransmission.");
+        return 0;
+}
+
 int manager_new(Manager **ret) {
         _cleanup_(manager_freep) Manager *m = NULL;
-        int r;
+        int sig, r;
 
         assert(ret);
 
@@ -769,7 +985,17 @@ int manager_new(Manager **ret) {
         if (r < 0)
                 return r;
 
-        r = sd_event_set_signal_exit(m->event, true);
+        /* Instead of sd_event_set_signal_exit(), install our own SIGTERM/SIGINT handlers, so that the
+         * exit can be held for one second to send the mDNS goodbyes again. */
+        FOREACH_ARGUMENT(sig, SIGTERM, SIGINT) {
+                r = sd_event_add_signal(
+                                m->event, /* ret= */ NULL, sig | SD_EVENT_SIGNAL_PROCMASK,
+                                manager_dispatch_exit_signal, m);
+                if (r < 0)
+                        return r;
+        }
+
+        r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
                 return r;
 
@@ -912,6 +1138,10 @@ Manager* manager_free(Manager *m) {
 
         sd_event_source_unref(m->hostname_event_source);
         safe_close(m->hostname_fd);
+
+        sd_event_source_unref(m->mdns_goodbye_retransmit_event_source);
+        sd_event_source_unref(m->mdns_withdrawal_retransmit_event_source);
+        sd_event_source_unref(m->dnssd_rename_event_source);
 
         sd_event_unref(m->event);
 
@@ -1531,9 +1761,13 @@ void manager_refresh_rrs(Manager *m) {
                 link_add_rrs(l, /* force_remove= */ true);
 
         if (m->mdns_support == RESOLVE_SUPPORT_YES)
-                HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                        /* Every service probes again, those awaiting a new name after a conflict too. */
+                        s->withdrawn = false;
+
                         if (dnssd_update_rrs(s) < 0)
                                 log_warning("Failed to refresh DNS-SD service '%s'", s->id);
+                }
 
         HASHMAP_FOREACH(l, m->links)
                 link_add_rrs(l, /* force_remove= */ false);
@@ -1546,16 +1780,7 @@ static int manager_next_random_name(const char *old, char **ret_new) {
 
         assert(ret_new);
 
-        p = strchr(old, 0);
-        assert(p);
-
-        while (p > old) {
-                if (!ascii_isdigit(p[-1]))
-                        break;
-
-                p--;
-        }
-
+        p = dnssd_name_number(old);
         if (*p == 0 || safe_atou64(p, &u) < 0 || u <= 0)
                 u = 1;
 
@@ -1685,8 +1910,14 @@ DnsScope* manager_find_scope_from_protocol(Manager *m, int ifindex, DnsProtocol 
 void manager_verify_all(Manager *m) {
         assert(m);
 
-        LIST_FOREACH(scopes, s, m->dns_scopes)
+        /* A resume from suspend can get here during the shutdown grace second. Skip re-verification
+         * then: its probes would put the withdrawn records back on the wire. */
+        LIST_FOREACH(scopes, s, m->dns_scopes) {
+                if (dns_scope_mdns_shutting_down(s))
+                        continue;
+
                 dns_zone_verify_all(&s->zone);
+        }
 }
 
 int manager_is_own_hostname(Manager *m, const char *name) {
@@ -2008,12 +2239,30 @@ void manager_cleanup_saved_user(Manager *m) {
         }
 }
 
+static bool manager_dnssd_rename_pending(Manager *m) {
+        DnssdRegisteredService *s;
+
+        assert(m);
+
+        HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                if (s->withdrawn)
+                        return true;
+
+        return false;
+}
+
 bool manager_next_dnssd_names(Manager *m) {
         DnssdRegisteredService *s;
         bool tried = false;
         int r;
 
         assert(m);
+
+        /* While the timer that paces renames is pending, leave them to it, and hold back the announcement
+         * passes too: they would announce a lost name on the links where the conflict was not seen, only to
+         * withdraw it a moment later. The timer runs the passes. */
+        if (m->dnssd_rename_event_source)
+                return manager_dnssd_rename_pending(m);
 
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
                 _cleanup_free_ char * new_name = NULL;
@@ -2027,17 +2276,93 @@ bool manager_next_dnssd_names(Manager *m) {
                         continue;
                 }
 
-                free_and_replace(s->name_template, new_name);
-
-                s->withdrawn = false;
+                r = dnssd_registered_service_rename(s, new_name);
+                if (r < 0) {
+                        /* Not retried right away. The service keeps its old name: a refresh renders it
+                         * anew, and adding it to a scope again finds the name it lost. */
+                        log_warning_errno(r, "Failed to rename DNS-SD service '%s', ignoring: %m", s->id);
+                        s->withdrawn = false;
+                        continue;
+                }
 
                 tried = true;
         }
 
-        if (tried)
-                manager_refresh_rrs(m);
-
         return tried;
+}
+
+static int on_dnssd_rename(sd_event_source *s, uint64_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        bool rename;
+
+        m->dnssd_rename_event_source = sd_event_source_disable_unref(m->dnssd_rename_event_source);
+
+        /* Nothing may be left to rename, e.g. after a hostname change gave every service a fresh try, or
+         * once the service went away. Then the pass runs only on the scopes that still owe an
+         * announcement, because a pass was held back there while this timer was pending: on the others,
+         * it would only announce whole zones again. */
+        rename = manager_dnssd_rename_pending(m);
+
+        /* The announcement pass renames once probing is over, so that a new hostname gets a chance to
+         * resolve the conflict first. A scope still probing returns early, and runs the pass again when
+         * a probe runs out of attempts. Leave out scopes that publish nothing: they never probe, so the
+         * pass would rename there before the publishing scopes are done probing. */
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (link_get_mdns_support(scope->link) == RESOLVE_SUPPORT_YES &&
+                    (rename || !scope->announced))
+                        (void) dns_scope_announce(scope, /* goodbye= */ false);
+
+        return 0;
+}
+
+/* A service that lost a conflict is renamed by an announcement pass, but not before this timer fires:
+ * passes wait for it while it is pending. It also makes sure that a pass runs, since nothing else may
+ * start one, e.g. when that service was the only one probing. It fires a second after the conflict, the
+ * wait RFC 6762 section 8.2 gives the loser of simultaneous probes before it probes again, or five seconds
+ * after it if fifteen conflicts happened within the last ten seconds (section 8.1). Services that lose
+ * while it is pending are renamed by the same pass. 'conflict' is false when a service is found to await
+ * a new name again, which does not count as a conflict. */
+void manager_schedule_dnssd_rename(Manager *m, bool conflict) {
+        usec_t n, oldest, pending, delay = USEC_PER_SEC;
+        bool push = false;
+        int r;
+
+        assert(m);
+
+        n = now(CLOCK_BOOTTIME);
+
+        /* Count every conflict, also one that a pending pass covers already, in a ring of the last
+         * DNSSD_CONFLICT_BURST: the new entry replaces the oldest, and the one after it becomes the
+         * oldest. */
+        if (conflict) {
+                m->dnssd_conflict_usec[m->dnssd_conflict_next] = n;
+                m->dnssd_conflict_next = (m->dnssd_conflict_next + 1) % DNSSD_CONFLICT_BURST;
+        }
+
+        oldest = m->dnssd_conflict_usec[m->dnssd_conflict_next];
+        if (oldest > 0 && n - oldest <= DNSSD_CONFLICT_PERIOD_USEC) {
+                delay = DNSSD_CONFLICT_DELAY_USEC;
+
+                /* A pass already pending keeps its time, unless it is due in less than five seconds:
+                 * every probe attempt has to wait that long (section 8.1). */
+                push = m->dnssd_rename_event_source &&
+                        sd_event_source_get_time(m->dnssd_rename_event_source, &pending) >= 0 &&
+                        pending < usec_add(n, delay);
+        }
+
+        r = event_reset_time(
+                        m->event,
+                        &m->dnssd_rename_event_source,
+                        CLOCK_BOOTTIME,
+                        usec_add(n, delay),
+                        /* accuracy= */ 0,
+                        on_dnssd_rename,
+                        m,
+                        /* priority= */ 0,
+                        "dnssd-rename",
+                        /* force_reset= */ push);
+        if (r < 0)
+                log_warning_errno(r, "Failed to schedule the DNS-SD service rename, ignoring: %m");
 }
 
 bool manager_server_is_stub(Manager *m, DnsServer *s) {
