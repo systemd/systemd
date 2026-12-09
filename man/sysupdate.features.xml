@@ -36,7 +36,7 @@
     <para>"Optional Features" are functionality provided by
     <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
     that allow a distribution to define sets of
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>
     transfer definitions that are intended to be enabled or disabled by the system administrator.</para>
 
     <para>When a feature is enabled, transfers belonging to it will be considered when checking for and
@@ -211,7 +211,7 @@
       <title>Development Tools for Image-Based OS</title>
 
       <para>We'll use the hypothetical "foobarOS" described in
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
       example base OS.
       The vast majority of foobarOS's users have no need for a compiler, build system, debugger, and other
       such development tools to be part of their OS.
@@ -385,7 +385,7 @@ InstancesMax=2
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
