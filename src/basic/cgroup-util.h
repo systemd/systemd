@@ -3,8 +3,6 @@
 
 #include "forward.h"
 
-#define SYSTEMD_CGROUP_CONTROLLER "_systemd"
-
 /* An enum of well known cgroup controllers */
 typedef enum CGroupController {
         /* Real group controllers */
