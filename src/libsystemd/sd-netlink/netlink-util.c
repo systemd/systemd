@@ -656,9 +656,9 @@ bool netlink_pid_changed(sd_netlink *nl) {
 static int socket_open(int family) {
         int fd;
 
-        fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, family);
+        fd = xsocket(AF_NETLINK, SOCK_RAW|SOCK_NONBLOCK, family);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         return fd_move_above_stdio(fd);
 }
