@@ -101,8 +101,19 @@ static bool address_intersect(
         return in_addr_prefix_intersect(family, u, prefixlen, &a->in_addr, a->prefixlen);
 }
 
-static bool address_pool_prefix_is_taken(
-                AddressPool *p,
+static bool address_leased_from(const Address *a, int family, const union in_addr_union *provider) {
+        assert(a);
+
+        return provider &&
+                a->source == NETWORK_CONFIG_SOURCE_DHCP4 &&
+                in_addr_equal(family, &a->provider, provider);
+}
+
+bool address_pool_prefix_is_taken(
+                Manager *m,
+                const Link *ignore,
+                const union in_addr_union *ignore_provider,
+                int family,
                 const union in_addr_union *u,
                 unsigned prefixlen) {
 
@@ -111,27 +122,42 @@ static bool address_pool_prefix_is_taken(
         Network *n;
         Request *req;
 
-        assert(p);
+        assert(m);
         assert(u);
 
+        /* With 'ignore', the addresses assigned to or queued for that link do not count: a prefix the link
+         * holds itself is not taken from it. With 'ignore_provider', neither do the addresses that the DHCP
+         * client got from that server: they are in its subnet because it handed them out. */
+
         /* Don't clash with assigned addresses. */
-        HASHMAP_FOREACH(l, p->manager->links_by_index)
+        HASHMAP_FOREACH(l, m->links_by_index) {
+                if (l == ignore)
+                        continue;
+
                 SET_FOREACH(a, l->addresses)
-                        if (address_intersect(a, p->family, u, prefixlen))
+                        if (!address_leased_from(a, family, ignore_provider) &&
+                            address_intersect(a, family, u, prefixlen))
                                 return true;
+        }
 
         /* And don't clash with configured but un-assigned addresses either. */
-        ORDERED_HASHMAP_FOREACH(n, p->manager->networks)
+        ORDERED_HASHMAP_FOREACH(n, m->networks)
                 ORDERED_HASHMAP_FOREACH(a, n->addresses_by_section)
-                        if (address_intersect(a, p->family, u, prefixlen))
+                        if (address_intersect(a, family, u, prefixlen))
                                 return true;
 
         /* Also check queued addresses. */
-        ORDERED_SET_FOREACH(req, p->manager->request_queue) {
+        ORDERED_SET_FOREACH(req, m->request_queue) {
                 if (req->type != REQUEST_TYPE_ADDRESS)
                         continue;
 
-                if (address_intersect(req->userdata, p->family, u, prefixlen))
+                if (req->link == ignore)
+                        continue;
+
+                if (address_leased_from(req->userdata, family, ignore_provider))
+                        continue;
+
+                if (address_intersect(req->userdata, family, u, prefixlen))
                         return true;
         }
 
@@ -159,7 +185,12 @@ static int address_pool_acquire_one(AddressPool *p, int family, unsigned prefixl
                 if (r <= 0)
                         return r;
 
-                if (!address_pool_prefix_is_taken(p, &u, prefixlen)) {
+                if (!address_pool_prefix_is_taken(p->manager,
+                                                  /* ignore= */ NULL,
+                                                  /* ignore_provider= */ NULL,
+                                                  p->family,
+                                                  &u,
+                                                  prefixlen)) {
                         log_debug("Found range %s", IN_ADDR_PREFIX_TO_STRING(p->family, &u, prefixlen));
 
                         *found = u;
