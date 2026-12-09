@@ -430,7 +430,7 @@ TEST(make_socket_fd_cloexec) {
         xsprintf(address, "@test-socket-netlink-" PID_FMT, getpid_cached());
 
         /* SOCK_CLOEXEC is implied, whether requested or not */
-        _cleanup_close_ int fd = ASSERT_OK(make_socket_fd(LOG_DEBUG, address, SOCK_STREAM, /* flags= */ 0));
+        _cleanup_close_ int fd = ASSERT_OK(make_socket_fd(LOG_DEBUG, address, SOCK_STREAM));
         int fl = ASSERT_OK_ERRNO(fcntl(fd, F_GETFD));
         ASSERT_TRUE(FLAGS_SET(fl, FD_CLOEXEC));
 }
@@ -448,8 +448,8 @@ TEST(make_socket_fd_long_path) {
         ASSERT_NOT_NULL(path);
         ASSERT_GE(strlen(path), SUN_PATH_LEN);
 
-        safe_close(ASSERT_OK(make_socket_fd(LOG_DEBUG, path, SOCK_STREAM, /* flags= */ 0)));
-        _cleanup_close_ int fd = ASSERT_OK(make_socket_fd(LOG_DEBUG, path, SOCK_STREAM, /* flags= */ 0));
+        safe_close(ASSERT_OK(make_socket_fd(LOG_DEBUG, path, SOCK_STREAM)));
+        _cleanup_close_ int fd = ASSERT_OK(make_socket_fd(LOG_DEBUG, path, SOCK_STREAM));
 
         struct stat st;
         ASSERT_OK_ERRNO(stat(path, &st));

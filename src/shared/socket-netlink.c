@@ -179,14 +179,14 @@ bool socket_address_is_netlink(const SocketAddress *a, const char *s) {
         return socket_address_equal(a, &b);
 }
 
-static int make_socket_fd_long_path(int log_level, const char *path, int type, int flags) {
+static int make_socket_fd_long_path(int log_level, const char *path, int type, XSocketFlags flags) {
         int r;
 
         assert(path);
 
-        _cleanup_close_ int fd = socket(AF_UNIX, type | flags | SOCK_CLOEXEC, 0);
+        _cleanup_close_ int fd = xsocket_full(AF_UNIX, type, /* protocol= */ 0, flags);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to create AF_UNIX socket: %m");
+                return log_error_errno(fd, "Failed to create AF_UNIX socket: %m");
 
         r = socket_bind_unix_path_label(fd, path, 0755, 0644);
         if (r < 0)
@@ -204,7 +204,7 @@ static int make_socket_fd_long_path(int log_level, const char *path, int type, i
         return TAKE_FD(fd);
 }
 
-int make_socket_fd(int log_level, const char* address, int type, int flags) {
+int make_socket_fd_full(int log_level, const char *address, int type, XSocketFlags flags) {
         SocketAddress a;
         int fd, r;
 
@@ -220,8 +220,8 @@ int make_socket_fd(int log_level, const char* address, int type, int flags) {
 
         fd = socket_address_listen(
                         &a,
-                        type | flags,
-                        XSOCKET_ACCEPT_FD,
+                        type,
+                        flags,
                         SOMAXCONN_DELUXE, SOCKET_ADDRESS_DEFAULT,
                         /* bind_to_device= */ NULL,
                         /* reuse_port= */ false,
