@@ -164,7 +164,7 @@ static int io_stat_send(
 
         for (;;) {
                 _cleanup_free_ char *line = NULL, *majmin = NULL, *node = NULL;
-                const char *p; // TODO better variable name. this is the remainder of the line (i.e. after $MAJ:MIN)
+                const char *p;
                 dev_t devno = 0;
 
                 r = io_read_device_line(f, &line, &majmin, &devno, &p);

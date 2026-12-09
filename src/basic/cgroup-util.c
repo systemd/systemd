@@ -1813,7 +1813,7 @@ int cg_get_keyed_attribute_full(
 
         if (graceful)
                 goto done;
-        
+
         r = -ENXIO;
 
 fail:
@@ -1824,7 +1824,7 @@ done:
         memcpy(values, v, sizeof(char*) * n);
         if (graceful)
                 return n_done;
-        
+
         return 0;
 }
 

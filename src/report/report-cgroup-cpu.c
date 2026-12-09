@@ -61,7 +61,7 @@ static int send_cpu_max(
 
         r = metric_build_send_unsigned(mf + CGROUP_CPU_MAX, link, unit, q, quota_fields);
         if (r < 0)
-                        return r;
+                return r;
 
         return metric_build_send_unsigned(
                 mf + CGROUP_CPU_MAX, link, unit,
