@@ -1313,6 +1313,7 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+/* NOLINTBEGIN(bugprone-unsafe-functions) */
 int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
         int fd;
 
@@ -1356,6 +1357,7 @@ int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int
         ret[1] = pair[1];
         return 0;
 }
+/* NOLINTEND(bugprone-unsafe-functions) */
 
 int socket_ioctl_fd(void) {
         int fd;
