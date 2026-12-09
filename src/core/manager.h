@@ -11,6 +11,7 @@
 #include "log.h"
 #include "path-lookup.h"
 #include "show-status.h"
+#include "stop-motivation.h"
 #include "transaction.h"
 #include "unit.h"
 
@@ -439,6 +440,9 @@ typedef struct Manager {
          * process terminate. Useful for containers: systemd-nspawn could get
          * the return value. */
         uint8_t return_value;
+
+        /* The stop motivation we received ourselves along with SIGTERM, if any. Only used by user managers. */
+        StopMotivation received_stop_motivation;
 
         ShowStatus show_status;
         ShowStatus show_status_overridden;
