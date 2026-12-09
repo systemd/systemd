@@ -270,7 +270,7 @@ jobs:
             --suite=integration-tests \
             --print-errorlogs \
             --no-stdsplit \
-            --num-processes "$(($(nproc) - 1))" \
+            --num-processes "$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))" \
             "${MAX_LINES[@]}"
 
       - name: Fix journal ownership
