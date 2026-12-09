@@ -51,6 +51,9 @@ REF_IF1_PEER_ADDR_RE="${REF_IF1_PEER_ADDR//./\\.}"
 # A second machine on link 1, for the scenarios that need two publishers on one link;
 # each adds it for its own duration and removes it on return.
 REF_IF1_PEER_ADDR_2="${REF_IF1_PEER_ADDR%.*}.3"
+# An address in neither link's subnet and not link-local (TEST-NET-1, RFC 5737): a sender off
+# the link, as far as resolved can tell from the address.
+REF_OFF_LINK_ADDR="192.0.2.2"
 REF_SERVICE="_ref._udp"
 REF_PUB_SERVICE="_refpub._udp"
 REF_PUB_INSTANCE="RefPub89"
@@ -1409,6 +1412,39 @@ ref_scenario_cache_flush_update() {
     fi
 }
 
+ref_scenario_querier_off_link_response() {
+    : "A unicast response from outside the link's subnets is discarded (RFC 6762 section 11)"
+    local out="$REF_TMPDIR/offlink.browse" off_log="$REF_TMPDIR/offlink.peer" on_log="$REF_TMPDIR/onlink.peer"
+
+    # A querier "MUST only accept responses to that query that originate from the local link,
+    # and silently discard any other response packets". A response to the multicast group is
+    # local whatever its source, as routers do not forward it; a unicast one needs a source
+    # address on a local subnet. Give the peer an address that is neither, and route it back
+    # over link 1, so that reverse path filtering lets its packets in.
+    # shellcheck disable=SC2064
+    trap "trap - RETURN; ip route del $REF_OFF_LINK_ADDR/32 dev $REF_IF1 2>/dev/null || :; ip -n $REF_NS address del $REF_OFF_LINK_ADDR/32 dev $REF_IF1_PEER 2>/dev/null || :" RETURN
+    ip -n "$REF_NS" address add "$REF_OFF_LINK_ADDR/32" dev "$REF_IF1_PEER" || return 2
+    ip route add "$REF_OFF_LINK_ADDR/32" dev "$REF_IF1" || return 2
+
+    ref_start_browse "$out" "$REF_IF1_INDEX" || return 2
+    # The off-link publisher answers the browse queries by unicast, from that address, with an
+    # IP TTL of 255, so that only the source address marks it. It announces nothing, since a
+    # multicast announcement counts as local.
+    ref_start_peer "$off_log" "$REF_IF1_PEER" "$REF_IF1_PEER_ADDR" RefOffLink \
+        --announce-count 0 --reply-from "$REF_OFF_LINK_ADDR" || return 2
+    # The browse asks after about one, three and seven seconds.
+    sleep 8
+
+    # Positive controls: the off-link publisher heard the browse question and answered it...
+    grep "REPLY questions=.*$REF_SERVICE\.local" >/dev/null "$off_log" || { cat "$off_log" >&2; return 2; }
+    # ...and the same unicast answer from an on-link address is taken, so the path works.
+    ref_start_peer "$on_log" "$REF_IF1_PEER" "$REF_IF1_PEER_ADDR" RefOnLink \
+        --announce-count 0 --reply-from "$REF_IF1_PEER_ADDR" || return 2
+    ref_wait_event "$out" added RefOnLink "$REF_IF1_INDEX" 30 || { cat "$out" "$on_log" >&2; return 2; }
+
+    [[ "$(ref_count_events "$out" added RefOffLink)" -eq 0 ]] || { cat "$out" "$off_log" >&2; return 1; }
+}
+
 ref_scenario_case_insensitive_match() {
     : "Names must match case-insensitively (RFC 6762 section 16)"
     local out="$REF_TMPDIR/case.browse" peer_log="$REF_TMPDIR/case.peer"
@@ -1897,6 +1933,9 @@ run_conformance_scorecard() {
         # is not implemented at all: resolved never inspects other hosts'
         # queries before sending its own.
         [cross_host_question_suppression]="TODO, MAY (RFC 6762 section 7.3): a question another host keeps asking, with covering known answers, is re-asked anyway"
+        # on_mdns_packet() takes any response, whatever its source address and IP TTL.
+        # #45324 implements the check.
+        [querier_off_link_response]="TODO, MUST (RFC 6762 section 11): a unicast response from outside the link's subnets is accepted"
     )
     # Ordered by the requirement each one checks: RFC 6762 by section, then
     # RFC 6763, then the ones whose only basis is a report. The scenarios do
@@ -1935,6 +1974,7 @@ run_conformance_scorecard() {
         publisher_unregister_goodbye        # 6762 section 10.1
         publisher_stop_goodbye              # 6762 section 10.1
         cache_flush_update                  # 6762 section 10.2
+        querier_off_link_response           # 6762 section 11
         case_insensitive_match              # 6762 section 16
         responder_authoritative_bit         # 6762 section 18.4
         responder_rcode                     # 6762 section 18.11
