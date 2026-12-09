@@ -1813,9 +1813,7 @@ CGroupMask unit_get_own_mask(Unit *u) {
 CGroupMask unit_get_delegate_mask(Unit *u) {
         CGroupContext *c;
 
-        /* If delegation is turned on, then turn on selected controllers.
-         *
-         * Note that on the unified hierarchy it is safe to delegate controllers to unprivileged services. */
+        /* If delegation is turned on, then turn on selected controllers. */
 
         if (!unit_cgroup_delegate(u))
                 return 0;
@@ -1902,10 +1900,11 @@ static CGroupMask unit_get_ancestor_disable_mask(Unit *u) {
 CGroupMask unit_get_target_mask(Unit *u) {
         CGroupMask own_mask, mask;
 
-        /* This returns the cgroup mask of all controllers to enable for a specific cgroup, i.e. everything
-         * it needs itself, plus all that its children need, plus all that its siblings need. This is
-         * primarily useful on the legacy cgroup hierarchy, where we need to duplicate each cgroup in each
-         * hierarchy that shall be enabled for it. */
+        /* This returns the cgroup mask of all controllers that shall be available in a specific cgroup,
+         * i.e. everything it needs itself, plus all that its children need, plus all that its siblings
+         * need. The siblings matter, because controllers are enabled in the parent cgroup for all its
+         * children at once: if one unit in a slice needs a controller, all other units in the same slice
+         * get it too. */
 
         own_mask = unit_get_own_mask(u);
 
@@ -1923,10 +1922,8 @@ CGroupMask unit_get_target_mask(Unit *u) {
 CGroupMask unit_get_enable_mask(Unit *u) {
         CGroupMask mask;
 
-        /* This returns the cgroup mask of all controllers to enable
-         * for the children of a specific cgroup. This is primarily
-         * useful for the unified cgroup hierarchy, where each cgroup
-         * controls which controllers are enabled for its children. */
+        /* This returns the cgroup mask of all controllers to enable for the children of a specific cgroup,
+         * i.e. what we write to cgroup.subtree_control. */
 
         mask = unit_get_members_mask(u);
         mask &= u->manager->cgroup_supported;
@@ -2657,12 +2654,11 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
         /* Family of a unit for is defined as (immediate) children of the unit and immediate children of all
          * its ancestors.
          *
-         * Ideally we would enqueue ancestor path only (bottom up). However, on cgroup-v1 scheduling becomes
-         * very weird if two units that own processes reside in the same slice, but one is realized in the
-         * "cpu" hierarchy and one is not (for example because one has CPUWeight= set and the other does
-         * not), because that means individual processes need to be scheduled against whole cgroups. Let's
-         * avoid this asymmetry by always ensuring that siblings of a unit are always realized in their v1
-         * controller hierarchies too (if unit requires the controller to be realized).
+         * We cannot enqueue the ancestor path only (bottom up): controllers are enabled in a cgroup for
+         * all its children at once, hence when a unit starts or stops requiring a controller, the set of
+         * controllers that are available in the cgroups of its siblings changes too, and the siblings need
+         * to be realized again so that we apply the attributes of these controllers to them and update
+         * their realized mask.
          *
          * The function must invalidate cgroup_members_mask of all ancestors in order to calculate up to date
          * masks. */
@@ -3363,8 +3359,7 @@ int manager_setup_cgroup(Manager *m) {
                 return log_error_errno(r, "Failed to watch control group inotify object: %m");
 
         /* Process cgroup empty notifications early. Note that when this event is dispatched it'll
-         * just add the unit to a cgroup empty queue, hence let's run earlier than that. Also see
-         * handling of cgroup agent notifications, for the classic cgroup hierarchy support. */
+         * just add the unit to a cgroup empty queue, hence let's run earlier than that. */
         r = sd_event_source_set_priority(m->cgroup_inotify_event_source, EVENT_PRIORITY_CGROUP_INOTIFY);
         if (r < 0)
                 return log_error_errno(r, "Failed to set priority of inotify event source: %m");

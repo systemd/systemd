@@ -290,8 +290,7 @@ static int client_context_read_cgroup(Manager *m, ClientContext *c, const char *
         if (r < 0 || empty_or_root(t)) {
                 /* We use the unit ID passed in as fallback if cg_pid_get_path_shifted() failed (e.g. because
                  * the process already exited by the time we process the stdout stream it connected to us) or
-                 * the process is running in a root cgroup. Zombie processes are automatically migrated to root
-                 * cgroup on cgroup v1 and we want to be able to map log messages from them too. */
+                 * the process is running in a root cgroup. */
                 if (unit_id && !c->unit) {
                         c->unit = strdup(unit_id);
                         if (c->unit)
