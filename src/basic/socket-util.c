@@ -1365,11 +1365,9 @@ int socket_ioctl_fd(void) {
          * available (for example, because it is made unavailable via SECCOMP or such), we'll fall back to the more
          * generic AF_NETLINK. */
 
-        fd = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_GENERIC);
-        if (fd < 0)
-                return -errno;
+                return xsocket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
 
         return fd;
 }
@@ -2087,9 +2085,9 @@ int socket_xattr_supported(void) {
         if (cached >= 0)
                 return cached;
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, /* protocol= */ 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         /* Old kernels return EPERM. But let's also check for more appropriate error codes, to be friendly to
          * seccomp policies */
