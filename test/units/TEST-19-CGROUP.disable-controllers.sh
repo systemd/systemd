@@ -165,4 +165,30 @@ EOF
     timeout 30 bash -c "until [[ \"\$(<'${cgroup}/cpuset.cpus')\" == 0 ]]; do sleep .5; done"
 }
 
+testcase_v1_controllers() {
+    # A list of only cgroup v1 controllers must not be mistaken for the empty list, which resets the setting
+
+    local slice="test19v1.slice"
+
+    # shellcheck disable=SC2329
+    cleanup() (
+        set +e
+        systemctl stop "${slice}"
+        rm -rf "/run/systemd/system.control/${slice}.d"
+        systemctl daemon-reload
+    )
+    trap cleanup RETURN
+
+    systemctl start "${slice}"
+
+    systemctl set-property --runtime "${slice}" DisableControllers=pids
+    systemctl set-property --runtime "${slice}" DisableControllers="cpuacct blkio devices"
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "pids"
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "pids"
+
+    systemctl set-property --runtime "${slice}" DisableControllers="devices io"
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "io pids"
+}
+
 run_testcases
