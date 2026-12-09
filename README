@@ -153,7 +153,7 @@ REQUIREMENTS:
           CONFIG_NET_SCHED
           CONFIG_NET_SCH_FQ_CODEL
 
-        Required for CPUShares= in resource control unit settings:
+        Required for CPUWeight= in resource control unit settings:
           CONFIG_CGROUP_SCHED
           CONFIG_FAIR_GROUP_SCHED
 
