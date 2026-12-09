@@ -202,7 +202,7 @@ TEST(random_seed_short_old_seed_refreshed) {
         ASSERT_NOT_NULL(seed);
         ASSERT_OK(mkdir_parents(seed, 0755));
         {
-                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW, 0, 0644);
+                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW, /* xopen_flags= */ 0, 0644);
 
                 ASSERT_GE(fd, 0);
                 ASSERT_OK(loop_write(fd, partial, sizeof partial));
@@ -232,7 +232,7 @@ TEST(random_seed_empty_old_seed_written) {
         ASSERT_NOT_NULL(seed);
         ASSERT_OK(mkdir_parents(seed, 0755));
         {
-                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0, 0644);
+                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW, /* xopen_flags= */ 0, 0644);
 
                 ASSERT_GE(fd, 0);
         }
@@ -320,7 +320,12 @@ TEST(random_seed_system_token_host_variance) {
         /* Variables exist but writes are refused (the usual UEFI configuration for a containerised
          * or unprivileged build host). The token write below must hit the same refusal, nowhere
          * near the firmware. */
-        ASSERT_TRUE(ERRNO_IS_PRIVILEGE(pw));
+        if (!ERRNO_IS_PRIVILEGE(pw)) {
+                log_notice("efi_set_variable() probe failed with %d rather than a privilege denial; "
+                           "skipping %s() as the host's variable backend does not match the expected shape.",
+                           pw, __func__);
+                goto finish;
+        }
 
         if (gw >= 0 && toksize >= RANDOM_EFI_SEED_SIZE) {
                 /* A full-sized token already exists: the production code short-circuits before any

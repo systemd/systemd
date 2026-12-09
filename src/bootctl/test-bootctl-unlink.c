@@ -117,14 +117,14 @@ static int run_unlink_verb(const char *id) {
         char *argv[] = { (char *) "unlink", (char *) id, NULL };
 
         args_restore(); /* every invocation starts from the test's pristine command line */
-        return verb_unlink(id ? 2 : 1, argv, 0, NULL);
+        return verb_unlink(id ? 2 : 1, argv, /* _data= */ 0, /* userdata= */ NULL);
 }
 
 static int run_cleanup_verb(void) {
         char *argv[] = { (char *) "cleanup", NULL };
 
         args_restore();
-        return verb_cleanup(1, argv, 0, NULL);
+        return verb_cleanup(1, argv, /* _data= */ 0, /* userdata= */ NULL);
 }
 
 /* The kernel-inspection verbs print their verdict to stdout (puts) rather than returning it, so
@@ -148,7 +148,7 @@ static int run_kernel_verb_captured(kernel_verb_fn_t fn, const char *path, char 
 
         orig = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);
         ASSERT_GE(orig, 0);
-        sink = xopenat_full(AT_FDCWD, sink_file, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0, 0644);
+        sink = xopenat_full(AT_FDCWD, sink_file, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, /* xopen_flags= */ 0, 0644);
         ASSERT_GE(sink, 0);
         ASSERT_EQ(dup2(sink, STDOUT_FILENO), STDOUT_FILENO);
 
@@ -166,12 +166,12 @@ static int run_kernel_verb_captured(kernel_verb_fn_t fn, const char *path, char 
 
 static int kernel_identify_argv(const char *path) {
         char *argv[] = { (char *) "kernel-identify", (char *) path, NULL };
-        return verb_kernel_identify(2, argv, 0, NULL);
+        return verb_kernel_identify(2, argv, /* _data= */ 0, /* userdata= */ NULL);
 }
 
 static int kernel_inspect_argv(const char *path) {
         char *argv[] = { (char *) "kernel-inspect", (char *) path, NULL };
-        return verb_kernel_inspect(2, argv, 0, NULL);
+        return verb_kernel_inspect(2, argv, /* _data= */ 0, /* userdata= */ NULL);
 }
 
 /* ------------------------------------------------------------------------ tests */
@@ -422,7 +422,9 @@ TEST(cleanup_removes_orphans_only) {
         /* files in subdirectories are visited too; the verb removes files only — an emptied
          * subdirectory is left behind (unlinkat on a directory fails with EISDIR and is
          * deliberately ignored by the walker) */
-        ASSERT_FALSE(path_exists(sandbox_path(&sb, "esp/bctltest/subdir/lonely.blob")));
+        _cleanup_free_ char *lonely_blob = sandbox_path(&sb, "esp/bctltest/subdir/lonely.blob");
+        ASSERT_NOT_NULL(lonely_blob);
+        ASSERT_FALSE(path_exists(lonely_blob));
         ASSERT_TRUE(path_exists(lonely_dir));
 }
 
@@ -499,10 +501,13 @@ TEST(kernel_identify_classifies_images) {
         ASSERT_STREQ(out, "unknown\n");
         out = mfree(out);
 
-        r = run_kernel_verb_captured(kernel_identify_argv,
-                                     sandbox_path(&sb, "probe-missing.bin"), &out);
-        ASSERT_LT(r, 0); /* a missing input file is a hard error, not a classification */
-        out = mfree(out);
+        {
+                _cleanup_free_ char *missing = sandbox_path(&sb, "probe-missing.bin");
+                ASSERT_NOT_NULL(missing);
+                r = run_kernel_verb_captured(kernel_identify_argv, missing, &out);
+                ASSERT_LT(r, 0); /* a missing input file is a hard error, not a classification */
+                out = mfree(out);
+        }
 
         uki = sandbox_path(&sb, "probe-uki.efi");
         ASSERT_NOT_NULL(uki);

@@ -100,6 +100,7 @@ TEST(install_roundtrip) {
          * are disabled by default (arg_make_entry_directory == false). */
         p = sandbox_path(&sb, "esp/loader/loader.conf");
         ASSERT_NOT_NULL(p);
+        actual = mfree(actual);
         ASSERT_OK(read_text_file(p, &actual));
         p = mfree(p);
         ASSERT_STREQ(actual, "#timeout 3\n#console-mode keep\n");
@@ -107,6 +108,7 @@ TEST(install_roundtrip) {
         /* The entry specification is announced via entries.srel, and the entries dir exists. */
         p = sandbox_path(&sb, "esp/loader/entries.srel");
         ASSERT_NOT_NULL(p);
+        actual = mfree(actual);
         ASSERT_OK(read_text_file(p, &actual));
         p = mfree(p);
         ASSERT_STREQ(actual, "type1\n");

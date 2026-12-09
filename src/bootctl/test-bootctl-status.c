@@ -260,7 +260,7 @@ TEST(print_dollar_boot_esp_only) {
         /* Without --root= the xbootldr probe reaches the host, and on a host that carries an
          * XBOOTLDR partition $BOOT is that partition — probe the host and pin whichever of
          * the two deterministic answers applies. */
-        hx = find_xbootldr_and_warn_full(/* root= */ NULL, /* xbootldr= */ NULL, /* unprivileged_mode= */ -1,
+        hx = find_xbootldr_and_warn_full(/* root= */ NULL, /* path= */ NULL, /* unprivileged_mode= */ -1,
                                          &host_xboot, /* ret_fd= */ NULL, &host_xboot_uuid, &host_xboot_devid);
         if (hx < 0 && hx != -ENOKEY) {
                 /* The probe neither found the partition nor answered "not present"; without

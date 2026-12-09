@@ -35,6 +35,7 @@
 #include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
+#include "uki.h"
 
 #include "test-bootctl-support.h"
 
@@ -312,7 +313,7 @@ int write_dummy_kernel(const char *path, uint16_t e_machine) {
         assert(sizeof(Elf64_Ehdr) == 64);
         assert(sizeof(Elf64_Phdr) == 56);
 
-        fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0, 0644);
+        fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, /* xopen_flags= */ 0, 0644);
         if (fd < 0)
                 return fd;
 
@@ -348,14 +349,15 @@ int write_dummy_kernel(const char *path, uint16_t e_machine) {
 
 struct StubArch {
         const char *stub;
-        uint16_t machine;
+        uint16_t machine;     /* ELF e_machine, stamped into the dummy kernel */
+        uint16_t pe_machine;  /* PE machine type, matched against _IMAGE_FILE_MACHINE_NATIVE */
 };
 
 static const struct StubArch stub_arches[] = {
-        { "linuxx64.efi.stub",    EM_X86_64  },
-        { "linuxaarch64.efi.stub", EM_AARCH64 },
-        { "linuxarm.efi.stub",    EM_ARM     },
-        { "linuxia32.efi.stub",   EM_386     },
+        { "linuxx64.efi.stub",     EM_X86_64,  UINT16_C(0x8664) },
+        { "linuxaarch64.efi.stub", EM_AARCH64, UINT16_C(0xaa64) },
+        { "linuxarm.efi.stub",     EM_ARM,     UINT16_C(0x01c0) },
+        { "linuxia32.efi.stub",    EM_386,     UINT16_C(0x014c) },
 };
 
 Factory factory = {
@@ -466,7 +468,11 @@ int factory_ensure(void) {
         if (r < 0)
                 goto unavailable;
 
+        /* pe_find_uki_sections() skips foreign-arch UKIs, so only the stub for this build's
+         * native PE machine is usable; if it was not built, the tests skip via "unavailable". */
         for (size_t i = 0; i < ELEMENTSOF(stub_arches); i++) {
+                if (stub_arches[i].pe_machine != _IMAGE_FILE_MACHINE_NATIVE)
+                        continue;
                 stub_path = path_join(build_root, "src/boot/", stub_arches[i].stub);
                 if (!stub_path)
                         return -ENOMEM;
@@ -519,7 +525,7 @@ int factory_write_uki(const char *path) {
         if (factory_ensure() < 0)
                 return -ENOENT;
 
-        _cleanup_close_ int fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0, 0644);
+        _cleanup_close_ int fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, /* xopen_flags= */ 0, 0644);
         if (fd < 0)
                 return fd;
         return loop_write(fd, factory.buffer, factory.size);

@@ -55,14 +55,14 @@ static int run_link_verb(const char *kernel) {
         char *argv[] = { (char *) "link", (char *) kernel, NULL };
 
         args_restore(); /* every invocation starts from the test's pristine command line */
-        return verb_link(2, argv, 0, NULL);
+        return verb_link(2, argv, /* data= */ 0, /* userdata= */ NULL);
 }
 
 static int run_link_auto_verb(void) {
         char *argv[] = { (char *) "link-auto", NULL };
 
         args_restore();
-        return verb_link_auto(1, argv, 0, NULL);
+        return verb_link_auto(1, argv, /* data= */ 0, /* userdata= */ NULL);
 }
 
 
