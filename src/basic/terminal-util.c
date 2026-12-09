@@ -1710,8 +1710,9 @@ int openpt_allocate_in_namespace(
         if (r < 0)
                 return log_debug_errno(r, "Failed to open namespaces of PID "PID_FMT": %m", pidref->pid);
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair) < 0)
-                return -errno;
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return r;
 
         r = namespace_fork(
                         "(sd-openptns)",
