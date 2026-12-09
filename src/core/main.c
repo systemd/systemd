@@ -172,6 +172,7 @@ static int arg_secure_bits;
 static RestrictFileSystemAccess arg_restrict_filesystem_access;
 static nsec_t arg_timer_slack_nsec;
 static Set* arg_syscall_archs;
+static SyscallFilterContext arg_syscall_filter_context;
 static FILE* arg_serialization;
 static FILE* arg_luo_serialization;
 static sd_id128_t arg_machine_id;
@@ -862,8 +863,14 @@ static int parse_config_file(void) {
                 { "Manager", "SecureBits",                        config_parse_exec_secure_bits,      0,                        &arg_secure_bits                                       },
 #if HAVE_SECCOMP
                 { "Manager", "SystemCallArchitectures",           config_parse_syscall_archs,         0,                        &arg_syscall_archs                                     },
+                { "Manager", "SystemCallFilter",                  config_parse_syscall_filter,        0,                        &arg_syscall_filter_context                            },
+                { "Manager", "SystemCallErrorNumber",             config_parse_syscall_errno,         0,                        &arg_syscall_filter_context                            },
+                { "Manager", "SystemCallLog",                     config_parse_syscall_log,           0,                        &arg_syscall_filter_context                            },
 #else
                 { "Manager", "SystemCallArchitectures",           config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallFilter",                  config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallErrorNumber",             config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallLog",                     config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
 #endif
                 { "Manager", "TimerSlackNSec",                    config_parse_nsec,                  0,                        &arg_timer_slack_nsec                                  },
                 { "Manager", "DefaultTimerAccuracySec",           config_parse_sec,                   0,                        &arg_defaults.timer_accuracy_usec                      },
@@ -1489,6 +1496,36 @@ static int enforce_syscall_archs(Set *archs) {
         r = seccomp_restrict_archs(arg_syscall_archs);
         if (r < 0)
                 return log_error_errno(r, "Failed to enforce system call architecture restriction: %m");
+#endif
+        return 0;
+}
+
+static int enforce_syscall_filter(const SyscallFilterContext *ctx) {
+#if HAVE_SECCOMP
+        int r;
+
+        if (!is_seccomp_available() || arg_runtime_scope != RUNTIME_SCOPE_SYSTEM)
+                return 0;
+
+        r = seccomp_load_syscall_filter_set_from_context(ctx);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce system call filter: %m");
+
+#endif
+        return 0;
+}
+
+static int enforce_syscall_log(const SyscallFilterContext *ctx) {
+#if HAVE_SECCOMP
+        int r;
+
+        if (!is_seccomp_available() || arg_runtime_scope != RUNTIME_SCOPE_SYSTEM)
+                return 0;
+
+        r = seccomp_load_syscall_filter_log_set_from_context(ctx);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce system call logging filter: %m");
+
 #endif
         return 0;
 }
@@ -2869,6 +2906,22 @@ static int initialize_runtime(
                 }
         }
 
+        if (arg_syscall_filter_context.filter) {
+                r = enforce_syscall_filter(&arg_syscall_filter_context);
+                if (r < 0) {
+                        *ret_error_message = "Failed to set syscall filter";
+                        return r;
+                }
+        }
+
+        if (arg_syscall_filter_context.log) {
+                r = enforce_syscall_log(&arg_syscall_filter_context);
+                if (r < 0) {
+                        *ret_error_message = "Failed to set syscall logging filter";
+                        return r;
+                }
+        }
+
         r = make_reaper_process(true);
         if (r < 0)
                 log_warning_errno(r, "Failed to make us a subreaper, ignoring: %m");
@@ -3083,6 +3136,11 @@ static void reset_arguments(void) {
         arg_timer_slack_nsec = NSEC_INFINITY;
 
         arg_syscall_archs = set_free(arg_syscall_archs);
+        arg_syscall_filter_context.filter = hashmap_free(arg_syscall_filter_context.filter);
+        arg_syscall_filter_context.log = hashmap_free(arg_syscall_filter_context.log);
+        arg_syscall_filter_context = (SyscallFilterContext) {
+                .filter_errno = SECCOMP_ERROR_NUMBER_KILL,
+        };
 
         /* arg_serialization — ignore */
 

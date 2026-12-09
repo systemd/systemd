@@ -3283,6 +3283,11 @@ SystemCallErrorNumber=EPERM</programlisting>
         <varname>ProtectKernelLogs=</varname>, <varname>ProtectClock=</varname>, <varname>ReadOnlyPaths=</varname>,
         <varname>InaccessiblePaths=</varname> and <varname>ReadWritePaths=</varname>.</para>
 
+        <para>System calls may also be restricted system-wide via the <varname>SystemCallFilter=</varname>
+        option in the global configuration. See
+        <citerefentry><refentrytitle>systemd-system.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        for details.</para>
+
         <xi:include href="version-info.xml" xpointer="v187"/></listitem>
       </varlistentry>
 
@@ -3297,6 +3302,11 @@ SystemCallErrorNumber=EPERM</programlisting>
         full list of error codes. When this setting is not used, or when the empty string or the special
         setting <literal>kill</literal> is assigned, the process will be terminated immediately when the
         filter is triggered.</para>
+
+        <para>This setting can be used system-wide via the <varname>SystemCallErrorNumber=</varname> option
+        in the global configuration. See
+        <citerefentry><refentrytitle>systemd-system.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        for details.</para>
 
         <xi:include href="version-info.xml" xpointer="v209"/></listitem>
       </varlistentry>
@@ -3343,6 +3353,11 @@ SystemCallErrorNumber=EPERM</programlisting>
         environment. This option may be specified more than once, in which case the filter masks are merged.
         If the empty string is assigned, the filter is reset, all prior assignments will have no effect.
         This does not affect commands prefixed with <literal>+</literal>.</para>
+
+        <para>This setting can be used system-wide via the <varname>SystemCallLog=</varname> option in the
+        global configuration. See
+        <citerefentry><refentrytitle>systemd-system.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        for details.</para>
 
         <xi:include href="version-info.xml" xpointer="v247"/></listitem>
       </varlistentry>

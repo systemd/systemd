@@ -67,5 +67,6 @@ executables += [
         core_test_template + {
                 'sources' : files('test-verify.c'),
                 'import' : ['systemd-analyze'],
+                'dependencies' : libseccomp_cflags,
         },
 ]
