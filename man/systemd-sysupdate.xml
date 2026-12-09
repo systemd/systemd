@@ -47,7 +47,7 @@
 
     <para><command>systemd-sysupdate</command> atomically updates the host OS, container images, portable
     service images or other sources, based on the transfer configuration files described in
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
     <para>This tool implements file, directory, or partition based update schemes, supporting multiple
     parallel installed versions of specific resources in an A/B (or even: A/B/C, A/B/C/D/, …) style. A/B
@@ -97,7 +97,7 @@
     than requiring manual <command>enable-component</command>/<command>enable-feature</command> invocations.</para>
 
     <para>For details about transfer files and examples see
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
   </refsect1>
 
   <refsect1>
@@ -179,7 +179,7 @@
 
         <para>If a new version to install/update to is found, old installed versions are deleted until at
         least one new version can be installed, as configured via <varname>InstanceMax=</varname> in
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>, or
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>, or
         via the available partition slots of the right type. This implicit operation can also be invoked
         explicitly via the <command>vacuum</command> command described below.</para>
 
@@ -191,7 +191,7 @@
 
         <listitem><para>Deletes old installed versions until the limits configured via
         <varname>InstanceMax=</varname> in
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> are
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> are
         met again. Normally, it should not be necessary to invoke this command explicitly, since it is
         implicitly invoked whenever a new update is initiated.</para>
 
@@ -267,7 +267,7 @@
 
         <para>This operation only removes files that were installed into the file system (i.e. resources of
         type <literal>regular-file</literal>, <literal>directory</literal> and <literal>subvolume</literal>,
-        see <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>);
+        see <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>);
         it does not touch partition-based resources.</para>
 
         <xi:include href="version-info.xml" xpointer="v262"/></listitem>
@@ -394,7 +394,7 @@
         read from this directory instead of <filename>/usr/lib/sysupdate.d/*.transfer</filename>,
         <filename>/etc/sysupdate.d/*.transfer</filename>, and
         <filename>/run/sysupdate.d/*.transfer</filename>. See
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
         details about the format of these files.</para>
 
         <para>This option may not be combined with <option>--component=</option>.</para>
@@ -430,7 +430,7 @@
         <listitem><para>Takes a decimal integer greater than or equal to 2 while updating or 1 while vacuuming.
         Controls how many versions to keep at any time. This option may also be configured inside the transfer
         files, via the <varname>InstancesMax=</varname> setting, see
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
         details.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
@@ -535,7 +535,7 @@
     <title>See Also</title>
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdated.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>

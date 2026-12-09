@@ -3,20 +3,21 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="sysupdate.d" conditional='ENABLE_SYSUPDATE'
+<refentry id="sysupdate.transfer" conditional='ENABLE_SYSUPDATE'
           xmlns:xi="http://www.w3.org/2001/XInclude">
 
   <refentryinfo>
-    <title>sysupdate.d</title>
+    <title>sysupdate.transfer</title>
     <productname>systemd</productname>
   </refentryinfo>
 
   <refmeta>
-    <refentrytitle>sysupdate.d</refentrytitle>
+    <refentrytitle>sysupdate.transfer</refentrytitle>
     <manvolnum>5</manvolnum>
   </refmeta>
 
   <refnamediv>
+    <refname>sysupdate.transfer</refname>
     <refname>sysupdate.d</refname>
     <refpurpose>Transfer Definition Files for Automatic Updates</refpurpose>
   </refnamediv>

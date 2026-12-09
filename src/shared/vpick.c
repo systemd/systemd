@@ -715,7 +715,7 @@ int path_pick(const char *root_path,
         assert(ret);
 
         /* Entries in .v/ directories may be restricted to specific systems via "user.uapi.match_…" xattrs
-         * (as set by systemd-sysupdate, see MatchXAttr= in sysupdate.d(5)). The properties of the system
+         * (as set by systemd-sysupdate, see MatchXAttr= in sysupdate.transfer(5)). The properties of the system
          * are only loaded once an entry actually carries one of them, from match_root (or the host if NULL).
          * Note that this is deliberately separate from root_path: the directory we resolve paths in is not
          * necessarily the root of the system the entries are going to be used on. */

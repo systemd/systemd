@@ -221,7 +221,7 @@
     attributes of the image file or directory itself, as set by
     <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>
     when installing images (see <varname>MatchXAttr=</varname> in
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
     their syntax). Images that do not match the local system (or with rules that cannot be parsed) are
     skipped. Both the fields and the extended attributes are honoured: an image must match all of them. If
     both the <filename>extension-release</filename> file and the extended attributes carry rules for the
