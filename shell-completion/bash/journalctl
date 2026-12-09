@@ -33,6 +33,31 @@ __get_machines() {
         sort -u
 }
 
+__journalctl_get_units() {
+    local mode=--system
+    local field=_SYSTEMD_UNIT
+
+    if __contains_word "--user" "${COMP_WORDS[@]}"; then
+        mode=--user
+        field=_SYSTEMD_USER_UNIT
+    fi
+
+    {
+        {
+            SYSTEMD_COLORS=0 systemctl "$mode" \
+                --full --legend=no --no-pager --plain list-unit-files
+
+            SYSTEMD_COLORS=0 systemctl "$mode" \
+                --full --legend=no --no-pager --plain list-units --all
+        } | while read -r unit _; do
+            [[ -n $unit && ! $unit =~ @\. ]] &&
+                printf '%s\n' "$unit"
+        done
+
+        journalctl -F "$field"
+    } 2>/dev/null | sort -u
+}
+
 __syslog_priorities=(emerg alert crit err warning notice info debug)
 __syslog_facilities=(kern user mail daemon auth syslog lpr news uucp cron authpriv ftp local0 local1 local2 local3 local4 local5 local6 local7)
 
@@ -102,18 +127,11 @@ _journalctl() {
                 compopt -o nosort
                 ;;
             --unit|-u)
-                if __contains_word "--user" ${COMP_WORDS[*]}; then
-                    comps=$(journalctl -F '_SYSTEMD_USER_UNIT' 2>/dev/null)
-                else
-                    comps=$(journalctl -F '_SYSTEMD_UNIT' 2>/dev/null)
-                fi
+                comps=$(__journalctl_get_units)
+
                 # Similarly to systemctl, we need to distinguish between
                 # escaped and unescaped names in order to be able to correctly
-                # complete them. In this particular case, if the name we're
-                # trying to complete is unescaped (i.e. foo\x2dbaz), escape
-                # it first, so the compgen below works as expected. For more
-                # information about these shenanigans see the systemctl
-                # completion file
+                # complete them.
                 if ! [[ $cur =~ '\\' ]]; then
                     cur="$(printf '%q' $cur)"
                 fi
