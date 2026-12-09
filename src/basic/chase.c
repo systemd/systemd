@@ -823,6 +823,14 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 r = free_and_strdup(&done, need_absolute ? "/" : NULL);
                                 if (r < 0)
                                         return r;
+                        } else if (FLAGS_SET(flags, CHASE_SAFE)) {
+                                /* A relative destination starts at the symlink's directory, check it
+                                 * like the root directory above */
+                                r = statx_unsafe_transition(&stx_child, &stx);
+                                if (r < 0)
+                                        return r;
+                                if (r > 0)
+                                        return log_unsafe_transition(child, fd, path, flags);
                         }
 
                         /* Prefix what's left to do with what we just read, and start the loop again, but
