@@ -960,9 +960,9 @@ static int create_socket(const char *askpwdir, char **ret) {
         assert(askpwdir);
         assert(ret);
 
-        fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         if (asprintf(&path, "%s/sck.%" PRIx64, askpwdir, random_u64()) < 0)
                 return -ENOMEM;
@@ -979,8 +979,6 @@ static int create_socket(const char *askpwdir, char **ret) {
         r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
         if (r < 0)
                 return r;
-
-        (void) setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
 
         *ret = TAKE_PTR(path);
         return TAKE_FD(fd);
