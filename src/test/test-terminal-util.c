@@ -280,7 +280,7 @@ static void test_terminal_query_one(
 #define XTGETTCAP_REPLY ANSI_DCS "1+r6E616D65=787465726D" ANSI_ST /* "xterm" */
 
 TEST(terminal_query_pty) {
-        _cleanup_free_ char *saved_term = NULL;
+        _cleanup_free_ char *saved_term = NULL, *saved_cmdline = NULL;
 
         /* Size queries are refused on dumb terminals, hence pretend we are not on one */
         ASSERT_OK(strdup_to(&saved_term, getenv("TERM")));
@@ -314,6 +314,56 @@ TEST(terminal_query_pty) {
         test_terminal_query_one(/* want_size= */ true, /* want_terminfo= */ true, /* reply= */ NULL, -EOPNOTSUPP, /* expected_rows= */ 0, /* expected_columns= */ 0, /* expected_terminfo= */ NULL);
         test_terminal_query_one(/* want_size= */ false, /* want_terminfo= */ true, /* reply= */ NULL, -EOPNOTSUPP, /* expected_rows= */ 0, /* expected_columns= */ 0, /* expected_terminfo= */ NULL);
 
+        /* systemd.tty.query=0 must not affect pseudo-terminals: the query is still sent and answered */
+        ASSERT_OK(strdup_to(&saved_cmdline, getenv("SYSTEMD_PROC_CMDLINE")));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_PROC_CMDLINE", "systemd.tty.query=0", /* overwrite= */ true));
+        test_terminal_query_one(/* want_size= */ true, /* want_terminfo= */ true, XTGETTCAP_REPLY CSI18_REPLY DSR_REPLY, /* expected_r= */ 0, 40, 100, "xterm");
+        ASSERT_OK(set_unset_env("SYSTEMD_PROC_CMDLINE", saved_cmdline, /* overwrite= */ true));
+
+        ASSERT_OK(set_unset_env("TERM", saved_term, /* overwrite= */ true));
+}
+
+TEST(terminal_query_disabled) {
+        _cleanup_free_ char *saved_term = NULL, *saved_cmdline = NULL;
+        int r;
+
+        /* With systemd.tty.query=0 a terminal that is not a pseudo-terminal must not be queried at all,
+         * hence we must fail right away instead of waiting for a timeout. This needs such a terminal, so
+         * try a serial port and a virtual console, and skip those we cannot open. */
+
+        /* In container managers real tty devices might be weird, avoid them. */
+        r = path_is_read_only_fs("/sys");
+        if (r != 0)
+                return (void) log_notice("/sys is read-only or unknown, skipping.");
+
+        ASSERT_OK(strdup_to(&saved_term, getenv("TERM")));
+        ASSERT_OK(strdup_to(&saved_cmdline, getenv("SYSTEMD_PROC_CMDLINE")));
+        ASSERT_OK_ERRNO(setenv("TERM", "xterm", /* overwrite= */ true));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_PROC_CMDLINE", "systemd.tty.query=0", /* overwrite= */ true));
+
+        FOREACH_STRING(p, "/dev/ttyS0", "/dev/tty1") {
+                unsigned rows, columns;
+
+                _cleanup_close_ int fd = open_terminal(p, O_RDWR|O_NOCTTY|O_NONBLOCK);
+                if (fd < 0) {
+                        log_notice_errno(fd, "Can't open %s, skipping: %m", p);
+                        continue;
+                }
+                if (ASSERT_OK(terminal_is_pty_fd(fd)) > 0) {
+                        log_notice("%s is a pseudo-terminal, skipping.", p);
+                        continue;
+                }
+
+                usec_t n = now(CLOCK_MONOTONIC);
+                r = terminal_query(fd, fd, &rows, &columns, /* ret_terminfo= */ NULL);
+                usec_t d = usec_sub_unsigned(now(CLOCK_MONOTONIC), n);
+                log_info("%s on %s took %s", __func__+5, p, FORMAT_TIMESPAN(d, USEC_PER_MSEC));
+
+                ASSERT_ERROR(r, EOPNOTSUPP);
+                ASSERT_LT(d, 100 * USEC_PER_MSEC); /* well below the 333ms query timeout */
+        }
+
+        ASSERT_OK(set_unset_env("SYSTEMD_PROC_CMDLINE", saved_cmdline, /* overwrite= */ true));
         ASSERT_OK(set_unset_env("TERM", saved_term, /* overwrite= */ true));
 }
 
