@@ -79,9 +79,9 @@ int arp_network_bind_raw_socket(int ifindex, const struct in_addr *a, const stru
         assert(ifindex > 0);
         assert(mac);
 
-        s = socket(AF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        s = xsocket(AF_PACKET, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return -errno;
+                return s;
 
         r = arp_update_filter(s, a, mac);
         if (r < 0)
