@@ -75,7 +75,7 @@ static void setup(sd_event_io_handler_t io_handler, sd_dhcp_client_callback_t cl
         ASSERT_NOT_NULL(e);
 
         _cleanup_close_pair_ int socket_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, socket_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, socket_fd));
 
         _cleanup_(sd_dhcp_client_unrefp) sd_dhcp_client *client = NULL;
         ASSERT_OK(sd_dhcp_client_new(&client));

@@ -13,6 +13,7 @@
 #include "fuzz.h"
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
+#include "socket-util.h"
 #include "tests.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -37,7 +38,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_NOT_NULL(client);
 
         _cleanup_close_pair_ int socket_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, socket_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, socket_fd));
         client->socket_fd = TAKE_FD(socket_fd[0]);
 
         ASSERT_OK(sd_dhcp_client_attach_event(client, e, /* priority= */ 0));
