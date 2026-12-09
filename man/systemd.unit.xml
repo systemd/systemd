@@ -1973,12 +1973,12 @@
 
           <para>Multiple controllers may be passed with a space separating them; in this case, the condition
           will only pass if all listed controllers are available for use. Controllers unknown to systemd are
-          ignored. Valid controllers are <literal>cpu</literal>, <literal>io</literal>,
-          <literal>memory</literal>, and <literal>pids</literal>. Even if available in the kernel, a
-          particular controller may not be available if it was disabled on the kernel command line with
-          <varname>cgroup_disable=controller</varname>. The controllers which only exist on cgroup v1
-          (<literal>cpuacct</literal>, <literal>blkio</literal> and <literal>devices</literal>) are not
-          available.</para>
+          ignored. Valid controllers are <literal>cpu</literal>, <literal>cpuset</literal>,
+          <literal>io</literal>, <literal>memory</literal>, and <literal>pids</literal>. Even if available
+          in the kernel, a particular controller may not be available if it was disabled on the kernel
+          command line with <varname>cgroup_disable=controller</varname>. The controllers which only exist
+          on cgroup v1 (<literal>cpuacct</literal>, <literal>blkio</literal> and
+          <literal>devices</literal>) are not available.</para>
 
           <para>Alternatively, two special strings <literal>v1</literal> and <literal>v2</literal> may be
           specified (without any controller names). They used to check whether the legacy v1 or the unified
