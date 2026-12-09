@@ -136,7 +136,7 @@
 
         <listitem><para>Enables or disables the specified optional features. This writes an
         <varname>Enabled=</varname> setting into a drop-in next to the feature definition, see
-        <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>
         for details. The features may be specified either as arguments or selected via the
         <option>--feature-all</option> or <option>--feature-suggested</option> switches. Note that this only
         changes the configuration: to actually download the newly enabled transfers, or remove the disabled
@@ -229,7 +229,7 @@
         <filename>/etc/sysupdate.*.d/</filename>, <filename>/run/sysupdate.*.d/</filename> and
         <filename>/usr/lib/sysupdate.*.d/</filename> directories that contain transfer files, as well as
         the components offered by component providers (see
-        <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>).
+        <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>).
         This command is useful to list possible parameters for <option>--component=</option> (see
         below).</para>
 
@@ -301,7 +301,7 @@
         with the <filename><replaceable>component</replaceable></filename> string replaced with the specified
         component name. If none of these directories exist, the definition of the component is acquired from
         the component providers, see
-        <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+        <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
         <para>Use the <command>components</command> command to list available components to update. This enumerates
         the directories matching this naming rule.</para>
@@ -536,8 +536,8 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdated.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
     </simplelist></para>

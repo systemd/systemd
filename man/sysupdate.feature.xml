@@ -3,21 +3,21 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="sysupdate.features" conditional='ENABLE_SYSUPDATE'
+<refentry id="sysupdate.feature" conditional='ENABLE_SYSUPDATE'
           xmlns:xi="http://www.w3.org/2001/XInclude">
 
   <refentryinfo>
-    <title>sysupdate.features</title>
+    <title>sysupdate.feature</title>
     <productname>systemd</productname>
   </refentryinfo>
 
   <refmeta>
-    <refentrytitle>sysupdate.features</refentrytitle>
+    <refentrytitle>sysupdate.feature</refentrytitle>
     <manvolnum>5</manvolnum>
   </refmeta>
 
   <refnamediv>
-    <refname>sysupdate.features</refname>
+    <refname>sysupdate.feature</refname>
     <refpurpose>Definition Files for Optional Features</refpurpose>
   </refnamediv>
 
@@ -54,7 +54,7 @@
 
     <para>Optional Features are described by <filename>sysupdate.d/*.feature</filename> files, which are
     defined below. For components acquired from component providers (see
-    <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
+    <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
     the equivalent information is part of the component definition returned by the provider.
     Transfers can declare that they belong to a feature via the <varname>Features=</varname> setting.
     Feature definitions support drop-in files, which are most commonly used to override the
@@ -386,7 +386,7 @@ InstancesMax=2
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 
