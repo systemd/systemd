@@ -1815,7 +1815,7 @@ CGroupMask unit_get_delegate_mask(Unit *u) {
 
         /* If delegation is turned on, then turn on selected controllers.
          *
-         * Note that on the unified hierarchy it is safe to delegate controllers to unprivileged services. */
+         * Note that it is safe to delegate controllers to unprivileged services. */
 
         if (!unit_cgroup_delegate(u))
                 return 0;
@@ -1903,9 +1903,9 @@ CGroupMask unit_get_target_mask(Unit *u) {
         CGroupMask own_mask, mask;
 
         /* This returns the cgroup mask of all controllers to enable for a specific cgroup, i.e. everything
-         * it needs itself, plus all that its children need, plus all that its siblings need. This is
-         * primarily useful on the legacy cgroup hierarchy, where we need to duplicate each cgroup in each
-         * hierarchy that shall be enabled for it. */
+         * it needs itself, plus all that its children need, plus all that its siblings need. The siblings
+         * count because a cgroup can only enable a controller for all of its children at once, so this is
+         * what the unit's cgroup ends up with. */
 
         own_mask = unit_get_own_mask(u);
 
@@ -1923,10 +1923,8 @@ CGroupMask unit_get_target_mask(Unit *u) {
 CGroupMask unit_get_enable_mask(Unit *u) {
         CGroupMask mask;
 
-        /* This returns the cgroup mask of all controllers to enable
-         * for the children of a specific cgroup. This is primarily
-         * useful for the unified cgroup hierarchy, where each cgroup
-         * controls which controllers are enabled for its children. */
+        /* This returns the cgroup mask of all controllers to enable for the children of a specific cgroup,
+         * i.e. what we write to its cgroup.subtree_control. */
 
         mask = unit_get_members_mask(u);
         mask &= u->manager->cgroup_supported;
@@ -2182,7 +2180,7 @@ static int unit_update_cgroup(
         (void) unit_watch_cgroup(u);
         (void) unit_watch_cgroup_memory(u);
 
-        /* For v2 we preserve enabled controllers in delegated units, adjust others, */
+        /* We preserve enabled controllers in delegated units, adjust others. */
         if (created || !unit_cgroup_delegate(u)) {
                 CGroupMask result_mask = 0;
 
@@ -2657,12 +2655,10 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
         /* Family of a unit for is defined as (immediate) children of the unit and immediate children of all
          * its ancestors.
          *
-         * Ideally we would enqueue ancestor path only (bottom up). However, on cgroup-v1 scheduling becomes
-         * very weird if two units that own processes reside in the same slice, but one is realized in the
-         * "cpu" hierarchy and one is not (for example because one has CPUWeight= set and the other does
-         * not), because that means individual processes need to be scheduled against whole cgroups. Let's
-         * avoid this asymmetry by always ensuring that siblings of a unit are always realized in their v1
-         * controller hierarchies too (if unit requires the controller to be realized).
+         * Ideally we would enqueue ancestor path only (bottom up). However, a slice can only enable a
+         * controller for all of its children at once, so which controllers a unit's cgroup has also depends
+         * on what its siblings need. Let's hence enqueue the siblings whose masks are out of date too, so
+         * that they are realized with the controllers they have now.
          *
          * The function must invalidate cgroup_members_mask of all ancestors in order to calculate up to date
          * masks. */
@@ -2681,8 +2677,7 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
                         if (UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(m)))
                                 continue;
 
-                        /* We only enqueue siblings if they were realized once at least, in the main
-                         * hierarchy. */
+                        /* We only enqueue siblings if they were realized once at least. */
                         crt = unit_get_cgroup_runtime(m);
                         if (!crt || !crt->cgroup_path)
                                 continue;
