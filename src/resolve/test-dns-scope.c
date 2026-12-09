@@ -19,6 +19,7 @@
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 #include "tests.h"
 
 typedef struct ScopeEnv {
@@ -63,7 +64,7 @@ static void scope_env_setup(ScopeEnv *env, DnsProtocol protocol) {
                 .sockets = EBADF_PAIR,
         };
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0, env->sockets));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0, env->sockets));
         env->manager.llmnr_ipv4_udp_fd = env->sockets[0];
         env->manager.mdns_ipv4_fd = env->sockets[0];
         ASSERT_OK(sd_event_new(&env->manager.event));
