@@ -1493,9 +1493,6 @@ bool cg_needs_escape(const char *p) {
         if (IN_SET(p[0], '_', '.'))
                 return true;
 
-        if (STR_IN_SET(p, "notify_on_release", "release_agent", "tasks"))
-                return true;
-
         if (startswith(p, "cgroup."))
                 return true;
 

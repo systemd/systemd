@@ -345,7 +345,7 @@ TEST(escape) {
         test_escape_one(".foobar", "_.foobar");
         test_escape_one("foobar.service", "foobar.service");
         test_escape_one("cgroup.service", "_cgroup.service");
-        test_escape_one("tasks", "_tasks");
+        test_escape_one("tasks", "tasks");
         test_escape_one("cpu.service", "_cpu.service");
         test_escape_one("cpuacct.service", "_cpuacct.service");
         test_escape_one("blkio.slice", "_blkio.slice");
