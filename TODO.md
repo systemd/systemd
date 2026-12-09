@@ -145,6 +145,48 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 
 ## Features
 
+- mitigate fds that stall when they are closed. The last close of an fd can
+  block for an unbounded time: FUSE sends ->flush and release to a userspace
+  server, NFS and other remote file systems wait for their server, sockets
+  (kTLS, TCP, anything networking related) wait for the network, and splice
+  waits for page faults beneath the pipe lock. A slow disk or broken writeback
+  has the same effect. Whoever drops the last reference pays: fput() runs the
+  final __fput() from task work when the task returns to userspace. So PID 1
+  and other long-running services that receive fds from untrusted peers can be
+  stalled by closing them. This doesn't have to be malicious, think of an NFS
+  server that answers one request every four hours. The kernel cannot tell
+  "benign but slow" from "malicious". Asynchronous close in the kernel is not
+  an option. It only moves the problem into workqueues full of files nobody can
+  observe anymore. That already happens where the kernel has no task to charge:
+  kthreads and interrupts punt to the delayed_fput workqueue, and fds left in
+  an unreceived SCM_RIGHTS message are put by the AF_UNIX garbage collector,
+  so an unprivileged user, even one in a container, can stall a host kworker.
+  Some kernel cases get fixed one by one (kTLS, splice), but FUSE is a
+  userspace-managed file system and cannot be fixed. So this can only be
+  mitigated, not solved, much like quadratic IPC spam of PID 1:
+  - no unprivileged FUSE. FUSE is untrusted for unprivileged users, see
+    docs/SECURITY.md.
+  - default timeouts for FUSE requests. The kernel has
+    /proc/sys/fs/fuse/default_request_timeout and max_request_timeout (both in
+    seconds, 0 means no timeout). Think about shipping a default in
+    sysctl.d/50-default.conf. A wedged FUSE connection can always be aborted
+    via /sys/fs/fuse/connections/<dev>/abort.
+  - fd filtering on the sender side. Once the kernel can drop files from
+    SCM_RIGHTS at sendmsg() time, in the sender's context, so that they never
+    reach the receiver, use it with a strict policy by default for public
+    sockets such as the public varlink sockets.
+  - a close policy for fds received over SCM_RIGHTS. By default close fds of
+    local file systems inline and shunt pipes, sockets and anything networking
+    related, remote file systems and FUSE (technically kinda remote) to the
+    asynchronous close workers ("(sd-closer)"). A stricter variant: only close
+    inline fds on file systems we consider trusted (ext4, xfs, btrfs, f2fs,
+    erofs, etc.) and shunt everything else received over SCM_RIGHTS.
+  - if push comes to shove: at least for FUSE and NFS remember the fds whose
+    close is wedged and give them a timeout, e.g. 5min. If such an fd is still
+    around after that, kill the offending FUSE connection or file system via
+    the abort file above, or for NFS by writing 1 to
+    /sys/fs/nfs/<major>:<minor>/shutdown.
+
 - in systemd-cordump, if a process in a userns crashes, determine owner of it,
   and include it in the ACL for the coredump.
 
