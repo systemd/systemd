@@ -126,7 +126,6 @@ typedef struct CGroupContext {
         bool tasks_accounting;
         bool ip_accounting;
 
-        /* Configures the memory.oom.group attribute (on unified) */
         bool memory_oom_group;
 
         bool delegate;
@@ -134,7 +133,6 @@ typedef struct CGroupContext {
         CGroupMask disable_controllers;
         char *delegate_subgroup;
 
-        /* For unified hierarchy */
         uint64_t cpu_weight;
         uint64_t startup_cpu_weight;
         usec_t cpu_quota_per_sec_usec;
@@ -262,7 +260,7 @@ typedef enum CGroupLimitType {
 
 /* The dynamic, regular updated information about a unit that as a realized cgroup. This is only allocated when a unit is first realized */
 typedef struct CGroupRuntime {
-        /* Where the cpu.stat or cpuacct.usage was at the time the unit was started */
+        /* Where the cpu.stat was at the time the unit was started */
         nsec_t cpu_usage_base;
         nsec_t cpu_usage_last; /* the most recently read value */
 
@@ -282,8 +280,8 @@ typedef struct CGroupRuntime {
         /* Counterparts in the cgroup filesystem */
         char *cgroup_path;
         uint64_t cgroup_id;
-        CGroupMask cgroup_realized_mask;           /* In which hierarchies does this unit's cgroup exist? (only relevant on cgroup v1) */
-        CGroupMask cgroup_enabled_mask;            /* Which controllers are enabled (or more correctly: enabled for the children) for this unit's cgroup? (only relevant on cgroup v2) */
+        CGroupMask cgroup_realized_mask;           /* Which controllers was this unit's cgroup last realized with, i.e. what was its target mask then? */
+        CGroupMask cgroup_enabled_mask;            /* Which controllers are enabled (or more correctly: enabled for the children) for this unit's cgroup? */
         CGroupMask cgroup_invalidated_mask;        /* A mask specifying controllers which shall be considered invalidated, and require re-realization */
         CGroupMask cgroup_members_mask;            /* A cache for the controllers required by all children of this cgroup (only relevant for slice units) */
 

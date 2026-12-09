@@ -484,9 +484,8 @@ COREDUMP_FILENAME=/var/lib/systemd/coredump/core.Web….552351.….zst
       <varlistentry>
         <term><varname>COREDUMP_PROC_CGROUP=</varname></term>
         <listitem><para>Control group information in the format used in
-        <filename>/proc/self/cgroup</filename>. On systems with the unified cgroup hierarchy, this is a
-        single path prefixed with <literal>0::</literal>, and multiple paths prefixed with controller numbers
-        on legacy systems.</para>
+        <filename>/proc/self/cgroup</filename>. This is a single path prefixed with
+        <literal>0::</literal>.</para>
 
         <para>When the crashed process was in a container, this is the full path, as seen outside of the
         container.</para>
