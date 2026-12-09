@@ -14,6 +14,7 @@
 #include "psi-util.h"
 #include "report-cgroup.h"
 #include "rm-rf.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -158,7 +159,7 @@ static void run_pressure_test(unsigned n_units, TestFiles files) {
         ASSERT_OK(sd_varlink_server_add_interface(server, &vl_interface_io_systemd_Metrics));
         ASSERT_OK(varlink_server_bind_fiber(server, "io.systemd.Metrics.List", method_pressure));
         ASSERT_OK(sd_varlink_server_attach_event(server, event, /* priority= */ 0));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, pair));
         ASSERT_OK(sd_varlink_server_add_connection(server, pair[0], /* ret= */ NULL));
         TAKE_FD(pair[0]);
         ASSERT_OK(sd_varlink_connect_fd(&client, pair[1]));
