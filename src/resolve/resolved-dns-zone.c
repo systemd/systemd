@@ -13,6 +13,7 @@
 #include "resolved-dns-transaction.h"
 #include "resolved-dns-zone.h"
 #include "resolved-dnssd.h"
+#include "resolved-link.h"
 #include "resolved-manager.h"
 #include "set.h"
 #include "string-util.h"
@@ -496,6 +497,51 @@ return_empty:
         return 0;
 }
 
+static void dns_zone_item_withdraw(DnsZoneItem *i) {
+        assert(i);
+
+        dns_zone_item_probe_stop(i);
+        i->state = DNS_ZONE_ITEM_WITHDRAWN;
+}
+
+/* Withdraw the record 'rr' from the zone, and every other record it holds under the same name but PTRs,
+ * whose names are shared. */
+static void dns_zone_withdraw_name(DnsZone *z, DnsResourceRecord *rr) {
+        DnsZoneItem *i, *first;
+
+        assert(z);
+        assert(rr);
+
+        i = dns_zone_get(z, rr);
+        if (i && i->state != DNS_ZONE_ITEM_WITHDRAWN)
+                dns_zone_item_withdraw(i);
+
+        first = hashmap_get(z->by_name, dns_resource_key_name(rr->key));
+        LIST_FOREACH(by_name, j, first)
+                if (j->rr->key->type != DNS_TYPE_PTR && j->state != DNS_ZONE_ITEM_WITHDRAWN)
+                        dns_zone_item_withdraw(j);
+}
+
+/* A name lost on one address family of a link is the winner's on the whole link, with all its records.
+ * Withdraw them all, on both mDNS scopes of the link, or they would go on being announced and answered
+ * while the rename waits, e.g. the TXT of an instance whose SRV lost: they carry the cache-flush bit, which
+ * would take the winner's records from peer caches, and so would their goodbyes. */
+static void dns_zone_item_withdraw_lost_name(DnsZoneItem *i) {
+        DnsScope *other;
+
+        assert(i);
+
+        dns_zone_withdraw_name(&i->scope->zone, i->rr);
+
+        if (!i->scope->link)
+                return;
+
+        other = i->scope->family == AF_INET ? i->scope->link->mdns_ipv6_scope :
+                                              i->scope->link->mdns_ipv4_scope;
+        if (other)
+                dns_zone_withdraw_name(&other->zone, i->rr);
+}
+
 void dns_zone_item_conflict(DnsZoneItem *i) {
         assert(i);
 
@@ -504,10 +550,17 @@ void dns_zone_item_conflict(DnsZoneItem *i) {
 
         log_info("Detected conflict on %s", strna(dns_resource_record_to_string(i->rr)));
 
-        dns_zone_item_probe_stop(i);
+        /* Withdraw the conflict item, and on mDNS everything else under its name with it */
+        if (i->scope->protocol == DNS_PROTOCOL_MDNS)
+                dns_zone_item_withdraw_lost_name(i);
+        else
+                dns_zone_item_withdraw(i);
 
-        /* Withdraw the conflict item */
-        i->state = DNS_ZONE_ITEM_WITHDRAWN;
+        /* Once the shutdown goodbyes went out, skip the Conflicted signal and any rename: the next
+         * instance probes anew. The record is still withdrawn above, deferring to the winner
+         * (RFC 6762 sections 8.1 and 8.2). */
+        if (dns_scope_mdns_shutting_down(i->scope))
+                return;
 
         (void) dnssd_signal_conflict(i->scope->manager, dns_resource_key_name(i->rr->key));
 
@@ -681,6 +734,54 @@ bool dns_zone_is_empty(DnsZone *zone) {
                 return true;
 
         return hashmap_isempty(zone->by_key);
+}
+
+/* Whether a record at 'name' lost a conflict: the name is another host's now, on this link, whatever else
+ * this host may still hold under it. */
+bool dns_zone_name_lost(const DnsZone *z, const char *name) {
+        DnsZoneItem *first;
+
+        assert(z);
+        assert(name);
+
+        first = hashmap_get(z->by_name, name);
+        LIST_FOREACH(by_name, i, first)
+                if (i->state == DNS_ZONE_ITEM_WITHDRAWN && i->rr->key->type != DNS_TYPE_PTR)
+                        return true;
+
+        return false;
+}
+
+static bool dns_zone_ptr_target_established_internal(const DnsZone *z, const char *name, unsigned level) {
+        DnsZoneItem *first;
+
+        if (dns_zone_name_lost(z, name))
+                return false;
+
+        first = hashmap_get(z->by_name, name);
+        LIST_FOREACH(by_name, i, first) {
+                if (!IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                        continue;
+
+                if (i->rr->key->type != DNS_TYPE_PTR)
+                        return true;
+
+                if (level > 0 && dns_zone_ptr_target_established_internal(z, i->rr->ptr.name, level - 1))
+                        return true;
+        }
+
+        return false;
+}
+
+/* Whether this host stands behind what a PTR to 'name' points at: a record at the name that passed
+ * probing or is being re-verified, and none that lost a conflict. A service type enumeration PTR (RFC 6763
+ * section 9) points at the type, where only the instance PTRs are: it needs one of them that points at
+ * such a name. */
+bool dns_zone_ptr_target_established(const DnsZone *z, const char *name) {
+        assert(z);
+        assert(name);
+
+        return dns_zone_ptr_target_established_internal(z, name, /* level= */ 1);
 }
 
 bool dns_zone_contains_name(DnsZone *z, const char *name) {

@@ -60,3 +60,5 @@ void dns_zone_item_probe_stop(DnsZoneItem *i);
 void dns_zone_dump(DnsZone *zone, FILE *f);
 bool dns_zone_is_empty(DnsZone *zone);
 bool dns_zone_contains_name(DnsZone *z, const char *name);
+bool dns_zone_name_lost(const DnsZone *z, const char *name);
+bool dns_zone_ptr_target_established(const DnsZone *z, const char *name);
