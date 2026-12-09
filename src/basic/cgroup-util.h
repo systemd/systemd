@@ -165,7 +165,24 @@ int cg_get_attribute(const char *path, const char *attribute, char **ret);
 int cg_get_attribute_as_uint64(const char *path, const char *attribute, uint64_t *ret);
 int cg_get_attribute_as_bool(const char *path, const char *attribute);
 
-int cg_get_keyed_attribute(const char *path, const char *attribute, char * const *keys, char **values);
+int cg_get_keyed_attribute_full(const char *path, const char *attribute, char * const *keys, char **values, bool graceful);
+
+static inline int cg_get_keyed_attribute(
+                const char *path,
+                const char *attribute,
+                char * const *keys,
+                char **values) {
+        return cg_get_keyed_attribute_full(path, attribute, keys, values, /* graceful= */ false);
+}
+
+static inline int cg_get_keyed_attribute_graceful(
+                const char *path,
+                const char *attribute,
+                char * const *keys,
+                char **values) {
+        return cg_get_keyed_attribute_full(path, attribute, keys, values, /* graceful= */ true);
+}
+
 int cg_get_keyed_attribute_uint64(const char *path, const char *attribute, const char *key, uint64_t *ret);
 
 int cg_get_owner(const char *path, uid_t *ret_uid);
