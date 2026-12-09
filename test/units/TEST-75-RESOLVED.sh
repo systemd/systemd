@@ -1333,6 +1333,7 @@ testcase_12_resolvectl2() {
         echo "[Resolve]"
         echo "DNS=8.8.8.8"
         echo "DNSStubListenerExtra=127.0.0.153"
+        echo "Domains=reload1.test"
     } >/run/systemd/resolved.conf.d/90-reload.conf
     resolvectl dns dns0 1.1.1.1
     systemctl reload systemd-resolved.service
@@ -1344,6 +1345,9 @@ testcase_12_resolvectl2() {
     run resolvectl dns
     grep -qF "8.8.8.8" "$RUN_OUT"
 
+    run resolvectl domain
+    grep -qF "reload1.test" "$RUN_OUT"
+
     run ss -4nl
     grep -qF '127.0.0.153' "$RUN_OUT"
 
@@ -1351,6 +1355,7 @@ testcase_12_resolvectl2() {
         echo "[Resolve]"
         echo "DNS=8.8.4.4"
         echo "DNSStubListenerExtra=127.0.0.154"
+        echo "Domains=reload2.test"
     } >/run/systemd/resolved.conf.d/90-reload.conf
     systemctl reload systemd-resolved.service
     resolvectl status
@@ -1361,6 +1366,10 @@ testcase_12_resolvectl2() {
     run resolvectl dns
     (! grep -qF "8.8.8.8" "$RUN_OUT")
     grep -qF "8.8.4.4" "$RUN_OUT"
+
+    run resolvectl domain
+    (! grep -qF "reload1.test" "$RUN_OUT")
+    grep -qF "reload2.test" "$RUN_OUT"
 
     run ss -4nl
     (! grep -qF '127.0.0.153' "$RUN_OUT")
