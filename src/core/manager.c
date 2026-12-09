@@ -652,6 +652,7 @@ static char** sanitize_environment(char **l) {
                         "RUNTIME_DIRECTORY",
                         "SERVICE_RESULT",
                         "STATE_DIRECTORY",
+                        "STOP_MOTIVATION",
                         "SYSTEMD_EXEC_PID",
                         "TRIGGER_PATH",
                         "TRIGGER_TIMER_MONOTONIC_USEC",
@@ -935,6 +936,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
                 .runtime_scope = runtime_scope,
                 .objective = _MANAGER_OBJECTIVE_INVALID,
                 .previous_objective = _MANAGER_OBJECTIVE_INVALID,
+                .received_stop_motivation = _STOP_MOTIVATION_INVALID,
 
                 .status_unit_format = STATUS_UNIT_FORMAT_DEFAULT,
 
@@ -3386,6 +3388,14 @@ static int manager_dispatch_signal_fd(sd_event_source *source, int fd, uint32_t 
                         /* This is for compatibility with the original sysvinit */
                         m->objective = MANAGER_REEXECUTE;
                         break;
+                }
+
+                /* If the system manager told us why it stops us, remember that, so that we can pass it on
+                 * to our own units, see unit_stop_motivation(). */
+                StopMotivation motivation = stop_motivation_from_siginfo(&sfsi);
+                if (motivation >= 0) {
+                        log_debug("Received stop motivation: %s", stop_motivation_to_string(motivation));
+                        m->received_stop_motivation = motivation;
                 }
 
                 _fallthrough_;

@@ -85,6 +85,7 @@ EOF
         --property Before=systemd-udevd.service \
         --property RemainAfterExit=yes \
         --property 'ExecStop=udevadm trigger --action bind /dev/null' \
+        --property 'ExecStop=bash -c "printenv STOP_MOTIVATION >/run/TEST-82-SOFTREBOOT.motivation"' \
         true
 }
 
@@ -105,6 +106,12 @@ check_device_property() {
     done < <(udevadm info -q property --property=HISTORY --value /dev/null | sed -e 's/ /\n/g; s/_/ /g')
 
     assert_eq "$count" "$expected_count"
+}
+
+check_stop_motivation() {
+    # Recorded by TEST-82-SOFTREBOOT-trigger.service when it was stopped during the preceding soft-reboot
+    assert_eq "$(cat /run/TEST-82-SOFTREBOOT.motivation)" "soft-reboot"
+    rm /run/TEST-82-SOFTREBOOT.motivation
 }
 
 export SYSTEMD_LOG_LEVEL=debug
@@ -140,6 +147,7 @@ if [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
     assert_eq "$(journalctl -q -o short-monotonic -u systemd-journald.service --grep 'corrupt')" ""
 
     check_device_property 3
+    check_stop_motivation
 
     # All succeeded, exit cleanly now
 
@@ -177,6 +185,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch2 ]; then
     systemd-run --collect --service-type=exec --unit=TEST-82-SOFTREBOOT-nosurvive.service sleep infinity
 
     check_device_property 2
+    check_stop_motivation
     trigger_uevent
 
     # Now issue the soft reboot. We should be right back soon.
@@ -252,6 +261,7 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch ]; then
     done
 
     check_device_property 1
+    check_stop_motivation
     trigger_uevent
 
     # Now issue the soft reboot. We should be right back soon. Given /run/nextroot exists, we should
