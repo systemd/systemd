@@ -30,7 +30,7 @@
     <para><command>pam_systemd</command> registers user sessions with
     the systemd login manager
     <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
-    and hence the systemd control group hierarchy.</para>
+    and hence the control group hierarchy.</para>
 
     <para>The module also applies various resource management and runtime parameters to the new session, as
     configured in the <ulink url="https://systemd.io/USER_RECORD">JSON User Records</ulink> of the user, when
