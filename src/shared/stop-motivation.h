@@ -7,6 +7,11 @@
  * it can look at other queued jobs that suggest what's going on. Ordered by "destructiveness": if multiple
  * motivations apply, the highest one wins.
  *
+ * The STOP_MOTIVATION_FINAL_* values are different: they are not derived from queued jobs, but are used for
+ * the final killing spree when the service manager switches root or soft-reboots, and when
+ * systemd-shutdown terminates the remaining processes. In that case the motivation is certain, and on
+ * switch root and soft-reboot nobody waits for the processes to exit.
+ *
  * Note that the numeric values of this enum are externally visible API: offset by
  * STOP_MOTIVATION_SIGQUEUE_BASE they are the values enqueued along with SIGTERM stop signals, as documented
  * in systemd.kill(5) and exported as SD_STOP_MOTIVATION_* in sd-daemon.h. Hence never reorder or renumber
@@ -21,6 +26,13 @@ typedef enum StopMotivation {
         STOP_MOTIVATION_REBOOT,
         STOP_MOTIVATION_HALT,
         STOP_MOTIVATION_POWEROFF,
+        STOP_MOTIVATION_FINAL_SWITCH_ROOT, /* The service manager is switching root right now */
+        STOP_MOTIVATION_FINAL_SOFT_REBOOT, /* The service manager is soft-rebooting right now */
+        STOP_MOTIVATION_FINAL_EXIT,        /* systemd-shutdown is about to exit (i.e. container exit) */
+        STOP_MOTIVATION_FINAL_KEXEC,       /* systemd-shutdown is about to kexec */
+        STOP_MOTIVATION_FINAL_REBOOT,      /* systemd-shutdown is about to reboot */
+        STOP_MOTIVATION_FINAL_HALT,        /* systemd-shutdown is about to halt */
+        STOP_MOTIVATION_FINAL_POWEROFF,    /* systemd-shutdown is about to power off */
         _STOP_MOTIVATION_MAX,
         _STOP_MOTIVATION_INVALID = -EINVAL, /* No specific motivation known */
 } StopMotivation;

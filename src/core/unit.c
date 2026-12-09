@@ -5155,7 +5155,8 @@ static int operation_to_signal(
 }
 
 StopMotivation unit_stop_motivation(Unit *u) {
-        /* The target whose queued start job indicates the respective motivation */
+        /* The target whose queued start job indicates the respective motivation. The FINAL ones are never
+         * derived from queued jobs, hence have no entry. */
         static const char* const table[_STOP_MOTIVATION_MAX] = {
                 [STOP_MOTIVATION_SWITCH_ROOT] = SPECIAL_INITRD_SWITCH_ROOT_TARGET,
                 [STOP_MOTIVATION_EXIT]        = SPECIAL_EXIT_TARGET,

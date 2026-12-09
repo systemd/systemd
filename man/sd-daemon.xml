@@ -34,6 +34,13 @@
     <refname>SD_STOP_MOTIVATION_REBOOT</refname>
     <refname>SD_STOP_MOTIVATION_HALT</refname>
     <refname>SD_STOP_MOTIVATION_POWEROFF</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_SWITCH_ROOT</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_SOFT_REBOOT</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_EXIT</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_KEXEC</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_REBOOT</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_HALT</refname>
+    <refname>SD_STOP_MOTIVATION_FINAL_POWEROFF</refname>
     <refpurpose>APIs for
     new-style daemons</refpurpose>
   </refnamediv>
@@ -111,6 +118,18 @@
 #define SD_STOP_MOTIVATION_REBOOT            0x1005
 #define SD_STOP_MOTIVATION_HALT              0x1006
 #define SD_STOP_MOTIVATION_POWEROFF          0x1007</programlisting>
+
+    <para>The values enqueued with <constant>SIGTERM</constant> when the remaining processes are
+    terminated right before the service manager switches root or soft-reboots, or at the very end of system
+    shutdown, indicating the transition taking place right now, are defined as macros too:</para>
+
+    <programlisting>#define SD_STOP_MOTIVATION_FINAL_SWITCH_ROOT 0x1008
+#define SD_STOP_MOTIVATION_FINAL_SOFT_REBOOT 0x1009
+#define SD_STOP_MOTIVATION_FINAL_EXIT        0x100A
+#define SD_STOP_MOTIVATION_FINAL_KEXEC       0x100B
+#define SD_STOP_MOTIVATION_FINAL_REBOOT      0x100C
+#define SD_STOP_MOTIVATION_FINAL_HALT        0x100D
+#define SD_STOP_MOTIVATION_FINAL_POWEROFF    0x100E</programlisting>
 
     <para>A program receiving <constant>SIGTERM</constant> may compare the
     <varname>si_value.sival_int</varname> field of the <structname>siginfo_t</structname> structure with
