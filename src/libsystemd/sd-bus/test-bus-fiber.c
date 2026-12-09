@@ -8,6 +8,7 @@
 
 #include "bus-future.h"
 #include "bus-internal.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -170,7 +171,7 @@ TEST(fiber_method_concurrency) {
         Context c = {};
         Setup s = { .c = &c };
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, s.fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, s.fds));
 
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
@@ -245,7 +246,7 @@ TEST(fiber_method_errors) {
         Context c = {};
         Setup s = { .c = &c };
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, s.fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, s.fds));
 
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
@@ -332,7 +333,7 @@ TEST(fiber_method_interrupted) {
         Context c = {};
         Setup s = { .c = &c };
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, s.fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, s.fds));
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
         ASSERT_OK(sd_fiber_new(e, "interrupted-calls", interrupted_calls_fiber, &s, &f));
@@ -412,7 +413,7 @@ TEST(signal_channel) {
         Context c = {};
         Setup s = { .c = &c };
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, s.fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, s.fds));
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
         ASSERT_OK(sd_fiber_new(e, "signal-channel", signal_channel_fiber, &s, &f));
