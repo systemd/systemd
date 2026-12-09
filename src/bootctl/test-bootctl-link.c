@@ -10,27 +10,15 @@
  * confines everything below the sandboxed tree, so the tests never touch host mounts or firmware. */
 
 #include <dirent.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "alloc-util.h"
-#include "boot-entry.h"
 #include "bootctl.h"
 #include "bootctl-link.h"
-#include "crypto-util.h"
 #include "dirent-util.h"
-#include "errno-util.h"
-#include "fd-util.h"
 #include "fileio.h"
-#include "find-esp.h"
-#include "fs-util.h"
-#include "id128-util.h"
-#include "io-util.h"
-#include "log.h"
-#include "pager.h"
 #include "path-util.h"
-#include "sd-json.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "strv.h"

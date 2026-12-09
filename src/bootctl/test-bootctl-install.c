@@ -10,23 +10,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "boot-entry.h"
 #include "bootctl.h"
 #include "bootctl-install.h"
-#include "bootspec-util.h"
-#include "crypto-util.h"
 #include "efivars.h"
 #include "errno-util.h"
-#include "fd-util.h"
 #include "fileio.h"
-#include "find-esp.h"
-#include "fs-util.h"
-#include "id128-util.h"
 #include "log.h"
-#include "pager.h"
 #include "path-util.h"
 #include "rm-rf.h"
-#include "sd-json.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "test-bootctl-support.h"
@@ -353,10 +344,16 @@ TEST(install_without_root_variables_phase) {
                 /* The file system phase ran to completion before the variable write failed. */
                 ASSERT_TRUE(path_exists(conf));
         } else {
-                /* No EFI variables available (BIOS or container): the phase is skipped and the
-                 * installation fully succeeds. */
-                ASSERT_OK(run_verb(verb_install, "install"));
-                ASSERT_TRUE(path_exists(conf));
+                /* No EFI variables (BIOS or container): the variable phase is skipped. With no
+                 * --root= the loader binaries are sourced from the host, which a container may
+                 * lack; bootctl must then report ENOENT instead of half-installing. */
+                int r = run_verb(verb_install, "install");
+                if (r == -ENOENT)
+                        ASSERT_FALSE(path_exists(conf));
+                else {
+                        ASSERT_EQ(r, 0);
+                        ASSERT_TRUE(path_exists(conf));
+                }
         }
 
 finish:
@@ -389,6 +386,8 @@ TEST(is_installed_graceful_no_esp) {
 TEST(is_installed_probe_refused) {
         _cleanup_(sandbox_unlink) Sandbox sb = {};
         _cleanup_free_ char *boot = NULL;
+
+        NON_ROOT_REQUIRED();
 
         args_reset();
         sandbox_init(&sb);

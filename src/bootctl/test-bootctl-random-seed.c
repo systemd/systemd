@@ -14,7 +14,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "boot-entry.h"
 #include "bootctl.h"
 #include "bootctl-random-seed.h"
 #include "bootctl-util.h"
@@ -23,7 +22,6 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
-#include "id128-util.h"
 #include "io-util.h"
 #include "log.h"
 #include "mkdir.h"
@@ -50,7 +48,7 @@ static int sandbox_init(Sandbox *sb) {
 }
 
 static void read_seed(const char *path, uint8_t buf[static RANDOM_EFI_SEED_SIZE]) {
-        _cleanup_close_ int fd = open(path, O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        _cleanup_close_ int fd = xopenat(AT_FDCWD, path, O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
         ssize_t n;
 
         ASSERT_GE(fd, 0);
@@ -204,7 +202,7 @@ TEST(random_seed_short_old_seed_refreshed) {
         ASSERT_NOT_NULL(seed);
         ASSERT_OK(mkdir_parents(seed, 0755));
         {
-                _cleanup_close_ int fd = open(seed, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW, 0644);
+                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW, 0, 0644);
 
                 ASSERT_GE(fd, 0);
                 ASSERT_OK(loop_write(fd, partial, sizeof partial));
@@ -234,7 +232,7 @@ TEST(random_seed_empty_old_seed_written) {
         ASSERT_NOT_NULL(seed);
         ASSERT_OK(mkdir_parents(seed, 0755));
         {
-                _cleanup_close_ int fd = open(seed, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0644);
+                _cleanup_close_ int fd = xopenat_full(AT_FDCWD, seed, O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW, 0, 0644);
 
                 ASSERT_GE(fd, 0);
         }

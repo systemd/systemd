@@ -87,3 +87,14 @@ const char *entry_line(const char *text, const char *prefix);
                         return;                                                             \
                 }                                                                           \
         } while (false)
+
+/* Skips the calling test when run as root: root (CAP_DAC_OVERRIDE) walks through the
+ * directory permission seals that several tests strip to provoke an EACCES. */
+#define NON_ROOT_REQUIRED()                                                             \
+        do {                                                                            \
+                if (geteuid() == 0) {                                                   \
+                        log_notice("Skipping %s(): root bypasses the permission seal.", \
+                                   __FUNCTION__);                                       \
+                        return;                                                         \
+                }                                                                       \
+        } while (false)

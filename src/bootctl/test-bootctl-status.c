@@ -40,22 +40,16 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "sd-json.h"
 
 #include "alloc-util.h"
-#include "boot-entry.h"
 #include "bootctl-status.h"
-#include "bootctl-util.h"
 #include "bootctl.h"
-#include "bootspec-util.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "find-esp.h"
-#include "id128-util.h"
 #include "log.h"
-#include "pager.h"
 #include "path-util.h"
+#include "sd-id128.h"
 #include "string-util.h"
 #include "test-bootctl-support.h"
 #include "tests.h"
@@ -121,7 +115,7 @@ static int stdout_capture_begin(void) {
                 return -errno;
 
         fflush(stdout);
-        cap_wd = dup(STDOUT_FILENO);
+        cap_wd = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);
         if (cap_wd < 0) {
                 int e = errno;
                 safe_close_pair(p);
@@ -225,6 +219,8 @@ TEST(print_esp_path_ok) {
 TEST(print_esp_path_eaccess) {
         _cleanup_(sandbox_unlink) Sandbox sb = {};
         _cleanup_free_ char *esp = NULL, *root = NULL;
+
+        NON_ROOT_REQUIRED();
 
         args_reset();
         sandbox_init(&sb);
@@ -454,6 +450,8 @@ TEST(status_xbootldr_section) {
 TEST(status_esp_read_denied) {
         _cleanup_(sandbox_unlink) Sandbox sb = {};
         _cleanup_free_ char *esp = NULL, *captured = NULL;
+
+        NON_ROOT_REQUIRED();
 
         args_reset();
         sandbox_init(&sb);

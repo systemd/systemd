@@ -20,25 +20,18 @@
 #include <unistd.h>
 
 #include "alloc-util.h"
-#include "boot-entry.h"
 #include "bootctl-cleanup.h"
 #include "bootctl-uki.h"
 #include "bootctl-unlink.h"
 #include "bootctl.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
-#include "find-esp.h"
 #include "fs-util.h"
-#include "id128-util.h"
-#include "io-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "path-util.h"
 #include "rm-rf.h"
-#include "stat-util.h"
 #include "string-util.h"
-#include "strv.h"
 #include "test-bootctl-support.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -153,9 +146,9 @@ static int run_kernel_verb_captured(kernel_verb_fn_t fn, const char *path, char 
         sink_file = path_join(sink_root, "out");
         ASSERT_NOT_NULL(sink_file);
 
-        orig = dup(STDOUT_FILENO);
+        orig = fcntl(STDOUT_FILENO, F_DUPFD_CLOEXEC, 0);
         ASSERT_GE(orig, 0);
-        sink = open(sink_file, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0644);
+        sink = xopenat_full(AT_FDCWD, sink_file, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0, 0644);
         ASSERT_GE(sink, 0);
         ASSERT_EQ(dup2(sink, STDOUT_FILENO), STDOUT_FILENO);
 

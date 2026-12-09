@@ -22,7 +22,7 @@
 #include "crypto-util.h"
 #include "fd-util.h"
 #include "find-esp.h"
-#include "id128-util.h"
+#include "fs-util.h"
 #include "io-util.h"
 #include "log.h"
 #include "macro.h"
@@ -312,9 +312,9 @@ int write_dummy_kernel(const char *path, uint16_t e_machine) {
         assert(sizeof(Elf64_Ehdr) == 64);
         assert(sizeof(Elf64_Phdr) == 56);
 
-        fd = open(path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0644);
+        fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0, 0644);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         memset(img, 0, sizeof img);
         memcpy(img, ELFMAG, SELFMAG);
@@ -417,9 +417,9 @@ static int factory_run_ukify(
         pid_t pid;
         int status;
 
-        devnull = open("/dev/null", O_RDWR|O_CLOEXEC);
+        devnull = xopenat(AT_FDCWD, "/dev/null", O_RDWR|O_CLOEXEC);
         if (devnull < 0)
-                return -errno;
+                return devnull;
 
         pid = fork();
         if (pid < 0)
@@ -519,9 +519,9 @@ int factory_write_uki(const char *path) {
         if (factory_ensure() < 0)
                 return -ENOENT;
 
-        _cleanup_close_ int fd = open(path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0644);
+        _cleanup_close_ int fd = xopenat_full(AT_FDCWD, path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0, 0644);
         if (fd < 0)
-                return -errno;
+                return fd;
         return loop_write(fd, factory.buffer, factory.size);
 }
 
