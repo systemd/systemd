@@ -970,6 +970,56 @@ ref_scenario_responder_wildcard_query() {
         "sec=an name=$REF_PUB_INSTANCE.$REF_PUB_SERVICE.local type=16" || { cat "$q_log" >&2; return 1; }
 }
 
+ref_scenario_responder_shared_record_refresh() {
+    : "A shared record another responder says goodbye to is announced again within a second (RFC 6762 sections 6.6 and 10.1)"
+    local q_log="$REF_TMPDIR/refresh.query" a_log="$REF_TMPDIR/refresh.announce"
+    local enum_name="_services._dns-sd._udp.local" answer ttl delay
+
+    ref_ensure_pub_service || return 2
+
+    # Positive control: resolved publishes the record to begin with -- the type enumeration PTR
+    # of its own service, a shared record every responder offering the type also publishes --
+    # and answers on this link. Its answer carries the TTL resolved gives the record, which an
+    # announcement of it has to carry as well.
+    ref_get_reply "$q_log" "$enum_name" \
+        "R qr=1 dst=[^ ]+ sec=an name=$enum_name type=12 ttl=[1-9][0-9]* flush=0 ptr=$REF_PUB_SERVICE\.local" \
+        --duration 3 || return 2
+    answer="$(grep -m1 -E "R qr=1 dst=[^ ]+ sec=an name=$enum_name type=12 ttl=[1-9][0-9]* flush=0 ptr=$REF_PUB_SERVICE\.local" "$q_log")"
+    ttl="${answer##* ttl=}"
+    ttl="${ttl%% *}"
+    # Section 6 lets a responder wait a second between multicasts of a record, and that answer
+    # was one.
+    sleep 1
+
+    # Another responder that offered the same type leaves, and says goodbye to the PTR both of
+    # them published. Queriers delete it a second later (section 10.1), unless a responder that
+    # still publishes it announces it again in time: section 6.6 requires that of a responder
+    # that sees its own record sent with less than half its TTL, and section 10.1 keeps the
+    # record for that second so that it can.
+    ip netns exec "$REF_NS" python3 "$REF_PEER_PY" announce --iface "$REF_IF1_PEER" \
+        --name "$enum_name" --target "$REF_PUB_SERVICE.local" --ttl 0 --duration 3 >"$a_log" 2>&1 || return 2
+    ref_capture_fully_decoded "$a_log" || return 2
+    # The goodbye itself, looped back: it went out, and the capture saw it.
+    grep -E "R qr=1 dst=224\.0\.0\.251 sec=an name=$enum_name type=12 ttl=0 flush=0 ptr=$REF_PUB_SERVICE\.local" \
+        >/dev/null "$a_log" || { cat "$a_log" >&2; return 2; }
+
+    # Scored: the record multicast again, as an answer with resolved's own TTL, within that
+    # second. Later, the queriers have deleted it already.
+    delay="$(awk -v rec="sec=an name=$enum_name type=12 ttl=$ttl flush=0 ptr=$REF_PUB_SERVICE.local" \
+        '/ ANNOUNCE name=/ { t = $1 }
+         / R qr=1 dst=224\.0\.0\.251 / && index($0, rec) && t != "" { printf "%d\n", ($1 - t) * 1000; exit }' "$a_log")"
+    if [[ -z "$delay" ]]; then
+        echo >&2 "the record was not announced again after the goodbye"
+        cat "$a_log" >&2
+        return 1
+    fi
+    if [[ "$delay" -gt 1000 ]]; then
+        echo >&2 "the record was announced again only after ${delay}ms"
+        cat "$a_log" >&2
+        return 1
+    fi
+}
+
 ref_scenario_responder_legacy_unicast() {
     : "Legacy queries from an ephemeral port get unicast replies (RFC 6762 section 6.7)"
     local q_log="$REF_TMPDIR/legacy.query"
@@ -1867,6 +1917,7 @@ run_conformance_scorecard() {
         multiquestion_response_delay        # 6762 section 6.3
         responder_aggregation               # 6762 sections 6.3 and 6.4
         responder_wildcard_query            # 6762 section 6.5
+        responder_shared_record_refresh     # 6762 sections 6.6 and 10.1
         responder_legacy_unicast            # 6762 section 6.7
         responder_legacy_ttl_cap            # 6762 section 6.7
         legacy_question_echo                # 6762 section 6.7

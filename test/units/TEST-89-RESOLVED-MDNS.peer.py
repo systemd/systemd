@@ -52,6 +52,12 @@ conformance scorecard testcase:
            7.2 continuation -- the inline known answer stays in the first
            packet, the way a querier that ran out of room would send them.
 
+  announce Send one unsolicited response carrying a single shared PTR
+           record, --name pointing at --target with --ttl (zero being a
+           goodbye, section 10.1), as another responder publishing the same
+           record would, then capture like listen for --duration. The send
+           is logged as an ANNOUNCE line, which delays are measured from.
+
 Known-answer suppression (section 7.1) is deliberately not implemented in
 publish mode: re-answering maintenance queries merely refreshes the cache of
 the device under test, which is what the "service stays alive" scenarios want.
@@ -542,6 +548,22 @@ def query(args):
     capture(sock, args.duration)
 
 
+def announce(args):
+    sock = open_socket(args.iface)
+    record = make_record(
+        tuple(args.name.split('.')),
+        TYPE_PTR,
+        args.ttl,
+        encode_name(tuple(args.target.split('.'))),
+        flush=False,
+    )
+    log(f'LISTENING iface={args.iface}')
+    sock.sendto(make_response([record]), (MDNS_GROUP, MDNS_PORT))
+    # Logged right after the send: the delay of a responder's reaction is measured from here.
+    log(f'ANNOUNCE name={loggable(args.name)} ptr={loggable(args.target)} ttl={args.ttl}')
+    capture(sock, args.duration)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest='mode', required=True)
@@ -616,6 +638,15 @@ def main():
     query_parser.add_argument('--repeat', type=int, default=1, help='send the query this many times')
     query_parser.add_argument('--interval', type=float, default=1.0, help='seconds between repeated queries')
 
+    announce_parser = subparsers.add_parser('announce')
+    announce_parser.add_argument('--iface', required=True)
+    announce_parser.add_argument('--name', required=True, help='owner name of the PTR record')
+    announce_parser.add_argument('--target', required=True, help='name the PTR record points at')
+    announce_parser.add_argument(
+        '--ttl', type=int, required=True, help='0 = a goodbye (RFC 6762 section 10.1)'
+    )
+    announce_parser.add_argument('--duration', type=float, default=3)
+
     args = parser.parse_args()
     if args.mode == 'query' and args.compress_witness and args.witness_qname != args.qname:
         parser.error('--compress-witness needs --witness-qname to equal --qname')
@@ -626,6 +657,7 @@ def main():
         'publish': lambda: Publisher(args).run(),
         'listen': lambda: listen(args),
         'query': lambda: query(args),
+        'announce': lambda: announce(args),
     }[args.mode]()
     return 0
 
