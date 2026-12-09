@@ -23,6 +23,8 @@
 
 typedef enum TestFamily {
         TEST_AVG10,
+        TEST_AVG60,
+        TEST_AVG300,
         TEST_STALL_SECONDS,
         _TEST_FAMILY_MAX,
 } TestFamily;
@@ -31,6 +33,16 @@ static const MetricFamily test_metric_family_table[_TEST_FAMILY_MAX] = {
         [TEST_AVG10] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg10",
                 "Test: pressure stall percentage over the last 10s",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [TEST_AVG60] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg60",
+                "Test: pressure stall percentage over the last 60s",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [TEST_AVG300] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg300",
+                "Test: pressure stall percentage over the last 300s",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [TEST_STALL_SECONDS] = {
@@ -107,6 +119,10 @@ static int reply_pressure(sd_varlink *link, sd_json_variant *parameters, const c
         TestFamily family;
         if (streq(name, METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg10"))
                 family = TEST_AVG10;
+        else if (streq(name, METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg60"))
+                family = TEST_AVG60;
+        else if (streq(name, METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg300"))
+                family = TEST_AVG300;
         else {
                 ASSERT_STREQ(name, METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureStallSeconds");
                 family = TEST_STALL_SECONDS;
@@ -115,8 +131,13 @@ static int reply_pressure(sd_varlink *link, sd_json_variant *parameters, const c
         sd_json_variant *value = sd_json_variant_by_key(parameters, "value");
         ASSERT_TRUE(sd_json_variant_is_number(value));
         /* Nonzero, exactly representable values catch missing conversion and the wrong divisor. */
-        double expected = family == TEST_AVG10 ? (type == PRESSURE_TYPE_SOME ? 12.5 : 6.25) :
-                                                 (type == PRESSURE_TYPE_SOME ? 1.25 : 0.5);
+        static const double expected_values[_TEST_FAMILY_MAX][_PRESSURE_TYPE_MAX] = {
+                [TEST_AVG10]         = { [PRESSURE_TYPE_SOME] = 12.5, [PRESSURE_TYPE_FULL] = 6.25 },
+                [TEST_AVG60]         = { [PRESSURE_TYPE_SOME] = 1.0,  [PRESSURE_TYPE_FULL] = 0.5  },
+                [TEST_AVG300]        = { [PRESSURE_TYPE_SOME] = 2.0,  [PRESSURE_TYPE_FULL] = 1.0  },
+                [TEST_STALL_SECONDS] = { [PRESSURE_TYPE_SOME] = 1.25, [PRESSURE_TYPE_FULL] = 0.5  },
+        };
+        double expected = expected_values[family][type];
         ASSERT_TRUE(fabs(sd_json_variant_real(value) - expected) < 1e-9);
         data->counts[resource][type][family]++;
 
@@ -198,5 +219,6 @@ TEST(pressure_large_scrape) {
         /* Many more replies than fit the Varlink output buffer */
         run_pressure_test(10000, TEST_FILES_COMPLETE);
 }
+
 
 DEFINE_TEST_MAIN(LOG_INFO);

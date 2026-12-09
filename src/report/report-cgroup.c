@@ -31,276 +31,97 @@ COMMAND(
 
 const sd_varlink_server_flags_t report_server_flags = SD_VARLINK_SERVER_INHERIT_USERDATA;
 
-typedef enum CGroupMetricFamily {
-        CGROUP_CPU_USAGE,
-        CGROUP_IO_READ_BYTES,
-        CGROUP_IO_READ_OPERATIONS,
-        CGROUP_MEMORY_USAGE,
-        CGROUP_PRESSURE_AVG10,
-        CGROUP_PRESSURE_STALL_SECONDS,
-        CGROUP_TASKS_CURRENT,
-        _CGROUP_METRIC_FAMILY_MAX,
-} CGroupMetricFamily;
+int send_cgroup_attribute(
+                const MetricFamily *mf,
+                sd_varlink *link,
+                const char *path,
+                const char *unit,
+                const char *attribute,
+                const char *type) {
 
-assert_cc(CGROUP_CPU_USAGE == 0);
-assert_cc(CGROUP_IO_READ_OPERATIONS == CGROUP_IO_READ_BYTES + 1);
-assert_cc(CGROUP_PRESSURE_STALL_SECONDS == CGROUP_PRESSURE_AVG10 + 1);
-
-/* Parse cpu.stat for a cgroup once, extracting usage_usec, user_usec and system_usec
- * in a single read so each scrape only opens the file once per cgroup. */
-static int cpu_stat_parse(const char *cgroup_path, uint64_t ret[static 3]) {
-        char* strings[3] = {};
-        CLEANUP_ELEMENTS(strings, free_many_charp);
-        uint64_t values[3];
+        uint64_t v;
         int r;
+        _cleanup_ (sd_json_variant_unrefp) sd_json_variant *fields = NULL;
 
-        assert(cgroup_path);
+        r = cg_get_attribute_as_uint64(path, attribute, &v);
+        if (r < 0) {
+                if (r != -ENODATA)
+                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, attribute);
+                return 0; /* missing field: just don't send it */
+        }
 
-        r = cg_get_keyed_attribute(
-                        cgroup_path,
-                        "cpu.stat",
-                        STRV_MAKE("usage_usec", "user_usec", "system_usec"),
-                        strings);
-        if (r < 0)
-                return r;
-
-        for (unsigned i = 0; i < 3; i++) {
-                r = safe_atou64(strings[i], &values[i]);
+        if (type) {
+                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", type));
                 if (r < 0)
                         return r;
         }
 
-        for (unsigned i = 0; i < 3; i++)
-                ret[i] = values[i] * NSEC_PER_USEC;
-        return 0;
+        return metric_build_send_unsigned(mf, link, unit, v, fields);
 }
 
-static int cpu_usage_send(
+int send_cgroup_keyed_attribute(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *path,
-                const char *unit) {
+                const char *unit,
+                const char *attribute,
+                const CGroupKeyedMetric *map,
+                size_t n_map) {
 
-        static const char* const types[] = { "total", "user", "system" };
-        uint64_t values[3];
-        int r;
+        char **keys, **values;
+        size_t n_values = n_map;
+        int n = 0, r;
 
-        assert(mf && mf->name);
+        assert(mf);
         assert(link);
         assert(path);
         assert(unit);
+        assert(attribute);
+        assert(map || n_map == 0);
 
-        r = cpu_stat_parse(path, values);
+        keys = newa0(char*, n_map + 1);
+        values = newa0(char*, n_map);
+        CLEANUP_ARRAY(values, n_values, free_many_charp);
+
+        for (size_t i = 0; i < n_map; i++)
+                keys[i] = (char*) map[i].key;
+
+        r = cg_get_keyed_attribute_graceful(path, attribute, keys, values);
         if (r < 0) {
+                /* Not every cgroup has every file (e.g. the root cgroup, or older kernels) */
                 if (r != -ENOENT)
-                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, "cpu.stat");
+                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, attribute);
                 return 0;
         }
 
-        for (unsigned i = 0; i < 3; i++) {
+        for (size_t i = 0; i < n_map; i++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *fields = NULL;
+                uint64_t v, scale = MAX(map[i].scale, UINT64_C(1));
 
-                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", types[i]));
-                if (r < 0)
-                        return r;
-
-                r = metric_build_send_unsigned(mf, link, unit, values[i], fields);
-                if (r < 0)
-                        return r;
-        }
-
-        return 0;
-}
-
-/* Parse io.stat for a cgroup once, summing both rbytes= and rios= fields in a
- * single pass to avoid reading the file twice. */
-static int io_stat_parse(const char *cgroup_path, uint64_t ret[static 2]) {
-        _cleanup_free_ char *path = NULL;
-        uint64_t rbytes = 0, rios = 0;
-        int r;
-
-        assert(ret);
-
-        r = cg_get_path(cgroup_path, "io.stat", &path);
-        if (r < 0)
-                return r;
-
-        _cleanup_fclose_ FILE *f = fopen(path, "re");
-        if (!f)
-                return errno_or_else(EIO);
-
-        for (;;) {
-                _cleanup_free_ char *line = NULL;
-                const char *p;
-
-                r = read_line(f, LONG_LINE_MAX, &line);
-                if (r < 0)
-                        return r;
-                if (r == 0)
-                        break;
-
-                p = line;
-                p += strcspn(p, WHITESPACE);
-                p += strspn(p, WHITESPACE);
-
-                for (;;) {
-                        _cleanup_free_ char *word = NULL;
-
-                        r = extract_first_word(&p, &word, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
-                        if (r < 0)
-                                return r;
-                        if (r == 0)
-                                break;
-
-                        const char *v;
-                        uint64_t val;
-
-                        v = startswith(word, "rbytes=");
-                        if (v && safe_atou64(v, &val) >= 0) {
-                                rbytes += val;
-                                continue;
-                        }
-
-                        v = startswith(word, "rios=");
-                        if (v && safe_atou64(v, &val) >= 0)
-                                rios += val;
-                }
-        }
-
-        ret[0] = rbytes;
-        ret[1] = rios;
-        return 0;
-}
-
-static int io_read_send(
-                const MetricFamily mf[static 2],
-                sd_varlink *link,
-                const char *path,
-                const char *unit) {
-
-        uint64_t values[2];
-        int r;
-
-        assert(mf && mf[0].name && mf[1].name);
-        assert(link);
-        assert(path);
-        assert(unit);
-
-        r = io_stat_parse(path, values);
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, "io.stat");
-                return 0;
-        }
-
-        for (unsigned i = 0; i < 2; i++) {
-                r = metric_build_send_unsigned(mf + i, link, unit, values[i], /* fields= */ NULL);
-                if (r < 0)
-                        return r;
-        }
-
-        return 0;
-}
-
-static int memory_usage_send(
-                const MetricFamily *mf,
-                sd_varlink *link,
-                const char *path,
-                const char *unit) {
-
-        static const char* const types[] = { "current", "available", "peak" };
-        bool bad[ELEMENTSOF(types)] = {};
-        uint64_t current = 0, limit = UINT64_MAX, peak = 0;
-        int r;
-
-        assert(mf && mf->name);
-        assert(link);
-        assert(path);
-        assert(unit);
-
-        r = cg_get_attribute_as_uint64(path, "memory.current", &current);
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, "memory.current");
-
-                bad[0] = bad[1] = true;
-
-        } else {
-                /* Walk up the cgroup tree to find the tightest memory limit */
-                _cleanup_free_ char *path_buf = strdup(path);
-                if (!path_buf)
-                        return log_oom();
-
-                for (char *p = path_buf;;) {
-                        uint64_t high, max;
-
-                        r = cg_get_attribute_as_uint64(p, "memory.max", &max);
-                        if (r >= 0 && max < limit)
-                                limit = max;
-
-                        r = cg_get_attribute_as_uint64(p, "memory.high", &high);
-                        if (r >= 0 && high < limit)
-                                limit = high;
-
-                        /* Move to parent */
-                        const char *e;
-                        r = path_find_last_component(p, /* accept_dot_dot= */ false, &e, /* ret= */ NULL);
-                        if (r <= 0)
-                                break;
-                        p[e - p] = '\0';
-                }
-
-                if (limit == UINT64_MAX || limit <= current)
-                        bad[1] = true;
-        }
-
-        r = cg_get_attribute_as_uint64(path, "memory.peak", &peak);
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, "memory.peak");
-                bad[2] = true;
-        }
-
-        uint64_t values[] = { current, limit - current, peak };
-        for (unsigned i = 0; i < ELEMENTSOF(values); i++) {
-                if (bad[i])
+                if (!values[i]) /* Key not present in this kernel. That's fine, just skip it. */
                         continue;
 
-                _cleanup_(sd_json_variant_unrefp) sd_json_variant *fields = NULL;
-                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", types[i]));
+                r = safe_atou64(values[i], &v);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to parse '%s' in %s/%s, ignoring: %m", map[i].key, path, attribute);
+                        continue;
+                }
+                if (v > UINT64_MAX / scale) {
+                        log_debug("Value of '%s' in %s/%s is out of range, ignoring.", map[i].key, path, attribute);
+                        continue;
+                }
+
+                r = sd_json_buildo(&fields, SD_JSON_BUILD_PAIR_STRING("type", map[i].type ?: map[i].key));
                 if (r < 0)
                         return r;
 
-                r = metric_build_send_unsigned(mf, link, unit, values[i], fields);
+                r = metric_build_send_unsigned(mf + map[i].family, link, unit, v * scale, fields);
                 if (r < 0)
                         return r;
+                n++;
         }
 
-        return 0;
-}
-
-static int tasks_current_send(
-                const MetricFamily *mf,
-                sd_varlink *link,
-                const char *path,
-                const char *unit) {
-
-        uint64_t val;
-        int r;
-
-        assert(mf && mf->name);
-        assert(link);
-        assert(path);
-        assert(unit);
-
-        r = cg_get_attribute_as_uint64(path, "pids.current", &val);
-        if (r < 0) {
-                if (r != -ENOENT)
-                        log_debug_errno(r, "Failed to read %s/%s, ignoring: %m", path, "pids.current");
-                return 0;
-        }
-
-        return metric_build_send_unsigned(mf, link, unit, val, /* fields= */ NULL);
+        return n;
 }
 
 static int walk_cgroups(
@@ -317,19 +138,19 @@ static int walk_cgroups(
         _cleanup_free_ char *unit = NULL;
         r = cg_path_get_unit(path, &unit);
         if (r >= 0) {
-                r = cpu_usage_send(mf + CGROUP_CPU_USAGE, link, path, unit);
+                r = report_cgroup_cpu_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = io_read_send(mf + CGROUP_IO_READ_BYTES, link, path, unit);
+                r = report_cgroup_io_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = memory_usage_send(mf + CGROUP_MEMORY_USAGE, link, path, unit);
+                r = report_cgroup_memory_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
-                r = tasks_current_send(mf + CGROUP_TASKS_CURRENT, link, path, unit);
+                r = report_cgroup_tasks_send(mf, link, path, unit);
                 if (r < 0)
                         return r;
 
@@ -395,7 +216,7 @@ static int cgroup_stats_send(
         assert(mf);
         for (size_t i = 0; i < _CGROUP_METRIC_FAMILY_MAX; i++) {
                 assert(mf[i].name);
-                assert((mf[i].generate != NULL) == (i == CGROUP_CPU_USAGE));
+                assert((mf[i].generate != NULL) == (i == CGROUP_CPU_BANDWIDTH_STATS));
         }
         assert(link);
         assert(!userdata);
@@ -405,30 +226,110 @@ static int cgroup_stats_send(
 
 static const MetricFamily cgroup_metric_family_table[] = {
         /* Keep metrics ordered alphabetically */
+        [CGROUP_CPU_BANDWIDTH_STATS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "CpuBandwidthStats",
+                "Per unit metric: CFS bandwidth stats in nanoseconds (type=throttled|burst|throttled_local)",
+                METRIC_FAMILY_TYPE_COUNTER,
+                .generate = cgroup_stats_send,
+        },
+        [CGROUP_CPU_BANDWIDTH_STATS_PERIODS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "CpuBandwidthStatsPeriods",
+                "Per unit metric: CFS bandwidth stats in periods (type=nr_periods|nr_throttled|nr_bursts)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_CPU_MAX] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "CpuMax",
+                "Per unit metric: CPU bandwidth limit in nanoseconds, quota is UINT64_MAX if unlimited (type=quota|period|burst)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
         [CGROUP_CPU_USAGE] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "CpuUsage",
                 "Per unit metric: CPU usage in nanoseconds (type=total|user|system)",
                 METRIC_FAMILY_TYPE_COUNTER,
-                .generate = cgroup_stats_send,
         },
-        [CGROUP_IO_READ_BYTES] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOReadBytes",
-                "Per unit metric: IO bytes read",
+        [CGROUP_CPU_WEIGHT] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "CpuWeight",
+                "Per unit metric: CPU weight",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_IO_BYTES] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOBytes",
+                "Per unit metric: Total bytes of I/O by operation type. (type=read|write|discard).",
                 METRIC_FAMILY_TYPE_COUNTER,
         },
-        [CGROUP_IO_READ_OPERATIONS] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOReadOperations",
-                "Per unit metric: IO read operations",
+        [CGROUP_IO_OPERATIONS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOOperations",
+                "Per unit metric: Total I/O operations by operation type. (type=read|write|discard).",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_IO_PER_DEVICE_BYTES] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceBytes",
+                "Per unit metric: IO bytes per device (device=MAJ:MIN, deviceNode=/dev/..., type=read|write|discard)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_IO_PER_DEVICE_MAX_BYTES_PER_SEC] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceMaxBytesPerSec",
+                "Per unit metric: IO bandwidth limit in bytes per second per device, UINT64_MAX if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_IO_PER_DEVICE_MAX_OPERATIONS_PER_SEC] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceMaxOperationsPerSec",
+                "Per unit metric: IO operations per second limit per device, UINT64_MAX if unlimited (device=MAJ:MIN, deviceNode=/dev/..., type=read|write)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_IO_PER_DEVICE_OPERATIONS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceOperations",
+                "Per unit metric: IO operations per device (device=MAJ:MIN, deviceNode=/dev/..., type=read|write|discard)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_IO_PER_DEVICE_WEIGHT] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceWeight",
+                "Per unit metric: IO weight per device (device=MAJ:MIN, deviceNode=/dev/...; no device field for the default weight)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_MEMORY_EVENTS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryEvents",
+                "Per unit metric: memory events (type=low|high|max|oom|oom_kill|oom_group_kill|sock_throttled|swap_high|swap_max|swap_fail)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_MEMORY_EVENTS_LOCAL] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryEventsLocal",
+                "Per unit metric: local memory events (type=low|high|max|oom|oom_kill|oom_group_kill|sock_throttled)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_MEMORY_LIMIT] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryLimit",
+                "Per unit metric: memory limit in bytes, UINT64_MAX if unlimited (type=min|low|high|max|swap_high|swap_max|zswap_max|effective)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_MEMORY_STAT_BYTES] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryStatBytes",
+                "Per unit metric: memory stat usage values in bytes. Types are memory usage fields from memory.stat.",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_MEMORY_STAT_EVENTS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryStatEvents",
+                "Per unit metric: memory stat event counters. Types are event count fields from memory.stat.",
                 METRIC_FAMILY_TYPE_COUNTER,
         },
         [CGROUP_MEMORY_USAGE] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryUsage",
-                "Per unit metric: memory usage in bytes",
+                "Per unit metric: memory usage in bytes (type=current|available|peak|swap_current|swap_peak|zswap_current)",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_PRESSURE_AVG10] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg10",
                 "Per unit metric: pressure stall percentage over the last 10s (resource=cpu|memory|io, type=some|full)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_PRESSURE_AVG60] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg60",
+                "Per unit metric: pressure stall percentage over the last 60s (resource=cpu|memory|io, type=some|full)",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_PRESSURE_AVG300] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "PressureAvg300",
+                "Per unit metric: pressure stall percentage over the last 300s (resource=cpu|memory|io, type=some|full)",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_PRESSURE_STALL_SECONDS] = {
@@ -439,6 +340,21 @@ static const MetricFamily cgroup_metric_family_table[] = {
         [CGROUP_TASKS_CURRENT] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "TasksCurrent",
                 "Per unit metric: current number of tasks",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_TASKS_EVENTS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "TasksEvents",
+                "Per unit metric: pid limit events (type=max|max_local)",
+                METRIC_FAMILY_TYPE_COUNTER,
+        },
+        [CGROUP_TASKS_MAX] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "TasksMax",
+                "Per unit metric: maximum number of tasks, UINT64_MAX if unlimited",
+                METRIC_FAMILY_TYPE_GAUGE,
+        },
+        [CGROUP_TASKS_PEAK] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "TasksPeak",
+                "Per unit metric: peak number of tasks",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [_CGROUP_METRIC_FAMILY_MAX] = {}
