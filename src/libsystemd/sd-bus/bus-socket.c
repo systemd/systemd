@@ -128,6 +128,17 @@ bool bus_socket_auth_needs_write(sd_bus *b) {
         return false;
 }
 
+static void bus_socket_refuse_fds_unless_negotiated(sd_bus *b) {
+        assert(b);
+
+        /* The peer won't send fds, as fd passing was not negotiated. Make the kernel refuse them. Errors are
+         * ignored, as the input fd might not be an AF_UNIX socket, or the kernel might not support
+         * SO_PASSRIGHTS. */
+
+        if (!b->can_fds)
+                (void) setsockopt_int(b->input_fd, SOL_SOCKET, SO_PASSRIGHTS, false);
+}
+
 static int bus_socket_auth_verify_client(sd_bus *b) {
         char *l, *lines[4] = {};
         sd_id128_t peer;
@@ -227,6 +238,8 @@ static int bus_socket_auth_verify_client(sd_bus *b) {
 
         b->rbuffer_size -= (lines[i] - (char*) b->rbuffer);
         memmove(b->rbuffer, lines[i], b->rbuffer_size);
+
+        bus_socket_refuse_fds_unless_negotiated(b);
 
         r = bus_start_running(b);
         if (r < 0)
@@ -445,6 +458,7 @@ static int bus_socket_auth_verify_server(sd_bus *b) {
 
                                 b->rbuffer_size -= (e + 2 - (char*) b->rbuffer);
                                 memmove(b->rbuffer, e + 2, b->rbuffer_size);
+                                bus_socket_refuse_fds_unless_negotiated(b);
                                 return bus_start_running(b);
                         }
 
