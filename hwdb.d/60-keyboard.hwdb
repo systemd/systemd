@@ -1210,6 +1210,11 @@ evdev:atkbd:dmi:bvn*:bvr*:svnLENOVO:pn21SQ*:pvrThinkBook142-in-1G5IAU:*
  KEYBOARD_KEY_ae=!volumedown
  KEYBOARD_KEY_b0=!volumeup
 
+# Lenovo ThinkBook 14 2-in-1 G4 IML
+evdev:atkbd:dmi:*:svnLENOVO:pn21MX:pvrThinkBook142-in-1G4IML:*
+ KEYBOARD_KEY_ae=!volumedown
+ KEYBOARD_KEY_b0=!volumeup
+
 # Lenovo ThinkBook 16p G5 IRX
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO:pn21N5*:pvrThinkBook16pG5IRX:*
  KEYBOARD_KEY_a1=!calc
