@@ -56,8 +56,7 @@ testcase_cgroup() {
         PressureAvg10:gauge PressureAvg60:gauge PressureAvg300:gauge \
         PressureStallSeconds:counter CpuUsage:counter \
         MemoryUsage:gauge MemoryStatBytes:gauge MemoryStatEvents:counter \
-        IOReadBytes:counter IOWriteBytes:counter \
-        IOReadOperations:counter IOWriteOperations:counter; do
+        IOBytes:counter IOOperations:counter; do
         assert_metric_type_eq "$cgroup_describe" \
             "io.systemd.CGroup.${family_type%:*}" "${family_type#*:}"
     done
@@ -140,9 +139,11 @@ testcase_cgroup() {
 
     # Confirm I/O reporting works properly.
     if [[ -f "$test_cgroup/io.stat" ]]; then
-        for family in IOReadBytes IOWriteBytes IOReadOperations IOWriteOperations; do
-            assert_metric_value_is_number "$cgroup_metrics" \
-                "io.systemd.CGroup.$family" --object "$TEST_UNIT"
+        for family in IOBytes IOOperations; do
+            for type in read write discard; do
+                assert_metric_value_is_number "$cgroup_metrics" \
+                    "io.systemd.CGroup.$family" --object "$TEST_UNIT" --field type "$type"
+            done
         done
     fi
 

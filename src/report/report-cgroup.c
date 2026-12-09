@@ -252,14 +252,14 @@ static const MetricFamily cgroup_metric_family_table[] = {
                 "Per unit metric: CPU weight",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
-        [CGROUP_IO_DISCARD_BYTES] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IODiscardBytes",
-                "Per unit metric: Total IO bytes discarded",
+        [CGROUP_IO_BYTES] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOBytes",
+                "Per unit metric: Total bytes of I/O by operation type. (type=read|write|discard).",
                 METRIC_FAMILY_TYPE_COUNTER,
         },
-        [CGROUP_IO_DISCARD_OPERATIONS] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IODiscardOperations",
-                "Per unit metric: Total IO discard operations",
+        [CGROUP_IO_OPERATIONS] = {
+                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOOperations",
+                "Per unit metric: Total I/O operations by operation type. (type=read|write|discard).",
                 METRIC_FAMILY_TYPE_COUNTER,
         },
         [CGROUP_IO_PER_DEVICE_BYTES] = {
@@ -286,26 +286,6 @@ static const MetricFamily cgroup_metric_family_table[] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceWeight",
                 "Per unit metric: IO weight per device (device=MAJ:MIN, deviceNode=/dev/...; no device field for the default weight)",
                 METRIC_FAMILY_TYPE_GAUGE,
-        },
-        [CGROUP_IO_READ_BYTES] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOReadBytes",
-                "Per unit metric: Total IO bytes read",
-                METRIC_FAMILY_TYPE_COUNTER,
-        },
-        [CGROUP_IO_READ_OPERATIONS] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOReadOperations",
-                "Per unit metric: Total IO read operations",
-                METRIC_FAMILY_TYPE_COUNTER,
-        },
-        [CGROUP_IO_WRITE_BYTES] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOWriteBytes",
-                "Per unit metric: Total IO bytes written",
-                METRIC_FAMILY_TYPE_COUNTER,
-        },
-        [CGROUP_IO_WRITE_OPERATIONS] = {
-                METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOWriteOperations",
-                "Per unit metric: Total IO write operations",
-                METRIC_FAMILY_TYPE_COUNTER,
         },
         [CGROUP_MEMORY_EVENTS] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "MemoryEvents",

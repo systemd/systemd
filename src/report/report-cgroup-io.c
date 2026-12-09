@@ -26,7 +26,7 @@ static int io_device_node(dev_t devno, char **ret) {
 
         assert(ret);
 
-        /* The device node is only a human readable label, so failing to look it up is not fatal */
+        /* The device node is only a human readable label, it's okay if we fail to look it up. */
         r = sd_device_new_from_devnum(&dev, 'b', devno);
         if (r < 0) {
                 log_debug_errno(r, "Failed to get block device " DEVNUM_FORMAT_STR ", ignoring: %m",
@@ -147,12 +147,12 @@ static int io_stat_send(
                 CGroupMetricFamily per_device;
                 CGroupMetricFamily total;
         } map[] = {
-                { "rbytes=", "read",    CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_READ_BYTES         },
-                { "wbytes=", "write",   CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_WRITE_BYTES        },
-                { "dbytes=", "discard", CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_DISCARD_BYTES      },
-                { "rios=",   "read",    CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_READ_OPERATIONS    },
-                { "wios=",   "write",   CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_WRITE_OPERATIONS   },
-                { "dios=",   "discard", CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_DISCARD_OPERATIONS },
+                { "rbytes=", "read",    CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_BYTES      },
+                { "wbytes=", "write",   CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_BYTES      },
+                { "dbytes=", "discard", CGROUP_IO_PER_DEVICE_BYTES,      CGROUP_IO_BYTES      },
+                { "rios=",   "read",    CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_OPERATIONS },
+                { "wios=",   "write",   CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_OPERATIONS },
+                { "dios=",   "discard", CGROUP_IO_PER_DEVICE_OPERATIONS, CGROUP_IO_OPERATIONS },
         };
         _cleanup_fclose_ FILE *f = NULL;
         uint64_t totals[ELEMENTSOF(map)] = {};
@@ -212,11 +212,12 @@ static int io_stat_send(
                 }
         }
 
-        /* Per unit totals across all devices, without fields, like the original IOReadBytes and
-         * IOReadOperations. Sent whenever io.stat is readable, even if no device has done IO yet.
+        /* Per unit totals across all devices, labeled by operation type.
+         * Sent whenever io.stat is readable, even if no device has done IO yet.
          * Totals saturate at UINT64_MAX on overflow. */
         for (size_t i = 0; i < ELEMENTSOF(map); i++) {
-                r = metric_build_send_unsigned(mf + map[i].total, link, unit, totals[i], /* fields= */ NULL);
+                r = io_device_send(mf + map[i].total, link, unit,
+                                   /* device= */ NULL, /* node= */ NULL, map[i].type, totals[i]);
                 if (r < 0)
                         return r;
         }

@@ -311,12 +311,12 @@ TEST(io_metrics) {
                 DEVICE_METRIC("IOPerDeviceOperations", "read", "240:1", 4),
                 DEVICE_METRIC("IOPerDeviceOperations", "write", "240:1", 5),
                 DEVICE_METRIC("IOPerDeviceOperations", "discard", "240:1", 6),
-                METRIC("IOReadBytes", NULL, 500),
-                METRIC("IOWriteBytes", NULL, 700),
-                METRIC("IODiscardBytes", NULL, 900),
-                METRIC("IOReadOperations", NULL, 5),
-                METRIC("IOWriteOperations", NULL, 7),
-                METRIC("IODiscardOperations", NULL, 9),
+                METRIC("IOBytes", "read", 500),
+                METRIC("IOBytes", "write", 700),
+                METRIC("IOBytes", "discard", 900),
+                METRIC("IOOperations", "read", 5),
+                METRIC("IOOperations", "write", 7),
+                METRIC("IOOperations", "discard", 9),
                 DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "240:0", 1048576),
                 DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "240:0", CGROUP_LIMIT_MAX),
                 DEVICE_METRIC("IOPerDeviceMaxOperationsPerSec", "read", "240:0", CGROUP_LIMIT_MAX),
@@ -340,12 +340,12 @@ TEST(io_metrics) {
 TEST(io_empty) {
         _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
         ExpectedMetric expected[] = {
-                METRIC("IOReadBytes", NULL, 0),
-                METRIC("IOWriteBytes", NULL, 0),
-                METRIC("IODiscardBytes", NULL, 0),
-                METRIC("IOReadOperations", NULL, 0),
-                METRIC("IOWriteOperations", NULL, 0),
-                METRIC("IODiscardOperations", NULL, 0),
+                METRIC("IOBytes", "read", 0),
+                METRIC("IOBytes", "write", 0),
+                METRIC("IOBytes", "discard", 0),
+                METRIC("IOOperations", "read", 0),
+                METRIC("IOOperations", "write", 0),
+                METRIC("IOOperations", "discard", 0),
         };
 
         fixture_write(strjoina(path, "/test-metrics.service"), "io.stat", "");
@@ -375,12 +375,12 @@ TEST(io_total_overflow) {
                 DEVICE_METRIC("IOPerDeviceBytes", "write", "0:1", 6),
                 DEVICE_METRIC("IOPerDeviceBytes", "read", "0:2", 0),
                 DEVICE_METRIC("IOPerDeviceBytes", "write", "0:2", 7),
-                METRIC("IOWriteBytes", NULL, 18),
-                METRIC("IODiscardBytes", NULL, 0),
-                METRIC("IOReadOperations", NULL, 0),
-                METRIC("IOWriteOperations", NULL, 0),
-                METRIC("IODiscardOperations", NULL, 0),
-                METRIC("IOReadBytes", NULL, UINT64_MAX),
+                METRIC("IOBytes", "write", 18),
+                METRIC("IOBytes", "discard", 0),
+                METRIC("IOOperations", "read", 0),
+                METRIC("IOOperations", "write", 0),
+                METRIC("IOOperations", "discard", 0),
+                METRIC("IOBytes", "read", UINT64_MAX),
         };
 
         fixture_write(unit, "io.stat", "0:0 rbytes=18446744073709551614 wbytes=5\n"
