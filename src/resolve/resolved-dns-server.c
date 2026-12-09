@@ -1418,9 +1418,9 @@ int dns_server_is_accessible(DnsServer *s) {
         if (r < 0)
                 return r;
 
-        fd = socket(s->family, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(s->family, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         if (s->family == AF_INET6 && in_addr_is_link_local(AF_INET6, &s->address)) {
                 /* Connecting to ipv6 link-local requires binding to an interface. */
