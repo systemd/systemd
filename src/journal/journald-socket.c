@@ -37,9 +37,9 @@ static int manager_open_forward_socket(Manager *m) {
                 return log_debug_errno(SYNTHETIC_ERRNO(ESOCKTNOSUPPORT),
                                        "Unsupported socket type for forward socket: %d", family);
 
-        socket_fd = socket(family, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        socket_fd = xsocket(family, SOCK_STREAM, /* protocol= */ 0);
         if (socket_fd < 0)
-                return log_debug_errno(errno, "Failed to create forward socket, ignoring: %m");
+                return log_debug_errno(socket_fd, "Failed to create forward socket, ignoring: %m");
 
         if (connect(socket_fd, &addr->sockaddr.sa, addr->size) < 0)
                 return log_debug_errno(errno, "Failed to connect to remote address for forwarding, ignoring: %m");
