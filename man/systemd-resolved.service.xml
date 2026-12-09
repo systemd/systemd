@@ -150,6 +150,28 @@
   </refsect1>
 
   <refsect1>
+    <title>Resolution Hooks</title>
+
+    <para>Privileged local services may participate in name resolution by creating AF_UNIX Varlink sockets in
+    <filename>/run/systemd/resolve.hook/</filename>. Each socket must implement the
+    <literal>io.systemd.Resolve.Hook</literal> Varlink interface. Since a hook may provide or deny answers to
+    local lookups, only trusted services should register sockets in this directory.</para>
+
+    <para>For lookups not satisfied by static records or <filename>/etc/hosts</filename>,
+    <command>systemd-resolved</command> calls <literal>ResolveRecord()</literal> on matching hooks before
+    starting regular resolution via DNS, LLMNR, or MulticastDNS. A hook may return resource records and a DNS
+    response code, including an error code that ends the lookup. To let regular resolution continue, the hook
+    omits the <varname>rcode</varname> field. If a hook fails or times out, its reply is ignored; when no hook
+    provides a usable reply, regular resolution proceeds.</para>
+
+    <para>Hooks may implement <literal>QueryFilter()</literal> to limit the domains or number of labels for
+    which they receive requests. This filter is advisory, and hooks should handle requests that do not match
+    it.</para>
+
+    <xi:include href="version-info.xml" xpointer="v259"/>
+  </refsect1>
+
+  <refsect1>
     <title>Protocols and Routing</title>
 
     <para>The lookup requests that <filename>systemd-resolved.service</filename> receives are routed to the
