@@ -11,6 +11,10 @@
 /* The max TTL for stale data is set to 30 seconds. See RFC 8767, Section 6. */
 #define CACHE_STALE_TTL_MAX_USEC (30 * USEC_PER_SEC)
 
+/* We never keep any item longer than 2h in our cache unless StaleRetentionSec is greater than zero.
+ * Anything that derives a schedule from a cached record's lifetime has to apply the same cap. */
+#define CACHE_TTL_MAX_USEC (2 * USEC_PER_HOUR)
+
 typedef struct DnsCache {
         Hashmap *by_key;
         Prioq *by_expiry;
@@ -58,4 +62,6 @@ unsigned dns_cache_size(DnsCache *cache);
 
 int dns_cache_export_shared_to_packet(DnsCache *cache, DnsPacket *p, usec_t ts, unsigned max_rr);
 
-bool dns_cache_expiry_in_one_second(DnsCache *c, usec_t t);
+/* Earliest eviction time (DnsCacheItem.until) of any entry, USEC_INFINITY for an empty cache. With
+ * StaleRetentionSec= set, unicast DNS entries are evicted that much after their TTL expires. */
+usec_t dns_cache_next_expiry(DnsCache *c);

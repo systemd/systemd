@@ -36,6 +36,10 @@ typedef struct DnsZoneItem {
         LIST_FIELDS(DnsZoneItem, by_name);
 
         DnsTransaction *probe_transaction;
+
+        /* When the record last went out in an mDNS refresh (RFC 6762 section 6.6), which sends a record at
+         * most once a second, unless a member of its unique RRset is due. */
+        usec_t mdns_refreshed_usec;
 } DnsZoneItem;
 
 void dns_zone_flush(DnsZone *z);
@@ -60,3 +64,5 @@ void dns_zone_item_probe_stop(DnsZoneItem *i);
 void dns_zone_dump(DnsZone *zone, FILE *f);
 bool dns_zone_is_empty(DnsZone *zone);
 bool dns_zone_contains_name(DnsZone *z, const char *name);
+bool dns_zone_name_lost(const DnsZone *z, const char *name);
+bool dns_zone_ptr_target_established(const DnsZone *z, const char *name);
