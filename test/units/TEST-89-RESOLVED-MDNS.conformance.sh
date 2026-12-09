@@ -61,6 +61,7 @@ REF_PUB_DNSSD_FILE="/run/systemd/dnssd/refpub89.dnssd"
 REF_CONFLICT_DNSSD_FILE="/run/systemd/dnssd/refconflict.dnssd"
 REF_PROBE_DNSSD_FILE="/run/systemd/dnssd/refprobe.dnssd"
 REF_EST_DNSSD_FILE="/run/systemd/dnssd/refest.dnssd"
+REF_REFLECT_DNSSD_FILE="/run/systemd/dnssd/refreflect.dnssd"
 REF_PEER_PY="$(dirname "$0")/TEST-89-RESOLVED-MDNS.peer.py"
 # SD_RESOLVED_MDNS_IPV4|SD_RESOLVED_MDNS_IPV6|SD_RESOLVED_NO_ZONE|SD_RESOLVED_NO_STALE, i.e. what
 # the testcases in TEST-89-RESOLVED-MDNS.sh pass -- taken from the parent's export so the two
@@ -293,7 +294,8 @@ ref_teardown() {
     ip netns del "$REF_NS" 2>/dev/null || :
     ip link del "$REF_IF1" 2>/dev/null || :
     ip link del "$REF_IF2" 2>/dev/null || :
-    rm -f "$REF_PUB_DNSSD_FILE" "$REF_CONFLICT_DNSSD_FILE" "$REF_PROBE_DNSSD_FILE" "$REF_EST_DNSSD_FILE"
+    rm -f "$REF_PUB_DNSSD_FILE" "$REF_CONFLICT_DNSSD_FILE" "$REF_PROBE_DNSSD_FILE" "$REF_EST_DNSSD_FILE" \
+        "$REF_REFLECT_DNSSD_FILE"
     systemctl reload systemd-resolved.service 2>/dev/null || :
 
     rm -rf "$REF_TMPDIR"
@@ -1195,6 +1197,51 @@ ref_scenario_conflict_rename() {
         { cat "$listen_log" >&2; return 1; }
 }
 
+ref_scenario_probe_reflected_records() {
+    : "A probe answered with the prober's own records is no conflict (RFC 6762 sections 8.1 and 9)"
+    local reflect_log="$REF_TMPDIR/reflect.peer" file="$REF_REFLECT_DNSSD_FILE" instance
+
+    # shellcheck disable=SC2064
+    trap "trap - RETURN; rm -f $file; systemctl reload systemd-resolved.service 2>/dev/null || :" RETURN
+
+    # Section 8.1 has a prober give up its name on a conflicting response, and section 9 says
+    # what conflicts: "resource records with identical rdata are never considered inconsistent,
+    # even if they originate from different hosts". A host that repeats what it hears, such as
+    # a reflector bridging mDNS between networks, can answer a probe with the very records being
+    # probed for. That is no conflict, and the name must be kept. A fresh name, as dns_zone_put()
+    # keeps an identical record rather than probing for it again.
+    instance="RefReflect$RANDOM"
+    ref_write_dnssd_file "$file" "$instance" "$REF_PUB_SERVICE" 8011 || return 2
+
+    : >"$reflect_log"
+    ip netns exec "$REF_NS" python3 "$REF_PEER_PY" reflect --iface "$REF_IF1_PEER" \
+        --name "$instance.$REF_PUB_SERVICE.local" --duration 15 >>"$reflect_log" 2>&1 &
+    REF_LISTENER_PID=$!
+    ref_wait_line "$reflect_log" LISTENING 50 .2 || return 2
+    systemctl reload systemd-resolved.service || return 2
+    ref_wait_listener || return 2
+    ref_capture_fully_decoded "$reflect_log" || return 2
+
+    # Positive controls: resolved probed for the name, and the peer answered a probe with the
+    # records it proposed.
+    grep "Q name=$instance\.$REF_PUB_SERVICE\.local .*probe=1" >/dev/null "$reflect_log" ||
+        { cat "$reflect_log" >&2; return 2; }
+    grep "REFLECT name=$instance\.$REF_PUB_SERVICE\.local" >/dev/null "$reflect_log" ||
+        { cat "$reflect_log" >&2; return 2; }
+
+    # Kept, the name gets announced. The peer's own responses are not in the capture, so an
+    # SRV announcement under the probed name is resolved's.
+    if ! grep -E "R qr=1 dst=[^ ]+ sec=an name=$instance\.$REF_PUB_SERVICE\.local type=33 ttl=[1-9]" >/dev/null "$reflect_log"; then
+        if grep -E "Q name=[^ ]+\.$REF_PUB_SERVICE\.local .*probe=1" "$reflect_log" | grep -v "name=$instance\." >/dev/null; then
+            echo >&2 "the name was given up"
+        else
+            echo >&2 "the name was kept, but never announced"
+        fi
+        cat "$reflect_log" >&2
+        return 1
+    fi
+}
+
 ref_scenario_publisher_probe_announce() {
     : "resolved probes before announcing, and announces twice (RFC 6762 sections 8.1 and 8.3)"
     local listen_log="$REF_TMPDIR/pubannounce.listen" file="$REF_PROBE_DNSSD_FILE"
@@ -1936,6 +1983,10 @@ run_conformance_scorecard() {
         # on_mdns_packet() takes any response, whatever its source address and IP TTL.
         # #45324 implements the check.
         [querier_off_link_response]="TODO, MUST (RFC 6762 section 11): a unicast response from outside the link's subnets is accepted"
+        # dns_zone_item_notify() takes any answer to a probe as lost, without comparing
+        # its rdata. No requirement level: section 8.1 only says what to do on a conflict,
+        # and section 9 that identical records are none. #42485 compares them.
+        [probe_reflected_records]="TODO (RFC 6762 sections 8.1 and 9): a probe answered with the prober's own records is taken as lost"
     )
     # Ordered by the requirement each one checks: RFC 6762 by section, then
     # RFC 6763, then the ones whose only basis is a report. The scenarios do
@@ -1965,6 +2016,7 @@ run_conformance_scorecard() {
         known_answer_continuation           # 6762 section 7.2
         cross_host_question_suppression     # 6762 section 7.3
         conflict_rename                     # 6762 section 8.1
+        probe_reflected_records             # 6762 sections 8.1 and 9
         publisher_probe_announce            # 6762 sections 8.1 and 8.3
         goodbye_then_reannounce             # 6762 section 8.3
         conflict_established                # 6762 section 9
