@@ -1327,6 +1327,7 @@ static int socket_refuse_fds(int fd) {
         return r;
 }
 
+/* NOLINTBEGIN(bugprone-unsafe-functions) */
 int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
         _cleanup_close_ int fd = -EBADF;
         int r;
@@ -1382,6 +1383,7 @@ int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int
         ret[1] = TAKE_FD(pair[1]);
         return 0;
 }
+/* NOLINTEND(bugprone-unsafe-functions) */
 
 int socket_ioctl_fd(void) {
         int fd;
