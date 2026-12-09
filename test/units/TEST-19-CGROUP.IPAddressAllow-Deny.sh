@@ -6,11 +6,6 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-if [[ "$(get_cgroup_hierarchy)" != unified ]]; then
-    echo "Skipping $0 as we're not running with the unified cgroup hierarchy."
-    exit 77
-fi
-
 if systemd-detect-virt --container --quiet; then
     echo "Skipping $0 as we're running on container."
     exit 77

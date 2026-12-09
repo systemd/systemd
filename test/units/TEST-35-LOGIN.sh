@@ -499,8 +499,8 @@ check_session() (
         return 1
     fi
 
-    # cgroup v1: "1:name=systemd:/user.slice/..."; unified hierarchy: "0::/user.slice"
-    if ! grep -q -E '(name=systemd|^0:):.*session.*scope' /proc/"$leader_pid"/cgroup; then
+    # The cgroup looks like this: "0::/user.slice/…"
+    if ! grep -q -E '^0::.*session.*scope' /proc/"$leader_pid"/cgroup; then
         echo "FAIL: process $leader_pid is not in the session cgroup" >&2
         cat /proc/self/cgroup
         return 1
