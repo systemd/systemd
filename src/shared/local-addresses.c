@@ -627,9 +627,9 @@ int local_outbounds(
                 if (r < 0)
                         return r;
 
-                fd = socket(i->family, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                fd = xsocket(i->family, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
                 if (fd < 0)
-                        return -errno;
+                        return fd;
 
                 switch (i->family) {
 
