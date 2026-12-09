@@ -2416,8 +2416,8 @@ static bool unit_has_mask_disables_realized(
          * already removed. */
 
         return !crt->cgroup_path ||
-                (FLAGS_SET(crt->cgroup_realized_mask, target_mask & CGROUP_MASK_V1) &&
-                 FLAGS_SET(crt->cgroup_enabled_mask, enable_mask & CGROUP_MASK_V2));
+                (FLAGS_SET(target_mask, crt->cgroup_realized_mask & CGROUP_MASK_V1) &&
+                 FLAGS_SET(enable_mask, crt->cgroup_enabled_mask & CGROUP_MASK_V2));
 }
 
 static bool unit_has_mask_enables_realized(
