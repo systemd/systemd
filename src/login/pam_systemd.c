@@ -302,7 +302,7 @@ static int socket_from_display(const char *display) {
                 return r;
         sa_len = r;
 
-        fd = RET_NERRNO(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
                 return fd;
 
