@@ -389,7 +389,6 @@ typedef struct Manager {
         char *cgroup_root;
         CGroupMask cgroup_supported;
 
-        /* Notifications from cgroups, when the unified hierarchy is used is done via inotify. */
         int cgroup_inotify_fd;
         sd_event_source *cgroup_inotify_event_source;
 
