@@ -19,6 +19,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "set.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -72,9 +73,9 @@ static int setup_local_oomd_bus(sd_bus **ret_server, sd_bus **ret_client) {
         assert(ret_server);
         assert(ret_client);
 
-        r = socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair);
+        r = xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
         if (r < 0)
-                return -errno;
+                return r;
 
         r = sd_bus_new(&server);
         if (r < 0)
