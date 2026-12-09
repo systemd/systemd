@@ -12,6 +12,7 @@
 #include "fd-util.h"
 #include "lldp-neighbor.h"
 #include "lldp-network.h"
+#include "socket-util.h"
 #include "tests.h"
 
 #define TEST_LLDP_PORT "em1"
@@ -22,8 +23,9 @@ static int test_fd[2] = EBADF_PAIR;
 static int lldp_rx_handler_calls;
 
 int lldp_network_bind_raw_socket(int ifindex) {
-        if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd) < 0)
-                return -errno;
+        int r = xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd);
+        if (r < 0)
+                return r;
 
         return test_fd[0];
 }

@@ -9,6 +9,7 @@
 #include "dhcp6-internal.h"
 #include "fd-util.h"
 #include "fuzz.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static int test_dhcp_fd[2] = EBADF_PAIR;
@@ -18,7 +19,7 @@ int dhcp6_network_send_udp_socket(int s, const struct in6_addr *server_address, 
 }
 
 int dhcp6_network_bind_udp_socket(int index, const struct in6_addr *local_address) {
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_dhcp_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, test_dhcp_fd));
         return TAKE_FD(test_dhcp_fd[0]);
 }
 
