@@ -177,24 +177,6 @@ run_and_grep() (
     rm -f "$log"
 )
 
-get_cgroup_hierarchy() {
-    case "$(stat -c '%T' -f /sys/fs/cgroup)" in
-        cgroup2fs)
-            echo "unified"
-            ;;
-        tmpfs)
-            if [[ -d /sys/fs/cgroup/unified && "$(stat -c '%T' -f /sys/fs/cgroup/unified)" == cgroup2fs ]]; then
-                echo "hybrid"
-            else
-                echo "legacy"
-            fi
-            ;;
-        *)
-            echo >&2 "Failed to determine host's cgroup hierarchy"
-            exit 1
-    esac
-}
-
 runas() {
     local userid="${1:?}"
     shift
