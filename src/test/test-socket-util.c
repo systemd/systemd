@@ -259,7 +259,7 @@ TEST(getpeercred_getpeergroups) {
                         n_test_gids = (size_t) r;
                 }
 
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pair));
 
                 ASSERT_OK(getpeercred(pair[0], &ucred));
 
@@ -287,7 +287,7 @@ TEST(passfd_read) {
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, pair));
 
         r = ASSERT_OK(pidref_safe_fork("(passfd_read)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT, /* ret= */ NULL));
 
@@ -326,11 +326,11 @@ TEST(passfd_read) {
 
 TEST(recvmsg_safe_packet) {
         /* AF_PACKET refuses MSG_CMSG_CLOEXEC with EINVAL, recvmsg_safe() must only pass it for AF_UNIX */
-        _cleanup_close_ int fd = socket(AF_PACKET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        _cleanup_close_ int fd = xsocket(AF_PACKET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0) {
-                if (ERRNO_IS_PRIVILEGE(errno) || ERRNO_IS_NOT_SUPPORTED(errno))
-                        return (void) log_tests_skipped_errno(errno, "Failed to create AF_PACKET socket");
-                ASSERT_OK_ERRNO(fd);
+                if (ERRNO_IS_NEG_PRIVILEGE(fd) || ERRNO_IS_NEG_NOT_SUPPORTED(fd))
+                        return (void) log_tests_skipped_errno(fd, "Failed to create AF_PACKET socket");
+                ASSERT_OK(fd);
         }
 
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(int))) control = {};
@@ -348,7 +348,7 @@ TEST(recvmsg_safe_packet) {
 static int make_loopback_udp_socket(union sockaddr_union *ret) {
         assert(ret);
 
-        _cleanup_close_ int fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        _cleanup_close_ int fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
         union sockaddr_union sa = {
                 .in.sin_family = AF_INET,
                 .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
@@ -363,7 +363,7 @@ static int make_loopback_udp_socket(union sockaddr_union *ret) {
         if (r >= 0) {
                 ASSERT_OK_ERRNO(getsockname(fd, &sa.sa, &salen));
 
-                _cleanup_close_ int probe_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0));
+                _cleanup_close_ int probe_fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
                 r = RET_NERRNO(connect(probe_fd, &sa.sa, salen));
         }
         if (IN_SET(r, -EADDRNOTAVAIL, -ENETUNREACH)) {
@@ -382,7 +382,7 @@ TEST(recvmsg_safe_short_name) {
         if (fd < 0)
                 return;
 
-        _cleanup_close_ int sender_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int sender_fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
 
         /* The kernel reports the full address length in msg_namelen even if the buffer is shorter, and
          * silently truncates the address. Such a truncated address must be refused. */
@@ -427,11 +427,11 @@ static void send_udp_from_port_zero(int raw_fd, uint16_t dest_port) {
 }
 
 TEST(recvmsg_safe_port_zero) {
-        _cleanup_close_ int raw_fd = socket(AF_INET, SOCK_RAW|SOCK_CLOEXEC, IPPROTO_UDP);
+        _cleanup_close_ int raw_fd = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
         if (raw_fd < 0) {
-                if (ERRNO_IS_PRIVILEGE(errno) || ERRNO_IS_NOT_SUPPORTED(errno))
-                        return (void) log_tests_skipped_errno(errno, "Failed to create raw UDP socket");
-                ASSERT_OK_ERRNO(raw_fd);
+                if (ERRNO_IS_NEG_PRIVILEGE(raw_fd) || ERRNO_IS_NEG_NOT_SUPPORTED(raw_fd))
+                        return (void) log_tests_skipped_errno(raw_fd, "Failed to create raw UDP socket");
+                ASSERT_OK(raw_fd);
         }
 
         union sockaddr_union sa;
@@ -480,7 +480,7 @@ TEST(recvmsg_safe_port_zero) {
         msg.msg_name = &peer;
 
         /* A datagram from a regular port is let through */
-        _cleanup_close_ int sender_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int sender_fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
         ASSERT_OK_EQ_ERRNO(sendto(sender_fd, "bar", 4, /* flags= */ 0, &sa.sa, sizeof(sa.in)), (ssize_t) 4);
         ASSERT_OK_POSITIVE(fd_wait_for_event(fd, POLLIN, 5 * USEC_PER_SEC));
         msg.msg_namelen = sizeof(peer);
@@ -496,7 +496,7 @@ TEST(passfd_contents_read) {
         static const char wire_contents[] = "test contents on the wire";
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, pair));
 
         r = ASSERT_OK(pidref_safe_fork("(passfd_contents_read)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT, /* ret= */ NULL));
 
@@ -539,7 +539,7 @@ TEST(receive_nopassfd) {
         static const char wire_contents[] = "no fd passed here";
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, pair));
 
         r = ASSERT_OK(pidref_safe_fork("(receive_nopassfd)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT, /* ret= */ NULL));
 
@@ -573,7 +573,7 @@ TEST(send_nodata_nofd) {
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, pair));
 
         r = ASSERT_OK(pidref_safe_fork("(send_nodata_nofd)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT, /* ret= */ NULL));
 
@@ -603,7 +603,7 @@ TEST(send_emptydata) {
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM, 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, pair));
 
         r = ASSERT_OK(pidref_safe_fork("(send_emptydata)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT, /* ret= */ NULL));
 
@@ -636,9 +636,9 @@ TEST(flush_accept) {
         union sockaddr_union lsa;
         socklen_t l;
 
-        ASSERT_OK_ERRNO(listen_stream = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
-        ASSERT_OK_ERRNO(listen_dgram = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
-        ASSERT_OK_ERRNO(listen_seqpacket = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        ASSERT_OK(listen_stream = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0));
+        ASSERT_OK(listen_dgram = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
+        ASSERT_OK(listen_seqpacket = xsocket(AF_UNIX, SOCK_SEQPACKET|SOCK_NONBLOCK, /* protocol= */ 0));
 
         ASSERT_FAIL(flush_accept(listen_stream));
         ASSERT_FAIL(flush_accept(listen_dgram));
@@ -660,9 +660,9 @@ TEST(flush_accept) {
         ASSERT_FAIL(flush_accept(listen_dgram));
         ASSERT_OK(flush_accept(listen_seqpacket));
 
-        ASSERT_OK_ERRNO(connect_stream = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
-        ASSERT_OK_ERRNO(connect_dgram = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
-        ASSERT_OK_ERRNO(connect_seqpacket = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        ASSERT_OK(connect_stream = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0));
+        ASSERT_OK(connect_dgram = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
+        ASSERT_OK(connect_seqpacket = xsocket(AF_UNIX, SOCK_SEQPACKET|SOCK_NONBLOCK, /* protocol= */ 0));
 
         l = sizeof(lsa);
         ASSERT_OK_ERRNO(getsockname(listen_stream, &lsa.sa, &l));
@@ -706,13 +706,13 @@ TEST(sockaddr_un_set_path) {
         ASSERT_NOT_NULL(j = path_join(sh, "sock"));
         ASSERT_OK(sockaddr_un_set_path(&sa.un, j));
 
-        ASSERT_OK_ERRNO(fd1 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd1 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK_ERRNO(bind(fd1, &sa.sa, sockaddr_len(&sa)));
         ASSERT_OK_ERRNO(listen(fd1, 1));
 
         sh = unlink_and_free(sh); /* remove temporary symlink */
 
-        ASSERT_OK_ERRNO(fd2 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd2 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_ERROR_ERRNO(connect(fd2, &sa.sa, sockaddr_len(&sa)), ENOENT); /* we removed the symlink, must fail */
 
         free(j);
@@ -739,31 +739,31 @@ TEST(bind_unix_path) {
 
         /* Bind via the absolute path. */
         ASSERT_NOT_NULL(j = path_join(t, "sock"));
-        ASSERT_OK_ERRNO(fd1 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd1 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(bind_unix_path(fd1, AT_FDCWD, j));
         ASSERT_OK_ERRNO(listen(fd1, 1));
 
-        ASSERT_OK_ERRNO(fd2 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd2 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(connect_unix_path(fd2, AT_FDCWD, j));
 
         /* Bind relative to the directory fd. */
-        ASSERT_OK_ERRNO(fd3 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd3 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(bind_unix_path(fd3, dir_fd, "sock2"));
         ASSERT_OK_ERRNO(listen(fd3, 1));
 
-        ASSERT_OK_ERRNO(fd4 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd4 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(connect_unix_path(fd4, dir_fd, "sock2"));
 
         /* Bind to a filename that is too long on its own. */
         ASSERT_NOT_NULL(k = path_join(t, "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"));
-        ASSERT_OK_ERRNO(fd5 = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(fd5 = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_ERROR(bind_unix_path(fd5, AT_FDCWD, k), ENAMETOOLONG);
 }
 
 TEST(getpeerpidref) {
         _cleanup_close_pair_ int fd[2] = EBADF_PAIR;
 
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fd));
 
         _cleanup_(pidref_done) PidRef pidref0 = PIDREF_NULL, pidref1 = PIDREF_NULL, pidref_self = PIDREF_NULL, pidref_pid1 = PIDREF_NULL;
         ASSERT_OK(getpeerpidref(fd[0], &pidref0));
@@ -792,7 +792,7 @@ static void* socketpair_thread(void *p) {
         char x;
 
         t->tid = gettid();
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, t->fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, t->fd));
 
         /* let main thread know the socket pair exists */
         ASSERT_OK_EQ_ERRNO(write(t->sync_fd, &(const char) { 'x' }, 1), 1);
@@ -810,7 +810,7 @@ TEST(getpeerpidfd_thread) {
         int r;
 
         /* Make some doorbells for chatting with the child thread */
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, sync_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sync_fd));
         t.sync_fd = sync_fd[0];
 
         _cleanup_close_ int pidfd = getpeerpidfd(sync_fd[0]);
