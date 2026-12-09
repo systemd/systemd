@@ -34,7 +34,7 @@ _ptyctl() {
     local i verb comps mode
 
     local -A OPTS=(
-        [STANDALONE]='-h --help --version -q --quiet --no-ask-password --system --user'
+        [STANDALONE]='-h --help --version -q --quiet -k --kiosk --no-ask-password --system --user'
         [ARG]='--background --title'
     )
 

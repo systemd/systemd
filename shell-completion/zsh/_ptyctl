@@ -41,6 +41,7 @@ _arguments \
     '(- *)'{-h,--help}'[Show this help]' \
     '(- *)--version[Show package version]' \
     '(--quiet -q)'{-q,--quiet}'[Suppress information messages during runtime]' \
+    '(--kiosk -k)'{-k,--kiosk}'[Do not allow the disconnect sequence, take over the current terminal]' \
     '--no-ask-password[Do not prompt for password]' \
     '(--user)--system[Talk to system PTY broker]' \
     '(--system)--user[Talk to per-user PTY broker]' \
