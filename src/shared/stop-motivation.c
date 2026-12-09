@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <signal.h> /* IWYU pragma: keep */
+#include <sys/signalfd.h>
+
 #include "sd-daemon.h" /* IWYU pragma: keep */
 
 #include "stop-motivation.h"
@@ -49,4 +52,17 @@ int stop_motivation_to_sigqueue_value(StopMotivation m) {
         assert(m < _STOP_MOTIVATION_MAX);
 
         return m < 0 ? 0 : STOP_MOTIVATION_SIGQUEUE_BASE + (int) m;
+}
+
+StopMotivation stop_motivation_from_siginfo(const struct signalfd_siginfo *si) {
+        assert(si);
+
+        if (si->ssi_signo != SIGTERM || si->ssi_code != SI_QUEUE)
+                return _STOP_MOTIVATION_INVALID;
+
+        if (si->ssi_int < STOP_MOTIVATION_SIGQUEUE_BASE ||
+            si->ssi_int >= STOP_MOTIVATION_SIGQUEUE_BASE + _STOP_MOTIVATION_MAX)
+                return _STOP_MOTIVATION_INVALID;
+
+        return si->ssi_int - STOP_MOTIVATION_SIGQUEUE_BASE;
 }

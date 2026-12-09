@@ -48,3 +48,7 @@ assert_cc(STOP_MOTIVATION_SIGQUEUE_BASE + _STOP_MOTIVATION_MAX <= STOP_MOTIVATIO
 /* Returns the value to enqueue along with a SIGTERM stop signal for the specified motivation, or 0 if no
  * motivation is known, in which case the signal shall be sent with plain kill(). */
 int stop_motivation_to_sigqueue_value(StopMotivation m) _const_;
+
+/* Decodes the motivation from a received SIGTERM stop signal. Returns _STOP_MOTIVATION_INVALID if it is
+ * not SIGTERM, or was sent without a motivation, or with an unknown one. */
+StopMotivation stop_motivation_from_siginfo(const struct signalfd_siginfo *si) _pure_;
