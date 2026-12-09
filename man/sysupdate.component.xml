@@ -3,21 +3,21 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="sysupdate.components" conditional='ENABLE_SYSUPDATE'
+<refentry id="sysupdate.component" conditional='ENABLE_SYSUPDATE'
           xmlns:xi="http://www.w3.org/2001/XInclude">
 
   <refentryinfo>
-    <title>sysupdate.components</title>
+    <title>sysupdate.component</title>
     <productname>systemd</productname>
   </refentryinfo>
 
   <refmeta>
-    <refentrytitle>sysupdate.components</refentrytitle>
+    <refentrytitle>sysupdate.component</refentrytitle>
     <manvolnum>5</manvolnum>
   </refmeta>
 
   <refnamediv>
-    <refname>sysupdate.components</refname>
+    <refname>sysupdate.component</refname>
     <refpurpose>Definition Files for Update Components</refpurpose>
   </refnamediv>
 
@@ -50,7 +50,7 @@
     <para>Because components are updated separately, they are the right tool for OS resources that shall be
     versioned and updated independently from the base OS — for example a container image or a portable service
     image that follows its own release cycle. This is the primary difference between a component and an
-    <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+    <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>
     Optional Feature: the transfers belonging to a feature are updated in lock-step with the target they are
     part of, while a component is a wholly separate installation. Do not use a component for resources that
     shall always be updated synchronously with something else; use a feature (or simply additional transfer
@@ -358,7 +358,7 @@ SuggestOnVirtualization=!vm
     after the service implementing it, in reverse domain name notation. A provider may define additional
     components, each carrying the same kind of information as the component definition files described
     above, and the feature and transfer definition files described in
-    <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+    <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>
     and <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
     Note that, unlike in the configuration files, no specifier expansion is applied to strings returned by
     a provider, and the <varname>SuggestOn…=</varname> conditions are not available. Providers are only
@@ -401,7 +401,7 @@ SuggestOnVirtualization=!vm
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 
