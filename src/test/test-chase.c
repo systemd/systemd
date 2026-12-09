@@ -1722,6 +1722,73 @@ TEST(chase_must_be_regular_fs) {
                 ASSERT_ERROR(chase("/sys", /* root= */ NULL, CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR_FS, /* ret_path= */ NULL, /* ret_fd= */ NULL), EMEDIUMTYPE);
 }
 
+TEST(chase_safe_relative_symlinks) {
+        /* An unprivileged user's relative symlinks in a root-owned directory, as planted in /tmp. CHASE_SAFE
+         * must refuse to follow them wherever they lead, just like an absolute one. */
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_free_ char *etc = NULL;
+        _cleanup_close_ int tfd = -EBADF, dfd = -EBADF, hfd = -EBADF;
+        const char *p;
+
+        if (geteuid() != 0 || userns_has_single_user())
+                return (void) log_tests_skipped("not root or in a user namespace with a single user");
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "etc", 0755));
+        ASSERT_OK(write_string_file_at(tfd, "etc/secret", "secret", WRITE_STRING_FILE_CREATE));
+
+        /* Not sticky, or fs.protected_symlinks refuses the trailing ones even without CHASE_SAFE */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "tmp", 0755));
+        dfd = ASSERT_OK(xopenat(tfd, "tmp", O_DIRECTORY));
+
+        ASSERT_NOT_NULL(etc = path_join(t, "etc"));
+        ASSERT_OK_ERRNO(symlinkat("../etc", dfd, "up"));
+        ASSERT_OK_ERRNO(symlinkat(".", dfd, "dot"));
+        ASSERT_OK_ERRNO(symlinkat("own", dfd, "to-own"));
+        ASSERT_OK_ERRNO(symlinkat(etc, dfd, "abs"));
+        ASSERT_OK(write_string_file_at(dfd, "own", "own", WRITE_STRING_FILE_CREATE));
+        FOREACH_STRING(s, "up", "dot", "to-own", "abs", "own")
+                ASSERT_OK_ERRNO(fchownat(dfd, s, UID_NOBODY, GID_NOBODY, AT_SYMLINK_NOFOLLOW));
+        ASSERT_OK_ERRNO(symlinkat("../etc", dfd, "root-up"));
+
+        /* Out of the directory through ".." */
+        p = strjoina(t, "/tmp/up/secret");
+        ASSERT_OK(chase(p, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, /* ret_fd= */ NULL));
+        ASSERT_ERROR(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOLINK);
+        ASSERT_ERROR(chaseat(tfd, tfd, "tmp/up/secret", CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL),
+                     ENOLINK);
+
+        /* Back to the directory itself, without another step to check */
+        p = strjoina(t, "/tmp/dot");
+        ASSERT_ERROR(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOLINK);
+
+        /* Even to a file of the same user, like the absolute variant */
+        p = strjoina(t, "/tmp/to-own");
+        ASSERT_OK(chase(p, /* root= */ NULL, /* flags= */ 0, /* ret_path= */ NULL, /* ret_fd= */ NULL));
+        ASSERT_ERROR(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOLINK);
+        p = strjoina(t, "/tmp/abs/secret");
+        ASSERT_ERROR(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENOLINK);
+
+        /* The symlink itself, not followed */
+        p = strjoina(t, "/tmp/up");
+        ASSERT_OK(chase(p, /* root= */ NULL, CHASE_SAFE|CHASE_NOFOLLOW, /* ret_path= */ NULL, /* ret_fd= */ NULL));
+
+        /* root's own relative symlink */
+        p = strjoina(t, "/tmp/root-up/secret");
+        ASSERT_OK(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL));
+
+        /* The user's relative symlink in the user's own directory */
+        ASSERT_OK_ERRNO(mkdirat(tfd, "home", 0755));
+        hfd = ASSERT_OK(xopenat(tfd, "home", O_DIRECTORY));
+        ASSERT_OK(write_string_file_at(hfd, "file", "file", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ERRNO(symlinkat("file", hfd, "link"));
+        FOREACH_STRING(s, "file", "link")
+                ASSERT_OK_ERRNO(fchownat(hfd, s, UID_NOBODY, GID_NOBODY, AT_SYMLINK_NOFOLLOW));
+        ASSERT_OK_ERRNO(fchown(hfd, UID_NOBODY, GID_NOBODY));
+        p = strjoina(t, "/home/link");
+        ASSERT_OK(chase(p, /* root= */ NULL, CHASE_SAFE, /* ret_path= */ NULL, /* ret_fd= */ NULL));
+}
+
 static int intro(void) {
         arg_test_dir = saved_argv[1];
         return EXIT_SUCCESS;
