@@ -374,9 +374,9 @@ unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
    suitable as UNIX file names, and that they live in the same namespace as the
    various kernel attribute files. Hence, when you want to allow the user
    arbitrary naming, you might need to escape some of the names (for example,
-   you really don't want to create a cgroup named `tasks`, just because the
-   user created a container by that name, because `tasks` after all is a magic
-   attribute in cgroup v1, and your `mkdir()` will hence fail with `EEXIST`. In
+   you really don't want to create a cgroup named `cgroup.procs`, just because
+   the user created a container by that name, because `cgroup.procs` after all
+   is a magic attribute, and your `mkdir()` will hence fail with `EEXIST`. In
    systemd we do escaping by prefixing names that might collide with a kernel
    attribute name with an underscore. You might want to do the same, but this
    is really up to you how you do it. Just do it, and be careful.
