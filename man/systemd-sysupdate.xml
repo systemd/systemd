@@ -291,13 +291,14 @@
 
         <listitem><para>Selects the component to update. Takes a component name as argument. This has the
         effect of slightly altering the search logic for transfer files. If this switch is not used, the
-        transfer files are loaded from <filename>/etc/sysupdate.d/*.conf</filename>,
-        <filename>/run/sysupdate.d/*.conf</filename> and <filename>/usr/lib/sysupdate.d/*.conf</filename>. If
-        this switch is used, the specified component name is used to alter the directories to look in to be
-        <filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename>,
-        <filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename> and
-        <filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename>, each time with
-        the <filename><replaceable>component</replaceable></filename> string replaced with the specified
+        transfer files are loaded from <filename>/etc/sysupdate.d/*.transfer</filename>,
+        <filename>/run/sysupdate.d/*.transfer</filename> and
+        <filename>/usr/lib/sysupdate.d/*.transfer</filename>. If this switch is used, the specified component
+        name is used to alter the directories to look in to be
+        <filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename>,
+        <filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename> and
+        <filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename>, each time
+        with the <filename><replaceable>component</replaceable></filename> string replaced with the specified
         component name. If none of these directories exist, the definition of the component is acquired from
         the component providers, see
         <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
@@ -389,9 +390,12 @@
       <varlistentry>
         <term><option>--definitions=</option></term>
 
-        <listitem><para>A path to a directory. If specified, the transfer <filename>*.conf</filename> files
-        are read from this directory instead of <filename>/usr/lib/sysupdate.d/*.conf</filename>,
-        <filename>/etc/sysupdate.d/*.conf</filename>, and <filename>/run/sysupdate.d/*.conf</filename>.</para>
+        <listitem><para>A path to a directory. If specified, the <filename>*.transfer</filename> files are
+        read from this directory instead of <filename>/usr/lib/sysupdate.d/*.transfer</filename>,
+        <filename>/etc/sysupdate.d/*.transfer</filename>, and
+        <filename>/run/sysupdate.d/*.transfer</filename>. See
+        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        details about the format of these files.</para>
 
         <para>This option may not be combined with <option>--component=</option>.</para>
 
@@ -402,7 +406,7 @@
         <term><option>--root=</option></term>
 
         <listitem><para>Takes a path to a directory to use as root file system when searching for
-        <filename>sysupdate.d/*.conf</filename> files.</para>
+        <filename>sysupdate.d/*.transfer</filename> files.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
       </varlistentry>
