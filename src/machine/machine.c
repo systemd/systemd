@@ -1697,8 +1697,10 @@ int machine_open_root_directory(Machine *machine) {
                 if (pipe2(errno_pipe_fd, O_CLOEXEC|O_NONBLOCK) < 0)
                         return log_debug_errno(errno, "Failed to open pipe: %m");
 
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, fd_pass_socket) < 0)
-                        return log_debug_errno(errno, "Failed to create socket pair: %m");
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, fd_pass_socket);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to create socket pair: %m");
 
                 r = namespace_fork(
                                 "(sd-openrootns)",
