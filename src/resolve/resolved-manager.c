@@ -670,6 +670,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
 
         dns_server_unlink_on_reload(m->dns_servers);
         dns_server_unlink_on_reload(m->fallback_dns_servers);
+        dns_search_domain_unlink_all(m->search_domains);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
         dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
