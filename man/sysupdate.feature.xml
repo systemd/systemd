@@ -28,6 +28,13 @@
       <member><filename>/usr/local/lib/sysupdate.d/*.feature</filename></member>
       <member><filename>/usr/lib/sysupdate.d/*.feature</filename></member>
     </simplelist></para>
+
+    <para><simplelist>
+      <member><filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+      <member><filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+      <member><filename>/usr/local/lib/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+      <member><filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+    </simplelist></para>
   </refsynopsisdiv>
 
   <refsect1>
