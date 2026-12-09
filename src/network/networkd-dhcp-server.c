@@ -232,7 +232,7 @@ static int link_get_dhcp_server_lease_file(Link *link, int *ret_dir_fd, char **r
         }
 }
 
-int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *address, union in_addr_union *ret) {
+int address_acquire_from_dhcp_server(Link *link, const Address *address, union in_addr_union *ret) {
         int r;
 
         assert(link);
@@ -250,6 +250,20 @@ int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *addr
 
         if (!link_dhcp4_server_enabled(link))
                 return -ENOENT;
+
+        /* The previous instance may still be around: when the carrier is lost, the address is dropped, but
+         * the server is only stopped, and when the carrier comes back, it is started again with the pool it
+         * was configured with. Keep its address then, or it would hand out leases in a subnet the link is no
+         * longer in. */
+        if (link->dhcp_server) {
+                struct in_addr a = { .s_addr = link->dhcp_server->address },
+                        netmask = { .s_addr = link->dhcp_server->netmask };
+
+                if (in4_addr_is_set(&a) && in4_addr_netmask_to_prefixlen(&netmask) == address->prefixlen) {
+                        ret->in = a;
+                        return 0;
+                }
+        }
 
         _cleanup_free_ char *lease_file = NULL;
         int dir_fd;

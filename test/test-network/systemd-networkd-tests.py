@@ -8593,6 +8593,37 @@ class NetworkdDHCPServerTests(unittest.TestCase, Utilities):
         output = networkctl_status('veth-peer')
         self.assertIn(f'Offered DHCP leases: {client_address}', output)
 
+    def test_dhcp_server_null_server_address_carrier_lost(self):
+        # Without persistent leases, only the server instance itself knows which address it used.
+        copy_networkd_conf_dropin('persist-leases-no.conf')
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-client.network',
+            '25-dhcp-server-null-server-address.network',
+        )
+        start_networkd()
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        output = check_output('ip -4 --json address show dev veth-peer')
+        server_address = json.loads(output)[0]['addr_info'][0]['local']
+        print(server_address)
+
+        # The server's link loses its carrier with its peer, and the address goes with it. When the
+        # carrier comes back, the server is started again with the pool it was configured with, so the
+        # address must come back the same.
+        check_output('ip link set dev veth99 down')
+        self.wait_operstate('veth-peer', 'no-carrier', setup_state='')
+        check_output('ip link set dev veth99 up')
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        output = check_output('ip -4 address show dev veth-peer')
+        print(output)
+        self.assertIn(f'{server_address}', output)
+
+        output = networkctl_status('veth99')
+        print(output)
+        self.assertRegex(output, rf'Address: [0-9.]+ \(DHCPv4 via {server_address}\)')
+
     def test_dhcp_server_with_uplink(self):
         copy_network_unit(
             '25-veth.netdev',
