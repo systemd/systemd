@@ -192,7 +192,7 @@ static void verify_length_prefixed_data(sd_dhcp_message *m, const struct iovec_w
 
 static void verify_send_udp(sd_dhcp_message *message, uint32_t xid, const struct hw_addr_data *hw_addr) {
         _cleanup_close_pair_ int socket_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, socket_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, socket_fd));
 
         ASSERT_OK(dhcp_message_send_udp(
                                   message,
@@ -229,7 +229,7 @@ static void verify_send_udp(sd_dhcp_message *message, uint32_t xid, const struct
 
 static void verify_send_raw(sd_dhcp_message *message, uint32_t xid, const struct hw_addr_data *hw_addr) {
         _cleanup_close_pair_ int socket_fd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, socket_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, socket_fd));
 
         ASSERT_OK(dhcp_message_send_raw(
                                   message,
