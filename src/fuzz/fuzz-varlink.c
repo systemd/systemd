@@ -9,6 +9,7 @@
 #include "fuzz.h"
 #include "hexdump.h"
 #include "iovec-util.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static FILE *null = NULL;
@@ -100,7 +101,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_OK(sd_event_default(&e));
 
         /* Test one: write the data as method call to a server */
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM, 0, server_pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, server_pair));
         ASSERT_OK(sd_varlink_server_new(&s, /* flags= */ 0));
         ASSERT_OK(sd_varlink_server_set_info(s, "Vendor", "Product", "Version", "URL"));
         ASSERT_OK(sd_varlink_server_set_description(s, "myserver"));
@@ -111,7 +112,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_OK(sd_event_add_io(e, &server_event_source, server_pair[1], EPOLLIN|EPOLLOUT, io_callback, &server_iov));
 
         /* Test two: write the data as method response to a client */
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM, 0, client_pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, client_pair));
         ASSERT_OK(sd_varlink_connect_fd(&c, client_pair[0]));
         TAKE_FD(client_pair[0]);
         ASSERT_OK(sd_varlink_set_description(c, "myclient"));
