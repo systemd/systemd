@@ -1296,6 +1296,13 @@ static int manager_varlink_init(Manager *m, int fd) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate varlink server object: %m");
 
+        /* User service managers keep their connection open, and only send a oneway
+         * io.systemd.oom.ReportManagedOOMCGroups() call when the ManagedOOM settings of their units change,
+         * hence don't disconnect them when they are idle. */
+        r = sd_varlink_server_set_idle_timeout(s, USEC_INFINITY);
+        if (r < 0)
+                return log_error_errno(r, "Failed to disable varlink idle timeout: %m");
+
         r = sd_varlink_server_add_interface_many(
                         s,
                         &vl_interface_io_systemd_oom,

@@ -13425,6 +13425,12 @@ static int vl_server(void) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate Varlink server: %m");
 
+        /* Only root and our own UID may connect. Clients such as systemd-sysinstall keep their connection
+         * open while waiting for user input between calls, hence don't disconnect idle clients. */
+        r = sd_varlink_server_set_idle_timeout(varlink_server, USEC_INFINITY);
+        if (r < 0)
+                return log_error_errno(r, "Failed to disable Varlink idle timeout: %m");
+
         r = sd_varlink_server_add_interface(varlink_server, &vl_interface_io_systemd_Repart);
         if (r < 0)
                 return log_error_errno(r, "Failed to add Varlink interface: %m");

@@ -346,6 +346,8 @@ unsigned sd_varlink_server_connections_per_uid_max(sd_varlink_server *s);
 int sd_varlink_server_set_connections_per_uid_max(sd_varlink_server *s, unsigned m);
 int sd_varlink_server_set_connections_max(sd_varlink_server *s, unsigned m);
 
+int sd_varlink_server_set_idle_timeout(sd_varlink_server *s, uint64_t timeout);
+
 unsigned sd_varlink_server_current_connections(sd_varlink_server *s);
 
 int sd_varlink_server_set_description(sd_varlink_server *s, const char *description);

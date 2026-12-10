@@ -184,6 +184,8 @@ typedef struct sd_varlink_server {
         unsigned connections_max;
         unsigned connections_per_uid_max;
 
+        usec_t idle_timeout;           /* relative; USEC_INFINITY = no timeout */
+
         bool exit_on_idle;
 
         void *userdata;
