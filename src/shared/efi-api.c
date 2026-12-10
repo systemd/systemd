@@ -532,17 +532,29 @@ int efi_get_boot_options(uint16_t **ret_options) {
 #endif
 }
 
+#if ENABLE_EFI
+static uint32_t active_pcr_banks_cache = 0;
+static bool active_pcr_banks_cache_valid = false;
+#endif
+
+void efi_set_active_pcr_banks_cache(const uint32_t *banks) {
+#if ENABLE_EFI
+        POINTER_MAY_BE_NULL(banks);
+
+        active_pcr_banks_cache = banks ? *banks : 0;
+        active_pcr_banks_cache_valid = !!banks;
+#endif
+}
+
 int efi_get_active_pcr_banks(uint32_t *ret) {
 #if ENABLE_EFI
-        static uint32_t cache = 0;
-        static bool cache_valid = false;
         int r;
 
         /* Returns the enabled PCR banks as bitmask, as reported by firmware. If the bitmask is returned as
          * UINT32_MAX, the firmware supports the TCG protocol, but in a version too old to report this
          * information. */
 
-        if (!cache_valid) {
+        if (!active_pcr_banks_cache_valid) {
                 _cleanup_free_ char *active_pcr_banks = NULL;
                 r = efi_get_variable_string(EFI_LOADER_VARIABLE_STR("LoaderTpm2ActivePcrBanks"), &active_pcr_banks);
                 if (r < 0)
@@ -555,7 +567,7 @@ int efi_get_active_pcr_banks(uint32_t *ret) {
 
                 if (efi_bits == UINT32_MAX)
                         /* UINT32_MAX means that the firmware API doesn't implement GetActivePcrBanks() and caller must guess */
-                        cache = UINT32_MAX;
+                        active_pcr_banks_cache = UINT32_MAX;
                 else {
                         /* EFI TPM protocol uses different bit values for the hash algorithms, let's convert */
                         static const struct {
@@ -572,14 +584,14 @@ int efi_get_active_pcr_banks(uint32_t *ret) {
                         FOREACH_ELEMENT(t, table)
                                 SET_FLAG(tcg_bits, t->tcg, efi_bits & t->efi);
 
-                        cache = tcg_bits;
+                        active_pcr_banks_cache = tcg_bits;
                 }
 
-                cache_valid = true;
+                active_pcr_banks_cache_valid = true;
         }
 
         if (ret)
-                *ret = cache;
+                *ret = active_pcr_banks_cache;
 
         return 0;
 #else
