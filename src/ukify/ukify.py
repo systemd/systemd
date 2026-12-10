@@ -325,6 +325,7 @@ PCR_SIGNATURE_GROUP_FIELDS_BY_CMDLINE_DEST = {
 class UkifyConfig:
     all: bool
     cmdline: Union[str, Path, None]
+    db: Optional[Path]
     devicetree: Path
     devicetree_auto: list[Path]
     efi_arch: str
@@ -463,6 +464,7 @@ DEFAULT_SECTIONS_TO_SHOW = {
     '.dtbauto': 'binary',
     '.hwids':   'binary',
     '.efifw':   'binary',
+    '.db':      'binary',
     '.cmdline': 'text',
     '.osrel':   'text',
     '.uname':   'text',
@@ -1537,7 +1539,7 @@ def make_uki(opts: UkifyConfig) -> None:
 
     hwids = None
 
-    if opts.hwids != '':
+    if opts.hwids != '' and not opts.db:
         if opts.hwids is not None:
             hwids = parse_hwid_dir(Path(opts.hwids))
         else:
@@ -1550,6 +1552,7 @@ def make_uki(opts: UkifyConfig) -> None:
         # name,      content,         measure?
         ('.osrel',   opts.os_release, True),
         ('.cmdline', opts.cmdline,    True),
+        ('.db',      opts.db,         False),
         ('.dtb',     opts.devicetree, True),
         *(('.dtbauto', dtb, True) for dtb in opts.devicetree_auto),
         ('.hwids',   hwids,           True),
@@ -2163,6 +2166,14 @@ CONFIG_ITEMS = [
         compgen='at-file',
         help='kernel command line [.cmdline section]',
         config_key='UKI/Cmdline',
+    ),
+    ConfigItem(
+        '--db',
+        metavar='PATH',
+        type=Path,
+        compgen='file',
+        help='EFI Signature List to embed for loading by shim [.db section]',
+        config_key='UKI/DB',
     ),
     ConfigItem(
         '--initrd',
@@ -3052,6 +3063,30 @@ def finalize_options(opts: argparse.Namespace) -> None:
         # one wasn't explicitly provided
         opts.profile = 'ID=main'
 
+    if opts.db and (
+        opts.linux
+        or opts.initrd
+        or opts.profile
+        or opts.join_profiles
+        or opts.microcode
+        or opts.uname
+        or opts.os_release
+        or opts.cmdline
+        or opts.hwids
+        or opts.efifw
+        or opts.splash
+        or opts.devicetree
+        or opts.devicetree_auto
+        or opts.pcrpkey
+        or opts.pcr_private_keys
+        or opts.pcr_public_keys
+        or opts.pcr_certificates
+        or opts.sections
+    ):
+        raise ValueError(
+            '--db= builds a certificate-carrying addon and cannot be combined with other section options'
+        )
+
     if opts.pcrsig and not opts.join_pcrsig:
         raise ValueError('--pcrsig requires --join-pcrsig')
     if opts.join_pcrsig and not opts.pcrsig:
@@ -3066,6 +3101,7 @@ def finalize_options(opts: argparse.Namespace) -> None:
         or opts.uname
         or opts.os_release
         or opts.cmdline
+        or opts.db
         or opts.hwids
         or opts.splash
         or opts.devicetree
