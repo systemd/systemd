@@ -45,7 +45,7 @@ extern DLSYM_PROTOTYPE(acl_to_any_text);
 int devnode_acl(int fd, const Set *uids);
 
 int calc_acl_mask_if_needed(acl_t *acl_p);
-int add_base_acls_if_needed(acl_t *acl_p, const char *path);
+int add_base_acls_if_needed(acl_t *acl_p, const char *path, acl_t source);
 int acl_search_groups(const char* path, char ***ret_groups);
 int parse_acl(
                 const char *text,
