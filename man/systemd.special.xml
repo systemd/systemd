@@ -1007,12 +1007,14 @@ WantedBy=sleep.target</programlisting>
             target unit is enqueued by
             <citerefentry><refentrytitle>systemd-tpm2-generator</refentrytitle><manvolnum>8</manvolnum></citerefentry>
             if it detects that the firmware has discovered a TPM2 device but the OS kernel has not activated
-            a driver for it yet. It is also pulled in whenever
+            a driver for it yet, or that the OS kernel exposes a TPM2 device that
+            <citerefentry><refentrytitle>systemd-udevd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+            has not processed yet. It is also pulled in whenever
             <citerefentry><refentrytitle>systemd-udevd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
             discovers a TPM2 device. The target unit is ordered after the <filename>/dev/tpmrm0</filename>
-            device node, so that it only becomes active once the TPM2 device is actually accessible. Early
-            boot programs that intend to access the TPM2 device should hence order themselves after this
-            target unit, but not pull it in.</para>
+            device node, so that it only becomes active once the TPM2 device is accessible and udev has processed
+            it. Early boot programs that intend to access the TPM2 device should hence order themselves after
+            this target unit, but not pull it in.</para>
 
             <xi:include href="version-info.xml" xpointer="v256"/>
           </listitem>

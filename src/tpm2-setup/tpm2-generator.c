@@ -2,7 +2,10 @@
 
 #include <unistd.h>
 
+#include "sd-device.h"
+
 #include "alloc-util.h"
+#include "device-util.h"
 #include "devnum-util.h"
 #include "dlopen-note.h"
 #include "dropin.h"
@@ -19,6 +22,7 @@
 #include "strv.h"
 #include "swtpm-util.h"
 #include "tpm2-util.h"
+#include "udev-util.h"
 #include "verbs.h"
 
 COMMAND(
@@ -31,9 +35,10 @@ COMMAND(
 
 /* A small generator that enqueues tpm2.target as synchronization point if the TPM2 device hasn't shown up
  * yet, but the firmware reports it to exist. This is supposed to deal with systems where the TPM2 driver
- * support is built as kmod and must be loaded before it's ready to be used. The tpm2.target is only enqueued
- * if firmware says there is a TPM2 device, our userspace support for TPM2 is fully available but the TPM2
- * device hasn't shown up in /dev/ yet. */
+ * support is built as kmod and must be loaded before it's ready to be used. By default, the tpm2.target is
+ * enqueued if firmware says there is a TPM2 device, our userspace support for TPM2 is fully available but
+ * the TPM2 device hasn't shown up in /dev/ yet. It is also enqueued if the TPM2 device is present but udev
+ * hasn't processed it yet, since units ordered after tpm2.target may need its udev properties. */
 
 static const char *arg_dest = NULL;
 static int arg_tpm2_wait = -1; /* tri-state: negative → don't know */
@@ -62,6 +67,36 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
         return 0;
 }
 
+static bool tpm2_device_unprocessed(void) {
+        _cleanup_(sd_device_unrefp) sd_device *d = NULL;
+        int r;
+
+        /* Returns true if tpmrm0 exists but udev hasn't processed it yet. That's the case after switching
+         * root, since initrd-udevadm-cleanup-db.service flushes the udev database, and with a built-in TPM2
+         * driver, since generators run before udev's coldplug. tpm2.target waits for dev-tpmrm0.device,
+         * hence check exactly that device. Without udev, nothing would ever process it, so don't wait
+         * then. */
+
+        if (!udev_available()) {
+                log_debug("udev is not available, not waiting for it to process the TPM2 device.");
+                return false;
+        }
+
+        r = sd_device_new_from_subsystem_sysname(&d, "tpmrm", "tpmrm0");
+        if (r < 0) {
+                log_debug_errno(r, "Failed to acquire tpmrm0 device, not waiting for udev to process it: %m");
+                return false;
+        }
+
+        r = sd_device_get_is_initialized(d);
+        if (r < 0) {
+                log_device_debug_errno(d, r, "Failed to check whether udev has processed tpmrm0, not waiting for udev: %m");
+                return false;
+        }
+
+        return r == 0;
+}
+
 static int generate_tpm_target_symlink(Tpm2Support support, bool software_fallback_enabled) {
         int r;
 
@@ -72,11 +107,13 @@ static int generate_tpm_target_symlink(Tpm2Support support, bool software_fallba
 
         if (arg_tpm2_wait < 0 && !software_fallback_enabled) {
                 if (FLAGS_SET(support, TPM2_SUPPORT_DRIVER)) {
-                        log_debug("Not generating tpm2.target synchronization point, as TPM2 device is already present.");
-                        return 0;
-                }
+                        if (!tpm2_device_unprocessed()) {
+                                log_debug("Not generating tpm2.target synchronization point, as TPM2 device is already present.");
+                                return 0;
+                        }
 
-                if (!FLAGS_SET(support, TPM2_SUPPORT_FIRMWARE)) {
+                        log_debug("TPM2 device is already present, but udev hasn't processed it yet, generating tpm2.target synchronization point.");
+                } else if (!FLAGS_SET(support, TPM2_SUPPORT_FIRMWARE)) {
                         log_debug("Not generating tpm2.target synchronization point, as firmware reports no TPM2 present.");
                         return 0;
                 }

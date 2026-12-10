@@ -28,4 +28,19 @@ integration_tests += [
                 'hide-hypervisor' : true,
                 'priority' : 10,
         },
+        tpm2_test_template + {
+                'name' : '@0@-UDEV'.format(name),
+                # Checks that systemd-tpm2-setup.service waits for udev to process the TPM2 device. Uses the
+                # default configuration, as the TPM2 one makes the test unit pull in tpm2.target, which would
+                # hide a missing tpm2.target from the generator.
+                'configuration' : integration_test_template['configuration'],
+                # systemd-tpm2-setup.service only runs on a measured OS.
+                'cmdline' : tpm2_test_template['cmdline'] + [
+                        'systemd.tpm2_measured_os=1',
+                ],
+                'credentials' : tpm2_test_template['credentials'] + [
+                        files('udev.rules.99-test-tpm2-delay'),
+                        files('systemd.unit-dropin.systemd-tpm2-setup.service'),
+                ],
+        },
 ]
