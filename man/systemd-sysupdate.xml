@@ -390,11 +390,12 @@
       <varlistentry>
         <term><option>--definitions=</option></term>
 
-        <listitem><para>A path to a directory. If specified, the <filename>*.transfer</filename> files are
-        read from this directory instead of <filename>/usr/lib/sysupdate.d/*.transfer</filename>,
-        <filename>/etc/sysupdate.d/*.transfer</filename>, and
-        <filename>/run/sysupdate.d/*.transfer</filename>. See
-        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        <listitem><para>A path to a directory. If specified, both the <filename>*.transfer</filename> and
+        the <filename>*.feature</filename> files are read from this directory instead of
+        <filename>/usr/lib/sysupdate.d/</filename>, <filename>/etc/sysupdate.d/</filename>, and
+        <filename>/run/sysupdate.d/</filename>. See
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> and
+        <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
         details about the format of these files.</para>
 
         <para>This option may not be combined with <option>--component=</option>.</para>
@@ -406,7 +407,7 @@
         <term><option>--root=</option></term>
 
         <listitem><para>Takes a path to a directory to use as root file system when searching for
-        <filename>sysupdate.d/*.transfer</filename> files.</para>
+        <filename>*.transfer</filename> and <filename>*.feature</filename> files.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
       </varlistentry>
