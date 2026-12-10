@@ -991,6 +991,15 @@ evdev:input:b0005v03F0p854Ae044C*
  KEYBOARD_KEY_700fe=macro5
 
 ##########################################################
+# HONOR
+##########################################################
+
+# MagicBook Pro 16 (2024): the EC sends a dummy scancode 0xf7 together with
+# every hotkey that is reported through WMI (huawei-wmi)
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHONOR:pnDRA-XX:*
+ KEYBOARD_KEY_f7=unknown
+
+##########################################################
 # Huawei
 ##########################################################
 
