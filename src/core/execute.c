@@ -833,6 +833,39 @@ int exec_context_apply_environment(
         return 0;
 }
 
+int exec_context_apply_unset_environment(
+                Unit *u,
+                ExecContext *c,
+                char **l,
+                UnitWriteFlags flags) {
+
+        assert(u);
+        assert(c);
+
+        if (strv_length(l) > ENVIRONMENT_ASSIGNMENTS_MAX)
+                return -E2BIG;
+        if (!strv_env_name_or_assignment_is_valid(l))
+                return -EINVAL;
+
+        if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
+                if (strv_isempty(l)) {
+                        c->unset_environment = strv_free(c->unset_environment);
+                        unit_write_setting(u, flags, "UnsetEnvironment", "UnsetEnvironment=");
+                } else {
+                        _cleanup_free_ char *joined = unit_concat_strv(l, UNIT_ESCAPE_SPECIFIERS|UNIT_ESCAPE_C);
+                        if (!joined)
+                                return -ENOMEM;
+
+                        if (strv_extend_strv(&c->unset_environment, l, /* filter_duplicates= */ true) < 0)
+                                return -ENOMEM;
+
+                        unit_write_settingf(u, flags, "UnsetEnvironment", "UnsetEnvironment=%s", joined);
+                }
+        }
+
+        return 0;
+}
+
 int exec_context_apply_set_credential(
                 Unit *u,
                 ExecContext *c,
