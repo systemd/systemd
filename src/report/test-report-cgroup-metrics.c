@@ -736,12 +736,16 @@ TEST(graceful_keyed_attribute) {
 static int intro(void) {
         int r;
 
-        /* We have to mount tmpfs on /sys/fs/cgroup in order to create a fake cgroup hierarchy for testing */
+        /* We have to mount tmpfs on /sys/fs/cgroup in order to create a fake cgroup hierarchy for testing.
+        If /sys/fs/cgroup isn't present, we'll skip this test. */
         r = detach_mount_namespace_harder(/* target_uid= */ 0, /* target_gid= */ 0);
         if (ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))
                 return log_tests_skipped_errno(r, "Private mount namespace unavailable");
         ASSERT_OK(r);
-        ASSERT_OK(mount_nofollow_verbose(LOG_ERR, "tmpfs", "/sys/fs/cgroup", "tmpfs", MS_NOSUID|MS_NODEV, /* options= */ NULL));
+        r = mount_nofollow_verbose(LOG_DEBUG, "tmpfs", "/sys/fs/cgroup", "tmpfs", MS_NOSUID|MS_NODEV, /* options= */ NULL);
+        if (r == -ENOENT || ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                return log_tests_skipped_errno(r, "Cannot mount fake cgroup hierarchy on /sys/fs/cgroup");
+        ASSERT_OK(r);
         return EXIT_SUCCESS;
 }
 
