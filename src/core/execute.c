@@ -841,6 +841,8 @@ int exec_context_apply_unset_environment(
                 char **l,
                 UnitWriteFlags flags) {
 
+        int r;
+
         assert(u);
         assert(c);
 
@@ -862,11 +864,10 @@ int exec_context_apply_unset_environment(
         if (!joined)
                 return -ENOMEM;
 
-        char **e = strv_env_merge(c->unset_environment, l);
-        if (!e)
-                return -ENOMEM;
+        r = strv_extend_strv(&c->unset_environment, l, /* filter_duplicates= */ true);
+        if (r < 0)
+                return r;
 
-        strv_free_and_replace(c->unset_environment, e);
         unit_write_settingf(u, flags, "UnsetEnvironment", "UnsetEnvironment=%s", joined);
         return 0;
 }
