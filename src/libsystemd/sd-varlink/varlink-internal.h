@@ -184,6 +184,10 @@ typedef struct sd_varlink_server {
         unsigned connections_max;
         unsigned connections_per_uid_max;
 
+        /* Relative timeouts for server connections; USEC_INFINITY = no timeout */
+        usec_t idle_timeout;           /* Timeout when nothing is pending, no buffered input/output, etc. */
+        usec_t read_timeout;           /* Timeout for a method call to be received completely. */
+
         bool exit_on_idle;
 
         void *userdata;
