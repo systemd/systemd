@@ -120,6 +120,7 @@ TEST(condition_test_list) {
 }
 
 TEST(condition_test_path) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         Condition *condition;
 
         ASSERT_NOT_NULL((condition = condition_new(CONDITION_PATH_EXISTS, "/bin/sh", /* trigger= */ false, /* negate= */ false)));
@@ -174,7 +175,8 @@ TEST(condition_test_path) {
         ASSERT_OK_POSITIVE(condition_test(condition, environ, RUNTIME_SCOPE_SYSTEM));
         condition_free(condition);
 
-        ASSERT_NOT_NULL((condition = condition_new(CONDITION_PATH_IS_MOUNT_POINT, "/bin", /* trigger= */ false, /* negate= */ false)));
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &t));
+        ASSERT_NOT_NULL((condition = condition_new(CONDITION_PATH_IS_MOUNT_POINT, t, /* trigger= */ false, /* negate= */ false)));
         ASSERT_OK_ZERO(condition_test(condition, environ, RUNTIME_SCOPE_SYSTEM));
         condition_free(condition);
 
