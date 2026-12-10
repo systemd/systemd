@@ -606,6 +606,20 @@ def write_pe(
     file.truncate(offset)
 
 
+def pe_machine_type(e_machine: str, elfclass: int) -> typing.Optional[int]:
+    # Values must match _IMAGE_FILE_MACHINE_NATIVE in src/fundamental/uki.h: pe_is_native()
+    # compares a UKI's Machine field against it, and a mismatch makes bootctl reject the
+    # resulting UKIs as foreign-arch.
+    return {
+        'EM_386':       0x014C,
+        'EM_AARCH64':   0xAA64,
+        'EM_ARM':       0x01C0,
+        'EM_LOONGARCH': 0x6232 if elfclass == 32 else 0x6264,
+        'EM_RISCV':     0x5032 if elfclass == 32 else 0x5064,
+        'EM_X86_64':    0x8664,
+    }.get(e_machine)  # fmt: skip
+
+
 def elf2efi(args: argparse.Namespace) -> None:
     file = elffile.ELFFile(args.ELF)
     if not file.little_endian:
@@ -613,14 +627,7 @@ def elf2efi(args: argparse.Namespace) -> None:
     if file['e_type'] not in ['ET_DYN', 'ET_EXEC']:
         raise ValueError(f'Unsupported ELF type {file["e_type"]}')
 
-    pe_arch = {
-        'EM_386':       0x014C,
-        'EM_AARCH64':   0xAA64,
-        'EM_ARM':       0x01C2,
-        'EM_LOONGARCH': 0x6232 if file.elfclass == 32 else 0x6264,
-        'EM_RISCV':     0x5032 if file.elfclass == 32 else 0x5064,
-        'EM_X86_64':    0x8664,
-    }.get(file['e_machine'])  # fmt: skip
+    pe_arch = pe_machine_type(file['e_machine'], file.elfclass)
     if pe_arch is None:
         raise ValueError(f'Unsupported ELF architecture {file["e_machine"]}')
 
