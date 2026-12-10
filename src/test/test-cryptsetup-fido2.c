@@ -48,8 +48,8 @@ TEST(fido2_luks2_token_parse_invalid) {
         Fido2Luks2Token t = {};
 
         /* Missing mandatory fields */
-        ASSERT_ERROR(parse("{\"fido2-salt\":\"BAU=\"}", &t), ENXIO);
-        ASSERT_ERROR(parse("{\"fido2-credential\":\"AQID\"}", &t), ENXIO);
+        ASSERT_ERROR(parse("{\"fido2-salt\":\"BAU=\"}", &t), EBADMSG);
+        ASSERT_ERROR(parse("{\"fido2-credential\":\"AQID\"}", &t), EBADMSG);
 
         /* Wrong types and bad base64 */
         ASSERT_FAIL(parse("{\"fido2-credential\":\"AQID\",\"fido2-salt\":\"BAU=\",\"fido2-rp\":42}", &t));

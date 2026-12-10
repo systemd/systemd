@@ -40,8 +40,8 @@ TEST(pkcs11_luks2_token_parse_invalid) {
         Pkcs11Luks2Token t = {};
 
         /* Missing mandatory fields */
-        ASSERT_ERROR(parse("{\"pkcs11-key\":\"AQID\"}", &t), ENXIO);
-        ASSERT_ERROR(parse("{\"pkcs11-uri\":\"pkcs11:token=foo\"}", &t), ENXIO);
+        ASSERT_ERROR(parse("{\"pkcs11-key\":\"AQID\"}", &t), EBADMSG);
+        ASSERT_ERROR(parse("{\"pkcs11-uri\":\"pkcs11:token=foo\"}", &t), EBADMSG);
 
         /* Invalid URI, unknown padding, wrong type, bad base64 */
         ASSERT_ERROR(parse("{\"pkcs11-uri\":\"http://foo\",\"pkcs11-key\":\"AQID\"}", &t), EINVAL);
