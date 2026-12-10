@@ -3566,9 +3566,9 @@ static int unpeel_get_fd(const char *mount_path, int *ret_fd) {
         assert(mount_path);
         assert(ret_fd);
 
-        r = socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pipe_fds);
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pipe_fds);
         if (r < 0)
-                return log_debug_errno(errno, "Failed to create socket pair: %m");
+                return log_debug_errno(r, "Failed to create socket pair: %m");
 
         /* Clone mount namespace here to unpeel without affecting live process */
         r = pidref_safe_fork("(sd-ns-unpeel)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE, /* ret= */ NULL);
@@ -3981,9 +3981,9 @@ int refresh_extensions_in_namespace(
                 }
 
                 /* Create a grandchild process to handle the unmounting and reopening of hierarchy */
-                r = socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair);
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
                 if (r < 0) {
-                        log_debug_errno(errno, "Failed to create socket pair: %m");
+                        log_debug_errno(r, "Failed to create socket pair: %m");
                         _exit(EXIT_FAILURE);
                 }
 

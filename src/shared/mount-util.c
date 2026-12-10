@@ -1462,9 +1462,9 @@ int mount_fd_clone(int mount_fd, bool recursive, int *replacement_fd) {
                 return r;
 
         _cleanup_close_pair_ int transfer_fds[2] = EBADF_PAIR;
-        r = socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, transfer_fds);
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, transfer_fds);
         if (r < 0)
-                return log_debug_errno(errno, "Failed to create socket pair: %m");
+                return log_debug_errno(r, "Failed to create socket pair: %m");
 
         _cleanup_close_pair_ int errno_pipe_fds[2] = EBADF_PAIR;
         if (pipe2(errno_pipe_fds, O_CLOEXEC|O_NONBLOCK) < 0)

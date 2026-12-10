@@ -73,9 +73,9 @@ static int run(int argc, char *argv[]) {
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                        "Invalid first argument %s", args[0]);
 
-        fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return log_error_errno(errno, "socket() failed: %m");
+                return log_error_errno(fd, "socket() failed: %m");
 
         return send_on_socket(fd, args[1], packet, length);
 }

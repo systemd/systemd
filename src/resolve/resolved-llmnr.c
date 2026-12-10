@@ -15,6 +15,7 @@
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 
 void manager_llmnr_stop(Manager *m) {
         assert(m);
@@ -177,9 +178,9 @@ int manager_llmnr_ipv4_udp_fd(Manager *m) {
         if (m->llmnr_ipv4_udp_fd >= 0)
                 return m->llmnr_ipv4_udp_fd;
 
-        s = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv4(UDP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv4(UDP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET);
         if (r < 0)
@@ -247,9 +248,9 @@ int manager_llmnr_ipv6_udp_fd(Manager *m) {
         if (m->llmnr_ipv6_udp_fd >= 0)
                 return m->llmnr_ipv6_udp_fd;
 
-        s = socket(AF_INET6, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET6, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv6(UDP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv6(UDP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET6);
         if (r < 0)
@@ -380,9 +381,9 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
         if (m->llmnr_ipv4_tcp_fd >= 0)
                 return m->llmnr_ipv4_tcp_fd;
 
-        s = socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv4(TCP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv4(TCP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET);
         if (r < 0)
@@ -446,9 +447,9 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
         if (m->llmnr_ipv6_tcp_fd >= 0)
                 return m->llmnr_ipv6_tcp_fd;
 
-        s = socket(AF_INET6, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET6, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv6(TCP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv6(TCP): Failed to create socket: %m");
 
         r = setsockopt_int(s, IPPROTO_IPV6, IPV6_V6ONLY, /* value= */ true);
         if (r < 0)

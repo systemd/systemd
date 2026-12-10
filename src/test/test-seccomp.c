@@ -34,6 +34,7 @@
 #include "rm-rf.h"
 #include "seccomp-util.h"
 #include "set.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -481,13 +482,13 @@ TEST(restrict_address_families) {
                 int fd;
                 Set *s;
 
-                fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
-                fd = ASSERT_OK_ERRNO(socket(AF_UNIX, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
-                fd = ASSERT_OK_ERRNO(socket(AF_NETLINK, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_NETLINK, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
                 ASSERT_NOT_NULL(s = set_new(/* hash_ops= */ NULL));
@@ -495,15 +496,15 @@ TEST(restrict_address_families) {
 
                 ASSERT_OK(seccomp_restrict_address_families(s, /* allow_list= */ false));
 
-                fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
-                fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+                fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
 #if SECCOMP_RESTRICT_ADDRESS_FAMILIES_BROKEN
-                ASSERT_OK_ERRNO(fd);
+                ASSERT_OK(fd);
                 safe_close(fd);
 #else
-                ASSERT_ERROR_ERRNO(fd, EAFNOSUPPORT);
+                ASSERT_ERROR(fd, EAFNOSUPPORT);
 
                 /* The kernel truncates the domain to 32 bits, make sure setting upper bits doesn't bypass the filter */
                 if (sizeof(long) == 8)
@@ -511,7 +512,7 @@ TEST(restrict_address_families) {
                                            EAFNOSUPPORT);
 #endif
 
-                fd = ASSERT_OK_ERRNO(socket(AF_NETLINK, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_NETLINK, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
                 set_clear(s);
@@ -520,15 +521,15 @@ TEST(restrict_address_families) {
 
                 ASSERT_OK(seccomp_restrict_address_families(s, /* allow_list= */ true));
 
-                fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_DGRAM, 0));
+                fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
                 safe_close(fd);
 
-                fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+                fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
 #if SECCOMP_RESTRICT_ADDRESS_FAMILIES_BROKEN
-                ASSERT_OK_ERRNO(fd);
+                ASSERT_OK(fd);
                 safe_close(fd);
 #else
-                ASSERT_ERROR_ERRNO(fd, EAFNOSUPPORT);
+                ASSERT_ERROR(fd, EAFNOSUPPORT);
 
                 /* Same as above, the allow list must not be bypassed by setting upper bits either */
                 if (sizeof(long) == 8)
@@ -536,12 +537,12 @@ TEST(restrict_address_families) {
                                            EAFNOSUPPORT);
 #endif
 
-                fd = socket(AF_NETLINK, SOCK_DGRAM, 0);
+                fd = xsocket(AF_NETLINK, SOCK_DGRAM, /* protocol= */ 0);
 #if SECCOMP_RESTRICT_ADDRESS_FAMILIES_BROKEN
-                ASSERT_OK_ERRNO(fd);
+                ASSERT_OK(fd);
                 safe_close(fd);
 #else
-                ASSERT_ERROR_ERRNO(fd, EAFNOSUPPORT);
+                ASSERT_ERROR(fd, EAFNOSUPPORT);
 #endif
 
                 _exit(EXIT_SUCCESS);

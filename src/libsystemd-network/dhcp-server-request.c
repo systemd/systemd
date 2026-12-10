@@ -587,7 +587,7 @@ static int server_open_socket(sd_dhcp_server *server) {
 
         assert(server);
 
-        _cleanup_close_ int fd = RET_NERRNO(socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        _cleanup_close_ int fd = xsocket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
                 return fd;
 

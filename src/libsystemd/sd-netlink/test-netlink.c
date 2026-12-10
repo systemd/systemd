@@ -784,7 +784,7 @@ TEST(sock_diag_unix) {
 
         ASSERT_OK(sd_sock_diag_socket_open(&nl));
 
-        _cleanup_close_ int unix_fd = ASSERT_FD(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        _cleanup_close_ int unix_fd = ASSERT_FD(xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(socket_autobind(unix_fd, /* ret_name= */ NULL));
         ASSERT_OK_ERRNO(listen(unix_fd, 123));
 
