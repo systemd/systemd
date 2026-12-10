@@ -33,7 +33,10 @@
     <para><command>systemd-tpm2-generator</command> is a generator that adds a <varname>Wants=</varname>
     dependency from <filename>sysinit.target</filename> to <filename>tpm2.target</filename> when it detects
     that the firmware discovered a TPM2 device but the OS kernel so far did
-    not. <filename>tpm2.target</filename> is supposed to act as synchronization point for all services that
+    not. It also adds this dependency if the OS kernel already exposes a TPM2 device that udev has not
+    processed yet, e.g. right after the transition from the initrd into the main system, so that services
+    ordered after <filename>tpm2.target</filename> can rely on the device's udev properties.
+    <filename>tpm2.target</filename> is supposed to act as synchronization point for all services that
     require TPM2 device access. See
     <citerefentry><refentrytitle>systemd.special</refentrytitle><manvolnum>7</manvolnum></citerefentry> for
     details.</para>
