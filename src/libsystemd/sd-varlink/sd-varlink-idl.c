@@ -85,9 +85,15 @@ static int varlink_idl_format_comment(
 /* The varlink IDL has no syntax for annotations, hence experimental interfaces, symbols and fields are
  * marked with a comment line, placed immediately before the item. The parser recognizes the line and turns
  * it back into SD_VARLINK_EXPERIMENTAL. Consider this part of the API (i.e. don't change it). */
-#define VARLINK_IDL_EXPERIMENTAL_MARKER "[Experimental]"
+static const struct {
+        uint64_t flag;
+        const char *marker;
+        unsigned color;
+} varlink_idl_markers[] = {
+        { SD_VARLINK_EXPERIMENTAL, "[Experimental]", COLOR_EXPERIMENTAL },
+};
 
-static void varlink_idl_format_experimental(
+static void varlink_idl_format_markers(
                 FILE *f,
                 uint64_t flags,
                 const char *indent,
@@ -96,15 +102,18 @@ static void varlink_idl_format_experimental(
         assert(f);
         assert(colors);
 
-        if (!FLAGS_SET(flags, SD_VARLINK_EXPERIMENTAL))
-                return;
-
         /* The marker contains no whitespace, hence is never line broken, so no need to honour cols */
-        fputs(strempty(indent), f);
-        fputs(colors[COLOR_EXPERIMENTAL], f);
-        fputs("# " VARLINK_IDL_EXPERIMENTAL_MARKER, f);
-        fputs(colors[COLOR_RESET], f);
-        fputs("\n", f);
+        FOREACH_ELEMENT(m, varlink_idl_markers) {
+                if (!FLAGS_SET(flags, m->flag))
+                        continue;
+
+                fputs(strempty(indent), f);
+                fputs(colors[m->color], f);
+                fputs("# ", f);
+                fputs(m->marker, f);
+                fputs(colors[COLOR_RESET], f);
+                fputs("\n", f);
+        }
 }
 
 static int varlink_idl_format_comment_fields(
@@ -194,7 +203,7 @@ static int varlink_idl_format_enum_values(
                                 return r;
                 }
 
-                varlink_idl_format_experimental(f, field->field_flags, indent2, colors);
+                varlink_idl_format_markers(f, field->field_flags, indent2, colors);
 
                 fputs(indent2, f);
                 fputs(colors[COLOR_IDENTIFIER], f);
@@ -363,7 +372,7 @@ static int varlink_idl_format_all_fields(
                                 return r;
                 }
 
-                varlink_idl_format_experimental(f, field->field_flags, indent2, colors);
+                varlink_idl_format_markers(f, field->field_flags, indent2, colors);
 
                 r = varlink_idl_format_field(f, field, indent2, colors, cols);
                 if (r < 0)
@@ -394,7 +403,7 @@ static int varlink_idl_format_symbol(
         switch (symbol->symbol_type) {
 
         case SD_VARLINK_ENUM_TYPE:
-                varlink_idl_format_experimental(f, symbol->symbol_flags, /* indent= */ NULL, colors);
+                varlink_idl_format_markers(f, symbol->symbol_flags, /* indent= */ NULL, colors);
 
                 fputs(colors[COLOR_SYMBOL_TYPE], f);
                 fputs("type ", f);
@@ -406,7 +415,7 @@ static int varlink_idl_format_symbol(
                 break;
 
         case SD_VARLINK_STRUCT_TYPE:
-                varlink_idl_format_experimental(f, symbol->symbol_flags, /* indent= */ NULL, colors);
+                varlink_idl_format_markers(f, symbol->symbol_flags, /* indent= */ NULL, colors);
 
                 fputs(colors[COLOR_SYMBOL_TYPE], f);
                 fputs("type ", f);
@@ -452,7 +461,7 @@ static int varlink_idl_format_symbol(
                                 return r;
                 }
 
-                varlink_idl_format_experimental(f, symbol->symbol_flags, /* indent= */ NULL, colors);
+                varlink_idl_format_markers(f, symbol->symbol_flags, /* indent= */ NULL, colors);
 
                 fputs(colors[COLOR_SYMBOL_TYPE], f);
                 fputs("method ", f);
@@ -472,7 +481,7 @@ static int varlink_idl_format_symbol(
                 break;
 
         case SD_VARLINK_ERROR:
-                varlink_idl_format_experimental(f, symbol->symbol_flags, /* indent= */ NULL, colors);
+                varlink_idl_format_markers(f, symbol->symbol_flags, /* indent= */ NULL, colors);
 
                 fputs(colors[COLOR_SYMBOL_TYPE], f);
                 fputs("error ", f);
@@ -591,7 +600,7 @@ _public_ int sd_varlink_idl_dump(FILE *f, const sd_varlink_interface *interface,
         if (r < 0)
                 return r;
 
-        varlink_idl_format_experimental(f, interface->interface_flags, /* indent= */ NULL, colors);
+        varlink_idl_format_markers(f, interface->interface_flags, /* indent= */ NULL, colors);
 
         fputs(colors[COLOR_SYMBOL_TYPE], f);
         fputs("interface ", f);
@@ -874,6 +883,19 @@ static int varlink_idl_subparse_whitespace(
         return 1;
 }
 
+static bool varlink_idl_parse_marker(const char *comment, uint64_t *markers) {
+        assert(comment);
+        assert(markers);
+
+        FOREACH_ELEMENT(m, varlink_idl_markers)
+                if (streq(comment, m->marker)) {
+                        *markers |= m->flag;
+                        return true;
+                }
+
+        return false;
+}
+
 static int varlink_idl_subparse_struct_or_enum(const char **p, unsigned *line, unsigned *column, sd_varlink_symbol **symbol, size_t *n_fields, sd_varlink_field_direction_t direction, unsigned depth);
 
 static int varlink_idl_subparse_field_type(
@@ -1007,7 +1029,7 @@ static int varlink_idl_subparse_struct_or_enum(
         } state = STATE_OPEN;
         _cleanup_free_ char *field_name = NULL;
         const char *allowed_delimiters = "(", *allowed_chars = NULL;
-        bool experimental = false; /* Did we see the experimental marker for the next field? */
+        uint64_t markers = 0; /* Markers seen for the next field */
         int r;
 
         assert(p);
@@ -1059,10 +1081,8 @@ static int varlink_idl_subparse_struct_or_enum(
                                 if (r < 0)
                                         return r;
 
-                                if (streq(comment, VARLINK_IDL_EXPERIMENTAL_MARKER)) {
-                                        experimental = true;
+                                if (varlink_idl_parse_marker(comment, &markers))
                                         break;
-                                }
 
                                 r = varlink_symbol_realloc(symbol, *n_fields + 1);
                                 if (r < 0)
@@ -1109,10 +1129,10 @@ static int varlink_idl_subparse_struct_or_enum(
                                 *field = (sd_varlink_field) {
                                         .name = TAKE_PTR(field_name),
                                         .field_type = _SD_VARLINK_FIELD_TYPE_INVALID,
-                                        .field_flags = experimental ? SD_VARLINK_EXPERIMENTAL : 0,
+                                        .field_flags = markers,
                                         .field_direction = direction,
                                 };
-                                experimental = false;
+                                markers = 0;
 
                                 r = varlink_idl_subparse_field_type(p, line, column, field, depth);
                                 if (r < 0)
@@ -1138,9 +1158,9 @@ static int varlink_idl_subparse_struct_or_enum(
                                 *field = (sd_varlink_field) {
                                         .name = TAKE_PTR(field_name),
                                         .field_type = SD_VARLINK_ENUM_VALUE,
-                                        .field_flags = experimental ? SD_VARLINK_EXPERIMENTAL : 0,
+                                        .field_flags = markers,
                                 };
-                                experimental = false;
+                                markers = 0;
 
                                 if (streq(token, ",")) {
                                         state = STATE_NAME;
@@ -1294,7 +1314,7 @@ _public_ int sd_varlink_idl_parse(
         unsigned _line = 0, _column = 1;
         const char **p = &text;
         sd_varlink_symbol_flags_t method_flags = 0;
-        bool experimental = false; /* Did we see the experimental marker for the next item? */
+        uint64_t markers = 0; /* Markers seen for the next item */
         int r;
 
         if (!reterr_line)
@@ -1327,10 +1347,8 @@ _public_ int sd_varlink_idl_parse(
                                 if (r < 0)
                                         return r;
 
-                                if (streq(comment, VARLINK_IDL_EXPERIMENTAL_MARKER)) {
-                                        experimental = true;
+                                if (varlink_idl_parse_marker(comment, &markers))
                                         break;
-                                }
 
                                 r = varlink_interface_realloc(&interface, n_symbols + 1);
                                 if (r < 0)
@@ -1362,8 +1380,8 @@ _public_ int sd_varlink_idl_parse(
 
                         assert(!interface->name);
                         interface->name = TAKE_PTR(token);
-                        interface->interface_flags = experimental ? SD_VARLINK_EXPERIMENTAL : 0;
-                        experimental = false;
+                        interface->interface_flags = markers;
+                        markers = 0;
 
                         state = STATE_PRE_SYMBOL;
                         allowed_delimiters = "#";
@@ -1384,10 +1402,8 @@ _public_ int sd_varlink_idl_parse(
                                 if (r < 0)
                                         return r;
 
-                                if (streq(comment, VARLINK_IDL_EXPERIMENTAL_MARKER)) {
-                                        experimental = true;
+                                if (varlink_idl_parse_marker(comment, &markers))
                                         break;
-                                }
 
                                 if (varlink_idl_parse_method_flag(comment, &method_flags))
                                         break;
@@ -1432,9 +1448,9 @@ _public_ int sd_varlink_idl_parse(
 
                         symbol->symbol_type = SD_VARLINK_METHOD;
                         symbol->name = TAKE_PTR(token);
-                        symbol->symbol_flags = method_flags | (experimental ? SD_VARLINK_EXPERIMENTAL : 0);
+                        symbol->symbol_flags = method_flags | markers;
                         method_flags = 0;
-                        experimental = false;
+                        markers = 0;
 
                         r = varlink_idl_subparse_struct_or_enum(&text, reterr_line, reterr_column, &symbol, &n_fields, SD_VARLINK_INPUT, /* depth= */ 0);
                         if (r < 0)
@@ -1480,9 +1496,9 @@ _public_ int sd_varlink_idl_parse(
 
                         symbol->symbol_type = _SD_VARLINK_SYMBOL_TYPE_INVALID; /* don't know yet if enum or struct, will be field in by varlink_idl_subparse_struct_or_enum() */
                         symbol->name = TAKE_PTR(token);
-                        symbol->symbol_flags = experimental ? SD_VARLINK_EXPERIMENTAL : 0;
+                        symbol->symbol_flags = markers;
                         method_flags = 0;
-                        experimental = false;
+                        markers = 0;
 
                         r = varlink_idl_subparse_struct_or_enum(&text, reterr_line, reterr_column, &symbol, &n_fields, SD_VARLINK_REGULAR, /* depth= */ 0);
                         if (r < 0)
@@ -1511,9 +1527,9 @@ _public_ int sd_varlink_idl_parse(
 
                         symbol->symbol_type = SD_VARLINK_ERROR;
                         symbol->name = TAKE_PTR(token);
-                        symbol->symbol_flags = experimental ? SD_VARLINK_EXPERIMENTAL : 0;
+                        symbol->symbol_flags = markers;
                         method_flags = 0;
-                        experimental = false;
+                        markers = 0;
 
                         r = varlink_idl_subparse_struct_or_enum(&text, reterr_line, reterr_column, &symbol, &n_fields, SD_VARLINK_REGULAR, /* depth= */ 0);
                         if (r < 0)
