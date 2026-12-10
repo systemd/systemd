@@ -75,8 +75,8 @@ systemd-run --wait --pipe --expand-environment=no \
             --setenv=UNSET_BAR=3 \
             --property=UnsetEnvironment=UNSET_BAR \
             --property=UnsetEnvironment= \
-            --property=UnsetEnvironment=UNSET_FOO \
             --property=UnsetEnvironment=UNSET_FOO_TOKEN \
+            --property=UnsetEnvironment=UNSET_FOO \
             bash -xec '[[ -z "${UNSET_FOO+x}" && -z "${UNSET_FOO_TOKEN+x}" && "$UNSET_BAR" == 3 ]]'
 (! systemd-run --wait --property=UnsetEnvironment="B@D" true 2>&1) | grep -F "Invalid UnsetEnvironment= list."
 (! systemd-run --wait --property=UnsetEnvironment="$(echo A{1..16385})" true 2>&1) | \
