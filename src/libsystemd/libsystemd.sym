@@ -1136,4 +1136,6 @@ global:
         sd_pidfd_get_user_unit_cgroup;
         sd_peer_get_unit_cgroup;
         sd_peer_get_user_unit_cgroup;
+        sd_varlink_server_set_idle_timeout;
+        sd_varlink_server_set_read_timeout;
 } LIBSYSTEMD_262;

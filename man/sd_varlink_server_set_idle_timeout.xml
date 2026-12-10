@@ -1,0 +1,110 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="sd_varlink_server_set_idle_timeout" xmlns:xi="http://www.w3.org/2001/XInclude">
+
+  <refentryinfo>
+    <title>sd_varlink_server_set_idle_timeout</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>sd_varlink_server_set_idle_timeout</refentrytitle>
+    <manvolnum>3</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>sd_varlink_server_set_idle_timeout</refname>
+    <refname>sd_varlink_server_set_read_timeout</refname>
+
+    <refpurpose>Set the timeouts for connections of a Varlink server</refpurpose>
+  </refnamediv>
+
+  <refsynopsisdiv>
+    <funcsynopsis>
+      <funcsynopsisinfo>#include &lt;systemd/sd-varlink.h&gt;</funcsynopsisinfo>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_server_set_idle_timeout</function></funcdef>
+        <paramdef>sd_varlink_server *<parameter>server</parameter></paramdef>
+        <paramdef>uint64_t <parameter>usec</parameter></paramdef>
+      </funcprototype>
+
+      <funcprototype>
+        <funcdef>int <function>sd_varlink_server_set_read_timeout</function></funcdef>
+        <paramdef>sd_varlink_server *<parameter>server</parameter></paramdef>
+        <paramdef>uint64_t <parameter>usec</parameter></paramdef>
+      </funcprototype>
+
+    </funcsynopsis>
+  </refsynopsisdiv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para>These calls set relative timeouts in µs that a Varlink server enforces on its connections while
+    no method call is being processed on them. If a timeout elapses, the connection is closed. Each of the
+    timeouts may be set to <constant>UINT64_MAX</constant> to disable it, and to 0 to revert back to its
+    default. The new timeouts apply to existing connections of the server as well as to new ones. They
+    are independent of each other, and of the method call timeout set with
+    <citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry>.
+    None of them applies while the server processes a method call.</para>
+
+    <para><function>sd_varlink_server_set_idle_timeout()</function> sets the timeout for idle connections,
+    i.e. connections on which the server waits for the client to start sending its next method call. The
+    timeout begins when the connection is established, and when the server finished processing a method
+    call. Writing replies to the connection restarts it. It is disabled by default, i.e. idle connections are kept open indefinitely. Enabling it is useful
+    for servers that want to limit how long clients may keep connections open without using them.</para>
+
+    <para><function>sd_varlink_server_set_read_timeout()</function> sets the timeout for receiving a method
+    call. The timeout begins when the server receives the beginning of a method call, or, if the client
+    sent the beginning of a method call while the server still processed the previous one, when the server
+    finished processing that. The method call has to be received completely before the timeout elapses;
+    receiving further parts of it does not extend the timeout. A default timeout of 60s (currently)
+    applies.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Return Value</title>
+
+    <para>On success, <function>sd_varlink_server_set_idle_timeout()</function> and
+    <function>sd_varlink_server_set_read_timeout()</function> return a non-negative integer. On failure,
+    they return a negative errno-style error code.</para>
+
+    <refsect2>
+      <title>Errors</title>
+
+      <para>Returned errors may indicate the following problems:</para>
+
+      <variablelist>
+        <varlistentry>
+          <term><constant>-EINVAL</constant></term>
+
+          <listitem><para>An argument is invalid.</para></listitem>
+        </varlistentry>
+      </variablelist>
+    </refsect2>
+  </refsect1>
+
+  <xi:include href="libsystemd-pkgconfig.xml" />
+
+  <refsect1>
+    <title>History</title>
+    <para><function>sd_varlink_server_set_idle_timeout()</function> and
+    <function>sd_varlink_server_set_read_timeout()</function> were added in version 263.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>See Also</title>
+
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_set_relative_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+
+</refentry>

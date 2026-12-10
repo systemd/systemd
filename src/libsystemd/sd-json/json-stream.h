@@ -40,6 +40,8 @@ typedef enum JsonStreamPhase {
         JSON_STREAM_PHASE_AWAITING_REPLY,  /* waiting for a reply with the idle timeout deadline */
         JSON_STREAM_PHASE_IDLE_CLIENT,     /* idle client, no in-flight call */
         JSON_STREAM_PHASE_PENDING_OUTPUT,  /* has more output queued, waiting to send */
+        JSON_STREAM_PHASE_SERVER_IDLE,     /* idle server waiting for the next message, idle timeout applies */
+        JSON_STREAM_PHASE_SERVER_READING,  /* idle server with an incomplete message buffered, read timeout applies */
         JSON_STREAM_PHASE_OTHER,           /* none of the above */
 } JsonStreamPhase;
 
@@ -77,8 +79,11 @@ typedef struct JsonStream {
         int output_fd;
         int input_socket_type; /* Cached SO_TYPE, or 0 for non-socket input. */
 
-        usec_t timeout;          /* relative; USEC_INFINITY = no timeout */
-        usec_t last_activity;    /* CLOCK_MONOTONIC */
+        usec_t timeout;                 /* relative; USEC_INFINITY = no timeout */
+        usec_t server_idle_timeout;     /* relative; USEC_INFINITY = no timeout */
+        usec_t server_read_timeout;     /* relative; USEC_INFINITY = no timeout */
+        usec_t last_activity;           /* CLOCK_MONOTONIC */
+        usec_t read_started;            /* CLOCK_MONOTONIC; USEC_INFINITY = not marked */
 
         /* Cached peer credentials */
         struct ucred ucred;
@@ -259,9 +264,25 @@ void json_stream_set_peer_ucred(JsonStream *s, const struct ucred *ucred, bool o
 void json_stream_set_timeout(JsonStream *s, usec_t timeout);
 void json_stream_mark_activity(JsonStream *s);
 
+/* Server timeouts. Both are relative, USEC_INFINITY (the default) disables them.
+ *
+ * The idle timeout is in force during PHASE_SERVER_IDLE, i.e. while the server waits for the next
+ * message and has no incomplete message buffered. The deadline is last_activity + timeout.
+ *
+ * The read timeout is in force during PHASE_SERVER_READING, i.e. while the server has received
+ * the beginning of a message, but not the complete message yet. The deadline counts from the
+ * time marked with json_stream_mark_read_started().
+ *
+ * The stream never marks the read start time itself, since only the consumer knows when a
+ * message starts. Marking an already marked start time moves it. */
+void json_stream_set_server_idle_timeout(JsonStream *s, usec_t timeout);
+void json_stream_set_server_read_timeout(JsonStream *s, usec_t timeout);
+void json_stream_mark_read_started(JsonStream *s);
+
 /* Returns the absolute deadline (in CLOCK_MONOTONIC microseconds) currently in force for
  * the consumer's phase, or USEC_INFINITY if no timeout applies (no timeout configured, no
- * activity yet, or the current phase isn't AWAITING_REPLY). */
+ * activity or start time marked yet, or the current phase is none of AWAITING_REPLY,
+ * SERVER_IDLE, SERVER_READING). */
 usec_t json_stream_get_timeout(const JsonStream *s);
 
 /* sd-event integration. JsonStream owns the input/output io event sources and the time
