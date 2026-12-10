@@ -889,63 +889,49 @@ CPUWeight=20   DisableControllers=cpu              /          \
         <term><varname>SocketBindDeny=<replaceable>bind-rule</replaceable></varname></term>
 
         <listitem>
-          <para>Configures restrictions on the ability of unit processes to invoke <citerefentry
-          project='man-pages'><refentrytitle>bind</refentrytitle><manvolnum>2</manvolnum></citerefentry> on a
-          socket. Both allow and deny rules to be defined that restrict which addresses a socket may be bound
-          to.</para>
-
-          <para><replaceable>bind-rule</replaceable> describes socket properties such as <replaceable>address-family</replaceable>,
-          <replaceable>transport-protocol</replaceable> and <replaceable>ip-ports</replaceable>.</para>
-
-          <para><replaceable>bind-rule</replaceable> :=
-          { [<replaceable>address-family</replaceable><constant>:</constant>][<replaceable>transport-protocol</replaceable><constant>:</constant>][<replaceable>ip-ports</replaceable>] | <constant>any</constant> }</para>
-
-          <para><replaceable>address-family</replaceable> := { <constant>ipv4</constant> | <constant>ipv6</constant> }</para>
-
-          <para><replaceable>transport-protocol</replaceable> := { <constant>tcp</constant> | <constant>udp</constant> }</para>
-
-          <para><replaceable>ip-ports</replaceable> := { <replaceable>ip-port</replaceable> | <replaceable>ip-port-range</replaceable> }</para>
-
-          <para>An optional <replaceable>address-family</replaceable> expects <constant>ipv4</constant> or <constant>ipv6</constant> values.
-          If not specified, a rule will be matched for both IPv4 and IPv6 addresses and applied depending on other socket fields, e.g. <replaceable>transport-protocol</replaceable>,
-          <replaceable>ip-port</replaceable>.</para>
-
-          <para>An optional <replaceable>transport-protocol</replaceable> expects <constant>tcp</constant> or <constant>udp</constant> transport protocol names.
-          If not specified, a rule will be matched for any transport protocol.</para>
-
-          <para>An optional <replaceable>ip-port</replaceable> value must lie within the inclusive range
-          1…65535. A range of sequential ports is described by
-          <replaceable>ip-port-range</replaceable> := <replaceable>ip-port-low</replaceable><constant>-</constant><replaceable>ip-port-high</replaceable>,
-          where <replaceable>ip-port-low</replaceable> is smaller than or equal to <replaceable>ip-port-high</replaceable>
-          and both are within the inclusive range 1…65535.</para>
-
-          <para>A special value <constant>any</constant> can be used to apply a rule to any address family,
-          transport protocol and any port.</para>
-
-          <para>To allow multiple rules assign <varname>SocketBindAllow=</varname> or <varname>SocketBindDeny=</varname> multiple times.
-          To clear the existing assignments pass an empty <varname>SocketBindAllow=</varname> or <varname>SocketBindDeny=</varname>
-          assignment.</para>
-
-          <para>For each of <varname>SocketBindAllow=</varname> and <varname>SocketBindDeny=</varname>, maximum allowed number of assignments is
-          <constant>128</constant>.</para>
+          <para>Configure restrictions on the ability of unit processes to invoke
+          <citerefentry project='man-pages'><refentrytitle>bind</refentrytitle><manvolnum>2</manvolnum></citerefentry>
+          on a socket:</para>
 
           <itemizedlist>
-            <listitem><para>Binding to a socket is allowed when a socket address matches an entry in the
-            <varname>SocketBindAllow=</varname> list.</para></listitem>
+            <listitem><para>binding to a socket is allowed when a socket address matches an entry in the
+            <varname>SocketBindAllow=</varname> list,</para></listitem>
 
-            <listitem><para>Otherwise, binding is denied when the socket address matches an entry in the
-            <varname>SocketBindDeny=</varname> list.</para></listitem>
+            <listitem><para>otherwise, binding is denied when the socket address matches an entry in the
+            <varname>SocketBindDeny=</varname> list,</para></listitem>
 
-            <listitem><para>Otherwise, binding is allowed.</para></listitem>
+            <listitem><para>otherwise, binding is allowed.</para></listitem>
           </itemizedlist>
 
-          <para>The feature is implemented with <constant>cgroup/bind4</constant> and <constant>cgroup/bind6</constant> cgroup-bpf hooks.</para>
+          <para>A <replaceable>bind-rule</replaceable> consists of colon-separated parts:
+          <replaceable>address-family</replaceable>, <replaceable>transport-protocol</replaceable>,
+          <replaceable>ip-ports</replaceable>, in this order. Each item is optional and may be skipped.
+          </para>
 
-          <para>Note that these settings apply to any <citerefentry
-          project='man-pages'><refentrytitle>bind</refentrytitle><manvolnum>2</manvolnum></citerefentry>
+          <para>An optional <replaceable>address-family</replaceable> is either <constant>ipv4</constant> or
+          <constant>ipv6</constant>. If not specified, the rule matches both IPv4 and IPv6 addresses.</para>
+
+          <para>An optional <replaceable>transport-protocol</replaceable> is either <constant>tcp</constant>
+          or <constant>udp</constant>. If not specified, the rule matches any protocol.</para>
+
+          <para>An optional <replaceable>ip-ports</replaceable> specification is either a single port in the
+          inclusive range 1…65535, or a range of ports
+          <replaceable>low</replaceable><constant>-</constant><replaceable>high</replaceable>, where
+          <replaceable>low</replaceable> is smaller than or equal to <replaceable>high</replaceable> and both
+          are within the inclusive range 1…65535, or the special value <constant>any</constant> which matches
+          all ports.</para>
+
+          <para>Both <varname>SocketBindAllow=</varname> and <varname>SocketBindDeny=</varname> can be
+          specified multiple times (up to 128 each). An empty assignment clears all previous rules of that
+          setting.</para>
+
+          <para>The feature is implemented with <constant>cgroup/bind4</constant> and
+          <constant>cgroup/bind6</constant> cgroup-bpf hooks.</para>
+
+          <para>Note that these settings apply to any
+          <citerefentry project='man-pages'><refentrytitle>bind</refentrytitle><manvolnum>2</manvolnum></citerefentry>
           system call invocation by the unit processes, regardless in which network namespace they are
-          placed. Or in other words: changing the network namespace is not a suitable mechanism for escaping
-          these restrictions on <function>bind()</function>.</para>
+          placed. Or in other words: changing the network namespace does not lift these restrictions.</para>
 
           <para>Examples:<programlisting>…
 # Allow binding IPv6 socket addresses with a port greater than or equal to 10000.
