@@ -613,8 +613,8 @@ int cg_is_empty(const char *path) {
         _cleanup_free_ char *t = NULL;
         int r;
 
-        /* Check if the cgroup hierarchy under 'path' is empty. On cgroup v2 it's exposed via the "populated"
-         * attribute of "cgroup.events". */
+        /* Check if the cgroup hierarchy under 'path' is empty. This is exposed via the "populated" attribute
+         * of "cgroup.events". */
 
         assert(path);
 
@@ -2015,13 +2015,15 @@ void cgroup_io_limits_list(void) {
 
 static const char *const cgroup_controller_table[_CGROUP_CONTROLLER_MAX] = {
         [CGROUP_CONTROLLER_CPU]                             = "cpu",
-        [CGROUP_CONTROLLER_CPUACCT]                         = "cpuacct",
         [CGROUP_CONTROLLER_CPUSET]                          = "cpuset",
         [CGROUP_CONTROLLER_IO]                              = "io",
-        [CGROUP_CONTROLLER_BLKIO]                           = "blkio",
         [CGROUP_CONTROLLER_MEMORY]                          = "memory",
-        [CGROUP_CONTROLLER_DEVICES]                         = "devices",
         [CGROUP_CONTROLLER_PIDS]                            = "pids",
+
+        [CGROUP_CONTROLLER_CPUACCT]                         = "cpuacct",
+        [CGROUP_CONTROLLER_BLKIO]                           = "blkio",
+        [CGROUP_CONTROLLER_DEVICES]                         = "devices",
+
         [CGROUP_CONTROLLER_BPF_FIREWALL]                    = "bpf-firewall",
         [CGROUP_CONTROLLER_BPF_DEVICES]                     = "bpf-devices",
         [CGROUP_CONTROLLER_BPF_FOREIGN]                     = "bpf-foreign",
@@ -2040,9 +2042,9 @@ static const char* const managed_oom_mode_table[_MANAGED_OOM_MODE_MAX] = {
 DEFINE_STRING_TABLE_LOOKUP(managed_oom_mode, ManagedOOMMode);
 
 static const char* const managed_oom_preference_table[_MANAGED_OOM_PREFERENCE_MAX] = {
-        [MANAGED_OOM_PREFERENCE_NONE] = "none",
+        [MANAGED_OOM_PREFERENCE_NONE]  = "none",
         [MANAGED_OOM_PREFERENCE_AVOID] = "avoid",
-        [MANAGED_OOM_PREFERENCE_OMIT] = "omit",
+        [MANAGED_OOM_PREFERENCE_OMIT]  = "omit",
 };
 
 DEFINE_STRING_TABLE_LOOKUP(managed_oom_preference, ManagedOOMPreference);

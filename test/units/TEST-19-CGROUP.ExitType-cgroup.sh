@@ -4,14 +4,6 @@ set -eux
 
 # Test ExitType=cgroup
 
-# shellcheck source=test/units/util.sh
-. "$(dirname "$0")"/util.sh
-
-if [[ "$(get_cgroup_hierarchy)" != unified ]]; then
-    echo "Skipping $0 as we're not running with the unified cgroup hierarchy"
-    exit 77
-fi
-
 # Multiple level process tree, parent process stays up
 cat >/tmp/test19-exit-cgroup.sh <<EOF
 #!/usr/bin/env bash
@@ -64,7 +56,6 @@ systemd-run --wait \
                --property="Type=notify" \
                --property="ExitType=cgroup" \
                /tmp/test19-exit-cgroup.sh 'systemctl kill --signal 9 four')
-
 
 # Multiple level process tree, parent process exits quickly
 cat >/tmp/test19-exit-cgroup-parentless.sh <<EOF
