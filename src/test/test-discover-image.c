@@ -27,4 +27,21 @@ TEST(image_in_search_path) {
         ASSERT_OK_ZERO(image_in_search_path(RUNTIME_SCOPE_SYSTEM, IMAGE_PORTABLE, root, outside));
 }
 
+TEST(image_root_is_standard) {
+        ASSERT_TRUE(image_root_is_standard(IMAGE_MACHINE, "/var/lib/machines"));
+        ASSERT_TRUE(image_root_is_standard(IMAGE_MACHINE, "/run/machines"));
+        ASSERT_TRUE(image_root_is_standard(IMAGE_MACHINE, "/var/lib/machines/"));
+        ASSERT_TRUE(image_root_is_standard(IMAGE_MACHINE, "/run//machines/"));
+        ASSERT_TRUE(image_root_is_standard(IMAGE_CONFEXT, "/var/lib/confexts"));
+        ASSERT_TRUE(image_root_is_standard(IMAGE_CONFEXT, "/run/confexts/"));
+
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/var/lib/confexts"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/run/portables"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_CONFEXT, "/var/lib/machines"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/var/lib/machines/foo"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/var/lib"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/"));
+        ASSERT_FALSE(image_root_is_standard(IMAGE_MACHINE, "/tmp"));
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
