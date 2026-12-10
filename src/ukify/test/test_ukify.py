@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import uuid
 
 try:
     import pytest
@@ -1072,14 +1073,15 @@ def test_db_addon(tmp_path):
         ['--pcrsig=/dev/null', '--join-pcrsig=/dev/null'],
     ],
 )
-def test_db_addon_mutually_exclusive(tmp_path, extra):
+@pytest.mark.parametrize('db_option', ['--db', '--db-certificate'])
+def test_db_addon_mutually_exclusive(tmp_path, db_option, extra):
     db = tmp_path / 'vendor.esl'
     db.write_bytes(b'\0' * 32)
 
     args = [
         'build',
         f'--output={tmp_path}/db.addon.efi',
-        f'--db={db}',
+        f'{db_option}={db}',
         '--stub=/dev/null',
         *extra,
     ]
@@ -1087,6 +1089,148 @@ def test_db_addon_mutually_exclusive(tmp_path, extra):
     # certificate-carrying addon with other sections; match the common part of their messages.
     with pytest.raises(ValueError, match='cannot be'):
         ukify.parse_args(args)
+
+
+def parse_signature_database(blob):
+    # Walk a serialized EFI signature database and yield (SignatureType, SignatureOwner, SignatureData)
+    # for every entry, validating the EFI_SIGNATURE_LIST framing along the way.
+    off = 0
+    while off < len(blob):
+        sigtype = uuid.UUID(bytes_le=blob[off : off + 16])
+        list_size, header_size, sig_size = struct.unpack('<III', blob[off + 16 : off + 28])
+        assert header_size == 0
+        assert list_size <= len(blob) - off
+        assert sig_size == list_size - 28
+        owner = uuid.UUID(bytes_le=blob[off + 28 : off + 44])
+        yield sigtype, owner, blob[off + 44 : off + list_size]
+        off += list_size
+    assert off == len(blob)
+
+
+def test_pack_signature_database(tmp_path):
+    # DER input is copied verbatim, so any payload that looks like a DER SEQUENCE (leading 0x30 tag byte)
+    # is enough to exercise the EFI_SIGNATURE_LIST framing without building a real certificate.
+    certs = []
+    for i, contents in enumerate((b'\x30\x01\x02\x03', b'\x30' + bytes(range(256)))):
+        cert = tmp_path / f'cert{i}.der'
+        cert.write_bytes(contents)
+        certs.append((cert, contents))
+
+    owner = uuid.UUID('11111111-2222-3333-4444-555555555555')
+    blob = ukify.pack_signature_database([c for c, _ in certs], owner)
+
+    entries = list(parse_signature_database(blob))
+    assert len(entries) == len(certs)
+    for (sigtype, sig_owner, data), (_, contents) in zip(entries, certs):
+        assert sigtype == ukify.EFI_CERT_X509_GUID
+        assert sig_owner == owner
+        assert data == contents
+
+
+def test_pack_signature_database_empty_cert(tmp_path):
+    cert = tmp_path / 'empty.der'
+    cert.write_bytes(b'')
+    with pytest.raises(ValueError, match='zero byte'):
+        ukify.pack_signature_database([cert], uuid.uuid4())
+
+
+def test_pack_signature_database_pem_cert(tmp_path):
+    # shim wants DER inside the EFI_SIGNATURE_LIST, but 'ukify genkey' emits PEM, so a PEM certificate must
+    # be converted to DER transparently.
+    pem = unbase64(pathlib.Path(__file__).parent / 'example.signing.crt.base64')
+    pem_path = pathlib.Path(pem.name)
+    assert pem_path.read_bytes().startswith(b'-----BEGIN CERTIFICATE-----')
+
+    owner = uuid.UUID('11111111-2222-3333-4444-555555555555')
+    blob = ukify.pack_signature_database([pem_path], owner)
+
+    ((sigtype, sig_owner, data),) = parse_signature_database(blob)
+    assert sigtype == ukify.EFI_CERT_X509_GUID
+    assert sig_owner == owner
+    # The embedded certificate is now DER, i.e. an ASN.1 SEQUENCE (leading 0x30 tag byte).
+    assert data[0] == 0x30
+
+
+def test_pack_signature_database_invalid_cert(tmp_path):
+    cert = tmp_path / 'garbage.pem'
+    cert.write_bytes(b'this is neither DER nor PEM\n')
+    with pytest.raises(ValueError, match='neither a DER- nor a PEM-encoded'):
+        ukify.pack_signature_database([cert], uuid.uuid4())
+
+
+@pytest.mark.parametrize(
+    ('args', 'match'),
+    [
+        (['--db=/dev/null', '--db-certificate=/dev/null'], 'at the same time'),
+        (['--db-guid=11111111-2222-3333-4444-555555555555'], '--db-guid= requires'),
+        (['--db-certificate=/dev/null', '--db-guid=not-a-guid'], 'Invalid --db-guid='),
+    ],
+)
+def test_db_certificate_invalid(tmp_path, args, match):
+    full = ['build', f'--output={tmp_path}/db.addon.efi', '--stub=/dev/null', *args]
+    with pytest.raises(ValueError, match=match):
+        ukify.parse_args(full)
+
+
+def test_db_certificate_addon(tmp_path):
+    output = f'{tmp_path}/db.addon.efi'
+
+    certs = []
+    for i, contents in enumerate((b'\x30certificate-one', b'\x30' + bytes(range(256)))):
+        cert = tmp_path / f'cert{i}.der'
+        cert.write_bytes(contents)
+        certs.append(contents)
+
+    owner = uuid.UUID('11111111-2222-3333-4444-555555555555')
+    args = [
+        'build',
+        f'--output={output}',
+        f'--db-certificate={tmp_path}/cert0.der',
+        f'--db-certificate={tmp_path}/cert1.der',
+        f'--db-guid={owner}',
+    ]
+    if stub := os.getenv('EFI_ADDON'):
+        args += [f'--stub={stub}']
+        expected_exceptions = ()
+    else:
+        expected_exceptions = (FileNotFoundError,)
+
+    opts = ukify.parse_args(args)
+    try:
+        ukify.check_inputs(opts)
+    except expected_exceptions as e:
+        pytest.skip(str(e))
+
+    ukify.make_uki(opts)
+
+    pe = pefile.PE(output, fast_load=True)
+    found = False
+    for section in pe.sections:
+        if section.Name.rstrip(b'\x00').decode() == '.db':
+            assert found is False
+            size = min(section.Misc_VirtualSize, section.SizeOfRawData)
+            entries = list(parse_signature_database(section.get_data(length=size)))
+            assert [data for _, _, data in entries] == certs
+            assert all(o == owner for _, o, _ in entries)
+            found = True
+
+    assert found is True
+
+
+def test_db_certificate_default_guid(tmp_path):
+    cert = tmp_path / 'cert.der'
+    cert.write_bytes(b'certificate')
+
+    guids = set()
+    for _ in range(2):
+        opts = ukify.parse_args(
+            ['build', f'--output={tmp_path}/db.addon.efi', '--stub=/dev/null', f'--db-certificate={cert}']
+        )
+        guids.add(opts.db_guid)
+
+    # No explicit --db-guid= was given, so the all-zero owner GUID is used. It must be stable across builds
+    # so that identical certificates produce identical .db contents (reproducible builds).
+    assert guids == {str(uuid.UUID(int=0))}
 
 
 def unbase64(filename):
