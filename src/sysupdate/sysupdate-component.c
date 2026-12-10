@@ -120,7 +120,7 @@ int component_to_json(const Component *c, sd_json_variant **ret) {
         assert(ret);
 
         /* Serializes the component metadata, with the effective enablement and suggestion state. The field
-         * names match the settings in sysupdate.components(5). */
+         * names match the settings in sysupdate.component(5). */
 
         suggested = component_is_suggested(c);
         if (suggested < 0)
