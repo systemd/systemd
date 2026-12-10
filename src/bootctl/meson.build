@@ -40,7 +40,7 @@ executables += [
                         'bootctl-random-seed.c',
                 ),
                 'conditions' : [
-                          'HAVE_BLKID',
+                        'HAVE_BLKID',
                 ],
                 'dependencies' : [
                         libopenssl_cflags,
