@@ -34,4 +34,17 @@ executables += [
                         'bootspec-util.c',
                 ),
         },
+        test_template + {
+                'sources' : files(
+                        'test-bootctl-random-seed.c',
+                        'bootctl-random-seed.c',
+                ),
+                'conditions' : [
+                          'HAVE_BLKID',
+                ],
+                'dependencies' : [
+                        libopenssl_cflags,
+                        tpm2_cflags,
+                ],
+        },
 ]
