@@ -123,6 +123,35 @@ TEST(vconsole_convert_to_x11) {
         ASSERT_NULL(xc.variant);
         x11_context_clear(&xc);
 
+        log_info("/* test Czech mappings (cz, cz-qwerty, cz-us-qwertz, cz-lat2) */");
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.model, "pc105");
+        ASSERT_NULL(xc.variant);
+        x11_context_clear(&xc);
+
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-qwerty"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.model, "pc105");
+        ASSERT_STREQ(xc.variant, "qwerty");
+        x11_context_clear(&xc);
+
+        /* The legacy keymaps map to the plain "cz" layout too, with the variant that matches their
+         * physical layout. */
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-us-qwertz"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_NULL(xc.variant);
+        x11_context_clear(&xc);
+
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-lat2"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.variant, "qwerty");
+        x11_context_clear(&xc);
+
         /* "gh" has no mapping in kbd-model-map and kbd provides a converted keymap for this layout. */
         log_info("/* test with a converted keymap (gh:) */");
         ASSERT_OK(free_and_strdup(&vc.keymap, "gh"));
@@ -161,6 +190,51 @@ TEST(x11_convert_to_vconsole) {
         ASSERT_OK(free_and_strdup(&xc.layout, ",us"));
         ASSERT_ERROR(x11_convert_to_vconsole(&xc, &vc), EINVAL);
         ASSERT_TRUE(vc_context_isempty(&vc));
+
+        /* https://bugzilla.redhat.com/show_bug.cgi?id=2538553 */
+        /* The Czech keymaps are not dual "cz,us" layouts, and cz and cz-qwerty come before the legacy
+         * cz-us-qwertz and cz-lat2 keymaps. These tests give the same result with and without the
+         * converted keymaps installed. */
+        log_info("/* test Czech with variant (cz:qwerty) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "cz"));
+        ASSERT_OK(free_and_strdup(&xc.variant, "qwerty"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        vc_context_clear(&vc);
+
+        log_info("/* test Czech without variant (cz:) */");
+        ASSERT_OK(free_and_strdup(&xc.variant, NULL));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz");
+        vc_context_clear(&vc);
+
+        /* With "us" as the primary layout, the console must not get a Czech keymap. */
+        log_info("/* test Czech as the second layout (us,cz:) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "us,cz"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "us");
+        vc_context_clear(&vc);
+
+        log_info("/* test Czech as the first layout (cz,us:) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "cz,us"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz");
+        vc_context_clear(&vc);
+
+        /* Ideally this would always give cz-qwerty. But no entry in kbd-model-map matches "cz,us", and
+         * find_legacy_keymap() compares the full variant string "qwerty," with the variants of the
+         * entries that match just the first layout. Hence cz and cz-qwerty get the same score, and cz
+         * wins because it is listed first. We only get cz-qwerty if the converted keymap is installed,
+         * because then the first layout and the first variant are looked up directly. */
+        log_info("/* test Czech as the first layout, with variant (cz,us:qwerty,) */");
+        ASSERT_OK(free_and_strdup(&xc.variant, "qwerty,"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        if (streq_ptr(vc.keymap, "cz"))
+                log_info("Got cz instead of cz-qwerty: keymaps are not installed");
+        else
+                ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        vc_context_clear(&vc);
+        ASSERT_OK(free_and_strdup(&xc.variant, NULL));
 
         log_info("/* test without variant, new mapping (es:) */");
         ASSERT_OK(free_and_strdup(&xc.layout, "es"));
