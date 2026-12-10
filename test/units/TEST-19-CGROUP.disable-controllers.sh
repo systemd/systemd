@@ -119,4 +119,76 @@ testcase_set_property() {
     done
 }
 
+testcase_cpuset_returns() {
+    # A unit's settings for a controller can only be applied while the controller is available in its
+    # cgroup. If that only becomes the case after the unit was started, they are applied when the units
+    # in its slice are next realized.
+
+    local unit="test19-disable-cpuset.service"
+    local sibling="test19-disable-cpuset-sibling.service"
+    local slice="test19cpuset.slice"
+    local cgroup
+
+    if ! grep -w cpuset /sys/fs/cgroup/cgroup.controllers >/dev/null; then
+        echo "Skipping ${FUNCNAME[0]} as the cpuset controller is not available"
+        return 0
+    fi
+
+    # shellcheck disable=SC2329
+    cleanup() (
+        set +e
+        systemctl stop "${slice}"
+        rm -rf "/run/systemd/system/${unit}" "/run/systemd/system/${slice}.d"
+        rm -rf "/run/systemd/system.control/${slice}.d"
+        systemctl daemon-reload
+    )
+    trap cleanup RETURN
+
+    mkdir -p "/run/systemd/system/${slice}.d"
+    printf '[Slice]\nDisableControllers=cpuset\n' >"/run/systemd/system/${slice}.d/cpuset.conf"
+    cat >"/run/systemd/system/${unit}" <<EOF
+[Service]
+Slice=${slice}
+AllowedCPUs=0
+ExecStart=sleep infinity
+EOF
+    systemctl daemon-reload
+    systemctl start "${unit}"
+
+    cgroup="/sys/fs/cgroup$(systemctl show -P ControlGroup "${unit}")"
+    test ! -e "${cgroup}/cpuset.cpus"
+
+    systemctl set-property --runtime "${slice}" DisableControllers=
+    timeout 30 bash -c "until test -e '${cgroup}/cpuset.cpus'; do sleep .5; done"
+
+    systemd-run --unit="${sibling}" --slice="${slice}" sleep infinity
+    timeout 30 bash -c "until [[ \"\$(<'${cgroup}/cpuset.cpus')\" == 0 ]]; do sleep .5; done"
+}
+
+testcase_v1_controllers() {
+    # A list of only cgroup v1 controllers must not be mistaken for the empty list, which resets the setting
+
+    local slice="test19v1.slice"
+
+    # shellcheck disable=SC2329
+    cleanup() (
+        set +e
+        systemctl stop "${slice}"
+        rm -rf "/run/systemd/system.control/${slice}.d"
+        systemctl daemon-reload
+    )
+    trap cleanup RETURN
+
+    systemctl start "${slice}"
+
+    systemctl set-property --runtime "${slice}" DisableControllers=pids
+    systemctl set-property --runtime "${slice}" DisableControllers="cpuacct blkio devices"
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "pids"
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "pids"
+
+    systemctl set-property --runtime "${slice}" DisableControllers="devices io"
+    assert_eq "$(systemctl show -P DisableControllers "${slice}")" "io pids"
+}
+
 run_testcases

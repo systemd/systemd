@@ -348,11 +348,8 @@ that the systemd on the host and the one in the container won't fight for the
 attributes. That said, you likely should do that anyway, due to the
 no-processes-in-inner-cgroups rule, see below.
 
-When systemd runs as container payload it will make use of all hierarchies it
-has write access to. For legacy mode you need to make at least
-`/sys/fs/cgroup/systemd/` available, all other hierarchies are optional. For
-hybrid mode you need to add `/sys/fs/cgroup/unified/`. Finally, for fully
-unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
+When systemd runs as container payload it will make use of the cgroup tree it
+has write access to, which you need to provide as `/sys/fs/cgroup/`.
 
 ## Some Dos
 
@@ -374,9 +371,9 @@ unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
    suitable as UNIX file names, and that they live in the same namespace as the
    various kernel attribute files. Hence, when you want to allow the user
    arbitrary naming, you might need to escape some of the names (for example,
-   you really don't want to create a cgroup named `tasks`, just because the
-   user created a container by that name, because `tasks` after all is a magic
-   attribute in cgroup v1, and your `mkdir()` will hence fail with `EEXIST`. In
+   you really don't want to create a cgroup named `cgroup.procs`, just because
+   the user created a container by that name, because `cgroup.procs` after all
+   is a magic attribute, and your `mkdir()` will hence fail with `EEXIST`. In
    systemd we do escaping by prefixing names that might collide with a kernel
    attribute name with an underscore. You might want to do the same, but this
    is really up to you how you do it. Just do it, and be careful.

@@ -524,6 +524,7 @@ static int bus_cgroup_set_transient_property(
 
         } else if (STR_IN_SET(name, "DelegateControllers", "DisableControllers")) {
                 CGroupMask mask = 0;
+                bool empty = true;
 
                 if (streq(name, "DelegateControllers") && !UNIT_VTABLE(u)->can_delegate)
                         return sd_bus_error_set(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Delegation not available for unit type");
@@ -541,6 +542,11 @@ static int bus_cgroup_set_transient_property(
                                 return r;
                         if (r == 0)
                                 break;
+
+                        empty = false;
+
+                        if (STR_IN_SET(t, "cpuacct", "blkio", "devices"))
+                                continue;
 
                         cc = cgroup_controller_from_string(t);
                         if (cc < 0)
@@ -563,21 +569,24 @@ static int bus_cgroup_set_transient_property(
                         if (streq(name, "DelegateControllers")) {
 
                                 c->delegate = true;
-                                if (mask == 0)
+                                if (empty)
                                         c->delegate_controllers = 0;
                                 else
                                         c->delegate_controllers |= mask;
 
-                                unit_write_settingf(u, flags, name, "Delegate=%s", strempty(t));
+                                /* An empty assignment resets the list when it is read back */
+                                if (mask != 0 || c->delegate_controllers == 0)
+                                        unit_write_settingf(u, flags, name, "Delegate=%s", strempty(t));
 
                         } else if (streq(name, "DisableControllers")) {
 
-                                if (mask == 0)
+                                if (empty)
                                         c->disable_controllers = 0;
                                 else
                                         c->disable_controllers |= mask;
 
-                                unit_write_settingf(u, flags, name, "%s=%s", name, strempty(t));
+                                if (mask != 0 || c->disable_controllers == 0)
+                                        unit_write_settingf(u, flags, name, "%s=%s", name, strempty(t));
                         }
                 }
 
