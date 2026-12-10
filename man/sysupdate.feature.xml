@@ -3,21 +3,21 @@
   "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
 <!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
 
-<refentry id="sysupdate.features" conditional='ENABLE_SYSUPDATE'
+<refentry id="sysupdate.feature" conditional='ENABLE_SYSUPDATE'
           xmlns:xi="http://www.w3.org/2001/XInclude">
 
   <refentryinfo>
-    <title>sysupdate.features</title>
+    <title>sysupdate.feature</title>
     <productname>systemd</productname>
   </refentryinfo>
 
   <refmeta>
-    <refentrytitle>sysupdate.features</refentrytitle>
+    <refentrytitle>sysupdate.feature</refentrytitle>
     <manvolnum>5</manvolnum>
   </refmeta>
 
   <refnamediv>
-    <refname>sysupdate.features</refname>
+    <refname>sysupdate.feature</refname>
     <refpurpose>Definition Files for Optional Features</refpurpose>
   </refnamediv>
 
@@ -28,6 +28,12 @@
       <member><filename>/usr/local/lib/sysupdate.d/*.feature</filename></member>
       <member><filename>/usr/lib/sysupdate.d/*.feature</filename></member>
     </simplelist></para>
+
+    <para><simplelist>
+      <member><filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+      <member><filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+      <member><filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.feature</filename></member>
+    </simplelist></para>
   </refsynopsisdiv>
 
   <refsect1>
@@ -36,7 +42,7 @@
     <para>"Optional Features" are functionality provided by
     <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
     that allow a distribution to define sets of
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>
     transfer definitions that are intended to be enabled or disabled by the system administrator.</para>
 
     <para>When a feature is enabled, transfers belonging to it will be considered when checking for and
@@ -54,7 +60,7 @@
 
     <para>Optional Features are described by <filename>sysupdate.d/*.feature</filename> files, which are
     defined below. For components acquired from component providers (see
-    <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
+    <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
     the equivalent information is part of the component definition returned by the provider.
     Transfers can declare that they belong to a feature via the <varname>Features=</varname> setting.
     Feature definitions support drop-in files, which are most commonly used to override the
@@ -211,7 +217,7 @@
       <title>Development Tools for Image-Based OS</title>
 
       <para>We'll use the hypothetical "foobarOS" described in
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> as our
       example base OS.
       The vast majority of foobarOS's users have no need for a compiler, build system, debugger, and other
       such development tools to be part of their OS.
@@ -385,8 +391,8 @@ InstancesMax=2
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 

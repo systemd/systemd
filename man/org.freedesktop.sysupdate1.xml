@@ -400,9 +400,9 @@ node /org/freedesktop/sysupdate1/target/host {
       <para>The <varname>Path</varname> property exposes more detail about where this target was found.
       For <literal>machine</literal>, <literal>portable</literal>, <literal>extension</literal>, and
       <literal>confext</literal> targets, this is the file path to the image. For <literal>component</literal>
-      and <literal>host</literal> targets, this is the name of a
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>
-      directory.</para>
+      and <literal>host</literal> targets, this is the name of the directory containing the
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+      files.</para>
 
       <para>The <varname>Name</varname> property exposes the name of this target. Note that the name is
       unique within a class but is not necessarily unique between classes. For instance, it is possible

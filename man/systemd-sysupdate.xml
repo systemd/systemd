@@ -47,7 +47,7 @@
 
     <para><command>systemd-sysupdate</command> atomically updates the host OS, container images, portable
     service images or other sources, based on the transfer configuration files described in
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
     <para>This tool implements file, directory, or partition based update schemes, supporting multiple
     parallel installed versions of specific resources in an A/B (or even: A/B/C, A/B/C/D/, …) style. A/B
@@ -97,7 +97,7 @@
     than requiring manual <command>enable-component</command>/<command>enable-feature</command> invocations.</para>
 
     <para>For details about transfer files and examples see
-    <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+    <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
   </refsect1>
 
   <refsect1>
@@ -136,7 +136,7 @@
 
         <listitem><para>Enables or disables the specified optional features. This writes an
         <varname>Enabled=</varname> setting into a drop-in next to the feature definition, see
-        <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>
         for details. The features may be specified either as arguments or selected via the
         <option>--feature-all</option> or <option>--feature-suggested</option> switches. Note that this only
         changes the configuration: to actually download the newly enabled transfers, or remove the disabled
@@ -179,7 +179,7 @@
 
         <para>If a new version to install/update to is found, old installed versions are deleted until at
         least one new version can be installed, as configured via <varname>InstanceMax=</varname> in
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>, or
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>, or
         via the available partition slots of the right type. This implicit operation can also be invoked
         explicitly via the <command>vacuum</command> command described below.</para>
 
@@ -191,7 +191,7 @@
 
         <listitem><para>Deletes old installed versions until the limits configured via
         <varname>InstanceMax=</varname> in
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> are
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> are
         met again. Normally, it should not be necessary to invoke this command explicitly, since it is
         implicitly invoked whenever a new update is initiated.</para>
 
@@ -229,7 +229,7 @@
         <filename>/etc/sysupdate.*.d/</filename>, <filename>/run/sysupdate.*.d/</filename> and
         <filename>/usr/lib/sysupdate.*.d/</filename> directories that contain transfer files, as well as
         the components offered by component providers (see
-        <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>).
+        <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>).
         This command is useful to list possible parameters for <option>--component=</option> (see
         below).</para>
 
@@ -267,7 +267,7 @@
 
         <para>This operation only removes files that were installed into the file system (i.e. resources of
         type <literal>regular-file</literal>, <literal>directory</literal> and <literal>subvolume</literal>,
-        see <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>);
+        see <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>);
         it does not touch partition-based resources.</para>
 
         <xi:include href="version-info.xml" xpointer="v262"/></listitem>
@@ -291,16 +291,17 @@
 
         <listitem><para>Selects the component to update. Takes a component name as argument. This has the
         effect of slightly altering the search logic for transfer files. If this switch is not used, the
-        transfer files are loaded from <filename>/etc/sysupdate.d/*.conf</filename>,
-        <filename>/run/sysupdate.d/*.conf</filename> and <filename>/usr/lib/sysupdate.d/*.conf</filename>. If
-        this switch is used, the specified component name is used to alter the directories to look in to be
-        <filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename>,
-        <filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename> and
-        <filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.conf</filename>, each time with
-        the <filename><replaceable>component</replaceable></filename> string replaced with the specified
+        transfer files are loaded from <filename>/etc/sysupdate.d/*.transfer</filename>,
+        <filename>/run/sysupdate.d/*.transfer</filename> and
+        <filename>/usr/lib/sysupdate.d/*.transfer</filename>. If this switch is used, the specified component
+        name is used to alter the directories to look in to be
+        <filename>/etc/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename>,
+        <filename>/run/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename> and
+        <filename>/usr/lib/sysupdate.<replaceable>component</replaceable>.d/*.transfer</filename>, each time
+        with the <filename><replaceable>component</replaceable></filename> string replaced with the specified
         component name. If none of these directories exist, the definition of the component is acquired from
         the component providers, see
-        <citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+        <citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
         <para>Use the <command>components</command> command to list available components to update. This enumerates
         the directories matching this naming rule.</para>
@@ -389,9 +390,13 @@
       <varlistentry>
         <term><option>--definitions=</option></term>
 
-        <listitem><para>A path to a directory. If specified, the transfer <filename>*.conf</filename> files
-        are read from this directory instead of <filename>/usr/lib/sysupdate.d/*.conf</filename>,
-        <filename>/etc/sysupdate.d/*.conf</filename>, and <filename>/run/sysupdate.d/*.conf</filename>.</para>
+        <listitem><para>A path to a directory. If specified, both the <filename>*.transfer</filename> and
+        the <filename>*.feature</filename> files are read from this directory instead of
+        <filename>/usr/lib/sysupdate.d/</filename>, <filename>/etc/sysupdate.d/</filename>, and
+        <filename>/run/sysupdate.d/</filename>. See
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> and
+        <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        details about the format of these files.</para>
 
         <para>This option may not be combined with <option>--component=</option>.</para>
 
@@ -402,7 +407,7 @@
         <term><option>--root=</option></term>
 
         <listitem><para>Takes a path to a directory to use as root file system when searching for
-        <filename>sysupdate.d/*.conf</filename> files.</para>
+        <filename>*.transfer</filename> and <filename>*.feature</filename> files.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
       </varlistentry>
@@ -426,7 +431,7 @@
         <listitem><para>Takes a decimal integer greater than or equal to 2 while updating or 1 while vacuuming.
         Controls how many versions to keep at any time. This option may also be configured inside the transfer
         files, via the <varname>InstancesMax=</varname> setting, see
-        <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
         details.</para>
 
         <xi:include href="version-info.xml" xpointer="v251"/></listitem>
@@ -531,9 +536,9 @@
     <title>See Also</title>
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
-      <member><citerefentry><refentrytitle>sysupdate.components</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sysupdate.component</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-sysupdated.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
     </simplelist></para>
