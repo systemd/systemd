@@ -103,6 +103,10 @@
       <listitem><para><constant>SD_VARLINK_SERVER_HANDLE_SIGTERM</constant>: similar, but does the same for
       <constant>SIGTERM</constant>.</para></listitem>
     </itemizedlist>
+
+    <para>By default, connections are closed if the client does not finish sending a method call within
+    60 seconds of the server receiving its first bytes. Receiving further parts of the call does not
+    extend this timeout. Idle connections are kept open indefinitely.</para>
   </refsect1>
 
   <refsect1>

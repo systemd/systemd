@@ -46,6 +46,9 @@
 
     <para>This call is particularly useful for method calls issued via
     <function>sd_varlink_observe()</function> that shall remain open continuously for a long time.</para>
+
+    <para>This time-out has no effect on server-side connections waiting for the next method call. See
+    <citerefentry><refentrytitle>sd_varlink_server_new</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
   </refsect1>
 
   <refsect1>
