@@ -25,6 +25,7 @@ enum {
         COLOR_RESET,
         COLOR_COMMENT,
         COLOR_EXPERIMENTAL,  /* the experimental marker comment */
+        COLOR_OBSOLETE,      /* the obsolete marker comment */
         _COLOR_MAX,
 };
 
@@ -82,15 +83,16 @@ static int varlink_idl_format_comment(
         return 0;
 }
 
-/* The varlink IDL has no syntax for annotations, hence experimental interfaces, symbols and fields are
- * marked with a comment line, placed immediately before the item. The parser recognizes the line and turns
- * it back into SD_VARLINK_EXPERIMENTAL. Consider this part of the API (i.e. don't change it). */
+/* The varlink IDL has no syntax for annotations, hence experimental and obsolete interfaces, symbols and
+ * fields are marked with a comment line, placed immediately before the item. The parser recognizes the
+ * line and turns it back into the flag. Consider this part of the API (i.e. don't change it). */
 static const struct {
         uint64_t flag;
         const char *marker;
         unsigned color;
 } varlink_idl_markers[] = {
         { SD_VARLINK_EXPERIMENTAL, "[Experimental]", COLOR_EXPERIMENTAL },
+        { SD_VARLINK_OBSOLETE,     "[Obsolete]",     COLOR_OBSOLETE     },
 };
 
 static void varlink_idl_format_markers(
@@ -567,6 +569,7 @@ _public_ int sd_varlink_idl_dump(FILE *f, const sd_varlink_interface *interface,
                 [COLOR_RESET]        = ANSI_NORMAL,
                 [COLOR_COMMENT]      = ANSI_GREY,
                 [COLOR_EXPERIMENTAL] = ANSI_BRIGHT_YELLOW,
+                [COLOR_OBSOLETE]     = ANSI_HIGHLIGHT_RED,
         };
 
         static const char* const color_16_table[_COLOR_MAX] = {
@@ -577,10 +580,11 @@ _public_ int sd_varlink_idl_dump(FILE *f, const sd_varlink_interface *interface,
                 [COLOR_RESET]        = ANSI_NORMAL,
                 [COLOR_COMMENT]      = ANSI_BRIGHT_BLACK,
                 [COLOR_EXPERIMENTAL] = ANSI_BRIGHT_YELLOW,
+                [COLOR_OBSOLETE]     = ANSI_HIGHLIGHT_RED,
         };
 
         static const char* const color_off[_COLOR_MAX] = {
-                "", "", "", "", "", "", "",
+                "", "", "", "", "", "", "", "",
         };
 
         int r;
@@ -1094,9 +1098,9 @@ static int varlink_idl_subparse_struct_or_enum(
                                         .field_type = _SD_VARLINK_FIELD_COMMENT,
                                 };
                         } else if (streq(token, ")")) {
-                                /* A pending experimental marker not followed by a field is dropped. Keeping
-                                 * it as a comment would make it precede the first output field of a method
-                                 * when formatted, and thus mark that one experimental when parsed again. */
+                                /* A pending marker not followed by a field is dropped. Keeping it as a
+                                 * comment would make it precede the first output field of a method when
+                                 * formatted, and thus mark that one when parsed again. */
                                 state = STATE_DONE;
                         } else {
                                 field_name = TAKE_PTR(token);
@@ -1735,13 +1739,13 @@ static int varlink_idl_field_consistent(
                 if (symbol->symbol_type != SD_VARLINK_ENUM_TYPE)
                         return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Enum field type for '%s' in non-enum symbol '%s', refusing.", field->name, symbol_name);
 
-                if ((field->field_flags & ~SD_VARLINK_EXPERIMENTAL) != 0)
+                if ((field->field_flags & ~(SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE)) != 0)
                         return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Enum field '%s' in symbol '%s' has unknown flags set, refusing.", field->name, symbol_name);
         } else {
                 if (symbol->symbol_type == SD_VARLINK_ENUM_TYPE)
                         return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Non-enum field type for '%s' in enum symbol '%s', refusing.", field->name, symbol_name);
 
-                if (!IN_SET(field->field_flags & ~(SD_VARLINK_NULLABLE|SD_VARLINK_EXPERIMENTAL), 0, SD_VARLINK_ARRAY, SD_VARLINK_MAP))
+                if (!IN_SET(field->field_flags & ~(SD_VARLINK_NULLABLE|SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE), 0, SD_VARLINK_ARRAY, SD_VARLINK_MAP))
                         return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Flags of field '%s' in symbol '%s' is invalid, refusing.", field->name, symbol_name);
         }
 
@@ -1831,12 +1835,12 @@ static sd_varlink_symbol_flags_t varlink_idl_symbol_flags_valid(sd_varlink_symbo
         case SD_VARLINK_METHOD:
                 return SD_VARLINK_SUPPORTS_MORE|SD_VARLINK_REQUIRES_MORE|
                         SD_VARLINK_SUPPORTS_UPGRADE|SD_VARLINK_REQUIRES_UPGRADE|
-                        SD_VARLINK_EXPERIMENTAL;
+                        SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE;
 
         case SD_VARLINK_ENUM_TYPE:
         case SD_VARLINK_STRUCT_TYPE:
         case SD_VARLINK_ERROR:
-                return SD_VARLINK_EXPERIMENTAL;
+                return SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE;
 
         default:
                 return 0;
@@ -1912,7 +1916,7 @@ int varlink_idl_consistent(const sd_varlink_interface *interface, int level) {
         if (!varlink_idl_interface_name_is_valid(interface->name))
                 return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Interface name '%s' is not valid, refusing.", interface->name);
 
-        if ((interface->interface_flags & ~SD_VARLINK_EXPERIMENTAL) != 0)
+        if ((interface->interface_flags & ~(SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE)) != 0)
                 return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Interface '%s' has unknown flags set, refusing.", interface->name);
 
         for (const sd_varlink_symbol *const *symbol = interface->symbols; *symbol; symbol++) {
