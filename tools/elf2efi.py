@@ -616,7 +616,7 @@ def elf2efi(args: argparse.Namespace) -> None:
     pe_arch = {
         'EM_386':       0x014C,
         'EM_AARCH64':   0xAA64,
-        'EM_ARM':       0x01C2,
+        'EM_ARM':       0x01C0,
         'EM_LOONGARCH': 0x6232 if file.elfclass == 32 else 0x6264,
         'EM_RISCV':     0x5032 if file.elfclass == 32 else 0x5064,
         'EM_X86_64':    0x8664,
