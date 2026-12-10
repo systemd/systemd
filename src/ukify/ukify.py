@@ -326,6 +326,8 @@ class UkifyConfig:
     all: bool
     cmdline: Union[str, Path, None]
     db: Optional[Path]
+    db_certificate: list[Path]
+    db_guid: Optional[str]
     devicetree: Path
     devicetree_auto: list[Path]
     efi_arch: str
@@ -1443,6 +1445,55 @@ def parse_efifw_dir(path: Path) -> bytes:
     return efifw_header_blob + fwid + payload_blob
 
 
+# EFI_CERT_X509_GUID from the UEFI specification.
+EFI_CERT_X509_GUID = uuid.UUID('a5c059a1-94e4-4aa7-87b5-ab155c2bf072')
+# sizeof(EFI_SIGNATURE_LIST): EFI_GUID SignatureType + UINT32 {SignatureListSize, SignatureHeaderSize,
+# SignatureSize}
+EFI_SIGNATURE_LIST_HEADER_SIZE = 16 + 4 + 4 + 4
+
+
+def load_der_certificate(cert: Path) -> bytes:
+    # Return the DER encoding of an X.509 certificate by either converting PEM to DER
+    # or taking DER verbatim.
+    data = cert.read_bytes()
+    if not data:
+        raise ValueError(f'{cert} is a zero byte file!')
+
+    if data[0] == 0x30:
+        return data
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        certificate = x509.load_pem_x509_certificate(data)
+    except ValueError as e:
+        raise ValueError(f'{cert} is neither a DER- nor a PEM-encoded X.509 certificate') from e
+
+    return certificate.public_bytes(encoding=serialization.Encoding.DER)
+
+
+def pack_signature_database(certificates: list[Path], owner: uuid.UUID) -> bytes:
+    # Build a serialized EFI signature database (a concatenation of EFI_SIGNATURE_LIST structures) from
+    # X.509 certificates.
+    blob = b''
+
+    for cert in certificates:
+        data = load_der_certificate(cert)
+
+        # EFI_SIGNATURE_DATA = EFI_GUID SignatureOwner + the certificate.
+        signature_size = 16 + len(data)
+        signature_list_size = EFI_SIGNATURE_LIST_HEADER_SIZE + signature_size
+
+        blob += EFI_CERT_X509_GUID.bytes_le
+        # SignatureListSize, SignatureHeaderSize (always 0 for X.509), SignatureSize
+        blob += struct.pack('<III', signature_list_size, 0, signature_size)
+        blob += owner.bytes_le
+        blob += data
+
+    return blob
+
+
 STUB_SBAT = '''\
 sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md
 uki,1,UKI,uki,1,https://uapi-group.org/specifications/specs/unified_kernel_image/
@@ -1539,7 +1590,7 @@ def make_uki(opts: UkifyConfig) -> None:
 
     hwids = None
 
-    if opts.hwids != '' and not opts.db:
+    if opts.hwids != '' and not (opts.db or opts.db_certificate):
         if opts.hwids is not None:
             hwids = parse_hwid_dir(Path(opts.hwids))
         else:
@@ -1548,11 +1599,16 @@ def make_uki(opts: UkifyConfig) -> None:
                 print(f'Automatically building .hwids section from {hwids_dir}', file=sys.stderr)
                 hwids = parse_hwid_dir(hwids_dir)
 
+    db: Union[bytes, Path, None] = opts.db
+    if opts.db_certificate:
+        assert opts.db_guid is not None
+        db = pack_signature_database(opts.db_certificate, uuid.UUID(opts.db_guid))
+
     sections = [
         # name,      content,         measure?
         ('.osrel',   opts.os_release, True),
         ('.cmdline', opts.cmdline,    True),
-        ('.db',      opts.db,         False),
+        ('.db',      db,              False),
         ('.dtb',     opts.devicetree, True),
         *(('.dtbauto', dtb, True) for dtb in opts.devicetree_auto),
         ('.hwids',   hwids,           True),
@@ -2096,10 +2152,10 @@ class ConfigItem:
         assert f'{section}/{key}' == self.config_key
         dest = self.argparse_dest()
 
-        # This is a bit ugly, but --initrd and --devicetree-auto are the only options
+        # This is a bit ugly, but --initrd, --devicetree-auto and --db-certificate are the options
         # with multiple args on the command line and a space-separated list in the
         # config file.
-        if self.name in ['--initrd', '--devicetree-auto']:
+        if self.name in ['--initrd', '--devicetree-auto', '--db-certificate']:
             value = [self.parse_value(v) for v in value.split()]
         else:
             value = self.parse_value(value)
@@ -2174,6 +2230,23 @@ CONFIG_ITEMS = [
         compgen='file',
         help='EFI Signature List to embed for loading by shim [.db section]',
         config_key='UKI/DB',
+    ),
+    ConfigItem(
+        '--db-certificate',
+        metavar='PATH',
+        type=Path,
+        compgen='file',
+        action='append',
+        default=[],
+        help='DER- or PEM-encoded X.509 certificate [part of .db section] (may be repeated)',
+        config_key='UKI/DBCertificate',
+        config_push=ConfigItem.config_list_prepend,
+    ),
+    ConfigItem(
+        '--db-guid',
+        metavar='GUID',
+        help='owner GUID for the certificates [part of .db section] (all-zero if unspecified)',
+        config_key='UKI/DBGUID',
     ),
     ConfigItem(
         '--initrd',
@@ -3063,7 +3136,23 @@ def finalize_options(opts: argparse.Namespace) -> None:
         # one wasn't explicitly provided
         opts.profile = 'ID=main'
 
-    if opts.db and (
+    if opts.db and opts.db_certificate:
+        raise ValueError('--db= and --db-certificate= cannot be used at the same time')
+    if opts.db_guid and not opts.db_certificate:
+        raise ValueError('--db-guid= requires --db-certificate=')
+
+    if opts.db_certificate:
+        # Validate the owner GUID or use the all-zero one.
+        if opts.db_guid:
+            try:
+                uuid.UUID(opts.db_guid)
+            except ValueError as e:
+                raise ValueError(f'Invalid --db-guid= value: {opts.db_guid!r}') from e
+        else:
+            # Default to the all-zero owner GUID (matching bootctl install).
+            opts.db_guid = str(uuid.UUID(int=0))
+
+    if (opts.db or opts.db_certificate) and (
         opts.linux
         or opts.initrd
         or opts.profile
@@ -3084,7 +3173,8 @@ def finalize_options(opts: argparse.Namespace) -> None:
         or opts.sections
     ):
         raise ValueError(
-            '--db= builds a certificate-carrying addon and cannot be combined with other section options'
+            '--db=/--db-certificate= builds a certificate-carrying addon and cannot be combined with other'
+            ' section options'
         )
 
     if opts.pcrsig and not opts.join_pcrsig:
@@ -3102,6 +3192,7 @@ def finalize_options(opts: argparse.Namespace) -> None:
         or opts.os_release
         or opts.cmdline
         or opts.db
+        or opts.db_certificate
         or opts.hwids
         or opts.splash
         or opts.devicetree
