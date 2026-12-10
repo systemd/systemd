@@ -3300,7 +3300,7 @@ EOF
 }
 
 testcase_varlink_run() {
-    local defs
+    local defs imgs output
 
     defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
     imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
@@ -3334,9 +3334,17 @@ EOF
     # Compare that the version from the command line and via Varlink result in the bit exact same output
     cmp "$imgs/disk1.img" "$imgs/disk2.img"
 
-    # Try once more, this time with progress info
+    # Try once more, this time with progress info and partition dump
     truncate -s 50M "$imgs/disk3.img"
-    varlinkctl --more --collect call "$REPART" io.systemd.Repart.Run '{"definitions":["'"$defs"'"],"empty":"force","seed":"'"$seed"'","dryRun":false,"node":"'"$imgs/disk3.img"'"}'
+    output="$(varlinkctl --more --collect call "$REPART" io.systemd.Repart.Run '{"definitions":["'"$defs"'"],"empty":"force","seed":"'"$seed"'","dryRun":false,"node":"'"$imgs/disk3.img"'"}')"
+
+    jq -e --seq \
+    --argjson phases "11" \
+    --argjson partitions "2" \
+    '
+    ([.[] | select(has("phase"))] | length) == $phases and
+    ([.[] | select(has("partition"))] | length) == $partitions
+    ' <<<"$output" >/dev/null
 
     cmp "$imgs/disk1.img" "$imgs/disk3.img"
 }
