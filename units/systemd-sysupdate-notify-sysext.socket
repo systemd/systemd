@@ -19,6 +19,7 @@ ConditionCapability=CAP_SYS_ADMIN
 ListenStream=/run/systemd/sysupdate/notify/io.systemd.sysext
 FileDescriptorName=varlink
 SocketMode=0644
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 XAttrEntryPoint=user.varlink=entrypoint

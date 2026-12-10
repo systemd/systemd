@@ -255,7 +255,7 @@ TEST(ra_ifindex_mismatch) {
         _cleanup_(sd_radv_unrefp) sd_radv *ra = NULL;
         ssize_t buflen;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd));
 
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_radv_new(&ra));
@@ -312,7 +312,7 @@ TEST(ra_drop_expired_prefix) {
         usec_t time_now;
         ssize_t buflen;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd));
 
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_event_now(e, CLOCK_BOOTTIME, &time_now));
@@ -362,7 +362,7 @@ TEST(ra) {
         _cleanup_(sd_radv_unrefp) sd_radv *ra = NULL;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, test_fd));
 
         ASSERT_OK(sd_event_new(&e));
 

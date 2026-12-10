@@ -19,6 +19,7 @@
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "resolved-mdns.h"
+#include "socket-util.h"
 #include "sort-util.h"
 #include "time-util.h"
 
@@ -565,9 +566,9 @@ int manager_mdns_ipv4_fd(Manager *m) {
         if (m->mdns_ipv4_fd >= 0)
                 return m->mdns_ipv4_fd;
 
-        s = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "mDNS-IPv4: Failed to create socket: %m");
+                return log_error_errno(s, "mDNS-IPv4: Failed to create socket: %m");
 
         r = setsockopt_int(s, IPPROTO_IP, IP_TTL, 255);
         if (r < 0)
@@ -640,9 +641,9 @@ int manager_mdns_ipv6_fd(Manager *m) {
         if (m->mdns_ipv6_fd >= 0)
                 return m->mdns_ipv6_fd;
 
-        s = socket(AF_INET6, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET6, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "mDNS-IPv6: Failed to create socket: %m");
+                return log_error_errno(s, "mDNS-IPv6: Failed to create socket: %m");
 
         r = setsockopt_int(s, IPPROTO_IPV6, IPV6_UNICAST_HOPS, 255);
         if (r < 0)

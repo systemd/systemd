@@ -21,6 +21,7 @@ ConditionPathExists=/proc/pressure/memory
 [Socket]
 ListenStream=/run/systemd/oom/io.systemd.ManagedOOM
 SocketMode=0666
+AcceptFileDescriptors=no
 RemoveOnStop=yes
 XAttrEntryPoint=user.varlink=entrypoint
 XAttrListen=user.varlink=listen

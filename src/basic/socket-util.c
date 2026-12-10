@@ -1313,6 +1313,52 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+/* NOLINTBEGIN(bugprone-unsafe-functions) */
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
+        int fd;
+
+        /* Like socket(), but always sets SOCK_CLOEXEC. For AF_UNIX sockets, unless XSOCKET_ACCEPT_FD is
+         * set, the kernel refuses to queue file descriptors passed via SCM_RIGHTS to the socket, as closing
+         * them might block indefinitely. Accepted sockets inherit this from a listening socket. Older
+         * kernels do not support SO_PASSRIGHTS, hence failures are ignored. For other families, flags are
+         * ignored. */
+
+        assert(IN_SET(flags & XSOCKET_ACCEPT_FD, 0, XSOCKET_ACCEPT_FD));
+
+        fd = socket(family, type|SOCK_CLOEXEC, protocol);
+        if (fd < 0)
+                return -errno;
+
+        if (family == AF_UNIX && !FLAGS_SET(flags, XSOCKET_ACCEPT_FD))
+                (void) setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+
+        return fd;
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]) {
+        int pair[2];
+
+        assert(ret);
+
+        /* Same as xsocket_full(), but for a pair of connected sockets. XSOCKET_ACCEPT_FD0 and
+         * XSOCKET_ACCEPT_FD1 apply to ret[0] and ret[1], respectively. */
+
+        if (socketpair(family, type|SOCK_CLOEXEC, protocol, pair) < 0)
+                return -errno;
+
+        if (family == AF_UNIX) {
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD0))
+                        (void) setsockopt_int(pair[0], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD1))
+                        (void) setsockopt_int(pair[1], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        }
+
+        ret[0] = pair[0];
+        ret[1] = pair[1];
+        return 0;
+}
+/* NOLINTEND(bugprone-unsafe-functions) */
+
 int socket_ioctl_fd(void) {
         int fd;
 
@@ -1321,11 +1367,9 @@ int socket_ioctl_fd(void) {
          * available (for example, because it is made unavailable via SECCOMP or such), we'll fall back to the more
          * generic AF_NETLINK. */
 
-        fd = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_GENERIC);
-        if (fd < 0)
-                return -errno;
+                return xsocket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
 
         return fd;
 }
@@ -2043,9 +2087,9 @@ int socket_xattr_supported(void) {
         if (cached >= 0)
                 return cached;
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, /* protocol= */ 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         /* Old kernels return EPERM. But let's also check for more appropriate error codes, to be friendly to
          * seccomp policies */

@@ -3,8 +3,12 @@
 
 #include "forward.h"
 #include "in-addr-util.h"
+#include "socket-util.h"
 
-int make_socket_fd(int log_level, const char* address, int type, int flags);
+int make_socket_fd_full(int log_level, const char *address, int type, XSocketFlags flags);
+static inline int make_socket_fd(int log_level, const char *address, int type) {
+        return make_socket_fd_full(log_level, address, type, /* flags= */ 0);
+}
 
 int socket_address_parse(SocketAddress *a, const char *s);
 int socket_address_parse_and_warn(SocketAddress *a, const char *s);
