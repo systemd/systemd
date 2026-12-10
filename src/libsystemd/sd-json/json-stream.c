@@ -113,7 +113,10 @@ int json_stream_init(JsonStream *s, const JsonStreamParams *params) {
                 .input_fd = -EBADF,
                 .output_fd = -EBADF,
                 .timeout = USEC_INFINITY,
+                .server_idle_timeout = USEC_INFINITY,
+                .server_read_timeout = USEC_INFINITY,
                 .last_activity = USEC_INFINITY,
+                .read_started = USEC_INFINITY,
                 .ucred = UCRED_INVALID,
                 .peer_pidfd = -EBADF,
                 .af = -1,
@@ -329,10 +332,14 @@ static JsonStreamPhase json_stream_current_phase(const JsonStream *s) {
         return s->phase_cb(s->userdata);
 }
 
-/* Both READING and AWAITING_REPLY mean "we want POLLIN and would lose if the read side
- * died" — they only differ in whether the idle timeout is in force. */
+/* READING, AWAITING_REPLY and the SERVER_* phases mean "we want POLLIN and would lose if the
+ * read side died" — they only differ in which deadline (if any) is in force. */
 static bool phase_is_reading(JsonStreamPhase p) {
-        return IN_SET(p, JSON_STREAM_PHASE_READING, JSON_STREAM_PHASE_AWAITING_REPLY);
+        return IN_SET(p,
+                      JSON_STREAM_PHASE_READING,
+                      JSON_STREAM_PHASE_AWAITING_REPLY,
+                      JSON_STREAM_PHASE_SERVER_IDLE,
+                      JSON_STREAM_PHASE_SERVER_READING);
 }
 
 bool json_stream_should_disconnect(const JsonStream *s) {
@@ -477,22 +484,23 @@ int json_stream_wait(JsonStream *s, usec_t timeout) {
 
 /* ===== Timeout management ===== */
 
-static usec_t json_stream_get_deadline(const JsonStream *s) {
-        assert(s);
-
-        return usec_add(s->last_activity, s->timeout);
-}
-
 usec_t json_stream_get_timeout(const JsonStream *s) {
         assert(s);
 
-        /* The deadline is in force only when the consumer is in PHASE_AWAITING_REPLY. In
-         * other phases (idle server, between operations) we ignore the cached deadline even
-         * if it's still set from a previous operation. */
-        if (json_stream_current_phase(s) != JSON_STREAM_PHASE_AWAITING_REPLY)
-                return USEC_INFINITY;
+        switch (json_stream_current_phase(s)) {
 
-        return json_stream_get_deadline(s);
+        case JSON_STREAM_PHASE_AWAITING_REPLY:
+                return usec_add(s->last_activity, s->timeout);
+
+        case JSON_STREAM_PHASE_SERVER_IDLE:
+                return usec_add(s->last_activity, s->server_idle_timeout);
+
+        case JSON_STREAM_PHASE_SERVER_READING:
+                return usec_add(s->read_started, s->server_read_timeout);
+
+        default:
+                return USEC_INFINITY;
+        }
 }
 
 static void json_stream_rearm_time_source(JsonStream *s) {
@@ -527,10 +535,39 @@ void json_stream_set_timeout(JsonStream *s, usec_t timeout) {
         json_stream_rearm_time_source(s);
 }
 
+void json_stream_set_server_idle_timeout(JsonStream *s, usec_t timeout) {
+        assert(s);
+
+        s->server_idle_timeout = timeout;
+
+        /* If the configured timeout changes mid-flight, rearm the time source so the new
+         * deadline takes effect immediately rather than waiting for the next mark_activity
+         * or successful write. */
+        json_stream_rearm_time_source(s);
+}
+
+void json_stream_set_server_read_timeout(JsonStream *s, usec_t timeout) {
+        assert(s);
+
+        s->server_read_timeout = timeout;
+
+        /* If the configured timeout changes mid-flight, rearm the time source so the new
+         * deadline takes effect immediately rather than waiting for the next mark_activity
+         * or successful write. */
+        json_stream_rearm_time_source(s);
+}
+
 void json_stream_mark_activity(JsonStream *s) {
         assert(s);
 
         s->last_activity = json_stream_now(s);
+        json_stream_rearm_time_source(s);
+}
+
+void json_stream_mark_read_started(JsonStream *s) {
+        assert(s);
+
+        s->read_started = json_stream_now(s);
         json_stream_rearm_time_source(s);
 }
 
@@ -907,6 +944,8 @@ int json_stream_flush(JsonStream *s) {
                 r = json_stream_wait(s, USEC_INFINITY);
                 if (ERRNO_IS_NEG_TRANSIENT(r))
                         continue;
+                if (r == 0)
+                        return json_stream_log_errno(s, SYNTHETIC_ERRNO(ETIMEDOUT), "Poll timed out");
                 if (r < 0)
                         return json_stream_log_errno(s, r, "Poll failed on fd: %m");
                 assert(r > 0);
