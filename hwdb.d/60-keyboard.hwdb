@@ -1023,6 +1023,14 @@ evdev:atkbd:dmi:bvn*:bvr*:svnHUAWEI*:pnMRGFG-XX:*
 evdev:name:Huawei WMI hotkeys:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnMRGFG-XX:*
  KEYBOARD_KEY_284=reserved                              # Mute, also emitted by the AT keyboard, ignore
 
+# Huawei MateBook 16s (CREF-XX)
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnCREF-XX:*
+ KEYBOARD_KEY_a0=!mute                                  # Mute, no release event sent
+ KEYBOARD_KEY_f8=fn
+
+evdev:name:Huawei WMI hotkeys:dmi:bvn*:bvr*:bd*:svnHUAWEI*:pnCREF-XX:*
+ KEYBOARD_KEY_284=reserved                              # Mute, also emitted by the AT keyboard, ignore
+
 ###########################################################
 # Infinix
 ###########################################################
