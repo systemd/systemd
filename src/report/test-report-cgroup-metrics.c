@@ -150,32 +150,32 @@ static int start_slow_client(sd_event_source *source, void *userdata) {
                 sd_varlink_close(data->client);
                 return 0;
         }
-        return sd_varlink_attach_event(data->client, sd_event_source_get_event(source), 0);
+        return sd_varlink_attach_event(data->client, sd_event_source_get_event(source), /* priority= */ 0);
 }
 
 static void metric_test_setup(MetricTest *data) {
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
 
         ASSERT_OK(sd_event_default(&data->event));
-        ASSERT_OK(varlink_server_new(&data->server, 0, NULL));
+        ASSERT_OK(varlink_server_new(&data->server, /* flags= */ 0, /* userdata= */ NULL));
         ASSERT_OK(report_server_setup(data->server));
-        ASSERT_OK(sd_varlink_server_attach_event(data->server, data->event, 0));
+        ASSERT_OK(sd_varlink_server_attach_event(data->server, data->event, /* priority= */ 0));
         ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, pair));
         data->server_fd = pair[0];
-        ASSERT_OK(sd_varlink_server_add_connection(data->server, pair[0], NULL));
+        ASSERT_OK(sd_varlink_server_add_connection(data->server, pair[0], /* ret= */ NULL));
         TAKE_FD(pair[0]);
         ASSERT_OK(sd_varlink_connect_fd(&data->client, pair[1]));
         TAKE_FD(pair[1]);
         sd_varlink_set_userdata(data->client, data);
         ASSERT_OK(sd_varlink_bind_reply(data->client, reply_metric));
-        ASSERT_OK(sd_varlink_attach_event(data->client, data->event, 0));
+        ASSERT_OK(sd_varlink_attach_event(data->client, data->event, /* priority= */ 0));
 }
 
 static void metric_test_request(MetricTest *data, const char *method) {
         data->complete = false;
         data->n_received = 0;
         data->describing = streq(method, "io.systemd.Metrics.Describe");
-        ASSERT_OK(sd_varlink_observe(data->client, method, NULL));
+        ASSERT_OK(sd_varlink_observe(data->client, method, /* parameters= */ NULL));
         ASSERT_OK(sd_varlink_flush(data->client));
         if (data->disconnect) {
                 while (sd_varlink_server_current_connections(data->server) > 0)
@@ -507,7 +507,7 @@ TEST(zero_and_missing_attributes) {
         FOREACH_STRING(attribute, "cpu.weight", "memory.current", "memory.max", "pids.current", "pids.max",
                        "cpu.stat", "memory.events", "io.max")
                 ASSERT_OK_ERRNO(unlink(strjoina(unit, "/", attribute)));
-        check_metrics(NULL, 0);
+        check_metrics(/* expected= */ NULL, /* n_expected= */ 0);
 }
 
 TEST(attribute_formatting) {
@@ -681,7 +681,7 @@ TEST(repeated_requests) {
         metric_test_list(&data, expected, ELEMENTSOF(expected));
 
         ASSERT_OK_ERRNO(unlink(strjoina(unit, "/cpu.weight")));
-        metric_test_list(&data, NULL, 0);
+        metric_test_list(&data, /* expected= */ NULL, /* n_expected= */ 0);
 
         fixture_write(unit, "cpu.weight", "789\n");
         expected[0].value = 789;
@@ -715,7 +715,7 @@ TEST(mixed_large_scrape) {
                         e[j].object = objects[i];
         }
 
-        check_metrics_full(expected, N_UNITS * N_METRICS, true);
+        check_metrics_full(expected, N_UNITS * N_METRICS, /* slow_client= */ true);
 
         {
                 _cleanup_(metric_test_done) MetricTest data = {};
@@ -772,7 +772,7 @@ TEST(tasks_metrics) {
 TEST(missing_attributes) {
         _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
 
-        check_metrics(NULL, 0);
+        check_metrics(/* expected= */ NULL, /* n_expected= */ 0);
 }
 
 TEST(graceful_keyed_attribute) {
@@ -813,11 +813,11 @@ static int intro(void) {
         int r;
 
         /* We have to mount tmpfs on /sys/fs/cgroup in order to create a fake cgroup hierarchy for testing */
-        r = detach_mount_namespace_harder(0, 0);
+        r = detach_mount_namespace_harder(/* target_uid= */ 0, /* target_gid= */ 0);
         if (ERRNO_IS_NEG_PRIVILEGE(r) || ERRNO_IS_NEG_NOT_SUPPORTED(r))
                 return log_tests_skipped_errno(r, "Private mount namespace unavailable");
         ASSERT_OK(r);
-        ASSERT_OK(mount_nofollow_verbose(LOG_ERR, "tmpfs", "/sys/fs/cgroup", "tmpfs", MS_NOSUID|MS_NODEV, NULL));
+        ASSERT_OK(mount_nofollow_verbose(LOG_ERR, "tmpfs", "/sys/fs/cgroup", "tmpfs", MS_NOSUID|MS_NODEV, /* options= */ NULL));
         return EXIT_SUCCESS;
 }
 
