@@ -1250,9 +1250,6 @@ static int parse_acls_from_arg(Item *item) {
 
         assert(item);
 
-        /* If append_or_force (= modify) is set, we will not modify the acl
-         * afterwards, so the mask can be added now if necessary. */
-
         r = parse_acl(item->argument, &item->acl_access, &item->acl_access_exec,
                       &item->acl_default, !item->append_or_force);
         if (r < 0)
@@ -1266,6 +1263,43 @@ static int parse_acls_from_arg(Item *item) {
 }
 
 #if HAVE_ACL
+static int acl_has_effective_execute(acl_t acl) {
+        bool unmasked_exec = false, mask_bound_exec = false, mask_exec = true;
+        acl_entry_t entry;
+        int r;
+
+        assert(acl);
+
+        for (r = sym_acl_get_entry(acl, ACL_FIRST_ENTRY, &entry);
+             r > 0;
+             r = sym_acl_get_entry(acl, ACL_NEXT_ENTRY, &entry)) {
+                acl_permset_t permset;
+                acl_tag_t tag;
+                int b;
+
+                if (sym_acl_get_tag_type(entry, &tag) < 0)
+                        return -errno;
+                if (sym_acl_get_permset(entry, &permset) < 0)
+                        return -errno;
+                b = sym_acl_get_perm(permset, ACL_EXECUTE);
+                if (b < 0)
+                        return -errno;
+
+                if (tag == ACL_MASK)
+                        mask_exec = b > 0;
+                else if (b > 0) {
+                        if (IN_SET(tag, ACL_USER_OBJ, ACL_OTHER))
+                                unmasked_exec = true;
+                        else
+                                mask_bound_exec = true;
+                }
+        }
+        if (r < 0)
+                return -errno;
+
+        return unmasked_exec || (mask_bound_exec && mask_exec);
+}
+
 static int parse_acl_cond_exec(
                 const char *path,
                 const struct stat *st,
@@ -1276,6 +1310,7 @@ static int parse_acl_cond_exec(
 
         acl_entry_t entry;
         acl_permset_t permset;
+        _cleanup_(acl_freep) acl_t old = NULL;
         bool has_exec;
         int r;
 
@@ -1288,65 +1323,33 @@ static int parse_acl_cond_exec(
         if (r < 0)
                 return r;
 
+        old = sym_acl_get_file(path, ACL_TYPE_ACCESS);
+        if (!old && (!S_ISDIR(st->st_mode) || !ERRNO_IS_NOT_SUPPORTED(errno)))
+                return -errno;
+
         if (!S_ISDIR(st->st_mode)) {
-                _cleanup_(acl_freep) acl_t old = NULL;
+                _cleanup_(acl_freep) acl_t effective = NULL;
+                acl_t check = old;
 
-                old = sym_acl_get_file(path, ACL_TYPE_ACCESS);
-                if (!old)
-                        return -errno;
-
-                has_exec = false;
-
-                for (r = sym_acl_get_entry(old, ACL_FIRST_ENTRY, &entry);
-                     r > 0;
-                     r = sym_acl_get_entry(old, ACL_NEXT_ENTRY, &entry)) {
-
-                        acl_tag_t tag;
-
-                        if (sym_acl_get_tag_type(entry, &tag) < 0)
-                                return -errno;
-
-                        if (tag == ACL_MASK)
-                                continue;
-
-                        /* If not appending, skip ACL definitions */
-                        if (!append && IN_SET(tag, ACL_USER, ACL_GROUP))
-                                continue;
-
-                        if (sym_acl_get_permset(entry, &permset) < 0)
-                                return -errno;
-
-                        r = sym_acl_get_perm(permset, ACL_EXECUTE);
+                if (append && access) {
+                        r = acls_for_file(path, ACL_TYPE_ACCESS, access, &effective);
                         if (r < 0)
+                                return r;
+                        check = effective;
+                } else if (!append) {
+                        effective = access ? sym_acl_dup(access) : sym_acl_init(/* count= */ 0);
+                        if (!effective)
                                 return -errno;
-                        if (r > 0) {
-                                has_exec = true;
-                                break;
-                        }
+                        r = add_base_acls_if_needed(&effective, path, old);
+                        if (r < 0)
+                                return r;
+                        check = effective;
                 }
+
+                r = acl_has_effective_execute(check);
                 if (r < 0)
-                        return -errno;
-
-                /* Check if we're about to set the execute bit in acl_access */
-                if (!has_exec && access) {
-                        for (r = sym_acl_get_entry(access, ACL_FIRST_ENTRY, &entry);
-                             r > 0;
-                             r = sym_acl_get_entry(access, ACL_NEXT_ENTRY, &entry)) {
-
-                                if (sym_acl_get_permset(entry, &permset) < 0)
-                                        return -errno;
-
-                                r = sym_acl_get_perm(permset, ACL_EXECUTE);
-                                if (r < 0)
-                                        return -errno;
-                                if (r > 0) {
-                                        has_exec = true;
-                                        break;
-                                }
-                        }
-                        if (r < 0)
-                                return -errno;
-                }
+                        return r;
+                has_exec = r > 0;
         } else
                 has_exec = true;
 
@@ -1378,12 +1381,6 @@ static int parse_acl_cond_exec(
         if (r < 0)
                 return -errno;
 
-        if (!append) { /* want_mask = true */
-                r = calc_acl_mask_if_needed(&parsed);
-                if (r < 0)
-                        return r;
-        }
-
         *ret = TAKE_PTR(parsed);
 
         return 0;
@@ -1398,7 +1395,7 @@ static int path_set_acl(
                 bool modify) {
 
         _cleanup_(acl_free_charpp) char *t = NULL;
-        _cleanup_(acl_freep) acl_t dup = NULL;
+        _cleanup_(acl_freep) acl_t dup = NULL, old = NULL;
         int r;
 
         assert(c);
@@ -1414,20 +1411,32 @@ static int path_set_acl(
                 if (r < 0)
                         return r;
 
-                r = calc_acl_mask_if_needed(&dup);
-                if (r < 0)
-                        return r;
+                if (type == ACL_TYPE_DEFAULT) {
+                        r = calc_acl_mask_if_needed(&dup);
+                        if (r < 0)
+                                return r;
+                }
         } else {
                 dup = sym_acl_dup(acl);
                 if (!dup)
                         return -errno;
 
-                /* the mask was already added earlier if needed */
+                if (type == ACL_TYPE_ACCESS) {
+                        old = sym_acl_get_file(path, type);
+                        if (!old)
+                                return -errno;
+                }
         }
 
-        r = add_base_acls_if_needed(&dup, path);
+        r = add_base_acls_if_needed(&dup, path, old);
         if (r < 0)
                 return r;
+
+        if (type == ACL_TYPE_ACCESS) {
+                r = calc_acl_mask_if_needed(&dup);
+                if (r < 0)
+                        return r;
+        }
 
         t = sym_acl_to_any_text(dup, /* prefix= */ NULL, ',', TEXT_ABBREVIATE);
         log_action("Would set", "Setting",
