@@ -8235,9 +8235,15 @@ int tpm2_unseal(Tpm2Context *c,
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Number of provided known policy hashes (%zu) does not match policy requirements (%zu or 0).", n_known_policy_hash, n_shards);
 
         /* Older code did not save the pcr_bank, and unsealing needed to detect the best pcr bank to use,
-         * so we need to handle that legacy situation. Use the legacy variant, which only ever picks SHA256 or SHA1. */
+         * so we need to handle that legacy situation. Use the legacy variant, which only ever picks SHA256 or SHA1.
+         * Enrollments without PCRs don't save the bank either, but for them it does not enter the policy, so
+         * pick it from the full preference list: the legacy variant fails if the firmware reports neither
+         * SHA256 nor SHA1, e.g. only SHA384. */
         if (pcr_bank == UINT16_MAX) {
-                r = tpm2_get_best_pcr_bank_legacy(c, hash_pcr_mask|pubkey_pcr_mask, &pcr_bank);
+                if ((hash_pcr_mask|pubkey_pcr_mask) == 0)
+                        r = tpm2_get_best_pcr_bank(c, /* pcr_mask= */ 0, &pcr_bank);
+                else
+                        r = tpm2_get_best_pcr_bank_legacy(c, hash_pcr_mask|pubkey_pcr_mask, &pcr_bank);
                 if (r < 0)
                         return r;
         }
