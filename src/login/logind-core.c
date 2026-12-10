@@ -73,6 +73,7 @@ void manager_reset_config(Manager *m) {
 
         m->runtime_dir_size = physical_memory_scale(10U, 100U); /* 10% */
         m->runtime_dir_inodes = DIV_ROUND_UP(m->runtime_dir_size, 4096); /* 4k per inode */
+        m->runtime_dir_inodes_set = false;
         m->sessions_max = 8192;
         m->inhibitors_max = 8192;
 
@@ -86,15 +87,50 @@ void manager_reset_config(Manager *m) {
         m->maintenance_time = calendar_spec_free(m->maintenance_time);
 }
 
-int manager_parse_config_file(Manager *m) {
+int config_parse_runtime_dir_inodes(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        r = config_parse_iec_uint64(
+                        unit, filename, line, section, section_line, lvalue, ltype, rvalue, data, userdata);
+        if (r > 0)
+                m->runtime_dir_inodes_set = true;
+
+        return r;
+}
+
+int manager_parse_config_file(Manager *m, const char *root) {
+        int r;
+
         assert(m);
 
-        return config_parse_standard_file_with_dropins(
+        r = config_parse_standard_file_with_dropins_full(
+                        root,
+                        /* root_fd= */ -EBADF,
                         "systemd/logind.conf",
                         "Login\0",
                         config_item_perf_lookup, logind_gperf_lookup,
                         CONFIG_PARSE_WARN,
-                        /* userdata= */ m);
+                        /* userdata= */ m,
+                        /* ret_stats_by_path= */ NULL,
+                        /* ret_dropin_files= */ NULL);
+
+        /* A zero tmpfs size means unlimited. Keep the default inode limit. */
+        if (!m->runtime_dir_inodes_set && m->runtime_dir_size > 0)
+                m->runtime_dir_inodes = DIV_ROUND_UP(m->runtime_dir_size, 4096);
+
+        return r;
 }
 
 int manager_add_device(Manager *m, const char *sysfs, bool master, Device **ret_device) {
