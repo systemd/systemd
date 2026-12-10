@@ -106,7 +106,7 @@
         <term><command>disable</command> <replaceable>FEATURE</replaceable>…</term>
 
         <listitem><para>These commands enable or disable optional features.
-        See <citerefentry><refentrytitle>sysupdate.features</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+        See <citerefentry><refentrytitle>sysupdate.feature</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
         These commands always operate on the host system.</para>
 
         <para>By default, these commands will only change the system's configuration by creating or deleting
@@ -243,7 +243,7 @@ $ <command>updatectl update host machine:fedora@39</command>
       <citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry>,
       <citerefentry><refentrytitle>systemd-sysupdate</refentrytitle><manvolnum>8</manvolnum></citerefentry>
       <citerefentry><refentrytitle>systemd-sysupdated.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>,
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>,
     </para>
   </refsect1>
 

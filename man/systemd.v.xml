@@ -121,7 +121,7 @@
       system (or that cannot be parsed) are filtered and not considered for the version comparison. The
       syntax of these extended attributes is described in the documentation of the
       <varname>MatchXAttr=</varname> setting in
-      <citerefentry><refentrytitle>sysupdate.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
+      <citerefentry><refentrytitle>sysupdate.transfer</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
       <command>systemd-sysupdate</command> sets them on the files it installs, if they are defined for
       them in the UAPI.16 manifest the files are downloaded from. Note that entries that are explicitly
       selected by their full path (i.e. without making use of the <literal>.v/</literal> logic) are not
