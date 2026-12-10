@@ -189,26 +189,6 @@ jobs:
           EOF
           fi
 
-          # TEMPORARY: pin the mirror, like for opensuse above. One CDN edge of download.cf.centos.org serves
-          # a stale repomd.xml.asc, so dnf fails with "repomd.xml GPG signature verification error" whenever
-          # it picks that mirror from the metalink: https://gitlab.com/CentOS/infra/tracker/-/work_items/2023
-          # With Mirror= set, mkosi looks for EPEL next to the mirror, so point it at the right place too.
-          # The mirror is also used for the tools tree and the subimages, but they only get the environment
-          # variables listed in PassEnvironment=.
-          if [ "${{ matrix.distro }}" = centos ]; then
-              tee -a mkosi/mkosi.local.conf <<EOF
-
-          [Distribution]
-          Mirror=https://mirror.stream.centos.org
-
-          [Config]
-          PassEnvironment=EPEL_MIRROR
-
-          [Build]
-          Environment=EPEL_MIRROR=https://dl.fedoraproject.org/pub
-          EOF
-          fi
-
       - name: Generate secure boot key
         run: mkosi --debug genkey
 
