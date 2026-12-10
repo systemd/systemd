@@ -4914,6 +4914,78 @@ static int volume_label(const Partition *p, char **ret) {
         return 0;
 }
 
+static int context_dump_partitions_varlink(Context *context) {
+
+        int r;
+
+        if (!context->link)
+                return 0;
+
+        LIST_FOREACH(partitions, p, context->partitions) {
+                if (p->dropped)
+                        continue;
+
+                n_partitions++;
+        }
+
+        LIST_FOREACH(partitions, p, context->partitions) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *partition = NULL;
+                _cleanup_free_ char *partname = NULL;
+                Partition *hp = NULL;
+                const char *activity = NULL;
+                sd_id128_t uuid;
+
+                if (p->dropped)
+                        continue;
+
+                if (p->current_size == UINT64_MAX)
+                        activity = "create";
+                else if (p->current_size != p->new_size)
+                        activity = "resize";
+                else
+                        activity = "unchanged";
+
+                partname = p->partno != UINT64_MAX ? sym_fdisk_partname(context->node, p->partno+1) : NULL;
+                uuid = p->new_uuid_is_set ? p->new_uuid : p->current_uuid;
+
+                if (p->verity != VERITY_OFF) {
+                        hp = p->verity == VERITY_HASH ? p : p->siblings[VERITY_HASH];
+                }
+
+                r = sd_json_buildo(
+                                &partition,
+                                SD_JSON_BUILD_PAIR_ID128("type", p->type.uuid),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("label", partition_label(p)),
+                                SD_JSON_BUILD_PAIR_UUID("uuid", uuid),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("partno", p->partno),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("file", p->definition_path),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("node", partname),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("offset", p->offset),
+                                JSON_BUILD_PAIR_UNSIGNED_NOT_EQUAL("oldSize", p->current_size, UINT64_MAX),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("size", p->new_size),
+                                JSON_BUILD_PAIR_UNSIGNED_NOT_EQUAL("oldPadding", p->current_padding, UINT64_MAX),
+                                SD_JSON_BUILD_PAIR_UNSIGNED("padding", p->new_padding),
+                                SD_JSON_BUILD_PAIR_STRING("activity", activity),
+                                SD_JSON_BUILD_PAIR_CONDITION(hp && iovec_is_set(&hp->roothash), "roothash", JSON_BUILD_IOVEC_BASE64(&hp->roothash)),
+                                SD_JSON_BUILD_PAIR_STRV("dropInFiles", p->drop_in_files),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("splitPath", p->split_path),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("manifestPath", p->manifest_path),
+                                JSON_BUILD_PAIR_STRING_NON_EMPTY("mountpoint", p->block_device_replace));
+
+                if (r < 0)
+                        return log_error_errno(r, "Failed to build JSON object for partition: %m");
+
+                r = sd_varlink_notifybo(context->link, SD_JSON_BUILD_PAIR_VARIANT("partition", partition));
+                if (r < 0)
+                        log_debug_errno(r, "Failed to send Varlink partition notification, ignoring: %m");
+        }
+
+        r = sd_varlink_flush(context->link);
+        if (r < 0)
+                log_debug_errno(r, "Failed to flush Varlink partition notification, ignoring: %m");
+
+        return 0;
+}
 static int context_dump_partitions(Context *context) {
         _cleanup_(table_unrefp) Table *t = NULL;
         uint64_t sum_padding = 0, sum_size = 0;
@@ -13868,6 +13940,10 @@ static int vl_method_run(
                 return r;
 
         r = context_write_eltorito(context);
+        if (r < 0)
+                return r;
+
+        r = context_dump_partitions_varlink(context);
         if (r < 0)
                 return r;
 
