@@ -56,6 +56,11 @@ WORK="$(mktemp -d)"
 HWDB_BIN_EXISTED=0
 [[ -e "$HWDB_BIN" ]] && HWDB_BIN_EXISTED=1
 
+# The udev database entry of the TPM2 device. Moving it aside makes the device look like udev hasn't
+# processed it yet.
+UDEV_DB="/run/udev/data/c$(udevadm info --query=property --property=MAJOR --value "$TPM_DEVICE")"
+UDEV_DB+=":$(udevadm info --query=property --property=MINOR --value "$TPM_DEVICE")"
+
 evict_test_handles() {
     local handle
 
@@ -95,6 +100,7 @@ EOF
 
 at_exit() {
     set +e
+    [[ -e "$WORK/udev-db" ]] && mv "$WORK/udev-db" "$UDEV_DB"
     evict_test_handles
     set_hwdb_ek_templates
     rm -rf "$WORK"
@@ -103,13 +109,18 @@ trap at_exit EXIT
 
 # Runs systemd-tpm2-setup, which creates the EK if necessary, and saves its debug output in $WORK/log.
 # systemd-tpm2-setup returns EX_UNAVAILABLE (69) rather than 0 if it couldn't find or create an EK, but
-# also if it can't set up something else (such as NvPCRs), so we check its output instead.
+# also if it can't set up something else (such as NvPCRs), so we check its output instead. With "fail",
+# expects it to fail instead.
 run_tpm2_setup() {
     local rc=0
 
     SYSTEMD_LOG_LEVEL=debug "$SD_TPM2SETUP" --tpm2-device="$TPM_DEVICE" --early=no &>"$WORK/log" || rc=$?
     cat "$WORK/log"
-    [[ "$rc" -eq 0 || "$rc" -eq 69 ]]
+    if [[ "${1:-}" == fail ]]; then
+        assert_eq "$rc" 1
+    else
+        [[ "$rc" -eq 0 || "$rc" -eq 69 ]]
+    fi
 }
 
 log_has() {
@@ -227,4 +238,25 @@ preprovision_p384_ek e
 run_tpm2_setup
 log_has "Using pre-provisioned EK with template 'ECC NIST P384 (H-3)' at 0x81010016 from hwdb, without EK certificate"
 (! log_has "Trying to create EK")
+evict_test_handles
+
+# 8) Until udev has processed the TPM2 device, its udev properties are unknown rather than unset. They
+#    decide which EK to create, so then none is created. An EK at 0x81010001 doesn't depend on them and is
+#    still used. But whether a pre-provisioned EK may be used does, so then the EK isn't set up.
+set_hwdb_ek_templates ecc-nist-p384
+mv "$UDEV_DB" "$WORK/udev-db"
+run_tpm2_setup fail
+log_has "udev has not processed the TPM2 device yet, not setting up EK."
+(! log_has "Trying to create EK")
+(! persistent_handle_exists "$EK_HANDLE")
+
+tpm2_createek -G rsa -c "$EK_HANDLE"
+run_tpm2_setup
+(! log_has "udev has not processed")
+(! log_has "Trying to create EK")
+
+preprovision_p384_ek e
+run_tpm2_setup fail
+log_has "udev has not processed the TPM2 device yet, not setting up EK."
+mv "$WORK/udev-db" "$UDEV_DB"
 evict_test_handles

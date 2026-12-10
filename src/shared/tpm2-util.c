@@ -53,6 +53,7 @@
 #include "time-util.h"
 #include "tpm2-pcr.h"
 #include "tpm2-util.h"
+#include "udev-util.h"
 #include "unaligned.h"
 #include "virt.h"
 
@@ -2203,9 +2204,10 @@ static const char* const ek_template_names[_TPM2_EK_TEMPLATE_MAX] = {
 };
 
 /* Acquires the udev device for the TPM this context is connected to, so that hwdb properties can be
- * queried. Returns 1 on success, 0 if no device is available (i.e. not using the 'device' TCTI), or < 0 on
- * error. */
+ * queried. Returns 1 on success, 0 if no device is available (i.e. not using the 'device' TCTI), -EAGAIN if
+ * udevd is running but hasn't processed the device yet, or < 0 on other errors. */
 static int tpm2_context_get_device(Tpm2Context *c, sd_device **ret) {
+        _cleanup_(sd_device_unrefp) sd_device *d = NULL;
         int r;
 
         assert(c);
@@ -2223,10 +2225,30 @@ static int tpm2_context_get_device(Tpm2Context *c, sd_device **ret) {
                 return 0;
         }
 
-        r = sd_device_new_from_devname(ret, c->tcti_param);
+        r = sd_device_new_from_devname(&d, c->tcti_param);
         if (r < 0)
                 return log_debug_errno(r, "Failed to acquire udev entry for device '%s': %m", c->tcti_param);
 
+        /* Until udev has processed the device, it has no entry in the udev database, so all its udev
+         * properties look unset. Don't mistake that for them really being unset if udevd is running. Without
+         * udevd (e.g. in containers), there is no udev database at all. Once the entry exists, its
+         * properties are final, hence there is no need to wait for ID_PROCESSING= to go away, like
+         * device_is_processed() does. */
+        r = sd_device_get_is_initialized(d);
+        if (r < 0)
+                return log_device_debug_errno(d, r, "Failed to check whether udev has processed '%s': %m", c->tcti_param);
+        if (r == 0) {
+                r = udev_is_running();
+                if (r < 0)
+                        return log_device_debug_errno(d, r, "Failed to check whether udevd is running: %m");
+                if (r > 0)
+                        return log_device_debug_errno(d, SYNTHETIC_ERRNO(EAGAIN),
+                                                      "udev has not processed '%s' yet, cannot query its udev properties.", c->tcti_param);
+
+                log_device_debug(d, "udevd is not running, assuming '%s' has no udev properties.", c->tcti_param);
+        }
+
+        *ret = TAKE_PTR(d);
         return 1;
 }
 
@@ -2234,8 +2256,9 @@ static int tpm2_context_get_device(Tpm2Context *c, sd_device **ret) {
  * have any provisioned EK certificate. The listed order has no meaning: we always use our own order of
  * preference (see ek_template_preferences[] below). Unknown identifiers are ignored. If the property is set,
  * it takes precedence over any EK certificates, which are then ignored entirely. Returns 1 if the property
- * is set, with the supported profiles as a bitmask in ret, 0 if the property is not set or the udev device
- * cannot be acquired, with ret set to 0, or < 0 on error. */
+ * is set, with the supported profiles as a bitmask in ret, 0 if the property is not set or the TPM is not
+ * accessed via a device, with ret set to 0, or < 0 on error, including -EAGAIN if udev hasn't processed the
+ * device yet. */
 static int tpm2_get_hwdb_ek_templates(Tpm2Context *c, uint32_t *ret) {
         int r;
 
@@ -2247,7 +2270,7 @@ static int tpm2_get_hwdb_ek_templates(Tpm2Context *c, uint32_t *ret) {
         _cleanup_(sd_device_unrefp) sd_device *d = NULL;
         r = tpm2_context_get_device(c, &d);
         if (r <= 0)
-                return 0;
+                return r;
 
         const char *v;
         r = sd_device_get_property_value(d, "TPM2_EK_TEMPLATES", &v);
@@ -2861,6 +2884,16 @@ int tpm2_check_ek_is_default_primary(
         return 1;
 }
 
+static bool tpm2_handles_contain(const TPM2_HANDLE *handles, size_t n_handles, TPM2_HANDLE handle) {
+        assert(handles || n_handles == 0);
+
+        FOREACH_ARRAY(h, handles, n_handles)
+                if (*h == handle)
+                        return true;
+
+        return false;
+}
+
 /* Looks for an EK that was pre-provisioned by the platform at one of the profile specific persistent
  * handles (see ek_persistent_handles[] above), in our order of preference, mirroring what
  * tpm2_get_or_create_ek() does when creating a new EK. If TPM2_EK_TEMPLATES= is set in hwdb, only the handles
@@ -2892,6 +2925,18 @@ static int tpm2_find_preprovisioned_ek(
         if (n_handles == 0)
                 return 0;
 
+        /* Only query the udev database if one of the profile specific handles is populated. An EK we
+         * persisted ourselves at TPM2_EK_HANDLE doesn't need it, and udev might not have processed the
+         * device yet. */
+        bool any_populated = false;
+        FOREACH_ELEMENT(h, ek_persistent_handles)
+                if (*h != 0 && tpm2_handles_contain(handles, n_handles, *h)) {
+                        any_populated = true;
+                        break;
+                }
+        if (!any_populated)
+                return 0;
+
         uint32_t hwdb_profiles;
         r = tpm2_get_hwdb_ek_templates(c, &hwdb_profiles);
         if (r < 0)
@@ -2908,13 +2953,7 @@ static int tpm2_find_preprovisioned_ek(
                 if (index == 0) /* RSA 2048 (L-1), see above. */
                         continue;
 
-                bool populated = false;
-                for (size_t j = 0; j < n_handles; j++)
-                        if (handles[j] == index) {
-                                populated = true;
-                                break;
-                        }
-                if (!populated)
+                if (!tpm2_handles_contain(handles, n_handles, index))
                         continue;
 
                 _cleanup_(Esys_Freep) TPM2B_PUBLIC *public = NULL;
@@ -10383,12 +10422,6 @@ int tpm2_nvpcr_initialize(
         assert(c);
         assert(name);
 
-        r = tpm2_context_can_nvindex(c);
-        if (r < 0)
-                return r;
-        if (r == 0)
-                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "TPM2 device does not support NvPCRs, not initializing.");
-
         _cleanup_(nvpcr_data_done) NvPCRData p = {};
         r = nvpcr_data_load(name, &p);
         if (r < 0)
@@ -10409,6 +10442,14 @@ int tpm2_nvpcr_initialize(
                 log_debug("NvPCR '%s' is already initialized.", name);
                 return 0;
         }
+
+        /* Only check this once we know the NvPCR needs to be initialized, since it needs the udev properties
+         * of the TPM2 device, and udev might not have processed it yet. */
+        r = tpm2_context_can_nvindex(c);
+        if (r < 0)
+                return r;
+        if (r == 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "TPM2 device does not support NvPCRs, not initializing.");
 
         /* Both kinds of init policy can only be satisfied while PCR 11 is in its initrd state. */
         if (!in_initrd())
