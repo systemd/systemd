@@ -243,6 +243,41 @@ testcase_exec_properties() {
     systemctl show -P Environment varlink-transient-exec.service | grep 'FOO=bar' >/dev/null
     systemctl show -P Environment varlink-transient-exec.service | grep 'BAZ=qux' >/dev/null
 
+    # Exec.UnsetEnvironment takes variable names and NAME=VALUE assignments, the latter only removing
+    # the variable if it has that value. A name doesn't replace another entry it is a prefix of.
+    defer_transient_cleanup varlink-transient-unset-env.service
+    # shellcheck disable=SC2016
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-unset-env.service","Exec":{"Environment":["FOO=1","FOO_TOKEN=1","BAR=2","BAZ=3","QUX=4"],"UnsetEnvironment":["FOO_TOKEN","FOO","BAR=2","QUX=5"]},"Service":{"Type":"oneshot","RemainAfterExit":true,"ExecStart":[{"path":"/bin/sh","arguments":["sh","-c","test -z \"${FOO+x}\" && test -z \"${FOO_TOKEN+x}\" && test -z \"${BAR+x}\" && test \"$BAZ\" = 3 && test \"$QUX\" = 4"],"noEnvExpand":true}]}}}')
+    echo "$result" | jq -e '.context.Exec.UnsetEnvironment == ["FOO_TOKEN", "FOO", "BAR=2", "QUX=5"]'
+    timeout 30 bash -c 'until systemctl show -P ActiveState varlink-transient-unset-env.service | grep -Ex "active|failed" >/dev/null; do sleep 0.5; done'
+    systemctl show -P Result varlink-transient-unset-env.service | grep '^success$' >/dev/null
+
+    # Assignments are written to the fragment escaped, so that they survive a daemon-reload, and a
+    # newline in a value can't inject another setting.
+    local unset_expected fragment
+    unset_expected='["QUX=a b \"q\" \\b %n\nProtectSystem=strict"]'
+    defer_transient_cleanup varlink-transient-unset-env-escape.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        "$(jq -cn --argjson e "$unset_expected" \
+              '{context:{ID:"varlink-transient-unset-env-escape.service",
+                         Exec:{UnsetEnvironment:$e},
+                         Service:{Type:"oneshot",RemainAfterExit:true,ExecStart:[{path:"/bin/true"}]}}}')" \
+        | jq -e --argjson e "$unset_expected" '.context.Exec.UnsetEnvironment == $e'
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-unset-env-escape.service; do sleep 0.5; done'
+    fragment=$(systemctl show -P FragmentPath varlink-transient-unset-env-escape.service)
+    test -r "$fragment"
+    (! grep '^ProtectSystem=' "$fragment")
+    systemctl daemon-reload
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.List '{"name":"varlink-transient-unset-env-escape.service"}' \
+        | jq -e --argjson e "$unset_expected" '.context.Exec.UnsetEnvironment == $e'
+
+    # An empty list resets the setting
+    defer_transient_cleanup varlink-transient-unset-env-reset.service
+    varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-unset-env-reset.service","Exec":{"UnsetEnvironment":[]},"Service":{"Type":"oneshot","RemainAfterExit":true,"ExecStart":[{"path":"/bin/true"}]}}}' >/dev/null
+    grep '^UnsetEnvironment=$' "$(systemctl show -P FragmentPath varlink-transient-unset-env-reset.service)" >/dev/null
+
     # WorkingDirectory with missingOK=true (path does not exist but unit still starts)
     defer_transient_cleanup varlink-transient-wd-missing.service
     varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
@@ -1027,6 +1062,19 @@ testcase_exec_apply_error_paths() {
     expect_invalid_parameter \
         '{"context":{"ID":"varlink-transient-wd-bad-nice.service","Exec":{"WorkingDirectory":{"path":"/tmp"},"Nice":100}}}' \
         "context.Exec.Nice"
+
+    defer_transient_cleanup varlink-transient-unset-env-bad.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-unset-env-bad.service","Exec":{"UnsetEnvironment":["FOO","not valid"]}}}' \
+        "context.Exec.UnsetEnvironment"
+    defer_transient_cleanup varlink-transient-unset-env-dup.service
+    expect_invalid_parameter \
+        '{"context":{"ID":"varlink-transient-unset-env-dup.service","Exec":{"UnsetEnvironment":["FOO","FOO"]}}}' \
+        "context.Exec.UnsetEnvironment"
+    defer_transient_cleanup varlink-transient-unset-env-too-many.service
+    expect_invalid_parameter \
+        "$(jq -cn '{context:{ID:"varlink-transient-unset-env-too-many.service",Exec:{UnsetEnvironment:[range(16385)|"A"]}}}')" \
+        "context.Exec.UnsetEnvironment"
 }
 
 testcase_validation() {
