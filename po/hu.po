@@ -10,7 +10,7 @@
 msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 13:11+0000\n"
+"POT-Creation-Date: 2026-12-09 22:23+0000\n"
 "PO-Revision-Date: 2026-08-02 00:08+0000\n"
 "Last-Translator: Balázs Meskó <meskobalazs@mailbox.org>\n"
 "Language-Team: Hungarian <https://translate.fedoraproject.org/projects/"
@@ -437,10 +437,20 @@ msgid "Authentication is required to download a disk image."
 msgstr "Hitelesítés szükséges a lemezkép letöltéséhez."
 
 #: src/import/org.freedesktop.import1.policy:52
+msgid "Download a disk image to a custom directory"
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:53
+msgid ""
+"Authentication is required to download a disk image to the directory $"
+"(image_root)."
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
 msgstr "Lemezkép átvitelének megszakítása"
 
-#: src/import/org.freedesktop.import1.policy:53
+#: src/import/org.freedesktop.import1.policy:63
 msgid ""
 "Authentication is required to cancel the ongoing transfer of a disk image."
 msgstr "Hitelesítés szükséges a lemezkép futó átvitelének megszakításához."
