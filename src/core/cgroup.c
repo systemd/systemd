@@ -1815,7 +1815,7 @@ CGroupMask unit_get_delegate_mask(Unit *u) {
 
         /* If delegation is turned on, then turn on selected controllers.
          *
-         * Note that on the unified hierarchy it is safe to delegate controllers to unprivileged services. */
+         * Note that it is safe to delegate controllers to unprivileged services. */
 
         if (!unit_cgroup_delegate(u))
                 return 0;
@@ -1903,9 +1903,9 @@ CGroupMask unit_get_target_mask(Unit *u) {
         CGroupMask own_mask, mask;
 
         /* This returns the cgroup mask of all controllers to enable for a specific cgroup, i.e. everything
-         * it needs itself, plus all that its children need, plus all that its siblings need. This is
-         * primarily useful on the legacy cgroup hierarchy, where we need to duplicate each cgroup in each
-         * hierarchy that shall be enabled for it. */
+         * it needs itself, plus all that its children need, plus all that its siblings need. The siblings
+         * count because a cgroup can only enable a controller for all of its children at once, so this is
+         * what the unit's cgroup ends up with. */
 
         own_mask = unit_get_own_mask(u);
 
@@ -1923,10 +1923,8 @@ CGroupMask unit_get_target_mask(Unit *u) {
 CGroupMask unit_get_enable_mask(Unit *u) {
         CGroupMask mask;
 
-        /* This returns the cgroup mask of all controllers to enable
-         * for the children of a specific cgroup. This is primarily
-         * useful for the unified cgroup hierarchy, where each cgroup
-         * controls which controllers are enabled for its children. */
+        /* This returns the cgroup mask of all controllers to enable for the children of a specific cgroup,
+         * i.e. what we write to its cgroup.subtree_control. */
 
         mask = unit_get_members_mask(u);
         mask &= u->manager->cgroup_supported;
@@ -2182,7 +2180,7 @@ static int unit_update_cgroup(
         (void) unit_watch_cgroup(u);
         (void) unit_watch_cgroup_memory(u);
 
-        /* For v2 we preserve enabled controllers in delegated units, adjust others, */
+        /* We preserve enabled controllers in delegated units, adjust others. */
         if (created || !unit_cgroup_delegate(u)) {
                 CGroupMask result_mask = 0;
 
@@ -2381,20 +2379,18 @@ static bool unit_has_mask_realized(
         /* Returns true if this unit is fully realized. We check four things:
          *
          * 1. Whether the cgroup was created at all
-         * 2. Whether the cgroup was created in all the hierarchies we need it to be created in (in case of cgroup v1)
-         * 3. Whether the cgroup has all the right controllers enabled (in case of cgroup v2)
+         * 2. Whether the controllers the cgroup was last realized with are the ones available to it now
+         * 3. Whether the cgroup has all the right controllers enabled for its children
          * 4. Whether the invalidation mask is currently zero
          *
-         * If you wonder why we mask the target realization and enable mask with CGROUP_MASK_V1/CGROUP_MASK_V2: note
-         * that there are three sets of bitmasks: CGROUP_MASK_V1 (for real cgroup v1 controllers), CGROUP_MASK_V2 (for
-         * real cgroup v2 controllers) and CGROUP_MASK_BPF (for BPF-based pseudo-controllers). Now, cgroup_realized_mask
-         * is only matters for cgroup v1 controllers, and cgroup_enabled_mask only used for cgroup v2, and if they
-         * differ in the others, we don't really care. (After all, the cgroup_enabled_mask tracks with controllers are
-         * enabled through cgroup.subtree_control, and since the BPF pseudo-controllers don't show up there, they
-         * simply don't matter. */
+         * If you wonder why we mask the target realization and enable mask with CGROUP_MASK_V2: note that
+         * there are two sets of bitmasks: CGROUP_MASK_V2 (for real controllers) and CGROUP_MASK_BPF (for
+         * BPF-based pseudo-controllers). Only the former are enabled per cgroup through
+         * cgroup.subtree_control, and since the BPF pseudo-controllers don't show up there, we don't really
+         * care if the masks differ in them. */
 
         return crt->cgroup_path &&
-                ((crt->cgroup_realized_mask ^ target_mask) & CGROUP_MASK_V1) == 0 &&
+                ((crt->cgroup_realized_mask ^ target_mask) & CGROUP_MASK_V2) == 0 &&
                 ((crt->cgroup_enabled_mask ^ enable_mask) & CGROUP_MASK_V2) == 0 &&
                 crt->cgroup_invalidated_mask == 0;
 }
@@ -2416,7 +2412,7 @@ static bool unit_has_mask_disables_realized(
          * already removed. */
 
         return !crt->cgroup_path ||
-                (FLAGS_SET(target_mask, crt->cgroup_realized_mask & CGROUP_MASK_V1) &&
+                (FLAGS_SET(target_mask, crt->cgroup_realized_mask & CGROUP_MASK_V2) &&
                  FLAGS_SET(enable_mask, crt->cgroup_enabled_mask & CGROUP_MASK_V2));
 }
 
@@ -2437,7 +2433,7 @@ static bool unit_has_mask_enables_realized(
          * we want to add is already added. */
 
         return crt->cgroup_path &&
-                ((crt->cgroup_realized_mask | target_mask) & CGROUP_MASK_V1) == (crt->cgroup_realized_mask & CGROUP_MASK_V1) &&
+                ((crt->cgroup_realized_mask | target_mask) & CGROUP_MASK_V2) == (crt->cgroup_realized_mask & CGROUP_MASK_V2) &&
                 ((crt->cgroup_enabled_mask | enable_mask) & CGROUP_MASK_V2) == (crt->cgroup_enabled_mask & CGROUP_MASK_V2);
 }
 
@@ -2659,12 +2655,10 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
         /* Family of a unit for is defined as (immediate) children of the unit and immediate children of all
          * its ancestors.
          *
-         * Ideally we would enqueue ancestor path only (bottom up). However, on cgroup-v1 scheduling becomes
-         * very weird if two units that own processes reside in the same slice, but one is realized in the
-         * "cpu" hierarchy and one is not (for example because one has CPUWeight= set and the other does
-         * not), because that means individual processes need to be scheduled against whole cgroups. Let's
-         * avoid this asymmetry by always ensuring that siblings of a unit are always realized in their v1
-         * controller hierarchies too (if unit requires the controller to be realized).
+         * Ideally we would enqueue ancestor path only (bottom up). However, a slice can only enable a
+         * controller for all of its children at once, so which controllers a unit's cgroup has also depends
+         * on what its siblings need. Let's hence enqueue the siblings whose masks are out of date too, so
+         * that they are realized with the controllers they have now.
          *
          * The function must invalidate cgroup_members_mask of all ancestors in order to calculate up to date
          * masks. */
@@ -2683,8 +2677,7 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
                         if (UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(m)))
                                 continue;
 
-                        /* We only enqueue siblings if they were realized once at least, in the main
-                         * hierarchy. */
+                        /* We only enqueue siblings if they were realized once at least. */
                         crt = unit_get_cgroup_runtime(m);
                         if (!crt || !crt->cgroup_path)
                                 continue;

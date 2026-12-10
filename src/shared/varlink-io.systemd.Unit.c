@@ -135,12 +135,12 @@ SD_VARLINK_DEFINE_ENUM_TYPE(
 SD_VARLINK_DEFINE_ENUM_TYPE(
                 CGroupController,
                 SD_VARLINK_DEFINE_ENUM_VALUE(cpu),
-                SD_VARLINK_DEFINE_ENUM_VALUE(cpuacct),
+                SD_VARLINK_DEFINE_ENUM_VALUE(cpuacct), /* for backward compat, never reported */
                 SD_VARLINK_DEFINE_ENUM_VALUE(cpuset),
                 SD_VARLINK_DEFINE_ENUM_VALUE(io),
-                SD_VARLINK_DEFINE_ENUM_VALUE(blkio),
+                SD_VARLINK_DEFINE_ENUM_VALUE(blkio),   /* for backward compat, never reported */
                 SD_VARLINK_DEFINE_ENUM_VALUE(memory),
-                SD_VARLINK_DEFINE_ENUM_VALUE(devices),
+                SD_VARLINK_DEFINE_ENUM_VALUE(devices), /* for backward compat, never reported */
                 SD_VARLINK_DEFINE_ENUM_VALUE(pids),
                 SD_VARLINK_DEFINE_ENUM_VALUE(bpf_firewall),
                 SD_VARLINK_DEFINE_ENUM_VALUE(bpf_devices),

@@ -493,6 +493,12 @@ static int condition_test_control_group_controller(Condition *c, char **env, Run
         if (streq(c->parameter, "v1"))
                 return false;
 
+        _cleanup_strv_free_ char **l = strv_split(c->parameter, /* separators= */ NULL);
+        if (!l)
+                return log_oom_debug();
+        if (strv_overlap(l, CGROUP_CONTROLLERS_V1_ONLY))
+                return false;
+
         r = cg_mask_supported(&system_mask);
         if (r < 0)
                 return log_debug_errno(r, "Failed to determine supported controllers: %m");

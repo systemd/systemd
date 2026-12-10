@@ -1493,9 +1493,6 @@ bool cg_needs_escape(const char *p) {
         if (IN_SET(p[0], '_', '.'))
                 return true;
 
-        if (STR_IN_SET(p, "notify_on_release", "release_agent", "tasks"))
-                return true;
-
         if (startswith(p, "cgroup."))
                 return true;
 
@@ -1507,6 +1504,16 @@ bool cg_needs_escape(const char *p) {
                         continue;
 
                 if (q[0] == '.')
+                        return true;
+        }
+
+        /* These were controllers on cgroup v1. We derive the cgroup path of a unit from its name, so keep
+         * escaping them, or the cgroup of e.g. devices.slice would move. */
+        STRV_FOREACH(c, CGROUP_CONTROLLERS_V1_ONLY) {
+                const char *q;
+
+                q = startswith(p, *c);
+                if (q && q[0] == '.')
                         return true;
         }
 
@@ -2015,12 +2022,9 @@ void cgroup_io_limits_list(void) {
 
 static const char *const cgroup_controller_table[_CGROUP_CONTROLLER_MAX] = {
         [CGROUP_CONTROLLER_CPU]                             = "cpu",
-        [CGROUP_CONTROLLER_CPUACCT]                         = "cpuacct",
         [CGROUP_CONTROLLER_CPUSET]                          = "cpuset",
         [CGROUP_CONTROLLER_IO]                              = "io",
-        [CGROUP_CONTROLLER_BLKIO]                           = "blkio",
         [CGROUP_CONTROLLER_MEMORY]                          = "memory",
-        [CGROUP_CONTROLLER_DEVICES]                         = "devices",
         [CGROUP_CONTROLLER_PIDS]                            = "pids",
         [CGROUP_CONTROLLER_BPF_FIREWALL]                    = "bpf-firewall",
         [CGROUP_CONTROLLER_BPF_DEVICES]                     = "bpf-devices",
