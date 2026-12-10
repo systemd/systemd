@@ -10,9 +10,8 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-11-26 13:11+0000\n"
-"PO-Revision-Date: 2026-08-02 00:17+0000\n"
-"Last-Translator: Aksel Azwaw "
-"<akselyan@users.noreply.translate.fedoraproject.org>\n"
+"PO-Revision-Date: 2026-12-10 20:53+0000\n"
+"Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
 "Language: kab\n"
@@ -20,7 +19,7 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.7.1\n"
+"X-Generator: Weblate 2026.12.1\n"
 
 #: src/core/org.freedesktop.systemd1.policy.in:22
 msgid "Send passphrase back to system"
@@ -364,6 +363,8 @@ msgid ""
 "Authentication is required to set the statically configured local hostname, "
 "as well as the pretty hostname."
 msgstr ""
+"Asesteb yettusuter akken ad tesbaduḍ isem n usenneftaɣ adigan yettwaswelen s "
+"wudem usbiḍ, akked yisem n usenneftaɣ ahuskay."
 
 #: src/hostname/org.freedesktop.hostname1.policy:41
 msgid "Set machine information"
@@ -467,49 +468,56 @@ msgstr "Asesteb yettwasra i usnas akken ad yesmezger asexsi n unagraw."
 
 #: src/login/org.freedesktop.login1.policy:44
 msgid "Allow applications to inhibit system sleep"
-msgstr ""
+msgstr "Sireg i yisnasen ad sḥebsen asgen n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:45
 msgid "Authentication is required for an application to inhibit system sleep."
 msgstr ""
+"Asesteb yettwasuter akken ad yettusireg i usnas ad yesseḥbes asgen n unagraw."
 
 #: src/login/org.freedesktop.login1.policy:55
 msgid "Allow applications to delay system sleep"
-msgstr ""
+msgstr "Sireg i yisnasen ad wexxren (ad sɛeṭṭlen) asgen n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:56
 msgid "Authentication is required for an application to delay system sleep."
 msgstr ""
+"Asesteb yettwasuter akken ad yettusireg i usnas ad yeswexxer (ad isɛeṭṭel) "
+"asgen n unagraw."
 
 #: src/login/org.freedesktop.login1.policy:65
 msgid "Allow applications to inhibit automatic system suspend"
-msgstr ""
+msgstr "Sireg i yisnasen ad sḥebsen asgen alqayan awurman n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:66
 msgid ""
 "Authentication is required for an application to inhibit automatic system "
 "suspend."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad yesseḥbes usnas asgen awurman n unagraw."
 
 #: src/login/org.freedesktop.login1.policy:75
 msgid "Allow applications to inhibit system handling of the power key"
-msgstr ""
+msgstr "Sireg i yisnasen ad sḥebsen anagraw ad yessefrek taqeffalt n uzmar"
 
 #: src/login/org.freedesktop.login1.policy:76
 msgid ""
 "Authentication is required for an application to inhibit system handling of "
 "the power key."
 msgstr ""
+"Asesteb yettwasuter akken ad yettusireg i usnas ad yesseḥbes anagraw ad "
+"yessefrek taqeffalt n uzmar."
 
 #: src/login/org.freedesktop.login1.policy:86
 msgid "Allow applications to inhibit system handling of the suspend key"
-msgstr ""
+msgstr "Sireg i yisnasen ad sḥebsen anagraw ad yessefrek taqeffalt n usgen"
 
 #: src/login/org.freedesktop.login1.policy:87
 msgid ""
 "Authentication is required for an application to inhibit system handling of "
 "the suspend key."
 msgstr ""
+"Asesteb yettwasuter akken ad yettusireg i usnas ad yesseḥbes anagraw ad "
+"yessefrek taqeffalt n usgen."
 
 #: src/login/org.freedesktop.login1.policy:97
 msgid "Allow applications to inhibit system handling of the hibernate key"
