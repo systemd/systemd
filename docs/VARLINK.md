@@ -122,3 +122,16 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 
 - To stabilize an item, drop the marker. Any experimental types it uses then
   need to be stabilized too.
+
+# Obsolete interfaces
+
+- Interfaces, methods, errors, types, fields and enum values that are only kept
+  for compatibility, e.g. because they no longer have any effect or have been
+  replaced by something else, may be marked as obsolete with
+  `SD_VARLINK_OBSOLETE`, in the same way as experimental ones. The marker is
+  shown as a `# [Obsolete]` comment in the interface description, and is purely
+  informational: obsolete methods may still be called, and obsolete fields and
+  enum values are still accepted. New clients should not use them.
+
+- Marking an item as obsolete does not take it out of the stability promise. If
+  an obsolete item has been replaced by something else, say so in its comment.
