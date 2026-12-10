@@ -64,13 +64,13 @@ manager, please consider supporting the following interfaces.
    `/dev/console`, and not care about VTs or multiple gettys on VTs. (But see
    `$container_ttys` below.)
 
-6. Either pre-mount all cgroup hierarchies in full into the container, or leave
-   that to systemd which will do so if they are missing. Note that it is
+6. Either pre-mount the cgroup hierarchy in full into the container, or leave
+   that to systemd which will do so if it is missing. Note that it is
    explicitly *not* OK to just mount a sub-hierarchy into the container as that
    is incompatible with `/proc/$PID/cgroup` (which lists full paths). Also the
-   root-level cgroup directories tend to be quite different from inner
+   root-level cgroup directory tends to be quite different from inner
    directories, and that distinction matters. It is OK however, to mount the
-   "upper" parts read-only of the hierarchies, and only allow write-access to
+   "upper" parts of the hierarchy read-only, and only allow write-access to
    the cgroup sub-tree the container runs in.
 
 7. Create the control group root of your container by either running your
@@ -78,8 +78,8 @@ manager, please consider supporting the following interfaces.
    container instance) or creating one scope unit for each container instance
    via systemd's transient unit API (in case you have one container manager
    that manages all instances. Either way, make sure to set `Delegate=yes` in
-   it. This ensures that the unit you created will be part of all cgroup
-   controllers (or at least the ones systemd understands). The latter may also
+   it. This ensures that all cgroup controllers (or at least the ones systemd
+   understands) are enabled for the unit you created. The latter may also
    be done via `systemd-machined`'s `CreateMachine()` API. Make sure to use the
    cgroup path systemd put your process in for all operations of the container.
    Do not add new cgroup directories to the top of the tree. This will not only
@@ -319,10 +319,10 @@ care should be taken to avoid naming conflicts. `systemd` (and in particular
    used service setting that provides a service with its own, private, minimal
    version of `/dev/`. To set this up systemd in the container needs this
    capability. If you take away the capability, then all services that set this
-   flag will cease to work. Use `BPF_PROG_TYPE_CGROUP_DEVICE` BPF programs — on
-   cgroupv2 — or the `devices` controller — on cgroupv1 — to restrict what
-   device nodes the container can create instead of taking away the capability
-   wholesale. (Also see the section about fully unprivileged containers below.)
+   flag will cease to work. Use `BPF_PROG_TYPE_CGROUP_DEVICE` BPF programs to
+   restrict what device nodes the container can create instead of taking away
+   the capability wholesale. (Also see the section about fully unprivileged
+   containers below.)
 
 2. Do not drop `CAP_SYS_ADMIN` from the container. A number of the most
    commonly used file system namespacing related settings, such as

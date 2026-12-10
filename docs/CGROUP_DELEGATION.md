@@ -64,52 +64,28 @@ your container manager creates and manages cgroups in the system's root cgroup
 you violate rule #2, as the root cgroup is managed by systemd and hence off
 limits to everybody else.
 
-Note that rule #1 is generally enforced by the kernel if cgroup v2 is used: as
-soon as you add a process to a cgroup it is ensured the rule is not
-violated. On cgroup v1 this rule didn't exist, and hence isn't enforced, even
-though it's a good thing to follow it then too. Rule #2 is not enforced on
-either cgroup v1 nor cgroup v2 (this is UNIX after all, in the general case
-root can do anything, modulo SELinux and friends), but if you ignore it you'll
-be in constant pain as various pieces of software will fight over cgroup
-ownership.
-
-Note that cgroup v1 is semantically broken in many ways, and in many cases doesn't
-actually do what people think it does. cgroup v2 is where things are going, and
-new kernel features in this area are only added to cgroup v2, and not cgroup v1
-anymore. For example, cgroup v2 provides proper cgroup-empty notifications, has
-support for all kinds of per-cgroup BPF magic, supports secure delegation of
-cgroup trees to less privileged processes and so on, which all are not
-available on cgroup v1.
+Note that rule #1 is generally enforced by the kernel: as soon as you add a
+process to a cgroup it is ensured the rule is not violated. Rule #2 is not
+enforced (this is UNIX after all, in the general case root can do anything,
+modulo SELinux and friends), but if you ignore it you'll be in constant pain as
+various pieces of software will fight over cgroup ownership.
 
 ## Hierarchy and Controller Support
 
-systemd supports what's called **unified** hierarchy, which is a simply mode
-that exposes a pure cgroup v2 logic. In this mode `/sys/fs/cgroup/` is the only
-mounted cgroup API file system and all available controllers are exclusively
-exposed through it.
+systemd only supports what's called the **unified** hierarchy, which exposes
+pure cgroup v2 logic: `/sys/fs/cgroup/` is the only mounted cgroup API file
+system and all available controllers are exclusively exposed through it.
 
 systemd supports a number of controllers (but not all). Specifically, supported
-are: `cpu`, `io`, `memory`, `pids`. It is our intention to natively support all
-cgroup v2 controllers as they are added to the kernel.
+are: `cpu`, `cpuset`, `io`, `memory`, and `pids`. It is our intention to
+natively support all cgroup v2 controllers as they are added to the kernel.
 
-The following hierarchies were deprecated in v256, and eventually got removed
-in v258:
-
-* **Legacy** — this is the traditional cgroup v1 mode. In this mode the
-various controllers each get their own cgroup file system mounted to
-`/sys/fs/cgroup/<controller>/`. On top of that systemd manages its own cgroup
-hierarchy for managing purposes as `/sys/fs/cgroup/systemd/`.
-
-* **Hybrid** — this is a hybrid between the unified and legacy mode. It's set
-up mostly like legacy, except that there's also an additional hierarchy
-`/sys/fs/cgroup/unified/` that contains the cgroup v2 hierarchy. (Note that in
-this mode the unified hierarchy won't have controllers attached, the
-controllers are all mounted as separate hierarchies as in legacy mode,
-i.e. `/sys/fs/cgroup/unified/` is purely and exclusively about core cgroup v2
-functionality and not about resource management.) In this mode compatibility
-with cgroup v1 is retained while some cgroup v2 features are available
-too. This mode is a stopgap. Don't bother with this too much unless you have
-too much free time.
+Support for cgroup v1, i.e. for the **legacy** hierarchy (where each controller
+got its own cgroup file system mounted to `/sys/fs/cgroup/<controller>/`, and
+systemd managed its own hierarchy in `/sys/fs/cgroup/systemd/`) and for the
+**hybrid** hierarchy (the same, with an additional cgroup v2 hierarchy without
+controllers in `/sys/fs/cgroup/unified/`), was deprecated in v256 and removed
+in v258.
 
 ## systemd's Unit Types
 
@@ -348,11 +324,8 @@ that the systemd on the host and the one in the container won't fight for the
 attributes. That said, you likely should do that anyway, due to the
 no-processes-in-inner-cgroups rule, see below.
 
-When systemd runs as container payload it will make use of all hierarchies it
-has write access to. For legacy mode you need to make at least
-`/sys/fs/cgroup/systemd/` available, all other hierarchies are optional. For
-hybrid mode you need to add `/sys/fs/cgroup/unified/`. Finally, for fully
-unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
+When systemd runs as container payload it needs write access to the cgroup
+tree of the container, which needs to be provided in `/sys/fs/cgroup/`.
 
 ## Some Dos
 
@@ -374,9 +347,9 @@ unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
    suitable as UNIX file names, and that they live in the same namespace as the
    various kernel attribute files. Hence, when you want to allow the user
    arbitrary naming, you might need to escape some of the names (for example,
-   you really don't want to create a cgroup named `tasks`, just because the
-   user created a container by that name, because `tasks` after all is a magic
-   attribute in cgroup v1, and your `mkdir()` will hence fail with `EEXIST`. In
+   you really don't want to create a cgroup named `cgroup.procs`, just because
+   the user created a container by that name, because `cgroup.procs` after all
+   is a magic attribute, and your `mkdir()` will hence fail with `EEXIST`. In
    systemd we do escaping by prefixing names that might collide with a kernel
    attribute name with an underscore. You might want to do the same, but this
    is really up to you how you do it. Just do it, and be careful.
