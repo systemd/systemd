@@ -43,7 +43,7 @@ _bootctl() {
                --efi-boot-option-description --efi-boot-option-description-with-device
                --secure-boot-auto-enroll --private-key
                --private-key-source --certificate --certificate-source
-               --oldest --keep-free --entry-title --entry-version --entry-commit
+               --oldest --keep-free --entry-title --entry-version --entry-sort-key --entry-commit
                -X --extra --tries-left'
     )
 

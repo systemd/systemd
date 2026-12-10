@@ -55,6 +55,7 @@ extern bool arg_oldest;
 extern uint64_t arg_keep_free;
 extern char *arg_entry_title;
 extern char *arg_entry_version;
+extern char *arg_entry_sort_key;
 extern uint64_t arg_entry_commit;
 extern char **arg_extras;
 extern unsigned arg_tries_left;

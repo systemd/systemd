@@ -76,6 +76,7 @@ typedef struct LinkContext {
 
         char *entry_title;
         char *entry_version;
+        char *entry_sort_key;
         uint64_t entry_commit;
 
         BootEntrySource dollar_boot_source;
@@ -203,6 +204,7 @@ static void link_context_done(LinkContext *c) {
         c->entry_token = mfree(c->entry_token);
         c->entry_title = mfree(c->entry_title);
         c->entry_version = mfree(c->entry_version);
+        c->entry_sort_key = mfree(c->entry_sort_key);
 
         c->dollar_boot_path = mfree(c->dollar_boot_path);
         c->dollar_boot_fd = safe_close(c->dollar_boot_fd);
@@ -284,7 +286,8 @@ static int link_context_from_cmdline_common(LinkContext *b) {
 
         if (strdup_to(&b->entry_token, arg_entry_token) < 0 ||
             strdup_to(&b->entry_title, arg_entry_title) < 0 ||
-            strdup_to(&b->entry_version, arg_entry_version) < 0)
+            strdup_to(&b->entry_version, arg_entry_version) < 0 ||
+            strdup_to(&b->entry_sort_key, arg_entry_sort_key) < 0)
                 return log_oom();
 
         if (arg_root) {
@@ -683,7 +686,8 @@ static int begin_write_entry_file(
                      c->entry_commit, isempty(version) ? "" : ".", strempty(version)) < 0)
                 return log_oom();
 
-        if (good_sort_key && strextendf(&text, "sort-key %s\n", good_sort_key) < 0)
+        const char *sort_key = c->entry_sort_key ?: good_sort_key;
+        if (sort_key && strextendf(&text, "sort-key %s\n", sort_key) < 0)
                 return log_oom();
 
         if (profile_nr > 0 && strextendf(&text, "profile %u\n", profile_nr) < 0)
@@ -1517,6 +1521,9 @@ static int dispatch_extras(const char *name, sd_json_variant *v, sd_json_dispatc
         LinkParameters *c = ASSERT_PTR(userdata);
         int r;
 
+        if (sd_json_variant_is_null(v))
+                return 0;
+
         if (!sd_json_variant_is_array(v))
                 return json_log(v, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not an array.", strna(name));
 
@@ -1609,6 +1616,9 @@ static int vl_link_prepare(sd_varlink *link, LinkParameters *p) {
         if (p->context.entry_version && !version_is_valid(p->context.entry_version, /* flags= */ 0))
                 return sd_varlink_error_invalid_parameter_name(link, "entryVersion");
 
+        if (p->context.entry_sort_key && !efi_loader_entry_sort_key_valid(p->context.entry_sort_key))
+                return sd_varlink_error_invalid_parameter_name(link, "entrySortKey");
+
         if (p->context.entry_commit != 0 && !entry_commit_valid(p->context.entry_commit))
                 return sd_varlink_error_invalid_parameter_name(link, "entryCommit");
 
@@ -1682,19 +1692,20 @@ int vl_method_link(
         };
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "rootFileDescriptor",   _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, root_fd_index),            0                 },
-                { "rootDirectory",        SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, context.root),             0                 },
-                { "espPath",              SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, esp_path),                 0                 },
-                { "xbootldrPath",         SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, xbootldr_path),            0                 },
-                { "bootEntryTokenType",   SD_JSON_VARIANT_STRING,        json_dispatch_boot_entry_token_type,          voffsetof(p, context.entry_token_type), 0                 },
-                { "entryTitle",           SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,                      voffsetof(p, context.entry_title),      0                 },
-                { "entryVersion",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,                      voffsetof(p, context.entry_version),    0                 },
-                { "entryCommit",          SD_JSON_VARIANT_INTEGER,       sd_json_dispatch_uint64,                      voffsetof(p, context.entry_commit),     0                 },
-                { "kernelFilename",       SD_JSON_VARIANT_STRING,        json_dispatch_loader_entry_resource_filename, voffsetof(p, context.kernel_filename),  SD_JSON_MANDATORY },
-                { "kernelFileDescriptor", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, kernel_fd_index),          SD_JSON_MANDATORY },
-                { "extraFiles",           SD_JSON_VARIANT_ARRAY,         dispatch_extras,                              0,                                      0                 },
-                { "triesLeft",            _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, context.tries_left),       0                 },
-                { "keepFree",             _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,                      voffsetof(p, context.keep_free),        0                 },
+                { "rootFileDescriptor",   _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, root_fd_index),            0                                     },
+                { "rootDirectory",        SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, context.root),             SD_JSON_NULLABLE                      },
+                { "espPath",              SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, esp_path),                 SD_JSON_NULLABLE                      },
+                { "xbootldrPath",         SD_JSON_VARIANT_STRING,        json_dispatch_path,                           voffsetof(p, xbootldr_path),            SD_JSON_NULLABLE                      },
+                { "bootEntryTokenType",   SD_JSON_VARIANT_STRING,        json_dispatch_boot_entry_token_type,          voffsetof(p, context.entry_token_type), SD_JSON_NULLABLE                      },
+                { "entryTitle",           SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,                      voffsetof(p, context.entry_title),      SD_JSON_NULLABLE                      },
+                { "entryVersion",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,                      voffsetof(p, context.entry_version),    SD_JSON_NULLABLE                      },
+                { "entrySortKey",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,                      voffsetof(p, context.entry_sort_key),   SD_JSON_NULLABLE                      },
+                { "entryCommit",          SD_JSON_VARIANT_INTEGER,       sd_json_dispatch_uint64,                      voffsetof(p, context.entry_commit),     SD_JSON_NULLABLE|SD_JSON_NULL_TO_ZERO },
+                { "kernelFilename",       SD_JSON_VARIANT_STRING,        json_dispatch_loader_entry_resource_filename, voffsetof(p, context.kernel_filename),  SD_JSON_MANDATORY                     },
+                { "kernelFileDescriptor", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, kernel_fd_index),          SD_JSON_MANDATORY                     },
+                { "extraFiles",           SD_JSON_VARIANT_ARRAY,         dispatch_extras,                              0,                                      SD_JSON_NULLABLE                      },
+                { "triesLeft",            _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,                        voffsetof(p, context.tries_left),       0                                     },
+                { "keepFree",             _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,                      voffsetof(p, context.keep_free),        0                                     },
                 {},
         };
 
@@ -1764,16 +1775,17 @@ int vl_method_link_auto(
         };
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "rootFileDescriptor", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,               voffsetof(p, root_fd_index),            0 },
-                { "rootDirectory",      SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, context.root),             0 },
-                { "espPath",            SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, esp_path),                 0 },
-                { "xbootldrPath",       SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, xbootldr_path),            0 },
-                { "bootEntryTokenType", SD_JSON_VARIANT_STRING,        json_dispatch_boot_entry_token_type, voffsetof(p, context.entry_token_type), 0 },
-                { "entryTitle",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,             voffsetof(p, context.entry_title),      0 },
-                { "entryVersion",       SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,             voffsetof(p, context.entry_version),    0 },
-                { "entryCommit",        SD_JSON_VARIANT_INTEGER,       sd_json_dispatch_uint64,             voffsetof(p, context.entry_commit),     0 },
-                { "triesLeft",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,               voffsetof(p, context.tries_left),       0 },
-                { "keepFree",           _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,             voffsetof(p, context.keep_free),        0 },
+                { "rootFileDescriptor", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,               voffsetof(p, root_fd_index),            0                                     },
+                { "rootDirectory",      SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, context.root),             SD_JSON_NULLABLE                      },
+                { "espPath",            SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, esp_path),                 SD_JSON_NULLABLE                      },
+                { "xbootldrPath",       SD_JSON_VARIANT_STRING,        json_dispatch_path,                  voffsetof(p, xbootldr_path),            SD_JSON_NULLABLE                      },
+                { "bootEntryTokenType", SD_JSON_VARIANT_STRING,        json_dispatch_boot_entry_token_type, voffsetof(p, context.entry_token_type), SD_JSON_NULLABLE                      },
+                { "entryTitle",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,             voffsetof(p, context.entry_title),      SD_JSON_NULLABLE                      },
+                { "entryVersion",       SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,             voffsetof(p, context.entry_version),    SD_JSON_NULLABLE                      },
+                { "entrySortKey",       SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,             voffsetof(p, context.entry_sort_key),   SD_JSON_NULLABLE                      },
+                { "entryCommit",        SD_JSON_VARIANT_INTEGER,       sd_json_dispatch_uint64,             voffsetof(p, context.entry_commit),     SD_JSON_NULLABLE|SD_JSON_NULL_TO_ZERO },
+                { "triesLeft",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,               voffsetof(p, context.tries_left),       0                                     },
+                { "keepFree",           _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,             voffsetof(p, context.keep_free),        0                                     },
                 {},
         };
 
