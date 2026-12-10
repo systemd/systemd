@@ -11,6 +11,7 @@
 #include <netinet/udp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -877,6 +878,77 @@ TEST(socket_xattr_supported) {
 
         /* A second call must agree with the first. */
         ASSERT_EQ(socket_xattr_supported(), r);
+}
+
+static bool passrights_supported(void) {
+        _cleanup_close_ int fd = ASSERT_OK(xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0));
+        int v, r;
+
+        r = getsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, &v);
+        if (r == -ENOPROTOOPT)
+                return false;
+        ASSERT_OK(r);
+        return true;
+}
+
+static void check_passrights(int fd, bool expected) {
+        int v;
+
+        ASSERT_OK(getsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, &v));
+        ASSERT_EQ(!!v, expected);
+}
+
+static void check_send_one_fd(int sender, int receiver, bool expected) {
+        _cleanup_close_ int fd = ASSERT_OK_ERRNO(eventfd(0, EFD_CLOEXEC));
+
+        if (!expected) {
+                ASSERT_ERROR(send_one_fd(sender, fd, MSG_DONTWAIT), EPERM);
+                return;
+        }
+
+        ASSERT_OK_ZERO(send_one_fd(sender, fd, MSG_DONTWAIT));
+        safe_close(ASSERT_OK(receive_one_fd(receiver, MSG_DONTWAIT)));
+}
+
+TEST(xsocket_passrights) {
+        _cleanup_close_ int fd = -EBADF;
+
+        if (!passrights_supported())
+                return (void) log_tests_skipped("SO_PASSRIGHTS is not supported");
+
+        fd = ASSERT_OK(xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0));
+        check_passrights(fd, /* expected= */ false);
+        fd = safe_close(fd);
+
+        fd = ASSERT_OK(xsocket_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD));
+        check_passrights(fd, /* expected= */ true);
+}
+
+TEST(xsocketpair_passrights) {
+        static const struct {
+                XSocketFlags flags;
+                bool accept0, accept1;
+        } table[] = {
+                { 0,                  false, false },
+                { XSOCKET_ACCEPT_FD0, true,  false },
+                { XSOCKET_ACCEPT_FD1, false, true  },
+                { XSOCKET_ACCEPT_FD,  true,  true  },
+        };
+
+        if (!passrights_supported())
+                return (void) log_tests_skipped("SO_PASSRIGHTS is not supported");
+
+        FOREACH_ELEMENT(t, table) {
+                _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+
+                ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, t->flags, pair));
+                check_passrights(pair[0], t->accept0);
+                check_passrights(pair[1], t->accept1);
+
+                /* Whether fds can be sent is decided by the receiving end. */
+                check_send_one_fd(pair[1], pair[0], t->accept0);
+                check_send_one_fd(pair[0], pair[1], t->accept1);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
