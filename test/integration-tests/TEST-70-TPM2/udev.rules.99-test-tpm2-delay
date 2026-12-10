@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# Delays udev's processing of tpmrm0 after switching root and sets TEST_TPM2_PROCESSED=1 on it, so that
+# TEST-70-TPM2-UDEV.sh can tell whether systemd-tpm2-setup.service ran before or after. Skipped in the
+# initrd, where that service doesn't run.
+
+ACTION!="add", GOTO="test_tpm2_delay_end"
+SUBSYSTEM!="tpmrm", GOTO="test_tpm2_delay_end"
+KERNEL!="tpmrm0", GOTO="test_tpm2_delay_end"
+TEST=="/etc/initrd-release", GOTO="test_tpm2_delay_end"
+
+PROGRAM="/usr/bin/sleep 5", ENV{TEST_TPM2_PROCESSED}="1"
+
+LABEL="test_tpm2_delay_end"
