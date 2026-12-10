@@ -84,6 +84,8 @@
       <varname>Microcode=</varname>/<option>--microcode=</option>,
       <varname>Cmdline=</varname>/<option>--cmdline=</option>,
       <varname>DB=</varname>/<option>--db=</option>,
+      <varname>DBCertificate=</varname>/<option>--db-certificate=</option>,
+      <varname>DBGUID=</varname>/<option>--db-guid=</option>,
       <varname>OSRelease=</varname>/<option>--os-release=</option>,
       <varname>DeviceTree=</varname>/<option>--devicetree=</option>,
       <varname>DeviceTreeAuto=</varname>/<option>--devicetree-auto=</option>,
@@ -428,6 +430,37 @@
           <option>--linux=</option> and so on as these addons are intended to be used by <command>shim</command>
           and not the UKI.
         </para>
+
+          <para>This option is mutually exclusive with
+          <varname>DBCertificate=</varname>/<option>--db-certificate=</option>.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term><varname>DBCertificate=<replaceable>PATH</replaceable>...</varname></term>
+          <term><option>--db-certificate=<replaceable>PATH</replaceable></option></term>
+
+          <listitem><para>A DER-encoded X.509 certificate to include in the <literal>.db</literal> section. This
+          is an alternative to <varname>DB=</varname>/<option>--db=</option> that builds the serialized
+          <constant>EFI_SIGNATURE_LIST</constant> from one or more certificates directly. May be specified more
+          than once to include multiple certificates; in the configuration file, items are separated by whitespace.
+          The owner GUID recorded for the certificates can be set with <varname>DBGUID=</varname>/<option>--db-guid=</option>.
+          This option is mutually exclusive with <varname>DB=</varname>/<option>--db=</option>.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term><varname>DBGUID=<replaceable>GUID</replaceable></varname></term>
+          <term><option>--db-guid=<replaceable>GUID</replaceable></option></term>
+
+          <listitem><para>The owner GUID (the <constant>SignatureOwner</constant> field of each
+          <constant>EFI_SIGNATURE_DATA</constant> entry) to record for the certificates supplied via
+          <varname>DBCertificate=</varname>/<option>--db-certificate=</option>. If not specified, a random GUID
+          is generated. This option requires
+          <varname>DBCertificate=</varname>/<option>--db-certificate=</option> and cannot be used with
+          <varname>DB=</varname>/<option>--db=</option>.</para>
 
           <xi:include href="version-info.xml" xpointer="v264"/></listitem>
         </varlistentry>
@@ -1008,6 +1041,17 @@ $ ukify -c ukify.conf build \
       <command>shim</command> loads this addon, verifies its signature against a key it already trusts, and adds
       the embedded signatures to MOK store.
       </para>
+
+      <para>Instead of generating the EFI Signature List beforehand, it can be built directly from one or more
+      DER-encoded X.509 certificates:</para>
+
+      <programlisting>ukify build \
+      --secureboot-private-key=secureboot-private-key.pem \
+      --secureboot-certificate=secureboot-certificate.pem \
+      --db-certificate=vendor1.der \
+      --db-certificate=vendor2.der \
+      --output=shim_certificate_vendor.efi
+</programlisting>
     </example>
 
     <example>
