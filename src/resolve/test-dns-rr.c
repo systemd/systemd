@@ -2530,6 +2530,53 @@ TEST(dns_resource_record_clamp_ttl_copy) {
         ASSERT_EQ(orig->ttl, 3600u);
 }
 
+/* ================================================================
+ * dns_resource_record_patch_ttl()
+ * ================================================================ */
+
+TEST(dns_resource_record_patch_ttl_in_place) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        DnsResourceRecord *orig;
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(rr);
+        orig = rr;
+        rr->ttl = 0;
+
+        ASSERT_FALSE(dns_resource_record_patch_ttl(&rr, /* ttl= */ 0));
+        ASSERT_EQ(rr->ttl, 0u);
+
+        /* Unlike clamping, patching may raise the TTL. */
+        ASSERT_TRUE(dns_resource_record_patch_ttl(&rr, 1));
+        ASSERT_EQ(rr->ttl, 1u);
+        ASSERT_TRUE(rr == orig);
+}
+
+TEST(dns_resource_record_patch_ttl_copy) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL, *orig = NULL;
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(rr);
+        orig = dns_resource_record_ref(rr);
+        rr->ttl = 0;
+
+        ASSERT_TRUE(dns_resource_record_patch_ttl(&rr, 1));
+        ASSERT_EQ(rr->ttl, 1u);
+
+        ASSERT_FALSE(rr == orig);
+        ASSERT_EQ(orig->ttl, 0u);
+}
+
+TEST(dns_resource_record_patch_ttl_opt) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+
+        /* The TTL field of an OPT pseudo-RR carries the extended RCODE and flags, not a TTL. */
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_OPT, "");
+        ASSERT_NOT_NULL(rr);
+
+        ASSERT_ERROR(dns_resource_record_patch_ttl(&rr, 1), EINVAL);
+}
+
 static void test_from_json(const char *text, int expected) {
         log_notice("Trying to parse as JSON RR: %s", text);
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *j = NULL;
