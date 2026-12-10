@@ -741,6 +741,76 @@ baz,3
     assert found is True
 
 
+def test_db_addon(tmp_path):
+    output = f'{tmp_path}/db.addon.efi'
+
+    # A minimal, syntactically-valid EFI_SIGNATURE_LIST would require a GUID header etc.; the
+    # section is copied verbatim, so for the purposes of this test any non-empty payload is fine.
+    db = tmp_path / 'vendor.esl'
+    db_contents = bytes(range(256))
+    db.write_bytes(db_contents)
+
+    args = [
+        'build',
+        f'--output={output}',
+        f'--db={db}',
+    ]
+    if stub := os.getenv('EFI_ADDON'):
+        args += [f'--stub={stub}']
+        expected_exceptions = ()
+    else:
+        expected_exceptions = (FileNotFoundError,)
+
+    opts = ukify.parse_args(args)
+    try:
+        ukify.check_inputs(opts)
+    except expected_exceptions as e:
+        pytest.skip(str(e))
+
+    ukify.make_uki(opts)
+
+    # let's check that objdump likes the resulting file
+    dump = subprocess.check_output(['objdump', '-h', output], text=True)
+    assert re.search(r'^\s*\d+\s+\.db\s+[0-9a-f]+', dump, re.MULTILINE)
+
+    pe = pefile.PE(output, fast_load=True)
+    found = False
+    for section in pe.sections:
+        if section.Name.rstrip(b'\x00').decode() == '.db':
+            assert found is False
+            size = min(section.Misc_VirtualSize, section.SizeOfRawData)
+            assert section.get_data(length=size) == db_contents
+            found = True
+
+    assert found is True
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        '--cmdline=foo',
+        '--linux=/dev/null',
+        '--initrd=/dev/null',
+        '--section=.foo:bar',
+        '--splash=/dev/null',
+        '--uname=1.2.3',
+    ],
+)
+def test_db_addon_mutually_exclusive(tmp_path, extra):
+    db = tmp_path / 'vendor.esl'
+    db.write_bytes(b'\0' * 32)
+
+    args = [
+        'build',
+        f'--output={tmp_path}/db.addon.efi',
+        f'--db={db}',
+        '--stub=/dev/null',
+        extra,
+    ]
+    with pytest.raises(ValueError, match='--db='):
+        ukify.parse_args(args)
+
+
 def unbase64(filename):
     tmp = tempfile.NamedTemporaryFile()
     base64.decode(filename.open('rb'), tmp)

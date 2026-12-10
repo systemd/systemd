@@ -83,6 +83,7 @@
       option is provided. See the discussions of
       <varname>Microcode=</varname>/<option>--microcode=</option>,
       <varname>Cmdline=</varname>/<option>--cmdline=</option>,
+      <varname>DB=</varname>/<option>--db=</option>,
       <varname>OSRelease=</varname>/<option>--os-release=</option>,
       <varname>DeviceTree=</varname>/<option>--devicetree=</option>,
       <varname>DeviceTreeAuto=</varname>/<option>--devicetree-auto=</option>,
@@ -408,6 +409,27 @@
           line will be embedded.</para>
 
           <xi:include href="version-info.xml" xpointer="v253"/></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term><varname>DB=<replaceable>PATH</replaceable></varname></term>
+          <term><option>--db=<replaceable>PATH</replaceable></option></term>
+
+          <listitem><para>An EFI Signature List (the <literal>.db</literal> section). The argument is a path to
+          a file containing a serialized <constant>EFI_SIGNATURE_LIST</constant> (not a raw certificate). This
+          option can be used to create <command>shim</command> certificate-carrying addons. When <command>shim</command>
+          loads (and verifies) such an addon it adds the signatures from the <literal>.db</literal> section to MOK
+          (Machine Owner Key) store. These additional certificates can be used to validate the EFI binaries loaded
+          later in the boot chain (such as the second stage bootloader, the UKI or the kernel). Also, the Linux
+          kernel exposes these certificates through the <literal>platform</literal> keyring. For <command>shim</command> to pick up
+          the addon, it must be placed in the same directory as <command>shim</command> and its file name must
+          start with <literal>shim_certificate</literal> and end in <literal>.efi</literal>.
+          Note: certificate-carrying addons cannot be combined with other options like <option>--cmdline=</option>,
+          <option>--linux=</option> and so on as these addons are intended to be used by <command>shim</command>
+          and not the UKI.
+        </para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
         </varlistentry>
 
         <varlistentry>
@@ -969,6 +991,23 @@ $ ukify -c ukify.conf build \
 
       <para>This creates a signed PE binary that contains the additional kernel command line parameter
       <literal>debug</literal> with SBAT metadata referring to the owner of the addon.</para>
+    </example>
+
+    <example>
+      <title>Certificate-carrying PE addon</title>
+
+      <programlisting>ukify build \
+      --secureboot-private-key=secureboot-private-key.pem \
+      --secureboot-certificate=secureboot-certificate.pem \
+      --db=vendor-certificates.esl \
+      --output=shim_certificate_vendor.efi
+      </programlisting>
+
+      <para>This creates a signed PE binary whose <literal>.db</literal> section carries the EFI Signature List
+      <filename>vendor-certificates.esl</filename>. When placed in the same directory as <command>shim</command>,
+      <command>shim</command> loads this addon, verifies its signature against a key it already trusts, and adds
+      the embedded signatures to MOK store.
+      </para>
     </example>
 
     <example>
