@@ -418,7 +418,6 @@ int config_parse_route_metric(
 
         if (isempty(rvalue)) {
                 route_metric_unset(&route->metric, ltype);
-                TAKE_PTR(route);
                 return 1;
         }
 
@@ -428,11 +427,8 @@ int config_parse_route_metric(
         if (r <= 0)
                 return r;
 
-        if (route_metric_set_full(
-                            &route->metric,
-                            ltype,
-                            k,
-                            /* force= */ true) < 0)
+        r = route_metric_set_full(&route->metric, ltype, k, /* force= */ true);
+        if (r < 0)
                 return log_oom();
 
         return 1;
