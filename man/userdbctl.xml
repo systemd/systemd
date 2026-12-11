@@ -193,10 +193,14 @@
         <term><option>--disposition=</option></term>
 
         <listitem><para>When used with the <command>user</command> or <command>group</command> command,
-        filters by disposition of the record. Takes one of <literal>intrinsic</literal>,
+        filters by disposition of the record. Takes a comma-separated list of <literal>intrinsic</literal>,
         <literal>system</literal>, <literal>regular</literal>, <literal>dynamic</literal>,
-        <literal>container</literal>. May be used multiple times, in which case only users matching any of
-        the specified dispositions are shown.</para>
+        <literal>container</literal>, in which case only users matching any of the specified dispositions are
+        shown. Items prefixed with <literal>-</literal> are removed from the selection (which initially
+        includes all dispositions, e.g. <literal>--disposition=-dynamic</literal> shows all but dynamic
+        users), those prefixed with <literal>+</literal> added to it, and <literal>all</literal> and
+        <literal>none</literal> select all or no dispositions. May be used multiple times, in which case the
+        selections are combined.</para>
 
         <xi:include href="version-info.xml" xpointer="v257"/></listitem>
       </varlistentry>

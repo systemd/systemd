@@ -160,7 +160,8 @@
         special values <option>all</option>, <option>default</option> and <option>none</option> may be used
         to select all, the default set or no fields. Items may be prefixed with <literal>+</literal> or
         <literal>-</literal> to add or remove fields from the current set instead of replacing it. The option
-        may be specified multiple times. Note that the inode type is always included, if the format can
+        may be specified multiple times: a plain list only replaces the default set on the first use, the
+        fields listed on later uses are added. Note that the inode type is always included, if the format can
         express it. The <option>list</option> format carries no fields at all.</para>
 
         <table>

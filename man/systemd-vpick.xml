@@ -102,13 +102,18 @@
         <term><option>--type=</option></term>
         <term><option>-t</option></term>
 
-        <listitem><para>Configures the inode type to look for in the <literal>.v/</literal> directory. Takes
-        one of <literal>reg</literal>, <literal>dir</literal>, <literal>sock</literal>,
-        <literal>fifo</literal>, <literal>blk</literal>, <literal>chr</literal>, <literal>lnk</literal> as
-        argument, each identifying an inode type. See <citerefentry
+        <listitem><para>Configures the inode types to look for in the <literal>.v/</literal> directory. Takes
+        a comma-separated list of <literal>reg</literal>, <literal>dir</literal>, <literal>sock</literal>,
+        <literal>fifo</literal>, <literal>blk</literal>, <literal>chr</literal>, <literal>lnk</literal>,
+        each identifying an inode type, as argument. See <citerefentry
         project='man-pages'><refentrytitle>inode</refentrytitle><manvolnum>7</manvolnum></citerefentry> for
-        details about inode types. If this option is used inodes not matching the specified type are filtered
-        and not taken into consideration.</para>
+        details about inode types. If this option is used inodes not matching the specified types are filtered
+        and not taken into consideration. Items prefixed with <literal>-</literal> are removed from the
+        selection (which initially includes all inode types, e.g. <literal>--type=-dir</literal> selects all
+        but directories), those prefixed with <literal>+</literal> added to it, and <literal>all</literal> and
+        <literal>none</literal> select all or no types. Selecting no type at all is refused. If specified
+        multiple times, the selections are combined. If the empty string is specified, the selection is
+        reset, i.e. all inode types are taken into consideration again.</para>
 
         <xi:include href="version-info.xml" xpointer="v256"/></listitem>
       </varlistentry>

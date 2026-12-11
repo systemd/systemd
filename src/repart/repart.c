@@ -204,7 +204,7 @@ static char *arg_tpm2_pcrlock = NULL;
 static bool arg_split = false;
 static bool arg_manifest = false;
 static bool arg_manifest_gpt = false;
-static ManifestField arg_manifest_fields = _MANIFEST_FIELD_DEFAULT;
+static ManifestField arg_manifest_fields = _MANIFEST_FIELD_INVALID; /* → _MANIFEST_FIELD_DEFAULT if not specified */
 static char *arg_manifest_private_key = NULL;
 static KeySourceType arg_manifest_private_key_source_type = OPENSSL_KEY_SOURCE_FILE;
 static char *arg_manifest_private_key_source = NULL;
@@ -12635,6 +12635,9 @@ static int parse_argv(int argc, char *argv[]) {
                 FOREACH_ARRAY(p, arg_defer_partitions, arg_n_defer_partitions)
                         *p = gpt_partition_type_override_architecture(*p, arg_architecture);
         }
+
+        if (arg_manifest_fields < 0)
+                arg_manifest_fields = _MANIFEST_FIELD_DEFAULT;
 
         if (arg_append_fstab && !arg_generate_fstab)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No --generate-fstab= specified for --append-fstab=%s.", append_mode_to_string(arg_append_fstab));
