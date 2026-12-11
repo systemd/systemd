@@ -9,6 +9,7 @@
 # mkosi
 /mkosi/                                 @daandemeyer
 /.github/workflows/mkosi.yml            @daandemeyer
+/.github/workflows/mkosi-integration-tests.yml @daandemeyer
 
 # systemd-repart
 /src/repart/                            @daandemeyer
