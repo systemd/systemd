@@ -381,6 +381,7 @@ Most service unit settings are available for transient units.
 ✓ GuessMainPID=
 ✓ RestartSec=
 ✓ RestartMaxDelaySec=
+✓ RestartResetSec=
 ✓ TimeoutStartSec=
 ✓ TimeoutStopSec=
 ✓ TimeoutAbortSec=

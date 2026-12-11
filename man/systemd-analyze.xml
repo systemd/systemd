@@ -1035,7 +1035,8 @@ stored sock 0:8   4213190 -      socket:[4213190] ro
 
       <para>The times do not include the time the service takes to start, run, and stop, or the delay added
       by <varname>RestartRandomizedDelaySec=</varname>. They assume that the restart counter is 0 at the
-      first start, and that no earlier start counts against the start rate limit. Any start other than an
+      first start, that no earlier start counts against the start rate limit, and that every run fails
+      before <varname>RestartResetSec=</varname> has passed. Any start other than an
       automatic restart resets the restart counter, unless the unit is waiting for an automatic restart at
       that point. <command>systemctl reset-failed</command> resets the restart counter and start rate
       limit.</para>

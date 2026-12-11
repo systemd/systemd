@@ -923,6 +923,7 @@ TEST(service_properties) {
                         "RestartSec=5s",
                         "RestartSec=1 y 2 months 30s",
                         "RestartMaxDelaySec=5min",
+                        "RestartResetSec=1h",
                         "TimeoutStartSec=infinity",
                         "TimeoutStopSec=infinity",
                         "TimeoutAbortSec=0",

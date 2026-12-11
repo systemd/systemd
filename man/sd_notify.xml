@@ -385,7 +385,9 @@
 
         <listitem><para>Reset the restart counter of the service, which has the effect of restoring
         the restart duration to <varname>RestartSec=</varname> if <varname>RestartSteps=</varname> and
-        <varname>RestartMaxDelaySec=</varname> are in use. For more information, refer to
+        <varname>RestartMaxDelaySec=</varname> are in use. To have the service manager reset the counter
+        once the service has been active for some time, use <varname>RestartResetSec=</varname>. For more
+        information, refer to
         <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
         </para>
 
