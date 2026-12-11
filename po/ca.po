@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-08 06:18+0000\n"
+"PO-Revision-Date: 2026-12-11 17:46+0000\n"
 "Last-Translator: naly zzwd <xeanhort007@gmail.com>\n"
 "Language-Team: Catalan <https://translate.fedoraproject.org/projects/systemd/"
 "main/ca/>\n"
@@ -444,13 +444,15 @@ msgstr "Es requereix autenticació per baixar una imatge de disc."
 
 #: src/import/org.freedesktop.import1.policy:52
 msgid "Download a disk image to a custom directory"
-msgstr ""
+msgstr "Baixa una imatge de disc a un directori personalitzat"
 
 #: src/import/org.freedesktop.import1.policy:53
 msgid ""
 "Authentication is required to download a disk image to the directory $"
 "(image_root)."
 msgstr ""
+"Es requereix autenticació per baixar una imatge de disc al directori $"
+"(image_root)."
 
 #: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
