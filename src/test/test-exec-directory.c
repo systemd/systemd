@@ -16,6 +16,7 @@
 #include "manager.h"
 #include "rm-rf.h"
 #include "service.h"
+#include "stat-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -150,6 +151,25 @@ TEST(transient_directory_roundtrip) {
                                                      /* tuple= */ true, EXEC_DIRECTORY_READ_ONLY, -EINVAL);
                 }
         }
+}
+
+TEST(open_nested_directory) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        _cleanup_close_ int root = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &tmp));
+        bool existing;
+
+        _cleanup_close_ int fd = ASSERT_OK(exec_directory_open_nested(root, "sub/dir", 0700, &existing));
+        ASSERT_FALSE(existing);
+        _cleanup_close_ int again = ASSERT_OK(exec_directory_open_nested(root, "sub/dir", 0700, &existing));
+        ASSERT_TRUE(existing);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, again));
+
+        ASSERT_OK_ERRNO(renameat(root, "sub", root, "original"));
+        ASSERT_OK_ERRNO(symlinkat("original", root, "sub"));
+        ASSERT_ERROR(exec_directory_open_nested(root, "sub", 0700, &existing), ENOTDIR);
+        ASSERT_ERROR(exec_directory_open_nested(root, "sub/new", 0700, &existing), ENOTDIR);
+        ASSERT_ERROR_ERRNO(faccessat(root, "original/new", F_OK, 0), ENOENT);
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, root, "original/dir", AT_EMPTY_PATH));
 }
 
 TEST(executor_directory_roundtrip) {
