@@ -40,8 +40,10 @@ at_exit() {
 trap at_exit EXIT
 
 # The storage providers are socket-activated by sockets.target, so the listening
-# AF_UNIX sockets should already exist.
+# AF_UNIX sockets should already exist, unless their socket units are disabled.
+systemctl start systemd-storage-block.socket
 test -S /run/systemd/io.systemd.StorageProvider/block
+systemctl start systemd-storage-fs.socket
 test -S /run/systemd/io.systemd.StorageProvider/fs
 
 WORK_DIR="$(mktemp -d /tmp/test-storagectl.XXXXXXXXXX)"
