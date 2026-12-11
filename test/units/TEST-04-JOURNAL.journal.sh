@@ -21,6 +21,24 @@ journalctl --sync
 varlinkctl call /run/systemd/journal/io.systemd.journal io.systemd.Journal.Synchronize '{}'
 journalctl --rotate --vacuum-size=8M
 
+# Neither --rotate nor --vacuum-* may be lost when they are combined, whatever the order and however
+# often each is given (see https://github.com/systemd/systemd/issues/45366). journald rewrites
+# /run/systemd/journal/rotated on every rotation before it answers the request, and journalctl logs
+# "Vacuuming done" for each directory it vacuums. Counting archived files instead would be racy, as
+# journald vacuums by itself right after rotating.
+for opts in "--rotate --vacuum-files=1000 --vacuum-time=1y" \
+            "--vacuum-files=1000 --rotate --vacuum-time=1y" \
+            "--vacuum-files=1000 --vacuum-time=1y --rotate" \
+            "--vacuum-files=1000 --rotate --rotate"; do
+    systemd-cat echo "rotate and vacuum: $opts"
+    journalctl --sync
+    before="$(cat /run/systemd/journal/rotated 2>/dev/null || :)"
+    # shellcheck disable=SC2086
+    out="$(journalctl $opts 2>&1)"
+    [[ "$(cat /run/systemd/journal/rotated)" != "$before" ]]
+    grep -q "Vacuuming done" <<<"$out"
+done
+
 # Reset the ratelimit buckets for the subsequent tests below.
 systemctl restart systemd-journald
 

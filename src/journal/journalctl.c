@@ -319,6 +319,18 @@ static int vl_server(void) {
         return 0;
 }
 
+/* --rotate and --vacuum-* combine into ACTION_ROTATE_AND_VACUUM in any order and any number of times;
+ * any other action is replaced, as usual. */
+static JournalctlAction add_rotate_or_vacuum(JournalctlAction current, JournalctlAction a) {
+        assert(IN_SET(a, ACTION_ROTATE, ACTION_VACUUM));
+
+        if (current == ACTION_ROTATE_AND_VACUUM ||
+            (IN_SET(current, ACTION_ROTATE, ACTION_VACUUM) && current != a))
+                return ACTION_ROTATE_AND_VACUUM;
+
+        return a;
+}
+
 static int parse_argv(int argc, char *argv[], char ***remaining_args) {
         int r;
 
@@ -830,7 +842,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse vacuum size: %s", opts.arg);
 
-                        arg_action = arg_action == ACTION_ROTATE ? ACTION_ROTATE_AND_VACUUM : ACTION_VACUUM;
+                        arg_action = add_rotate_or_vacuum(arg_action, ACTION_VACUUM);
                         break;
 
                 OPTION_LONG("vacuum-files", "INT", "Leave only the specified number of journal files"):
@@ -838,7 +850,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse vacuum files: %s", opts.arg);
 
-                        arg_action = arg_action == ACTION_ROTATE ? ACTION_ROTATE_AND_VACUUM : ACTION_VACUUM;
+                        arg_action = add_rotate_or_vacuum(arg_action, ACTION_VACUUM);
                         break;
 
                 OPTION_LONG("vacuum-time", "TIME", "Remove journal files older than specified time"):
@@ -846,7 +858,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse vacuum time: %s", opts.arg);
 
-                        arg_action = arg_action == ACTION_ROTATE ? ACTION_ROTATE_AND_VACUUM : ACTION_VACUUM;
+                        arg_action = add_rotate_or_vacuum(arg_action, ACTION_VACUUM);
                         break;
 
                 OPTION_LONG("verify", NULL, "Verify journal file consistency"):
@@ -871,7 +883,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                         break;
 
                 OPTION_LONG("rotate", NULL, "Request immediate rotation of the journal files"):
-                        arg_action = arg_action == ACTION_VACUUM ? ACTION_ROTATE_AND_VACUUM : ACTION_ROTATE;
+                        arg_action = add_rotate_or_vacuum(arg_action, ACTION_ROTATE);
                         break;
 
                 OPTION_LONG("header", NULL, "Show journal header information"):
