@@ -535,7 +535,6 @@ static void dns_transaction_retry(DnsTransaction *t, bool next_server) {
 
 static bool dns_transaction_has_more_servers(DnsTransaction *t) {
         assert(t);
-
         return t->n_picked_servers < dns_scope_get_n_active_dns_servers(t->scope, t->server);
 }
 
@@ -1039,7 +1038,6 @@ static void dns_transaction_process_dnssec(DnsTransaction *t) {
 fail:
         dns_transaction_complete_errno(t, r);
 }
-
 
 static int dns_transaction_has_positive_answer(DnsTransaction *t, DnsAnswerFlags *flags) {
         int r;
