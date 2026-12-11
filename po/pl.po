@@ -8,8 +8,9 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-08-02 00:13+0000\n"
-"Last-Translator: Anonymous <noreply@weblate.org>\n"
+"PO-Revision-Date: 2026-12-11 17:46+0000\n"
+"Last-Translator: Marek Adamski "
+"<maradam@users.noreply.translate.fedoraproject.org>\n"
 "Language-Team: Polish <https://translate.fedoraproject.org/projects/systemd/"
 "main/pl/>\n"
 "Language: pl\n"
@@ -18,7 +19,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 "
 "|| n%100>=20) ? 1 : 2;\n"
-"X-Generator: Weblate 2026.7.1\n"
+"X-Generator: Weblate 2026.12.1\n"
 
 #: src/core/org.freedesktop.systemd1.policy.in:22
 msgid "Send passphrase back to system"
@@ -449,13 +450,15 @@ msgstr "Wymagane jest uwierzytelnienie, aby pobrać obraz dysku."
 
 #: src/import/org.freedesktop.import1.policy:52
 msgid "Download a disk image to a custom directory"
-msgstr ""
+msgstr "Pobranie obrazu dysku do wybranego katalogu"
 
 #: src/import/org.freedesktop.import1.policy:53
 msgid ""
 "Authentication is required to download a disk image to the directory $"
 "(image_root)."
 msgstr ""
+"Wymagane jest uwierzytelnienie, aby pobrać obraz dysku do katalogu $"
+"(image_root)."
 
 #: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
