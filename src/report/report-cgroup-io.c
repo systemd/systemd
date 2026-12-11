@@ -77,7 +77,7 @@ static int io_device_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
                 const char *unit,
-                const char *device,
+                dev_t devno,
                 const char *node,
                 const char *type,
                 uint64_t value) {
@@ -89,10 +89,10 @@ static int io_device_send(
         assert(link);
         assert(unit);
 
-        if (device || node || type) {
+        if (devno != 0 || node || type) {
                 r = sd_json_buildo(
                         &fields,
-                        JSON_BUILD_PAIR_STRING_NON_EMPTY("device", device),
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("device", devno != 0 ? FORMAT_DEVNUM(devno) : NULL),
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("deviceNode", node),
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("type", type));
                 if (r < 0)
@@ -128,12 +128,11 @@ static int io_open(const char *path, const char *attribute, FILE **ret) {
 }
 
 /* Reads the next "MAJ:MIN key=value ..." line. Returns 0 at EOF, > 0 if a line was read. Lines
- * without a valid device number are returned with *ret_majmin set to NULL. *ret_rest points into
+ * without a valid device number are returned with *ret_devno = 0. *ret_rest points into
  * *ret_line, after the device number. */
 static int io_read_device_line(
                 FILE *f,
                 char **ret_line,
-                char **ret_majmin,
                 dev_t *ret_devno,
                 const char **ret_rest) {
         _cleanup_free_ char *line = NULL, *majmin = NULL;
@@ -142,7 +141,6 @@ static int io_read_device_line(
 
         assert(f);
         assert(ret_line);
-        assert(ret_majmin);
         assert(ret_devno);
         assert(ret_rest);
 
@@ -155,11 +153,10 @@ static int io_read_device_line(
         if (r < 0)
                 return r;
         if (r == 0 || parse_devnum(majmin, ret_devno) < 0)
-                majmin = mfree(majmin);
+                *ret_devno = 0;
 
         *ret_rest = p;
         *ret_line = TAKE_PTR(line);
-        *ret_majmin = TAKE_PTR(majmin);
         return 1;
 }
 
@@ -192,11 +189,11 @@ static int io_stat_send(
                 return r;
 
         for (;;) {
-                _cleanup_free_ char *line = NULL, *majmin = NULL;
+                _cleanup_free_ char *line = NULL;
                 const char *p, *node;
                 dev_t devno = 0;
 
-                r = io_read_device_line(f, &line, &majmin, &devno, &p);
+                r = io_read_device_line(f, &line, &devno, &p);
                 if (r < 0) {
                         if (r == -ENOMEM)
                                 return r;
@@ -205,7 +202,7 @@ static int io_stat_send(
                 }
                 if (r == 0)
                         break;
-                if (!majmin)
+                if (!devno)
                         continue;
 
                 r = io_device_node(device_nodes, devno, &node);
@@ -234,7 +231,7 @@ static int io_stat_send(
                                         break;
                                 }
 
-                                r = io_device_send(mf + m->per_device, link, unit, majmin, node, m->type, v);
+                                r = io_device_send(mf + m->per_device, link, unit, devno, node, m->type, v);
                                 if (r < 0)
                                         return r;
 
@@ -250,7 +247,7 @@ static int io_stat_send(
          * Totals saturate at UINT64_MAX on overflow. */
         for (size_t i = 0; i < ELEMENTSOF(map); i++) {
                 r = io_device_send(mf + map[i].total, link, unit,
-                                   /* device= */ NULL, /* node= */ NULL, map[i].type, totals[i]);
+                                   /* devno= */ 0, /* node= */ NULL, map[i].type, totals[i]);
                 if (r < 0)
                         return r;
         }
@@ -283,11 +280,11 @@ static int io_max_send(
                 return r;
 
         for (;;) {
-                _cleanup_free_ char *line = NULL, *majmin = NULL;
+                _cleanup_free_ char *line = NULL;
                 const char *p, *node;
                 dev_t devno = 0;
 
-                r = io_read_device_line(f, &line, &majmin, &devno, &p);
+                r = io_read_device_line(f, &line, &devno, &p);
                 if (r < 0) {
                         if (r == -ENOMEM)
                                 return r;
@@ -296,7 +293,7 @@ static int io_max_send(
                 }
                 if (r == 0)
                         break;
-                if (!majmin)
+                if (devno == 0)
                         continue;
 
                 r = io_device_node(device_nodes, devno, &node);
@@ -329,7 +326,7 @@ static int io_max_send(
                                         }
                                 }
 
-                                r = io_device_send(mf + m->family, link, unit, majmin, node, m->type, v);
+                                r = io_device_send(mf + m->family, link, unit, devno, node, m->type, v);
                                 if (r < 0)
                                         return r;
 
@@ -380,7 +377,7 @@ static int io_weight_send(
                         continue;
 
                 is_default = streq(key, "default");
-                if (!is_default && parse_devnum(key, &devno) < 0)
+                if (!is_default && (parse_devnum(key, &devno) < 0 || devno == 0))
                         continue;
 
                 r = safe_atou64(val, &weight);
@@ -396,7 +393,7 @@ static int io_weight_send(
                 }
 
                 r = io_device_send(mf + CGROUP_IO_PER_DEVICE_WEIGHT, link, unit,
-                                   is_default ? NULL : key, node, /* type= */ NULL, weight);
+                                   devno, node, /* type= */ NULL, weight);
                 if (r < 0)
                         return r;
         }
