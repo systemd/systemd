@@ -27,6 +27,9 @@ if [[ -x "$SYSUPDATED" ]]; then
     UPDATECTL="$(command -v updatectl || true)"
 fi
 
+# The varlink API is used below, don't rely on presets having enabled the socket.
+systemctl start systemd-sysupdate.socket
+
 # Loopback devices may not be supported. They are used because sfdisk cannot
 # change the sector size of a file, and we want to test both 512 and 4096 byte
 # sectors. If loopback devices are not supported, we can only test one sector
