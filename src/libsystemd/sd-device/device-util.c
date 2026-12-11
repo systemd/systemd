@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-id128.h"
 
 #include "device-private.h"
@@ -401,4 +403,12 @@ int device_trigger_with_timestamp(
                 return r;
 
         return sd_device_trigger_with_args(dev, action, copy, ret_uuid);
+}
+
+int udev_is_running(void) {
+        /* Unlike udev_available(), which tells whether systemd-udevd is supposed to run at all, this checks
+         * whether it is running or can be socket activated right now, i.e. whether its control socket
+         * exists. This also works in services with a read-only /sys, where udev_available() is false. */
+        return access("/run/udev/control", F_OK) < 0 ?
+                (errno == ENOENT ? false : -errno) : true;
 }
