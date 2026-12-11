@@ -3,9 +3,11 @@
 #include <unistd.h>
 
 #include "alloc-util.h"
+#include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
 #include "hashmap.h"
+#include "inotify-util.h"
 #include "install.h"
 #include "mkdir.h"
 #include "path-util.h"
@@ -1614,6 +1616,64 @@ static void do_preset_all(UnitFileFlags flags) {
 #define WANTED_BY_MULTI_USER \
         "[Install]\n"        \
         "WantedBy=multi-user.target\n"
+
+TEST(list_symlink_cache) {
+        _cleanup_(rm_rf_physical_and_freep) char *tree = NULL;
+        _cleanup_hashmap_free_ Hashmap *list = NULL;
+        unsigned opens = 0;
+
+        make_root(&tree);
+        const char *unit = strjoina(tree, "/usr/lib/systemd/system/listed.service");
+        ASSERT_OK(write_string_file(unit, "# test\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK(write_string_file(strjoina(tree, SYSTEM_CONFIG_UNIT_DIR"/listed.service.d/install.conf"),
+                                    WANTED_BY_MULTI_USER, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        const char *link = strjoina(tree, VENDOR_WANTS"listed.service");
+        ASSERT_OK(mkdir_parents(link, 0755));
+        ASSERT_OK_ERRNO(symlink("../listed.service", link));
+
+        /* Count scans of an empty dependency directory, independently of filesystem speed. Watch closes too
+         * so that inotify cannot coalesce consecutive opens. */
+        const char *watched = strjoina(tree, "/usr/lib/systemd/system/graphical.target.wants");
+        ASSERT_OK(mkdir_p(watched, 0755));
+        _cleanup_close_ int fd = inotify_init1(IN_NONBLOCK|IN_CLOEXEC);
+        ASSERT_FD(fd);
+        ASSERT_OK_ERRNO(inotify_add_watch(fd, watched, IN_OPEN|IN_CLOSE_NOWRITE));
+
+        ASSERT_OK(unit_file_get_list(RUNTIME_SCOPE_SYSTEM, tree, /* states= */ NULL, /* patterns= */ NULL, &list));
+        UnitFileList *item = ASSERT_PTR(hashmap_get(list, "listed.service"));
+        ASSERT_STREQ(item->path, unit);
+        ASSERT_EQ(item->state, UNIT_FILE_ENABLED);
+
+        for (;;) {
+                union inotify_event_buffer buf;
+                ssize_t n = read(fd, &buf, sizeof(buf));
+                if (n < 0 && errno == EAGAIN)
+                        break;
+                ASSERT_GT(n, 0);
+                FOREACH_INOTIFY_EVENT(e, buf, n)
+                        if (FLAGS_SET(e->mask, IN_OPEN))
+                                opens++;
+        }
+        ASSERT_EQ(opens, 1U);
+
+        /* Even when the search directory cannot be listed, a drop-in can be reachable by name. */
+        const char *config = strjoina(tree, SYSTEM_CONFIG_UNIT_DIR);
+        ASSERT_OK_ERRNO(chmod(config, 0111));
+        list = hashmap_free(list);
+        ASSERT_OK(unit_file_get_list(RUNTIME_SCOPE_SYSTEM, tree, STRV_MAKE("enabled"), STRV_MAKE("listed.*"), &list));
+        ASSERT_OK_ERRNO(chmod(config, 0755));
+        ASSERT_NOT_NULL(hashmap_get(list, "listed.service"));
+
+        /* A subsequent, filtered listing must see a new administrator mask overriding the vendor link. */
+        const char *mask = strjoina(tree, ETC_WANTS"listed.service");
+        ASSERT_OK(mkdir_parents(mask, 0755));
+        ASSERT_OK_ERRNO(symlink("/dev/null", mask));
+        list = hashmap_free(list);
+        ASSERT_OK(unit_file_get_list(RUNTIME_SCOPE_SYSTEM, tree, STRV_MAKE("disabled"), STRV_MAKE("listed.*"), &list));
+        ASSERT_EQ(hashmap_size(list), 1U);
+        item = ASSERT_PTR(hashmap_get(list, "listed.service"));
+        ASSERT_EQ(item->state, UNIT_FILE_DISABLED);
+}
 
 TEST(dependency_mask) {
         const char *entry;
