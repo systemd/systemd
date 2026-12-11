@@ -56,6 +56,11 @@ WORK="$(mktemp -d)"
 HWDB_BIN_EXISTED=0
 [[ -e "$HWDB_BIN" ]] && HWDB_BIN_EXISTED=1
 
+# The udev database entry of the TPM2 device. Moving it aside makes the device look like udev hasn't
+# processed it yet.
+UDEV_DB="/run/udev/data/c$(udevadm info --query=property --property=MAJOR --value "$TPM_DEVICE")"
+UDEV_DB+=":$(udevadm info --query=property --property=MINOR --value "$TPM_DEVICE")"
+
 evict_test_handles() {
     local handle
 
@@ -95,6 +100,7 @@ EOF
 
 at_exit() {
     set +e
+    [[ -e "$WORK/udev-db" ]] && mv "$WORK/udev-db" "$UDEV_DB"
     evict_test_handles
     set_hwdb_ek_templates
     rm -rf "$WORK"
@@ -227,4 +233,21 @@ preprovision_p384_ek e
 run_tpm2_setup
 log_has "Using pre-provisioned EK with template 'ECC NIST P384 (H-3)' at 0x81010016 from hwdb, without EK certificate"
 (! log_has "Trying to create EK")
+evict_test_handles
+
+# 8) Until udev has processed the TPM2 device, its udev properties are unknown rather than unset. An EK at
+#    0x81010001 doesn't depend on them and is still used. But whether a pre-provisioned EK may be used
+#    does, so then the EK isn't set up.
+set_hwdb_ek_templates ecc-nist-p384
+tpm2_createek -G rsa -c "$EK_HANDLE"
+mv "$UDEV_DB" "$WORK/udev-db"
+run_tpm2_setup
+(! log_has "udev has not processed")
+(! log_has "Trying to create EK")
+
+preprovision_p384_ek e
+(! SYSTEMD_LOG_LEVEL=debug "$SD_TPM2SETUP" --tpm2-device="$TPM_DEVICE" --early=no &>"$WORK/log")
+cat "$WORK/log"
+log_has "udev has not processed the TPM2 device yet, not setting up EK."
+mv "$WORK/udev-db" "$UDEV_DB"
 evict_test_handles

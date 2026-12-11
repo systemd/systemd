@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+# Records which udev properties of the TPM2 device systemd-tpm2-setup sees, see TEST-70-TPM2-UDEV.sh.
+[Service]
+ExecStartPre=-/bin/sh -c 'udevadm info --query=property /dev/tpmrm0 >/run/test-tpm2-setup-udev-properties'
