@@ -2441,14 +2441,19 @@ static bool unit_has_mask_enables_realized(
                 ((crt->cgroup_enabled_mask | enable_mask) & CGROUP_MASK_V2) == (crt->cgroup_enabled_mask & CGROUP_MASK_V2);
 }
 
-void unit_add_to_cgroup_realize_queue(Unit *u) {
+static void unit_add_to_cgroup_realize_queue_before(Unit *u, Unit *before) {
         assert(u);
+        assert(!before || (before->in_cgroup_realize_queue && before->manager == u->manager));
 
         if (u->in_cgroup_realize_queue)
                 return;
 
-        LIST_APPEND(cgroup_realize_queue, u->manager->cgroup_realize_queue, u);
+        LIST_INSERT_BEFORE(cgroup_realize_queue, u->manager->cgroup_realize_queue, before, u);
         u->in_cgroup_realize_queue = true;
+}
+
+void unit_add_to_cgroup_realize_queue(Unit *u) {
+        unit_add_to_cgroup_realize_queue_before(u, /* before= */ NULL);
 }
 
 static void unit_remove_from_cgroup_realize_queue(Unit *u) {
@@ -2590,7 +2595,9 @@ static int unit_realize_cgroup_now(Unit *u, ManagerState state) {
 
         assert(u);
 
-        unit_remove_from_cgroup_realize_queue(u);
+        /* Synchronously realizing a slice does not take care of its pending member scan. */
+        if (!u->cgroup_members_need_check)
+                unit_remove_from_cgroup_realize_queue(u);
 
         target_mask = unit_get_target_mask(u);
         enable_mask = unit_get_enable_mask(u);
@@ -2623,6 +2630,26 @@ static int unit_realize_cgroup_now(Unit *u, ManagerState state) {
         return 0;
 }
 
+static void unit_add_members_to_cgroup_realize_queue(Unit *u) {
+        Unit *member;
+
+        assert(u);
+        assert(u->type == UNIT_SLICE);
+
+        UNIT_FOREACH_DEPENDENCY(member, u, UNIT_ATOM_SLICE_OF) {
+                if (member->in_cgroup_realize_queue || UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(member)))
+                        continue;
+
+                /* Only adjust siblings which have already been realized in the main hierarchy. */
+                CGroupRuntime *crt = unit_get_cgroup_runtime(member);
+                if (!crt || !crt->cgroup_path)
+                        continue;
+
+                if (!unit_has_mask_realized(member, unit_get_target_mask(member), unit_get_enable_mask(member)))
+                        unit_add_to_cgroup_realize_queue_before(member, u);
+        }
+}
+
 unsigned manager_dispatch_cgroup_realize_queue(Manager *m) {
         ManagerState state;
         unsigned n = 0;
@@ -2635,6 +2662,12 @@ unsigned manager_dispatch_cgroup_realize_queue(Manager *m) {
 
         while ((i = m->cgroup_realize_queue)) {
                 assert(i->in_cgroup_realize_queue);
+
+                if (i->cgroup_members_need_check) {
+                        i->cgroup_members_need_check = false;
+                        unit_add_members_to_cgroup_realize_queue(i);
+                        continue; /* Process any members inserted before the slice first. */
+                }
 
                 if (UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(i))) {
                         /* Maybe things changed, and the unit is not actually active anymore? */
@@ -2656,54 +2689,19 @@ void unit_add_family_to_cgroup_realize_queue(Unit *u) {
         assert(u);
         assert(u->type == UNIT_SLICE);
 
-        /* Family of a unit for is defined as (immediate) children of the unit and immediate children of all
-         * its ancestors.
-         *
-         * Ideally we would enqueue ancestor path only (bottom up). However, on cgroup-v1 scheduling becomes
-         * very weird if two units that own processes reside in the same slice, but one is realized in the
-         * "cpu" hierarchy and one is not (for example because one has CPUWeight= set and the other does
-         * not), because that means individual processes need to be scheduled against whole cgroups. Let's
-         * avoid this asymmetry by always ensuring that siblings of a unit are always realized in their v1
-         * controller hierarchies too (if unit requires the controller to be realized).
-         *
-         * The function must invalidate cgroup_members_mask of all ancestors in order to calculate up to date
-         * masks. */
+        /* Invalidate the member masks immediately, even if the slices are already queued: a caller may
+         * have read the cache since the last change. Defer checking siblings until dispatch so that freeing
+         * multiple units in one slice only scans the surviving members once. */
+        CGroupRuntime *crt = unit_get_cgroup_runtime(u);
+        if (crt)
+                crt->cgroup_members_mask_valid = false;
 
-        do {
-                CGroupRuntime *crt = unit_get_cgroup_runtime(u);
+        Unit *parent = UNIT_GET_SLICE(u);
+        if (parent)
+                unit_add_family_to_cgroup_realize_queue(parent);
 
-                /* Children of u likely changed when we're called */
-                if (crt)
-                        crt->cgroup_members_mask_valid = false;
-
-                Unit *m;
-                UNIT_FOREACH_DEPENDENCY(m, u, UNIT_ATOM_SLICE_OF) {
-
-                        /* No point in doing cgroup application for units without active processes. */
-                        if (UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(m)))
-                                continue;
-
-                        /* We only enqueue siblings if they were realized once at least, in the main
-                         * hierarchy. */
-                        crt = unit_get_cgroup_runtime(m);
-                        if (!crt || !crt->cgroup_path)
-                                continue;
-
-                        /* If the unit doesn't need any new controllers and has current ones
-                         * realized, it doesn't need any changes. */
-                        if (unit_has_mask_realized(m,
-                                                   unit_get_target_mask(m),
-                                                   unit_get_enable_mask(m)))
-                                continue;
-
-                        unit_add_to_cgroup_realize_queue(m);
-                }
-
-                /* Parent comes after children */
-                unit_add_to_cgroup_realize_queue(u);
-
-                u = UNIT_GET_SLICE(u);
-        } while (u);
+        u->cgroup_members_need_check = true;
+        unit_add_to_cgroup_realize_queue_before(u, parent);
 }
 
 int unit_realize_cgroup(Unit *u) {
