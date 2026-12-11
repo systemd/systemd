@@ -1,0 +1,234 @@
+---
+# vi: ts=2 sw=2 et:
+# SPDX-License-Identifier: LGPL-2.1-or-later
+# Builds the mkosi image for one configuration and runs the integration tests in it.
+name: mkosi integration tests
+
+on:
+  workflow_call:
+    inputs:
+      distro:
+        type: string
+        required: true
+      release:
+        type: string
+        required: true
+      runner:
+        type: string
+      cflags:
+        type: string
+      sanitizers:
+        type: string
+      llvm:
+        type: string
+      rust:
+        type: string
+      vm:
+        type: string
+      no_qemu:
+        type: string
+      no_kvm:
+        type: string
+      shim:
+        type: string
+      libc:
+        type: string
+      coco:
+        description: Set to 1 to boot nspawn tests from a directory image and bind /var/lib/snp-certs into the tests
+        type: string
+      tests:
+        description: Space-separated names of the integration tests to run, all if empty
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          allow-unsafe-pr-checkout: true
+      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
+        with:
+          # Bootstrapping a Nura tools tree on the Ubuntu host needs apk
+          apk: ${{ inputs.distro == 'nura' }}
+
+      # Freeing up disk space with rm -rf can take multiple minutes. Since we don't need the extra free space
+      # immediately, we remove the files in the background. However, we first move them to a different location
+      # so that nothing tries to use anything in these directories anymore while we're busy deleting them.
+      - name: Free disk space
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo mv /usr/local /usr/local.trash
+          sudo mv /opt/hostedtoolcache /opt/hostedtoolcache.trash
+          sudo systemd-run rm -rf /usr/local.trash /opt/hostedtoolcache.trash
+
+      - name: Btrfs
+        if: runner.environment == 'github-hosted'
+        run: |
+          truncate --size=100G btrfs.raw
+          mkfs.btrfs btrfs.raw
+          sudo mkdir -p /mnt/mkosi
+          LOOP="$(sudo losetup --find --show --direct-io=on btrfs.raw)"
+          rm -f btrfs.raw
+          sudo mount "$LOOP" /mnt/mkosi --options compress=zstd:1,user_subvol_rm_allowed,noatime,discard=async,space_cache=v2
+          sudo chown "$(id -u):$(id -g)" /mnt/mkosi
+          mkdir -p /mnt/mkosi/tmp
+          echo "TMPDIR=/mnt/mkosi/tmp" >>"$GITHUB_ENV"
+          ln -sf /mnt/mkosi/build build
+
+      - name: Configure
+        run: |
+          tee mkosi/mkosi.local.conf <<EOF
+          [Distribution]
+          Distribution=${{ inputs.distro }}
+          Release=${{ inputs.release }}
+
+          [Output]
+          # Build a disk image in CI as this logic is much more prone to breakage.
+          Format=disk
+
+          [Build]
+          UseSubvolumes=${{ runner.environment == 'github-hosted' && 'yes' || 'auto' }}
+          ToolsTreeDistribution=${{ inputs.distro }}
+          ToolsTreeRelease=${{ inputs.release }}
+          WithTests=yes
+
+          WorkspaceDirectory=${TMPDIR:-/var/tmp}
+          PackageCacheDirectory=${TMPDIR:-/var/tmp}/cache
+
+          Environment=
+                  # Build debuginfo packages since we'll be publishing the packages as artifacts.
+                  WITH_DEBUG=1
+                  CFLAGS="${{ inputs.cflags || '-Og' }}"
+                  SANITIZERS="${{ inputs.sanitizers || '' }}"
+                  # Where the toolchain is known to be new enough, a toolchain that quietly stops being
+                  # found fails the build instead of silently dropping Rust.
+                  MESON_OPTIONS="--werror${{ inputs.rust && ' -Drust=enabled' || '' }}"
+                  LLVM="${{ inputs.llvm || 0 }}"
+                  SYSEXT=1
+
+          [Runtime]
+          RAM=4G
+          EOF
+
+          # Preferred for cloud/CIs
+          if [ "${{ inputs.distro }}" = opensuse ]; then
+              tee -a mkosi/mkosi.local.conf <<EOF
+
+          [Distribution]
+          Mirror=https://cdn.opensuse.org/
+          EOF
+          fi
+
+      - name: Generate secure boot key
+        run: mkosi --debug genkey
+
+      - name: Show image summary
+        run: mkosi summary
+
+      - name: Build tools tree
+        run: sudo mkosi -f box -- true
+
+      - name: Configure meson
+        run: |
+          # /usr/sbin/bpftool is completely broken inside containers on Ubuntu which makes meson blow up so
+          # disable the bpf-framework stuff to avoid the issue.
+          # TODO: Drop when we move off Ubuntu Noble as this will be fixed in the next Ubuntu LTS release.
+          sudo mkosi box -- \
+            meson setup \
+            --buildtype=debugoptimized \
+            -Dbpf-framework=disabled \
+            -Dlibc="${{ inputs.libc || 'glibc' }}" \
+            build
+
+      - name: Prepare shim integration
+        run: |
+          if [ "${{ inputs.shim || 0 }}" = 1 ]; then
+            { printf '[Content]\nPackages=shim-signed\nShimBootloader=signed\n'; \
+              printf '[Runtime]\nFirmware=uefi-secure-boot\nFirmwareVariables=%%O/ovmf_vars_shim.fd\n'; } \
+              >>mkosi/mkosi.local.conf
+
+            sudo mkdir -p build/mkosi.output/
+            sudo mkosi -f box -- \
+              virt-fw-vars \
+              --secure-boot \
+              --enroll-cert mkosi/mkosi.crt \
+              --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 mkosi/mkosi.crt \
+              --input /usr/share/OVMF/OVMF_VARS_4M.fd \
+              --output build/mkosi.output/ovmf_vars_shim.fd
+          fi
+
+      - name: Build image
+        run: sudo mkosi box -- meson compile -C build mkosi
+
+      - name: Build image directory
+        if: inputs.coco == 1
+        # The coco runner is an unprivileged container without loop devices, where nspawn boot mode can't
+        # dissect disk images, so also build a directory image for it (see $TEST_MKOSI_ARGS below). It goes
+        # to a separate output directory, as mkosi would otherwise remove the disk image that vmspawn boots.
+        run: |
+          sudo mkosi --format=directory --output-dir=build/mkosi.output.dir -f
+
+      - name: Make sure sources weren't polluted by package build scripts
+        run: |
+          git status
+          git diff
+          test -z "$(git status --porcelain)"
+          # There will only be one subdirectory, so we don't have to know exactly which one. Also, the
+          # subdirectory will be owned by root since we used sudo to build the image, so use sudo here as well.
+          sudo git -C pkg/* status
+          sudo git -C pkg/* diff
+          test -z "$(sudo git -C pkg/* status --porcelain)"
+
+      - name: Run integration tests
+        run: |
+          if [[ "$(sudo mkosi box -- meson test --help)" == *"--max-lines"* ]]; then
+              MAX_LINES=(--max-lines 300)
+          else
+              MAX_LINES=()
+          fi
+
+          if [ "${{ inputs.no_kvm || 0 }}" = 1 ] && [ "${{ inputs.no_qemu || 0 }}" = 0 ]; then
+              timeout_multiplier=4
+          fi
+
+          # --preserve-env makes sure all the github actions environment variables are propagated which are
+          # used in integration-test-wrapper.py to construct the `gh` command line to download the journals
+          # of failed tests.
+          sudo --preserve-env mkosi box -- \
+            env \
+            TEST_PREFER_QEMU="${{ inputs.vm || 0 }}" \
+            TEST_NO_QEMU="${{ inputs.no_qemu || 0 }}" \
+            TEST_NO_KVM="${{ inputs.no_kvm || 0 }}" \
+            TEST_RUNNER="${{ inputs.runner || 'ubuntu-24.04' }}" \
+            TEST_MKOSI_ARGS="${{ inputs.coco == 1 && '--format=directory --output-dir=build/mkosi.output.dir' || '' }}" \
+            TEST_BIND_DIRS="${{ inputs.coco == 1 && '/var/lib/snp-certs' || '' }}" \
+            meson test \
+            -C build \
+            --timeout-multiplier="${timeout_multiplier:-1}" \
+            --no-rebuild \
+            --setup=integration \
+            --suite=integration-tests \
+            --print-errorlogs \
+            --no-stdsplit \
+            --num-processes "$(( $(nproc) > 1 ? $(nproc) - 1 : 1 ))" \
+            "${MAX_LINES[@]}" ${{ inputs.tests }}
+
+      - name: Fix journal ownership
+        if: failure()
+        run: sudo chown -R "$(id -u):$(id -g)" build/test/journal build/meson-logs || true
+
+      - name: Archive failed test journals
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ci-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.distro }}-${{ inputs.release }}-${{ inputs.runner || 'ubuntu-24.04' }}-failed-test-journals
+          path: |
+            build/test/journal/*.journal
+            build/meson-logs/*
+          retention-days: 7
