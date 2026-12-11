@@ -14,3 +14,9 @@ typedef struct AddressPool {
 
 int address_pool_setup_default(Manager *m);
 int address_pool_acquire(Manager *m, int family, unsigned prefixlen, union in_addr_union *found);
+bool address_pool_prefix_is_taken(
+                Manager *m,
+                const Link *ignore,
+                int family,
+                const union in_addr_union *u,
+                unsigned prefixlen);
