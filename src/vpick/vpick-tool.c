@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <dirent.h>
-
 #include "sd-json.h"
 
 #include "alloc-util.h"
@@ -130,13 +128,11 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         if (isempty(opts.arg))
                                 arg_filter_type_mask = 0;
                         else {
-                                mode_t m;
+                                int t = dt_type_from_string(opts.arg);
+                                if (t < 0)
+                                        return log_error_errno(t, "Unknown inode type: %s", opts.arg);
 
-                                m = inode_type_from_string(opts.arg);
-                                if (m == MODE_INVALID)
-                                        return log_error_errno(m, "Unknown inode type: %s", opts.arg);
-
-                                arg_filter_type_mask |= UINT32_C(1) << IFTODT(m);
+                                arg_filter_type_mask |= UINT32_C(1) << t;
                         }
 
                         break;
