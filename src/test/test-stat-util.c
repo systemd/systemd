@@ -358,6 +358,20 @@ TEST(inode_type_from_string) {
                 ASSERT_EQ(inode_type_from_string(inode_type_to_string(*m)), *m);
 }
 
+TEST(dt_type_from_string) {
+        ASSERT_EQ(dt_type_from_string("reg"), DT_REG);
+        ASSERT_EQ(dt_type_from_string("dir"), DT_DIR);
+        ASSERT_EQ(dt_type_from_string("lnk"), DT_LNK);
+        ASSERT_EQ(dt_type_from_string("chr"), DT_CHR);
+        ASSERT_EQ(dt_type_from_string("blk"), DT_BLK);
+        ASSERT_EQ(dt_type_from_string("fifo"), DT_FIFO);
+        ASSERT_EQ(dt_type_from_string("sock"), DT_SOCK);
+
+        ASSERT_ERROR(dt_type_from_string("foo"), EINVAL);
+        ASSERT_ERROR(dt_type_from_string(""), EINVAL);
+        ASSERT_ERROR(dt_type_from_string(NULL), EINVAL);
+}
+
 TEST(anonymous_inode) {
         _cleanup_close_ int fd = -EBADF;
 

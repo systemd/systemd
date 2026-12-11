@@ -155,6 +155,7 @@ int inode_unmodified_compare_func(const struct stat *a, const struct stat *b);
 extern const struct hash_ops inode_unmodified_hash_ops;
 
 DECLARE_STRING_TABLE_LOOKUP(inode_type, mode_t);
+int dt_type_from_string(const char *s) _pure_;
 
 /* Macros that check whether the stat/statx structures have been initialized already. For "struct stat" we
  * use a check for .st_dev being non-zero, since the kernel unconditionally fills that in, mapping the file
