@@ -118,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
           allow-unsafe-pr-checkout: true
-      - uses: systemd/mkosi@e54e81d6d992e6120ad34f6af68d6a381d438cab
+      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
         with:
           # Bootstrapping a Nura tools tree on the Ubuntu host needs apk
           apk: ${{ matrix.distro == 'nura' }}
