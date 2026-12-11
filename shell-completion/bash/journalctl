@@ -37,7 +37,7 @@ __journalctl_get_units() {
     local mode=--system
     local field=_SYSTEMD_UNIT
 
-    if __contains_word "--user" "${COMP_WORDS[@]}"; then
+    if [[ ${1:-} == "--user" ]]; then
         mode=--user
         field=_SYSTEMD_USER_UNIT
     fi
@@ -49,7 +49,9 @@ __journalctl_get_units() {
 
             SYSTEMD_COLORS=0 systemctl "$mode" \
                 --full --legend=no --no-pager --plain list-units --all
-        } | while read -r unit _; do
+        } | while read -r unit state _; do
+            [[ $state == alias ]] && continue
+
             [[ -n $unit && ! $unit =~ @\. ]] &&
                 printf '%s\n' "$unit"
         done
@@ -127,7 +129,11 @@ _journalctl() {
                 compopt -o nosort
                 ;;
             --unit|-u)
-                comps=$(__journalctl_get_units)
+                if __contains_word "--user" "${COMP_WORDS[@]}"; then
+                    comps=$(__journalctl_get_units --user)
+                else
+                    comps=$(__journalctl_get_units)
+                fi
 
                 # Similarly to systemctl, we need to distinguish between
                 # escaped and unescaped names in order to be able to correctly
@@ -138,7 +144,8 @@ _journalctl() {
                 compopt -o filenames
                 ;;
             --user-unit)
-                comps=$(journalctl -F '_SYSTEMD_USER_UNIT' 2>/dev/null)
+                comps=$(__journalctl_get_units --user)
+                
                 if ! [[ $cur =~ '\\' ]]; then
                     cur="$(printf '%q' $cur)"
                 fi
