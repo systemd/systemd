@@ -7,6 +7,7 @@
 #include "locale-util.h"
 #include "manager.h"
 #include "selinux-access.h"
+#include "selinux-util.h"
 #include "strv.h"
 #include "unit.h"
 #include "varlink-common.h"
@@ -138,6 +139,7 @@ int vl_method_list_jobs(sd_varlink *link, sd_json_variant *parameters, sd_varlin
         };
 
         Manager *manager = ASSERT_PTR(userdata);
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *selinux_context = NULL;
         JobLookupParameters p = {};
         Job *job;
         int r;
@@ -163,10 +165,19 @@ int vl_method_list_jobs(sd_varlink *link, sd_json_variant *parameters, sd_varlin
         if (r < 0)
                 return r;
 
-        HASHMAP_FOREACH(job, manager->jobs) {
-                r = mac_selinux_unit_access_check_varlink(job->unit, link, "status");
+        r = mac_selinux_access_check_varlink_context_init(link, &selinux_context);
+        if (r < 0) {
+                r = log_selinux_enforcing_errno(r, "Failed to initialize SELinux context: %m");
                 if (r < 0)
-                        continue;
+                        return r;
+        }
+
+        HASHMAP_FOREACH(job, manager->jobs) {
+                if (selinux_context) {
+                        r = mac_selinux_unit_access_check_varlink_full(selinux_context, job->unit, "status");
+                        if (r < 0)
+                                continue;
+                }
 
                 r = list_job_one(link, job);
                 if (r < 0)
