@@ -156,6 +156,7 @@ static void service_enter_reload_by_notify(Service *s);
 static bool service_can_reload_extensions(Service *s, bool warn);
 
 static void service_set_state(Service *s, ServiceState state);
+static UnitActiveState service_active_state(Unit *u);
 
 static bool SERVICE_STATE_WITH_MAIN_PROCESS(ServiceState state) {
         return IN_SET(state,
@@ -200,6 +201,7 @@ static void service_init(Unit *u) {
         s->timeout_abort_set = u->manager->defaults.timeout_abort_set;
         s->restart_usec = u->manager->defaults.restart_usec;
         s->restart_max_delay_usec = USEC_INFINITY;
+        s->restart_reset_usec = USEC_INFINITY;
         s->runtime_max_usec = USEC_INFINITY;
         s->type = _SERVICE_TYPE_INVALID;
         s->socket_fd = -EBADF;
@@ -414,6 +416,36 @@ usec_t service_restart_usec_next(const Service *s) {
         n_restarts_next = s->n_restarts + (s->state == SERVICE_AUTO_RESTART_QUEUED ? 0 : 1);
 
         return service_restart_usec_nth(s->restart_usec, s->restart_max_delay_usec, s->restart_steps, n_restarts_next);
+}
+
+/* Resets the restart counter if the service has been active for at least RestartResetSec=. Call this
+ * while the service is still active, right before it stops being active. active_enter_timestamp keeps its
+ * value from earlier runs, so if this was called later, a run that never became active could reset the
+ * counter based on when an earlier run became active. */
+static void service_reset_restart_counter_if_healthy(Service *s) {
+        Unit *u = UNIT(ASSERT_PTR(s));
+        usec_t active_usec;
+
+        if (s->restart_reset_usec == USEC_INFINITY || s->n_restarts == 0 ||
+            !dual_timestamp_is_set(&u->active_enter_timestamp))
+                return;
+
+        active_usec = usec_sub_unsigned(now(CLOCK_MONOTONIC), u->active_enter_timestamp.monotonic);
+        if (active_usec < s->restart_reset_usec) {
+                log_unit_debug(u, "Service was active for %s, less than RestartResetSec=%s, keeping restart counter at %u.",
+                               FORMAT_TIMESPAN(active_usec, USEC_PER_MSEC),
+                               FORMAT_TIMESPAN(s->restart_reset_usec, USEC_PER_MSEC),
+                               s->n_restarts);
+                return;
+        }
+
+        log_unit_struct(u, LOG_NOTICE,
+                        LOG_UNIT_MESSAGE(u, "Service was active for %s, resetting restart counter from %u.",
+                                         FORMAT_TIMESPAN(active_usec, USEC_PER_MSEC), s->n_restarts),
+                        LOG_ITEM("N_RESTARTS=0"),
+                        LOG_UNIT_INVOCATION_ID(u));
+
+        s->n_restarts = 0;
 }
 
 static usec_t service_restart_usec_next_jittered(const Service *s) {
@@ -1418,6 +1450,7 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 "%sRestartSec: %s\n"
                 "%sRestartSteps: %u\n"
                 "%sRestartMaxDelaySec: %s\n"
+                "%sRestartResetSec: %s\n"
                 "%sRestartRandomizedDelaySec: %s\n"
                 "%sTimeoutStartSec: %s\n"
                 "%sTimeoutStopSec: %s\n"
@@ -1426,6 +1459,7 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 prefix, FORMAT_TIMESPAN(s->restart_usec, USEC_PER_SEC),
                 prefix, s->restart_steps,
                 prefix, FORMAT_TIMESPAN(s->restart_max_delay_usec, USEC_PER_SEC),
+                prefix, FORMAT_TIMESPAN(s->restart_reset_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->restart_randomized_delay_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_start_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_stop_usec, USEC_PER_SEC),
@@ -1683,6 +1717,14 @@ static void service_set_state(Service *s, ServiceState state) {
                 bus_unit_send_pending_change_signal(u, /* including_new= */ false);
 
         table = s->type == SERVICE_IDLE ? state_translation_table_idle : state_translation_table;
+
+        /* A direct transition from an active state to SERVICE_AUTO_RESTART (RestartMode=direct) is handled
+         * in service_enter_dead() instead, because the restart delay it computes before entering
+         * SERVICE_AUTO_RESTART depends on the restart counter. */
+        bool leaves_active = UNIT_IS_ACTIVE_OR_RELOADING(table[s->state]) &&
+                             !UNIT_IS_ACTIVE_OR_RELOADING(table[state]);
+        if (leaves_active && state != SERVICE_AUTO_RESTART)
+                service_reset_restart_counter_if_healthy(s);
 
         old_state = s->state;
         s->state = state;
@@ -2576,6 +2618,13 @@ static void service_enter_dead(Service *s, ServiceResult f, bool allow_restart) 
                 /* Do the randomized restart delay once and remember it so that it's stable across daemon-reload */
                 s->restart_randomized_delay_chosen_usec = s->restart_randomized_delay_usec > 0 ?
                         random_u64_range(s->restart_randomized_delay_usec) : 0;
+
+                /* With RestartMode=direct, the service may still be active here, and only stops being
+                 * active once it enters SERVICE_AUTO_RESTART below. service_set_state() skips the reset
+                 * for that transition. The restart delay depends on the restart counter, so reset the
+                 * counter now. */
+                if (UNIT_IS_ACTIVE_OR_RELOADING(service_active_state(UNIT(s))))
+                        service_reset_restart_counter_if_healthy(s);
 
                 restart_usec_next = service_restart_usec_next_jittered(s);
 

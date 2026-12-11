@@ -2985,6 +2985,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RestartMaxDelayUSec = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly t RestartResetUSec = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RestartRandomizedDelayUSec = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
       readonly t RestartUSecNext = ...;
@@ -3722,6 +3724,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <!--property RestartMaxDelayUSec is not documented!-->
 
+    <!--property RestartResetUSec is not documented!-->
+
     <!--property RestartRandomizedDelayUSec is not documented!-->
 
     <!--property RestartUSecNext is not documented!-->
@@ -4359,6 +4363,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
     <variablelist class="dbus-property" generated="True" extra-ref="RestartSteps"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="RestartMaxDelayUSec"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="RestartResetUSec"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="RestartRandomizedDelayUSec"/>
 
@@ -13175,6 +13181,7 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <varname>XAttrAccept</varname> were added in version 262.</para>
       <para><varname>ConfigurationDirectorySymlink</varname> was added in version 263.</para>
       <para><varname>IOUringFilter</varname> was added in version 263.</para>
+      <para><varname>RestartResetUSec</varname> was added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Mount Unit Objects</title>
