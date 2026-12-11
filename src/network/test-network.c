@@ -5,12 +5,15 @@
 #include "sd-netlink.h"
 
 #include "alloc-util.h"
+#include "conf-parser.h"
 #include "hashmap.h"
 #include "hostname-setup.h"
 #include "netlink-util.h"
 #include "network-internal.h"
 #include "networkd-manager.h"
 #include "networkd-queue.h"
+#include "networkd-route.h"
+#include "networkd-route-metric.h"
 #include "networkd-route-util.h"
 #include "ordered-set.h"
 #include "strv.h"
@@ -219,6 +222,67 @@ TEST(manager_enumerate) {
                 return (void) log_tests_skipped("Cannot load configuration files");
 
         ASSERT_OK(manager_enumerate(manager));
+}
+
+static int parse_route_rto_min(Route *route, const char *value) {
+        return config_parse_route_metric("network", "test.network", 3, "Route", 1,
+                                         "TCPRetransmissionTimeoutSec", RTAX_RTO_MIN, value,
+                                         /* data= */ NULL, route);
+}
+
+TEST(route_metric_rto_min) {
+        _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *message = NULL;
+        _cleanup_(sd_netlink_unrefp) sd_netlink *rtnl = NULL;
+        _cleanup_(route_unrefp) Route *configured = NULL, *received = NULL;
+
+        ASSERT_OK(route_new(&configured));
+        ASSERT_OK(config_section_new("test.network", 1, &configured->section));
+        configured->family = AF_INET;
+        ASSERT_OK(route_new(&received));
+        ASSERT_OK(sd_netlink_open(&rtnl));
+
+        ASSERT_OK_POSITIVE(parse_route_rto_min(configured, "300s"));
+        ASSERT_EQ(route_metric_get(&configured->metric, RTAX_LOCK), 0U);
+        ASSERT_OK(route_section_verify(configured));
+        ASSERT_OK(sd_rtnl_message_new_route(rtnl, &message, RTM_NEWROUTE, AF_INET, RTPROT_STATIC));
+        ASSERT_OK(route_metric_set_netlink_message(&configured->metric, message));
+        ASSERT_OK(sd_netlink_message_rewind(message, rtnl));
+        ASSERT_OK(route_metric_read_netlink_message(&received->metric, message));
+        ASSERT_EQ(route_metric_get(&received->metric, RTAX_RTO_MIN), 300000U);
+        ASSERT_EQ(route_metric_get(&received->metric, RTAX_LOCK), 1U << RTAX_RTO_MIN);
+        ASSERT_EQ(route_metric_compare_func(&configured->metric, &received->metric), 0);
+
+        ASSERT_OK_ZERO(parse_route_rto_min(configured, "0s"));
+        ASSERT_EQ(route_metric_compare_func(&configured->metric, &received->metric), 0);
+
+        /* An existing route with the same RTO but without the lock must compare unequal. */
+        message = sd_netlink_message_unref(message);
+        received = route_unref(received);
+        ASSERT_OK(route_new(&received));
+        ASSERT_OK(sd_rtnl_message_new_route(rtnl, &message, RTM_NEWROUTE, AF_INET, RTPROT_STATIC));
+        ASSERT_OK(sd_netlink_message_open_container(message, RTA_METRICS));
+        ASSERT_OK(sd_netlink_message_append_u32(message, RTAX_RTO_MIN, 300000U));
+        ASSERT_OK(sd_netlink_message_close_container(message));
+        ASSERT_OK(sd_netlink_message_rewind(message, rtnl));
+        ASSERT_OK(route_metric_read_netlink_message(&received->metric, message));
+        ASSERT_EQ(route_metric_get(&received->metric, RTAX_RTO_MIN), 300000U);
+        ASSERT_EQ(route_metric_get(&received->metric, RTAX_LOCK), 0U);
+        ASSERT_NE(route_metric_compare_func(&configured->metric, &received->metric), 0);
+
+        ASSERT_OK_POSITIVE(parse_route_rto_min(configured, ""));
+        ASSERT_OK(route_section_verify(configured));
+        ASSERT_EQ(configured->metric.n_metrics, 0U);
+
+        /* Clearing the RTO must leave other metric locks intact. */
+        ASSERT_OK(route_metric_set(&configured->metric, RTAX_MTU, 1400));
+        ASSERT_OK(route_metric_set(&configured->metric, RTAX_LOCK, 1U << RTAX_MTU));
+        ASSERT_OK_POSITIVE(parse_route_rto_min(configured, "300s"));
+        ASSERT_OK(route_section_verify(configured));
+        ASSERT_EQ(route_metric_get(&configured->metric, RTAX_LOCK), (1U << RTAX_MTU) | (1U << RTAX_RTO_MIN));
+        ASSERT_OK_POSITIVE(parse_route_rto_min(configured, ""));
+        ASSERT_OK(route_section_verify(configured));
+        ASSERT_EQ(route_metric_get(&configured->metric, RTAX_LOCK), 1U << RTAX_MTU);
+        ASSERT_EQ(route_metric_get(&configured->metric, RTAX_RTO_MIN), 0U);
 }
 
 TEST(dhcp_hostname_shorten_overlong) {
