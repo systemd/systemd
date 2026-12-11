@@ -55,6 +55,7 @@ trap at_exit EXIT
 
 # Don't crash when no targets are defined
 if [[ -x "$UPDATECTL" ]]; then
+    systemctl start systemd-sysupdated
     (! "$UPDATECTL" update |& tee "$WORKDIR"/updatectl-update-no-targets)
     grep "No targets found" "$WORKDIR"/updatectl-update-no-targets >/dev/null
 fi
