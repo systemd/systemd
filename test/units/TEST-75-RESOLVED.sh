@@ -907,6 +907,7 @@ testcase_08_resolved() {
     grep -qF "io.systemd.Resolve.DNSSECValidationFailed" "$RUN_OUT"
     grep -qF '{"result":"upstream-failure","extendedDNSErrorCode":6}' "$RUN_OUT"
     journalctl --sync
+    journalctl -u systemd-resolved.service --cursor-file="$JOURNAL_CURSOR" --grep "Server returned error: SERVFAIL \(DNSSEC Bogus\), trying next server."
     journalctl -u systemd-resolved.service --cursor-file="$JOURNAL_CURSOR" --grep "Server returned error: SERVFAIL \(DNSSEC Bogus\). Lookup failed."
 
     # SERVFAIL + EDE code 16: Censored + extra text

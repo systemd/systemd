@@ -533,12 +533,18 @@ static void dns_transaction_retry(DnsTransaction *t, bool next_server) {
                 dns_transaction_complete_errno(t, r);
 }
 
+static bool dns_transaction_has_more_servers(DnsTransaction *t) {
+        assert(t);
+
+        return t->n_picked_servers < dns_scope_get_n_active_dns_servers(t->scope, t->server);
+}
+
 static bool dns_transaction_limited_retry(DnsTransaction *t) {
         assert(t);
 
         /* If we haven't tried all different servers yet, let's try again with a different server */
 
-        if (t->n_picked_servers >= dns_scope_get_n_dns_servers(t->scope))
+        if (!dns_transaction_has_more_servers(t))
                 return false;
 
         dns_transaction_retry(t, /* next_server= */ true);
@@ -595,7 +601,8 @@ static void on_transaction_stream_error(DnsTransaction *t, int error) {
                 dns_transaction_complete_errno(t, error);
 }
 
-static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
+int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
+        unsigned n_attempts;
         bool encrypted;
 
         assert(t);
@@ -614,14 +621,17 @@ static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, Dns
 
         dns_scope_check_conflicts(t->scope, p);
 
+        n_attempts = t->n_attempts;
+
         t->block_gc++;
         dns_transaction_process_reply(t, p, encrypted);
         t->block_gc--;
 
-        /* If the response wasn't useful, then complete the transition
-         * now. After all, we are the worst feature set now with TCP
-         * sockets, and there's really no point in retrying. */
-        if (t->state == DNS_TRANSACTION_PENDING)
+        /* If the response wasn't useful and no retry was started, complete the transaction
+         * now. After all, we are the worst feature set now with TCP sockets, and there's
+         * really no point in retrying. */
+        if (t->state == DNS_TRANSACTION_PENDING &&
+            (t->scope->protocol == DNS_PROTOCOL_LLMNR || t->n_attempts == n_attempts))
                 dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
         else
                 dns_transaction_gc(t);
@@ -1264,9 +1274,20 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
                         if (t->answer_ede_rcode >= 0 && dns_packet_rcode(p) == DNS_RCODE_SERVFAIL) {
-                                /* These codes are related to DNSSEC configuration errors. If accurate,
-                                 * this is the domain operator's problem, and retrying won't help. */
+                                /* These codes are related to DNSSEC configuration errors, though an upstream
+                                 * resolver may serve a stale cached failure (RFC 9520). Try another server at
+                                 * the same feature level before failing the lookup. */
                                 if (dns_ede_rcode_is_dnssec(t->answer_ede_rcode)) {
+                                        if (dns_transaction_has_more_servers(t)) {
+                                                log_debug("Server returned error: %s (%s%s%s), trying next server.",
+                                                          FORMAT_DNS_RCODE(dns_packet_rcode(p)),
+                                                          FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
+                                                          isempty(t->answer_ede_msg) ? "" : ": ",
+                                                          strempty(t->answer_ede_msg));
+                                                dns_transaction_retry(t, /* next_server= */ true);
+                                                return;
+                                        }
+
                                         log_debug("Server returned error: %s (%s%s%s). Lookup failed.",
                                                   FORMAT_DNS_RCODE(dns_packet_rcode(p)),
                                                   FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
