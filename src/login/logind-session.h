@@ -187,6 +187,7 @@ int session_get_locked_hint(Session *s);
 int session_set_locked_hint(Session *s, bool b);
 void session_set_type(Session *s, SessionType t);
 void session_set_class(Session *s, SessionClass c);
+void session_elect_display_again(Session *s);
 int session_set_display(Session *s, const char *display);
 int session_set_tty(Session *s, const char *tty);
 int session_start(Session *s, sd_bus_message *properties, sd_bus_error *error);

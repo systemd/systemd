@@ -1292,6 +1292,31 @@ void session_set_class(Session *s, SessionClass c) {
         (void) user_start_service_manager(s->user);
 }
 
+/* The session's type or class changed at runtime, so it may now be the better or the worse choice for the
+ * user's display: a compositor started from a text login made its session graphical with SetType(), or the
+ * compositor went away and the session is a text session again. Elect again and save what changed, as
+ * session_start() does: the state files record which session is the display. Not while sessions are freed
+ * (session_free() drops the controller, too), so that the state files are not changed during
+ * manager_free(). */
+void session_elect_display_again(Session *s) {
+        Session *previous;
+
+        assert(s);
+        assert(s->user);
+
+        previous = s->user->display;
+        user_elect_display(s->user);
+        if (s->user->display == previous)
+                return;
+
+        if (previous)
+                (void) session_save(previous);
+        if (s->user->display)
+                (void) session_save(s->user->display);
+        (void) user_save(s->user);
+        (void) user_send_changed(s->user, "Display");
+}
+
 int session_set_display(Session *s, const char *display) {
         int r;
 
@@ -1589,6 +1614,7 @@ static int on_bus_track(sd_bus_track *track, void *userdata) {
         assert(track);
 
         session_drop_controller(s);
+        session_elect_display_again(s);
 
         return 0;
 }
