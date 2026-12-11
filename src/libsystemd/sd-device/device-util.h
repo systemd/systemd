@@ -93,6 +93,8 @@ int devname_from_devnum(mode_t mode, dev_t devnum, char **ret);
 int devname_from_stat_rdev(const struct stat *st, char **ret);
 int device_open_from_devnum(mode_t mode, dev_t devnum, int flags, char **ret_devname);
 
+int udev_is_running(void);
+
 char** device_make_log_fields(sd_device *device);
 
 int device_in_subsystem_strv(sd_device *device, char * const *subsystems);
