@@ -491,6 +491,11 @@ static int json_dispatch_dhcp_lease(sd_dhcp_server *server, sd_json_variant *v, 
         if (!sd_dhcp_client_id_is_set(&p.client_id))
                 return -EINVAL;
 
+        /* A lease outside the pool is left over from before the pool changed, e.g. after the server moved
+         * to another subnet: drop it rather than keep a lease nobody can renew. */
+        if (!dhcp_server_address_is_in_pool(server, p.address.s_addr))
+                return 0;
+
         usec_t now_b;
         r = sd_event_now(server->event, CLOCK_BOOTTIME, &now_b);
         if (r < 0)
