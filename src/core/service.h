@@ -152,9 +152,11 @@ typedef struct Service {
         char *pid_file;
 
         unsigned n_restarts;
+        unsigned n_restarts_consecutive; /* like n_restarts, but also reset by RestartResetSec= */
         unsigned restart_steps;
         usec_t restart_usec;
         usec_t restart_max_delay_usec;
+        usec_t restart_reset_usec;
         usec_t restart_randomized_delay_usec;        /* configured upper bound for the randomized restart delay */
         usec_t restart_randomized_delay_chosen_usec; /* the value actually picked for the pending auto-restart */
         usec_t timeout_start_usec;
