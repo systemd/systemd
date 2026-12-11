@@ -90,9 +90,9 @@ static int send_passwords(const char *socket_name, char **passwords) {
         STRV_FOREACH(p, passwords)
                 d = stpcpy(d, *p) + 1;
 
-        _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        _cleanup_close_ int socket_fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (socket_fd < 0)
-                return log_debug_errno(errno, "socket(): %m");
+                return log_debug_errno(socket_fd, "socket(): %m");
 
         ssize_t n = sendto(socket_fd, packet, packet_length, MSG_NOSIGNAL, &sa.sa, sa_len);
         if (n < 0)

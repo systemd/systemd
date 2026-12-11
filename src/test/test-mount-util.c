@@ -686,7 +686,7 @@ TEST(mount_fd_clone) {
         ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &t));
 
         /* Set up a socket pair to transfer the mount fd from the child (in a different mountns) to us. */
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, fds));
 
         r = ASSERT_OK(pidref_safe_fork_full(
                         "(mount-fd-clone-setup)",

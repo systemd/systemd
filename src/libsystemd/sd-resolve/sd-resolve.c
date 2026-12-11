@@ -480,7 +480,7 @@ static bool resolve_pid_changed(sd_resolve *r) {
 
 int sd_resolve_new(sd_resolve **ret) {
         _cleanup_(sd_resolve_unrefp) sd_resolve *resolve = NULL;
-        int i;
+        int i, r;
 
         assert_return(ret, -EINVAL);
 
@@ -494,11 +494,13 @@ int sd_resolve_new(sd_resolve **ret) {
         for (i = 0; i < _FD_MAX; i++)
                 resolve->fds[i] = -EBADF;
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, resolve->fds + REQUEST_RECV_FD) < 0)
-                return -errno;
+        r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, resolve->fds + REQUEST_RECV_FD);
+        if (r < 0)
+                return r;
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, resolve->fds + RESPONSE_RECV_FD) < 0)
-                return -errno;
+        r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, resolve->fds + RESPONSE_RECV_FD);
+        if (r < 0)
+                return r;
 
         for (i = 0; i < _FD_MAX; i++)
                 resolve->fds[i] = fd_move_above_stdio(resolve->fds[i]);

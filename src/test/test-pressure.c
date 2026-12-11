@@ -124,8 +124,8 @@ static void test_fake_pressure(
         ASSERT_OK(fifo_fd);
 
         _cleanup_free_ char *k = ASSERT_NOT_NULL(path_join(tmp, "sock"));
-        socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
-        ASSERT_OK_ERRNO(socket_fd);
+        socket_fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
+        ASSERT_OK(socket_fd);
         ASSERT_OK(sockaddr_un_set_path(&sa.un, k));
         ASSERT_OK_ERRNO(bind(socket_fd, &sa.sa, sockaddr_un_len(&sa.un)));
         ASSERT_OK_ERRNO(listen(socket_fd, 1));

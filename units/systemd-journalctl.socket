@@ -20,6 +20,7 @@ Symlinks=/run/varlink/registry/io.systemd.JournalAccess
 FileDescriptorName=varlink
 SocketGroup=systemd-journal
 SocketMode=0664
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 XAttrEntryPoint=user.varlink=entrypoint

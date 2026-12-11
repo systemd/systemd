@@ -22,6 +22,7 @@
 #include "ordered-set.h"
 #include "parse-util.h"
 #include "proc-cmdline.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "verbs.h"
@@ -401,7 +402,7 @@ static int run(int argc, char *argv[]) {
         }
 
         /* Create a socketpair for communication with probe workers */
-        r = RET_NERRNO(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, /* protocol= */ 0, pair));
+        r = xsocketpair(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, pair);
         if (r < 0)
                 return log_error_errno(r, "Failed to create socket pair: %m");
 

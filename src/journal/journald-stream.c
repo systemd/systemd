@@ -960,9 +960,9 @@ int manager_open_stdout_socket(Manager *m, const char *stdout_socket) {
                         return log_error_errno(r, "Unable to use namespace path %s for AF_UNIX socket: %m", stdout_socket);
                 sa_len = r;
 
-                m->stdout_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                m->stdout_fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
                 if (m->stdout_fd < 0)
-                        return log_error_errno(errno, "socket() failed: %m");
+                        return log_error_errno(m->stdout_fd, "socket() failed: %m");
 
                 (void) sockaddr_un_unlink(&sa.un);
 

@@ -1095,9 +1095,9 @@ static int xfopenat_unix_socket(int dir_fd, const char *path, const char *bind_n
         assert(wildcard_fd_is_valid(dir_fd));
         assert(ret);
 
-        sk = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        sk = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (sk < 0)
-                return -errno;
+                return sk;
 
         if (bind_name) {
                 /* If the caller specified a socket name to bind to, do so before connecting. This is
