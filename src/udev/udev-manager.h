@@ -87,6 +87,7 @@ typedef struct Manager {
         bool queue_file_created;
         bool stop_exec_queue;
         bool exit;
+        bool test_mode; /* do not touch /run/udev/ or send uevents, for fuzzers */
 } Manager;
 
 typedef enum EventState {
