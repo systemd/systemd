@@ -40,3 +40,10 @@ if git_setup_sh.found()
                 message(git_hook.stdout().strip())
         endif
 endif
+
+if want_tests != 'false'
+        test('test-elf2efi',
+             files('test-elf2efi.py'),
+             timeout : 30,
+             suite : 'boot')
+endif
