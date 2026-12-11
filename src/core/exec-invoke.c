@@ -6599,10 +6599,7 @@ int exec_invoke(
         }
 
         if (params->cgroup_path) {
-                /* If delegation is enabled we'll pass ownership of the cgroup to the user of the new process. On cgroup v1
-                 * this is only about systemd's own hierarchy, i.e. not the controller hierarchies, simply because that's not
-                 * safe. On cgroup v2 there's only one hierarchy anyway, and delegation is safe there, hence in that case only
-                 * touch a single hierarchy too. */
+                /* If delegation is enabled we'll pass ownership of the cgroup to the user of the new process. */
 
                 if (params->flags & EXEC_CGROUP_DELEGATE) {
                         _cleanup_free_ char *p = NULL;
