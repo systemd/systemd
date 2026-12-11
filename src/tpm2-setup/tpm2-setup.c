@@ -418,6 +418,7 @@ typedef struct SetupNvPCRContext {
         size_t n_already, n_initialized, n_failed, n_skipped;
         bool nv_space_exhausted; /* Set once the TPM ran out of NV index space, so we skip the rest. */
         bool not_in_initrd; /* Set once NvPCR initialization was refused outside the initrd, so we log it once. */
+        bool device_unprocessed; /* Set once udev hadn't processed the TPM2 device yet, so we log it once. */
         Set *done;
 } SetupNvPCRContext;
 
@@ -478,6 +479,14 @@ static int setup_nvpcr_one(
                 return log_error_errno(r,
                                        "NvPCRs can only be initialized in the initrd, not initializing NvPCR '%s'. "
                                        "Is systemd-tpm2-setup-early.service included in the initrd?", name);
+        }
+        if (r == -EAGAIN) {
+                c->n_failed++;
+                if (c->device_unprocessed)
+                        return log_debug_errno(r, "udev has not processed the TPM2 device yet, not initializing NvPCR '%s'.", name);
+
+                c->device_unprocessed = true;
+                return log_error_errno(r, "udev has not processed the TPM2 device yet, not initializing NvPCR '%s'.", name);
         }
         if (r < 0) {
                 c->n_failed++;
@@ -625,8 +634,10 @@ static int setup_ek(void) {
         }
         if (r == -EOPNOTSUPP)
                 return EX_UNAVAILABLE; /* eg, no valid EK certificate. */
+        if (r == -EAGAIN)
+                return log_error_errno(r, "udev has not processed the TPM2 device yet, not setting up EK.");
         if (r < 0)
-                return r;
+                return log_error_errno(r, "Failed to set up EK: %m");
 
         return 0;
 }

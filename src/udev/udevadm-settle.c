@@ -15,6 +15,7 @@
 #include "alloc-util.h"
 #include "build.h"
 #include "bus-util.h"
+#include "device-util.h"
 #include "options.h"
 #include "path-util.h"
 #include "string-util.h"
@@ -199,10 +200,11 @@ int verb_settle_main(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         return r;
         } else {
                 /* For non-privileged users, at least check if udevd is running. */
-                if (access("/run/udev/control", F_OK) < 0)
-                        return log_error_errno(errno,
-                                               errno == ENOENT ? "systemd-udevd is not running." :
-                                                                 "Failed to check if /run/udev/control exists: %m");
+                r = udev_is_running();
+                if (r < 0)
+                        return log_error_errno(r, "Failed to check if /run/udev/control exists: %m");
+                if (r == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "systemd-udevd is not running.");
         }
 
         r = sd_event_default(&event);
