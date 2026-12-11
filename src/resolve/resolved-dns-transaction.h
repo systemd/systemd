@@ -156,7 +156,15 @@ int dns_transaction_stream_new(
 
 int dns_transaction_go(DnsTransaction *t);
 
-void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted);
+typedef enum DnsTransactionReplyResult {
+        DNS_TRANSACTION_REPLY_PROCESSED,
+        DNS_TRANSACTION_REPLY_RESTARTED,
+        _DNS_TRANSACTION_REPLY_RESULT_MAX,
+        _DNS_TRANSACTION_REPLY_RESULT_INVALID = -EINVAL,
+} DnsTransactionReplyResult;
+
+int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p);
+DnsTransactionReplyResult dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted);
 void dns_transaction_complete(DnsTransaction *t, DnsTransactionState state);
 
 void dns_transaction_notify(DnsTransaction *t, DnsTransaction *source);
