@@ -13,11 +13,14 @@ cryptenroll_wipe_and_check() (
 
 at_exit() {
     cryptsetup close "${VAR_IMAGE_NAME:-}" >/dev/null 2>&1 || :
+    systemd-cryptsetup detach test-recovery-key >/dev/null 2>&1 || :
+    systemd-cryptsetup detach test-plain >/dev/null 2>&1 || :
     if [[ -n "${VAR_LOOP:-}" ]]; then
         losetup --detach "$VAR_LOOP" || :
     fi
 
     rm -f "${IMAGE:-}" "${VL_IMAGE:-}" "${VAR_IMAGE:-}" /tmp/cryptenroll.out /tmp/password /etc/polkit-1/rules.d/cryptenroll-unpriv.rules
+    rm -rf "${RK_IMAGE:-}" "${RK_CREDS:-}"
 
     # Ignore if polkit doesn't exist
     systemctl try-reload-or-restart polkit.service || :
@@ -151,6 +154,55 @@ test "$RECOVERY_KEY" = "$RESULT_RECOVERY_KEY"
 
 # Ensure that the enrolled recovery key works
 echo -n "$RECOVERY_KEY" | cryptsetup open --type=luks2 --test-passphrase --key-file=- "$VL_IMAGE"
+
+# The recovery key also unlocks when typed without dashes or in upper case, in systemd-cryptsetup and in
+# systemd-cryptenroll. A copy of the image takes the slots the latter enrolls.
+RK_IMAGE="$(mktemp /tmp/systemd-cryptenroll-recovery-key-XXX.image)"
+cp --sparse=always "$VL_IMAGE" "$RK_IMAGE"
+RK_CREDS="$(mktemp -d)"
+OTHER_RECOVERY_KEY=$(varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.MakeRecoveryKey "{}" | jq -e -r '.recoveryKey')
+RECOVERY_KEY_UPPER="${RECOVERY_KEY^^}"
+for key in "${RECOVERY_KEY//-/}" "$RECOVERY_KEY_UPPER" "${RECOVERY_KEY_UPPER//-/}"; do
+    echo -n "$key" >"$RK_CREDS/cryptsetup.passphrase"
+    echo -n "$key" >"$RK_CREDS/cryptenroll.passphrase"
+    CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptsetup attach test-recovery-key "$RK_IMAGE" - tries=1
+    systemd-cryptsetup detach test-recovery-key
+    PASSWORD="$key" systemd-cryptenroll --recovery-key "$RK_IMAGE"
+    # The same through the password query, which reads the credential first
+    CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptenroll --recovery-key "$RK_IMAGE"
+done
+varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
+    "{\"node\":\"$RK_IMAGE\",\"mechanism\":\"recovery\",\"unlockPassword\":\"${RECOVERY_KEY//-/}\"}" | grep recoveryKey >/dev/null
+# A key that is not enrolled still fails, with or without its dashes
+for key in "$OTHER_RECOVERY_KEY" "${OTHER_RECOVERY_KEY//-/}"; do
+    echo -n "$key" >"$RK_CREDS/cryptsetup.passphrase"
+    echo -n "$key" >"$RK_CREDS/cryptenroll.passphrase"
+    (! CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptsetup attach test-recovery-key "$RK_IMAGE" - tries=1)
+    (! PASSWORD="$key" systemd-cryptenroll --recovery-key "$RK_IMAGE")
+    (! CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptenroll --recovery-key "$RK_IMAGE")
+done
+(! varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \
+    "{\"node\":\"$RK_IMAGE\",\"mechanism\":\"recovery\",\"unlockPassword\":\"${OTHER_RECOVERY_KEY//-/}\"}")
+# A passphrase that merely looks like a recovery key is still accepted as typed, after its formatted form
+# failed
+echo -n "${OTHER_RECOVERY_KEY^^}" >/tmp/rk-passphrase
+cryptsetup luksAddKey -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file=/tmp/password "$RK_IMAGE" /tmp/rk-passphrase
+cp /tmp/rk-passphrase "$RK_CREDS/cryptsetup.passphrase"
+CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptsetup attach test-recovery-key "$RK_IMAGE" - tries=1
+systemd-cryptsetup detach test-recovery-key
+PASSWORD="${OTHER_RECOVERY_KEY^^}" systemd-cryptenroll --recovery-key "$RK_IMAGE"
+rm -f /tmp/rk-passphrase
+# Plain mode does not verify the passphrase: one shaped like a recovery key is used as typed, never in
+# its formatted form
+plain_key() {
+    echo -n "$1" >"$RK_CREDS/cryptsetup.passphrase"
+    CREDENTIALS_DIRECTORY="$RK_CREDS" systemd-cryptsetup attach test-plain "$RK_IMAGE" - \
+        plain,cipher=aes-xts-plain64,size=512,hash=sha256,readonly
+    dmsetup table --showkeys test-plain | awk '{ print $5 }'
+    systemd-cryptsetup detach test-plain
+}
+[[ "$(plain_key "${OTHER_RECOVERY_KEY^^}")" != "$(plain_key "$OTHER_RECOVERY_KEY")" ]]
+rm -rf "$RK_IMAGE" "$RK_CREDS"
 
 # Fail to enroll a malformed recovery key, unlocking via key file (cf. systemd-cryptenroll --unlock-key-file= --recovery-key)
 (! varlinkctl call "$VL_ADDRESS" io.systemd.CryptEnroll.Enroll \

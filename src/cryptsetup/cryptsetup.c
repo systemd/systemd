@@ -41,6 +41,7 @@
 #include "plymouth-util.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "recovery-key.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -2530,17 +2531,50 @@ static int attach_luks_or_plain_or_bitlk_by_passphrase(
                 uint32_t flags,
                 bool pass_volume_key) {
 
+        bool recovery_key = false;
         int r;
 
         assert(cd);
         assert(name);
 
+        /* A recovery key is enrolled in its formatted form, but may be typed without dashes or in upper
+         * case. Only LUKS2 devices with a recovery key enrolled get the formatted form tried: plain mode
+         * does not verify the passphrase, and would map whatever it is given. */
+        if (!pass_volume_key) {
+                r = cryptsetup_has_token_type(cd, "systemd-recovery");
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0)
+                        log_debug_errno(r, "Failed to look for a recovery key token, ignoring: %m");
+                recovery_key = r > 0;
+        }
+
         r = -EINVAL;
         STRV_FOREACH(p, passwords) {
+                _cleanup_(erase_and_freep) char *mangled = NULL;
+
+                if (recovery_key) {
+                        /* -EINVAL: not a recovery key, probably a regular password */
+                        r = normalize_recovery_key(*p, &mangled);
+                        if (r == -ENOMEM)
+                                return log_oom();
+                }
+
                 if (pass_volume_key)
                         r = measured_crypt_activate_by_volume_key(cd, name, /* mechanism= */ NULL, /* keyslot= */ -1, *p, arg_key_size, flags);
-                else
-                        r = measured_crypt_activate_by_passphrase(cd, name, /* mechanism= */ NULL, arg_key_slot, *p, strlen(*p), flags);
+                else {
+                        /* Try the formatted form first, as every failed attempt runs the full PBKDF of
+                         * each passphrase keyslot. */
+                        r = -EPERM;
+                        if (mangled && !streq(*p, mangled))
+                                r = measured_crypt_activate_by_passphrase(
+                                                cd, name, /* mechanism= */ NULL, arg_key_slot,
+                                                mangled, strlen(mangled), flags);
+                        if (r == -EPERM)
+                                r = measured_crypt_activate_by_passphrase(
+                                                cd, name, /* mechanism= */ NULL, arg_key_slot,
+                                                *p, strlen(*p), flags);
+                }
                 if (r >= 0)
                         break;
         }
