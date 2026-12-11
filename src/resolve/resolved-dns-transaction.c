@@ -533,12 +533,20 @@ static void dns_transaction_retry(DnsTransaction *t, bool next_server) {
                 dns_transaction_complete_errno(t, r);
 }
 
+static bool dns_transaction_has_more_servers(DnsTransaction *t) {
+        assert(t);
+
+        return t->n_picked_servers < dns_scope_get_n_active_dns_servers(
+                        t->scope,
+                        t->server ? t->server->type : _DNS_SERVER_TYPE_INVALID);
+}
+
 static bool dns_transaction_limited_retry(DnsTransaction *t) {
         assert(t);
 
         /* If we haven't tried all different servers yet, let's try again with a different server */
 
-        if (t->n_picked_servers >= dns_scope_get_n_dns_servers(t->scope))
+        if (!dns_transaction_has_more_servers(t))
                 return false;
 
         dns_transaction_retry(t, /* next_server= */ true);
@@ -595,8 +603,14 @@ static void on_transaction_stream_error(DnsTransaction *t, int error) {
                 dns_transaction_complete_errno(t, error);
 }
 
-static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
-        bool encrypted;
+static void dns_transaction_process_reply_internal(
+                DnsTransaction *t,
+                DnsPacket *p,
+                bool encrypted,
+                bool *ret_retried);
+
+int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
+        bool encrypted, retried = false;
 
         assert(t);
         assert(s);
@@ -615,13 +629,14 @@ static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, Dns
         dns_scope_check_conflicts(t->scope, p);
 
         t->block_gc++;
-        dns_transaction_process_reply(t, p, encrypted);
+        dns_transaction_process_reply_internal(t, p, encrypted, &retried);
         t->block_gc--;
 
-        /* If the response wasn't useful, then complete the transition
+        /* If the response wasn't useful, then complete the transaction
          * now. After all, we are the worst feature set now with TCP
-         * sockets, and there's really no point in retrying. */
-        if (t->state == DNS_TRANSACTION_PENDING)
+         * sockets, and there's really no point in retrying (except when
+         * retrying another server after a DNSSEC EDE). */
+        if (t->state == DNS_TRANSACTION_PENDING && !retried)
                 dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
         else
                 dns_transaction_gc(t);
@@ -1076,7 +1091,11 @@ static int dns_transaction_fix_rcode(DnsTransaction *t) {
         return 0;
 }
 
-void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted) {
+static void dns_transaction_process_reply_internal(
+                DnsTransaction *t,
+                DnsPacket *p,
+                bool encrypted,
+                bool *ret_retried) {
         bool retry_with_tcp = false;
         int r;
 
@@ -1084,6 +1103,9 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
         assert(p);
         assert(t->scope);
         assert(t->scope->manager);
+
+        if (ret_retried)
+                *ret_retried = false;
 
         if (t->state != DNS_TRANSACTION_PENDING)
                 return;
@@ -1264,9 +1286,22 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
                         if (t->answer_ede_rcode >= 0 && dns_packet_rcode(p) == DNS_RCODE_SERVFAIL) {
-                                /* These codes are related to DNSSEC configuration errors. If accurate,
-                                 * this is the domain operator's problem, and retrying won't help. */
+                                /* These codes are related to DNSSEC configuration errors, though an upstream
+                                 * resolver may serve a stale cached failure (RFC 9520). Try another server at
+                                 * the same feature level before failing the lookup. */
                                 if (dns_ede_rcode_is_dnssec(t->answer_ede_rcode)) {
+                                        if (dns_transaction_has_more_servers(t)) {
+                                                log_debug("Server returned error: %s (%s%s%s), trying next server.",
+                                                          FORMAT_DNS_RCODE(dns_packet_rcode(p)),
+                                                          FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
+                                                          isempty(t->answer_ede_msg) ? "" : ": ",
+                                                          strempty(t->answer_ede_msg));
+                                                dns_transaction_retry(t, /* next_server= */ true);
+                                                if (ret_retried)
+                                                        *ret_retried = true;
+                                                return;
+                                        }
+
                                         log_debug("Server returned error: %s (%s%s%s). Lookup failed.",
                                                   FORMAT_DNS_RCODE(dns_packet_rcode(p)),
                                                   FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
@@ -1458,6 +1493,10 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
 fail:
         dns_transaction_complete_errno(t, r);
+}
+
+void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted) {
+        dns_transaction_process_reply_internal(t, p, encrypted, /* ret_retried= */ NULL);
 }
 
 static int on_dns_packet(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
