@@ -185,7 +185,8 @@
     userdata pointer of the server object they are restored into (and not the one of the server object
     they were serialized from). Restored connections with buffered input are processed once
     the event loop runs. Ownership of the file descriptors is handled the same way as for
-    <function>sd_varlink_deserialize()</function>.</para>
+    <function>sd_varlink_deserialize()</function>. If the server closes incoming file descriptors
+    asynchronously, closing the serialized copies may likewise complete asynchronously.</para>
 
     <para>Restored connections with a pending method call are put in a table of unclaimed connections,
     keyed by their identifier. If two such connections share the same identifier (which is only possible

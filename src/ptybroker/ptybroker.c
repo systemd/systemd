@@ -1677,6 +1677,8 @@ static int manager_startup(Manager *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate Varlink server: %m");
 
+        varlink_server_set_close_async(m->varlink_server, /* close_async= */ true);
+
         r = sd_varlink_server_add_interface_many(
                         m->varlink_server,
                         &vl_interface_io_systemd_PTYBroker,

@@ -11,6 +11,7 @@
 #include "sd-varlink.h"
 
 #include "alloc-util.h"
+#include "async.h"
 #include "devnum-util.h"
 #include "env-util.h"
 #include "errno-list.h"
@@ -3679,6 +3680,13 @@ static int varlink_server_acquire_peer_ucred(
         return 1;
 }
 
+void varlink_server_set_close_async(sd_varlink_server *server, bool close_async) {
+        assert(server);
+        assert(!server->connections);
+
+        server->close_async = close_async;
+}
+
 static int varlink_server_link_connection(sd_varlink_server *server, sd_varlink *v, const struct ucred *ucred) {
         int r;
 
@@ -3699,6 +3707,7 @@ static int varlink_server_link_connection(sd_varlink_server *server, sd_varlink 
          * reference on the connection is left dangling. It will be dropped when the connection is closed,
          * which happens in varlink_close(), including in the event loop quit callback. */
         v->server = sd_varlink_server_ref(server);
+        v->stream.close_async = server->close_async;
         sd_varlink_ref(v);
         LIST_PREPEND(connections, server->connections, v);
 
@@ -4957,6 +4966,7 @@ static int varlink_deserialize_json(
         if (r < 0)
                 return r;
 
+        v->stream.close_async = server && server->close_async;
         r = json_stream_deserialize(&v->stream, j, fds, n_fds);
         if (r < 0)
                 return log_debug_errno(r, "Failed to restore varlink transport state from serialization: %m");
@@ -5017,7 +5027,7 @@ _public_ int sd_varlink_server_serialize(sd_varlink_server *s, void **ret_data, 
         assert_return(ret_fds, -EINVAL);
         assert_return(ret_n_fds, -EINVAL);
 
-        CLEANUP_ARRAY(fds, n_fds, close_many_and_free);
+        CLEANUP_ARRAY(fds, n_fds, s->close_async ? asynchronous_close_many_and_free : close_many_and_free);
 
         /* Serializes all connections of the server. Listening sockets are not covered. */
 
@@ -5238,8 +5248,13 @@ _public_ int sd_varlink_server_deserialize(sd_varlink_server *s, const void *dat
                 n_adopted++;
         }
 
-        /* All fds we needed have been duplicated, the passed fds are consumed on success */
-        close_many_unset(fds, n_fds);
+        /* The snapshot can contain peer-supplied fds. Consume the originals only after all connections
+         * have been restored, with the same close policy as for newly received descriptors. */
+        if (s->close_async)
+                FOREACH_ARRAY(fd, fds, n_fds)
+                        *fd = asynchronous_close(*fd);
+        else
+                close_many_unset(fds, n_fds);
         return 0;
 
 fail:

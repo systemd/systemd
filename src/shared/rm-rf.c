@@ -13,7 +13,9 @@
 #include "log.h"
 #include "mountpoint-util.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "rm-rf.h"
+#include "signal-util.h"
 #include "stat-util.h"
 #include "string-util.h"
 
@@ -543,6 +545,35 @@ int rm_rf_child(int fd, const char *name, RemoveFlags flags) {
                 return -EINVAL;
 
         return rm_rf_inner_child(fd, name, /* is_dir= */ -1, flags, /* root_dev= */ NULL, /* allow_recursion= */ true);
+}
+
+int asynchronous_rm_rf(const char *p, RemoveFlags flags) {
+        int r;
+
+        assert(p);
+
+        /* Forks off a child that destroys the specified path. This will be best effort only, i.e. the child
+         * will attempt to do its thing, but we won't wait for it or check its success. */
+
+        r = pidref_safe_fork("(sd-rmrf)", FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DETACH, /* ret= */ NULL);
+        if (r != 0)
+                return r;
+
+        /* Child */
+
+        /* Let's block SIGTERM here, to grant the operation more time on e.g. final killing spree
+         * during shutdown. If this gets stalled pid1 would eventually send SIGKILL to us. */
+        BLOCK_SIGNALS(SIGTERM);
+
+        r = rm_rf(p, flags);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to rm-rf '%s', ignoring: %m", p);
+                _exit(EXIT_FAILURE); /* This is a detached process, hence no one really cares, but who knows
+                                      * maybe it's good for debugging/tracing to return an exit code
+                                      * indicative of our failure here. */
+        }
+
+        _exit(EXIT_SUCCESS);
 }
 
 const char* rm_rf_safe(const char *p) {

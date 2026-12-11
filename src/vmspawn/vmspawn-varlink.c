@@ -485,6 +485,8 @@ int vmspawn_varlink_setup(
         if (r < 0)
                 return log_error_errno(r, "Failed to create varlink server: %m");
 
+        varlink_server_set_close_async(ctx->varlink_server, /* close_async= */ true);
+
         r = sd_varlink_server_add_interface_many(
                         ctx->varlink_server,
                         &vl_interface_io_systemd_MachineInstance,

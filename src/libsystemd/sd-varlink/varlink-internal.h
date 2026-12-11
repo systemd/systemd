@@ -161,6 +161,7 @@ struct VarlinkServerSocket {
 typedef struct sd_varlink_server {
         unsigned n_ref;
         sd_varlink_server_flags_t flags;
+        bool close_async;
 
         LIST_HEAD(VarlinkServerSocket, sockets);
 

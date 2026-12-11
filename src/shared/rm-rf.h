@@ -30,6 +30,7 @@ int rm_rf_at(int dir_fd, const char *path, RemoveFlags flags);
 static inline int rm_rf(const char *path, RemoveFlags flags) {
         return rm_rf_at(AT_FDCWD, path, flags);
 }
+int asynchronous_rm_rf(const char *p, RemoveFlags flags);
 
 /* Useful for using with _cleanup_(), destroys a directory on a temporary file system. */
 const char* rm_rf_safe(const char *p);

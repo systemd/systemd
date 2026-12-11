@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "sd-event.h"
@@ -16,6 +17,7 @@
 #include "dirent-util.h"
 #include "fd-util.h"
 #include "io-util.h"
+#include "iovec-util.h"
 #include "json-util.h"
 #include "memfd-util.h"
 #include "path-util.h"
@@ -2968,6 +2970,8 @@ static int method_serialize_hang(sd_varlink *link, sd_json_variant *parameters, 
 }
 
 static int method_serialize_ping(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        int fd = ASSERT_OK(sd_varlink_peek_fd(link, 0));
+        ASSERT_OK(loop_write(fd, "pong", STRLEN("pong")));
         return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_BOOLEAN("pong", true));
 }
 
@@ -3056,7 +3060,7 @@ static bool counter_reached(void *userdata) {
 static sd_varlink_server* make_serialize_server(sd_event *e) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
 
-        ASSERT_OK(sd_varlink_server_new(&s, SD_VARLINK_SERVER_ALLOW_FD_PASSING_OUTPUT));
+        ASSERT_OK(sd_varlink_server_new(&s, SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT|SD_VARLINK_SERVER_ALLOW_FD_PASSING_OUTPUT));
         ASSERT_OK(sd_varlink_server_attach_event(s, e, /* priority= */ 0));
         ASSERT_OK(sd_varlink_server_bind_method_many(
                                   s,
@@ -3078,6 +3082,7 @@ TEST(serialize_server) {
         serialize_stream_done = false;
 
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = make_serialize_server(e);
+        varlink_server_set_close_async(s, /* close_async= */ true);
 
         /* Connection 1: a streaming method call, kept across serialization */
         int stream_fds[2];
@@ -3114,11 +3119,15 @@ TEST(serialize_server) {
         run_until(e, stream_started, /* userdata= */ NULL);
         run_until(e, hang_started, /* userdata= */ NULL);
 
-        /* Let the server read a partial request into its input buffer */
-        static const char partial[] = "{\"method\":\"io.test.Ping\",";
-        ASSERT_OK(loop_write(raw_fd, partial, strlen(partial)));
+        /* Reload after the descriptor arrived, but before its request is complete. */
+        _cleanup_close_pair_ int pending[2] = EBADF_PAIR;
+        ASSERT_OK_ERRNO(pipe2(pending, O_NONBLOCK|O_CLOEXEC));
+        struct iovec partial = IOVEC_MAKE_STRING("{\"method\":\"io.test.Ping\",");
+        ASSERT_OK(send_one_fd_iov(raw_fd, pending[1], &partial, 1, /* flags= */ 0));
+        pending[1] = safe_close(pending[1]);
         while (ASSERT_OK(fd_wait_for_event(raw_fds[0], POLLIN, /* timeout= */ 0)) > 0)
                 ASSERT_OK(sd_event_run(e, 100 * USEC_PER_MSEC));
+        ASSERT_EQ(sd_varlink_get_n_fds(raw_server_link), 1);
 
         /* Queue more output on the stream, without letting the event loop write it out. The second
          * notification carries an fd. */
@@ -3143,6 +3152,7 @@ TEST(serialize_server) {
         CLEANUP_ARRAY(fds, n_fds, close_many_and_free);
         ASSERT_OK(sd_varlink_server_serialize(s, &data, &size, &fds, &n_fds));
         ASSERT_GT(n_fds, 0U);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
         ASSERT_FALSE(sd_varlink_is_connected(serialize_hang_link));
         serialize_hang_link = sd_varlink_unref(serialize_hang_link);
 
@@ -3157,6 +3167,7 @@ TEST(serialize_server) {
         run_until(e, counter_reached, &hang_disconnected);
 
         s = make_serialize_server(e);
+        varlink_server_set_close_async(s, /* close_async= */ true);
         ASSERT_OK(sd_varlink_server_deserialize(s, data, size, fds, n_fds));
         ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
 
@@ -3199,6 +3210,57 @@ TEST(serialize_server) {
                 n += k;
         }
         ASSERT_NOT_NULL(strstr(buf, "\"pong\":true"));
+        test_fd(pending[0], "pong", STRLEN("pong"));
+        ASSERT_OK_EQ(fd_wait_for_event(pending[0], POLLHUP, 5 * USEC_PER_SEC), POLLHUP);
+}
+
+TEST(deserialize_server_close_async) {
+        static const char state[] = "{\"connections\":[{\"state\":\"idle_server\",\"inputFd\":0,"
+                                    "\"outputFd\":0,\"inputBuffer\":\"ew==\",\"inputFds\":[1,2]}]}";
+
+        FOREACH_ELEMENT(truncated, ((const bool[]) { false, true })) {
+                if (ASSERT_OK(pidref_safe_fork(
+                                "(test-close)", FORK_WAIT|FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_LOG,
+                                /* ret= */ NULL)) > 0)
+                        continue;
+
+                /* As a subreaper without other children, we can observe the close helper without a
+                 * filesystem that blocks close() or a timing-dependent check on an fd number. */
+                ASSERT_OK(make_reaper_process(true));
+
+                _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+                ASSERT_OK(sd_varlink_server_new(&s, SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT));
+                varlink_server_set_close_async(s, /* close_async= */ true);
+
+                _cleanup_close_pair_ int sockets[2] = EBADF_PAIR;
+                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, sockets));
+                int fds[] = { TAKE_FD(sockets[0]), -EBADF, -EBADF };
+                ASSERT_OK_ERRNO(pipe2(fds + 1, O_CLOEXEC));
+
+                size_t n = *truncated ? ELEMENTSOF(fds) - 1 : ELEMENTSOF(fds);
+                int r = sd_varlink_server_deserialize(s, state, strlen(state), fds, n);
+                if (*truncated)
+                        ASSERT_ERROR(r, EBADF);
+                else
+                        ASSERT_OK(r);
+
+                siginfo_t si;
+                ASSERT_OK_ERRNO(waitid(P_ALL, 0, &si, WEXITED));
+                do {
+                        ASSERT_EQ(si.si_code, CLD_EXITED);
+                        ASSERT_EQ(si.si_status, EXIT_SUCCESS);
+                } while (waitid(P_ALL, 0, &si, WEXITED) >= 0);
+                ASSERT_EQ(errno, ECHILD);
+
+                /* On failure only the partial copy was closed; on success all originals were consumed. */
+                FOREACH_ARRAY(fd, fds, n)
+                        if (*truncated)
+                                ASSERT_OK_ERRNO(fcntl(*fd, F_GETFD));
+                        else
+                                ASSERT_EQ(*fd, -EBADF);
+
+                _exit(EXIT_SUCCESS);
+        }
 }
 
 static bool stream_seen_reached(void *userdata) {
