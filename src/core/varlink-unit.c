@@ -20,6 +20,7 @@
 #include "pidref.h"
 #include "scope.h"
 #include "selinux-access.h"
+#include "selinux-util.h"
 #include "service.h"
 #include "set.h"
 #include "strv.h"
@@ -526,8 +527,9 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         };
 
         Manager *manager = ASSERT_PTR(userdata);
-         _cleanup_(unit_lookup_parameters_done) UnitLookupParameters p = {
-                 .pidref = PIDREF_NULL,
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *selinux_context = NULL;
+        _cleanup_(unit_lookup_parameters_done) UnitLookupParameters p = {
+                .pidref = PIDREF_NULL,
         };
         Unit *unit;
         const char *k;
@@ -553,14 +555,23 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         if (r < 0)
                 return r;
 
+        r = mac_selinux_access_check_varlink_context_init(link, &selinux_context);
+        if (r < 0) {
+                r = log_selinux_enforcing_errno(r, "Failed to initialize SELinux context: %m");
+                if (r < 0)
+                        return r;
+        }
+
         HASHMAP_FOREACH_KEY(unit, k, manager->units) {
                 /* ignore aliases */
                 if (k != unit->id)
                         continue;
 
-                r = mac_selinux_unit_access_check_varlink(unit, link, "status");
-                if (r < 0)
-                        continue; /* silently skip units the caller is not allowed to see */
+                if (selinux_context) {
+                        r = mac_selinux_unit_access_check_varlink_full(selinux_context, unit, "status");
+                        if (r < 0)
+                                continue; /* silently skip units the caller is not allowed to see */
+                }
 
                 r = list_unit_one(link, unit);
                 if (r < 0)
@@ -1276,6 +1287,7 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
                 .notify_job_changes = -1,
                 .notify_unit_changes = -1,
         };
+        _cleanup_(mac_selinux_access_check_context_freep) MacSelinuxAccessCheckContext *selinux_context = NULL;
         _cleanup_(sd_bus_error_free) sd_bus_error bus_error = SD_BUS_ERROR_NULL;
         Manager *manager = ASSERT_PTR(userdata);
         int r;
@@ -1322,6 +1334,13 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
                         return r;
         }
 
+        r = mac_selinux_access_check_varlink_context_init(link, &selinux_context);
+        if (r < 0) {
+                r = log_selinux_enforcing_errno(r, "Failed to initialize SELinux context: %m");
+                if (r < 0)
+                        return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+        }
+
         Unit *first = NULL;
         STRV_FOREACH(name, p.names) {
                 Unit *u;
@@ -1330,9 +1349,11 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
                 if (r < 0)
                         return r;
 
-                r = mac_selinux_unit_access_check_varlink(u, link, job_type_to_access_method(p.job_type));
-                if (r < 0)
-                        return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+                if (selinux_context) {
+                        r = mac_selinux_unit_access_check_varlink_full(selinux_context, u, job_type_to_access_method(p.job_type));
+                        if (r < 0)
+                                return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+                }
 
                 /* Reject an occupied unit subscription before enqueuing jobs. */
                 if (p.notify_unit_changes > 0 && u->varlink_unit_change)
