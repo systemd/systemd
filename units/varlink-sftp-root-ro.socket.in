@@ -16,6 +16,7 @@ ConditionPathExists={{SFTP_SERVER}}
 ListenStream=/run/systemd/io.systemd.Sftp.RootReadOnly
 Symlinks=/run/varlink/registry/io.systemd.Sftp.RootReadOnly
 SocketMode=0666
+AcceptFileDescriptors=no
 RemoveOnStop=yes
 XAttrEntryPoint=user.varlink=entrypoint
 XAttrListen=user.varlink=listen

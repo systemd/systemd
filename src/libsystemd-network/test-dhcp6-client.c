@@ -19,6 +19,7 @@
 #include "fd-util.h"
 #include "in-addr-util.h"
 #include "memory-util.h"
+#include "socket-util.h"
 #include "strv.h"
 #include "tests.h"
 #include "time-util.h"
@@ -1231,7 +1232,7 @@ int dhcp6_network_bind_udp_socket(int ifindex, const struct in6_addr *a) {
         ASSERT_NOT_NULL(a);
         ASSERT_TRUE(in6_addr_equal(a, &local_address));
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd));
         return TAKE_FD(test_fd[0]);
 }
 

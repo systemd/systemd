@@ -514,19 +514,19 @@ static int pid_notify_with_fds_internal(
 
         /* At the time of writing QEMU does not yet support AF_VSOCK + SOCK_DGRAM and returns
          * ENODEV. Fallback to SOCK_SEQPACKET in that case. */
-        fd = socket(address.sockaddr.sa.sa_family, type|SOCK_CLOEXEC, 0);
+        fd = xsocket(address.sockaddr.sa.sa_family, type, /* protocol= */ 0);
         if (fd < 0) {
-                if (!(ERRNO_IS_NOT_SUPPORTED(errno) || errno == ENODEV) || address.sockaddr.sa.sa_family != AF_VSOCK || address.type > 0)
-                        return log_debug_errno(errno, "Failed to open %s notify socket to '%s': %m", socket_address_type_to_string(type), e);
+                if (!(ERRNO_IS_NEG_NOT_SUPPORTED(fd) || fd == -ENODEV) || address.sockaddr.sa.sa_family != AF_VSOCK || address.type > 0)
+                        return log_debug_errno(fd, "Failed to open %s notify socket to '%s': %m", socket_address_type_to_string(type), e);
 
                 type = SOCK_SEQPACKET;
-                fd = socket(address.sockaddr.sa.sa_family, type|SOCK_CLOEXEC, 0);
-                if (fd < 0 && ERRNO_IS_NOT_SUPPORTED(errno)) {
+                fd = xsocket(address.sockaddr.sa.sa_family, type, /* protocol= */ 0);
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(fd)) {
                         type = SOCK_STREAM;
-                        fd = socket(address.sockaddr.sa.sa_family, type|SOCK_CLOEXEC, 0);
+                        fd = xsocket(address.sockaddr.sa.sa_family, type, /* protocol= */ 0);
                 }
                 if (fd < 0)
-                        return log_debug_errno(errno, "Failed to open %s socket to '%s': %m", socket_address_type_to_string(type), e);
+                        return log_debug_errno(fd, "Failed to open %s socket to '%s': %m", socket_address_type_to_string(type), e);
         }
 
         if (address.sockaddr.sa.sa_family == AF_VSOCK) {
