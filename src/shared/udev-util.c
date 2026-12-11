@@ -426,6 +426,14 @@ int udev_queue_is_empty(void) {
                 (errno == ENOENT ? true : -errno) : false;
 }
 
+int udev_is_running(void) {
+        /* Unlike udev_available(), which tells whether systemd-udevd is supposed to run at all, this checks
+         * whether it is running or can be socket activated right now, i.e. whether its control socket
+         * exists. This also works in services with a read-only /sys, where udev_available() is false. */
+        return access("/run/udev/control", F_OK) < 0 ?
+                (errno == ENOENT ? false : -errno) : true;
+}
+
 static int cached_udev_availability = -1;
 
 void reset_cached_udev_availability(void) {

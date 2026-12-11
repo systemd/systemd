@@ -20,6 +20,7 @@ size_t udev_replace_whitespace(const char *str, char *to, size_t len);
 size_t udev_replace_chars(char *str, const char *allow);
 
 int udev_queue_is_empty(void);
+int udev_is_running(void);
 
 void reset_cached_udev_availability(void);
 bool udev_available(void);
