@@ -20,6 +20,7 @@
 #include "networkd-nexthop.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
+#include "networkd-route-metric.h"
 #include "networkd-route-util.h"
 #include "ordered-set.h"
 #include "parse-util.h"
@@ -2050,6 +2051,10 @@ int route_section_verify(Route *route) {
         assert(route->lifetime_usec == USEC_INFINITY);
 
         r = route_section_verify_nexthops(route);
+        if (r < 0)
+                return r;
+
+        r = route_section_verify_metric(route);
         if (r < 0)
                 return r;
 
