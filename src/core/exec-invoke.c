@@ -3776,7 +3776,7 @@ static int setup_exec_directory(
                 if (params->runtime_scope != RUNTIME_SCOPE_SYSTEM)
                         continue;
 
-                int idmapping_supported = is_idmapping_supported(target_dir);
+                int idmapping_supported = is_idmapping_supported_at(AT_FDCWD, target_dir);
                 if (idmapping_supported < 0) {
                         r = log_debug_errno(idmapping_supported, "Unable to determine if ID mapping is supported on mount '%s': %m", target_dir);
                         goto fail;

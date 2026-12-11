@@ -111,6 +111,6 @@ int namespace_open_by_id(uint64_t ns_id);
 
 int process_is_owned_by_uid(const PidRef *pidref, uid_t uid);
 
-int is_idmapping_supported(const char *path);
+int is_idmapping_supported_at(int parent_fd, const char *path);
 
 int netns_acquire(void);
