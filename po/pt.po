@@ -7,7 +7,7 @@
 msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 13:11+0000\n"
+"POT-Creation-Date: 2026-12-09 22:23+0000\n"
 "PO-Revision-Date: 2026-08-02 00:16+0000\n"
 "Last-Translator: Tiago Rocha Cunha <tiagocunha.me@gmail.com>\n"
 "Language-Team: Portuguese <https://translate.fedoraproject.org/projects/"
@@ -442,10 +442,20 @@ msgid "Authentication is required to download a disk image."
 msgstr "É necessária autenticação para descarregar uma imagem de disco."
 
 #: src/import/org.freedesktop.import1.policy:52
+msgid "Download a disk image to a custom directory"
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:53
+msgid ""
+"Authentication is required to download a disk image to the directory $"
+"(image_root)."
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
 msgstr "Cancelar transferência de uma imagem de disco"
 
-#: src/import/org.freedesktop.import1.policy:53
+#: src/import/org.freedesktop.import1.policy:63
 msgid ""
 "Authentication is required to cancel the ongoing transfer of a disk image."
 msgstr ""
