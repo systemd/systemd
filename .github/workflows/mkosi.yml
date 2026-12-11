@@ -213,7 +213,18 @@ jobs:
       - name: Prepare shim integration
         run: |
           if [ "${{ matrix.shim || 0 }}" = 1 ]; then
+            # Dedicated key pair for the MOK scenario in TEST-86-MULTI-PROFILE-UKI, where the
+            # guest signs its test addon with it. It is enrolled in the MOK list below only
+            # (the image's genkey certificate is enrolled in the database below), so loading the
+            # addon depends solely on the MOK list. RSA, as vendor shims reject ECDSA MOK
+            # certificates.
+            mkdir -p mkosi/mkosi.local/mok-keys
+            openssl genrsa -out mkosi/mkosi.local/mok-keys/mok.key 2048
+            openssl req -new -x509 -key mkosi/mkosi.local/mok-keys/mok.key \
+                -subj '/CN=mok' -days 3650 -out mkosi/mkosi.local/mok-keys/mok.crt
             { printf '[Content]\nPackages=shim-signed\nShimBootloader=signed\n'; \
+              printf 'ExtraTrees=mkosi.local/mok-keys/mok.crt:/usr/lib/systemd/tests/testdata/mok-keys/mok.crt\n'; \
+              printf 'ExtraTrees=mkosi.local/mok-keys/mok.key:/usr/lib/systemd/tests/testdata/mok-keys/mok.key\n'; \
               printf '[Runtime]\nFirmware=uefi-secure-boot\nFirmwareVariables=%%O/ovmf_vars_shim.fd\n'; } \
               >>mkosi/mkosi.local.conf
 
@@ -222,7 +233,8 @@ jobs:
               virt-fw-vars \
               --secure-boot \
               --enroll-cert mkosi/mkosi.crt \
-              --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 mkosi/mkosi.crt \
+              --add-db cfca0485-0557-4c01-ae03-25e73822739f mkosi/mkosi.crt \
+              --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 mkosi/mkosi.local/mok-keys/mok.crt \
               --input /usr/share/OVMF/OVMF_VARS_4M.fd \
               --output build/mkosi.output/ovmf_vars_shim.fd
           fi
