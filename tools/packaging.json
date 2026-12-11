@@ -20,9 +20,9 @@
     "commit": "417b671b173ea6271c00a3c605215b5f68795a3a"
   },
   "nura": {
-    "url": "https://gitlab.postmarketos.org/postmarketOS/pmaports",
+    "url": "https://gitlab.nura.eco/nura/pmaports",
     "branch": "main",
-    "commit": "48c5e3bcef63db9313f2663644622f92d10aae44"
+    "commit": "9758632276a494f2d0fab5d49a8f2c8dd7351d0b"
   },
   "opensuse": {
     "url": "https://github.com/bmwiedemann/openSUSE",
