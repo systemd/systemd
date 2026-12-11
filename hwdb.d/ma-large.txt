@@ -8951,12 +8951,6 @@ D44F68     (base 16)		Eidetic Communications Inc
 				Calgary  Alberta  T2L2K7
 				CA
 
-34-0F-66   (hex)		Web Sensing LLC
-340F66     (base 16)		Web Sensing LLC
-				P.O. Box 692
-				Hanover  NH  03755
-				US
-
 00-22-72   (hex)		American Micro-Fuel Device Corp.
 002272     (base 16)		American Micro-Fuel Device Corp.
 				2181 Buchanan Loop
@@ -49022,24 +49016,6 @@ A88646     (base 16)		AltoBeam Inc.
 				Beijing  Beijing  100083
 				CN
 
-B4-47-35   (hex)		Espressif Inc.
-B44735     (base 16)		Espressif Inc.
-				Vistra Corporate Services Centre, Wickhams Cay II
-				Road Town  Tortola  VG1110
-				VG
-
-AC-0E-AB   (hex)		Espressif Inc.
-AC0EAB     (base 16)		Espressif Inc.
-				Vistra Corporate Services Centre, Wickhams Cay II
-				Road Town  Tortola  VG1110
-				VG
-
-68-77-46   (hex)		HANSHOW TECHNOLOGY CO.,LTD.
-687746     (base 16)		HANSHOW TECHNOLOGY CO.,LTD.
-				The 1st Floor Podium and Floor 4 of Building 1, Floor 7 of Building 5, JiaxingPhotovoltaic Technology Innovation Park, No.1288, Kanghe Road, Xiuzhou District,Jiaxing City, Zhejiang Prov,P.R.China
-				JIAXING    314000
-				CN
-
 E8-63-01   (hex)		SHEN ZHEN TENDA TECHNOLOGY CO.,LTD
 E86301     (base 16)		SHEN ZHEN TENDA TECHNOLOGY CO.,LTD
 				6-8 Floor, Tower E3, No. 1001, Zhongshanyuan Road, Nanshan District, Shenzhen,China
@@ -49064,11 +49040,101 @@ D49B0C     (base 16)		Huawei Device Co., Ltd.
 				San Jose  CA  95002
 				US
 
+B4-47-35   (hex)		Espressif Inc.
+B44735     (base 16)		Espressif Inc.
+				Vistra Corporate Services Centre, Wickhams Cay II
+				Road Town  Tortola  VG1110
+				VG
+
+AC-0E-AB   (hex)		Espressif Inc.
+AC0EAB     (base 16)		Espressif Inc.
+				Vistra Corporate Services Centre, Wickhams Cay II
+				Road Town  Tortola  VG1110
+				VG
+
+68-77-46   (hex)		HANSHOW TECHNOLOGY CO.,LTD.
+687746     (base 16)		HANSHOW TECHNOLOGY CO.,LTD.
+				The 1st Floor Podium and Floor 4 of Building 1, Floor 7 of Building 5, JiaxingPhotovoltaic Technology Innovation Park, No.1288, Kanghe Road, Xiuzhou District,Jiaxing City, Zhejiang Prov,P.R.China
+				JIAXING    314000
+				CN
+
+84-54-FD   (hex)		Accton Technology Corporation USA
+8454FD     (base 16)		Accton Technology Corporation USA
+				20 Mason
+				Irvine  CA  92618
+				US
+
+40-12-33   (hex)		ZHEJIANG DAHUA TECHNOLOGYCO.,LTD
+401233     (base 16)		ZHEJIANG DAHUA TECHNOLOGYCO.,LTD
+				1st Floor, Building 1, No. 1399, Binxing Road, Changhe Street, Binjiang District
+				Hangzhou City  Zhejiang Province  311200
+				CN
+
 18-E4-F3   (hex)		Cisco Meraki
 18E4F3     (base 16)		Cisco Meraki
 				500 Terry A. Francois Blvd
 				San Francisco    94158
 				US
+
+24-4B-56   (hex)		BroadLink (Hangzhou) Technology Co., Ltd.
+244B56     (base 16)		BroadLink (Hangzhou) Technology Co., Ltd.
+				Building C, 57 Jiang'er Road, Binjiang District, Hangzhou
+				Hangzhou  ZheJiang  310051
+				CN
+
+34-0F-66   (hex)		TigerByte Cyber Inc. 
+340F66     (base 16)		TigerByte Cyber Inc. 
+				P.O. Box 692
+				Hanover  NH  03755
+				US
+
+B0-4C-26   (hex)		Annapurna labs
+B04C26     (base 16)		Annapurna labs
+				Matam Scientific Industries Center,   Building 8.2
+				Mail box 15123  Haifa  3508409
+				IL
+
+90-2F-46   (hex)		Zyxel Communications Corporation
+902F46     (base 16)		Zyxel Communications Corporation
+				No. 6 Innovation Road II, Science Park
+				Hsichu  Taiwan  300
+				TW
+
+54-C7-1E   (hex)		Xiaomi Communications Co Ltd
+54C71E     (base 16)		Xiaomi Communications Co Ltd
+				#019, 9th Floor, Building 6, 33 Xi'erqi Middle Road
+				Beijing  Haidian District  100085
+				CN
+
+A8-03-CC   (hex)		Samsung Electronics Co.,Ltd
+A803CC     (base 16)		Samsung Electronics Co.,Ltd
+				129, Samsung-ro, Youngtongl-Gu
+				Suwon  Gyeonggi-Do  16677
+				KR
+
+98-C4-00   (hex)		Cisco Systems, Inc
+98C400     (base 16)		Cisco Systems, Inc
+				80 West Tasman Drive
+				San Jose   CA  94568
+				US
+
+64-AF-ED   (hex)		StorMagic Ltd
+64AFED     (base 16)		StorMagic Ltd
+				The Quadrant, 2430/2440, Aztec West
+				Bristol    BS32 4AQ
+				GB
+
+44-58-E4   (hex)		Motorola Mobility LLC, a Lenovo Company
+4458E4     (base 16)		Motorola Mobility LLC, a Lenovo Company
+				222 West Merchandise Mart Plaza
+				Chicago  IL  60654
+				US
+
+D4-33-C4   (hex)		Earda Technologies co Ltd
+D433C4     (base 16)		Earda Technologies co Ltd
+				Block A,Lianfeng Creative Park, #2 Jisheng Rd., Nansha District
+				Guangzhou  Guangdong  511455
+				CN
 
 00-74-9C   (hex)		Ruijie Networks Co.,LTD
 00749C     (base 16)		Ruijie Networks Co.,LTD
@@ -85124,12 +85190,6 @@ CC0080     (base 16)		BETTINI SRL
 				NORCROSS  GA  30093
 				US
 
-00-90-16   (hex)		ZAC
-009016     (base 16)		ZAC
-				Stüvestraße 9
-				D-31141 Hildesheim    
-				DE
-
 00-90-FF   (hex)		TELLUS TECHNOLOGY INC.
 0090FF     (base 16)		TELLUS TECHNOLOGY INC.
 				40990 ENCYCLOPEDIA CIR.
@@ -97229,11 +97289,89 @@ B0D4E6     (base 16)		TP-Link Systems Inc.
 				 Irvine  CA  92618
 				US
 
+B0-C5-93   (hex)		IEEE Registration Authority
+B0C593     (base 16)		IEEE Registration Authority
+				445 Hoes Lane
+				Piscataway  NJ  08554
+				US
+
+DC-32-97   (hex)		Xiaomi Communications Co Ltd
+DC3297     (base 16)		Xiaomi Communications Co Ltd
+				#019, 9th Floor, Building 6, 33 Xi'erqi Middle Road
+				Beijing  Haidian District  100085
+				CN
+
+80-87-8F   (hex)		Xiaomi Communications Co Ltd
+80878F     (base 16)		Xiaomi Communications Co Ltd
+				#019, 9th Floor, Building 6, 33 Xi'erqi Middle Road
+				Beijing  Haidian District  100085
+				CN
+
+DC-CD-83   (hex)		 CJ intelligent technology LTD.
+DCCD83     (base 16)		 CJ intelligent technology LTD.
+				4F, No. 16, Zhongxin St., Shulin Dist.
+				New Taipei City    238035
+				TW
+
+70-59-F3   (hex)		AM Telecom co., Ltd.
+7059F3     (base 16)		AM Telecom co., Ltd.
+				20, Gwacheon-daero 7ga-gil
+				 Gwacheon-si   Gyeonggi-do  13840
+				KR
+
+80-77-D0   (hex)		Shenzhen YOUHUA Technology Co., Ltd
+8077D0     (base 16)		Shenzhen YOUHUA Technology Co., Ltd
+				Room 407 Shenzhen University-town Business Park,Lishan Road,Taoyuan Street,Nanshan District
+				Shenzhen  Guangdong  518055
+				CN
+
+00-90-16   (hex)		ZAC
+009016     (base 16)		ZAC
+				Stralsunder Str. 21
+				Hildesheim     D-31141 
+				DE
+
 58-38-79   (hex)		RICOH COMPANY, LTD.
 583879     (base 16)		RICOH COMPANY, LTD.
 				Ricoh Technology Center 2-7-1 Izumi
 				Ebina-shi  Kanagawa  243-0460
 				JP
+
+2C-53-9D   (hex)		Amazon Technologies Inc.
+2C539D     (base 16)		Amazon Technologies Inc.
+				P.O Box 8102 
+				Reno  NV  89507
+				US
+
+F8-42-4A   (hex)		Espressif Systems (Singapore) Pte. Ltd
+F8424A     (base 16)		Espressif Systems (Singapore) Pte. Ltd
+				1 FUSIONOPOLIS VIEW#07-02ECLIPSE
+				Singapore    138577
+				SG
+
+08-53-B1   (hex)		Hangzhou Ezviz Software Co.,Ltd.
+0853B1     (base 16)		Hangzhou Ezviz Software Co.,Ltd.
+				17th Floor, Building D, No.188 Qizhi East Stree, Xixing Subdistrict, Binjiang District
+				Hangzhou  Zhejiang  310051
+				CN
+
+90-97-2E   (hex)		Cisco Systems, Inc
+90972E     (base 16)		Cisco Systems, Inc
+				80 West Tasman Drive
+				San Jose   CA  94568
+				US
+
+F8-07-AF   (hex)		Nanjing Qinheng Microelectronics Co., Ltd.
+F807AF     (base 16)		Nanjing Qinheng Microelectronics Co., Ltd.
+				No.18, Ningshuang Road
+				 Nanjing  Jiangsu  210012
+				CN
+
+48-7E-6A   (hex)		Chipsea Technologies (Shenzhen) Corp.
+487E6A     (base 16)		Chipsea Technologies (Shenzhen) Corp.
+				3 / F, Block A, Building 2, Shenzhen Bay Innovation Technology Center, No.3156 keyuan South Road, Yuehai Street, Nanshan District, Shenzhen
+				Shenzhen  Guangdong  518000
+				CN
 
 6C-87-20   (hex)		New H3C Technologies Co., Ltd
 6C8720     (base 16)		New H3C Technologies Co., Ltd
@@ -145754,6 +145892,12 @@ D4E071     (base 16)		Hewlett Packard Enterprise
 				San Jose  CA  95002
 				US
 
+38-30-0A   (hex)		Mellanox Technologies, Inc.
+38300A     (base 16)		Mellanox Technologies, Inc.
+				350 Oakmead Parkway, Suite 100  
+				Sunnyvale  CA  94085
+				US
+
 B4-41-16   (hex)		Espressif Inc.
 B44116     (base 16)		Espressif Inc.
 				Vistra Corporate Services Centre, Wickhams Cay II
@@ -145778,17 +145922,71 @@ A4FCE7     (base 16)		Huawei Device Co., Ltd.
 				Dongguan  Guangdong  523808
 				CN
 
+04-C2-20   (hex)		Chengdu Ashining Technology Co.,Ltd.
+04C220     (base 16)		Chengdu Ashining Technology Co.,Ltd.
+				Room 208, 2nd Floor, Bulding 1, No. 898 Baicao Road, High-Tech Zone, Chengdu
+				Chengdu  Sichuan  610097
+				CN
+
+A8-DC-0F   (hex)		Mellanox Technologies, Inc.
+A8DC0F     (base 16)		Mellanox Technologies, Inc.
+				350 Oakmead Parkway, Suite 100  
+				Sunnyvale  CA  94085
+				US
+
+40-DA-F5   (hex)		Mellanox Technologies, Inc.
+40DAF5     (base 16)		Mellanox Technologies, Inc.
+				350 Oakmead Parkway, Suite 100  
+				Sunnyvale  CA  94085
+				US
+
 58-53-27   (hex)		Edgecore Americas Networking Corporation
 585327     (base 16)		Edgecore Americas Networking Corporation
 				20 Mason
 				Irvine  CA  92618
 				US
 
-04-C2-20   (hex)		Chengdu Ashining Technology Co.,Ltd.
-04C220     (base 16)		Chengdu Ashining Technology Co.,Ltd.
-				Room 208, 2nd Floor, Bulding 1, No. 898 Baicao Road, High-Tech Zone, Chengdu
-				Chengdu  Sichuan  610097
+0C-93-FD   (hex)		Amazon Technologies Inc.
+0C93FD     (base 16)		Amazon Technologies Inc.
+				P.O Box 8102 
+				Reno  NV  89507
+				US
+
+C4-3C-E7   (hex)		Shenzhen Feasycom Co., Ltd
+C43CE7     (base 16)		Shenzhen Feasycom Co., Ltd
+				Box 508, Building A, Phoenix Wisdom Valley, No. 50, Tiezi Road, Xixiang, Bao'an, Shenzhen
+				Shenzhen    518102
 				CN
+
+0C-F3-70   (hex)		ITEL MOBILE LIMITED
+0CF370     (base 16)		ITEL MOBILE LIMITED
+				RM B3 & B4 BLOCK B, KO FAI INDUSTRIAL BUILDING  NO.7 KO FAI ROAD, YAU TONG, KLN, H.K
+				Hong Kong  KOWLOON  999077
+				HK
+
+58-02-E6   (hex)		Nanjing RISC-V Institute Co., Ltd.
+5802E6     (base 16)		Nanjing RISC-V Institute Co., Ltd.
+				Room 303, Building C, 18 Ningshuang Road
+				Nanjing  Jiangsu  210000
+				CN
+
+50-A3-D5   (hex)		Microchip Technology Inc.
+50A3D5     (base 16)		Microchip Technology Inc.
+				2355 W. Chandler Blvd.
+				Chandler  AZ  85224
+				US
+
+E8-E6-5D   (hex)		ACCTON TECHNOLOGY CORPORATION
+E8E65D     (base 16)		ACCTON TECHNOLOGY CORPORATION
+				No.1, Creation Road 3, Hsinchu Science Park,
+				Hsinchu    30077
+				TW
+
+68-F0-17   (hex)		Google, Inc.
+68F017     (base 16)		Google, Inc.
+				1600 Amphitheatre Parkway
+				Mountain View    94043
+				US
 
 B0-0C-9D   (hex)		Quectel Wireless Solutions Co.,Ltd.
 B00C9D     (base 16)		Quectel Wireless Solutions Co.,Ltd.
@@ -194813,6 +195011,42 @@ E4DB52     (base 16)		HUAWEI TECHNOLOGIES CO.,LTD
 				Dongguan    523808
 				CN
 
+A4-72-58   (hex)		Quectel Wireless Solutions Co.,Ltd.
+A47258     (base 16)		Quectel Wireless Solutions Co.,Ltd.
+				7th Floor, Hongye Building, No.1801 Hongmei Road, Xuhui District
+				Shanghai    200233
+				CN
+
+5C-F6-16   (hex)		Phyplus Technology (Shanghai) Co., Ltd
+5CF616     (base 16)		Phyplus Technology (Shanghai) Co., Ltd
+				3th Floor, Building 23, 676 Wuxing Road, Pudong New District, Shanghai
+				Shanghai  Shanghai  201204
+				CN
+
+34-E2-FC   (hex)		Hegel Music System AS
+34E2FC     (base 16)		Hegel Music System AS
+				Børrestuveien 3
+				Oslo    0373
+				NO
+
+E8-68-EC   (hex)		CHINA DRAGON TECHNOLOGY LIMITED
+E868EC     (base 16)		CHINA DRAGON TECHNOLOGY LIMITED
+				B4 Building,No.3 First industrial Zone,Nanpu Road,Lao Community,Xinqian Street,Baoan District,Shenzhen,City
+				ShenZhen    518100
+				CN
+
+EC-1B-F1   (hex)		Sagemcom Broadband SAS
+EC1BF1     (base 16)		Sagemcom Broadband SAS
+				4 Allée des Messageries
+				Bois-Colombes  haut de seine  92270 
+				FR
+
+8C-D6-89   (hex)		Sagemcom Broadband SAS
+8CD689     (base 16)		Sagemcom Broadband SAS
+				4 Allée des Messageries
+				Bois-Colombes  haut de seine  92270 
+				FR
+
 48-84-12   (hex)		NEC Platforms, Ltd.
 488412     (base 16)		NEC Platforms, Ltd.
 				14-1, Shiba 4-chome
@@ -194824,6 +195058,36 @@ E4DB52     (base 16)		HUAWEI TECHNOLOGIES CO.,LTD
 				500 Terry A. Francois Blvd
 				San Francisco    94158
 				US
+
+E0-38-B0   (hex)		Cisco Systems, Inc
+E038B0     (base 16)		Cisco Systems, Inc
+				80 West Tasman Drive
+				San Jose   CA  94568
+				US
+
+C0-BA-ED   (hex)		Baovix Technology Co.,Ltd
+C0BAED     (base 16)		Baovix Technology Co.,Ltd
+				No.1, 1st Floor, Building 3, No.62 Donggang 3rd Road
+				Quzhou  Zhejiang  324000
+				CN
+
+A8-D8-8D   (hex)		Motorola Mobility LLC, a Lenovo Company
+A8D88D     (base 16)		Motorola Mobility LLC, a Lenovo Company
+				222 West Merchandise Mart Plaza
+				Chicago  IL  60654
+				US
+
+24-89-10   (hex)		TECNO MOBILE LIMITED
+248910     (base 16)		TECNO MOBILE LIMITED
+				ROOMS 05-15, 13A/F., SOUTH TOWER, WORLD FINANCE CENTRE, HARBOUR CITY, 17 CANTON ROAD, TSIM SHA TSUI, KOWLOON, HONG KONG
+				Hong Kong  Hong Kong  999077
+				HK
+
+28-47-47   (hex)		GSD VIET NAM TECHNOLOGY COMPANY LIMITED
+284747     (base 16)		GSD VIET NAM TECHNOLOGY COMPANY LIMITED
+				PART OF FACTORY 2, LOT C2.10, D1 STREET, DONG AN 2 INDUSTRIAL PARK, BINHDUONG WARD
+				HO CHI MINH CITY  HO CHI MINH  820000
+				VN
 
 C8-5C-E2   (hex)		IEEE Registration Authority
 C85CE2     (base 16)		IEEE Registration Authority
@@ -211135,12 +211399,6 @@ B01BD2     (base 16)		Le Shi Zhi Xin Electronic Technology (Tianjin) Limited
 				129, Samsung-ro, Youngtongl-Gu
 				Suwon  Gyeonggi-Do  16677
 				KR
-
-00-23-60   (hex)		Lookit Technology Co., Ltd
-002360     (base 16)		Lookit Technology Co., Ltd
-				FL 8 Seashore Mansion
-				Shenzhen  Guangdong  518100
-				CN
 
 F4-62-D0   (hex)		Not for Radio, LLC
 F462D0     (base 16)		Not for Radio, LLC
@@ -243338,8 +243596,98 @@ E09C05     (base 16)		Arista Networks
 				Santa Clara  CA  95054
 				US
 
+20-8D-04   (hex)		UNIONMAN TECHNOLOGY CO.,LTD
+208D04     (base 16)		UNIONMAN TECHNOLOGY CO.,LTD
+				No.5,Huitai Road,Huinan High-Tech Park,Huiao Highway
+				Huizhou  Guangdong  516025
+				CN
+
+A4-39-A2   (hex)		IoTronix Technologies Sdn. Bhd.
+A439A2     (base 16)		IoTronix Technologies Sdn. Bhd.
+				No. 85A, Lintang Bayan Lepas 11, Bayan Lepas Industri Park, Phase IV.
+				Bayan Lepas  Penang  11900
+				MY
+
+E0-C7-1B   (hex)		Iton Technology Corp.
+E0C71B     (base 16)		Iton Technology Corp.
+				Room 1302, Block A, Building 4, Tianan Cyber Park, Huangge Road,Longgang District
+				Shenzhen  Guangdong   518116
+				CN
+
+54-A2-C2   (hex)		Mellanox Technologies, Inc.
+54A2C2     (base 16)		Mellanox Technologies, Inc.
+				350 Oakmead Parkway, Suite 100  
+				Sunnyvale  CA  94085
+				US
+
+00-23-60   (hex)		SHENZHEN ZHEREN TECHNOLOGY CO., LTD.
+002360     (base 16)		SHENZHEN ZHEREN TECHNOLOGY CO., LTD.
+				Unit 820Z3, Building A, International Chamber of Commerce Tower, No. 138 Fuhua 1st Road,
+				Futian District Shenzhen  Guangdong  518100
+				CN
+
 7C-7A-0B   (hex)		Synaptics Incorporated.
 7C7A0B     (base 16)		Synaptics Incorporated.
 				1109 McKay Drive
 				San Jose  CA  95131-1709
 				US
+
+6C-00-1E   (hex)		ACCTON TECHNOLOGY CORPORATION
+6C001E     (base 16)		ACCTON TECHNOLOGY CORPORATION
+				No.1, Creation Road 3, Hsinchu Science Park,
+				Hsinchu    30077
+				TW
+
+84-C9-76   (hex)		Shanghai Qinyun Electronic Technology Co., Ltd.
+84C976     (base 16)		Shanghai Qinyun Electronic Technology Co., Ltd.
+				No. 699 Lvke Road, Beicai Town, Pudong New Area
+				Shanghai  Shanghai  201203
+				CN
+
+4C-5A-40   (hex)		CIG SHANGHAI CO LTD
+4C5A40     (base 16)		CIG SHANGHAI CO LTD
+				5th Floor, Building 8 No 2388 Chenhang Road 
+				SHANGHAI    201114
+				CN
+
+FC-DC-55   (hex)		Espressif Systems (Singapore) Pte. Ltd
+FCDC55     (base 16)		Espressif Systems (Singapore) Pte. Ltd
+				1 FUSIONOPOLIS VIEW#07-02ECLIPSE
+				Singapore    138577
+				SG
+
+F0-52-4D   (hex)		Samsung Electronics Co.,Ltd
+F0524D     (base 16)		Samsung Electronics Co.,Ltd
+				129, Samsung-ro, Youngtongl-Gu
+				Suwon  Gyeonggi-Do  16677
+				KR
+
+08-A7-E9   (hex)		Cisco Systems, Inc
+08A7E9     (base 16)		Cisco Systems, Inc
+				80 West Tasman Drive
+				San Jose   CA  94568
+				US
+
+24-D9-76   (hex)		Routerboard.com
+24D976     (base 16)		Routerboard.com
+				Mikrotikls SIA
+				Riga  Riga  LV1009
+				LV
+
+38-EE-C4   (hex)		Google, Inc.
+38EEC4     (base 16)		Google, Inc.
+				1600 Amphitheatre Parkway
+				Mountain View    94043
+				US
+
+90-A2-5D   (hex)		Shenzhen Hailingwei Electronics Co.,Ltd
+90A25D     (base 16)		Shenzhen Hailingwei Electronics Co.,Ltd
+				Building 9, Longwangmiao Industrial Zone,Baishixia Community,Fuyong Sub-district,Bao'an District,Shenzhen City
+				Shenzhen  Guangdong  518100
+				CN
+
+04-4B-C5   (hex)		Welink Robotics Technology (Shenzhen) Co., Ltd.
+044BC5     (base 16)		Welink Robotics Technology (Shenzhen) Co., Ltd.
+				Room 1507, Bay Area Industrial Investment Building, No. 2100, Haixiu Road, Haibin Community, Xin'an Subdistrict,
+				Bao'an District  Shenzhen City  518000
+				CN

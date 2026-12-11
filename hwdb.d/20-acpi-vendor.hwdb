@@ -78,6 +78,9 @@ acpi:BOSC*:
 acpi:BRCM*:
  ID_VENDOR_FROM_DATABASE=Broadcom Corporation
 
+acpi:BRJX*:
+ ID_VENDOR_FROM_DATABASE=Borui Semiconductor Co., Ltd.
+
 acpi:CIRQ*:
  ID_VENDOR_FROM_DATABASE=Cirque Corporation
 
@@ -476,6 +479,9 @@ acpi:VFSI*:
 
 acpi:VNTN*:
  ID_VENDOR_FROM_DATABASE=Ventana Micro Systems
+
+acpi:VROC*:
+ ID_VENDOR_FROM_DATABASE=Graid Technology Inc.
 
 acpi:VSHY*:
  ID_VENDOR_FROM_DATABASE=Vishay Intertechnology, Inc.

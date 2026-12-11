@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: systemd\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 13:11+0000\n"
+"POT-Creation-Date: 2026-12-09 22:23+0000\n"
 "PO-Revision-Date: 2026-09-26 08:18+0000\n"
 "Last-Translator: Roy-Magne Mo <rmo@sunnmore.net>\n"
 "Language-Team: Norwegian Nynorsk <https://translate.fedoraproject.org/"
@@ -429,10 +429,20 @@ msgid "Authentication is required to download a disk image."
 msgstr "Autentisering er påkravd for å laste ned eit diskbilete."
 
 #: src/import/org.freedesktop.import1.policy:52
+msgid "Download a disk image to a custom directory"
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:53
+msgid ""
+"Authentication is required to download a disk image to the directory $"
+"(image_root)."
+msgstr ""
+
+#: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
 msgstr "Avbryt overføringa av eit diskbilete"
 
-#: src/import/org.freedesktop.import1.policy:53
+#: src/import/org.freedesktop.import1.policy:63
 msgid ""
 "Authentication is required to cancel the ongoing transfer of a disk image."
 msgstr "Autentisering er påkravd for å avbryte overføringa av eit diskbilete."
