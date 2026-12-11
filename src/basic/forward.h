@@ -118,6 +118,7 @@ typedef enum UnitNameMangle UnitNameMangle;
 typedef enum UnitType UnitType;
 typedef enum WaitFlags WaitFlags;
 typedef enum XOpenFlags XOpenFlags;
+typedef enum XSocketFlags XSocketFlags;
 
 typedef struct Fiber Fiber;
 typedef struct FiberOps FiberOps;

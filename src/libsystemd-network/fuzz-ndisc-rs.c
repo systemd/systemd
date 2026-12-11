@@ -13,6 +13,7 @@
 #include "icmp6-util.h"
 #include "ndisc-option.h"
 #include "set.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static void test_with_sd_ndisc(const uint8_t *data, size_t size) {
@@ -42,7 +43,7 @@ static void test_with_sd_radv(const uint8_t *data, size_t size) {
         _cleanup_(sd_event_unrefp) sd_event *e = NULL;
         _cleanup_(sd_radv_unrefp) sd_radv *ra = NULL;
 
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, /* protocol= */ 0, test_fd));
 
         ASSERT_OK(sd_event_new(&e));
         ASSERT_OK(sd_radv_new(&ra));
@@ -62,7 +63,7 @@ static void test_with_icmp6_packet(const uint8_t *data, size_t size) {
         _cleanup_(icmp6_packet_unrefp) ICMP6Packet *packet = NULL;
         _cleanup_set_free_ Set *options = NULL;
 
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fd_pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, fd_pair));
         ASSERT_EQ(write(fd_pair[1], data, size), (ssize_t) size);
 
         if (icmp6_packet_receive(fd_pair[0], &packet) < 0)

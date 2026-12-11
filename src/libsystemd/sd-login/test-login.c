@@ -13,6 +13,7 @@
 #include "log.h"
 #include "pidfd-util.h"
 #include "process-util.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -131,7 +132,7 @@ TEST(login) {
         else
                 ASSERT_TRUE(IN_SET(r, 0, -ENODATA));
 
-        ASSERT_OK_ZERO_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        ASSERT_OK_ZERO(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pair));
         sd_peer_get_session(pair[0], &pp);
         sd_peer_get_session(pair[1], &qq);
         ASSERT_STREQ(pp, qq);

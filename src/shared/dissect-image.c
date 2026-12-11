@@ -6163,8 +6163,9 @@ int mkdir_foreign_at_full(int parent_fd, const char *name, mode_t mode, XOpenFla
                 return log_debug_errno(userns_fd, "Failed to allocate user namespace mapping the foreign UID range: %m");
 
         _cleanup_close_pair_ int transfer_fds[2] = EBADF_PAIR;
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, transfer_fds) < 0)
-                return log_debug_errno(errno, "Failed to create socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, transfer_fds);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to create socket pair: %m");
 
         _cleanup_close_pair_ int errno_pipe_fds[2] = EBADF_PAIR;
         if (pipe2(errno_pipe_fds, O_CLOEXEC|O_NONBLOCK) < 0)
