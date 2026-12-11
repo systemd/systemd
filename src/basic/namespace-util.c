@@ -1015,7 +1015,7 @@ int namespace_open_by_id(uint64_t ns_id) {
         return RET_NERRNO(open_by_handle_at(FD_NSFS_ROOT, &fh.file_handle, O_PATH|O_CLOEXEC));
 }
 
-int is_idmapping_supported(const char *path) {
+int is_idmapping_supported_at(int parent_fd, const char *path) {
         _cleanup_close_ int mount_fd = -EBADF, userns_fd = -EBADF, dir_fd = -EBADF;
         int r;
 
@@ -1034,7 +1034,7 @@ int is_idmapping_supported(const char *path) {
         if (r < 0)
                 return log_debug_errno(r, "Failed to acquire new user namespace for checking if '%s' supports ID-mapping: %m", path);
 
-        dir_fd = r = xopenat(AT_FDCWD, path, O_RDONLY | O_NOFOLLOW);
+        dir_fd = r = xopenat(parent_fd, path, O_RDONLY|O_NOFOLLOW);
         if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
                 return false;
         if (r < 0)

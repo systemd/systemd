@@ -3311,6 +3311,43 @@ void exec_directory_sort(ExecDirectory *d) {
                         }
 }
 
+int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, bool *ret_existing) {
+        _cleanup_close_ int fd = -EBADF;
+
+        assert(parent_fd >= 0);
+        assert(path);
+        assert(ret_existing);
+
+        /* The service may change entries below its own directory even while we are setting it up. Pin
+         * each component before creating the next, and never follow a link supplied by the service. */
+        for (;;) {
+                const char *component;
+                int n = path_find_first_component(&path, /* accept_dot_dot= */ false, &component);
+                if (n <= 0)
+                        return n < 0 ? n : -EINVAL;
+
+                char name[NAME_MAX + 1];
+                memcpy(name, component, n);
+                name[n] = 0;
+
+                int atfd = fd >= 0 ? fd : parent_fd;
+                int r = mkdirat_label(atfd, name, *path ? 0755 : mode, /* label_context= */ NULL);
+                if (r < 0 && r != -EEXIST)
+                        return r;
+
+                int child = xopenat(atfd, name, O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                if (child < 0)
+                        return child;
+                if (!*path) {
+                        *ret_existing = r == -EEXIST;
+                        return child;
+                }
+
+                safe_close(fd);
+                fd = child;
+        }
+}
+
 ExecCleanMask exec_clean_mask_from_string(const char *s) {
         ExecDirectoryType t;
 
