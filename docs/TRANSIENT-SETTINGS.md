@@ -382,6 +382,7 @@ Most service unit settings are available for transient units.
 ✓ RestartSec=
 ✓ RestartMaxDelaySec=
 ✓ TimeoutStartSec=
+✓ StabilitySec=
 ✓ TimeoutStopSec=
 ✓ TimeoutAbortSec=
 ✓ RuntimeMaxSec=

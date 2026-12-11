@@ -2855,6 +2855,7 @@ static const BusProperty service_properties[] = {
         { "RestartMaxDelaySec",                    bus_append_parse_sec_rename                   },
         { "RestartRandomizedDelaySec",             bus_append_parse_sec_rename                   },
         { "TimeoutStartSec",                       bus_append_parse_sec_rename                   },
+        { "StabilitySec",                          bus_append_parse_sec_rename                   },
         { "TimeoutStopSec",                        bus_append_parse_sec_rename                   },
         { "TimeoutAbortSec",                       bus_append_parse_sec_rename                   },
         { "RuntimeMaxSec",                         bus_append_parse_sec_rename                   },
