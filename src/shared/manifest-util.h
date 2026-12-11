@@ -158,9 +158,10 @@ ManifestField manifest_field_from_string(const char *s) _pure_;
 const char* manifest_field_to_uapi16_feature(ManifestField f) _const_;
 ManifestField manifest_field_from_uapi16_feature(const char *s) _pure_;
 
-/* Parses a comma separated list of field names. Each item may be prefixed with "+" or "-" to add or remove
- * the field from the mask passed in in *fields, otherwise the mask is reset with the first item. "all",
- * "default" and "none" are accepted as special values. */
+/* Parses a comma separated list of field names into the mask passed in in *fields. Each item may be prefixed
+ * with "+" or "-" to add or remove the field, plain items are added. If *fields is _MANIFEST_FIELD_INVALID
+ * (i.e. no list was parsed into it yet), it is resolved to the default set first, and reset if the first
+ * item is a plain one. "all", "default" and "none" are accepted as special values. */
 int manifest_fields_from_string(const char *s, ManifestField *fields);
 int manifest_fields_to_string(ManifestField f, char **ret);
 

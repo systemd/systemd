@@ -27,7 +27,7 @@
 #include "voa-util.h"
 
 static ManifestFormat arg_format = _MANIFEST_FORMAT_INVALID;
-static ManifestField arg_fields = _MANIFEST_FIELD_DEFAULT;
+static ManifestField arg_fields = _MANIFEST_FIELD_INVALID; /* → _MANIFEST_FIELD_DEFAULT if not specified */
 static ManifestHash arg_hash = _MANIFEST_HASH_INVALID;
 static sd_json_format_flags_t arg_json_format_flags = SD_JSON_FORMAT_OFF;
 static PagerFlags arg_pager_flags = 0;
@@ -167,6 +167,9 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                 OPTION_COMMON_INTROSPECT_CLI:
                         return introspect_cli(SD_JSON_FORMAT_OFF);
                 }
+
+        if (arg_fields < 0)
+                arg_fields = _MANIFEST_FIELD_DEFAULT;
 
         if (arg_private_key_source && !arg_certificate)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "When using --private-key-source=, --certificate= must be specified.");
