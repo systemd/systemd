@@ -5302,13 +5302,21 @@ class NetworkdNetworkTests(unittest.TestCase, Utilities):
         print(output)
         self.assertIn('2001:1234:5:8fff:ff:ff:ff:ff proto static', output)
         self.assertIn('congctl dctcp', output)
+        self.assertIn('rto_min lock 300s', output)
 
         print('### ip -4 route show dev dummy98 149.10.124.66')
         output = check_output('ip -4 route show dev dummy98 149.10.124.66')
         print(output)
         self.assertIn('149.10.124.66 proto static', output)
         self.assertIn('congctl dctcp', output)
-        self.assertIn('rto_min 300s', output)
+        self.assertIn('rto_min lock 300s', output)
+
+        print('### ip -4 route show dev dummy98 149.10.124.67')
+        output = check_output('ip -4 route show dev dummy98 149.10.124.67')
+        print(output)
+        self.assertIn('149.10.124.67 proto static', output)
+        self.assertNotIn('rto_min', output)
+        self.assertNotIn('lock', output)
 
     @expectedFailureIfModuleIsNotAvailable('vrf')
     def test_route_vrf(self):

@@ -925,6 +925,7 @@ DEFINE_POLICY_SET(rtnl_address);
 /* RTM_METRICS --- array of struct rtattr with types of RTAX_* */
 
 static const NLAPolicy rtnl_route_metrics_policies[] = {
+        [RTAX_LOCK]               = BUILD_POLICY(U32),
         [RTAX_MTU]                = BUILD_POLICY(U32),
         [RTAX_WINDOW]             = BUILD_POLICY(U32),
         [RTAX_RTT]                = BUILD_POLICY(U32),
