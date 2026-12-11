@@ -1756,8 +1756,9 @@ int cg_get_keyed_attribute_full(
          * all keys to retrieve. The 'values' parameter should be passed as string size with the same number of
          * entries as 'keys'. On success each entry will be set to the value of the matching key.
          *
-         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO. If
-         * graceful is true we ignore missing keys and return the number that were parsed successfully. */
+         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO.
+         *
+         * If running in graceful mode: set missing keys' values to NULL and return the number that were parsed successfully. */
 
         r = cg_get_path(path, attribute, &filename);
         if (r < 0)
@@ -1817,6 +1818,7 @@ int cg_get_keyed_attribute_full(
         }
 
         memcpy(values, v, sizeof(char*) * n);
+
         if (graceful)
                 return n_done;
 
