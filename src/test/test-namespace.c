@@ -14,12 +14,14 @@
 #include "alloc-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "fs-util.h"
 #include "libmount-util.h"
 #include "namespace-util.h"
 #include "namespace.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 #include "uid-range.h"
@@ -244,11 +246,13 @@ TEST(protect_kernel_logs) {
 }
 
 TEST(idmapping_supported) {
-        ASSERT_OK(is_idmapping_supported("/run"));
-        ASSERT_OK(is_idmapping_supported("/var/lib"));
-        ASSERT_OK(is_idmapping_supported("/var/cache"));
-        ASSERT_OK(is_idmapping_supported("/var/log"));
-        ASSERT_OK(is_idmapping_supported("/etc"));
+        FOREACH_STRING(path, "/var/lib", "/var/cache", "/var/log", "/etc")
+                ASSERT_OK(is_idmapping_supported_at(AT_FDCWD, path));
+
+        _cleanup_close_ int fd = ASSERT_OK(xopenat(AT_FDCWD, "/run", O_PATH|O_DIRECTORY|O_CLOEXEC));
+        int r = ASSERT_OK(is_idmapping_supported_at(AT_FDCWD, "/run"));
+        ASSERT_EQ(is_idmapping_supported_at(fd, /* path= */ NULL), r);
+        ASSERT_EQ(is_idmapping_supported_at(fd, ""), r);
 }
 
 TEST(namespace_is_init) {

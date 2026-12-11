@@ -89,6 +89,6 @@ int userns_get_base_uid(int userns_fd, uid_t *ret_uid, gid_t *ret_gid);
 
 int process_is_owned_by_uid(const PidRef *pidref, uid_t uid);
 
-int is_idmapping_supported(const char *path);
+int is_idmapping_supported_at(int parent_fd, const char *path);
 
 int netns_acquire(void);
