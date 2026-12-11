@@ -19,6 +19,7 @@
 #include "path-util.h"
 #include "siphash24.h"
 #include "stat-util.h"
+#include "string-table.h"
 #include "string-util.h"
 #include "time-util.h"
 
@@ -1009,6 +1010,13 @@ int dt_type_from_string(const char *s) {
 
         return IFTODT(m);
 }
+
+DEFINE_STRING_TABLE_MASK_FROM_STRING(
+                dt_type,
+                uint32_t,
+                /* all= */ DT_TYPE_MASK_ALL,
+                /* niche= */ UINT32_MAX,
+                /* def= */ DT_TYPE_MASK_ALL);
 
 int vfs_free_bytes(int fd, uint64_t *ret) {
         assert(fd >= 0);
