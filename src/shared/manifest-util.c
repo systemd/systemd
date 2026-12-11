@@ -17,7 +17,6 @@
 #include "crypto-util.h"
 #include "errno-util.h"
 #include "escape.h"
-#include "extract-word.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "format-util.h"
@@ -170,61 +169,44 @@ ManifestField manifest_field_from_uapi16_feature(const char *s) {
         return _MANIFEST_FIELD_INVALID;
 }
 
+static int manifest_field_mask_lookup_one(const char *s, uint64_t *ret) {
+        assert(s);
+        assert(ret);
+
+        /* Note that ManifestField values are flags already (unlike the values of most string tables), hence
+         * both the field and the "default" set are returned as masks, without shifting anything */
+
+        if (streq(s, "default")) {
+                *ret = _MANIFEST_FIELD_DEFAULT;
+                return 0;
+        }
+
+        ManifestField f = manifest_field_from_string(s);
+        if (f < 0)
+                return -EINVAL;
+
+        *ret = f;
+        return 0;
+}
+
 int manifest_fields_from_string(const char *s, ManifestField *fields) {
-        ManifestField mask;
-        bool first = true;
         int r;
 
         assert(s);
         assert(fields);
 
-        mask = *fields;
+        uint64_t m = *fields;
+        r = string_table_mask_from_string(
+                        s,
+                        manifest_field_mask_lookup_one,
+                        /* all= */ _MANIFEST_FIELD_FSTREE_ALL,
+                        /* niche= */ (uint64_t) _MANIFEST_FIELD_INVALID,
+                        /* def= */ _MANIFEST_FIELD_DEFAULT,
+                        &m);
+        if (r < 0)
+                return r;
 
-        for (;;) {
-                _cleanup_free_ char *word = NULL;
-
-                r = extract_first_word(&s, &word, ",", EXTRACT_DONT_COALESCE_SEPARATORS);
-                if (r < 0)
-                        return r;
-                if (r == 0)
-                        break;
-
-                const char *n = word;
-                bool add = true, relative = false;
-                if (n[0] == '+') {
-                        n++;
-                        relative = true;
-                } else if (n[0] == '-') {
-                        n++;
-                        add = false;
-                        relative = true;
-                }
-
-                /* The first non-relative item resets the mask, subsequent items add to it. */
-                if (first && !relative)
-                        mask = 0;
-                first = false;
-
-                ManifestField f;
-                if (streq(n, "all"))
-                        f = _MANIFEST_FIELD_FSTREE_ALL;
-                else if (streq(n, "default"))
-                        f = _MANIFEST_FIELD_DEFAULT;
-                else if (streq(n, "none"))
-                        f = 0;
-                else {
-                        f = manifest_field_from_string(n);
-                        if (f < 0)
-                                return -EINVAL;
-                }
-
-                if (add)
-                        mask |= f;
-                else
-                        mask &= ~f;
-        }
-
-        *fields = mask;
+        *fields = m;
         return 0;
 }
 

@@ -244,40 +244,45 @@ static int verify_pipe(ManifestContext *c, int dir_fd, const char *buf, size_t s
 TEST(manifest_fields_from_string) {
         ManifestField f;
 
-        f = 0;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("all", &f));
         ASSERT_EQ(f, _MANIFEST_FIELD_FSTREE_ALL);
 
-        f = _MANIFEST_FIELD_ALL;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("none", &f));
         ASSERT_EQ(f, 0);
 
-        f = _MANIFEST_FIELD_ALL;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("size,hash", &f));
         ASSERT_EQ(f, MANIFEST_FIELD_SIZE|MANIFEST_FIELD_HASH);
 
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("+mtime", &f));
         ASSERT_EQ(f, _MANIFEST_FIELD_DEFAULT|MANIFEST_FIELD_MTIME);
 
         /* User and group names and extended attributes are opt-in */
         ASSERT_FALSE(_MANIFEST_FIELD_DEFAULT & (MANIFEST_FIELD_USER_NAME|MANIFEST_FIELD_GROUP_NAME|MANIFEST_FIELD_USER_XATTR));
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("+user-xattr", &f));
         ASSERT_EQ(f, _MANIFEST_FIELD_DEFAULT|MANIFEST_FIELD_USER_XATTR);
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("+user-name,+group-name", &f));
         ASSERT_EQ(f, _MANIFEST_FIELD_DEFAULT|MANIFEST_FIELD_USER_NAME|MANIFEST_FIELD_GROUP_NAME);
 
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("-hash,-uid", &f));
         ASSERT_EQ(f, _MANIFEST_FIELD_DEFAULT & ~(MANIFEST_FIELD_HASH|MANIFEST_FIELD_UID));
 
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_OK(manifest_fields_from_string("mode,+gid", &f));
         ASSERT_EQ(f, MANIFEST_FIELD_MODE|MANIFEST_FIELD_GID);
 
-        f = _MANIFEST_FIELD_DEFAULT;
+        /* Once resolved, i.e. for repeated uses of an option, plain items do not reset the mask */
+        f = MANIFEST_FIELD_MODE;
+        ASSERT_OK(manifest_fields_from_string("size,hash", &f));
+        ASSERT_EQ(f, MANIFEST_FIELD_MODE|MANIFEST_FIELD_SIZE|MANIFEST_FIELD_HASH);
+
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_ERROR(manifest_fields_from_string("foobar", &f), EINVAL);
 
         _cleanup_free_ char *s = NULL;
@@ -294,7 +299,7 @@ TEST(manifest_fields_from_string) {
         /* The GPT fields cannot be generated from directory trees, hence have no name of their own */
         ASSERT_NULL(manifest_field_to_string(MANIFEST_FIELD_GPT_LABEL));
         ASSERT_EQ(manifest_field_from_string("gpt-label"), _MANIFEST_FIELD_INVALID);
-        f = _MANIFEST_FIELD_DEFAULT;
+        f = _MANIFEST_FIELD_INVALID;
         ASSERT_ERROR(manifest_fields_from_string("+gpt-label", &f), EINVAL);
         s = mfree(s);
         ASSERT_OK(manifest_fields_to_string(MANIFEST_FIELD_SIZE|MANIFEST_FIELD_GPT_FLAGS, &s));
