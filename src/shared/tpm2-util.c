@@ -6466,7 +6466,7 @@ static void tpm2_make_policy_ref(const char *policy_ref, TPM2B_NONCE *ret_policy
                 return;
         }
 
-        sha256_direct(policy_ref, strlen(policy_ref), ret_policy_ref->buffer);
+        sha256_direct_string(policy_ref, ret_policy_ref->buffer);
         ret_policy_ref->size = SHA256_DIGEST_SIZE;
 }
 

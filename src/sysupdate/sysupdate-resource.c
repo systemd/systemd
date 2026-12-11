@@ -8,7 +8,6 @@
 #include "blockdev-util.h"
 #include "build-path.h"
 #include "chase.h"
-#include "compress.h"
 #include "device-util.h"
 #include "dirent-util.h"
 #include "env-util.h"
@@ -713,13 +712,6 @@ static int instance_copy_uapi16(Instance *instance, const Uapi16Object *object) 
         return 0;
 }
 
-static bool uapi16_encoding_is_supported(const char *encoding) {
-        /* The compression algorithms systemd-pull and systemd-import can decode, by their canonical names,
-         * which is what we pass on to them via --compression= */
-        Compression c = compression_from_string(encoding);
-        return c >= 0 && c != COMPRESSION_NONE && compression_supported(c);
-}
-
 static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
         size_t n = 0;
         int r;
@@ -773,12 +765,11 @@ static int uapi16_object_resolve_sources(Resource *rr, Uapi16Object *o) {
                 if (usable) {
                         /* Header fields that relate to how we talk HTTP are managed by us (or curl), hence
                          * refuse them. The specification says to consider such sources unsuitable. */
-                        STRV_FOREACH_PAIR(a, b, c->http_headers)
-                                if (http_field_name_is_client_owned(*a)) {
-                                        log_warning("File '%s' has a source with HTTP header field '%s' we manage ourselves, ignoring source.", o->name, *a);
-                                        usable = false;
-                                        break;
-                                }
+                        const char *owned = http_headers_find_client_owned(c->http_headers);
+                        if (owned) {
+                                log_warning("File '%s' has a source with HTTP header field '%s' we manage ourselves, ignoring source.", o->name, owned);
+                                usable = false;
+                        }
                 }
 
                 if (usable && c->encoding && !uapi16_encoding_is_supported(c->encoding)) {

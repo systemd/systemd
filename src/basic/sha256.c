@@ -59,8 +59,5 @@ bool sha256_is_valid(const char *s) {
 char* sha256_direct_hex(const void *buffer, size_t sz) {
         assert(buffer || sz == 0);
 
-        if (sz == SIZE_MAX)
-                sz = strlen(buffer);
-
         return hexmem(SHA256_DIRECT(buffer, sz), SHA256_DIGEST_SIZE);
 }

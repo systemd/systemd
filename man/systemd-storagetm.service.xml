@@ -46,13 +46,24 @@
     <title>Description</title>
 
     <para><filename>systemd-storagetm.service</filename> is a service that exposes all local block devices as
-    NVMe-TCP mass storage devices. Its primary use-case is to be invoked by the
+    NVMe-TCP mass storage devices, and read-only via HTTPS. Its primary use-case is to be invoked by the
     <filename>storage-target-mode.target</filename> unit that can be booted into.</para>
 
+    <para>By default NVMe-TCP is encrypted via TLS, with a pre-shared key derived from a short PIN that is
+    generated on each invocation and shown on the console, together with the precise
+    <command>nvme connect</command> command lines to use. This requires <command>tlshd</command> (from
+    ktls-utils) to be running, and on the client <command>nvme-cli</command> 3.3 or newer. HTTPS uses an
+    ephemeral self-signed certificate whose public key pin is shown on the console, and access to the devices
+    via HTTPS requires HTTP basic authentication with the same PIN. An index page listing the devices and how
+    to acquire them (with a placeholder in place of the PIN), and a UAPI.16 manifest describing them, are
+    served without authentication.</para>
+
     <warning>
-      <para>The NVMe disks are currently exposed without authentication or encryption, in read/write
-      mode. This means network peers may read from and write to the device without any restrictions. This
-      functionality should hence only be used in a local setup.</para>
+      <para>The PIN only provides limited protection: anyone who recorded a TLS handshake may find it by
+      brute force. Moreover, with <option>--nvme=insecure</option> the NVMe disks are exposed without
+      authentication or encryption, in read/write mode, and with <option>--http=insecure</option> the
+      devices are served via unencrypted HTTP without authentication. This functionality should hence only
+      be used in a local setup.</para>
     </warning>
 
     <para>Note that to function properly networking must be configured too. The recommended mechanism to boot
@@ -102,6 +113,42 @@
       </varlistentry>
 
       <varlistentry>
+        <term><option>--nvme=</option></term>
+
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>. Controls whether
+        to expose the devices via NVMe-TCP. If true (the default), NVMe-TCP is encrypted via TLS with a
+        pre-shared key derived from the PIN. Clients need <command>nvme-cli</command> 3.3 or newer for that,
+        as older versions do not support the <option>--tls-key=pin:…</option> syntax used in the command lines
+        shown. If TLS support is not available, the devices are not exposed via NVMe-TCP at all, but only via
+        HTTP (see <option>--http=</option>), and if that is turned off too, the service fails. If
+        <literal>insecure</literal>, NVMe-TCP is unencrypted and
+        unauthenticated. If false, the devices are not exposed via NVMe-TCP.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><option>--http=</option></term>
+
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>. Controls whether
+        to expose the devices read-only via HTTP. If true (the default), HTTPS is used, with an ephemeral
+        self-signed certificate, and access to the devices requires HTTP basic authentication with the PIN
+        (the user name is not checked). If <literal>insecure</literal>, unencrypted HTTP without
+        authentication is used. If false, the devices are not exposed via HTTP.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><option>--http-port=</option></term>
+
+        <listitem><para>Takes a TCP port number. Selects the port to serve HTTP(S) on. Defaults to 443, or
+        80 with <option>--http=insecure</option>.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><option>--list-devices</option></term>
 
         <listitem><para>Show a list of candidate block devices this command may operate on. Specifically,
@@ -113,6 +160,59 @@
 
       <xi:include href="standard-options.xml" xpointer="help" />
       <xi:include href="standard-options.xml" xpointer="version" />
+    </variablelist>
+  </refsect1>
+
+  <refsect1>
+    <title>Kernel Command Line</title>
+
+    <para>The following kernel command line options are understood. They provide defaults for the
+    respective command line switches, which take precedence if specified:</para>
+
+    <variablelist class='kernel-commandline-options'>
+      <varlistentry>
+        <term><varname>systemd.storagetm.nvme=</varname></term>
+        <term><varname>rd.systemd.storagetm.nvme=</varname></term>
+
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>, see
+        <option>--nvme=</option> above.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>systemd.storagetm.http=</varname></term>
+        <term><varname>rd.systemd.storagetm.http=</varname></term>
+
+        <listitem><para>Takes a boolean or the special value <literal>insecure</literal>, see
+        <option>--http=</option> above.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+    </variablelist>
+  </refsect1>
+
+  <refsect1>
+    <title>Credentials</title>
+
+    <para><command>systemd-storagetm</command> supports the service credentials logic as implemented by
+    <varname>ImportCredential=</varname>/<varname>LoadCredential=</varname>/<varname>SetCredential=</varname>
+    (see
+    <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+    details). The following credentials are used when passed in:</para>
+
+    <variablelist class='system-credentials'>
+      <varlistentry>
+        <term><varname>storagetm.pin</varname></term>
+
+        <listitem><para>The PIN to use for NVMe-TCP TLS and HTTP basic authentication, instead of a
+        generated one. Must consist of 8…255 ASCII letters and digits, otherwise the service fails to
+        start. A trailing newline is removed. <filename>systemd-storagetm.service</filename> imports this credential from the system
+        credentials, hence it may for example be passed via
+        <varname>systemd.set_credential=</varname> on the kernel command line.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
     </variablelist>
   </refsect1>
 

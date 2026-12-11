@@ -1060,7 +1060,7 @@ static int manifest_uapi16_xattrs(ManifestContext *c, const char *path, int inod
         return 1;
 }
 
-static unsigned manifest_fields_to_inode_flags(ManifestField f) {
+unsigned manifest_fields_to_inode_flags(ManifestField f) {
         unsigned m = 0;
 
         /* Maps the manifest fields to the Linux inode flags they cover */
@@ -1073,7 +1073,7 @@ static unsigned manifest_fields_to_inode_flags(ManifestField f) {
         return m;
 }
 
-static uint32_t manifest_fields_to_fat_attrs(ManifestField f) {
+uint32_t manifest_fields_to_fat_attrs(ManifestField f) {
         uint32_t m = 0;
 
         /* Maps the manifest fields to the FAT attributes they cover */

@@ -17,7 +17,7 @@
 
   <refnamediv>
     <refname>systemd-manifest</refname>
-    <refpurpose>Generate and verify file manifests of directory trees</refpurpose>
+    <refpurpose>Generate and verify file manifests of directory trees, and acquire trees from them</refpurpose>
   </refnamediv>
 
   <refsynopsisdiv>
@@ -34,6 +34,13 @@
       <arg choice="plain">verify</arg>
       <arg choice="opt"><replaceable>DIRECTORY</replaceable>
         <arg choice="opt"><replaceable>MANIFEST</replaceable></arg></arg>
+    </cmdsynopsis>
+    <cmdsynopsis>
+      <command>systemd-manifest</command>
+      <arg choice="opt" rep="repeat">OPTIONS</arg>
+      <arg choice="plain">acquire</arg>
+      <arg choice="plain"><replaceable>MANIFEST</replaceable></arg>
+      <arg choice="opt"><replaceable>DIRECTORY</replaceable></arg>
     </cmdsynopsis>
   </refsynopsisdiv>
 
@@ -131,6 +138,58 @@
         tree contains everything the manifest describes, but not that it contains nothing else.</para>
 
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><command>acquire</command> <replaceable>MANIFEST</replaceable> <optional><replaceable>DIRECTORY</replaceable></optional></term>
+
+        <listitem><para>Populates the specified directory with the inodes listed in the specified UAPI.16
+        manifest, i.e. directories, regular files, symlinks, device nodes, FIFOs, sockets and hard links, and
+        applies the metadata the manifest lists for them, as far as selected via <option>--field=</option>.
+        If no directory is specified, the current working directory is used. The manifest may be specified
+        as local path or as <literal>http://</literal> or <literal>https://</literal> URL. Only the
+        <option>uapi16</option> format is supported.</para>
+
+        <para>Note that a manifest only describes a tree, it does not carry the contents of the regular
+        files (except for very small ones, which may be carried inline). The contents are acquired from the
+        sources the manifest lists for each file instead. <emphasis>Hence this command only works for
+        manifests whose sources can actually be acquired from</emphasis>, i.e. for each regular file one of
+        the following must hold:</para>
+
+        <itemizedlist>
+          <listitem><para>The manifest lists a source with a URL that works, i.e. refers to the file's
+          contents on an HTTP or HTTPS server that is reachable from the local system.</para></listitem>
+
+          <listitem><para>The manifest is accompanied by the tree it describes (or a copy of it), i.e. the
+          file is located next to the manifest under its own name (or under the name a source lists as
+          <literal>file</literal> reference), either in the local file system or below the same URL as the
+          manifest. This applies to files the manifest lists no source for, as well as to files it lists
+          <literal>file</literal> references for. Manifests generated with <command>make</command> list no
+          sources, hence they may only be acquired from if placed in the top-level directory of the tree
+          they describe.</para></listitem>
+
+          <listitem><para>The manifest carries the contents inline.</para></listitem>
+        </itemizedlist>
+
+        <para>A manifest that lists only URL sources for a file is not usable if those URLs do not work,
+        even if the tree it describes is available locally, as files are never looked for next to the
+        manifest then. The sources of a file are tried in the order listed, until one of them works. If none
+        does, the operation fails.</para>
+
+        <para>The manifest is only acted on once it has been read in full and authenticated, see
+        <option>--verify-signature=</option>. With signature verification every regular file must be
+        covered by a SHA256 digest. The contents of each file are verified against its digest and size, as
+        far as these fields are selected via <option>--field=</option>, before it is put in place. User and
+        group names cannot be applied, as they are only meaningful in the context of the user database of
+        the system the manifest was generated on, hence selecting <option>user-name</option> or
+        <option>group-name</option> via <option>--field=</option> is refused. Inodes of types not selected
+        via <option>--field=</option> (i.e. <option>symlink</option>, <option>device</option>) are skipped, and
+        without <option>hardlink</option> hard links are acquired as separate copies. Metadata that the file
+        system, the kernel or the privileges of the invoking user do not permit to apply is skipped, and the
+        command fails at the end unless <option>--graceful</option> is specified. A summary of the acquired
+        and skipped inodes is shown at the end.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
     </variablelist>
   </refsect1>
@@ -413,6 +472,10 @@
         example due to missing privileges) or are not representable in the selected format. Instead, log a
         warning and return success. The top-level inode must be covered by the manifest in any case, but its
         metadata may be incomplete.</para>
+
+        <para>When acquiring a tree with <command>acquire</command>, do not fail if some metadata could not
+        be applied, because the file system, the kernel or the privileges of the invoking user did not
+        permit it. Instead, log a warning and return success.</para>
 
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>

@@ -54,6 +54,11 @@
 #  endif
 #endif
 
+/* Renamed in μhttpd 0.9.74 */
+#ifndef MHD_HTTP_RANGE_NOT_SATISFIABLE
+#  define MHD_HTTP_RANGE_NOT_SATISFIABLE MHD_HTTP_REQUESTED_RANGE_NOT_SATISFIABLE
+#endif
+
 #if MHD_VERSION < 0x00094203
 #  define MHD_create_response_from_fd_at_offset64 MHD_create_response_from_fd_at_offset
 #endif

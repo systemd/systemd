@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "assert-util.h"
+
 #define SHA256_DIGEST_SIZE 32
 
 struct sha256_ctx {
@@ -30,10 +32,22 @@ uint8_t *sha256_finish_ctx(struct sha256_ctx *ctx, uint8_t resbuf[static SHA256_
 void sha256_process_bytes(const void *buffer, size_t len, struct sha256_ctx *ctx);
 
 static inline void sha256_process_bytes_and_size(const void *buffer, size_t len, struct sha256_ctx *ctx) {
+        /* SIZE_MAX would hash a NUL-terminated string, but we'd hash SIZE_MAX as its size */
+        assert(len != SIZE_MAX);
         sha256_process_bytes(&len, sizeof(len), ctx);
         sha256_process_bytes(buffer, len, ctx);
 }
 
 uint8_t* sha256_direct(const void *buffer, size_t sz, uint8_t result[static SHA256_DIGEST_SIZE]);
+
+/* sha256_process_bytes() and sha256_direct() take SIZE_MAX as size for NUL-terminated strings, which are
+ * then hashed without the trailing NUL byte. */
+static inline void sha256_process_string(const char *s, struct sha256_ctx *ctx) {
+        sha256_process_bytes(s, SIZE_MAX, ctx);
+}
+
+static inline uint8_t* sha256_direct_string(const char *s, uint8_t result[static SHA256_DIGEST_SIZE]) {
+        return sha256_direct(s, SIZE_MAX, result);
+}
 
 #define SHA256_DIRECT(buffer, sz) sha256_direct(buffer, sz, (uint8_t[SHA256_DIGEST_SIZE]) {})

@@ -168,7 +168,7 @@ int context_sign_report(
                 return log_error_errno(r, "Failed to format JSON data: %m");
 
         uint8_t digest[SHA256_DIGEST_SIZE];
-        sha256_direct(text, strlen(text), digest);
+        sha256_direct_string(text, digest);
 
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *params = NULL;
         r = sd_json_buildo(&params,

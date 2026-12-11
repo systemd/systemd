@@ -3,6 +3,7 @@
 #include "alloc-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "memstream-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -128,6 +129,103 @@ TEST(parse_content_range) {
         ASSERT_ERROR(parse_content_range("bytes 0-1/18446744073709551616", &start, &end, &total), ERANGE);
 }
 
+TEST(parse_http_range) {
+        uint64_t start, length;
+
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, 10U);
+
+        /* Open ended, and clamped to the size */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=90-", 100, &start, &length));
+        ASSERT_EQ(start, 90U);
+        ASSERT_EQ(length, 10U);
+        ASSERT_OK_POSITIVE(parse_http_range("Bytes=50-1000", 100, &start, &length));
+        ASSERT_EQ(start, 50U);
+        ASSERT_EQ(length, 50U);
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=99-18446744073709551616", 100, &start, &length));
+        ASSERT_EQ(start, 99U);
+        ASSERT_EQ(length, 1U);
+
+        /* Suffix ranges */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=-10", 100, &start, &length));
+        ASSERT_EQ(start, 90U);
+        ASSERT_EQ(length, 10U);
+        ASSERT_OK_POSITIVE(parse_http_range("bytes=-1000", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, 100U);
+
+        /* Optional whitespace, leading zeros (always decimal) */
+        ASSERT_OK_POSITIVE(parse_http_range("bytes= 010-019 ", 100, &start, &length));
+        ASSERT_EQ(start, 10U);
+        ASSERT_EQ(length, 10U);
+
+        /* Not satisfiable, the return parameters must be left untouched */
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=100-", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=100-200", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=-0", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=0-0", 0, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+        start = length = 4711;
+        ASSERT_ERROR(parse_http_range("bytes=18446744073709551616-", 100, &start, &length), ERANGE);
+        ASSERT_EQ(start, 4711U);
+        ASSERT_EQ(length, 4711U);
+
+        /* To be ignored: other units, multiple ranges, malformed values, suffix ranges on empty
+         * representations. Everything is returned then. */
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=-5", 0, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("items=0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0-9,20-29", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=9-0", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=-", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=+0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes=0-9x", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+        start = length = 4711;
+        ASSERT_OK_ZERO(parse_http_range("bytes 0-9", 100, &start, &length));
+        ASSERT_EQ(start, 0U);
+        ASSERT_EQ(length, UINT64_MAX);
+}
+
 TEST(http_field_name_is_valid) {
         ASSERT_TRUE(http_field_name_is_valid("Authorization"));
         ASSERT_TRUE(http_field_name_is_valid("X-Foo-Bar"));
@@ -169,6 +267,12 @@ TEST(http_field_name_is_client_owned) {
         ASSERT_FALSE(http_field_name_is_client_owned(/* name= */ NULL));
         ASSERT_FALSE(http_field_name_is_client_owned("Authorization"));
         ASSERT_FALSE(http_field_name_is_client_owned("X-Foo"));
+}
+
+TEST(http_headers_find_client_owned) {
+        ASSERT_NULL(http_headers_find_client_owned(/* headers= */ NULL));
+        ASSERT_NULL(http_headers_find_client_owned(STRV_MAKE("Authorization", "Bearer foo", "X-Foo", "range")));
+        ASSERT_STREQ(http_headers_find_client_owned(STRV_MAKE("X-Foo", "bar", "range", "bytes=0-1", "Host", "foo")), "range");
 }
 
 static void test_http_url_get_origin_one(const char *url, const char *expected) {
@@ -272,6 +376,45 @@ TEST(http_headers_format) {
 
         ASSERT_ERROR(http_headers_format(STRV_MAKE("X Foo", "bar"), &s), EINVAL);
         ASSERT_ERROR(http_headers_format(STRV_MAKE("X-Foo", "a\r\nX-Injected: b"), &s), EINVAL);
+}
+
+static void test_html_escaped_one(const char *s, const char *expected) {
+        _cleanup_(memstream_done) MemStream m = {};
+        _cleanup_free_ char *buf = NULL;
+
+        FILE *f = ASSERT_NOT_NULL(memstream_init(&m));
+        fputs_html_escaped(s, f);
+        ASSERT_OK(memstream_finalize(&m, &buf, /* ret_size= */ NULL));
+        ASSERT_STREQ(buf, expected);
+}
+
+TEST(fputs_html_escaped) {
+        test_html_escaped_one("", "");
+        test_html_escaped_one("foo", "foo");
+        test_html_escaped_one("a&b", "a&amp;b");
+        test_html_escaped_one("<script>", "&lt;script&gt;");
+        test_html_escaped_one("\"quoted\" 'single'", "&quot;quoted&quot; &#39;single&#39;");
+        test_html_escaped_one("äöü/\\", "äöü/\\");
+}
+
+static void test_urlescape_one(const char *s, const char *expected) {
+        _cleanup_free_ char *t = ASSERT_PTR(urlescape(s));
+        ASSERT_STREQ(t, expected);
+}
+
+TEST(urlescape) {
+        test_urlescape_one(NULL, "");
+        test_urlescape_one("", "");
+        test_urlescape_one("a", "a");
+        test_urlescape_one(" ", "%20");
+        test_urlescape_one("     ", "%20%20%20%20%20");
+        test_urlescape_one("foo\tfoo\aqux", "foo%09foo%07qux");
+        test_urlescape_one("müffel", "m%C3%BCffel");
+        test_urlescape_one("AZaz09-._~", "AZaz09-._~");
+        test_urlescape_one("a b", "a%20b");
+        test_urlescape_one("a/b?c#d%e", "a%2Fb%3Fc%23d%25e");
+        test_urlescape_one("disk\\x2fby-id", "disk%5Cx2fby-id");
+        test_urlescape_one("ä", "%C3%A4");
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

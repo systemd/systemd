@@ -32,6 +32,7 @@
 static char *arg_image_root = NULL;
 static ImportFlags arg_import_flags = IMPORT_BTRFS_SUBVOL | IMPORT_BTRFS_QUOTA | IMPORT_CONVERT_QCOW2 | IMPORT_SYNC;
 static uint64_t arg_offset = UINT64_MAX, arg_size_max = UINT64_MAX;
+static uint64_t arg_source_offset = 0, arg_source_size = UINT64_MAX;
 static Compression arg_compression = _COMPRESSION_INVALID;
 static struct iovec arg_decoded_checksum = {};
 static ImageClass arg_class = IMAGE_MACHINE;
@@ -158,6 +159,9 @@ static int verb_tar(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_close_ int open_fd = -EBADF;
         int r, fd;
 
+        if (arg_source_offset != 0 || arg_source_size != UINT64_MAX)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "--source-offset=/--source-size= are not supported for tar images.");
+
         if (argc >= 2)
                 path = empty_or_dash_to_null(argv[1]);
 
@@ -271,6 +275,8 @@ static int verb_raw(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         normalized,
                         arg_offset,
                         arg_size_max,
+                        arg_source_offset,
+                        arg_source_size,
                         arg_compression,
                         &arg_decoded_checksum,
                         arg_import_flags & IMPORT_FLAGS_MASK_RAW);
@@ -386,6 +392,34 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         break;
                 }
 
+                OPTION_LONG("source-offset", "BYTES", "Offset of the range of the decoded input to write"): {
+                        uint64_t u;
+
+                        /* Unlike --source-size= this is parsed as plain number, without suffixes like "K",
+                         * as it is a position, not a size */
+                        r = safe_atou64(opts.arg, &u);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse --source-offset= argument: %s", opts.arg);
+                        if (!FILE_SIZE_VALID(u))
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Argument to --source-offset= switch too large: %s", opts.arg);
+
+                        arg_source_offset = u;
+                        break;
+                }
+
+                OPTION_LONG("source-size", "BYTES", "Size of the range of the decoded input to write"): {
+                        uint64_t u;
+
+                        r = parse_size(opts.arg, 1024, &u);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse --source-size= argument: %s", opts.arg);
+                        if (!FILE_SIZE_VALID(u))
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Argument to --source-size= switch too large: %s", opts.arg);
+
+                        arg_source_size = u;
+                        break;
+                }
+
                 OPTION_LONG("compression", "ALGORITHM",
                             "Compression algorithm of the input, one of: 'auto', 'none', 'gzip', 'xz', 'zstd', 'bzip2', 'lz4'"):
                         r = import_parse_compression_argument("--compression=", opts.arg, &arg_compression);
@@ -427,6 +461,13 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
         if (arg_offset != UINT64_MAX && !FLAGS_SET(arg_import_flags, IMPORT_DIRECT))
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "File offset only supported in --direct mode.");
+
+        if ((arg_source_offset != 0 || arg_source_size != UINT64_MAX) && !FLAGS_SET(arg_import_flags, IMPORT_DIRECT))
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Source range only supported in --direct mode.");
+
+        /* Both are FILE_SIZE_VALID() already, hence the sum cannot overflow */
+        if (arg_source_size != UINT64_MAX && !FILE_SIZE_VALID(arg_source_offset + arg_source_size))
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Source offset and size out of range.");
 
         if (FLAGS_SET(arg_import_flags, IMPORT_ZERO_FILL) && (arg_offset == UINT64_MAX || arg_size_max == UINT64_MAX))
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Zero filling only supported if both --offset= and --size-max= are specified.");

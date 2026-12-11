@@ -374,6 +374,64 @@ for v in checksum signature; do
     test ! -e "$COMPDIR/out.raw"
 done
 
+# → systemd-import can extract a range of the decoded data too ← #
+
+# From a seekable uncompressed file (where the offset is skipped by seeking), from a pipe, and from a
+# compressed file (where the data is decoded until the end of the range)
+"$IMPORT" raw --direct --source-offset=1000 --source-size=5000 --verify-decoded="$SLICE_HASH" "$COMPDIR/payload.raw" "$COMPDIR/out.raw"
+cmp "$COMPDIR/slice.raw" "$COMPDIR/out.raw"
+rm "$COMPDIR/out.raw"
+"$IMPORT" raw --direct --source-offset=1000 --source-size=5000 --verify-decoded="$SLICE_HASH" - "$COMPDIR/out.raw" <"$COMPDIR/payload.raw"
+cmp "$COMPDIR/slice.raw" "$COMPDIR/out.raw"
+rm "$COMPDIR/out.raw"
+"$IMPORT" raw --direct --source-offset=1000 - "$COMPDIR/out.raw" < <(cat "$COMPDIR/payload.raw")
+cmp "$COMPDIR/tail.raw" "$COMPDIR/out.raw"
+rm "$COMPDIR/out.raw"
+if command -v gzip >/dev/null; then
+    gzip -c "$COMPDIR/payload.raw" >"$COMPDIR/payload-import-range.raw.gz"
+    "$IMPORT" raw --direct --compression=gzip --source-offset=1000 --source-size=5000 --verify-decoded="$SLICE_HASH" "$COMPDIR/payload-import-range.raw.gz" "$COMPDIR/out.raw"
+    cmp "$COMPDIR/slice.raw" "$COMPDIR/out.raw"
+    rm "$COMPDIR/out.raw"
+    "$IMPORT" raw --direct --compression=gzip --source-size=5000 "$COMPDIR/payload-import-range.raw.gz" "$COMPDIR/out.raw"
+    cmp "$COMPDIR/head.raw" "$COMPDIR/out.raw"
+    rm "$COMPDIR/out.raw"
+fi
+
+# --verify-decoded= covers just the range
+(! "$IMPORT" raw --direct --source-offset=1000 --source-size=5000 --verify-decoded="$PAYLOAD_HASH" "$COMPDIR/payload.raw" "$COMPDIR/out.raw")
+rm -f "$COMPDIR/out.raw"
+
+# A range ending right at the end of the data is fine, one extending beyond it is refused
+"$IMPORT" raw --direct --source-offset=$((PAYLOAD_SIZE - 10)) --source-size=10 "$COMPDIR/payload.raw" "$COMPDIR/out.raw"
+cmp "$COMPDIR/end.raw" "$COMPDIR/out.raw"
+rm "$COMPDIR/out.raw"
+(! "$IMPORT" raw --direct --source-offset=$((PAYLOAD_SIZE - 10)) --source-size=11 "$COMPDIR/payload.raw" "$COMPDIR/out.raw")
+rm -f "$COMPDIR/out.raw"
+(! "$IMPORT" raw --direct --source-offset=$((PAYLOAD_SIZE + 1)) "$COMPDIR/payload.raw" "$COMPDIR/out.raw")
+rm -f "$COMPDIR/out.raw"
+
+# Ranges are only supported in --direct mode, not for tarballs, and must not overflow
+(! "$IMPORT" raw --image-root="$COMPDIR/root" --source-offset=1000 "$COMPDIR/payload.raw" bad) |& \
+    grep -F "Source range only supported in --direct mode" >/dev/null
+test ! -e "$COMPDIR/root/bad.raw"
+(! "$IMPORT" tar --direct --source-offset=1000 "$COMPDIR/tree.tar" "$COMPDIR/tardir") |& \
+    grep -F "not supported for tar images" >/dev/null
+test ! -e "$COMPDIR/tardir"
+(! "$IMPORT" raw --direct --source-offset=18446744073709551615 "$COMPDIR/payload.raw" "$COMPDIR/out.raw") |& \
+    grep -F "Argument to --source-offset= switch too large" >/dev/null
+test ! -e "$COMPDIR/out.raw"
+# Each is valid on its own, but not their sum
+(! "$IMPORT" raw --direct --source-offset=9223372036854775807 --source-size=2 "$COMPDIR/payload.raw" "$COMPDIR/out.raw") |& \
+    grep -F "Source offset and size out of range" >/dev/null
+test ! -e "$COMPDIR/out.raw"
+
+# The size may carry a suffix, the offset not
+"$IMPORT" raw --direct --source-size=1K "$COMPDIR/payload.raw" "$COMPDIR/out.raw"
+test "$(stat -c %s "$COMPDIR/out.raw")" = 1024
+rm "$COMPDIR/out.raw"
+(! "$IMPORT" raw --direct --source-offset=1K "$COMPDIR/payload.raw" "$COMPDIR/out.raw")
+test ! -e "$COMPDIR/out.raw"
+
 # → For unencoded data systemd-pull asks HTTP servers for just the range, and cuts it out itself if they
 #   do not honour the request ← #
 
