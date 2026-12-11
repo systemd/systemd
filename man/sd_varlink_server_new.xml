@@ -103,6 +103,12 @@
       <listitem><para><constant>SD_VARLINK_SERVER_HANDLE_SIGTERM</constant>: similar, but does the same for
       <constant>SIGTERM</constant>.</para></listitem>
     </itemizedlist>
+
+    <para>Connections are closed if the client does not send a method call completely before a timeout
+    elapses. Optionally, connections on which no method call is in
+    progress may also be closed if the client does not start sending its next method call before a timeout
+    elapses. These timeouts may be changed with
+    <citerefentry><refentrytitle>sd_varlink_server_set_idle_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
   </refsect1>
 
   <refsect1>
@@ -139,6 +145,7 @@
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>sd-varlink</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>sd_varlink_server_set_idle_timeout</refentrytitle><manvolnum>3</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
 

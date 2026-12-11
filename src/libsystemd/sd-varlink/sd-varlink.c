@@ -47,6 +47,9 @@
 #define VARLINK_DEFAULT_CONNECTIONS_PER_UID_MAX 128U
 
 #define VARLINK_DEFAULT_TIMEOUT_USEC (45U*USEC_PER_SEC)
+
+#define VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC (60U*USEC_PER_SEC)
+
 #define VARLINK_COLLECT_MAX 1024U
 
 static const char* const varlink_state_table[_VARLINK_STATE_MAX] = {
@@ -101,7 +104,19 @@ static void varlink_set_state(sd_varlink *v, VarlinkState state) {
         if (VARLINK_STATE_IS_PENDING_METHOD(v->state) && IN_SET(state, VARLINK_IDLE_SERVER, VARLINK_UPGRADING))
                 v->fiber = NULL;
 
+        bool enter_idle_server = state == VARLINK_IDLE_SERVER && v->state != VARLINK_IDLE_SERVER;
+
         v->state = state;
+
+        if (enter_idle_server) {
+                /* The server's idle timeout counts from when it is ready for the next method call. So does the
+                 * read timeout for a message that was (partially) received in the meantime. (The state needs
+                 * to be updated first, since this rearms the timer for the new phase.) */
+                json_stream_mark_activity(&v->stream);
+
+                if (json_stream_has_buffered_input(&v->stream))
+                        json_stream_mark_read_started(&v->stream);
+        }
 }
 
 /* Map the varlink state machine onto the generic transport-level "phase". The transport
@@ -117,9 +132,13 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
-        if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+        /* Server side waiting for the next request, with an incomplete one buffered or not */
+        if (v->state == VARLINK_IDLE_SERVER && !v->current) {
+                if (json_stream_has_buffered_input(&v->stream))
+                        return JSON_STREAM_PHASE_SERVER_READING;
+
+                return JSON_STREAM_PHASE_SERVER_IDLE;
+        }
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -773,6 +792,8 @@ static int varlink_write(sd_varlink *v) {
 }
 
 static int varlink_read(sd_varlink *v) {
+        int r;
+
         assert(v);
 
         if (!IN_SET(v->state, VARLINK_AWAITING_REPLY, VARLINK_AWAITING_REPLY_MORE, VARLINK_AWAITING_REPLY_UPGRADE, VARLINK_CALLING, VARLINK_COLLECTING, VARLINK_IDLE_SERVER))
@@ -780,7 +801,15 @@ static int varlink_read(sd_varlink *v) {
         if (v->current)
                 return 0;
 
-        return json_stream_read(&v->stream);
+        bool had_buffered_input = json_stream_has_buffered_input(&v->stream);
+
+        r = json_stream_read(&v->stream);
+        if (v->state == VARLINK_IDLE_SERVER && !had_buffered_input && json_stream_has_buffered_input(&v->stream))
+                /* The read timeout counts from when the beginning of a message is received. Data that
+                 * continues the message doesn't extend it. */
+                json_stream_mark_read_started(&v->stream);
+
+        return r;
 }
 
 static int varlink_parse_message(sd_varlink *v) {
@@ -3495,6 +3524,8 @@ _public_ int sd_varlink_server_new(sd_varlink_server **ret, sd_varlink_server_fl
                 .flags = flags,
                 .connections_max = sd_varlink_server_connections_max(NULL),
                 .connections_per_uid_max = sd_varlink_server_connections_per_uid_max(NULL),
+                .idle_timeout = USEC_INFINITY,
+                .read_timeout = VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC,
         };
 
         r = sd_varlink_server_add_interface_many(
@@ -3716,6 +3747,9 @@ static int varlink_server_link_connection(sd_varlink_server *server, sd_varlink 
 
         (void) sd_varlink_set_allow_fd_passing_input(v, FLAGS_SET(server->flags, SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT));
         (void) sd_varlink_set_allow_fd_passing_output(v, FLAGS_SET(server->flags, SD_VARLINK_SERVER_ALLOW_FD_PASSING_OUTPUT));
+
+        json_stream_set_server_idle_timeout(&v->stream, server->idle_timeout);
+        json_stream_set_server_read_timeout(&v->stream, server->read_timeout);
 
         return 0;
 }
@@ -4520,6 +4554,32 @@ _public_ int sd_varlink_server_set_connections_max(sd_varlink_server *s, unsigne
         assert_return(m > 0, -EINVAL);
 
         s->connections_max = m;
+        return 0;
+}
+
+_public_ int sd_varlink_server_set_idle_timeout(sd_varlink_server *s, uint64_t timeout) {
+        assert_return(s, -EINVAL);
+
+        /* If set to 0, reset to default value */
+        s->idle_timeout = timeout == 0 ? USEC_INFINITY : timeout;
+
+        /* Apply the new timeout to the existing connections too, not just to new ones */
+        LIST_FOREACH(connections, v, s->connections)
+                json_stream_set_server_idle_timeout(&v->stream, s->idle_timeout);
+
+        return 0;
+}
+
+_public_ int sd_varlink_server_set_read_timeout(sd_varlink_server *s, uint64_t timeout) {
+        assert_return(s, -EINVAL);
+
+        /* If set to 0, reset to default value */
+        s->read_timeout = timeout == 0 ? VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC : timeout;
+
+        /* Apply the new timeout to the existing connections too, not just to new ones */
+        LIST_FOREACH(connections, v, s->connections)
+                json_stream_set_server_read_timeout(&v->stream, s->read_timeout);
+
         return 0;
 }
 
