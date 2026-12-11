@@ -283,7 +283,7 @@ static const MetricFamily cgroup_metric_family_table[] = {
         },
         [CGROUP_IO_PER_DEVICE_WEIGHT] = {
                 METRIC_IO_SYSTEMD_CGROUP_PREFIX "IOPerDeviceWeight",
-                "Per unit metric: IO weight per device (device=MAJ:MIN, deviceNode=/dev/...; no device field for the default weight)",
+                "Per unit metric: IO weight per device (device=MAJ:MIN, deviceNode=/dev/...; Default weight has no fields.)",
                 METRIC_FAMILY_TYPE_GAUGE,
         },
         [CGROUP_MEMORY_EVENTS] = {

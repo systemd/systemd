@@ -110,7 +110,7 @@ static int reply_metric(sd_varlink *link, sd_json_variant *parameters, const cha
                         ASSERT_FALSE(e->seen);
                         ASSERT_TRUE(sd_json_variant_is_unsigned(sd_json_variant_by_key(parameters, "value")));
                         ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(parameters, "value")), e->value);
-                        if (!e->type && !e->device && !streq(e->family, "IOPerDeviceWeight"))
+                        if (!e->type && !e->device)
                                 ASSERT_NULL(fields);
                         if (e->no_device_node)
                                 ASSERT_NULL(sd_json_variant_by_key(fields, "deviceNode"));
@@ -295,11 +295,13 @@ TEST(io_metrics) {
         };
 
         fixture_write(unit, "io.stat", "not-a-device rbytes=999\n"
-                      "240:0 rbytes=100 wbytes=200 dbytes=300 rios=1 wios=2 dios=3 unknown=8\n"
+                      "0:0 rbytes=999 wbytes=999 dbytes=999 rios=999 wios=999 dios=999\n"
+                      "240:000 rbytes=100 wbytes=200 dbytes=300 rios=1 wios=2 dios=3 unknown=8\n"
                       "240:1 rbytes=400 wbytes=500 dbytes=600 rios=4 wios=5 dios=6\n");
-        fixture_write(unit, "io.max", "240:0 rbps=1048576 wbps=max riops=max wiops=50\n"
+        fixture_write(unit, "io.max", "0:0 rbps=999 wbps=999 riops=999 wiops=999\n"
+                      "240:000 rbps=1048576 wbps=max riops=max wiops=50\n"
                       "240:1 rbps=garbage wbps=max riops=max wiops=max\n");
-        fixture_write(unit, "io.weight", "default 100\n240:0 200\ninvalid 999\n240:1 garbage\n");
+        fixture_write(unit, "io.weight", "default 100\n0:0 999\n240:000 200\ninvalid 999\n240:1 garbage\n");
         check_metrics(expected, ELEMENTSOF(expected));
 }
 
@@ -322,12 +324,12 @@ TEST(io_missing_device_node) {
         _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
         const char *unit = strjoina(path, "/test-metrics.service");
         ExpectedMetric expected[] = {
-                { .family = "IOPerDeviceMaxBytesPerSec", .type = "read", .device = "0:0",
+                { .family = "IOPerDeviceMaxBytesPerSec", .type = "read", .device = "0:3",
                   .value = 100, .no_device_node = true },
         };
 
         /* sd-device rejects major zero independently of the host's available devices. */
-        fixture_write(unit, "io.max", "0:0 rbps=100\n");
+        fixture_write(unit, "io.max", "0:3 rbps=100\n");
         check_metrics(expected, ELEMENTSOF(expected));
 }
 
@@ -341,14 +343,14 @@ TEST(io_read_errors) {
                 /* Opening a directory succeeds, but reading it fails with EISDIR. */
                 ASSERT_OK(mkdir_p(strjoina(unit, "/", attribute), 0755));
                 if (!streq(attribute, "io.max")) {
-                        fixture_write(unit, "io.max", "0:0 rbps=10\n");
+                        fixture_write(unit, "io.max", "0:3 rbps=10\n");
                         expected[n_expected++] = (ExpectedMetric)
-                                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 10);
+                                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", 10);
                 }
                 if (!streq(attribute, "io.weight")) {
-                        fixture_write(unit, "io.weight", "0:0 20\n");
+                        fixture_write(unit, "io.weight", "0:3 20\n");
                         expected[n_expected++] = (ExpectedMetric)
-                                DEVICE_METRIC("IOPerDeviceWeight", NULL, "0:0", 20);
+                                DEVICE_METRIC("IOPerDeviceWeight", NULL, "0:3", 20);
                 }
                 fixture_write(unit, "pids.current", "3\n");
                 expected[n_expected++] = (ExpectedMetric) METRIC("TasksCurrent", NULL, 3);
@@ -362,7 +364,7 @@ TEST(io_device_node_cache) {
         _cleanup_(metric_test_done) MetricTest data = {};
         static const char * const units[] = { "test-metrics.service", "test-other.service" };
         const ExpectedMetric per_unit[] = {
-                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:0", 1),
+                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:3", 1),
                 DEVICE_METRIC("IOPerDeviceBytes", "write", "0:1", 2),
                 METRIC("IOBytes", "read", 1),
                 METRIC("IOBytes", "write", 2),
@@ -370,10 +372,10 @@ TEST(io_device_node_cache) {
                 METRIC("IOOperations", "read", 0),
                 METRIC("IOOperations", "write", 0),
                 METRIC("IOOperations", "discard", 0),
-                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 10),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", 10),
                 DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "0:1", 20),
                 METRIC("IOPerDeviceWeight", NULL, 100),
-                DEVICE_METRIC("IOPerDeviceWeight", NULL, "0:0", 200),
+                DEVICE_METRIC("IOPerDeviceWeight", NULL, "0:3", 200),
                 DEVICE_METRIC("IOPerDeviceWeight", NULL, "0:1", 300),
         };
         ExpectedMetric expected[ELEMENTSOF(units) * ELEMENTSOF(per_unit)];
@@ -382,9 +384,9 @@ TEST(io_device_node_cache) {
                 _cleanup_free_ char *unit = ASSERT_PTR(path_join(path, units[i]));
 
                 ASSERT_OK(mkdir_p(unit, 0755));
-                fixture_write(unit, "io.stat", "0:0 rbytes=1\n0:1 wbytes=2\n");
-                fixture_write(unit, "io.max", "0:0 rbps=10\n0:1 wbps=20\n");
-                fixture_write(unit, "io.weight", "default 100\n0:0 200\n0:1 300\n");
+                fixture_write(unit, "io.stat", "0:3 rbytes=1\n0:1 wbytes=2\n");
+                fixture_write(unit, "io.max", "0:3 rbps=10\n0:1 wbps=20\n");
+                fixture_write(unit, "io.weight", "default 100\n0:3 200\n0:1 300\n");
 
                 for (size_t j = 0; j < ELEMENTSOF(per_unit); j++) {
                         ExpectedMetric *e = expected + i * ELEMENTSOF(per_unit) + j;
@@ -409,8 +411,8 @@ TEST(io_total_overflow) {
         _cleanup_(rm_rf_physical_and_freep) char *path = fixture_new();
         const char *unit = strjoina(path, "/test-metrics.service");
         ExpectedMetric expected[] = {
-                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:0", UINT64_MAX - 1),
-                DEVICE_METRIC("IOPerDeviceBytes", "write", "0:0", 5),
+                DEVICE_METRIC("IOPerDeviceBytes", "read", "0:3", UINT64_MAX - 1),
+                DEVICE_METRIC("IOPerDeviceBytes", "write", "0:3", 5),
                 DEVICE_METRIC("IOPerDeviceBytes", "read", "0:1", 1),
                 DEVICE_METRIC("IOPerDeviceBytes", "write", "0:1", 6),
                 DEVICE_METRIC("IOPerDeviceBytes", "read", "0:2", 0),
@@ -423,11 +425,11 @@ TEST(io_total_overflow) {
                 METRIC("IOBytes", "read", UINT64_MAX),
         };
 
-        fixture_write(unit, "io.stat", "0:0 rbytes=18446744073709551614 wbytes=5\n"
+        fixture_write(unit, "io.stat", "0:3 rbytes=18446744073709551614 wbytes=5\n"
                       "0:1 rbytes=1 wbytes=6\n0:2 rbytes=0 wbytes=7\n");
         check_metrics(expected, ELEMENTSOF(expected));
 
-        fixture_write(unit, "io.stat", "0:0 rbytes=18446744073709551614 wbytes=5\n"
+        fixture_write(unit, "io.stat", "0:3 rbytes=18446744073709551614 wbytes=5\n"
                       "0:1 rbytes=2 wbytes=6\n0:2 rbytes=3 wbytes=7\n");
         expected[2].value = 2;
         expected[4].value = 3;
@@ -446,14 +448,14 @@ TEST(zero_and_missing_attributes) {
                 METRIC("MemoryEvents", "high", 0),
                 METRIC("TasksCurrent", NULL, 0),
                 METRIC("TasksMax", NULL, 0),
-                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 0),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", 0),
         };
 
         FOREACH_STRING(attribute, "cpu.weight", "memory.current", "memory.max", "pids.current", "pids.max")
                 fixture_write(unit, attribute, "0\n");
         fixture_write(unit, "cpu.stat", "usage_usec 0\n");
         fixture_write(unit, "memory.events", "high 0\n");
-        fixture_write(unit, "io.max", "0:0 rbps=0\n");
+        fixture_write(unit, "io.max", "0:3 rbps=0\n");
         check_metrics(expected, ELEMENTSOF(expected));
 
         FOREACH_STRING(attribute, "cpu.weight", "memory.current", "memory.max", "pids.current", "pids.max",
@@ -469,15 +471,15 @@ TEST(attribute_formatting) {
                 METRIC("CpuUsage", "user", 2000),
                 METRIC("CpuUsage", "total", 1000),
                 METRIC("TasksEvents", "max", 3),
-                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "0:0", 4),
-                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 5),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "write", "0:3", 4),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", 5),
                 METRIC("MemoryStatEvents", "pgfault", 6),
                 METRIC("MemoryStatBytes", "anon", 7),
         };
 
         fixture_write(unit, "cpu.stat", "user_usec\t2\nunknown 99\nusage_usec\t1");
         fixture_write(unit, "pids.events", "max\t3");
-        fixture_write(unit, "io.max", "0:0\twbps=4\trbps=5");
+        fixture_write(unit, "io.max", "0:3\twbps=4\trbps=5");
         fixture_write(unit, "memory.stat", "pgfault\t6\nanon\t7");
         check_metrics(expected, ELEMENTSOF(expected));
 }
@@ -595,7 +597,7 @@ TEST(multiple_units) {
         _cleanup_free_ char *second = ASSERT_PTR(path_join(path, "other.service"));
         ExpectedMetric expected[] = {
                 METRIC("CpuUsage", "user", 1000),
-                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", 10),
+                DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", 10),
                 METRIC("MemoryUsage", "peak", 100),
                 METRIC("TasksCurrent", NULL, 2),
                 { .family = "CpuUsage", .type = "system", .value = 7000, .object = "other.service" },
@@ -607,7 +609,7 @@ TEST(multiple_units) {
 
         ASSERT_OK(mkdir_p(second, 0755));
         fixture_write(first, "cpu.stat", "user_usec 1\n");
-        fixture_write(first, "io.max", "0:0 rbps=10\n");
+        fixture_write(first, "io.max", "0:3 rbps=10\n");
         fixture_write(first, "memory.peak", "100\n");
         fixture_write(first, "pids.current", "2\n");
         fixture_write(second, "cpu.stat", "system_usec 7\n");
@@ -654,13 +656,13 @@ TEST(mixed_large_scrape) {
                 unit = ASSERT_PTR(path_join(path, objects[i]));
                 ASSERT_OK(mkdir_p(unit, 0755));
                 ASSERT_GE(asprintf(&value, "%u\n", i + 1), 0);
-                ASSERT_GE(asprintf(&io_max, "0:0 rbps=%u\n", i + 1), 0);
+                ASSERT_GE(asprintf(&io_max, "0:3 rbps=%u\n", i + 1), 0);
                 fixture_write(unit, "cpu.weight", value);
                 fixture_write(unit, "io.max", io_max);
                 fixture_write(unit, "memory.peak", value);
                 fixture_write(unit, "pids.current", value);
                 e[0] = (ExpectedMetric) METRIC("CpuWeight", NULL, i + 1);
-                e[1] = (ExpectedMetric) DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:0", i + 1);
+                e[1] = (ExpectedMetric) DEVICE_METRIC("IOPerDeviceMaxBytesPerSec", "read", "0:3", i + 1);
                 e[2] = (ExpectedMetric) METRIC("MemoryUsage", "peak", i + 1);
                 e[3] = (ExpectedMetric) METRIC("TasksCurrent", NULL, i + 1);
                 for (size_t j = 0; j < N_METRICS; j++)
