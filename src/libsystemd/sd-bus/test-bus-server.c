@@ -9,6 +9,7 @@
 #include "errno-util.h"
 #include "log.h"
 #include "memory-util.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "tests.h"
 
@@ -113,7 +114,10 @@ static int test_one(bool client_negotiate_unix_fds, bool server_negotiate_unix_f
 
         zero(c);
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, c.fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0,
+                                   (server_negotiate_unix_fds ? XSOCKET_ACCEPT_FD0 : 0) |
+                                   (client_negotiate_unix_fds ? XSOCKET_ACCEPT_FD1 : 0),
+                                   c.fds));
 
         c.client_negotiate_unix_fds = client_negotiate_unix_fds;
         c.server_negotiate_unix_fds = server_negotiate_unix_fds;

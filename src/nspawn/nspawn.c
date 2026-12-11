@@ -3739,9 +3739,12 @@ static int setup_notify_child(const void *directory) {
         };
         int r;
 
-        fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        /* Only allow the container payload to pass file descriptors to us if we ourselves are
+         * supervised by a service manager that enabled the FD store. */
+        fd = xsocket_full(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                          fdstore_detected() ? XSOCKET_ACCEPT_FD : 0);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate notification socket: %m");
+                return log_error_errno(fd, "Failed to allocate notification socket: %m");
 
         if (directory) {
                 j = path_join(directory, NSPAWN_NOTIFY_SOCKET_PATH);
@@ -3773,14 +3776,6 @@ static int setup_notify_child(const void *directory) {
         r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
         if (r < 0)
                 log_debug_errno(r, "Failed to enable SO_PASSPIDFD, ignoring: %m");
-
-        /* Only allow the container payload to pass file descriptors to us if we ourselves are
-         * supervised by a service manager that enabled the FD store. */
-        if (!fdstore_detected()) {
-                r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
-                if (r < 0)
-                        log_debug_errno(r, "Failed to turn off SO_PASSRIGHTS, ignoring: %m");
-        }
 
         return TAKE_FD(fd);
 }
@@ -5473,11 +5468,15 @@ static int run_container(
         if (r < 0)
                 return log_error_errno(r, "Cannot initialize IPC barrier: %m");
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, fd_inner_socket_pair) < 0)
-                return log_error_errno(errno, "Failed to create inner socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                             XSOCKET_ACCEPT_FD, fd_inner_socket_pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create inner socket pair: %m");
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, fd_outer_socket_pair) < 0)
-                return log_error_errno(errno, "Failed to create outer socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                             XSOCKET_ACCEPT_FD, fd_outer_socket_pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create outer socket pair: %m");
 
         /* Child can be killed before execv(), so handle SIGCHLD in order to interrupt
          * parent's blocking calls and give it a chance to call wait() and terminate. */

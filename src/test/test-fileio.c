@@ -496,7 +496,7 @@ TEST(read_full_file_socket) {
         size_t size;
         int r;
 
-        ASSERT_OK(listener = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK(listener = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
 
         ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &z));
         ASSERT_NOT_NULL(j = strjoina(z, "/socket"));
@@ -830,7 +830,7 @@ TEST(read_one_line_file_at_xat_fdroot) {
         ASSERT_NOT_NULL(sockpath = path_join(t, "socket"));
 
         _cleanup_close_ int listener = -EBADF;
-        ASSERT_OK(listener = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, /* protocol= */ 0));
+        ASSERT_OK(listener = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0));
 
         union sockaddr_union sa;
         ASSERT_OK(sockaddr_un_set_path(&sa.un, sockpath));

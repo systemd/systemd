@@ -1233,9 +1233,9 @@ static int manager_dns_stub_fd(
         if (*event_source)
                 return sd_event_source_get_io_fd(*event_source);
 
-        fd = socket(family, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        fd = xsocket(family, type | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         r = set_dns_stub_common_socket_options(fd, family);
         if (r < 0)
@@ -1334,9 +1334,9 @@ static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int ty
                         .in6.sin6_addr = l->address.in6,
                 };
 
-        fd = socket(l->family, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        fd = xsocket(l->family, type | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0) {
-                r = -errno;
+                r = fd;
                 goto fail;
         }
 

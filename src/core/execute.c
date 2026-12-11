@@ -58,6 +58,7 @@
 #include "securebits-util.h"
 #include "serialize.h"
 #include "set.h"
+#include "socket-util.h"
 #include "sort-util.h"
 #include "specifier.h"
 #include "string-table.h"
@@ -2719,17 +2720,26 @@ static int exec_shared_runtime_make(
                         return r;
         }
 
-        if (c->user_namespace_path)
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, userns_storage_socket) < 0)
-                        return -errno;
+        if (c->user_namespace_path) {
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, userns_storage_socket);
+                if (r < 0)
+                        return r;
+        }
 
-        if (exec_needs_network_namespace(c))
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, netns_storage_socket) < 0)
-                        return -errno;
+        if (exec_needs_network_namespace(c)) {
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, netns_storage_socket);
+                if (r < 0)
+                        return r;
+        }
 
-        if (exec_needs_ipc_namespace(c))
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, ipcns_storage_socket) < 0)
-                        return -errno;
+        if (exec_needs_ipc_namespace(c)) {
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, ipcns_storage_socket);
+                if (r < 0)
+                        return r;
+        }
 
         r = exec_shared_runtime_add(m, id, &tmp_dir, &var_tmp_dir, userns_storage_socket, netns_storage_socket, ipcns_storage_socket, ret);
         if (r < 0)
@@ -3107,8 +3117,10 @@ int exec_runtime_make(
                 if (r < 0)
                         return r;
 
-                if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, ephemeral_storage_socket) < 0)
-                        return -errno;
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                     XSOCKET_ACCEPT_FD, ephemeral_storage_socket);
+                if (r < 0)
+                        return r;
         }
 
         rt = new(ExecRuntime, 1);

@@ -25,6 +25,7 @@ ListenStream=/run/systemd/report/io.systemd.Report.SignPlain
 Symlinks=/run/systemd/report.sign/plain
 FileDescriptorName=varlink
 SocketMode=0666
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 RemoveOnStop=yes

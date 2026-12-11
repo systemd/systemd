@@ -1313,6 +1313,78 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+static int socket_refuse_fds(int fd) {
+        int r;
+
+        /* Refusing fds is only hardening. Hence, ignore failures when the kernel does not support
+         * SO_PASSRIGHTS (supported since kernel v6.16), or when an LSM or a cgroup BPF program denies
+         * setting it. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r) || ERRNO_IS_NEG_PRIVILEGE(r))
+                return 0;
+
+        return r;
+}
+
+/* NOLINTBEGIN(bugprone-unsafe-functions) */
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        /* Like socket(), but always sets SOCK_CLOEXEC. For AF_UNIX sockets, unless XSOCKET_ACCEPT_FD is
+         * set, the kernel refuses to queue file descriptors passed via SCM_RIGHTS to the socket, as closing
+         * them might block indefinitely. Accepted sockets inherit this from a listening socket. On older
+         * kernels without SO_PASSRIGHTS, the socket accepts file descriptors. For other families, flags are
+         * ignored. */
+
+        assert(IN_SET(flags & XSOCKET_ACCEPT_FD, 0, XSOCKET_ACCEPT_FD));
+
+        fd = socket(family, type|SOCK_CLOEXEC, protocol);
+        if (fd < 0)
+                return -errno;
+
+        if (family == AF_UNIX && !FLAGS_SET(flags, XSOCKET_ACCEPT_FD)) {
+                r = socket_refuse_fds(fd);
+                if (r < 0)
+                        return r;
+        }
+
+        return TAKE_FD(fd);
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        int r;
+
+        assert(ret);
+
+        /* Same as xsocket_full(), but for a pair of connected sockets. XSOCKET_ACCEPT_FD0 and
+         * XSOCKET_ACCEPT_FD1 apply to ret[0] and ret[1], respectively. */
+
+        if (socketpair(family, type|SOCK_CLOEXEC, protocol, pair) < 0)
+                return -errno;
+
+        if (family == AF_UNIX) {
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD0)) {
+                        r = socket_refuse_fds(pair[0]);
+                        if (r < 0)
+                                return r;
+                }
+
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD1)) {
+                        r = socket_refuse_fds(pair[1]);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        ret[0] = TAKE_FD(pair[0]);
+        ret[1] = TAKE_FD(pair[1]);
+        return 0;
+}
+/* NOLINTEND(bugprone-unsafe-functions) */
+
 int socket_ioctl_fd(void) {
         int fd;
 
@@ -1321,11 +1393,9 @@ int socket_ioctl_fd(void) {
          * available (for example, because it is made unavailable via SECCOMP or such), we'll fall back to the more
          * generic AF_NETLINK. */
 
-        fd = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_GENERIC);
-        if (fd < 0)
-                return -errno;
+                return xsocket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
 
         return fd;
 }
@@ -2043,9 +2113,9 @@ int socket_xattr_supported(void) {
         if (cached >= 0)
                 return cached;
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, /* protocol= */ 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         /* Old kernels return EPERM. But let's also check for more appropriate error codes, to be friendly to
          * seccomp policies */
