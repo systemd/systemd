@@ -379,7 +379,43 @@ TEST(dns_name_endswith) {
         test_dns_name_endswith_one("x.y.z", "waldo", /* ret= */ false);
         test_dns_name_endswith_one("x.y.z.u.v.w", "y.z", /* ret= */ false);
         test_dns_name_endswith_one("x.y.z.u.v.w", "u.v.w", /* ret= */ true);
+        test_dns_name_endswith_one("u.v.u.v.w", "u.v.w", /* ret= */ true);
+        test_dns_name_endswith_one("x.y.", "X.Y", /* ret= */ true);
+        test_dns_name_endswith_one("\\120.y", "x.y", /* ret= */ true);
+        test_dns_name_endswith_one("a\\.b", "b", /* ret= */ false);
+        test_dns_name_endswith_one("c.a\\.b", "a\\.b", /* ret= */ true);
         test_dns_name_endswith_one("x.y\001.z", "waldo", -EINVAL);
+}
+
+static void test_dns_name_endswith_strict_one(const char *a, const char *b, int ret) {
+        ASSERT_EQ(dns_name_endswith_strict(a, b), ret);
+}
+
+TEST(dns_name_endswith_strict) {
+        test_dns_name_endswith_strict_one("", "", /* ret= */ false);
+        test_dns_name_endswith_strict_one("", "xxx", /* ret= */ false);
+        test_dns_name_endswith_strict_one("xxx", "", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x", "x", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x", "X", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x", "y", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y", "y", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x.y", "Y", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x.y", "x", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y", "x.y", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y.", "X.Y", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y.z", "Z", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x.y.z", "y.Z", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x.y.z", "x.y.Z", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y.z", "waldo", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y.z.u.v.w", "y.z", /* ret= */ false);
+        test_dns_name_endswith_strict_one("x.y.z.u.v.w", "u.v.w", /* ret= */ true);
+        test_dns_name_endswith_strict_one("u.v.u.v.w", "u.v.w", /* ret= */ true);
+        test_dns_name_endswith_strict_one("\\120.y", "x.y", /* ret= */ false);
+        test_dns_name_endswith_strict_one("z.\\120.y", "x.y", /* ret= */ true);
+        test_dns_name_endswith_strict_one("a\\.b", "b", /* ret= */ false);
+        test_dns_name_endswith_strict_one("a\\.b", "a\\.b", /* ret= */ false);
+        test_dns_name_endswith_strict_one("c.a\\.b", "a\\.b", /* ret= */ true);
+        test_dns_name_endswith_strict_one("x.y\001.z", "waldo", -EINVAL);
 }
 
 static void test_dns_name_startswith_one(const char *a, const char *b, int ret) {
