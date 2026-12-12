@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <linux/io_uring.h>
 #include <linux/oom.h>
 #include <linux/vt.h>
 #include <stdlib.h>
@@ -62,6 +63,7 @@
 #include "ima-setup.h"
 #include "import-creds.h"
 #include "initrd-util.h"
+#include "io-uring-filter.h"
 #include "io-util.h"
 #include "ipe-setup.h"
 #include "json-util.h"
@@ -176,6 +178,8 @@ static SyscallFilterContext arg_syscall_filter_context;
 static char *arg_applied_syscall_archs;
 static char *arg_applied_syscall_filter;
 static char *arg_applied_syscall_log;
+static IOUringFilterContext arg_io_uring_context;
+static char *arg_applied_io_uring_filter;
 static FILE* arg_serialization;
 static FILE* arg_luo_serialization;
 static sd_id128_t arg_machine_id;
@@ -875,6 +879,7 @@ static int parse_config_file(void) {
                 { "Manager", "SystemCallErrorNumber",             config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
                 { "Manager", "SystemCallLog",                     config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
 #endif
+                { "Manager", "IOUringFilter",                     config_parse_io_uring_filter,       0,                        &arg_io_uring_context                                  },
                 { "Manager", "TimerSlackNSec",                    config_parse_nsec,                  0,                        &arg_timer_slack_nsec                                  },
                 { "Manager", "DefaultTimerAccuracySec",           config_parse_sec,                   0,                        &arg_defaults.timer_accuracy_usec                      },
                 { "Manager", "DefaultStandardOutput",             config_parse_output_restricted,     0,                        &arg_defaults.std_output                               },
@@ -1540,7 +1545,7 @@ static int enforce_syscall_archs(Set *archs) {
 }
 
 #if HAVE_SECCOMP
-static int syscall_filter_state_new(const SyscallFilterContext *ctx, char **ret) {
+static int syscall_filter_state_new(const SyscallFilterContext *ctx, const Set *io_uring_denied, char **ret) {
         _cleanup_strv_free_ char **items = NULL;
         char *name;
         void *val;
@@ -1559,6 +1564,12 @@ static int syscall_filter_state_new(const SyscallFilterContext *ctx, char **ret)
         if (r < 0)
                 return r;
 
+        SET_FOREACH(name, io_uring_denied) {
+                r = strv_extendf(&items, "io_uring_denied:%s", name);
+                if (r < 0)
+                        return r;
+        }
+
         items = strv_sort(items);
 
         char *joined = strv_join(items, ",");
@@ -1571,13 +1582,27 @@ static int syscall_filter_state_new(const SyscallFilterContext *ctx, char **ret)
 
 static int enforce_syscall_filter(const SyscallFilterContext *ctx) {
 #if HAVE_SECCOMP
+        _cleanup_set_free_ Set *denied = NULL;
         _cleanup_free_ char *state = NULL;
         int r;
 
         if (!is_seccomp_available() || arg_runtime_scope != RUNTIME_SCOPE_SYSTEM || hashmap_isempty(ctx->filter))
                 return 0;
 
-        r = syscall_filter_state_new(ctx, &state);
+        /* An io_uring operation can do the work of each of its equivalent system calls, so we deny it if
+         * the filter denies any of them. */
+        for (int op = 0; op < IORING_OP_LAST; op++) {
+                const char *syscalls = io_uring_op_syscalls_to_string(op);
+
+                if (!syscalls)
+                        continue;
+
+                r = set_ensure_put(&denied, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
+                if (r < 0)
+                        return r;
+        }
+
+        r = syscall_filter_state_new(ctx, denied, &state);
         if (r < 0)
                 return r;
 
@@ -1585,6 +1610,14 @@ static int enforce_syscall_filter(const SyscallFilterContext *ctx) {
         if (streq(state, arg_applied_syscall_filter))
                 return 0;
 
+        /* A denied io_uring request fails with EACCES, but the kernel still reports the operation as
+         * supported. Programs therefore can't fall back from an unknown operation that we deny. We only deny
+         * known operations, even for an allow list of system calls. Load filter for io_uring ops. */
+        r = io_uring_restrict_ops(denied, /* allow_list= */ false);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce io_uring system call filter: %m");
+
+        /* load also the seccomp filter */
         r = seccomp_load_syscall_filter_set_from_context(ctx);
         if (r < 0)
                 return log_error_errno(r, "Failed to enforce system call filter: %m");
@@ -1643,6 +1676,53 @@ static int enforce_syscall_log(const SyscallFilterContext *ctx) {
 
         free_and_replace(arg_applied_syscall_log, state);
 #endif
+        return 0;
+}
+
+static int io_uring_filter_state_new(const IOUringFilterContext *ctx, char **ret) {
+        _cleanup_strv_free_ char **items = NULL;
+        char *name;
+        int r;
+
+        SET_FOREACH(name, ctx->filter) {
+                r = strv_extend(&items, name);
+                if (r < 0)
+                        return r;
+        }
+
+        r = strv_extendf(&items, "allow-list=%d", ctx->allow_list);
+        if (r < 0)
+                return r;
+
+        items = strv_sort(items);
+
+        char *joined = strv_join(items, ",");
+        if (!joined)
+                return -ENOMEM;
+        *ret = joined;
+        return 0;
+}
+
+static int enforce_io_uring_filter(const IOUringFilterContext *ctx) {
+        _cleanup_free_ char *state = NULL;
+        int r;
+
+        if (set_isempty(ctx->filter))
+                return 0;
+
+        r = io_uring_filter_state_new(ctx, &state);
+        if (r < 0)
+                return r;
+
+        /* Skip if new filter matches old filter */
+        if (streq(state, arg_applied_io_uring_filter))
+                return 0;
+
+        r = io_uring_restrict_ops(ctx->filter, ctx->allow_list);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce io_uring restriction: %m");
+
+        free_and_replace(arg_applied_io_uring_filter, state);
         return 0;
 }
 
@@ -3025,6 +3105,14 @@ static int initialize_runtime(
                 r = enforce_syscall_archs(arg_syscall_archs);
                 if (r < 0) {
                         *ret_error_message = "Failed to set syscall architectures";
+                        return r;
+                }
+        }
+
+        if (arg_io_uring_context.filter) {
+                r = enforce_io_uring_filter(&arg_io_uring_context);
+                if (r < 0) {
+                        *ret_error_message = "Failed to set io_uring filter";
                         return r;
                 }
         }

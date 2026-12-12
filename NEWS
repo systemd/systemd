@@ -496,8 +496,8 @@ CHANGES WITH 263 in spe:
           invoked during service startup no longer receive these variables.
 
         * The system service manager now accepts SystemCallFilter=,
-          SystemCallLog= and SystemCallErrorNumber= directives to filter or log
-          system calls globally.
+          SystemCallLog=, SystemCallErrorNumber= and IOUringFilter= directives
+          to filter or log system calls globally.
 
         New pseudo TTY broker:
 

@@ -624,6 +624,29 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>IOUringFilter=</varname></term>
+
+        <listitem><para>Restricts the
+        <citerefentry project='man-pages'><refentrytitle>io_uring</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+        operations that the processes of this unit may submit. Takes a comma- or space-separated list of
+        operation names. The name of an operation is its <constant>IORING_OP_</constant> constant in lower
+        case and without the prefix, for example <literal>read</literal> for
+        <constant>IORING_OP_READ</constant>, or <literal>uring_cmd</literal> for
+        <constant>IORING_OP_URING_CMD</constant>. If the list is prefixed with <literal>~</literal>, the
+        listed operations are denied (deny-listing). Otherwise, only the listed operations are allowed
+        (allow-listing). An allow list also denies the operations of newer kernels that systemd doesn't
+        know, even though the kernel reports them as supported. Operation names that systemd doesn't know
+        are ignored. Use <command>systemd-analyze io-uring-filter</command> to list the operations that
+        systemd knows.</para>
+        <para> This option operates system-wide, and acts similar to the <varname>IOUringFilter=</varname>
+        setting of unit files, see
+        <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry> for
+        details. In case of the user manager, this setting is ignored.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>SystemCallFilter=</varname></term>
 
         <listitem><para>Takes a comma- or space-separated list of system call names or system call groups. If

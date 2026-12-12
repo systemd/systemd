@@ -2592,6 +2592,11 @@ BindReadOnlyPaths=/var/lib/systemd</programlisting>
         <varname>RestrictSUIDSGID=</varname> apply to the equivalent io_uring operations as well. To deny
         io_uring entirely, use <varname>SystemCallFilter=~io_uring_setup</varname>.</para>
 
+        <para>Operations may also be restricted system-wide via the <varname>IOUringFilter=</varname> option
+        in the global configuration. See
+        <citerefentry><refentrytitle>systemd-system.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        for details.</para>
+
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
 
