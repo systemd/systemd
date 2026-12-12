@@ -55,7 +55,7 @@
     declaration order. Call flags are emitted in the canonical order, and the key set is fixed, so
     that the output is deterministic as well. The representation carries
     the same information as the textual form, including documentation comments and the marking of
-    experimental interfaces, symbols and fields. It is not yet part of
+    experimental and obsolete interfaces, symbols and fields. It is not yet part of
     <ulink url="https://uapi-group.org/specifications/specs/varlink/">UAPI.20 Varlink IPC</ulink>:
     the key set below is the interface this function guarantees.</para>
 
@@ -88,6 +88,12 @@
       </varlistentry>
 
       <varlistentry>
+        <term><literal>obsolete</literal></term>
+        <listitem><para><constant>true</constant> when the interface is marked obsolete. Only present
+        when the interface is obsolete.</para></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><literal>comment</literal></term>
         <listitem><para>The documentation comment of the interface. Only present when the definition
         carries one.</para></listitem>
@@ -115,7 +121,7 @@
       </varlistentry>
 
       <varlistentry>
-        <term><literal>experimental</literal>, <literal>comment</literal></term>
+        <term><literal>experimental</literal>, <literal>obsolete</literal>, <literal>comment</literal></term>
         <listitem><para>As for the interface, for this symbol.</para></listitem>
       </varlistentry>
 
@@ -142,8 +148,8 @@
       <varlistentry>
         <term><literal>values</literal></term>
         <listitem><para>For enum types, the values as an array of objects with the keys
-        <literal>name</literal>, <literal>experimental</literal> and <literal>comment</literal>,
-        with the same rules as for a symbol. Always present.</para></listitem>
+        <literal>name</literal>, <literal>experimental</literal>, <literal>obsolete</literal> and
+        <literal>comment</literal>, with the same rules as for a symbol. Always present.</para></listitem>
       </varlistentry>
 
       <varlistentry>
@@ -154,8 +160,8 @@
     </variablelist>
 
     <para>Each field object carries the field name in <literal>name</literal>, and the keys
-    <literal>experimental</literal> and <literal>comment</literal> with the same rules as above. Its
-    type is described by exactly one of the following keys:</para>
+    <literal>experimental</literal>, <literal>obsolete</literal> and <literal>comment</literal> with the
+    same rules as above. Its type is described by exactly one of the following keys:</para>
 
     <variablelist>
       <varlistentry>
@@ -173,8 +179,8 @@
       <varlistentry>
         <term><literal>struct</literal>, <literal>enum</literal></term>
         <listitem><para>An inline struct, as an array of field objects, or an inline enum, as an array
-        of objects with <literal>name</literal>, <literal>experimental</literal> and
-        <literal>comment</literal>.</para></listitem>
+        of objects with <literal>name</literal>, <literal>experimental</literal>,
+        <literal>obsolete</literal> and <literal>comment</literal>.</para></listitem>
       </varlistentry>
 
       <varlistentry>

@@ -1042,6 +1042,12 @@ CHANGES WITH 263 in spe:
           "# [Experimental]" comment line in the interface description, which
           sd_varlink_idl_parse() turns back into the flag.
 
+        * sd-varlink-idl.h also gained SD_VARLINK_OBSOLETE, which may be used
+          in the same way to mark Varlink interfaces, methods, errors, types,
+          fields and enum values that are only kept for compatibility.
+          Obsolete items are shown with a "# [Obsolete]" comment line in the
+          interface description.
+
         * sd-varlink gained sd_varlink_serialize()/sd_varlink_deserialize()
           and corresponding server APIs to pass live connections across
           execve(). A server can identify and reclaim a pending call by its
