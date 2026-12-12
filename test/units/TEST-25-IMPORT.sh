@@ -701,4 +701,128 @@ done
 
 rm -rf "$CFDIR"
 
+# → A pinned checksum must not be satisfied by a download cached under the same ETag ← #
+
+ETAGDIR=/var/tmp/etag
+rm -rf "$ETAGDIR"
+mkdir -p "$ETAGDIR/srv" "$ETAGDIR/a/etc" "$ETAGDIR/b/etc"
+
+# A minimal HTTP server which serves the files in srv/ with a fixed ETag, or answers 304 to every request
+# while srv/304 exists.
+cat >"$ETAGDIR/server.py" <<'EOF'
+import http.server, os, socketserver, sys
+
+port, root = int(sys.argv[1]), sys.argv[2]
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if os.path.exists(os.path.join(root, '304')):
+            self.send_response(304)
+            self.send_header('ETag', '"fixed"')
+            self.end_headers()
+            return
+        try:
+            with open(os.path.join(root, os.path.basename(self.path)), 'rb') as f:
+                body = f.read()
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header('ETag', '"fixed"')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+# Use the plain TCPServer rather than HTTPServer, since the latter resolves the local host name via NSS
+# on bind, which on sanitizer builds pulls in our ASan-instrumented NSS modules and kills the interpreter.
+# Unlike HTTPServer, TCPServer doesn't set SO_REUSEADDR by default, hence turn it on, so that reruns of the
+# test don't fail with EADDRINUSE due to TIME_WAIT sockets left over from the previous run.
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True
+
+Server(('127.0.0.1', port), Handler).serve_forever()
+EOF
+systemd-run --unit=etag-server -p Type=exec python3 "$ETAGDIR/server.py" 8026 "$ETAGDIR/srv"
+# Not -f, the server is up as soon as it answers at all, and nothing is served yet at this point
+timeout 30 bash -c 'until curl -s -o /dev/null http://127.0.0.1:8026/ping; do sleep .5; done'
+ETAG_URL=http://127.0.0.1:8026
+
+{ echo "image a"; dd if=/dev/urandom bs=4096 count=16 status=none; } >"$ETAGDIR/a.raw"
+{ echo "image b"; dd if=/dev/urandom bs=4096 count=16 status=none; } >"$ETAGDIR/b.raw"
+echo a >"$ETAGDIR/a/etc/os-release"
+echo b >"$ETAGDIR/b/etc/os-release"
+tar cf "$ETAGDIR/a.tar" -C "$ETAGDIR/a" .
+tar cf "$ETAGDIR/b.tar" -C "$ETAGDIR/b" .
+echo "# a" >"$ETAGDIR/a.nspawn"
+echo "# b" >"$ETAGDIR/b.nspawn"
+
+for t in raw tar; do
+    root="$ETAGDIR/root-$t"
+    mkdir -p "$root"
+    pin="$(sha256sum "$ETAGDIR/b.$t" | cut -d' ' -f1)"
+    opts=(--image-root="$root" --keep-download=yes)
+    if [[ "$t" == raw ]]; then
+        opts+=(--roothash=no --roothash-signature=no --verity=no)
+    fi
+
+    # An unverified pull of a.* leaves a copy of it and its settings in the cache, keyed by the ETag
+    cp "$ETAGDIR/a.$t" "$ETAGDIR/srv/img.$t"
+    cp "$ETAGDIR/a.nspawn" "$ETAGDIR/srv/img.nspawn"
+    "$PULL" "$t" "${opts[@]}" --verify=no "$ETAG_URL/img.$t" one
+    cmp "$ETAGDIR/a.nspawn" "$root/.$t-"*.nspawn
+
+    # A pull pinned to b.* must verify what is served instead of reusing the cached a.*
+    (! "$PULL" "$t" "${opts[@]}" --verify="$pin" "$ETAG_URL/img.$t" two)
+    test ! -e "$root/two.raw"
+    test ! -e "$root/two"
+
+    # Neither may an unsolicited 304 for that ETag make it use the cached a.*, while an unpinned pull
+    # still reuses it
+    touch "$ETAGDIR/srv/304"
+    (! "$PULL" "$t" "${opts[@]}" --verify="$pin" "$ETAG_URL/img.$t" two)
+    "$PULL" "$t" "${opts[@]}" --verify=no "$ETAG_URL/img.$t" cached
+    rm "$ETAGDIR/srv/304"
+    test ! -e "$root/two.raw"
+    test ! -e "$root/two"
+    if [[ "$t" == raw ]]; then
+        cmp "$ETAGDIR/a.raw" "$root/cached.raw"
+    else
+        diff -r "$ETAGDIR/a" "$root/cached"
+    fi
+
+    # Once b.* is served, it is installed and replaces the cached a.*, whose settings are dropped with it
+    cp "$ETAGDIR/b.$t" "$ETAGDIR/srv/img.$t"
+    cp "$ETAGDIR/b.nspawn" "$ETAGDIR/srv/img.nspawn"
+    "$PULL" "$t" "${opts[@]}" --verify="$pin" "$ETAG_URL/img.$t" two
+    test ! -e "$root/.$t-"*.nspawn
+    if [[ "$t" == raw ]]; then
+        cmp "$ETAGDIR/b.raw" "$root/two.raw"
+        cmp "$ETAGDIR/b.raw" "$root"/.raw-*.raw
+    else
+        diff -r "$ETAGDIR/b" "$root/two"
+        diff -r "$ETAGDIR/b" "$root"/.tar-*
+    fi
+
+    # Pinned to the decoded data, settings are downloaded and cached with the image too
+    "$PULL" "$t" "${opts[@]}" --verify=no --verify-decoded="$pin" "$ETAG_URL/img.$t" three
+    cmp "$ETAGDIR/b.nspawn" "$root/three.nspawn"
+    cmp "$ETAGDIR/b.nspawn" "$root/.$t-"*.nspawn
+
+    # Settings that can't be retrieved this time must not be taken from the replaced cache entry
+    rm "$ETAGDIR/srv/img.nspawn"
+    "$PULL" "$t" "${opts[@]}" --verify=no --verify-decoded="$pin" "$ETAG_URL/img.$t" four
+    test ! -e "$root/four.nspawn"
+    test ! -e "$root/.$t-"*.nspawn
+done
+
+systemctl stop etag-server
+# The kept downloads and images are read-only, make them removable again
+for f in "$ETAGDIR"/root-tar/* "$ETAGDIR"/root-tar/.tar-*; do
+    btrfs property set "$f" ro false 2>/dev/null || chattr -i "$f" 2>/dev/null || :
+done
+rm -rf "$ETAGDIR"
+
 touch /testok
