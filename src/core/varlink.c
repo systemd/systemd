@@ -418,8 +418,11 @@ int manager_setup_varlink_server(Manager *m) {
                 return 0;
 
         /* ALLOW_FD_PASSING_INPUT: allow clients to attach fds to method calls, used by
-         * io.systemd.Unit.StartTransient() to accept stdio fds. */
-        sd_varlink_server_flags_t flags = SD_VARLINK_SERVER_INHERIT_USERDATA|SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT;
+         * io.systemd.Unit.StartTransient() to accept stdio fds.
+         * ALLOW_FD_PASSING_OUTPUT: delegate socket rate limit maps to user managers. */
+        sd_varlink_server_flags_t flags = SD_VARLINK_SERVER_INHERIT_USERDATA |
+                                         SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT |
+                                         SD_VARLINK_SERVER_ALLOW_FD_PASSING_OUTPUT;
         if (MANAGER_IS_SYSTEM(m))
                 flags |= SD_VARLINK_SERVER_ACCOUNT_UID;
 
@@ -444,6 +447,7 @@ int manager_setup_varlink_server(Manager *m) {
                         "io.systemd.Job.Cancel", vl_method_cancel_job,
                         "io.systemd.Job.ClearAll", vl_method_clear_all_jobs,
                         "io.systemd.Manager.Describe", vl_method_describe_manager,
+                        "io.systemd.Manager.GetSocketRateLimitMap", vl_method_get_socket_rate_limit_map,
                         "io.systemd.Manager.Reexecute", vl_method_reexecute_manager,
                         "io.systemd.Manager.Reload", vl_method_reload_manager,
                         "io.systemd.Manager.EnqueueMarkedJobs", vl_method_enqueue_marked_jobs_manager,
