@@ -371,6 +371,8 @@ echo -n ignored >/run/credstore/test.creds.second
 mkdir -p /etc/credstore
 echo -n b >/etc/credstore/test.creds.second
 echo -n c >/etc/credstore/test.creds.third
+echo -n x >/run/credstore/test.creds.foobarX
+echo -n y >'/run/credstore/test.creds.foo\barX'
 # Credential name cannot contain ':'
 echo -n hoge >/etc/credstore/test.creds.hoge:invalid
 
@@ -428,6 +430,13 @@ systemd-run -p "ImportCredential=test.creds.*:renamed.creds." \
                 '${CREDENTIALS_DIRECTORY}/renamed.creds.second' \
                 '${CREDENTIALS_DIRECTORY}/renamed.creds.third' >/tmp/ts54-concat
 cmp /tmp/ts54-concat <(echo -n abc)
+
+# Backslashes in glob prefixes are matched literally.
+systemd-run -p 'ImportCredential=test.creds.foo\\bar*:renamed.' \
+            --unit=test-54-ImportCredential.service \
+            --wait \
+            --pipe \
+            bash -c '[[ $(<"$CREDENTIALS_DIRECTORY/renamed.X") == y && $(ls -A "$CREDENTIALS_DIRECTORY") == renamed.X ]]'
 
 # Check that renaming without globs works as expected.
 systemd-run -p "ImportCredential=test.creds.first:renamed.creds.first" \

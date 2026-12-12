@@ -1598,10 +1598,19 @@ static int event_log_record_validate_hash_firmware(
                 /* Here the extended hash value is the hash value of the variable data (i.e. excluding the
                  * name).
                  *
-                 * Note: we already checked the general validity of the UEFI_VARIABLE_DATA structure, hence
-                 * no need to do so again. */
+                 * Validate the name bounds here too, since --raw-description skips parsing the variable
+                 * data. */
 
-                assert(record->firmware_payload_size >= offsetof(UEFI_VARIABLE_DATA, unicodeName));
+                if (record->event_payload_valid == EVENT_PAYLOAD_VALID_NO)
+                        return 1;
+
+                if (record->firmware_payload_size < offsetof(UEFI_VARIABLE_DATA, unicodeName) ||
+                    vdata->unicodeNameLength > (record->firmware_payload_size - offsetof(UEFI_VARIABLE_DATA, unicodeName)) / 2) {
+                        log_debug("EFI variable payload malformed, marking invalid.");
+                        record->event_payload_valid = EVENT_PAYLOAD_VALID_NO;
+                        return 1;
+                }
+
                 skip = offsetof(UEFI_VARIABLE_DATA, unicodeName) + vdata->unicodeNameLength * 2;
 
                 assert(record->firmware_payload_size >= skip);
