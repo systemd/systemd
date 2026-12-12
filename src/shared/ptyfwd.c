@@ -1206,14 +1206,19 @@ static int do_shovel(PTYForward *f) {
                                 f->stdin_event_source = sd_event_source_unref(f->stdin_event_source);
                         } else {
                                 if (!FLAGS_SET(f->flags, PTY_FORWARD_TRANSPARENT)) {
+                                        RequestOperation q = REQUEST_NOP;
+
                                         /* Keep the input ANSI sequence tracker up-to-date, so that we know
                                          * where generated replies may be inserted safely */
                                         for (ssize_t j = 0; j < k; j++)
                                                 (void) ansi_seq_parser_feed_harder(&f->input_parser, f->in_buffer[f->in_buffer_full + j]);
 
-                                        /* Check if ^] has been pressed three times within one second. If we get this we quit
-                                         * immediately. */
-                                        RequestOperation q = look_for_escape(f, f->in_buffer + f->in_buffer_full, k);
+
+                                        if (secure_getenv_bool("SYSTEMD_PTYFWD_ALLOW_HOTKEYS"))
+                                                /* Check if ^] has been pressed three times within one second. If we get this we quit
+                                                 * immediately. */
+                                                q = look_for_escape(f, f->in_buffer + f->in_buffer_full, k);
+
                                         f->in_buffer_full += (size_t) k;
                                         if (q < 0)
                                                 return q;
