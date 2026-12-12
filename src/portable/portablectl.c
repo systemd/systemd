@@ -2,6 +2,7 @@
 
 #include "sd-bus.h"
 #include "sd-json.h"
+#include "sd-varlink.h"
 
 #include "alloc-util.h"
 #include "ansi-color.h"
@@ -13,22 +14,32 @@
 #include "bus-util.h"
 #include "bus-wait-for-jobs.h"
 #include "chase.h"
+#include "dirent-util.h"
 #include "env-file.h"
+#include "extract-word.h"
+#include "fd-util.h"
+#include "fileio.h"
 #include "format-table.h"
 #include "fs-util.h"
 #include "glyph-util.h"
+#include "hashmap.h"
 #include "install.h"
+#include "json-util.h"
 #include "main-func.h"
 #include "os-util.h"
 #include "pager.h"
 #include "parse-argument.h"
 #include "parse-util.h"
+#include "path-lookup.h"
 #include "path-util.h"
 #include "polkit-agent.h"
 #include "portable.h"
+#include "stat-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "unit-name.h"
+#include "varlink-io.systemd.SysUpdate.Notify.h"
+#include "varlink-util.h"
 #include "verbs.h"
 
 static PagerFlags arg_pager_flags = 0;
@@ -821,7 +832,7 @@ static int maybe_start_stop_restart(sd_bus *bus, const char *name, const char *m
         int r;
 
         assert(name);
-        assert(STR_IN_SET(method, "StartUnit", "StopUnit", "RestartUnit"));
+        assert(STR_IN_SET(method, "StartUnit", "StopUnit", "RestartUnit", "TryRestartUnit"));
 
         if (!arg_now)
                 return 0;
@@ -856,6 +867,61 @@ static int maybe_start_stop_restart(sd_bus *bus, const char *name, const char *m
         return 0;
 }
 
+/* A template unit has no state of its own, only its instances can be stopped or restarted. The function adds
+ * the instances of the template that are running to the list of units. */
+static int extend_with_running_instances(sd_bus *bus, const char *template, char ***units, size_t *n_units) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL, *reply = NULL;
+        _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+        _cleanup_free_ char *pattern = NULL;
+        const char *at;
+        int r;
+
+        assert(bus);
+        assert(template);
+        assert(units);
+        assert(n_units);
+
+        at = ASSERT_PTR(strchr(template, '@'));
+        pattern = strjoin(strndupa_safe(template, at - template + 1), "*", at + 1);
+        if (!pattern)
+                return log_oom();
+
+        r = bus_message_new_method_call(bus, &m, bus_systemd_mgr, "ListUnitsByPatterns");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, STRV_MAKE("active", "activating", "reloading"));
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, STRV_MAKE(pattern));
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_call(bus, m, /* usec= */ 0, &error, &reply);
+        if (r < 0)
+                return log_error_errno(r, "Failed to list instances of %s: %s", template, bus_error_message(&error, r));
+
+        r = sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(ssssssouso)");
+        if (r < 0)
+                return bus_log_parse_error(r);
+
+        for (;;) {
+                UnitInfo u;
+
+                r = bus_parse_unit_info(reply, &u);
+                if (r < 0)
+                        return bus_log_parse_error(r);
+                if (r == 0)
+                        break;
+
+                if (strv_extend_with_size(units, n_units, u.id) < 0)
+                        return log_oom();
+        }
+
+        return 0;
+}
+
 static int maybe_start_stop_restart_units(
                 sd_bus *bus,
                 char * const *names,
@@ -870,19 +936,24 @@ static int maybe_start_stop_restart_units(
         int r;
 
         assert(bus);
-        assert(STR_IN_SET(job_type, "start", "stop", "restart"));
+        assert(STR_IN_SET(job_type, "start", "stop", "restart", "try-restart"));
 
         if (!arg_now || strv_isempty(names))
                 return 0;
 
-        method = streq(job_type, "start") ? "StartUnit" :
-                 streq(job_type, "stop")  ? "StopUnit"  :
-                                            "RestartUnit";
+        method = streq(job_type, "start")   ? "StartUnit"   :
+                 streq(job_type, "stop")    ? "StopUnit"    :
+                 streq(job_type, "restart") ? "RestartUnit" :
+                                              "TryRestartUnit";
 
-        /* Trying to start/stop/restart templates will result in an error being returned and printed */
         STRV_FOREACH(name, names) {
-                if (unit_name_is_valid(*name, UNIT_NAME_TEMPLATE))
+                if (unit_name_is_valid(*name, UNIT_NAME_TEMPLATE)) {
+                        /* A template cannot be started without an instance name. Its running instances
+                         * still use the old unit file and the old image, and are stopped or restarted. */
+                        if (!streq(job_type, "start"))
+                                (void) extend_with_running_instances(bus, *name, &units, &n_units);
                         continue;
+                }
                 if (strv_extend_with_size(&units, &n_units, *name) < 0)
                         return log_oom();
         }
@@ -1005,7 +1076,7 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
         (void) maybe_start_stop_restart_units(bus, start_names, "start", wait);
 
         if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet);
+                r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
                 if (r < 0)
                         return r;
         }
@@ -1013,7 +1084,7 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
         return 0;
 }
 
-static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
+static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply, const char *restart_job_type) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_strv_free_ char **stop_names = NULL, **restart_names = NULL;
         int r;
@@ -1098,10 +1169,10 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
         if (r < 0)
                 return r;
 
-        (void) maybe_start_stop_restart_units(bus, restart_names, "restart", wait);
+        (void) maybe_start_stop_restart_units(bus, restart_names, restart_job_type, wait);
 
         if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet);
+                r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
                 if (r < 0)
                         return r;
         }
@@ -1219,7 +1290,7 @@ static int maybe_stop_disable_clean(sd_bus *bus, char *image, char *argv[]) {
                 (void) maybe_enable_disable(bus, *name, /* enable= */ false);
 
         /* Stopping must always block or the detach will fail if the unit is still running */
-        r = bus_wait_for_jobs(wait, arg_quiet);
+        r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
         if (r < 0)
                 return r;
 
@@ -1298,7 +1369,7 @@ static int attach_reattach_image(int argc, char *argv[], const char *method) {
         else {
                 /* ReattachImage returns 2 lists - removed units first, and changed/added second */
                 print_changes(reply);
-                (void) maybe_stop_enable_restart(bus, reply);
+                (void) maybe_stop_enable_restart(bus, reply, "restart");
         }
 
         return 0;
@@ -1709,11 +1780,442 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
         return 1;
 }
 
+typedef struct Attachment {
+        /* The first entry of "images" is the base image. The extension images follow. */
+        char **images;
+        char **units;
+
+        /* The parameters of the attach operation, as portabled recorded them in the drop-in. */
+        bool has_parameters;
+        char **matches;
+        char *profile;
+        char *copy_mode;
+        bool force_attach;
+        bool force_extension;
+        bool pin_protection;
+} Attachment;
+
+static Attachment* attachment_free(Attachment *a) {
+        if (!a)
+                return NULL;
+
+        strv_free(a->images);
+        strv_free(a->units);
+        strv_free(a->matches);
+        free(a->profile);
+        free(a->copy_mode);
+        return mfree(a);
+}
+
+DEFINE_TRIVIAL_CLEANUP_FUNC(Attachment*, attachment_free);
+DEFINE_PRIVATE_HASH_OPS_FULL(
+                attachment_hash_ops,
+                char, string_hash_func, string_compare_func, free,
+                Attachment, attachment_free);
+
+static int attachment_new_from_marker(const char *marker, Attachment **ret) {
+        _cleanup_(attachment_freep) Attachment *a = NULL;
+        int r;
+
+        assert(marker);
+        assert(ret);
+
+        a = new0(Attachment, 1);
+        if (!a)
+                return -ENOMEM;
+
+        for (const char *p = marker;;) {
+                _cleanup_free_ char *image = NULL;
+
+                r = extract_first_word(&p, &image, ":", EXTRACT_CUNESCAPE|EXTRACT_DONT_COALESCE_SEPARATORS);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        break;
+
+                if (!path_is_absolute(image))
+                        return -EINVAL;
+
+                r = strv_consume(&a->images, TAKE_PTR(image));
+                if (r < 0)
+                        return r;
+        }
+
+        if (strv_isempty(a->images))
+                return -EINVAL;
+
+        *ret = TAKE_PTR(a);
+        return 0;
+}
+
+static int attachment_parse_parameters(Attachment *a, const char *json) {
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "matches",        SD_JSON_VARIANT_ARRAY,   sd_json_dispatch_strv,    offsetof(Attachment, matches),         0 },
+                { "profile",        SD_JSON_VARIANT_STRING,  sd_json_dispatch_string,  offsetof(Attachment, profile),         0 },
+                { "copyMode",       SD_JSON_VARIANT_STRING,  sd_json_dispatch_string,  offsetof(Attachment, copy_mode),       0 },
+                { "forceAttach",    SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(Attachment, force_attach),    0 },
+                { "forceExtension", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(Attachment, force_extension), 0 },
+                { "pinProtection",  SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool, offsetof(Attachment, pin_protection),  0 },
+                {}
+        };
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        int r;
+
+        assert(a);
+        assert(json);
+
+        r = sd_json_parse(json, /* flags= */ 0, &v, /* reterr_line= */ NULL, /* reterr_column= */ NULL);
+        if (r < 0)
+                return r;
+
+        r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, a);
+        if (r < 0)
+                return r;
+
+        a->has_parameters = true;
+        return 0;
+}
+
+/* collect_attachments() enumerates the units in the specified "attached" directory, and groups them by the
+ * images they were attached from. The 20-portable.conf drop-in that portabled writes for each unit names the
+ * images in its first line and the parameters of the attach operation in its second line. */
+static int collect_attachments(const char *where, Hashmap **ret) {
+        _cleanup_hashmap_free_ Hashmap *attachments = NULL;
+        _cleanup_closedir_ DIR *d = NULL;
+        int r;
+
+        assert(where);
+        assert(ret);
+
+        d = opendir(where);
+        if (!d) {
+                if (errno != ENOENT)
+                        return log_error_errno(errno, "Failed to open '%s': %m", where);
+
+                *ret = NULL;
+                return 0;
+        }
+
+        FOREACH_DIRENT(de, d, return log_error_errno(errno, "Failed to enumerate '%s': %m", where)) {
+                _cleanup_free_ char *unit = NULL, *path = NULL, *line = NULL, *second = NULL, *marker = NULL;
+                _cleanup_fclose_ FILE *f = NULL;
+                const char *suffix, *b, *e;
+                Attachment *a;
+
+                suffix = endswith(de->d_name, ".d");
+                if (!suffix)
+                        continue;
+
+                unit = strndup(de->d_name, suffix - de->d_name);
+                if (!unit)
+                        return log_oom();
+
+                if (!unit_name_is_valid(unit, UNIT_NAME_ANY) || !is_portable_managed(unit))
+                        continue;
+
+                path = path_join(where, de->d_name, "20-portable.conf");
+                if (!path)
+                        return log_oom();
+
+                f = fopen(path, "re");
+                if (!f) {
+                        if (errno != ENOENT)
+                                log_warning_errno(errno, "Failed to open '%s', ignoring: %m", path);
+                        continue;
+                }
+
+                r = read_line(f, LONG_LINE_MAX, &line);
+                if (r >= 0)
+                        r = read_line(f, LONG_LINE_MAX, &second);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to read '%s', ignoring: %m", path);
+                        continue;
+                }
+
+                b = startswith(line, PORTABLE_DROPIN_MARKER_BEGIN);
+                e = b ? endswith(b, PORTABLE_DROPIN_MARKER_END) : NULL;
+                if (!e)
+                        continue;
+
+                marker = strndup(b, e - b);
+                if (!marker)
+                        return log_oom();
+
+                a = hashmap_get(attachments, marker);
+                if (!a) {
+                        _cleanup_(attachment_freep) Attachment *n = NULL;
+
+                        r = attachment_new_from_marker(marker, &n);
+                        if (r < 0) {
+                                log_warning_errno(r, "Failed to parse image list '%s' in '%s', ignoring: %m", marker, path);
+                                continue;
+                        }
+
+                        r = hashmap_ensure_put(&attachments, &attachment_hash_ops, marker, n);
+                        if (r < 0)
+                                return log_oom();
+
+                        TAKE_PTR(marker);
+                        a = TAKE_PTR(n);
+                }
+
+                /* All units of an attach operation have the same parameters, so the first drop-in that
+                 * contains them is sufficient. */
+                b = a->has_parameters ? NULL : startswith(strempty(second), PORTABLE_DROPIN_PARAMETERS_PREFIX);
+                if (b) {
+                        r = attachment_parse_parameters(a, b);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to parse attach parameters in '%s', ignoring: %m", path);
+                }
+
+                r = strv_consume(&a->units, TAKE_PTR(unit));
+                if (r < 0)
+                        return log_oom();
+        }
+
+        *ret = TAKE_PTR(attachments);
+        return 0;
+}
+
+/* path_is_version_of() checks if the file 'updated' is another version of the attached image 'image'. That
+ * is the case if both are located in the same directory, have the same name up to the first underscore,
+ * which is how portablectl separates the version from the name, and are of the same type. The type check
+ * skips the files that accompany an image, such as "foo_2.verity" or "foo_2.roothash" for "foo_2.raw". */
+static bool path_is_version_of(const char *updated, const char *image) {
+        _cleanup_free_ char *dir = NULL, *prefix = NULL, *updated_dir = NULL, *updated_prefix = NULL;
+
+        assert(updated);
+        assert(image);
+
+        if (path_extract_directory(image, &dir) < 0 || extract_prefix(image, &prefix) < 0)
+                return false;
+
+        if (path_extract_directory(updated, &updated_dir) < 0 || extract_prefix(updated, &updated_prefix) < 0)
+                return false;
+
+        if (!path_equal(dir, updated_dir) || !streq(prefix, updated_prefix))
+                return false;
+
+        if (endswith(image, ".raw"))
+                return endswith(updated, ".raw");
+
+        return is_dir(updated, /* follow= */ true) > 0;
+}
+
+/* attachment_apply_update() replaces each image of the attachment that has another version in 'updated'. An
+ * image that was updated in place has the same path as before, and counts as updated too. */
+static int attachment_apply_update(Attachment *a, char **updated) {
+        bool changed = false;
+        int r;
+
+        assert(a);
+
+        STRV_FOREACH(image, a->images)
+                STRV_FOREACH(u, updated) {
+                        if (!path_is_version_of(*u, *image))
+                                continue;
+
+                        r = free_and_strdup(image, *u);
+                        if (r < 0)
+                                return r;
+
+                        changed = true;
+                        break;
+                }
+
+        return changed;
+}
+
+static int attachment_reattach(sd_bus *bus, bool runtime, Attachment *a) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL, *reply = NULL;
+        _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+        uint64_t flags;
+        int r;
+
+        assert(bus);
+        assert(a);
+        assert(!strv_isempty(a->images));
+
+        /* Without the recorded parameters a reattach could change the profile, the selected units or the
+         * protection of the image. */
+        if (!a->has_parameters)
+                return log_warning_errno(SYNTHETIC_ERRNO(ENODATA),
+                                         "Portable service image '%s' was attached by a version of systemd-portabled that did not record the attach parameters, not reattaching. Reattach it manually once.",
+                                         a->images[0]);
+
+        log_info("Reattaching portable service image '%s' after update.", a->images[0]);
+
+        r = bus_message_new_method_call(bus, &m, bus_portable_mgr, "ReattachImageWithExtensions");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append(m, "s", a->images[0]);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, strv_skip(a->images, 1));
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_append_strv(m, a->matches);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        flags = (runtime ? PORTABLE_RUNTIME : 0) |
+                (a->force_attach ? PORTABLE_FORCE_ATTACH : 0) |
+                (a->force_extension ? PORTABLE_FORCE_EXTENSION : 0) |
+                (a->pin_protection ? PORTABLE_PIN_PROTECTION : 0);
+
+        r = sd_bus_message_append(m, "sst", strempty(a->profile), strempty(a->copy_mode), flags);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_call(bus, m, /* usec= */ 0, &error, &reply);
+        if (r < 0)
+                return log_error_errno(r, "Failed to reattach '%s': %s", a->images[0], bus_error_message(&error, r));
+
+        (void) maybe_reload(&bus);
+
+        /* ReattachImageWithExtensions() returns two lists: removed units first, changed and added units
+         * second. Units that are not running are not started, because nobody asked for the update at this
+         * point in time. */
+        print_changes(reply);
+        print_changes(reply);
+
+        r = maybe_stop_enable_restart(bus, reply, "try-restart");
+        if (r < 0)
+                return log_warning_errno(r, "Reattached '%s', but failed to stop or restart its units: %m", a->images[0]);
+
+        return 0;
+}
+
+typedef struct UpdatedResource {
+        const char *transfer;
+        const char *path;
+} UpdatedResource;
+
+static int vl_method_on_completed_update(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        static const sd_json_dispatch_field resource_dispatch_table[] = {
+                { "transfer", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, offsetof(UpdatedResource, transfer), SD_JSON_MANDATORY },
+                { "path",     SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, offsetof(UpdatedResource, path),     SD_JSON_NULLABLE  },
+                {}
+        };
+
+        _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus = NULL;
+        _cleanup_(lookup_paths_done) LookupPaths paths = {};
+        _cleanup_strv_free_ char **updated = NULL;
+        sd_json_variant *resources, *i;
+        const char *where;
+        int r, ret = 0;
+
+        assert(link);
+
+        /* Only honour update notifications if they come from root */
+        r = varlink_check_privileged_peer(link);
+        if (r < 0)
+                return r;
+
+        /* systemd-sysupdate sends the notification for every kind of update. Only the installed paths are
+         * of interest here, the component and the version are not evaluated. */
+        resources = sd_json_variant_by_key(parameters, "resources");
+        if (resources && !sd_json_variant_is_null(resources) && !sd_json_variant_is_array(resources))
+                return sd_varlink_error_invalid_parameter_name(link, "resources");
+
+        JSON_VARIANT_ARRAY_FOREACH(i, resources) {
+                UpdatedResource resource = {};
+
+                r = sd_json_dispatch(i, resource_dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &resource);
+                if (r < 0)
+                        return sd_varlink_error_invalid_parameter_name(link, "resources");
+
+                if (!resource.path || !path_is_absolute(resource.path))
+                        continue;
+
+                r = strv_extend(&updated, resource.path);
+                if (r < 0)
+                        return log_oom();
+        }
+
+        if (strv_isempty(updated))
+                return sd_varlink_reply(link, /* parameters= */ NULL);
+
+        r = lookup_paths_init(&paths, RUNTIME_SCOPE_SYSTEM, /* flags= */ 0, /* root_dir= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine unit search paths: %m");
+
+        arg_now = true;
+
+        FOREACH_ARGUMENT(where, paths.persistent_attached, paths.runtime_attached) {
+                _cleanup_hashmap_free_ Hashmap *attachments = NULL;
+                Attachment *a;
+
+                r = collect_attachments(where, &attachments);
+                if (r < 0)
+                        return r;
+
+                HASHMAP_FOREACH(a, attachments) {
+                        r = attachment_apply_update(a, updated);
+                        if (r < 0)
+                                return log_oom();
+                        if (r == 0)
+                                continue;
+
+                        r = acquire_bus(&bus);
+                        if (r < 0)
+                                return r;
+
+                        /* A failure for one image does not affect the other images. Continue with them,
+                         * and report the failure at the end. */
+                        RET_GATHER(ret, attachment_reattach(bus, where == paths.runtime_attached, a));
+                }
+        }
+
+        if (ret < 0)
+                return ret;
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
+static int vl_server(void) {
+        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *varlink_server = NULL;
+        int r;
+
+        r = varlink_server_new(
+                        &varlink_server,
+                        SD_VARLINK_SERVER_ROOT_ONLY,
+                        /* userdata= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to allocate Varlink server: %m");
+
+        r = sd_varlink_server_add_interface(varlink_server, &vl_interface_io_systemd_SysUpdate_Notify);
+        if (r < 0)
+                return log_error_errno(r, "Failed to add Varlink interface: %m");
+
+        r = sd_varlink_server_bind_method(
+                        varlink_server,
+                        "io.systemd.SysUpdate.Notify.OnCompletedUpdate", vl_method_on_completed_update);
+        if (r < 0)
+                return log_error_errno(r, "Failed to bind Varlink method: %m");
+
+        r = sd_varlink_server_loop_auto(varlink_server);
+        if (r < 0)
+                return log_error_errno(r, "Failed to run Varlink event loop: %m");
+
+        return 0;
+}
+
 static int run(int argc, char *argv[]) {
         char **args = NULL;
         int r;
 
         log_setup();
+
+        r = sd_varlink_invocation(SD_VARLINK_ALLOW_ACCEPT);
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if invoked in Varlink mode: %m");
+        if (r > 0)
+                return vl_server();
 
         r = parse_argv(argc, argv, &args);
         if (r <= 0)

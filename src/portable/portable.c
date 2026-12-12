@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "sd-bus.h"
+#include "sd-json.h"
 #include "sd-messages.h"
 #include "sd-varlink.h"
 
@@ -32,6 +33,7 @@
 #include "image-policy.h"
 #include "install.h"
 #include "iovec-util.h"
+#include "json-util.h"
 #include "libmount-util.h"
 #include "log-context.h"
 #include "log.h"
@@ -57,11 +59,6 @@
 #include "uid-classification.h"
 #include "unit-name.h"
 #include "vpick.h"
-
-/* Markers used in the first line of our 20-portable.conf unit file drop-in to determine, that a) the unit file was
- * dropped there by the portable service logic and b) for which image it was dropped there. */
-#define PORTABLE_DROPIN_MARKER_BEGIN "# Drop-in created for image '"
-#define PORTABLE_DROPIN_MARKER_END "', do not edit."
 
 static bool prefix_match(const char *unit, const char *prefix) {
         const char *p;
@@ -1395,6 +1392,43 @@ static int make_marker_text(const char *image_path, OrderedHashmap *extension_im
         return 0;
 }
 
+static int make_parameters_text(char **matches, const char *profile, PortableFlags flags, char **ret_text) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        _cleanup_free_ char *json = NULL;
+        const char *copy_mode;
+        char *text;
+        int r;
+
+        assert(ret_text);
+
+        copy_mode = FLAGS_SET(flags, PORTABLE_PREFER_COPY)     ? "copy" :
+                    FLAGS_SET(flags, PORTABLE_PREFER_SYMLINK)  ? "symlink" :
+                    FLAGS_SET(flags, PORTABLE_MIXED_COPY_LINK) ? "mixed" : NULL;
+
+        r = sd_json_buildo(
+                        &v,
+                        SD_JSON_BUILD_PAIR_STRV("matches", matches),
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("profile", profile),
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("copyMode", copy_mode),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("forceAttach", FLAGS_SET(flags, PORTABLE_FORCE_ATTACH)),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("forceExtension", FLAGS_SET(flags, PORTABLE_FORCE_EXTENSION)),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("pinProtection", FLAGS_SET(flags, PORTABLE_PIN_PROTECTION)));
+        if (r < 0)
+                return r;
+
+        /* Without formatting flags the JSON text contains no newline, so it fits into one comment line. */
+        r = sd_json_variant_format(v, /* flags= */ 0, &json);
+        if (r < 0)
+                return r;
+
+        text = strjoin(PORTABLE_DROPIN_PARAMETERS_PREFIX, json, "\n");
+        if (!text)
+                return -ENOMEM;
+
+        *ret_text = text;
+        return 0;
+}
+
 static int append_release_log_fields(
                 char **text,
                 const PortableMetadata *release,
@@ -1471,12 +1505,14 @@ static int install_chroot_dropin(
                 const PortableMetadata *m,
                 const PortableMetadata *os_release,
                 const char *dropin_dir,
+                char **matches,
+                const char *profile,
                 PortableFlags flags,
                 char **ret_dropin,
                 PortableChange **changes,
                 size_t *n_changes) {
 
-        _cleanup_free_ char *text = NULL, *dropin = NULL;
+        _cleanup_free_ char *text = NULL, *parameters = NULL, *dropin = NULL;
         int r;
 
         assert(image_path);
@@ -1490,6 +1526,13 @@ static int install_chroot_dropin(
         r = make_marker_text(image_path, extension_images, &text);
         if (r < 0)
                 return log_debug_errno(r, "Failed to generate marker string for portable drop-in: %m");
+
+        r = make_parameters_text(matches, profile, flags, &parameters);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to generate parameters string for portable drop-in: %m");
+
+        if (!strextend(&text, parameters))
+                return -ENOMEM;
 
         if (endswith(m->name, ".service")) {
                 const char *root_type;
@@ -1710,6 +1753,7 @@ static int attach_unit_file(
                 const ImagePolicy *pinned_ext_image_policy,
                 const PortableMetadata *m,
                 const PortableMetadata *os_release,
+                char **matches,
                 const char *profile,
                 PortableFlags flags,
                 PortableChange **changes,
@@ -1763,6 +1807,8 @@ static int attach_unit_file(
                         m,
                         os_release,
                         dropin_dir,
+                        matches,
+                        profile,
                         flags,
                         &chroot_dropin,
                         changes,
@@ -2225,6 +2271,7 @@ int portable_attach(
                                 pinned_ext_image_policy,
                                 item,
                                 os_release,
+                                matches,
                                 profile,
                                 flags,
                                 changes,
