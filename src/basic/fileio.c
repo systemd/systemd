@@ -861,6 +861,101 @@ finalize:
         return r;
 }
 
+static int connect_unix_socket(int dir_fd, const char *path, int type, const char *bind_name) {
+        _cleanup_close_ int sk = -EBADF;
+        int r;
+
+        assert(wildcard_fd_is_valid(dir_fd));
+        assert(IN_SET(type, SOCK_STREAM, SOCK_SEQPACKET));
+
+        sk = socket(AF_UNIX, type|SOCK_CLOEXEC, 0);
+        if (sk < 0)
+                return -errno;
+
+        if (type == SOCK_SEQPACKET) {
+                /* Every message, even an empty one, comes with SCM_CREDENTIALS attached, but EOF does not.
+                 * This is how we tell an empty message from a server that hung up without sending one. */
+                r = setsockopt_int(sk, SOL_SOCKET, SO_PASSCRED, true);
+                if (r < 0)
+                        return r;
+        }
+
+        if (bind_name) {
+                /* If the caller specified a socket name to bind to, do so before connecting. This is
+                 * useful to communicate some minor, short meta-information token from the client to
+                 * the server. */
+                union sockaddr_union bsa;
+
+                r = sockaddr_un_set_path(&bsa.un, bind_name);
+                if (r < 0)
+                        return r;
+
+                if (bind(sk, &bsa.sa, r) < 0)
+                        return -errno;
+        }
+
+        r = connect_unix_path(sk, dir_fd, path);
+        if (r < 0)
+                return r;
+
+        if (shutdown(sk, SHUT_WR) < 0)
+                return -errno;
+
+        return TAKE_FD(sk);
+}
+
+static int read_full_seqpacket(
+                int dir_fd,
+                const char *path,
+                size_t size,
+                ReadFullFileFlags flags,
+                const char *bind_name,
+                char **ret_contents,
+                size_t *ret_size) {
+
+        _cleanup_close_ int sk = -EBADF;
+        ssize_t n, k;
+
+        assert(ret_contents);
+
+        sk = connect_unix_socket(dir_fd, path, SOCK_SEQPACKET, bind_name);
+        if (sk < 0)
+                return sk;
+
+        n = recv(sk, NULL, 0, MSG_PEEK|MSG_TRUNC);
+        if (n < 0)
+                return -errno;
+        if ((uint64_t) n > READ_FULL_BYTES_MAX)
+                return -E2BIG;
+
+        _cleanup_free_ char *buf = malloc(MAX(n, 1));
+        if (!buf)
+                return -ENOMEM;
+        CLEANUP_ERASE_PTR(FLAGS_SET(flags, READ_FULL_FILE_SECURE) ? &buf : NULL, n);
+
+        struct iovec iov = IOVEC_MAKE(buf, n);
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred))) control;
+        struct msghdr mh = {
+                .msg_iov = &iov,
+                .msg_iovlen = 1,
+                .msg_control = &control,
+                .msg_controllen = sizeof(control),
+        };
+
+        k = recvmsg_safe(sk, &mh, /* flags= */ 0);
+        if (k < 0)
+                return (int) k;
+
+        if (!CMSG_FIND_DATA(&mh, SOL_SOCKET, SCM_CREDENTIALS, struct ucred))
+                return -ENOENT;
+
+        _cleanup_fclose_ FILE *f = fmemopen_unlocked(buf, k, "r");
+        if (!f)
+                return -errno;
+
+        return read_full_stream_full(f, path, UINT64_MAX, size, flags, ret_contents, ret_size);
+}
+
 int read_full_file_full(
                 int dir_fd,
                 const char *filename,
@@ -882,6 +977,8 @@ int read_full_file_full(
                 xflags |= XFOPEN_SOCKET;
 
         r = xfopenat_full(dir_fd, filename, "re", /* open_flags= */ 0, xflags, bind_name, &f);
+        if (r == -EPROTOTYPE && FLAGS_SET(xflags, XFOPEN_SOCKET))
+                return read_full_seqpacket(dir_fd, filename, size, flags, bind_name, ret_contents, ret_size);
         if (r < 0)
                 return r;
 
@@ -1090,35 +1187,12 @@ static int xfopenat_regular(int dir_fd, const char *path, const char *mode, int 
 static int xfopenat_unix_socket(int dir_fd, const char *path, const char *bind_name, FILE **ret) {
         _cleanup_close_ int sk = -EBADF;
         FILE *f;
-        int r;
 
-        assert(wildcard_fd_is_valid(dir_fd));
         assert(ret);
 
-        sk = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        sk = connect_unix_socket(dir_fd, path, SOCK_STREAM, bind_name);
         if (sk < 0)
-                return -errno;
-
-        if (bind_name) {
-                /* If the caller specified a socket name to bind to, do so before connecting. This is
-                 * useful to communicate some minor, short meta-information token from the client to
-                 * the server. */
-                union sockaddr_union bsa;
-
-                r = sockaddr_un_set_path(&bsa.un, bind_name);
-                if (r < 0)
-                        return r;
-
-                if (bind(sk, &bsa.sa, r) < 0)
-                        return -errno;
-        }
-
-        r = connect_unix_path(sk, dir_fd, path);
-        if (r < 0)
-                return r;
-
-        if (shutdown(sk, SHUT_WR) < 0)
-                return -errno;
+                return sk;
 
         f = take_fdopen(&sk, "r");
         if (!f)

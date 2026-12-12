@@ -546,6 +546,91 @@ TEST(read_full_file_socket) {
 #undef TEST_STR
 }
 
+TEST(read_full_file_seqpacket) {
+        _cleanup_(rm_rf_physical_and_freep) char *z = NULL;
+        _cleanup_close_ int listener = -EBADF;
+        union sockaddr_union sa;
+        _cleanup_free_ uint8_t *large = NULL;
+        size_t large_size = 100000;
+        uint64_t id;
+        const char *j;
+        int r;
+
+        /* A SOCK_SEQPACKET message must fit in the server's SO_SNDBUF, or send() fails with EMSGSIZE */
+        ASSERT_NOT_NULL(large = malloc(large_size));
+        random_bytes(large, large_size);
+
+        static const char text[] = "This is a test\nreally.";
+        const struct {
+                const void *data;
+                size_t size;
+                bool hang_up;
+        } replies[] = {
+                { text,  strlen(text)  },
+                { "",    0             },
+                { .hang_up = true      },
+                { large, large_size    },
+        };
+
+        ASSERT_OK(listener = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0));
+
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &z));
+        ASSERT_NOT_NULL(j = strjoina(z, "/socket"));
+
+        ASSERT_OK(sockaddr_un_set_path(&sa.un, j));
+
+        ASSERT_OK_ERRNO(bind(listener, &sa.sa, sockaddr_un_len(&sa.un)));
+        ASSERT_OK_ERRNO(listen(listener, 1));
+
+        id = random_u64();
+
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        r = ASSERT_OK(pidref_safe_fork("(server)", FORK_DEATHSIG_SIGTERM|FORK_LOG, &pidref));
+        if (r == 0) {
+                FOREACH_ELEMENT(reply, replies) {
+                        union sockaddr_union peer = {};
+                        socklen_t peerlen = sizeof(peer);
+                        _cleanup_close_ int rfd = -EBADF;
+                        _cleanup_free_ char *clientname = NULL;
+
+                        ASSERT_OK(rfd = accept4(listener, NULL, NULL, SOCK_CLOEXEC));
+
+                        ASSERT_OK_ERRNO(getpeername(rfd, &peer.sa, &peerlen));
+                        ASSERT_OK(asprintf(&clientname, "%" PRIx64 "/test-bindname/%zu", id, (size_t) (reply - replies)));
+                        ASSERT_EQ(peer.un.sun_family, AF_UNIX);
+                        ASSERT_EQ(peer.un.sun_path[0], 0);
+                        ASSERT_STREQ(peer.un.sun_path + 1, clientname);
+
+                        if (reply->hang_up)
+                                continue;
+
+                        ASSERT_OK_EQ_ERRNO(send(rfd, reply->data, reply->size, MSG_NOSIGNAL), (ssize_t) reply->size);
+                        (void) send(rfd, "trailing", STRLEN("trailing"), MSG_NOSIGNAL);
+                }
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        FOREACH_ELEMENT(reply, replies) {
+                _cleanup_free_ char *data = NULL, *clientname = NULL;
+                size_t size;
+
+                ASSERT_OK(asprintf(&clientname, "@%" PRIx64 "/test-bindname/%zu", id, (size_t) (reply - replies)));
+
+                r = read_full_file_full(AT_FDCWD, j, UINT64_MAX, SIZE_MAX, READ_FULL_FILE_CONNECT_SOCKET, clientname, &data, &size);
+                if (reply->hang_up) {
+                        ASSERT_ERROR(r, ENOENT);
+                        continue;
+                }
+
+                ASSERT_OK(r);
+                ASSERT_MEMEQ_NN(data, size, reply->data, reply->size);
+                ASSERT_EQ(data[size], 0);
+        }
+
+        ASSERT_OK(pidref_wait_for_terminate_and_check("(server)", &pidref, WAIT_LOG));
+}
+
 TEST(read_full_file_full) {
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_(unlink_and_freep) char *fn = NULL;

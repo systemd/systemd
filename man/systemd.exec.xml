@@ -4190,6 +4190,20 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
         functionality is useful for using a single listening socket to serve credentials to multiple
         consumers.</para>
 
+        <para>The referenced socket may also be an <constant>AF_UNIX</constant>
+        <constant>SOCK_SEQPACKET</constant> socket, and its connections originate from a socket named as
+        described above, too. Exactly one message is read from the connection, and its contents are used as
+        the credential data. Anything sent after that message is ignored. A zero-length message results in an
+        empty credential. If the server closes the connection without sending a message, the credential is
+        treated like a missing file, i.e. the unit fails to start unless <varname>SetCredential=</varname>
+        provides a fallback for it. This allows a server to tell the service manager that it has no such
+        credential. Since the credential is passed in a single message, its size is limited by the send
+        buffer of the server's connection socket, see <constant>SO_SNDBUF</constant> in <citerefentry
+        project='man-pages'><refentrytitle>socket</refentrytitle><manvolnum>7</manvolnum></citerefentry>.
+        Servers passing larger credentials need to increase it accordingly.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/>
+
         <para>For further information see <ulink url="https://systemd.io/CREDENTIALS">System and Service
         Credentials</ulink> documentation.</para>
 
