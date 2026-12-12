@@ -202,6 +202,12 @@ typedef struct Service {
 
         PidRef main_pid, control_pid;
 
+        /* Whether we have sent a signal to the control process ourselves, e.g. when a stop job
+         * interrupts a still-running ExecReload= command. If so, the death of the control
+         * process by SIGHUP, SIGINT, SIGTERM, or SIGPIPE is not considered a failure of the
+         * service. */
+        bool control_pid_sent_signal;
+
         /* if we are a socket activated service instance, store information of the connection/peer/socket */
         int socket_fd;
         SocketPeer *socket_peer;
