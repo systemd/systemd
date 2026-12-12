@@ -9,6 +9,7 @@
 #  - runtime hotplug via io.systemd.MachineInstance.AddStorage (removable)
 #  - runtime hot-remove via io.systemd.MachineInstance.RemoveStorage
 #  - StorageImmutable rejection for boot-time attached volumes
+#  - --ephemeral rejection for writable boot-time volumes
 set -eux
 set -o pipefail
 
@@ -89,6 +90,25 @@ mke2fs -t ext4 -q -d "$WORKDIR/rootfs" "$WORKDIR/root.raw"
 
 BOOT_VOL="test-bind-volume-boot-$$"
 RUNTIME_VOL="test-bind-volume-runtime-$$"
+EPHEMERAL_VOL="test-bind-volume-ephemeral-$$"
+
+# Ephemeral mode cannot protect a writable boot-time bind volume with an overlay.
+if timeout 30 systemd-vmspawn \
+    --ram=256M \
+    --image="$WORKDIR/root.raw" \
+    --ephemeral \
+    --bind-volume="fs:${EPHEMERAL_VOL}::create=new,size=64M,template=sparse-file" \
+    --linux="$KERNEL" \
+    --tpm=no \
+    --console=headless \
+    root=/dev/vda rw \
+    &>"$WORKDIR/vmspawn-ephemeral-bind-volume.log"; then
+    echo "vmspawn unexpectedly accepted --ephemeral with a writable --bind-volume"
+    exit 1
+fi
+grep -- "--ephemeral only supports read-only --bind-volume=, not 'fs:${EPHEMERAL_VOL}'." \
+    "$WORKDIR/vmspawn-ephemeral-bind-volume.log" >/dev/null
+echo "Writable bind volumes are refused with --ephemeral"
 
 # --- Boot the VM with one boot-time bind-volume ---
 MACHINE="test-bind-volume-$$"
