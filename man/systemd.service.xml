@@ -669,7 +669,9 @@ RestartMaxDelaySec=160s</programlisting>
         restart sequence, the service may restart indefinitely. A successful restart does not reset the
         restart counter. After starting, the service can reset the restart counter with
         <literal>RESTART_RESET=1</literal>, see
-        <citerefentry><refentrytitle>sd_notify</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
+        <citerefentry><refentrytitle>sd_notify</refentrytitle><manvolnum>3</manvolnum></citerefentry>.
+        To restore the delay to <varname>RestartSec=</varname> once the service has been active for some
+        time, use <varname>RestartResetSec=</varname>.</para>
 
         <para>To make the unit fail once the delay reaches <varname>RestartMaxDelaySec=</varname>, set
         <varname>StartLimitBurst=</varname> to <varname>RestartSteps</varname> + 1, and set
@@ -701,6 +703,45 @@ StartLimitBurst=5</programlisting>
         <varname>RestartSec=</varname> is not zero.</para>
 
         <xi:include href="version-info.xml" xpointer="v254"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>RestartResetSec=</varname></term>
+        <listitem><para>Restores the restart delay to <varname>RestartSec=</varname> if the service was
+        active for at least the specified time. When such a service stops being active, the next automatic
+        restart uses the delay configured with <varname>RestartSec=</varname> again, and later restarts
+        increase the delay with <varname>RestartSteps=</varname> from there. Takes a value in the same
+        format as <varname>RestartSec=</varname>, or <literal>infinity</literal> to disable the setting.
+        Defaults to <literal>infinity</literal>.</para>
+
+        <para>Example:</para>
+
+        <programlisting>RestartSec=10s
+RestartSteps=4
+RestartMaxDelaySec=160s
+RestartResetSec=1h</programlisting>
+
+        <para>If this service fails five times in a row shortly after starting, it waits 160s before the
+        next restart. If it then runs for an hour and fails again, it is restarted after 10s.</para>
+
+        <para>The service is active while <command>systemctl status</command> shows it as active. It
+        becomes active once it has finished starting up, for example after it sent
+        <literal>READY=1</literal> with <varname>Type=notify</varname>, and after
+        <varname>ExecStartPost=</varname> has finished. If the service fails before it becomes active, the
+        delay is not restored. This setting has no effect with <varname>Type=oneshot</varname> unless
+        <varname>RemainAfterExit=yes</varname> is set, because such a service can only fail before it
+        becomes active.</para>
+
+        <para>This setting does not change the restart counter in the <varname>NRestarts</varname>
+        property, which counts all automatic restarts. The <varname>RestartUSecNext</varname> property
+        shows the delay of the next automatic restart. Starting a stopped service manually,
+        <command>systemctl reset-failed</command>, and <literal>RESTART_RESET=1</literal> (see
+        <citerefentry><refentrytitle>sd_notify</refentrytitle><manvolnum>3</manvolnum></citerefentry>)
+        reset the restart counter and restore the delay. This setting does not change the start rate
+        limit configured with <varname>StartLimitIntervalSec=</varname> and
+        <varname>StartLimitBurst=</varname>.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
 
       <varlistentry>

@@ -200,6 +200,7 @@ static void service_init(Unit *u) {
         s->timeout_abort_set = u->manager->defaults.timeout_abort_set;
         s->restart_usec = u->manager->defaults.restart_usec;
         s->restart_max_delay_usec = USEC_INFINITY;
+        s->restart_reset_usec = USEC_INFINITY;
         s->runtime_max_usec = USEC_INFINITY;
         s->type = _SERVICE_TYPE_INVALID;
         s->socket_fd = -EBADF;
@@ -403,17 +404,68 @@ usec_t service_restart_usec_nth(
                                                    (long double) (n_restarts - 1) / restart_steps));
 }
 
+/* Returns how long the service has been active, or USEC_INFINITY if it is not active right now. Checking
+ * the current state matters, because active_enter_timestamp keeps its value from earlier runs: a run that
+ * never became active must not count as active since an earlier run became active. */
+static usec_t service_active_usec(const Service *s) {
+        const Unit *u = &ASSERT_PTR(s)->meta;
+        const UnitActiveState *table;
+
+        table = s->type == SERVICE_IDLE ? state_translation_table_idle : state_translation_table;
+        if (!UNIT_IS_ACTIVE_OR_RELOADING(table[s->state]) || !dual_timestamp_is_set(&u->active_enter_timestamp))
+                return USEC_INFINITY;
+
+        return usec_sub_unsigned(now(CLOCK_MONOTONIC), u->active_enter_timestamp.monotonic);
+}
+
 usec_t service_restart_usec_next(const Service *s) {
         unsigned n_restarts_next;
+        usec_t active_usec;
 
         assert(s);
 
-        /* When the service state is in SERVICE_*_BEFORE_AUTO_RESTART or SERVICE_AUTO_RESTART, we still need
-         * to add 1 to s->n_restarts manually, because s->n_restarts is not updated until a restart job is
-         * enqueued, i.e. state has transitioned to SERVICE_AUTO_RESTART_QUEUED. */
-        n_restarts_next = s->n_restarts + (s->state == SERVICE_AUTO_RESTART_QUEUED ? 0 : 1);
+        active_usec = service_active_usec(s);
+        if (active_usec != USEC_INFINITY && active_usec >= s->restart_reset_usec)
+                /* service_reset_consecutive_restarts_if_healthy() will reset the counter once the service
+                 * stops being active. With RestartMode=direct, service_enter_dead() arms the restart timer
+                 * before that happens, so the delay must not depend on the reset having happened yet. */
+                n_restarts_next = 1;
+        else
+                /* When the service state is in SERVICE_*_BEFORE_AUTO_RESTART or SERVICE_AUTO_RESTART, we
+                 * still need to add 1 to s->n_restarts_consecutive manually, because it is not updated until
+                 * a restart job is enqueued, i.e. state has transitioned to SERVICE_AUTO_RESTART_QUEUED. */
+                n_restarts_next = s->n_restarts_consecutive +
+                                  (s->state == SERVICE_AUTO_RESTART_QUEUED ? 0 : 1);
 
         return service_restart_usec_nth(s->restart_usec, s->restart_max_delay_usec, s->restart_steps, n_restarts_next);
+}
+
+/* Resets the consecutive restart counter if the service has been active for at least RestartResetSec=.
+ * Call this while the service is still active, right before it stops being active. */
+static void service_reset_consecutive_restarts_if_healthy(Service *s) {
+        Unit *u = UNIT(ASSERT_PTR(s));
+        usec_t active_usec;
+
+        /* After a manual stop, no automatic restart follows, and the next start resets the counter anyway. */
+        if (s->restart_reset_usec == USEC_INFINITY || s->n_restarts_consecutive == 0 || s->forbid_restart)
+                return;
+
+        active_usec = service_active_usec(s);
+        if (active_usec == USEC_INFINITY)
+                return;
+
+        if (active_usec < s->restart_reset_usec) {
+                log_unit_debug(u, "Service was active for %s, less than RestartResetSec=%s, keeping consecutive restart counter at %u.",
+                               FORMAT_TIMESPAN(active_usec, USEC_PER_MSEC),
+                               FORMAT_TIMESPAN(s->restart_reset_usec, USEC_PER_MSEC),
+                               s->n_restarts_consecutive);
+                return;
+        }
+
+        log_unit_info(u, "Service was active for %s, resetting consecutive restart counter from %u.",
+                      FORMAT_TIMESPAN(active_usec, USEC_PER_MSEC), s->n_restarts_consecutive);
+
+        s->n_restarts_consecutive = 0;
 }
 
 static usec_t service_restart_usec_next_jittered(const Service *s) {
@@ -1088,6 +1140,10 @@ static int service_verify(Service *s) {
         if (s->runtime_max_usec != USEC_INFINITY && s->type == SERVICE_ONESHOT)
                 log_unit_warning(UNIT(s), "RuntimeMaxSec= has no effect in combination with Type=oneshot. Ignoring.");
 
+        /* Without RemainAfterExit=yes, a Type=oneshot service only fails before it becomes active. */
+        if (s->restart_reset_usec != USEC_INFINITY && s->type == SERVICE_ONESHOT && !s->remain_after_exit)
+                log_unit_warning(UNIT(s), "RestartResetSec= has no effect in combination with Type=oneshot and RemainAfterExit=no. Ignoring.");
+
         if (s->runtime_max_usec == USEC_INFINITY && s->runtime_rand_extra_usec != 0)
                 log_unit_warning(UNIT(s), "Service has RuntimeRandomizedExtraSec= setting, but no RuntimeMaxSec=. Ignoring.");
 
@@ -1418,6 +1474,7 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 "%sRestartSec: %s\n"
                 "%sRestartSteps: %u\n"
                 "%sRestartMaxDelaySec: %s\n"
+                "%sRestartResetSec: %s\n"
                 "%sRestartRandomizedDelaySec: %s\n"
                 "%sTimeoutStartSec: %s\n"
                 "%sTimeoutStopSec: %s\n"
@@ -1426,6 +1483,7 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 prefix, FORMAT_TIMESPAN(s->restart_usec, USEC_PER_SEC),
                 prefix, s->restart_steps,
                 prefix, FORMAT_TIMESPAN(s->restart_max_delay_usec, USEC_PER_SEC),
+                prefix, FORMAT_TIMESPAN(s->restart_reset_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->restart_randomized_delay_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_start_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_stop_usec, USEC_PER_SEC),
@@ -1683,6 +1741,9 @@ static void service_set_state(Service *s, ServiceState state) {
                 bus_unit_send_pending_change_signal(u, /* including_new= */ false);
 
         table = s->type == SERVICE_IDLE ? state_translation_table_idle : state_translation_table;
+
+        if (UNIT_IS_ACTIVE_OR_RELOADING(table[s->state]) && !UNIT_IS_ACTIVE_OR_RELOADING(table[state]))
+                service_reset_consecutive_restarts_if_healthy(s);
 
         old_state = s->state;
         s->state = state;
@@ -3170,6 +3231,7 @@ static void service_enter_restart(Service *s, bool shortcut) {
          * fully stopped, i.e. as long as it remains up or remains in auto-start states. The user can reset
          * the counter explicitly however via the usual "systemctl reset-failure" logic. */
         s->n_restarts++;
+        s->n_restarts_consecutive++;
 
         log_unit_struct(UNIT(s), LOG_INFO,
                         LOG_MESSAGE_ID(SD_MESSAGE_UNIT_RESTART_SCHEDULED_STR),
@@ -3656,7 +3718,7 @@ static int service_start(Unit *u) {
 
         /* This is not an automatic restart? Flush the restart counter then. */
         if (s->state != SERVICE_AUTO_RESTART_QUEUED)
-                s->n_restarts = 0;
+                s->n_restarts = s->n_restarts_consecutive = 0;
 
         s->result = SERVICE_SUCCESS;
         s->reload_result = SERVICE_SUCCESS;
@@ -3924,6 +3986,8 @@ static int service_serialize(Unit *u, FILE *f, FDSet *fds) {
         (void) serialize_bool(f, "bus-name-good", s->bus_name_good);
 
         (void) serialize_item_format(f, "n-restarts", "%u", s->n_restarts);
+        /* Must come after n-restarts, see service_deserialize_item(). */
+        (void) serialize_item_format(f, "n-restarts-consecutive", "%u", s->n_restarts_consecutive);
         (void) serialize_usec(f, "restart-randomized-delay-chosen-usec", s->restart_randomized_delay_chosen_usec);
         (void) serialize_bool(f, "forbid-restart", s->forbid_restart);
 
@@ -4378,6 +4442,16 @@ static int service_deserialize_item(Unit *u, const char *key, const char *value,
                 r = safe_atou(value, &s->n_restarts);
                 if (r < 0)
                         log_unit_debug_errno(u, r, "Failed to parse serialized restart counter '%s': %m", value);
+                else
+                        /* Older versions do not serialize n-restarts-consecutive, and used n-restarts for
+                         * the restart delay. Newer versions serialize n-restarts-consecutive after
+                         * n-restarts, so it overrides this. */
+                        s->n_restarts_consecutive = s->n_restarts;
+
+        } else if (streq(key, "n-restarts-consecutive")) {
+                r = safe_atou(value, &s->n_restarts_consecutive);
+                if (r < 0)
+                        log_unit_debug_errno(u, r, "Failed to parse serialized consecutive restart counter '%s': %m", value);
 
         } else if (streq(key, "restart-randomized-delay-chosen-usec")) {
                 (void) deserialize_usec(value, &s->restart_randomized_delay_chosen_usec);
@@ -5817,7 +5891,7 @@ static void service_notify_message(
                                 LOG_ITEM("N_RESTARTS=0"),
                                 LOG_UNIT_INVOCATION_ID(u));
 
-                s->n_restarts = 0;
+                s->n_restarts = s->n_restarts_consecutive = 0;
                 notify_dbus = true;
         }
 
@@ -6114,7 +6188,7 @@ static void service_reset_failed(Unit *u) {
         s->reload_result = SERVICE_SUCCESS;
         s->live_mount_result = SERVICE_SUCCESS;
         s->clean_result = SERVICE_SUCCESS;
-        s->n_restarts = 0;
+        s->n_restarts = s->n_restarts_consecutive = 0;
 }
 
 static PidRef* service_main_pid(Unit *u, bool *ret_is_alien) {
