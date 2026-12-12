@@ -214,7 +214,7 @@ static int run(int argc, char *argv[]) {
                         return log_error_errno(peer_fd, "Failed to open pty peer: %m");
         }
 
-        if (!arg_quiet)
+        if (!arg_quiet && ptyfwd_allow_hotkeys())
                 log_info("Press ^] three times within 1s to disconnect TTY.");
 
         /* Nothing can answer terminal queries in read-only mode, hence do so ourselves */

@@ -246,7 +246,7 @@ static int verb_monitor(int argc, char *argv[], uintptr_t data, void *userdata) 
         if (r < 0)
                 return log_error_errno(r, "Failed to get event loop: %m");
 
-        if (!arg_quiet)
+        if (!arg_quiet && ptyfwd_allow_hotkeys())
                 log_info("Press ^] three times within 1s to disconnect TTY.");
 
         STRV_FOREACH(i, track_buffer)
