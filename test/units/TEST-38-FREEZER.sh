@@ -326,7 +326,22 @@ testcase_preserve_state() {
     check_freezer_state "$unit" "frozen"
     echo "[ OK ]"
 
+    echo -n "  - thaw of inner service while frozen from outside: "
+    echo 1 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    # The service is held frozen by the slice, so the thaw can't succeed. The kernel thaws synchronously,
+    # hence there is nothing to wait for either: the request must fail right away rather than hang.
+    local rc=0
+    timeout 10 systemctl thaw "$unit" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+    check_freezer_state "$slice" "running"
+    check_freezer_state "$unit" "frozen"
+    check_cgroup_state "$slice/$unit" 1
+    echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    echo "[ OK ]"
+
     systemctl thaw "$unit"
+    check_freezer_state "$unit" "running"
+    check_cgroup_state "$slice/$unit" 0
     systemctl stop "$unit"
     systemctl stop "$slice"
 
