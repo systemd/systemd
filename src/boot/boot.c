@@ -1328,25 +1328,28 @@ static void boot_entry_parse_tries(
                         suffix);
 }
 
-static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
+static EFI_STATUS boot_entry_bump_counters(BootEntry *entry, bool *ret_bumped) {
         _cleanup_free_ char16_t* old_path = NULL, *new_path = NULL;
         _cleanup_file_close_ EFI_FILE *handle = NULL;
+        _cleanup_file_close_ EFI_FILE *root = NULL;
         _cleanup_free_ EFI_FILE_INFO *file_info = NULL;
         size_t file_info_size;
         EFI_STATUS err;
 
         assert(entry);
+        assert(ret_bumped);
+
+        bool bumped = false;
 
         if (!LOADER_TYPE_BUMP_COUNTERS(entry->type))
-                return EFI_SUCCESS;
+                goto finish;
 
         if (entry->tries_left < 0)
-                return EFI_SUCCESS;
+                goto finish;
 
         if (!entry->directory || !entry->current_name || !entry->next_name)
-                return EFI_SUCCESS;
+                goto finish;
 
-        _cleanup_file_close_ EFI_FILE *root = NULL;
         err = open_volume(entry->device, &root);
         if (err != EFI_SUCCESS)
                 return log_error_status(err, "Error opening entry root path: %m");
@@ -1368,6 +1371,14 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
         if (FLAGS_SET(file_info->Attribute, EFI_FILE_READ_ONLY))
                 goto read_only;
 
+        size_t next_file_info_size = MAX(file_info_size,
+                                         offsetof(EFI_FILE_INFO, FileName) + strsize16(entry->next_name));
+        if (file_info_size < next_file_info_size) {
+                file_info = xrealloc(file_info, file_info_size, next_file_info_size);
+                file_info_size = next_file_info_size;
+        }
+        file_info->Size = file_info_size;
+
         /* And rename the file */
         strcpy16(file_info->FileName, entry->next_name);
         err = handle->SetInfo(handle, MAKE_GUID_PTR(EFI_FILE_INFO), file_info_size, file_info);
@@ -1379,6 +1390,7 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
         err = handle->Flush(handle);
         if (err != EFI_SUCCESS)
                 return log_error_status(err, "Error flushing boot entry file info: %m");
+        bumped = true;
 
         /* Let's tell the OS that we renamed this file, so that it knows what to rename to the counter-less name on
          * success */
@@ -1391,10 +1403,12 @@ static EFI_STATUS boot_entry_bump_counters(BootEntry *entry) {
                 entry->loader = TAKE_PTR(new_path);
         }
 
-        return EFI_SUCCESS;
+        goto finish;
 
 read_only:
         log_debug("Boot entry '%ls' is read-only, skipping boot counter logic.", old_path);
+finish:
+        *ret_bumped = bumped;
         return EFI_SUCCESS;
 }
 
@@ -1696,7 +1710,7 @@ static void config_load_defaults(Config *config, EFI_FILE *root_dir) {
 
         uint64_t value;
         err = efivar_get_uint64_str16(MAKE_GUID_PTR(LOADER), u"LoaderConfigConsoleMode", &value);
-        if (err == EFI_SUCCESS && value <= INT64_MAX)
+        if (err == EFI_SUCCESS && value <= CONSOLE_MODE_RANGE_MAX)
                 config->console_mode_efivar = value;
 
         err = efivar_get_str16(MAKE_GUID_PTR(LOADER), u"LoaderEntryOneShot", &config->entry_oneshot);
@@ -3749,7 +3763,8 @@ static EFI_STATUS run(EFI_HANDLE image) {
                         continue;
                 }
 
-                (void) boot_entry_bump_counters(entry);
+                bool bumped = false;
+                (void) boot_entry_bump_counters(entry, &bumped);
                 save_selected_entry(&config, entry);
 
                 /* Optionally, read a random seed off the ESP and pass it to the OS */
@@ -3758,7 +3773,8 @@ static EFI_STATUS run(EFI_HANDLE image) {
 
                 err = ASSERT_PTR(entry->call)(entry, root_dir, image);
                 if (err != EFI_SUCCESS) {
-                        if (config.reboot_on_error == REBOOT_YES || (config.reboot_on_error == REBOOT_AUTO && entry->tries_left > 0)) {
+                        if (config.reboot_on_error == REBOOT_YES ||
+                            (config.reboot_on_error == REBOOT_AUTO && bumped && entry->tries_left > 0)) {
                                 printf("Failed to start boot entry. Rebooting in 5s.\n");
                                 BS->Stall(5 * 1000 * 1000);
                                 (void) call_reboot_system(/* entry= */ NULL, /* root_dir= */ NULL, /* parent_image= */ NULL);
