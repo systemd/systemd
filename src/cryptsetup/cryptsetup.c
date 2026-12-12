@@ -41,6 +41,7 @@
 #include "plymouth-util.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "recovery-key.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -2541,6 +2542,14 @@ static int attach_luks_or_plain_or_bitlk_by_passphrase(
                         r = measured_crypt_activate_by_volume_key(cd, name, /* mechanism= */ NULL, /* keyslot= */ -1, *p, arg_key_size, flags);
                 else
                         r = measured_crypt_activate_by_passphrase(cd, name, /* mechanism= */ NULL, arg_key_slot, *p, strlen(*p), flags);
+                if (r == -EPERM && !pass_volume_key) {
+                        _cleanup_(erase_and_freep) char *mangled = NULL;
+
+                        /* A recovery key is enrolled in its formatted form, but may be typed without
+                         * dashes or in upper case. */
+                        if (normalize_recovery_key(*p, &mangled) >= 0 && !streq(*p, mangled))
+                                r = measured_crypt_activate_by_passphrase(cd, name, /* mechanism= */ NULL, arg_key_slot, mangled, strlen(mangled), flags);
+                }
                 if (r >= 0)
                         break;
         }
