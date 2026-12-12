@@ -17,6 +17,7 @@
 #include "timer.h"
 #include "unit.h"
 #include "varlink-idl-common.h"
+#include "varlink-idl-util.h"
 #include "varlink-io.systemd.Unit.h"
 
 TEST(unit_enums_idl) {
@@ -109,6 +110,11 @@ TEST(unit_enums_idl) {
         TEST_IDL_ENUM(CollectMode, collect_mode, vl_type_CollectMode);
         TEST_IDL_ENUM(EmergencyAction, emergency_action, vl_type_EmergencyAction);
         TEST_IDL_ENUM(JobMode, job_mode, vl_type_JobMode);
+
+        /* Kill() enums. Not exported, since io.systemd.Machine has its own KillWhom. */
+        const sd_varlink_symbol *kw = ASSERT_NOT_NULL(
+                        varlink_idl_find_symbol(&vl_interface_io_systemd_Unit, SD_VARLINK_ENUM_TYPE, "KillWhom"));
+        TEST_IDL_ENUM(KillWhom, kill_whom, *kw);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
