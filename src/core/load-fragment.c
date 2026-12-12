@@ -3563,8 +3563,13 @@ int config_parse_syscall_errno(
         assert(lvalue);
         assert(rvalue);
 
-        if (isempty(rvalue) || streq(rvalue, "kill")) {
-                /* Empty assignment resets to KILL */
+        if (isempty(rvalue)) {
+                /* Empty assignment resets to KILL, except global version resets to EPERM */
+                c->filter_errno = ltype? EPERM : SECCOMP_ERROR_NUMBER_KILL;
+                return 0;
+        }
+
+        if (streq(rvalue, "kill")) {
                 c->filter_errno = SECCOMP_ERROR_NUMBER_KILL;
                 return 0;
         }
