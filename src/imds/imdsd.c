@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "sd-bus.h"
+#include "sd-daemon.h"
 #include "sd-device.h"
 #include "sd-event.h"
 #include "sd-json.h"
@@ -40,6 +41,7 @@
 #include "log.h"
 #include "main-func.h"
 #include "netlink-util.h"
+#include "ordered-set.h"
 #include "parse-argument.h"
 #include "parse-util.h"
 #include "path-util.h"
@@ -201,6 +203,11 @@ struct Context {
          * because we have multiple network interfaces to deal with. */
         Hashmap *child_data;
         sd_netlink_slot *address_change_slot;
+
+        /* Only used when running as a long-lived service, i.e. when we were passed a listening socket */
+        sd_varlink_server *server;      /* the server we are the userdata of (not owned) */
+        sd_event_source *idle_source;   /* exit if nobody has talked to us for a while */
+        OrderedSet *waiting;            /* calls that arrived while we were busy with another one */
 };
 
 #define CONTEXT_NULL                                    \
@@ -234,6 +241,17 @@ static ChildData* child_data_free(ChildData *cd) {
 }
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(ChildData*, child_data_free);
+
+/* Calls that wait for us to finish another one (see vl_method_get()); we own a reference to each. */
+DEFINE_PRIVATE_HASH_OPS_WITH_KEY_DESTRUCTOR(
+                waiting_hash_ops,
+                void,
+                trivial_hash_func,
+                trivial_compare_func,
+                sd_varlink_unref);
+
+/* When we are a long-lived service (see vl_server()), exit after this much time without anybody talking to us */
+#define IDLE_EXIT_USEC (30 * USEC_PER_SEC)
 
 static void context_reset_token(Context *c) {
         assert(c);
@@ -324,6 +342,65 @@ static void context_done(Context *c) {
         c->event = sd_event_unref(c->event);
         c->polkit_registry = hashmap_free(c->polkit_registry);
         c->system_bus = sd_bus_flush_close_unref(c->system_bus);
+        c->waiting = ordered_set_free(c->waiting);
+        c->idle_source = sd_event_source_unref(c->idle_source);
+}
+
+static void context_dispatch_next(Context *c) {
+        assert(c);
+
+        /* Called whenever we are done with a request (or found out we are not going to process one after
+         * all): if other Varlink calls arrived in the meantime and had to wait, let the next one go. We ask
+         * for it to be dispatched again from the event loop, i.e. we do not recurse into it here. */
+
+        while (!c->current_link) {
+                _cleanup_(sd_varlink_unrefp) sd_varlink *link = ordered_set_steal_first(c->waiting);
+                if (!link)
+                        return;
+
+                if (sd_varlink_dispatch_again(link) >= 0)
+                        return;
+
+                /* That client is gone, try the next one */
+        }
+}
+
+static int on_idle_timeout(sd_event_source *s, uint64_t usec, void *userdata) {
+        Context *c = ASSERT_PTR(userdata);
+
+        /* If somebody is still connected, or we are in the middle of something, check again later */
+        if (c->current_link || sd_varlink_server_current_connections(c->server) > 0) {
+                (void) sd_event_source_set_time_relative(s, IDLE_EXIT_USEC);
+                (void) sd_event_source_set_enabled(s, SD_EVENT_ONESHOT);
+                return 0;
+        }
+
+        log_debug("Idle for %s, exiting.", FORMAT_TIMESPAN(IDLE_EXIT_USEC, 0));
+        return sd_event_exit(sd_event_source_get_event(s), 0);
+}
+
+static int context_arm_idle(Context *c) {
+        int r;
+
+        assert(c);
+        assert(c->event);
+
+        /* (Re)starts the countdown after which we exit if nobody has talked to us */
+
+        if (c->idle_source) {
+                r = sd_event_source_set_time_relative(c->idle_source, IDLE_EXIT_USEC);
+                if (r < 0)
+                        return r;
+
+                return sd_event_source_set_enabled(c->idle_source, SD_EVENT_ONESHOT);
+        }
+
+        r = sd_event_add_time_relative(c->event, &c->idle_source, CLOCK_MONOTONIC, IDLE_EXIT_USEC, 0, on_idle_timeout, c);
+        if (r < 0)
+                return r;
+
+        (void) sd_event_source_set_description(c->idle_source, "idle-exit");
+        return 0;
 }
 
 static int context_fail_full(Context *c, int r, const char *varlink_error) {
@@ -351,6 +428,7 @@ static int context_fail_full(Context *c, int r, const char *varlink_error) {
                 sd_event_exit(c->event, r);
 
         context_reset_full(c);
+        context_dispatch_next(c);
         return 0;
 }
 
@@ -378,6 +456,7 @@ static void context_success(Context *c) {
                 sd_event_exit(c->event, /* code= */ 0);
 
         context_reset_full(c);
+        context_dispatch_next(c);
 }
 
 static int setsockopt_callback(void *userdata, curl_socket_t curlfd, curlsocktype purpose) {
@@ -2019,7 +2098,7 @@ static int dispatch_fwmark(const char *name, sd_json_variant *variant, sd_json_d
         return 0;
 }
 
-static int vl_method_get(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+static int vl_method_get_now(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Context *c = ASSERT_PTR(userdata);
         int r;
 
@@ -2164,6 +2243,36 @@ fail:
         return r;
 }
 
+static int vl_method_get(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        Context *c = ASSERT_PTR(userdata);
+        int r;
+
+        assert(link);
+
+        /* We process one call at a time, since all request state lives in the Context. When we run as a
+         * long-lived service, more than one client may be connected, though. If we are busy with another call,
+         * leave this one unanswered for now (like when waiting for polkit), and ask to be called again for it
+         * once we are done. */
+        if (c->current_link) {
+                r = ordered_set_ensure_put(&c->waiting, &waiting_hash_ops, link);
+                if (r < 0)
+                        return r;
+                if (r > 0)
+                        sd_varlink_ref(link); /* the set owns a reference now */
+
+                return 0;
+        }
+
+        r = vl_method_get_now(link, parameters, flags, c);
+
+        /* If this call did not end up being the one we are processing (it failed early, or is waiting for
+         * polkit), then nothing else will wake up the calls that are waiting, hence do it here. */
+        if (!c->current_link)
+                context_dispatch_next(c);
+
+        return r;
+}
+
 static int vl_method_get_vendor_info(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Context *c = ASSERT_PTR(userdata);
         int r;
@@ -2203,6 +2312,19 @@ static int vl_method_get_vendor_info(sd_varlink *link, sd_json_variant *paramete
                         JSON_BUILD_PAIR_VARIANT_NON_EMPTY("wellKnown", wkj));
 }
 
+static int vl_on_connect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
+        Context *c = ASSERT_PTR(userdata);
+
+        (void) context_arm_idle(c);
+        return 0;
+}
+
+static void vl_on_disconnect(sd_varlink_server *server, sd_varlink *link, void *userdata) {
+        Context *c = ASSERT_PTR(userdata);
+
+        (void) context_arm_idle(c);
+}
+
 static int vl_server(void) {
         _cleanup_(context_done) Context c = CONTEXT_NULL;
         int r;
@@ -2228,6 +2350,49 @@ static int vl_server(void) {
         if (r < 0)
                 return log_error_errno(r, "Failed to bind Varlink methods: %m");
 
+        if (sd_is_socket(SD_LISTEN_FDS_START, AF_UNIX, SOCK_STREAM, /* listening= */ 1) > 0) {
+                /* We were passed a listening socket, i.e. we were socket activated with Accept=no. Stay
+                 * around between connections for a while, so that the cost of starting up, initializing
+                 * libcurl and acquiring a token is not paid again for every single call. */
+
+                _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+                r = sd_event_new(&event);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to allocate event loop: %m");
+
+                c.event = sd_event_ref(event);
+                c.server = varlink_server;
+
+                r = sd_varlink_server_attach_event(varlink_server, event, /* priority= */ 0);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to attach Varlink server to event loop: %m");
+
+                /* Every connection or disconnection restarts the idle countdown */
+                r = sd_varlink_server_bind_connect(varlink_server, vl_on_connect);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to bind Varlink connect callback: %m");
+
+                r = sd_varlink_server_bind_disconnect(varlink_server, vl_on_disconnect);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to bind Varlink disconnect callback: %m");
+
+                r = sd_varlink_server_listen_auto(varlink_server);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to listen on Varlink socket: %m");
+
+                r = context_arm_idle(&c);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to set up idle timer: %m");
+
+                r = sd_event_loop(event);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to run event loop: %m");
+
+                return 0;
+        }
+
+        /* We were passed an already connected socket (Accept=yes, or we were started by another instance
+         * of ourselves to look at one network interface). Serve it, and exit once it is gone. */
         r = sd_varlink_server_loop_auto(varlink_server);
         if (r < 0)
                 return log_error_errno(r, "Failed to run Varlink event loop: %m");
@@ -2504,7 +2669,7 @@ static int parse_argv(int argc, char *argv[]) {
         if (arg_vendor || arg_token_url || arg_refresh_header_name || arg_data_url || arg_data_url_suffix || arg_token_header_name || arg_extra_header)
                 arg_endpoint_source = ENDPOINT_USER;
 
-        r = sd_varlink_invocation(SD_VARLINK_ALLOW_ACCEPT);
+        r = sd_varlink_invocation(SD_VARLINK_ALLOW_ACCEPT|SD_VARLINK_ALLOW_LISTEN);
         if (r < 0)
                 return log_error_errno(r, "Failed to check if invoked in Varlink mode: %m");
 
