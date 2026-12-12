@@ -18,6 +18,7 @@
 #include "stdio-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "time-util.h"
 #include "utf8.h"
 
 int mkfs_exists(const char *fstype) {
@@ -247,17 +248,19 @@ int make_filesystem(
                 }
 
                 /* e2fsprogs supports $SOURCE_DATE_EPOCH since v1.47.1. For older versions, we need to set
-                 * $E2FSPROGS_FAKE_TIME. See the following:
+                 * $E2FSPROGS_FAKE_TIME to the same value. See the following:
                  * https://github.com/tytso/e2fsprogs/commit/b6e2913061577ad981464e435026d71a48fd5caf
                  * Note, $E2FSPROGS_FAKE_TIME and $SOURCE_DATE_EPOCH are mostly equivalent, except for the
                  * 0 value handling, where $E2FSPROGS_FAKE_TIME=0 is ignored and the current time is used,
-                 * but $SOURCE_DATE_EPOCH=0 sets 1970-01-01 as the timestamp. */
-                if (!secure_getenv("E2FSPROGS_FAKE_TIME")) { /* honor $E2FSPROGS_FAKE_TIME if already set */
-                        _cleanup_free_ char *seconds = NULL;
-
-                        if (source_date_epoch_seconds(&seconds) < 0)
+                 * but $SOURCE_DATE_EPOCH=0 sets 1970-01-01 as the timestamp. Hence, an epoch of 0 is only
+                 * honoured by versions that support $SOURCE_DATE_EPOCH. A $E2FSPROGS_FAKE_TIME set by our
+                 * caller is never passed through (see below): $SOURCE_DATE_EPOCH is the only interface we
+                 * support for this. */
+                usec_t epoch = parse_source_date_epoch();
+                if (epoch != USEC_INFINITY && epoch >= USEC_PER_SEC) {
+                        if (strv_extend(&env, "E2FSPROGS_FAKE_TIME") < 0)
                                 return log_oom();
-                        if (seconds && strv_extend_strv(&env, STRV_MAKE("E2FSPROGS_FAKE_TIME", seconds), /* filter_duplicates= */ false) < 0)
+                        if (strv_extendf(&env, USEC_FMT, epoch / USEC_PER_SEC) < 0)
                                 return log_oom();
                 }
 
@@ -498,6 +501,14 @@ int make_filesystem(
                 return r;
         if (r == 0) {
                 /* Child */
+
+                /* Never pass through the caller's $E2FSPROGS_FAKE_TIME, the timestamps of the file system
+                 * are controlled via $SOURCE_DATE_EPOCH only. If set, it is propagated into
+                 * $E2FSPROGS_FAKE_TIME via 'env' above. */
+                if (unsetenv("E2FSPROGS_FAKE_TIME") < 0) {
+                        log_error_errno(errno, "Failed to unset $E2FSPROGS_FAKE_TIME: %m");
+                        _exit(EXIT_FAILURE);
+                }
 
                 STRV_FOREACH_PAIR(k, v, env)
                         if (setenv(*k, *v, /* replace= */ true) < 0) {

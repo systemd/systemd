@@ -6,6 +6,14 @@ CHANGES WITH 264 in spe:
 
         Feature Removals and Incompatible Changes:
 
+        * systemd-repart, systemd-makefs and systemd-homed no longer pass a
+          $E2FSPROGS_FAKE_TIME environment variable set by the caller through
+          to mke2fs. The timestamps of ext2/ext3/ext4 file systems are now
+          controlled via $SOURCE_DATE_EPOCH only, which is propagated into
+          $E2FSPROGS_FAKE_TIME for e2fsprogs versions older than v1.47.1 that
+          do not support $SOURCE_DATE_EPOCH. Callers that set
+          $E2FSPROGS_FAKE_TIME should set $SOURCE_DATE_EPOCH instead.
+
         * sd-varlink clients now refuse file descriptors on the AF_UNIX
           sockets they create, until receiving file descriptors is enabled via
           sd_varlink_set_allow_fd_passing_input(). This uses SO_PASSRIGHTS and
