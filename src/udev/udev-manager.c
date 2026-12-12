@@ -938,18 +938,20 @@ static int event_queue_insert(Manager *manager, sd_device *dev) {
                         return log_device_warning_errno(dev, SYNTHETIC_ERRNO(EALREADY),
                                                         "The event (SEQNUM=%"PRIu64") has been already queued.",
                                                         event->seqnum);
-
-                /* The inserted event may be a blocker of an already queued event, hence the already found
-                 * blocker may not be the last one. Let's find the last blocker again later. */
-                e->blocker = event_unref(e->blocker);
         }
 
         LIST_INSERT_AFTER(event, manager->events, prev, event);
         if (prev == manager->last_event)
                 manager->last_event = event;
-        else
+        else {
                 log_device_debug(dev, "Unordered event is received (last queued event seqnum=%"PRIu64", newly received event seqnum=%"PRIu64"), reordering.",
                                  manager->last_event->seqnum, event->seqnum);
+
+                /* The inserted event may be a blocker of an already queued event, hence the already found
+                 * blocker may not be the last one. Let's find the last blocker again later. */
+                LIST_FOREACH(event, e, event->event_next)
+                        e->blocker = event_unref(e->blocker);
+        }
 
         event->manager = manager;
         TAKE_PTR(event);
