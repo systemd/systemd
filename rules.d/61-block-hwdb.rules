@@ -4,6 +4,16 @@ ACTION=="remove", GOTO="block_hwdb_end"
 SUBSYSTEM!="block", GOTO="block_hwdb_end"
 ENV{DEVTYPE}!="disk", GOTO="block_hwdb_end"
 
+# Some SCSI-to-ATA bridges, e.g. in USB enclosures, don't provide the Block
+# Device Characteristics VPD page, so the kernel can't tell that the disk
+# doesn't rotate and keeps the default. ata_id asked the disk itself in
+# 60-persistent-storage.rules. Unlike queue/io_timeout below, this is also
+# written on change events: sd sets the default again whenever it revalidates
+# the disk, e.g. on BLKRRPART, and only a change event follows. Like sd does
+# for disks that report they don't rotate, also turn off add_random.
+ACTION=="add|change", ENV{ID_ATA_ROTATION_RATE_RPM}=="0", ATTR{queue/rotational}=="1", \
+  ATTR{queue/rotational}="0", ATTR{queue/add_random}="0"
+
 # 60-persistent-storage.rules sets ID_MODEL and ID_REVISION, so this file must
 # sort after it. 90-iocost.rules uses the IOCOST_SOLUTIONS property that this
 # file imports from the hwdb.
