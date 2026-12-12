@@ -75,8 +75,8 @@ static int server(void *userdata) {
         ASSERT_OK(r);
         sa_len = r;
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
-        ASSERT_OK_ERRNO(fd);
+        fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
+        ASSERT_OK(fd);
 
         ASSERT_OK_ERRNO(bind(fd, &u.sa, sa_len));
         ASSERT_OK(sd_fiber_sleep(100 * USEC_PER_MSEC));

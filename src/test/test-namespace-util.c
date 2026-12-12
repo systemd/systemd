@@ -208,7 +208,7 @@ TEST(namespace_enter_peercred) {
                 return (void) log_tests_skipped_errno(userns_fd, "Unable to map other UID/GID into user namespace");
         ASSERT_OK(userns_fd);
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, transport));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, transport));
 
         r = ASSERT_OK(namespace_fork(
                         "test-ns-peercred", "test-ns-peercred-inner",
@@ -219,7 +219,7 @@ TEST(namespace_enter_peercred) {
                 _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
 
                 /* Capture credentials after namespace entry, then let the parent inspect them from outside. */
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pair));
                 ASSERT_OK(send_one_fd(transport[1], pair[0], 0));
                 _exit(EXIT_SUCCESS);
         }

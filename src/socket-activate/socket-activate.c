@@ -101,7 +101,7 @@ static int open_sockets(int *ret_epoll_fd) {
          * immediately anyway, but would be a pain to fix. */
 
         STRV_FOREACH(address, arg_listen) {
-                r = make_socket_fd(LOG_DEBUG, *address, arg_socket_type, /* flags= */ 0);
+                r = make_socket_fd_full(LOG_DEBUG, *address, arg_socket_type, XSOCKET_ACCEPT_FD);
                 if (r < 0)
                         return log_error_errno(r, "Failed to open '%s': %m", *address);
 

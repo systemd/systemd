@@ -332,9 +332,10 @@ static int verb_providers(int argc, char *argv[], uintptr_t data, void *userdata
                         if (!storage_provider_name_is_valid(de->d_name))
                                 continue;
 
-                        _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                        _cleanup_close_ int socket_fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK,
+                                                                /* protocol= */ 0);
                         if (socket_fd < 0)
-                                return log_error_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
+                                return log_error_errno(socket_fd, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
 
                         _cleanup_free_ char *no = NULL;
                         r = connect_unix_path(socket_fd, fd, de->d_name);

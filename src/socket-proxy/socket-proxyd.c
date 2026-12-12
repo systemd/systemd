@@ -305,9 +305,9 @@ static int connection_start(Connection *c, struct sockaddr *sa, socklen_t salen)
         assert(sa);
         assert(salen);
 
-        c->client_fd = socket(sa->sa_family, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+        c->client_fd = xsocket(sa->sa_family, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (c->client_fd < 0)
-                return log_error_errno(errno, "Failed to get remote socket: %m");
+                return log_error_errno(c->client_fd, "Failed to get remote socket: %m");
 
         r = connect(c->client_fd, sa, salen);
         if (r < 0) {

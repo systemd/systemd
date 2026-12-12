@@ -13,6 +13,7 @@
 #include "in-addr-util.h"
 #include "ndisc-option.h"
 #include "set.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -120,7 +121,7 @@ static bool ndisc_option_equal(const sd_ndisc_option *a, const sd_ndisc_option *
 
 static void ndisc_round_trip(Set *options) {
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
-        ASSERT_OK(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, /* protocol= */ 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, pair));
 
         static const struct nd_router_advert ra = {
                 .nd_ra_type = ND_ROUTER_ADVERT,
