@@ -1042,6 +1042,8 @@ int job_finish_and_invalidate(Job *j, JobResult result, bool recursive, bool alr
 
                 job_change_type(j, JOB_START);
                 job_set_state(j, JOB_WAITING);
+                /* The result of the stop phase does not apply to the start job */
+                j->result = _JOB_RESULT_INVALID;
 
                 job_add_to_dbus_queue(j);
                 job_add_to_run_queue(j);

@@ -280,6 +280,10 @@ void bus_job_send_pending_change_signal(Job *j, bool including_new) {
                 return;
 
         bus_job_send_change_signal(j);
+
+        /* The call above takes the job out of the queue that manager_dispatch_dbus_queue() processes, hence
+         * send the Varlink notifications here, as that function does. */
+        varlink_job_send_change_signal(j);
 }
 
 static int send_removed_signal_full(sd_bus *bus, uint32_t id, const char *unit, JobResult result) {
