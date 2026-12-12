@@ -2980,6 +2980,12 @@ static const char* const user_disposition_table[_USER_DISPOSITION_MAX] = {
 };
 
 DEFINE_STRING_TABLE_LOOKUP(user_disposition, UserDisposition);
+DEFINE_STRING_TABLE_MASK_FROM_STRING(
+                user_disposition,
+                uint64_t,
+                /* all= */ USER_DISPOSITION_MASK_ALL,
+                /* niche= */ UINT64_MAX,
+                /* def= */ USER_DISPOSITION_MASK_ALL);
 
 static const char* const auto_resize_mode_table[_AUTO_RESIZE_MODE_MAX] = {
         [AUTO_RESIZE_OFF]             = "off",

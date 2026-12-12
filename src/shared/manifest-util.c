@@ -15,9 +15,9 @@
 #include "chase.h"
 #include "chattr-util.h"
 #include "crypto-util.h"
+#include "dirent-util.h"
 #include "errno-util.h"
 #include "escape.h"
-#include "extract-word.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "format-util.h"
@@ -36,10 +36,12 @@
 #include "path-util.h"
 #include "recurse-dir.h"
 #include "rm-rf.h"
+#include "set.h"
 #include "sha256.h"
 #include "stat-util.h"
 #include "string-table.h"
 #include "string-util.h"
+#include "strv.h"
 #include "terminal-util.h"
 #include "tmpfile-util.h"
 #include "uapi16-manifest.h"
@@ -170,61 +172,44 @@ ManifestField manifest_field_from_uapi16_feature(const char *s) {
         return _MANIFEST_FIELD_INVALID;
 }
 
+static int manifest_field_mask_lookup_one(const char *s, uint64_t *ret) {
+        assert(s);
+        assert(ret);
+
+        /* Note that ManifestField values are flags already (unlike the values of most string tables), hence
+         * both the field and the "default" set are returned as masks, without shifting anything */
+
+        if (streq(s, "default")) {
+                *ret = _MANIFEST_FIELD_DEFAULT;
+                return 0;
+        }
+
+        ManifestField f = manifest_field_from_string(s);
+        if (f < 0)
+                return -EINVAL;
+
+        *ret = f;
+        return 0;
+}
+
 int manifest_fields_from_string(const char *s, ManifestField *fields) {
-        ManifestField mask;
-        bool first = true;
         int r;
 
         assert(s);
         assert(fields);
 
-        mask = *fields;
+        uint64_t m = *fields;
+        r = string_table_mask_from_string(
+                        s,
+                        manifest_field_mask_lookup_one,
+                        /* all= */ _MANIFEST_FIELD_FSTREE_ALL,
+                        /* niche= */ (uint64_t) _MANIFEST_FIELD_INVALID,
+                        /* def= */ _MANIFEST_FIELD_DEFAULT,
+                        &m);
+        if (r < 0)
+                return r;
 
-        for (;;) {
-                _cleanup_free_ char *word = NULL;
-
-                r = extract_first_word(&s, &word, ",", EXTRACT_DONT_COALESCE_SEPARATORS);
-                if (r < 0)
-                        return r;
-                if (r == 0)
-                        break;
-
-                const char *n = word;
-                bool add = true, relative = false;
-                if (n[0] == '+') {
-                        n++;
-                        relative = true;
-                } else if (n[0] == '-') {
-                        n++;
-                        add = false;
-                        relative = true;
-                }
-
-                /* The first non-relative item resets the mask, subsequent items add to it. */
-                if (first && !relative)
-                        mask = 0;
-                first = false;
-
-                ManifestField f;
-                if (streq(n, "all"))
-                        f = _MANIFEST_FIELD_FSTREE_ALL;
-                else if (streq(n, "default"))
-                        f = _MANIFEST_FIELD_DEFAULT;
-                else if (streq(n, "none"))
-                        f = 0;
-                else {
-                        f = manifest_field_from_string(n);
-                        if (f < 0)
-                                return -EINVAL;
-                }
-
-                if (add)
-                        mask |= f;
-                else
-                        mask &= ~f;
-        }
-
-        *fields = mask;
+        *fields = m;
         return 0;
 }
 
@@ -322,6 +307,29 @@ int manifest_context_hash_fd(ManifestContext *c, int inode_fd, uint8_t ret[stati
         }
 }
 
+static int recurse_dir_skip_event_to_errno(RecurseDirEvent event, const char **ret_what) {
+        assert(ret_what);
+
+        /* Decodes the events recurse_dir() reports inodes it could not open or stat with. Returns the
+         * positive errno and what failed if the event is one of these, zero otherwise. */
+
+        if (event >= RECURSE_DIR_SKIP_OPEN_DIR_ERROR_BASE && event <= RECURSE_DIR_SKIP_OPEN_DIR_ERROR_MAX) {
+                *ret_what = "open directory";
+                return event - RECURSE_DIR_SKIP_OPEN_DIR_ERROR_BASE;
+        }
+        if (event >= RECURSE_DIR_SKIP_OPEN_INODE_ERROR_BASE && event <= RECURSE_DIR_SKIP_OPEN_INODE_ERROR_MAX) {
+                *ret_what = "open inode";
+                return event - RECURSE_DIR_SKIP_OPEN_INODE_ERROR_BASE;
+        }
+        if (event >= RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE && event <= RECURSE_DIR_SKIP_STAT_INODE_ERROR_MAX) {
+                *ret_what = "stat inode";
+                return event - RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE;
+        }
+
+        *ret_what = NULL;
+        return 0;
+}
+
 static bool manifest_handle_skip_event(ManifestContext *c, RecurseDirEvent event, const char *path) {
         const char *what;
         int error;
@@ -338,20 +346,34 @@ static bool manifest_handle_skip_event(ManifestContext *c, RecurseDirEvent event
                 return true;
         }
 
-        if (event >= RECURSE_DIR_SKIP_OPEN_DIR_ERROR_BASE && event <= RECURSE_DIR_SKIP_OPEN_DIR_ERROR_MAX) {
-                error = event - RECURSE_DIR_SKIP_OPEN_DIR_ERROR_BASE;
-                what = "open directory";
-        } else if (event >= RECURSE_DIR_SKIP_OPEN_INODE_ERROR_BASE && event <= RECURSE_DIR_SKIP_OPEN_INODE_ERROR_MAX) {
-                error = event - RECURSE_DIR_SKIP_OPEN_INODE_ERROR_BASE;
-                what = "open inode";
-        } else if (event >= RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE && event <= RECURSE_DIR_SKIP_STAT_INODE_ERROR_MAX) {
-                error = event - RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE;
-                what = "stat inode";
-        } else
+        error = recurse_dir_skip_event_to_errno(event, &what);
+        if (error == 0)
                 return false;
 
         log_warning_errno(error, "Failed to %s '%s', skipping: %m", what, strna(path));
         c->n_skipped++;
+        return true;
+}
+
+static bool manifest_inode_filtered(ManifestContext *c, const char *path, const struct statx *sx) {
+        assert(c);
+
+        /* Returns true if the inode shall be ignored, because its type is not included in the inode types
+         * to list. Never ignores the top-level inode, nor inodes of unknown type. Note that ignored
+         * directories shall still be descended into. */
+
+        if (c->inode_types == DT_TYPE_MASK_ALL || isempty(path))
+                return false;
+
+        /* All callers request the inode type, and recurse_dir() guarantees it */
+        assert(sx);
+        assert(FLAGS_SET(sx->stx_mask, STATX_TYPE));
+
+        if (!inode_type_to_string(sx->stx_mode) || BIT_SET(c->inode_types, IFTODT(sx->stx_mode)))
+                return false;
+
+        log_debug("Ignoring '%s', as inodes of type '%s' are not selected.", path, inode_type_to_string(sx->stx_mode));
+        c->n_filtered++;
         return true;
 }
 
@@ -369,6 +391,10 @@ static int manifest_list_item(
         assert(path);
 
         if (manifest_handle_skip_event(c, event, path))
+                return RECURSE_DIR_CONTINUE;
+
+        if (IN_SET(event, RECURSE_DIR_ENTER, RECURSE_DIR_ENTRY) &&
+            manifest_inode_filtered(c, path, sx))
                 return RECURSE_DIR_CONTINUE;
 
         if (event == RECURSE_DIR_ENTER)
@@ -539,6 +565,11 @@ static int manifest_mtree_item(
                 return RECURSE_DIR_CONTINUE;
 
         assert(sx);
+
+        /* The top-level inode (the only one without dirent) is always included. Note that its path is "."
+         * here, not empty, as we pass that to recurse_dir() */
+        if (de && manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
 
         if (isempty(path))
                 path = ".";
@@ -1384,6 +1415,9 @@ static int manifest_uapi16_item(
                 return RECURSE_DIR_SKIP_ENTRY;
         }
 
+        if (manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
+
         bool is_root = isempty(path);
 
         _cleanup_free_ char *data = NULL;
@@ -1499,6 +1533,9 @@ static int manifest_uapi16_item(
                          * and lists the entries of a directory right after it, i.e. the order of complete
                          * names is the code point ordering, hence declare it */
                         SD_JSON_BUILD_PAIR_CONDITION(is_root, "order", JSON_BUILD_CONST_STRING("codepoint")),
+                        /* Resolved by manifest_make(). The specification asks us not to set fields to their
+                         * defaults, hence omit "yes". */
+                        SD_JSON_BUILD_PAIR_CONDITION(is_root && c->complete != UAPI16_COMPLETE_YES, "complete", SD_JSON_BUILD_STRING(uapi16_complete_to_string(c->complete))),
                         SD_JSON_BUILD_PAIR_CONDITION(!is_root, "name", SD_JSON_BUILD_STRING(path)),
                         SD_JSON_BUILD_PAIR_CONDITION(!!type, "type", SD_JSON_BUILD_STRING(type)),
                         SD_JSON_BUILD_PAIR_CONDITION(FLAGS_SET(c->fields, MANIFEST_FIELD_SIZE) && have_size, "size", SD_JSON_BUILD_UNSIGNED(size)),
@@ -1614,6 +1651,9 @@ static int manifest_sha256sums_item(
                 c->n_skipped_expected++;
                 return RECURSE_DIR_CONTINUE;
         }
+
+        if (manifest_inode_filtered(c, path, sx))
+                return RECURSE_DIR_CONTINUE;
 
         /* We ignore this to avoid input-as-output cycles (only on top-level though!) */
         if (streq(path, "SHA256SUMS") || (startswith(path, "SHA256SUMS.") && !strchr(path, '/'))) {
@@ -1749,6 +1789,50 @@ int manifest_uapi16_end(ManifestContext *c) {
         return 0;
 }
 
+static int manifest_uapi16_resolve_complete(ManifestContext *c) {
+        assert(c);
+
+        /* Picks the completeness to declare, unless explicitly configured, from the inode types we list, and
+         * checks that the configured one holds. */
+
+        uint32_t all_but_dir = DT_TYPE_MASK_ALL & ~(UINT32_C(1) << DT_DIR);
+
+        if (c->complete < 0) {
+                if (c->inode_types == DT_TYPE_MASK_ALL)
+                        c->complete = UAPI16_COMPLETE_YES;
+                else if (c->inode_types == all_but_dir)
+                        c->complete = UAPI16_COMPLETE_NO_DIR;
+                else
+                        c->complete = UAPI16_COMPLETE_NO;
+
+                return 0;
+        }
+
+        switch (c->complete) {
+
+        case UAPI16_COMPLETE_YES:
+                if (c->inode_types != DT_TYPE_MASK_ALL)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Cannot declare manifest complete if not all inode types are listed.");
+                break;
+
+        case UAPI16_COMPLETE_NO_DIR:
+                if ((c->inode_types & all_but_dir) != all_but_dir)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Cannot declare manifest complete except for directories if inode types other than directories are not listed.");
+
+                /* Such manifests must not list directories (other than the root), hence never do */
+                c->inode_types &= ~(UINT32_C(1) << DT_DIR);
+                break;
+
+        case UAPI16_COMPLETE_NO:
+                break;
+
+        default:
+                assert_not_reached();
+        }
+
+        return 0;
+}
+
 int manifest_make(ManifestContext *c, int dir_fd) {
         int r;
 
@@ -1771,6 +1855,9 @@ int manifest_make(ManifestContext *c, int dir_fd) {
         switch (c->format) {
 
         case MANIFEST_FORMAT_LIST:
+                /* We need the inode type only for filtering */
+                if (c->inode_types != DT_TYPE_MASK_ALL)
+                        statx_mask |= STATX_TYPE;
                 item_callback = manifest_list_item;
                 break;
 
@@ -1791,6 +1878,10 @@ int manifest_make(ManifestContext *c, int dir_fd) {
                 break;
 
         case MANIFEST_FORMAT_UAPI16:
+                r = manifest_uapi16_resolve_complete(c);
+                if (r < 0)
+                        return r;
+
                 statx_mask |= manifest_uapi16_fields_to_statx(c->fields);
                 flags |= RECURSE_DIR_INODE_FD|RECURSE_DIR_TOPLEVEL;
                 item_callback = manifest_uapi16_item;
@@ -2088,6 +2179,12 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (isempty(line) || path_is_absolute(line) || !path_is_normalized(line))
                         return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid path specified at manifest line %zu, refusing.", line_nr);
 
+                if (is_dir && !BIT_SET(c->inode_types, DT_DIR)) {
+                        log_debug("Not verifying '%s', as directories are not selected.", line);
+                        c->n_filtered++;
+                        continue;
+                }
+
                 struct statx sx;
                 r = manifest_stat_file(
                                 c,
@@ -2102,19 +2199,19 @@ static int verify_list(ManifestContext *c, int dir_fd, FILE *f) {
                 if (r == 0) /* check already failed */
                         continue;
 
-                if (is_dir) {
-                        if (!S_ISDIR(sx.stx_mode))
-                                manifest_verify_error(c, line, "Expected directory, but found non-directory.");
-                        else
-                                log_debug("'%s' exists and is a directory as expected.", line);
-                } else {
-                        /* Directories are always listed with a trailing slash, hence an entry without one
-                         * refers to a non-directory */
-                        if (S_ISDIR(sx.stx_mode))
-                                manifest_verify_error(c, line, "Expected non-directory, but found directory.");
-                        else
-                                log_debug("'%s' exists.", line);
-                }
+                /* Entries without trailing slash do not tell us their inode type, hence filter by what we
+                 * found in the tree */
+                if (!is_dir && manifest_inode_filtered(c, line, &sx))
+                        continue;
+
+                /* An entry with a trailing slash must be a directory. One without may be an inode of any
+                 * type: while we always suffix directories with a slash when generating a manifest, we do
+                 * not insist on it, so that simple file lists such as generated by "find -printf '%P\n'"
+                 * may be verified too. */
+                if (is_dir && !S_ISDIR(sx.stx_mode))
+                        manifest_verify_error(c, line, "Expected directory, but found non-directory.");
+                else
+                        log_debug("'%s' exists%s.", line, is_dir ? " and is a directory as expected" : "");
         }
 
         return 0;
@@ -2178,6 +2275,13 @@ static int verify_sha256sums(ManifestContext *c, int dir_fd, FILE *f) {
                         return r;
                 if (r == 0)
                         return 0;
+
+                /* SHA256SUMS files only list regular files */
+                if (!BIT_SET(c->inode_types, DT_REG)) {
+                        log_debug("Not verifying '%s', as regular files are not selected.", fn);
+                        c->n_filtered++;
+                        continue;
+                }
 
                 r = verify_sha256sums_line(c, dir_fd, fn, &digest);
                 if (r < 0)
@@ -2567,10 +2671,345 @@ static int verify_object(ManifestContext *c, int dir_fd, const Uapi16Object *o) 
         return 0;
 }
 
+typedef struct VerifyDirectory {
+        char *path;    /* NULL for the top-level directory */
+        Set *listed;   /* The names of the entries the manifest lists (without the directory path) */
+        Set *implicit; /* The names of the subdirectories the manifest does not list, but lists file objects
+                        * below, i.e. that were entered implicitly */
+        bool delegated; /* The entries of this directory are listed in a sub-manifest instead */
+} VerifyDirectory;
+
 typedef struct VerifyObjectContext {
         ManifestContext *context;
         int dir_fd;
+
+        /* The inode types the manifest is guaranteed to list all inodes of, according to its completeness
+         * (or what we have been told to treat it as), and which are selected. Inodes of these types in the
+         * tree the manifest does not list are reported. If zero, we do not check for unlisted inodes. */
+        uint32_t check_types;
+
+        /* The directories entered but not left yet, i.e. whose entries may still follow in the manifest,
+         * innermost last. Only maintained if check_types is non-zero. */
+        VerifyDirectory *dirs;
+        size_t n_dirs;
 } VerifyObjectContext;
+
+static void verify_object_context_done(VerifyObjectContext *vc) {
+        assert(vc);
+
+        FOREACH_ARRAY(d, vc->dirs, vc->n_dirs) {
+                free(d->path);
+                set_free(d->listed);
+                set_free(d->implicit);
+        }
+
+        vc->dirs = mfree(vc->dirs);
+        vc->n_dirs = 0;
+}
+
+static int verify_directory_enter(VerifyObjectContext *vc, const char *path) {
+        assert(vc);
+
+        /* Enters a directory, i.e. starts recording the entries the manifest lists for it, until it is left
+         * again with verify_directory_leave(). Note that the directory is not accessed before then. */
+
+        _cleanup_free_ char *p = NULL;
+        if (path) {
+                p = strdup(path);
+                if (!p)
+                        return log_oom();
+        }
+
+        if (!GREEDY_REALLOC(vc->dirs, vc->n_dirs + 1))
+                return log_oom();
+
+        vc->dirs[vc->n_dirs++] = (VerifyDirectory) {
+                .path = TAKE_PTR(p),
+        };
+
+        return 0;
+}
+
+static int verify_unlisted_item(
+                RecurseDirEvent event,
+                const char *path,
+                int dir_fd,
+                int inode_fd,
+                const struct dirent *de,
+                const struct statx *sx,
+                void *userdata) {
+
+        VerifyObjectContext *vc = ASSERT_PTR(userdata);
+        const char *what;
+        int error;
+
+        /* Inodes we cannot look at might be or contain inodes the manifest has to list, hence fail closed,
+         * and report them as mismatches */
+        if (event == RECURSE_DIR_SKIP_DEPTH) {
+                manifest_verify_error(vc->context, path, "Maximum directory depth reached, cannot check for unlisted inodes below.");
+                return RECURSE_DIR_CONTINUE;
+        }
+
+        error = recurse_dir_skip_event_to_errno(event, &what);
+        if (error > 0) {
+                manifest_verify_error(vc->context, path, "Failed to %s, cannot check for unlisted inodes: %s", what, STRERROR(error));
+                return RECURSE_DIR_CONTINUE;
+        }
+
+        if (!IN_SET(event, RECURSE_DIR_ENTER, RECURSE_DIR_ENTRY))
+                return RECURSE_DIR_CONTINUE;
+
+        assert(de);
+
+        /* Every inode in the subtree is unlisted. Directories are not reported here, as we only enumerate
+         * subtrees if their type is not checked, see verify_directory_leave(). */
+        if (BIT_SET(vc->check_types, de->d_type))
+                manifest_verify_error(vc->context, path, "Found in tree, but not listed in manifest.");
+
+        return RECURSE_DIR_CONTINUE;
+}
+
+static int verify_unlisted_subtree(VerifyObjectContext *vc, int parent_fd, const char *name, const char *path) {
+        int r;
+
+        assert(vc);
+        assert(parent_fd >= 0);
+        assert(name);
+        assert(path);
+        assert(!BIT_SET(vc->check_types, DT_DIR));
+
+        /* Like verify_unlisted_item(), report directories we cannot look into as mismatches, as they might
+         * contain inodes the manifest has to list */
+        _cleanup_close_ int fd = xopenat(parent_fd, name, O_DIRECTORY|O_NOFOLLOW|O_RDONLY);
+        if (fd == -ENOMEM)
+                return log_oom();
+        if (fd < 0) {
+                manifest_verify_error(vc->context, path, "Failed to open directory, cannot check for unlisted inodes: %s", STRERROR(fd));
+                return 0;
+        }
+
+        r = recurse_dir(fd, path, /* statx_mask= */ 0, /* n_depth_max= */ UINT_MAX, RECURSE_DIR_SORT|RECURSE_DIR_ENSURE_TYPE, verify_unlisted_item, vc);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enumerate directory '%s': %m", path);
+
+        return 0;
+}
+
+static int verify_directory_leave(VerifyObjectContext *vc) {
+        int r;
+
+        assert(vc);
+        assert(vc->n_dirs > 0);
+
+        /* Leaves the innermost directory entered: all of its entries the manifest lists have been seen,
+         * hence enumerate the directory in the tree and complain about every entry the manifest does not
+         * list. */
+
+        VerifyDirectory *d = vc->dirs + --vc->n_dirs;
+        _cleanup_free_ char *path = TAKE_PTR(d->path);
+        _cleanup_set_free_ Set *listed = TAKE_PTR(d->listed), *implicit = TAKE_PTR(d->implicit);
+
+        /* The entries of a directory whose "contents" field references a sub-manifest are only listed in
+         * that, and hence are not missing from this manifest, whatever its completeness. The sub-manifest
+         * declares its own. */
+        if (d->delegated) {
+                log_debug("Entries of directory '%s' are listed in a sub-manifest, not checking for unlisted entries.", path);
+                return 0;
+        }
+
+        _cleanup_close_ int fd = -EBADF;
+        r = chaseat(vc->dir_fd, vc->dir_fd, path ?: ".", CHASE_NOFOLLOW|CHASE_PROHIBIT_SYMLINKS|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &fd);
+        if (IN_SET(r, -ENOENT, -ENOTDIR, -EREMCHG, -ELOOP)) {
+                /* Missing in the tree, or not a directory: verify_object() reported that already (or will
+                 * for the entries below it, if the manifest does not list the directory itself) */
+                log_debug_errno(r, "Directory '%s' not found in tree, not checking for unlisted entries: %m", path ?: ".");
+                return 0;
+        }
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r < 0) {
+                manifest_verify_error(vc->context, path, "Failed to open directory, cannot check for unlisted inodes: %s", STRERROR(r));
+                return 0;
+        }
+
+        /* chaseat() returns an O_PATH fd, hence have it reopened */
+        _cleanup_free_ DirectoryEntries *de = NULL;
+        r = readdir_all(fd, RECURSE_DIR_REOPEN|RECURSE_DIR_SORT|RECURSE_DIR_ENSURE_TYPE, &de);
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r < 0) {
+                manifest_verify_error(vc->context, path, "Failed to enumerate directory, cannot check for unlisted inodes: %s", STRERROR(r));
+                return 0;
+        }
+
+        FOREACH_ARRAY(i, de->entries, de->n_entries) {
+                const struct dirent *e = *i;
+
+                if (set_contains(listed, e->d_name))
+                        continue;
+
+                /* A manifest embedded in the tree it covers does not list itself, see manifest_make() */
+                if (!path && e->d_type == DT_REG && uapi16_manifest_filename_is_reserved(e->d_name))
+                        continue;
+
+                _cleanup_free_ char *j = path_join(path, e->d_name);
+                if (!j)
+                        return log_oom();
+
+                /* Report unlisted inodes whose type the manifest guarantees to list. For directories that
+                 * is the topmost one only, what is below it is not listed either, after all. */
+                if (BIT_SET(vc->check_types, e->d_type)) {
+                        manifest_verify_error(vc->context, j, "Found in tree, but not listed in manifest.");
+                        continue;
+                }
+
+                /* Directories the manifest does not list (and does not have to, e.g. for "no-dir"
+                 * manifests) may still contain inodes it has to list. The entries of those it lists file
+                 * objects below have been checked when they were left, but the others need to be
+                 * enumerated recursively now. */
+                if (e->d_type != DT_DIR || set_contains(implicit, e->d_name))
+                        continue;
+
+                r = verify_unlisted_subtree(vc, fd, e->d_name, j);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int verify_directory_track(VerifyObjectContext *vc, const Uapi16Object *o) {
+        int r;
+
+        assert(vc);
+        assert(o);
+        assert(o->name);
+
+        /* Maintains the stack of entered directories, mirroring the placement check in uapi16_manifest_read(),
+         * and records the object as listed in the directory it is located in. */
+
+        _cleanup_free_ char *parent = NULL;
+        r = path_extract_directory(o->name, &parent);
+        if (r < 0 && r != -EDESTADDRREQ) /* EDESTADDRREQ → in the root directory */
+                return log_error_errno(r, "Failed to extract directory of '%s': %m", o->name);
+
+        /* Leave all directories the object is not located in, directly or indirectly. The top-level
+         * directory is only left at the very end. */
+        while (vc->n_dirs > 1 && !(parent && path_startswith(parent, vc->dirs[vc->n_dirs - 1].path))) {
+                r = verify_directory_leave(vc);
+                if (r < 0)
+                        return r;
+        }
+
+        assert(vc->n_dirs > 0);
+
+        /* If the manifest lacks the file objects of the directories the object is located in (e.g. because
+         * it is not complete, or because it is "no-dir"), enter them implicitly, so that we also find their
+         * unlisted entries. As we do not record them as listed in their parent directories, they are
+         * reported as unlisted themselves if the directory type is checked, which they are. */
+        if (parent && !streq_ptr(vc->dirs[vc->n_dirs - 1].path, parent)) {
+                _cleanup_strv_free_ char **implicit = NULL;
+                r = uapi16_directories_between(vc->dirs[vc->n_dirs - 1].path, parent, &implicit);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to determine directories '%s' is located in: %m", o->name);
+
+                STRV_FOREACH(d, implicit) {
+                        _cleanup_free_ char *n = NULL;
+                        r = path_extract_filename(*d, &n);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to extract file name of '%s': %m", *d);
+
+                        r = set_ensure_consume(&vc->dirs[vc->n_dirs - 1].implicit, &string_hash_ops_free, TAKE_PTR(n));
+                        if (r < 0)
+                                return log_oom();
+
+                        r = verify_directory_enter(vc, *d);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        _cleanup_free_ char *fn = NULL;
+        r = path_extract_filename(o->name, &fn);
+        if (r < 0)
+                return log_error_errno(r, "Failed to extract file name of '%s': %m", o->name);
+
+        r = set_ensure_consume(&vc->dirs[vc->n_dirs - 1].listed, &string_hash_ops_free, TAKE_PTR(fn));
+        if (r < 0)
+                return log_oom();
+
+        if (o->type == S_IFDIR) {
+                r = verify_directory_enter(vc, o->name);
+                if (r < 0)
+                        return r;
+
+                vc->dirs[vc->n_dirs - 1].delegated = o->n_contents > 0;
+        }
+
+        return 0;
+}
+
+static int verify_filtered_object_in_tree(VerifyObjectContext *vc, const Uapi16Object *o) {
+        int r;
+
+        assert(vc);
+        assert(o);
+        assert(o->name);
+
+        /* The manifest lists the object with an inode type that is not selected, hence we do not verify it.
+         * But the tree might have an inode of a selected type in its place, which we would then neither
+         * verify nor report as unlisted, as the name is listed. Hence check the type in the tree. Returns
+         * > 0 if a mismatch was reported. */
+
+        _cleanup_close_ int fd = -EBADF;
+        r = chaseat(vc->dir_fd, vc->dir_fd, o->name, CHASE_NOFOLLOW|CHASE_PROHIBIT_SYMLINKS, /* ret_path= */ NULL, &fd);
+        if (IN_SET(r, -ENOENT, -ENOTDIR, -EREMCHG, -ELOOP))
+                return 0; /* Nothing in its place (or a symlink in the way, which verify_directory_leave()
+                           * takes care of if selected) */
+        if (r < 0)
+                return log_error_errno(r, "Failed to open '%s': %m", o->name);
+
+        struct statx sx;
+        r = xstatx(fd, "", AT_EMPTY_PATH, STATX_TYPE, &sx);
+        if (r < 0)
+                return log_error_errno(r, "Failed to stat '%s': %m", o->name);
+
+        mode_t type = sx.stx_mode & S_IFMT;
+        if (type == o->type)
+                return 0;
+
+        if (BIT_SET(vc->context->inode_types, IFTODT(type))) {
+                manifest_verify_error(vc->context, o->name, "Expected inode type '%s', but found '%s'.",
+                                      strna(inode_type_to_string(o->type)),
+                                      strna(inode_type_to_string(type)));
+                return 1;
+        }
+
+        /* A directory of a type that is not selected either may still contain unlisted inodes of selected
+         * types. As its name is listed, verify_directory_leave() does not look into it, hence do so here. */
+        if (S_ISDIR(type) && vc->check_types != 0) {
+                r = verify_unlisted_subtree(vc, fd, ".", o->name);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int verify_filtered_object(VerifyObjectContext *vc, const Uapi16Object *o) {
+        int r;
+
+        assert(vc);
+        assert(o);
+
+        r = verify_filtered_object_in_tree(vc, o);
+        if (r != 0)
+                return r < 0 ? r : 0;
+
+        log_debug("Not verifying '%s', as inodes of type '%s' are not selected.", o->name, strna(inode_type_to_string(o->type)));
+        vc->context->n_filtered++;
+        return 0;
+}
 
 static int verify_object_handler(Uapi16Object *o, size_t index, void *userdata) {
         VerifyObjectContext *vc = ASSERT_PTR(userdata);
@@ -2586,6 +3025,46 @@ static int verify_object_handler(Uapi16Object *o, size_t index, void *userdata) 
         else if (r < 0)
                 return log_error_errno(r, "Failed to check file object validity: %m");
 
+        if (index == 0) {
+                /* The caller may override what the manifest declares */
+                Uapi16Complete complete = vc->context->complete >= 0 ? vc->context->complete :
+                                          o->complete >= 0 ? o->complete : UAPI16_COMPLETE_YES;
+
+                switch (complete) {
+                case UAPI16_COMPLETE_YES:
+                        vc->check_types = DT_TYPE_MASK_ALL;
+                        break;
+                case UAPI16_COMPLETE_NO_DIR:
+                        vc->check_types = DT_TYPE_MASK_ALL & ~(UINT32_C(1) << DT_DIR);
+                        break;
+                case UAPI16_COMPLETE_NO:
+                        vc->check_types = 0;
+                        break;
+                default:
+                        assert_not_reached();
+                }
+
+                vc->check_types &= vc->context->inode_types;
+
+                log_debug("Treating manifest as complete=%s, %s for unlisted inodes in tree.",
+                          uapi16_complete_to_string(complete),
+                          vc->check_types != 0 ? "checking" : "not checking");
+
+                if (vc->check_types != 0) {
+                        r = verify_directory_enter(vc, /* path= */ NULL);
+                        if (r < 0)
+                                return r;
+                }
+        } else if (vc->check_types != 0) {
+                r = verify_directory_track(vc, o);
+                if (r < 0)
+                        return r;
+        }
+
+        /* The root object is always verified, like it is always generated */
+        if (index > 0 && !BIT_SET(vc->context->inode_types, IFTODT(o->type)))
+                return verify_filtered_object(vc, o);
+
         return verify_object(vc->context, vc->dir_fd, o);
 }
 
@@ -2596,17 +3075,26 @@ static int uapi16_manifest_verify(ManifestContext *c, int dir_fd, FILE *f) {
         assert(dir_fd >= 0);
         assert(f);
 
+        _cleanup_(verify_object_context_done) VerifyObjectContext vc = {
+                .context = c,
+                .dir_fd = dir_fd,
+        };
+
         r = uapi16_manifest_read(
                         f,
                         c->certificates,
                         c->n_certificates,
                         verify_object_handler,
-                        &(VerifyObjectContext) {
-                                .context = c,
-                                .dir_fd = dir_fd,
-                        });
+                        &vc);
         if (r < 0)
                 return r;
+
+        /* Leave the directories still entered, checking them for unlisted entries, too */
+        while (vc.n_dirs > 0) {
+                r = verify_directory_leave(&vc);
+                if (r < 0)
+                        return r;
+        }
 
         if (c->n_certificates > 0)
                 log_info("Manifest signature verified successfully.");
