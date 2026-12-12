@@ -28,7 +28,10 @@ TEST(parse_os_release) {
                 log_info("ID: %s", id);
         }
 
-        ASSERT_OK_ERRNO(setenv("SYSTEMD_OS_RELEASE", "/dev/null", 1));
+        _cleanup_(unlink_tempfilep) char empty[] = "/tmp/test-os-util.XXXXXX";
+        ASSERT_OK(write_tmpfile(empty, ""));
+
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_OS_RELEASE", empty, 1));
         ASSERT_EQ(parse_os_release(NULL, "ID", &id2), 0);
         log_info("ID: %s", strnull(id2));
 

@@ -1822,6 +1822,11 @@ int bus_cgroup_set_property(
                 if (r < 0)
                         return r;
 
+                if (strv_length(oom_rules) > MANAGED_OOM_RULES_MAX)
+                        return sd_bus_error_setf(reterr_error,
+                                                 SD_BUS_ERROR_INVALID_ARGS,
+                                                 "Too many OOMRules, maximum is %d.", MANAGED_OOM_RULES_MAX);
+
                 STRV_FOREACH(rule, oom_rules)
                         if (!string_is_safe(*rule, STRING_FILENAME))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Invalid rule name: %s", *rule);

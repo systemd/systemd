@@ -4362,6 +4362,14 @@ int config_parse_managed_oom_rules(
                         return log_oom();
         }
 
+        size_t old_n = strv_length(*sv);
+        size_t new_n = strv_length(strv);
+
+        if (new_n > MANAGED_OOM_RULES_MAX - MIN(old_n, (size_t) MANAGED_OOM_RULES_MAX))
+                return log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                  "Too many OOMRules= entries, maximum is %d; ignoring this line.",
+                                  MANAGED_OOM_RULES_MAX);
+
         r = strv_extend_strv_consume(sv, TAKE_PTR(strv), /* filter_duplicates= */ ltype);
         if (r < 0)
                 return log_oom();

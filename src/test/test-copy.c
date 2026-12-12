@@ -22,6 +22,7 @@
 #include "memfd-util.h"
 #include "mkdir.h"
 #include "path-util.h"
+#include "rlimit-util.h"
 #include "rm-rf.h"
 #include "stat-util.h"
 #include "string-util.h"
@@ -1071,6 +1072,64 @@ TEST(copy_times_clamp) {
 
         /* No clamp requested: the source's own timestamps. */
         test_copy_times_one(TIMESPEC_PAIR(after, after), USEC_INFINITY, TIMESPEC_PAIR(after, after));
+}
+
+static int make_deep_directories(int root_fd, unsigned depth, int *ret_deepest) {
+        _cleanup_close_ int fd = -EBADF;
+
+        assert(ret_deepest);
+
+        fd = xopenat(root_fd, ".", O_PATH|O_DIRECTORY|O_NOFOLLOW);
+        if (fd < 0)
+                return fd;
+
+        for (unsigned i = 0; i < depth; i++) {
+                _cleanup_close_ int next = -EBADF;
+                int r;
+
+                r = RET_NERRNO(mkdirat(fd, "d", 0755));
+                if (r < 0)
+                        return r;
+
+                next = xopenat(fd, "d", O_PATH|O_DIRECTORY|O_NOFOLLOW);
+                if (next < 0)
+                        return next;
+
+                safe_close(fd);
+                fd = TAKE_FD(next);
+        }
+
+        *ret_deepest = TAKE_FD(fd);
+        return 0;
+}
+
+TEST(copy_tree_depth_limit) {
+        _cleanup_(rm_rf_physical_and_freep) char *srcp = NULL, *dstp = NULL;
+        _cleanup_close_ int src = -EBADF, dst = -EBADF, from = -EBADF, deepest = -EBADF;
+        const rlim_t required_nofile = 3 * 2048 + 64;
+        struct rlimit rl;
+
+        (void) rlimit_nofile_bump(required_nofile);
+        ASSERT_OK_ERRNO(getrlimit(RLIMIT_NOFILE, &rl));
+        if (rl.rlim_cur < required_nofile) {
+                (void) log_tests_skipped("Insufficient RLIMIT_NOFILE for COPY_DEPTH_MAX test");
+                return;
+        }
+
+        src = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_PATH, &srcp));
+        dst = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_PATH, &dstp));
+
+        ASSERT_OK_ERRNO(mkdirat(src, "from", 0755));
+        from = ASSERT_OK(xopenat(src, "from", O_PATH|O_DIRECTORY|O_NOFOLLOW));
+
+        ASSERT_OK(make_deep_directories(from, 2047, &deepest));
+        ASSERT_OK(copy_tree_at(src, "from", dst, "ok", UID_INVALID, GID_INVALID,
+                               /* copy_flags= */ 0, /* denylist= */ NULL, /* subvolumes= */ NULL));
+
+        ASSERT_OK_ERRNO(mkdirat(deepest, "d", 0755));
+        ASSERT_ERROR(copy_tree_at(src, "from", dst, "too-deep", UID_INVALID, GID_INVALID,
+                                  /* copy_flags= */ 0, /* denylist= */ NULL, /* subvolumes= */ NULL),
+                     ENAMETOOLONG);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
