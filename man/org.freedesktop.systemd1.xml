@@ -1858,14 +1858,6 @@ node /org/freedesktop/systemd1 {
         </varlistentry>
 
         <varlistentry>
-          <term><literal>cgroupsv1</literal></term>
-
-          <listitem><para>The system is using the deprecated cgroup v1 hierarchy.</para>
-
-          <xi:include href="version-info.xml" xpointer="v252"/></listitem>
-        </varlistentry>
-
-        <varlistentry>
           <term><literal>local-hwclock</literal></term>
 
           <listitem><para>The local hardware clock (RTC) is configured to be in local time rather than
@@ -2030,7 +2022,7 @@ node /org/freedesktop/systemd1 {
 
       <para><varname>ControlGroup</varname> contains the root control group path of this system manager. Note
       that the root path is encoded as the empty string here (not as <literal>/</literal>!), so that it can be
-      appended to <filename>/sys/fs/cgroup/systemd</filename> easily. This value will be set to the empty
+      appended to <filename>/sys/fs/cgroup</filename> easily. This value will be set to the empty
       string for the host instance and some other string for container instances.</para>
 
       <para><varname>AccessSELinuxContext</varname> contains the SELinux context that is used to control

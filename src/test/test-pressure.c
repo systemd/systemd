@@ -448,7 +448,6 @@ TEST(real_cpu_pressure) {
         ASSERT_OK(sd_bus_message_append(m, "ss", scope, "fail"));
         ASSERT_OK(sd_bus_message_open_container(m, 'a', "(sv)"));
         ASSERT_OK(sd_bus_message_append(m, "(sv)", "PIDs", "au", 1, 0));
-        ASSERT_OK(sd_bus_message_append(m, "(sv)", "CPUAccounting", "b", true));
         ASSERT_OK(sd_bus_message_close_container(m));
         ASSERT_OK(sd_bus_message_append(m, "a(sa(sv))", 0));
 

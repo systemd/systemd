@@ -569,7 +569,7 @@ int exec_spawn(
          * systemd-executor binary. clone() with CLONE_VM + CLONE_VFORK will pause the parent until the exec
          * and ensure all memory is shared. The child immediately execs the new binary so the delay should
          * be minimal. If glibc 2.39 is available pidfd_spawn() is used in order to get a race-free pid fd
-         * and to clone directly into the target cgroup (if we booted with cgroupv2). */
+         * and to clone directly into the target cgroup. */
 
         r = open_serialization_file("sd-executor-state", &f);
         if (r < 0)
