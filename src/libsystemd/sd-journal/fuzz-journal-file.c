@@ -1,19 +1,29 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <linux/magic.h>
 #include <unistd.h>
 
 #include "sd-journal.h"
 
 #include "alloc-util.h"
+#include "env-util.h"
 #include "fd-util.h"
+#include "fs-util.h"
 #include "fuzz.h"
 #include "io-util.h"
 #include "journal-def.h"
 #include "journal-file.h"
 #include "journal-verify.h"
 #include "mmap-cache.h"
+#include "path-util.h"
+#include "rm-rf.h"
+#include "stat-util.h"
+#include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
+#include "unaligned.h"
 
 #define ENTRIES_MAX 256U
 
@@ -26,18 +36,25 @@ static void make_file(char *name, const uint8_t *data, size_t size) {
         ASSERT_OK(loop_write(fd, data, size));
 }
 
-static void read_journal(const char *name) {
-        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+static void browse_journal(sd_journal *j) {
         _cleanup_free_ char *cursor = NULL, *match = NULL;
         uint64_t realtime = 0, monotonic = 0;
         sd_id128_t boot_id = SD_ID128_NULL;
         const void *data;
         const char *field;
         size_t size, match_size = 0;
+        uint64_t from, to, usage, seqnum;
+        sd_id128_t seqnum_id;
         unsigned n;
 
-        if (sd_journal_open_files(&j, (const char*[]) { name, NULL }, /* flags= */ 0) < 0)
-                return;
+        /* What journalctl --disk-usage, --list-boots, --head and --tail query */
+        (void) sd_journal_get_cutoff_realtime_usec(j, &from, &to);
+        (void) sd_journal_get_usage(j, &usage);
+        if (sd_journal_seek_tail(j) >= 0 && sd_journal_previous(j) > 0) {
+                (void) sd_journal_get_seqnum(j, &seqnum, &seqnum_id);
+                (void) sd_journal_get_monotonic_usec(j, &monotonic, &boot_id);
+                (void) sd_journal_get_cutoff_monotonic_usec(j, boot_id, &from, &to);
+        }
 
         n = 0;
         SD_JOURNAL_FOREACH(j) {
@@ -116,30 +133,194 @@ static void read_journal(const char *name) {
                         break;
 }
 
+static void read_journal(const char *name, const char *name2) {
+        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+
+        if (sd_journal_open_files(&j, (const char*[]) { name, name2, NULL }, /* flags= */ 0) < 0)
+                return;
+
+        browse_journal(j);
+}
+
+/* journalctl -D: the files of a directory, with the file name rules of sd_journal (system vs. user
+ * journals, archived and corrupted ".journal~" files), interleaved */
+static void read_directory(const char *dir, int flags) {
+        _cleanup_(sd_journal_closep) sd_journal *j = NULL;
+
+        if (sd_journal_open_directory(&j, dir, flags) < 0)
+                return;
+
+        browse_journal(j);
+}
+
 static void verify_journal(MMapCache *m, const char *name) {
         JournalFile *f = NULL;
 
         if (journal_file_open(-EBADF, name, O_RDONLY, /* file_flags= */ 0, /* mode= */ 0, UINT64_MAX, /* metrics= */ NULL, m, /* template= */ NULL, &f) < 0)
                 return;
 
+        /* journalctl --header (stdout goes to /dev/null) */
+        journal_file_print_header(f);
+
         (void) journal_file_verify(f, /* key= */ NULL, /* ret_first_contained= */ NULL, /* ret_last_validated= */ NULL, /* ret_last_contained= */ NULL, /* show_progress= */ false);
         (void) journal_file_close(f);
+}
+
+static int make_tmpdir(char **ret) {
+        /* Writing journal files involves fsync(), hence prefer a tmpfs */
+        if (path_is_fs_type("/dev/shm", TMPFS_MAGIC) > 0)
+                return mkdtemp_malloc("/dev/shm/fuzz-journal-file-XXXXXX", ret);
+
+        return mkdtemp_malloc("/tmp/fuzz-journal-file-XXXXXX", ret);
+}
+
+/* journal_file_append_data() asserts (in journal_file_append_field()) that the field name is not empty,
+ * as journald only ever writes validated fields. journal_file_copy_entry() passes on whatever DATA
+ * objects the source file contains, so skip entries with such fields, rather than hitting the assertion. */
+static bool entry_has_empty_field_name(JournalFile *f, Object *o, uint64_t p) {
+        uint64_t n;
+
+        if (journal_file_entry_n_fields(f, o, p, &n) < 0)
+                return false;
+
+        for (uint64_t i = 0; i < n; i++) {
+                const void *data;
+                size_t l;
+
+                if (journal_file_entry_field_payload(f, o, p, i, /* field= */ NULL, /* field_length= */ 0,
+                                                     &data, &l) > 0 &&
+                    l > 0 && *(const char*) data == '=')
+                        return true;
+        }
+
+        return false;
+}
+
+/* Copies the entries of the input into a new journal file with compression enabled for all but tiny
+ * fields, as journald does when flushing /run to /var (journal_file_copy_entry()). Then reads the copy,
+ * which decompresses the copied DATA objects, and the input and the copy together, as journalctl does
+ * after such a flush. sd_journal recognizes the copied entries as duplicates there and skips them. */
+static void copy_journal(MMapCache *m, const char *name) {
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_(mmap_cache_unrefp) MMapCache *cache = NULL;
+        _cleanup_(journal_file_closep) JournalFile *from = NULL, *to = NULL;
+        _cleanup_free_ char *copy = NULL;
+        JournalMetrics metrics = {
+                .max_size = 4 * U64_MB,
+                .min_size = 512 * U64_KB,
+                .max_use = 16 * U64_MB,
+                .min_use = 0,
+                .keep_free = 0,
+                .n_max_files = 2,
+        };
+        sd_id128_t seqnum_id = SD_ID128_NULL;
+        uint64_t seqnum = 0, p = 0;
+        unsigned n = 0;
+        Object *o;
+
+        if (journal_file_open(-EBADF, name, O_RDONLY, /* file_flags= */ 0, /* mode= */ 0,
+                              /* compress_threshold_bytes= */ UINT64_MAX, /* metrics= */ NULL, m,
+                              /* template= */ NULL, &from) < 0)
+                return;
+
+        ASSERT_OK(make_tmpdir(&dir));
+        copy = ASSERT_NOT_NULL(path_join(dir, "copy.journal"));
+
+        /* Not m: windows are per cache and category, so appending DATA objects to the copy would release
+         * the window of the payload that is being copied. journald copies from a separate cache, too. */
+        cache = ASSERT_NOT_NULL(mmap_cache_new());
+        ASSERT_OK(journal_file_open(-EBADF, copy, O_RDWR|O_CREAT, JOURNAL_COMPRESS, 0644,
+                                    /* compress_threshold_bytes= */ 8, &metrics, cache, /* template= */ NULL,
+                                    &to));
+
+        while (n++ < ENTRIES_MAX && journal_file_next_entry(from, p, DIRECTION_DOWN, &o, &p) > 0) {
+                if (entry_has_empty_field_name(from, o, p))
+                        continue;
+
+                if (journal_file_copy_entry(from, to, o, p, &seqnum, &seqnum_id) < 0)
+                        break;
+        }
+
+        to = journal_file_close(to);
+        from = journal_file_close(from);
+
+        read_journal(copy, /* name2= */ NULL);
+        read_journal(name, copy);
+}
+
+/* Input starting with this instead of a journal file header: up to three journal files, each prefixed with
+ * its length (32-bit LE), which are put in one directory under the names below and read together (as
+ * journalctl --file=a --file=b and -D do), so that the interleaving logic sees independent, conflicting
+ * files. */
+#define MULTI_MAGIC "FZJ2"
+
+static void fuzz_multi(MMapCache *m, const uint8_t *data, size_t size) {
+        static const char *const names[] = {
+                "system.journal",
+                "system@0123456789abcdef0123456789abcdef-0000000000000001-0005f3e8b4a1c2d3.journal",
+                "user-1000.journal~",
+        };
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_strv_free_ char **files = NULL;
+        size_t n = 0;
+
+        ASSERT_OK(make_tmpdir(&dir));
+
+        while (n < ELEMENTSOF(names) && size >= 4) {
+                size_t l = MIN((size_t) unaligned_read_le32(data), size - 4);
+                _cleanup_close_ int fd = -EBADF;
+
+                ASSERT_OK(strv_extendf(&files, "%s/%s", dir, names[n]));
+                fd = ASSERT_OK(xopenat_full(AT_FDCWD, files[n], O_WRONLY|O_CREAT|O_EXCL,
+                                            /* xopen_flags= */ 0, 0600));
+                ASSERT_OK(loop_write(fd, data + 4, l));
+
+                data += 4 + l;
+                size -= 4 + l;
+                n++;
+        }
+
+        if (n == 0)
+                return;
+
+        read_journal(files[0], files[1]);
+        read_directory(dir, /* flags= */ 0);
+        read_directory(dir, SD_JOURNAL_SYSTEM);
+        verify_journal(m, files[n - 1]);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
         _cleanup_(unlink_tempfilep) char name[] = "/tmp/fuzz-journal-file.XXXXXX";
+        static bool initialized = false;
 
-        if (outside_size_range(size, sizeof(Header), 1024 * 1024))
+        if (outside_size_range(size, strlen(MULTI_MAGIC), 1024 * 1024))
                 return 0;
 
         fuzz_setup_logging();
 
+        if (!initialized) {
+                /* journal_file_print_header() writes to stdout */
+                if (getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0)
+                        ASSERT_NOT_NULL(freopen("/dev/null", "w", stdout));
+                initialized = true;
+        }
+
         m = ASSERT_NOT_NULL(mmap_cache_new());
 
+        const uint8_t *multi = memory_startswith(data, size, MULTI_MAGIC);
+        if (multi) {
+                fuzz_multi(m, multi, size - strlen(MULTI_MAGIC));
+                return 0;
+        }
+
+        if (size < sizeof(Header))
+                return 0;
+
         make_file(name, data, size);
-        read_journal(name);
+        read_journal(name, /* name2= */ NULL);
         verify_journal(m, name);
+        copy_journal(m, name);
 
         return 0;
 }
