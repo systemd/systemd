@@ -1033,6 +1033,7 @@ struct TransientExecContextParameters {
         TransientWorkingDirectory working_directory;
         bool environment_set;
         char **environment;
+        char **unset_environment;
 
         bool set_credentials_set;
         TransientSetCredential *set_credentials;
@@ -1124,6 +1125,7 @@ TransientExecContextParameters* transient_exec_context_parameters_free(Transient
                 return NULL;
 
         strv_free(p->environment);
+        strv_free(p->unset_environment);
         strv_free(p->supplementary_groups);
         strv_free(p->log_extra_fields);
         strv_free(p->io_uring_filter);
@@ -1331,6 +1333,22 @@ static int apply_exec_environment(Unit *u, ExecContext *c, TransientExecContextP
                 /* Convert E2BIG into EINVAL so the caller reports an invalid parameter. */
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
                                        r == -E2BIG ? "Too many environment assignments." : "Invalid Environment list.");
+        return r;
+}
+
+static int apply_exec_unset_environment(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        int r;
+
+        assert(p);
+
+        if (!p->unset_environment)
+                return 0;
+
+        r = exec_context_apply_unset_environment(u, c, p->unset_environment, UNIT_RUNTIME|UNIT_PRIVATE);
+        if (IN_SET(r, -E2BIG, -EINVAL))
+                /* Convert E2BIG into EINVAL so the caller reports an invalid parameter. */
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       r == -E2BIG ? "Too many environment variable names or assignments." : "Invalid UnsetEnvironment list.");
         return r;
 }
 
@@ -1700,6 +1718,7 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_TRISTATE_BOOL("RemoveIPC",              remove_ipc),
         EXEC_PROPERTY              ("IOUringFilter",          io_uring_filter,           SD_JSON_VARIANT_OBJECT),
         EXEC_PROPERTY_SETTABLE     ("Environment",            environment,               SD_JSON_VARIANT_ARRAY),
+        EXEC_PROPERTY_STRV         ("UnsetEnvironment",       unset_environment),
         EXEC_PROPERTY_ENUM         ("StandardInput",          std_input,  dispatch_exec_input),
         EXEC_PROPERTY_ENUM         ("StandardOutput",         std_output, dispatch_exec_output),
         EXEC_PROPERTY_ENUM         ("StandardError",          std_error,  dispatch_exec_output),
