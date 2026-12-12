@@ -833,7 +833,7 @@ static int verb_start_machine(int argc, char *argv[], uintptr_t _data, void *use
                         return log_oom();
         }
 
-        r = bus_wait_for_jobs(w, arg_quiet);
+        r = bus_wait_for_jobs(w, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
         if (r < 0)
                 return r;
 
