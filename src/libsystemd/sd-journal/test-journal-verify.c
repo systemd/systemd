@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -22,6 +23,11 @@
 
 #define N_ENTRIES 6000
 #define RANDOM_RANGE 77
+
+/* Entries to append in the background while verifying, and how many entries the file has before
+ * that, for test_verify_online_appended(). */
+#define N_PREFIX_ENTRIES 1000
+#define N_APPENDED_ENTRIES 20000
 
 static void bit_toggle(const char *fn, uint64_t p) {
         uint8_t b;
@@ -381,6 +387,244 @@ static void test_entry_reference(void) {
         test_entry_reference_one(/* in_data_object= */ true);
 }
 
+static void append_entries(JournalFile *f, size_t n, const char *prefix) {
+        for (size_t i = 0; i < n; i++) {
+                char field[STRLEN("BACKWARDS=counted") + DECIMAL_STR_MAX(unsigned)];
+                struct iovec iovec;
+                struct dual_timestamp ts;
+
+                /* Vary the value, so that the entries do not all share a single data object,
+                 * and the hash chains are actually exercised while the file is appended to. */
+                xsprintf(field, "%s%u", prefix, (unsigned) (i % RANDOM_RANGE));
+
+                dual_timestamp_now(&ts);
+
+                /* Lower the realtime of every other entry: the file is opened without
+                 * JOURNAL_STRICT_ORDER, so this is allowed, and it covers the tail
+                 * timestamps moving backwards while the file is appended to, like
+                 * journal-remote writing entries from combined sources does. */
+                if (i % 2 == 1)
+                        ts.realtime -= 5 * USEC_PER_MINUTE;
+
+                iovec = IOVEC_MAKE_STRING(field);
+                ASSERT_OK_ZERO(journal_file_append_entry(
+                                        f,
+                                        &ts,
+                                        /* boot_id= */ NULL,
+                                        &iovec,
+                                        /* n_iovec= */ 1,
+                                        /* seqnum= */ NULL,
+                                        /* seqnum_id= */ NULL,
+                                        /* ret_object= */ NULL,
+                                        /* ret_offset= */ NULL));
+        }
+}
+
+static void test_verify_counter_backwards(void) {
+        _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
+        char t[] = "/var/tmp/journal-XXXXXX";
+        uint64_t n_entries;
+        le64_t backwards;
+        JournalFile *f;
+        int fd;
+
+        if (sd_id128_get_machine(/* ret= */ NULL) < 0)
+                return (void) log_tests_skipped("No valid machine ID found");
+
+        test_setup_logging(LOG_DEBUG);
+
+        ASSERT_NOT_NULL(m = mmap_cache_new());
+
+        ASSERT_NOT_NULL(mkdtemp(t));
+        ASSERT_OK_ERRNO(chdir(t));
+
+        ASSERT_OK_ZERO(journal_file_open(
+                                /* fd= */ -EBADF,
+                                "test.journal",
+                                O_RDWR|O_CREAT,
+                                /* file_flags= */ 0,
+                                0666,
+                                /* compress_threshold_bytes= */ UINT64_MAX,
+                                /* metrics= */ NULL,
+                                m,
+                                /* template= */ NULL,
+                                &f));
+
+        append_entries(f, 100, "BACKWARDS=counted");
+        n_entries = le64toh(f->header->n_entries);
+
+        (void) journal_file_offline_close(f);
+
+        /* Move its entry counter backwards. Values that go backwards are always corruption, no
+         * matter whether the file is being appended to or not. */
+        backwards = htole64(n_entries - 10);
+        ASSERT_OK(fd = xopenat(AT_FDCWD, "test.journal", O_RDWR));
+        ASSERT_EQ(pwrite(fd, &backwards, sizeof(backwards), offsetof(Header, n_entries)),
+                  (ssize_t) sizeof(backwards));
+        safe_close(fd);
+
+        ASSERT_ERROR(raw_verify("test.journal", /* verification_key= */ NULL), EBADMSG);
+
+        ASSERT_OK(rm_rf(t, REMOVE_ROOT|REMOVE_PHYSICAL));
+}
+
+static void test_verify_online_stale_tail(void) {
+        _cleanup_(mmap_cache_unrefp) MMapCache *m = NULL;
+        char t[] = "/var/tmp/journal-XXXXXX";
+        uint64_t tail;
+        uint8_t state = STATE_ONLINE;
+        le64_t stale;
+        JournalFile *f;
+        int fd;
+
+        if (sd_id128_get_machine(/* ret= */ NULL) < 0)
+                return (void) log_tests_skipped("No valid machine ID found");
+
+        test_setup_logging(LOG_DEBUG);
+
+        ASSERT_NOT_NULL(m = mmap_cache_new());
+
+        ASSERT_NOT_NULL(mkdtemp(t));
+        ASSERT_OK_ERRNO(chdir(t));
+
+        ASSERT_OK_ZERO(journal_file_open(
+                                /* fd= */ -EBADF,
+                                "test.journal",
+                                O_RDWR|O_CREAT,
+                                /* file_flags= */ 0,
+                                0666,
+                                /* compress_threshold_bytes= */ UINT64_MAX,
+                                /* metrics= */ NULL,
+                                m,
+                                /* template= */ NULL,
+                                &f));
+
+        append_entries(f, 100, "STALE=tail");
+        tail = le64toh(f->header->tail_object_offset);
+
+        (void) journal_file_offline_close(f);
+
+        /* Append more entries, so that all counters and references move forward, and then restore
+         * the old tail object offset and mark the file as online. This is the state verification
+         * would see if the file was appended to while being verified — except that the tail
+         * pointer does not actually move anymore. Without proof that the file is being appended
+         * to, the forward differences must be reported as corruption. */
+        ASSERT_OK_ZERO(journal_file_open(
+                                /* fd= */ -EBADF,
+                                "test.journal",
+                                O_RDWR,
+                                /* file_flags= */ 0,
+                                0666,
+                                /* compress_threshold_bytes= */ UINT64_MAX,
+                                /* metrics= */ NULL,
+                                m,
+                                /* template= */ NULL,
+                                &f));
+        append_entries(f, 100, "STALE=tail");
+        (void) journal_file_offline_close(f);
+
+        stale = htole64(tail);
+        ASSERT_OK(fd = xopenat(AT_FDCWD, "test.journal", O_RDWR));
+        ASSERT_EQ(pwrite(fd, &stale, sizeof(stale), offsetof(Header, tail_object_offset)),
+                  (ssize_t) sizeof(stale));
+        ASSERT_EQ(pwrite(fd, &state, sizeof(state), offsetof(Header, state)), (ssize_t) sizeof(state));
+        safe_close(fd);
+
+        ASSERT_ERROR(raw_verify("test.journal", /* verification_key= */ NULL), EBADMSG);
+
+        ASSERT_OK(rm_rf(t, REMOVE_ROOT|REMOVE_PHYSICAL));
+}
+
+struct online_appender {
+        JournalFile *f;
+        bool done;
+};
+
+static void *online_appender_thread(void *userdata) {
+        struct online_appender *a = userdata;
+
+        /* ASSERT_* failures abort the process, so no error reporting is needed here. */
+        append_entries(a->f, N_APPENDED_ENTRIES, "ONLINE=");
+
+        __atomic_store_n(&a->done, true, __ATOMIC_RELEASE);
+
+        return NULL;
+}
+
+static void test_verify_online_appended(void) {
+        _cleanup_(mmap_cache_unrefp) MMapCache *mw = NULL, *mv = NULL;
+        char t[] = "/var/tmp/journal-XXXXXX";
+        struct online_appender a = {};
+        JournalFile *w, *v;
+        pthread_t thread;
+        int r, vr = 0;
+
+        if (sd_id128_get_machine(/* ret= */ NULL) < 0)
+                return (void) log_tests_skipped("No valid machine ID found");
+
+        test_setup_logging(LOG_DEBUG);
+
+        /* The writer and the verifier must not share an mmap cache, it is not thread-safe. */
+        ASSERT_NOT_NULL(mw = mmap_cache_new());
+        ASSERT_NOT_NULL(mv = mmap_cache_new());
+
+        ASSERT_NOT_NULL(mkdtemp(t));
+        ASSERT_OK_ERRNO(chdir(t));
+        (void) chattr_path(t, FS_NOCOW_FL, FS_NOCOW_FL);
+
+        ASSERT_OK_ZERO(journal_file_open(
+                                /* fd= */ -EBADF,
+                                "test.journal",
+                                O_RDWR|O_CREAT,
+                                /* file_flags= */ 0,
+                                0666,
+                                /* compress_threshold_bytes= */ UINT64_MAX,
+                                /* metrics= */ NULL,
+                                mw,
+                                /* template= */ NULL,
+                                &w));
+
+        /* Give the file some contents first, so that verification has something to chew on. */
+        append_entries(w, N_PREFIX_ENTRIES, "ONLINE=prefix");
+
+        /* The verifier opens the same file read-only, just like journalctl --verify does on a live
+         * file, while the writer keeps appending to it. */
+        ASSERT_OK_ZERO(journal_file_open(
+                                /* fd= */ -EBADF,
+                                "test.journal",
+                                O_RDONLY,
+                                /* file_flags= */ 0,
+                                0666,
+                                /* compress_threshold_bytes= */ UINT64_MAX,
+                                /* metrics= */ NULL,
+                                mv,
+                                /* template= */ NULL,
+                                &v));
+
+        a = (struct online_appender) {
+                .f = w,
+        };
+        ASSERT_EQ(pthread_create(&thread, NULL, online_appender_thread, &a), 0);
+
+        /* Keep verifying until the writer is done. Appending while verifying must not be reported
+         * as corruption. */
+        do {
+                r = journal_file_verify(v, /* key= */ NULL, /* ret_first_contained= */ NULL, /* ret_last_validated= */ NULL, /* ret_last_contained= */ NULL, /* show_progress= */ false);
+                if (r < 0) {
+                        vr = r;
+                        break;
+                }
+        } while (!__atomic_load_n(&a.done, __ATOMIC_ACQUIRE));
+
+        ASSERT_EQ(pthread_join(thread, NULL), 0);
+        ASSERT_OK(vr);
+
+        (void) journal_file_close(v);
+        (void) journal_file_offline_close(w);
+
+        ASSERT_OK(rm_rf(t, REMOVE_ROOT|REMOVE_PHYSICAL));
+}
+
 int main(int argc, char *argv[]) {
         const char *verification_key = NULL;
         int max_iterations = 512;
@@ -414,6 +658,15 @@ int main(int argc, char *argv[]) {
 
         test_hash_chain_cycle();
         test_entry_reference();
+
+        test_verify_counter_backwards();
+        test_verify_online_stale_tail();
+
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_COMPACT", "0", 1));
+        test_verify_online_appended();
+
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_JOURNAL_COMPACT", "1", 1));
+        test_verify_online_appended();
 
         return 0;
 }
