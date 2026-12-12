@@ -420,9 +420,10 @@ void dns_server_packet_bad_opt(DnsServer *s, DnsServerFeatureLevel level) {
 void dns_server_packet_rcode_downgrade(DnsServer *s, DnsServerFeatureLevel level) {
         assert(s);
 
-        /* Invoked whenever we got a FORMERR, SERVFAIL or NOTIMP rcode from a server and downgrading the feature level
-         * for the transaction made it go away. In this case we immediately downgrade to the feature level that made
-         * things work. */
+        /* Invoked whenever we got a FORMERR, SERVFAIL or NOTIMP rcode from a server and downgrading the
+         * feature level for the transaction made it go away. In this case we immediately downgrade to the
+         * feature level that made things work. Clamps caused by an empty NXDOMAIN are never made permanent,
+         * see dns_transaction_process_reply(). */
 
         if (dns_server_feature_level_compare(s->verified_feature_level, level) > 0)
                 s->verified_feature_level = level;
@@ -1201,7 +1202,8 @@ bool dns_server_feature_level_reduce(DnsServer *s, DnsServerFeatureLevel level, 
         assert(dns_server_feature_level_is_valid(level));
         assert(ret);
 
-        /* Determines the next lower feature level to retry with after a FORMERR, SERVFAIL or NOTIMP rcode.
+        /* Determines the next lower feature level to retry with after a FORMERR, SERVFAIL or NOTIMP rcode,
+         * or after an empty NXDOMAIN reply.
          * First the EDNS level is lowered, as that changes the packet layout. If the transport doesn't
          * permit a lower EDNS level, we fall back to the next transport the policy permits, if any. Returns
          * false if there's nothing left to reduce. */
