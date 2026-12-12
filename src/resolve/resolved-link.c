@@ -1635,7 +1635,7 @@ int link_set_search_domains(Link *l, char * const *domains, ResolveConfigSource 
                 else {
                         r = dns_search_domain_new(l->manager, &domain, DNS_SEARCH_DOMAIN_LINK, l, /* delegate= */ NULL, name);
                         if (r == -E2BIG) {
-                                changed = dns_search_domain_unlink_marked(l->search_domains) || changed;
+                                dns_search_domain_unlink_marked(l->search_domains);
                                 r = dns_search_domain_new(l->manager, &domain, DNS_SEARCH_DOMAIN_LINK, l, /* delegate= */ NULL, name);
                         }
                         if (r < 0) {
