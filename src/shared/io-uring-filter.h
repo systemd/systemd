@@ -8,6 +8,7 @@ int io_uring_op_from_string(const char *s) _pure_;
 
 const char* io_uring_op_syscalls_to_string(int i) _const_;
 
+void io_uring_bpf_filter_reset_supported_cache(void);
 int io_uring_bpf_filter_supported(void);
 
 int io_uring_restrict_ops(Set *ops, bool allow_list);
