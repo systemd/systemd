@@ -1,0 +1,31 @@
+#  SPDX-License-Identifier: LGPL-2.1-or-later
+#
+#  This file is part of systemd.
+#
+#  systemd is free software; you can redistribute it and/or modify it
+#  under the terms of the GNU Lesser General Public License as published by
+#  the Free Software Foundation; either version 2.1 of the License, or
+#  (at your option) any later version.
+
+[Unit]
+Description=Begin Offline System Update
+Documentation=man:systemd.special(7) man:systemd.offline-updates(7)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=sysinit.target
+Wants=system-update-pre.target
+Before=system-update-pre.target
+
+# Old-style symlink triggers are removed by the update service itself.
+ConditionPathExists=/etc/system-update
+ConditionPathIsSymbolicLink=!/etc/system-update
+
+[Service]
+Type=oneshot
+# Move the trigger out of the way, so that an interrupted update does not divert the next boot again. If the
+# copy fails, the trigger stays, no update service acts, and system-update-cleanup.service removes it.
+ExecStart=systemd-tmpfiles --inline --remove 'r /run/systemd/system-update.state'
+ExecStart=systemd-tmpfiles --inline --create 'C /run/systemd/system-update.state - - - - /etc/system-update'
+ExecStart=systemd-tmpfiles --inline --remove 'r /etc/system-update'
+ExecStart=-{{LIBEXECDIR}}/systemd-system-update-requeue

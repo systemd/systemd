@@ -8,7 +8,7 @@
 #  (at your option) any later version.
 
 [Unit]
-Description=Remove the Offline System Updates Symlink
+Description=Finish Offline System Update
 Documentation=man:systemd.special(7) man:systemd.offline-updates(7)
 After=system-update.target
 DefaultDependencies=no
@@ -27,11 +27,16 @@ SuccessAction=reboot
 # works as a safety measure, but we will not step on the toes of the
 # update script if it successfully removed the symlink and scheduled a
 # reboot or some other action on its own.
+#
+# With a regular trigger file (see systemd.offline-updates(7)), this service
+# always runs, and system-update-generator adds a drop-in that replaces
+# SuccessAction=/FailureAction= with the recorded operation.
 ConditionPathExists=|/system-update
 ConditionPathIsSymbolicLink=|/system-update
 ConditionPathExists=|/etc/system-update
 ConditionPathIsSymbolicLink=|/etc/system-update
+ConditionPathExists=|/run/systemd/system-update.state
 
 [Service]
 Type=oneshot
-ExecStart=systemd-tmpfiles --inline --remove 'r /system-update' 'r /etc/system-update'
+ExecStart=systemd-tmpfiles --inline --remove 'r /system-update' 'r /etc/system-update' 'r /run/systemd/system-update.state' 'D /run/systemd/system-update'

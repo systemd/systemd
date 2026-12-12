@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <sys/inotify.h>
 #include <unistd.h>
 
 #include "sd-bus.h"
@@ -46,6 +47,7 @@
 #include "signal-util.h"
 #include "stat-util.h"
 #include "strv.h"
+#include "system-update-util.h"
 #include "terminal-util.h"
 #include "udev-util.h"
 #include "user-util.h"
@@ -149,6 +151,9 @@ static Manager* manager_free(Manager *m) {
 
         sd_event_source_unref(m->console_active_event_source);
         sd_event_source_unref(m->lid_switch_ignore_event_source);
+        sd_event_source_unref(m->system_update_event_source);
+
+        system_update_registration_done(&m->pending_offline_update);
 
 #if ENABLE_UTMP
         sd_event_source_unref(m->utmp_event_source);
@@ -945,6 +950,34 @@ static int manager_connect_console(Manager *m) {
         return 0;
 }
 
+static int manager_dispatch_system_update(sd_event_source *s, const struct inotify_event *event, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        (void) manager_send_changed(m, "OfflineUpdatePending");
+        return 0;
+}
+
+static int manager_connect_system_update(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* The registration files are not watched, providers re-create the symlink when changing them. */
+        r = sd_event_add_inotify(
+                        m->event,
+                        &m->system_update_event_source,
+                        SYSTEM_UPDATE_REGISTRATION_DIR,
+                        IN_CREATE|IN_MOVED_TO|IN_MOVED_FROM|IN_DELETE|IN_ATTRIB,
+                        manager_dispatch_system_update,
+                        m);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to watch %s, changes of offline update registrations will not be announced, ignoring: %m",
+                                         SYSTEM_UPDATE_REGISTRATION_DIR);
+
+        (void) sd_event_source_set_description(m->system_update_event_source, "system-update");
+        return 0;
+}
+
 static int manager_connect_udev(Manager *m) {
         int r;
 
@@ -1229,6 +1262,9 @@ static int manager_startup(Manager *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to create udev watchers: %m");
 
+        /* Watch for offline update registrations */
+        (void) manager_connect_system_update(m);
+
         /* Connect to the bus */
         r = manager_connect_bus(m);
         if (r < 0)
@@ -1386,6 +1422,7 @@ static int run(int argc, char *argv[]) {
         (void) mkdir_label("/run/systemd/seats", 0755);
         (void) mkdir_label("/run/systemd/users", 0755);
         (void) mkdir_label("/run/systemd/sessions", 0755);
+        (void) mkdir_label(SYSTEM_UPDATE_REGISTRATION_DIR, 0755);
 
         r = manager_new(&m);
         if (r < 0)
