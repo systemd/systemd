@@ -886,7 +886,7 @@ static int process_forward(sd_event *event, sd_bus_slot *machine_removed_slot, i
         assert(master >= 0);
         assert(name);
 
-        if (!arg_quiet) {
+        if (!arg_quiet && secure_getenv_bool("SYSTEMD_PTYFWD_ALLOW_HOTKEYS")) {
                 if (streq(name, ".host"))
                         log_info("Connected to the local host. Press ^] three times within 1s to exit session.");
                 else
