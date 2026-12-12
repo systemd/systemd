@@ -3,6 +3,8 @@
 #include "sd-event.h"
 
 #include "alloc-util.h"
+#include "fd-util.h"
+#include "fileio.h"
 #include "hash-funcs.h"
 #include "hashmap.h"
 #include "logind.h"
@@ -12,10 +14,13 @@
 #include "logind-seat.h"
 #include "logind-session.h"
 #include "logind-user.h"
+#include "mkdir.h"
+#include "rm-rf.h"
 #include "sleep-config.h"
 #include "test-tables.h"
 #include "tests.h"
 #include "time-util.h"
+#include "tmpfile-util.h"
 
 static void test_sleep_handle_action(void) {
         for (HandleAction action = _HANDLE_ACTION_SLEEP_FIRST; action < _HANDLE_ACTION_SLEEP_LAST; action++) {
@@ -109,6 +114,162 @@ static void test_seat_free_dequeues_on_device_detach(void) {
         ASSERT_NULL(m->seat_gc_queue);
 }
 
+static void test_runtime_directory_inodes(void) {
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_close_ int rfd = -EBADF;
+        Manager m = {};
+
+        ASSERT_OK(rfd = mkdtemp_open("/tmp/test-logind-XXXXXX", /* flags= */ 0, &root));
+        ASSERT_OK_POSITIVE(mkdir_p_root(root, "/etc/systemd", UID_INVALID, GID_INVALID, 0755));
+
+        manager_reset_config(&m);
+        ASSERT_OK(manager_parse_config_file(&m, root));
+        uint64_t default_size = m.runtime_dir_size;
+
+        /* Simulate a percentage rounding to zero without relying on host memory. */
+        manager_reset_config(&m);
+        m.runtime_dir_size = 0;
+        ASSERT_OK(manager_parse_config_file(&m, root));
+        ASSERT_EQ(m.runtime_dir_size, 0U);
+        ASSERT_EQ(m.runtime_dir_inodes, DIV_ROUND_UP(default_size, 4096));
+
+        const struct {
+                const char *config;
+                uint64_t size;
+                uint64_t inodes;
+        } cases[] = {
+                { "[Login]\n", default_size, DIV_ROUND_UP(default_size, 4096) },
+                { "[Login]\nRuntimeDirectoryInodesMax=10000\n", default_size, 10000 },
+                { "[Login]\nRuntimeDirectorySize=1G\n", 1073741824, 262144 },
+                { "[Login]\nRuntimeDirectorySize=512M\n", 536870912, 131072 },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n",
+                        1073741824, 10000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectorySize=1G\n",
+                        1073741824, 10000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=0\n",
+                        1073741824, 0,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=invalid\n",
+                        1073741824, 262144,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=512M\n"
+                        "RuntimeDirectoryInodesMax=invalid\n",
+                        536870912, 131072,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectoryInodesMax=invalid\n",
+                        1073741824, 10000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectorySize=\n",
+                        default_size, DIV_ROUND_UP(default_size, 4096),
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectoryInodesMax=\n",
+                        1073741824, 262144,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=18446744073709551615\n",
+                        1073741824, 262144,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectoryInodesMax=18446744073709551615\n",
+                        1073741824, 10000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectoryInodesMax=\n"
+                        "RuntimeDirectoryInodesMax=20000\n",
+                        1073741824, 20000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=0\n"
+                        "RuntimeDirectoryInodesMax=\n",
+                        1073741824, 262144,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectoryInodesMax=10000\n"
+                        "RuntimeDirectorySize=\n",
+                        default_size, 10000,
+                },
+                {
+                        "[Login]\n"
+                        "RuntimeDirectorySize=1G\n"
+                        "RuntimeDirectorySize=18446744073709551615\n",
+                        1073741824, 262144,
+                },
+                /* Reload after removing the explicit inode limit. */
+                { "[Login]\nRuntimeDirectorySize=1G\n", 1073741824, 262144 },
+        };
+
+        for (size_t i = 0; i < ELEMENTSOF(cases); i++) {
+                log_info("Runtime directory test case %zu", i);
+
+                ASSERT_OK_ZERO(write_string_file_at(rfd, "etc/systemd/logind.conf", cases[i].config,
+                                                    WRITE_STRING_FILE_CREATE | WRITE_STRING_FILE_TRUNCATE));
+
+                manager_reset_config(&m);
+                ASSERT_OK(manager_parse_config_file(&m, root));
+
+                ASSERT_EQ(m.runtime_dir_size, cases[i].size);
+                ASSERT_EQ(m.runtime_dir_inodes, cases[i].inodes);
+        }
+
+        /* Reset explicit limits through a drop-in. */
+        ASSERT_OK_ZERO(write_string_file_at(rfd, "etc/systemd/logind.conf",
+                                            "[Login]\n"
+                                            "RuntimeDirectorySize=1G\n"
+                                            "RuntimeDirectoryInodesMax=10000\n",
+                                            WRITE_STRING_FILE_CREATE | WRITE_STRING_FILE_TRUNCATE));
+
+        ASSERT_OK_POSITIVE(mkdir_p_root(root, "/etc/systemd/logind.conf.d", UID_INVALID, GID_INVALID, 0755));
+        ASSERT_OK_ZERO(write_string_file_at(rfd, "etc/systemd/logind.conf.d/99-reset.conf",
+                                            "[Login]\n"
+                                            "RuntimeDirectorySize=\n"
+                                            "RuntimeDirectoryInodesMax=\n",
+                                            WRITE_STRING_FILE_CREATE | WRITE_STRING_FILE_TRUNCATE));
+
+        manager_reset_config(&m);
+        ASSERT_OK(manager_parse_config_file(&m, root));
+        ASSERT_EQ(m.runtime_dir_size, default_size);
+        ASSERT_EQ(m.runtime_dir_inodes, DIV_ROUND_UP(default_size, 4096));
+}
+
 int main(int argc, char **argv) {
         test_setup_logging(LOG_DEBUG);
 
@@ -120,6 +281,7 @@ int main(int argc, char **argv) {
         test_table(SessionType, session_type, SESSION_TYPE);
         test_table(UserState, user_state, USER_STATE);
 
+        test_runtime_directory_inodes();
         test_sleep_handle_action();
         test_button_free_cancels_long_press();
         test_seat_free_dequeues_on_device_detach();
