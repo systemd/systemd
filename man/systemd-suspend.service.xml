@@ -91,6 +91,26 @@
     <citerefentry><refentrytitle>systemd-sleep.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
     </para>
 
+    <para>Before any hooks are run, the kernel's wakeup event counter is read from and written back to
+    <filename>/sys/power/wakeup_count</filename>. This arms the kernel so that any wakeup event (such as a
+    key press on a keyboard or an RTC alarm that is configured to wake the system) registered from this point
+    on aborts the sleep transition. Note that when suspending to idle (<literal>freeze</literal> state or
+    <literal>s2idle</literal> in <filename>/sys/power/mem_sleep</filename>), the kernel keeps this check
+    active while asleep as well, so any counted wakeup event (for example, power supply status changes such as
+    plugging or unplugging AC power) will also wake the system from <literal>s2idle</literal>. If a wakeup
+    event is registered before the counter could be written back, the sleep operation is skipped altogether
+    and no hooks are run. If it is registered later, the kernel aborts the transition. In both cases the
+    service exits successfully, i.e. this is treated like a wakeup from sleep that happened right away, and in
+    <literal>suspend-then-hibernate</literal> mode like any other manual wakeup. The counter is not armed for
+    hibernation with the <literal>suspend</literal> disk mode (<literal>hybrid-sleep</literal> by default, or
+    <varname>HibernateMode=suspend</varname>), where a wakeup event during image creation would cause the
+    kernel to fall back to power-off instead of aborting, when the battery is discharging and low, or for
+    unattended follow-up cycles (battery-estimation re-suspends, the hibernation transition, and its fallback
+    suspend) in <literal>suspend-then-hibernate</literal> mode, so that battery notifications cannot abort
+    sleep and leave a low-battery system awake. Reading the counter blocks while the kernel is still
+    processing a wakeup event. If this takes longer than a few seconds, or if the counter is not available,
+    the sleep operation proceeds without this protection.</para>
+
     <para>Note that by default these services freeze <filename>user.slice</filename> while they run. This prevents
     the execution of any process in any of the user sessions while the system is entering into and resuming from
     sleep. Thus, this prevents the hooks in <filename>/usr/lib/systemd/system-sleep/</filename>, or any other process
