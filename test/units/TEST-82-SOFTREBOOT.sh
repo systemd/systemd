@@ -192,6 +192,20 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch ]; then
 
     test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 1
 
+    if [[ -d /sys/firmware/efi ]]; then
+        # The EFI boot count variable still describes the previous physical boot. Marking this boot good must
+        # succeed without looking for that entry, even when the boot loader entry has already been renamed.
+        /usr/lib/systemd/systemd-bless-boot --path=/nonexistent good
+
+        # Explicit requests to mark the entry bad or indeterminate must not silently succeed without doing anything.
+        for verb in bad indeterminate; do
+            if /usr/lib/systemd/systemd-bless-boot --path=/nonexistent "$verb"; then
+                echo "systemd-bless-boot $verb unexpectedly succeeded" >&2
+                exit 1
+            fi
+        done
+    fi
+
     # Clean up what we created earlier
     rm /run/TEST-82-SOFTREBOOT.touch
 
