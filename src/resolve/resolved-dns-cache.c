@@ -18,9 +18,6 @@
 #include "string-util.h"
 #include "time-util.h"
 
-/* We never keep any item longer than 2h in our cache unless StaleRetentionSec is greater than zero. */
-#define CACHE_TTL_MAX_USEC (2 * USEC_PER_HOUR)
-
 /* How long to cache strange rcodes, i.e. rcodes != SUCCESS and != NXDOMAIN (specifically: that's only SERVFAIL for
  * now) */
 #define CACHE_TTL_STRANGE_RCODE_USEC (10 * USEC_PER_SEC)
@@ -249,20 +246,16 @@ void dns_cache_prune(DnsCache *c) {
         }
 }
 
-bool dns_cache_expiry_in_one_second(DnsCache *c, usec_t t) {
+usec_t dns_cache_next_expiry(DnsCache *c) {
         DnsCacheItem *i;
 
         assert(c);
 
-        /* Check if any items expire within the next second */
         i = prioq_peek(c->by_expiry);
         if (!i)
-                return false;
+                return USEC_INFINITY;
 
-        if (i->until <= usec_add(t, USEC_PER_SEC))
-                return true;
-
-        return false;
+        return i->until;
 }
 
 static int dns_cache_item_prioq_compare_func(const void *a, const void *b) {
