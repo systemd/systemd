@@ -718,6 +718,38 @@ static void varlink_clear_current(sd_varlink *v) {
                 v->sentinel = NULL;
 }
 
+static void varlink_exec_pidref_done(sd_varlink *v, bool wait_exit) {
+        usec_t timeout = 0;
+        int r;
+
+        assert(v);
+
+        if (!pidref_is_set(&v->exec_pidref))
+                return;
+
+        /* The child sees the connection closed, but might need a while to exit on its own (e.g. when
+         * writing out coverage data), and would be killed in the middle of that by SIGTERM. Hence,
+         * optionally give it some time before terminating it. */
+        if (wait_exit) {
+                r = secure_getenv_usec("SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC", &timeout);
+                if (r < 0 && r != -ENXIO)
+                        varlink_log_errno(v, r, "Failed to parse $SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC, ignoring: %m");
+        }
+
+        if (timeout > 0) {
+                r = pidref_wait_for_terminate_full(&v->exec_pidref, timeout, /* ret_si= */ NULL);
+                if (r >= 0) {
+                        pidref_done(&v->exec_pidref);
+                        return;
+                }
+                if (r != -ETIMEDOUT)
+                        varlink_log_errno(v, r, "Failed to wait for child process " PID_FMT " to exit, ignoring: %m",
+                                          v->exec_pidref.pid);
+        }
+
+        pidref_done_sigterm_wait(&v->exec_pidref);
+}
+
 static void varlink_clear(sd_varlink *v) {
         assert(v);
 
@@ -728,13 +760,18 @@ static void varlink_clear(sd_varlink *v) {
 
         varlink_clear_current(v);
 
+        /* After a protocol upgrade the connection fds have been handed off, hence closing the stream does
+         * not make the exec'ed child see the connection closed. In that case, send SIGTERM to the child
+         * right away, without waiting for it to exit. */
+        bool has_fds = v->stream.input_fd >= 0 || v->stream.output_fd >= 0;
+
         json_stream_done(&v->stream);
 
         close_many(v->pushed_fds, v->n_pushed_fds);
         v->pushed_fds = mfree(v->pushed_fds);
         v->n_pushed_fds = 0;
 
-        pidref_done_sigterm_wait(&v->exec_pidref);
+        varlink_exec_pidref_done(v, /* wait_exit= */ has_fds);
 
         v->connection_id = mfree(v->connection_id);
 }

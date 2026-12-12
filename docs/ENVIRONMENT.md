@@ -891,6 +891,13 @@ Tools using the Varlink protocol (such as `varlinkctl`) or sd-bus (such as
 * `$SYSTEMD_VARLINK_BRIDGES_DIR` – overrides the default `$LIBEXEC/varlink-bridges/`
   path when looking up custom scheme bridge helper binaries.
 
+* `$SYSTEMD_VARLINK_EXEC_EXIT_TIMEOUT_SEC` – takes a timespan. When a Varlink
+  connection to a service process spawned by the client (e.g. via the `exec:`
+  transport) is closed, the client waits up to the specified time for the
+  process to exit on its own, before sending it `SIGTERM`. Defaults to 0, i.e.
+  the process is terminated right away. Not applied if the connection has been
+  upgraded to another protocol.
+
 `systemd-mountfsd`:
 
 * `$SYSTEMD_MOUNTFSD_TRUSTED_DIRECTORIES` – takes a boolean argument. If true
