@@ -1293,6 +1293,42 @@ int seccomp_load_syscall_filter_set_raw(uint32_t default_action, Hashmap* filter
         return 0;
 }
 
+int seccomp_load_syscall_filter_set_from_context(const SyscallFilterContext *ctx) {
+        uint32_t negative_action, default_action, action;
+
+        assert(ctx);
+
+        negative_action = ctx->filter_errno == SECCOMP_ERROR_NUMBER_KILL ? SCMP_ACT_KILL_PROCESS : SCMP_ACT_ERRNO(ctx->filter_errno);
+
+        if (ctx->allow_list) {
+                default_action = negative_action;
+                action = SCMP_ACT_ALLOW;
+        } else {
+                default_action = SCMP_ACT_ALLOW;
+                action = negative_action;
+        }
+
+        return seccomp_load_syscall_filter_set_raw(default_action, ctx->filter, action, /* log_missing= */ false);
+}
+
+int seccomp_load_syscall_filter_log_set_from_context(const SyscallFilterContext *ctx) {
+        uint32_t default_action, action;
+
+        assert(ctx);
+
+        if (ctx->log_allow_list) {
+                /* Log nothing but the ones listed */
+                default_action = SCMP_ACT_ALLOW;
+                action = SCMP_ACT_LOG;
+        } else {
+                /* Log everything but the ones listed */
+                default_action = SCMP_ACT_LOG;
+                action = SCMP_ACT_ALLOW;
+        }
+
+        return seccomp_load_syscall_filter_set_raw(default_action, ctx->log, action, /* log_missing= */ false);
+}
+
 int seccomp_parse_syscall_filter(
                 const char *name,
                 int errno_num,
@@ -2837,6 +2873,51 @@ int seccomp_suppress_sync(void) {
         return 0;
 }
 
+bool seccomp_syscall_filter_allows(const SyscallFilterContext *c, int id) {
+        int e;
+
+        assert(c);
+
+        if (!hashmap_contains(c->filter, INT_TO_PTR(id + 1)))
+                return !c->allow_list;
+
+        /* With an error number of 0, the system call does nothing and pretends to succeed. A denied io_uring
+         * request fails with EACCES instead. A service that suppresses fsync() with an error number of 0
+         * would then see its io_uring fsync requests fail. */
+        e = PTR_TO_INT(hashmap_get(c->filter, INT_TO_PTR(id + 1)));
+        if (e == 0)
+                return true;
+
+        /* An allow list contains the allowed system calls with the value -1. Its other entries come from
+         * assignments like "~uname:EILSEQ" and deny the system call. */
+        return c->allow_list && e < 0;
+}
+
+bool seccomp_syscall_filter_allows_all(const SyscallFilterContext *c, const char *syscalls) {
+        int r;
+
+        assert(c);
+        assert(syscalls);
+
+        r = dlopen_libseccomp(LOG_DEBUG);
+        if (r < 0)
+                return true; /* no seccomp, allow all */
+
+        NULSTR_FOREACH(name, syscalls) {
+                int id;
+
+                /* libseccomp returns negative numbers for system calls that the native architecture does
+                 * not have. */
+                id = sym_seccomp_syscall_resolve_name(name);
+                if (id < 0)
+                        continue;
+
+                if (!seccomp_syscall_filter_allows(c, id))
+                        return false;
+        }
+
+        return true;
+}
 #endif
 
 int dlopen_libseccomp(int log_level) {
