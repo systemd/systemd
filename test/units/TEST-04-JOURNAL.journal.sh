@@ -21,6 +21,22 @@ journalctl --sync
 varlinkctl call /run/systemd/journal/io.systemd.journal io.systemd.Journal.Synchronize '{}'
 journalctl --rotate --vacuum-size=8M
 
+# --rotate must not be lost when combined with more than one --vacuum-* option, whatever the order
+# (see https://github.com/systemd/systemd/issues/45366)
+count_archived_journals() {
+    find /run/log/journal /var/log/journal -name 'system@*.journal' 2>/dev/null | wc -l || :
+}
+for opts in "--rotate --vacuum-files=1000 --vacuum-time=1y" \
+            "--vacuum-files=1000 --rotate --vacuum-time=1y" \
+            "--vacuum-files=1000 --vacuum-time=1y --rotate"; do
+    systemd-cat echo "rotate and vacuum: $opts"
+    journalctl --sync
+    before="$(count_archived_journals)"
+    # shellcheck disable=SC2086
+    journalctl $opts
+    (( $(count_archived_journals) > before ))
+done
+
 # Reset the ratelimit buckets for the subsequent tests below.
 systemctl restart systemd-journald
 
