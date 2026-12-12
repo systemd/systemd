@@ -1126,6 +1126,106 @@ TEST(manifest_uapi16_complete_inaccessible) {
         ASSERT_OK_ERRNO(fchmodat(tfd, "emptydir", 0755, 0));
 }
 
+static char** object_names(const char *manifest) {
+        _cleanup_strv_free_ char **l = NULL;
+        const char *p = manifest;
+        size_t left = strlen(manifest);
+
+        /* Returns the names of all file objects of a JSON-SEQ manifest, in order */
+
+        for (;;) {
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+                int r;
+
+                ASSERT_OK(r = json_seq_extract(&p, &left, SD_JSON_PARSE_MUST_BE_OBJECT, /* eol= */ true, &v));
+                if (r == 0)
+                        return TAKE_PTR(l);
+
+                sd_json_variant *n = sd_json_variant_by_key(v, "name");
+                if (n)
+                        ASSERT_OK(strv_extend(&l, sd_json_variant_string(n)));
+        }
+}
+
+TEST(manifest_uapi16_synthetic) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF;
+
+        ASSERT_OK(tfd = make_tree(&t));
+
+        /* Synthetic entries are listed in order among the top-level entries of the tree, those the tree
+         * contains itself ("subdir") are not, and they pass through the inode type filter */
+        const ManifestSynthetic synthetic[] = {
+                { "aaa",      { .stx_mask = STATX_TYPE|STATX_MODE|STATX_UID|STATX_GID|STATX_MTIME, .stx_mode = S_IFDIR|0700, .stx_mtime.tv_sec = 4711 } },
+                { "subdir",   { .stx_mask = STATX_TYPE|STATX_MODE, .stx_mode = S_IFREG|0644 } },
+                { "subdir-x", { .stx_mask = STATX_TYPE|STATX_MODE|STATX_UID|STATX_GID, .stx_mode = S_IFDIR|0755, .stx_uid = 1, .stx_gid = 2 } },
+                { "zzz",      { .stx_mask = STATX_TYPE, .stx_mode = S_IFDIR } },
+        };
+
+        _cleanup_(manifest_context_done) ManifestContext c;
+        _cleanup_free_ char *buf = NULL;
+        size_t size;
+
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.fields |= MANIFEST_FIELD_MTIME;
+        c.synthetic = synthetic;
+        c.n_synthetic = ELEMENTSOF(synthetic);
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        _cleanup_strv_free_ char **names = object_names(buf);
+        ASSERT_TRUE(strv_equal(names, STRV_MAKE("aaa", "empty.txt", "fifo", "hardlink_a", "hardlink_b", "regular.txt",
+                                                "subdir", "subdir/nested.txt", "subdir-x", "symlink", "zzz")));
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *aaa = find_object(buf, "aaa");
+        ASSERT_NOT_NULL(aaa);
+        ASSERT_STREQ(sd_json_variant_string(sd_json_variant_by_key(aaa, "type")), "dir");
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(aaa, "mode")), 0700U);
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(aaa, "uid")), 0U);
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(aaa, "gid")), 0U);
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(aaa, "mTimeNSec")), 4711U * NSEC_PER_SEC);
+
+        /* The tree's own entry wins */
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *subdir = find_object(buf, "subdir");
+        ASSERT_NOT_NULL(subdir);
+        ASSERT_STREQ(sd_json_variant_string(sd_json_variant_by_key(subdir, "type")), "dir");
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(subdir, "mode")), 0755U);
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *x = find_object(buf, "subdir-x");
+        ASSERT_NOT_NULL(x);
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(x, "uid")), 1U);
+        ASSERT_EQ(sd_json_variant_unsigned(sd_json_variant_by_key(x, "gid")), 2U);
+        ASSERT_NULL(sd_json_variant_by_key(x, "mTimeNSec"));
+
+        /* Fields we do not know are omitted, not counted as omitted metadata */
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *zzz = find_object(buf, "zzz");
+        ASSERT_NOT_NULL(zzz);
+        ASSERT_NULL(sd_json_variant_by_key(zzz, "mode"));
+        ASSERT_NULL(sd_json_variant_by_key(zzz, "uid"));
+        ASSERT_EQ(c.n_metadata_omitted, 0U);
+
+        /* Directories deselected: the synthetic ones are filtered too */
+        manifest_context_done(&c);
+        buf = mfree(buf);
+        context_init(&c, MANIFEST_FORMAT_UAPI16);
+        c.inode_types &= ~(UINT32_C(1) << DT_DIR);
+        c.synthetic = synthetic;
+        c.n_synthetic = ELEMENTSOF(synthetic);
+        ASSERT_OK(generate(&c, tfd, &buf, &size));
+
+        strv_free(names);
+        names = object_names(buf);
+        ASSERT_TRUE(strv_equal(names, STRV_MAKE("empty.txt", "fifo", "hardlink_a", "hardlink_b", "regular.txt",
+                                                "subdir/nested.txt", "symlink")));
+
+        /* Only UAPI.16 supports synthetic entries */
+        manifest_context_done(&c);
+        buf = mfree(buf);
+        context_init(&c, MANIFEST_FORMAT_LIST);
+        c.synthetic = synthetic;
+        c.n_synthetic = ELEMENTSOF(synthetic);
+        ASSERT_ERROR(generate(&c, tfd, &buf, &size), EOPNOTSUPP);
+}
+
 TEST(manifest_omitted) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF;
