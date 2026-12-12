@@ -2185,7 +2185,7 @@ static int run_context_setup_ptyfwd(RunContext *c) {
         polkit_agent_close();
         ask_password_agent_close();
 
-        if (!arg_quiet)
+        if (!arg_quiet && secure_getenv_bool("SYSTEMD_PTYFWD_ALLOW_HOTKEYS"))
                 log_info("Press ^] three times within 1s to disconnect TTY.");
 
         r = pty_forward_new(c->event, c->pty_fd, PTY_FORWARD_IGNORE_INITIAL_VHANGUP, &c->forward);

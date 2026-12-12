@@ -8,6 +8,7 @@
 #include "ansi-color.h"
 #include "build.h"
 #include "bus-util.h"
+#include "env-util.h"
 #include "fd-util.h"
 #include "format-table.h"
 #include "json-util.h"
@@ -246,7 +247,7 @@ static int verb_monitor(int argc, char *argv[], uintptr_t data, void *userdata) 
         if (r < 0)
                 return log_error_errno(r, "Failed to get event loop: %m");
 
-        if (!arg_quiet)
+        if (!arg_quiet && secure_getenv_bool("SYSTEMD_PTYFWD_ALLOW_HOTKEYS"))
                 log_info("Press ^] three times within 1s to disconnect TTY.");
 
         STRV_FOREACH(i, track_buffer)

@@ -7,6 +7,7 @@
 #include "alloc-util.h"
 #include "build.h"
 #include "bus-util.h"
+#include "env-util.h"
 #include "event-util.h"
 #include "fd-util.h"
 #include "log.h"
@@ -214,7 +215,7 @@ static int run(int argc, char *argv[]) {
                         return log_error_errno(peer_fd, "Failed to open pty peer: %m");
         }
 
-        if (!arg_quiet)
+        if (!arg_quiet && secure_getenv_bool("SYSTEMD_PTYFWD_ALLOW_HOTKEYS"))
                 log_info("Press ^] three times within 1s to disconnect TTY.");
 
         /* Nothing can answer terminal queries in read-only mode, hence do so ourselves */
