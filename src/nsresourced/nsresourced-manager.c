@@ -345,7 +345,7 @@ static struct userns_restrict_bpf *manager_bpf(Manager *m) {
 /* Releases the resources tied to a user namespace described by info. The caller must hold the
  * registry lock if there is any chance of a concurrent writer (i.e. workers — true once the listen
  * socket is open; not true during manager_startup() before that point). */
-static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) {
+static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info, IPCCleanup *ipc) {
         assert(m);
         assert(info);
         assert(info->userns_inode != 0);
@@ -368,10 +368,10 @@ static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) 
                                           info->userns_inode, info->userns_id);
         }
 
-        userns_registry_release_by_info(manager_bpf(m), m->registry_fd, info);
+        userns_registry_release_by_info(manager_bpf(m), m->registry_fd, info, ipc);
 }
 
-static void manager_release_userns_by_inode(Manager *m, uint64_t inode) {
+static void manager_release_userns_by_inode(Manager *m, uint64_t inode, IPCCleanup *ipc) {
         _cleanup_(userns_info_freep) UserNamespaceInfo *userns_info = NULL;
         int r;
 
@@ -380,12 +380,12 @@ static void manager_release_userns_by_inode(Manager *m, uint64_t inode) {
 
         r = userns_registry_load_by_userns_inode(m->registry_fd, inode, &userns_info);
         if (r >= 0)
-                return manager_release_userns_by_info(m, userns_info);
+                return manager_release_userns_by_info(m, userns_info, ipc);
 
         /* No registry entry to consult — fall through to inode-only cleanup of kernel resources. */
         log_full_errno(r == -ENOENT ? LOG_DEBUG : LOG_WARNING, r,
                        "Failed to load registry entry for user namespace %" PRIu64 ", proceeding with inode-only cleanup: %m", inode);
-        userns_registry_release_by_userns_inode(manager_bpf(m), m->registry_fd, inode);
+        userns_registry_release_by_userns_inode(manager_bpf(m), m->registry_fd, inode, ipc);
 }
 
 /* Re-adds a registered, still-alive user namespace to the BPF maps. This is idempotent when the pinned
@@ -603,6 +603,9 @@ static int ringbuf_event(void *userdata, void *data, size_t size) {
         if (lock_fd < 0)
                 return log_error_errno(lock_fd, "Failed to lock registry: %m");
 
+        /* Remove the IPC objects of all released user namespaces in one go, while we still hold the lock */
+        _cleanup_(ipc_cleanup_execute) IPCCleanup ipc = {};
+
         n = size / sizeof(unsigned);
         for (size_t i = 0; i < n; i++) {
                 const void *d;
@@ -612,7 +615,7 @@ static int ringbuf_event(void *userdata, void *data, size_t size) {
                 inode = unaligned_read_ne32(d);
 
                 log_debug("Got BPF ring buffer notification that user namespace %" PRIu64 " is now dead.", inode);
-                manager_release_userns_by_inode(m, inode);
+                manager_release_userns_by_inode(m, inode, &ipc);
         }
 
         return 0;
@@ -698,6 +701,7 @@ static void manager_attach_bpf(Manager *m) {
 
 int manager_startup(Manager *m) {
         _cleanup_set_free_ Set *fdstore_inodes = NULL, *registry_inodes = NULL;
+        _cleanup_(ipc_cleanup_execute) IPCCleanup ipc = {};
         void *p;
         int r;
 
@@ -731,7 +735,7 @@ int manager_startup(Manager *m) {
                 inode = PTR_TO_UINT32(p);
 
                 log_debug("Found stale fd store entry for user namespace %" PRIu64 ", removing.", inode);
-                manager_release_userns_by_inode(m, inode);
+                manager_release_userns_by_inode(m, inode, &ipc);
         }
 
         /* Walk the registry entries for two purposes: reap the dead ones, and re-establish the
@@ -756,7 +760,7 @@ int manager_startup(Manager *m) {
                 uint64_t inode = PTR_TO_UINT32(p);
 
                 if (can_probe) {
-                        r = userns_registry_reap_if_dead(manager_bpf(m), m->registry_fd, inode, &info);
+                        r = userns_registry_reap_if_dead(manager_bpf(m), m->registry_fd, inode, &ipc, &info);
                         if (r < 0)
                                 log_debug_errno(r, "Failed to probe liveness of user namespace %" PRIu64 ", assuming alive: %m", inode);
                         else if (r == USERNS_REAP_RELEASED)
@@ -775,6 +779,9 @@ int manager_startup(Manager *m) {
                  * maps already carry it, essential after an upgrade replaced them with empty ones. */
                 manager_restore_userns_policy(m, inode, info);
         }
+
+        /* Remove the IPC objects of all user namespaces released above in one go */
+        ipc_cleanup_execute(&ipc);
 
         /* The maps now describe every namespace we are responsible for, so the policy can go into
          * effect. Until this point the previous version's programs, if any, were still attached and

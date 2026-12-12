@@ -82,6 +82,7 @@ simple_tests += files(
         'test-cgroup-util.c',
         'test-chase.c',
         'test-chid.c',
+        'test-clean-ipc.c',
         'test-clock.c',
         'test-color-util.c',
         'test-compare-operator.c',

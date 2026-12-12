@@ -389,6 +389,7 @@ static int registry_range_is_available(
                 struct userns_restrict_bpf *bpf,
                 int registry_dir_fd,
                 uid_t candidate,
+                IPCCleanup *ipc,
                 bool gid) {
 
         _cleanup_(userns_info_freep) UserNamespaceInfo *owner = NULL;
@@ -416,7 +417,7 @@ static int registry_range_is_available(
         if (r < 0)
                 return r;
 
-        r = userns_registry_reap_if_dead(bpf, registry_dir_fd, owner->userns_inode, /* ret_info= */ NULL);
+        r = userns_registry_reap_if_dead(bpf, registry_dir_fd, owner->userns_inode, ipc, /* ret_info= */ NULL);
         if (r < 0)
                 return r;
         if (r == USERNS_REAP_RELEASED)
@@ -434,6 +435,7 @@ static int delegation_range_is_available(
                 int registry_dir_fd,
                 uid_t candidate,
                 uint64_t parent_userns_inode,
+                IPCCleanup *ipc,
                 bool gid) {
 
         int r;
@@ -476,7 +478,7 @@ static int delegation_range_is_available(
                 /* Owned by some other namespace. If that namespace is dead, reclaim it (restoring the
                  * range to its ancestor) and loop to re-evaluate; otherwise the range is genuinely
                  * taken. */
-                r = userns_registry_reap_if_dead(bpf, registry_dir_fd, delegation.userns_inode, /* ret_info= */ NULL);
+                r = userns_registry_reap_if_dead(bpf, registry_dir_fd, delegation.userns_inode, ipc, /* ret_info= */ NULL);
                 if (r < 0)
                         return r;
                 if (r == USERNS_REAP_RELEASED)
@@ -496,7 +498,8 @@ static int uid_is_available(
                 struct userns_restrict_bpf *bpf,
                 int registry_dir_fd,
                 uid_t candidate,
-                int parent_userns_fd) {
+                int parent_userns_fd,
+                IPCCleanup *ipc) {
 
         int r;
 
@@ -513,13 +516,13 @@ static int uid_is_available(
         /* Check whether an existing transient registration claims this range; a dead owner is reclaimed
          * inline so its range doesn't stay blocked. The UID and GID are checked separately as either
          * can exist independently. */
-        r = registry_range_is_available(bpf, registry_dir_fd, candidate, /* gid= */ false);
+        r = registry_range_is_available(bpf, registry_dir_fd, candidate, ipc, /* gid= */ false);
         if (r < 0)
                 return r;
         if (r == 0)
                 return false;
 
-        r = registry_range_is_available(bpf, registry_dir_fd, candidate, /* gid= */ true);
+        r = registry_range_is_available(bpf, registry_dir_fd, candidate, ipc, /* gid= */ true);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -528,13 +531,13 @@ static int uid_is_available(
         /* Also check delegation files. A delegated range is only available for nested allocation when
          * the requesting parent owns it; dead owners are reclaimed inline so their ranges don't stay
          * blocked. We check the UID and GID delegations separately as either can exist independently. */
-        r = delegation_range_is_available(bpf, registry_dir_fd, candidate, parent_userns_inode, /* gid= */ false);
+        r = delegation_range_is_available(bpf, registry_dir_fd, candidate, parent_userns_inode, ipc, /* gid= */ false);
         if (r < 0)
                 return r;
         if (r == 0)
                 return false;
 
-        r = delegation_range_is_available(bpf, registry_dir_fd, candidate, parent_userns_inode, /* gid= */ true);
+        r = delegation_range_is_available(bpf, registry_dir_fd, candidate, parent_userns_inode, ipc, /* gid= */ true);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -614,7 +617,8 @@ static int inode_slot_is_available(
                 int registry_dir_fd,
                 int userns_fd,
                 struct userns_restrict_bpf *bpf,
-                uint64_t inode) {
+                uint64_t inode,
+                IPCCleanup *ipc) {
 
         _cleanup_(userns_info_freep) UserNamespaceInfo *existing = NULL;
         int r;
@@ -641,7 +645,7 @@ static int inode_slot_is_available(
 
         log_debug("Inode %" PRIu64 " was reused by the kernel; cleaning up stale registry entry for namespace id %" PRIu64 ".",
                   inode, existing->userns_id);
-        userns_registry_release_by_info(bpf, registry_dir_fd, existing);
+        userns_registry_release_by_info(bpf, registry_dir_fd, existing, ipc);
         return true;
 }
 
@@ -652,6 +656,7 @@ static int allocate_one(
                 uint32_t size,
                 int parent_userns_fd,
                 UIDRange *candidates,
+                IPCCleanup *ipc,
                 uid_t *ret_candidate) {
 
         static const uint8_t hash_key[16] = {
@@ -719,7 +724,7 @@ static int allocate_one(
 
                 /* We only check the base UID for each range. Pass the parent userns inode so that
                  * allocating from a delegated range owned by the parent is allowed. */
-                r = uid_is_available(bpf, registry_dir_fd, candidate, parent_userns_fd);
+                r = uid_is_available(bpf, registry_dir_fd, candidate, parent_userns_fd, ipc);
                 if (r < 0)
                         return log_debug_errno(r, "Can't determine if UID range " UID_FMT " is available: %m", candidate);
                 if (r > 0)
@@ -745,10 +750,122 @@ static int allocate_one(
         return 0;
 }
 
+static int verify_mapped_identically(
+                const UIDRange *outside_range,
+                const UIDRange *inside_range,
+                uid_t start,
+                uint32_t size,
+                const char *what) {
+
+        uid_t translated;
+        int r;
+
+        assert(what);
+
+        /* Checks that the specified UID (or GID) range is mapped 1:1 in the parent user namespace as a
+         * whole, i.e. by a single entry of its map, as the kernel requires for each entry of a nested user
+         * namespace's map anyway. Returns -ERANGE if not, or -ESRCH if it is not mapped in one piece. */
+
+        r = uid_range_translate_full(outside_range, inside_range, start, size, &translated);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to translate %s range " UID_FMT "…" UID_FMT " to parent userns: %m",
+                                       what, start, start + size - 1);
+
+        if (translated != start)
+                return log_debug_errno(SYNTHETIC_ERRNO(ERANGE),
+                                       "%s range not mapped 1:1 in parent userns (" UID_FMT " -> " UID_FMT ")",
+                                       what, start, translated);
+
+        return 0;
+}
+
+/* The UID and GID maps of the parent user namespace, from its own point of view ("inside") and from the
+ * point of view of its parent ("outside"). A user namespace's maps can be written only once, hence we load
+ * them once per request. */
+typedef struct ParentMaps {
+        UIDRange *uid_outside, *uid_inside;
+        UIDRange *gid_outside, *gid_inside;
+} ParentMaps;
+
+static void parent_maps_done(ParentMaps *m) {
+        assert(m);
+
+        m->uid_outside = uid_range_free(m->uid_outside);
+        m->uid_inside = uid_range_free(m->uid_inside);
+        m->gid_outside = uid_range_free(m->gid_outside);
+        m->gid_inside = uid_range_free(m->gid_inside);
+}
+
+static int parent_maps_load(int parent_userns_fd, ParentMaps *ret) {
+        _cleanup_(parent_maps_done) ParentMaps m = {};
+        int r;
+
+        assert(parent_userns_fd >= 0);
+        assert(ret);
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, UID_RANGE_USERNS_OUTSIDE, /* coalesce= */ false, &m.uid_outside);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns UID range: %m");
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, UID_RANGE_USERNS_INSIDE, /* coalesce= */ false, &m.uid_inside);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns UID range: %m");
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, GID_RANGE_USERNS_OUTSIDE, /* coalesce= */ false, &m.gid_outside);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns GID range: %m");
+
+        r = uid_range_load_userns_by_fd_full(parent_userns_fd, GID_RANGE_USERNS_INSIDE, /* coalesce= */ false, &m.gid_inside);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns GID range: %m");
+
+        *ret = TAKE_STRUCT(m);
+        return 0;
+}
+
+static int verify_ranges_mapped_identically(const ParentMaps *maps, const UserNamespaceInfo *info) {
+        int r;
+
+        assert(maps);
+        assert(info);
+
+        /* Transient ranges must be mapped 1:1 in the parent user namespace, to avoid any weird mapping
+         * shenanigans. write_userns() relies on this check. Moreover, if write_userns() fails after the
+         * client wrote a mapping to the user namespace on its own, we keep the registration, see
+         * vl_method_allocate_user_range(). Hence, check this before we register anything, so that every
+         * registered transient range is known to be one of our own user namespace: we remove the IPC
+         * objects of its UIDs/GIDs when it is released. */
+
+        if (uid_is_transient(info->start_uid)) {
+                r = verify_mapped_identically(maps->uid_outside, maps->uid_inside, info->start_uid, info->size, "UID");
+                if (r < 0)
+                        return r;
+        }
+
+        if (gid_is_transient(info->start_gid)) {
+                r = verify_mapped_identically(maps->gid_outside, maps->gid_inside, (uid_t) info->start_gid, info->size, "GID");
+                if (r < 0)
+                        return r;
+        }
+
+        FOREACH_ARRAY(delegate, info->delegates, info->n_delegates) {
+                r = verify_mapped_identically(maps->uid_outside, maps->uid_inside, delegate->start_uid, delegate->size, "delegated UID");
+                if (r < 0)
+                        return r;
+
+                r = verify_mapped_identically(maps->gid_outside, maps->gid_inside, (uid_t) delegate->start_gid, delegate->size, "delegated GID");
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
 static int allocate_now(
                 int registry_dir_fd,
                 int userns_fd,
                 int parent_userns_fd,
+                const ParentMaps *maps,
                 struct userns_restrict_bpf *bpf,
                 UserNamespaceInfo *info,
                 int *ret_lock_fd) {
@@ -766,11 +883,15 @@ static int allocate_now(
 
         assert(registry_dir_fd >= 0);
         assert(userns_fd >= 0);
+        assert(maps);
         assert(info);
 
-        r = uid_range_load_userns_by_fd(parent_userns_fd, UID_RANGE_USERNS_INSIDE, &candidates);
+        /* The candidates are the UIDs the parent user namespace exposes inside, which we loaded already. */
+        r = uid_range_copy(maps->uid_inside, &candidates);
         if (r < 0)
-                return log_debug_errno(r, "Failed to read userns UID range: %m");
+                return log_debug_errno(r, "Failed to copy userns UID range: %m");
+
+        uid_range_coalesce(candidates);
 
         log_debug("Parent user namespace exposes %zu UID range(s) inside:", uid_range_entries(candidates));
         if (DEBUG_LOGGING)
@@ -783,6 +904,11 @@ static int allocate_now(
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
+        /* Collects the ranges whose IPC objects we remove: those of dead user namespaces we reap on the
+         * way, and (see below) the ranges we hand out. Declared after lock_fd, so that the removal
+         * happens on all exit paths, while we still hold the lock. */
+        _cleanup_(ipc_cleanup_execute) IPCCleanup ipc = {};
+
         /* Enforce limit on user namespaces per UID */
         r = userns_registry_per_uid(registry_dir_fd, info->owner);
         if (r < 0)
@@ -790,7 +916,7 @@ static int allocate_now(
         if (r >= USERNS_PER_UID)
                 return log_debug_errno(SYNTHETIC_ERRNO(EUSERS), "User already registered %i user namespaces, refusing.", r);
 
-        r = inode_slot_is_available(registry_dir_fd, userns_fd, bpf, info->userns_inode);
+        r = inode_slot_is_available(registry_dir_fd, userns_fd, bpf, info->userns_inode, &ipc);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -802,6 +928,16 @@ static int allocate_now(
         if (r == 0)
                 return -EEXIST;
 
+        /* As safety net, we remove IPC objects a previous user of a range we hand out might have left
+         * behind, in case we missed its release. But only if we allocate from our own user namespace: only
+         * then the candidates are UIDs/GIDs of our own user namespace that we checked ourselves. Otherwise
+         * they are UIDs/GIDs inside the parent user namespace, which the caller controls, and which we
+         * only verify to be mapped 1:1 to ours at the end, see verify_ranges_mapped_identically(). */
+        r = is_our_namespace(parent_userns_fd, NAMESPACE_USER);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to check if parent user namespace is our user namespace: %m");
+        bool clean_ipc = r > 0;
+
         /* If the source UID/GID are already set we're doing a "self" user namespace and don't need to
          * allocate a transient range. */
         if (!uid_is_valid(info->start_uid) && !gid_is_valid(info->start_gid)) {
@@ -811,12 +947,16 @@ static int allocate_now(
                                 info->name, info->size,
                                 parent_userns_fd,
                                 candidates,
+                                &ipc,
                                 &candidate);
                 if (r < 0)
                         return r;
 
                 info->start_uid = candidate;
                 info->start_gid = (gid_t) candidate;
+
+                if (clean_ipc)
+                        (void) userns_registry_queue_clean_ipc(registry_dir_fd, &ipc, info->start_uid, info->start_gid, info->size);
         }
 
         /* Now allocate delegated ranges if requested */
@@ -831,6 +971,7 @@ static int allocate_now(
                                         delegate->size,
                                         parent_userns_fd,
                                         candidates,
+                                        &ipc,
                                         &candidate);
                         if (r < 0)
                                 return r;
@@ -838,8 +979,15 @@ static int allocate_now(
                         delegate->userns_inode = info->userns_inode;
                         delegate->start_uid = candidate;
                         delegate->start_gid = (gid_t) candidate;
+
+                        if (clean_ipc)
+                                (void) userns_registry_queue_clean_ipc(registry_dir_fd, &ipc, delegate->start_uid, delegate->start_gid, delegate->size);
                 }
         }
+
+        r = verify_ranges_mapped_identically(maps, info);
+        if (r < 0)
+                return r;
 
         if (ret_lock_fd)
                 *ret_lock_fd = TAKE_FD(lock_fd);
@@ -871,6 +1019,7 @@ static int write_userns_mappings(PidRef *pidref, const char *uidmap, const char 
 static int write_userns(
                 int userns_fd,
                 int parent_userns_fd,
+                const ParentMaps *maps,
                 const UserNamespaceInfo *userns_info,
                 bool map_foreign) {
 
@@ -881,6 +1030,7 @@ static int write_userns(
 
         assert(userns_fd >= 0);
         assert(parent_userns_fd >= 0);
+        assert(maps);
         assert(userns_info);
         assert(uid_is_valid(userns_info->target_uid));
         assert(uid_is_valid(userns_info->start_uid));
@@ -920,31 +1070,17 @@ static int write_userns(
         if (eventfd_read(efd, &u) < 0)
                 return log_error_errno(errno, "Failed to wait for event fd: %m");
 
-        /* Now write mapping */
-
-        _cleanup_(uid_range_freep) UIDRange *outside_range = NULL;
-        r = uid_range_load_userns_by_fd_full(parent_userns_fd, UID_RANGE_USERNS_OUTSIDE, /* coalesce= */ false, &outside_range);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to read userns UID range: %m");
-
-        _cleanup_(uid_range_freep) UIDRange *inside_range = NULL;
-        r = uid_range_load_userns_by_fd_full(parent_userns_fd, UID_RANGE_USERNS_INSIDE, /* coalesce= */ false, &inside_range);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to read userns UID range: %m");
+        /* Now write mapping. allocate_now() already checked via verify_ranges_mapped_identically() that the
+         * transient and delegated ranges are mapped 1:1 in the parent user namespace. */
 
         uid_t start_uid;
-        r = uid_range_translate(outside_range, inside_range, userns_info->start_uid, &start_uid);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to translate UID "UID_FMT" to parent userns: %m", userns_info->start_uid);
-
-        /* Let's enforce that the transient UID/GID ranges are mapped 1:1 in the parent user namespace, to
-         * avoid any weird mapping shenanigans that might happen otherwise. */
-
-        if (uid_is_transient(userns_info->start_uid) && start_uid != userns_info->start_uid)
-                return log_debug_errno(
-                        SYNTHETIC_ERRNO(ERANGE),
-                        "Transient UID range not mapped 1:1 in parent userns ("UID_FMT" -> "UID_FMT")",
-                        userns_info->start_uid, start_uid);
+        if (uid_is_transient(userns_info->start_uid))
+                start_uid = userns_info->start_uid;
+        else {
+                r = uid_range_translate_full(maps->uid_outside, maps->uid_inside, userns_info->start_uid, userns_info->size, &start_uid);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to translate UID "UID_FMT" to parent userns: %m", userns_info->start_uid);
+        }
 
         /* Build uid_map content: primary mapping + delegated mappings (1:1) */
         _cleanup_free_ char *uidmap = NULL;
@@ -956,64 +1092,35 @@ static int write_userns(
                   userns_info->target_uid, userns_info->start_uid, userns_info->size);
 
         FOREACH_ARRAY(delegate, userns_info->delegates, userns_info->n_delegates) {
-                r = uid_range_translate(outside_range, inside_range, delegate->start_uid, &start_uid);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to translate UID "UID_FMT" to parent userns: %m", userns_info->start_uid);
-
-                if (start_uid != delegate->start_uid)
-                        return log_debug_errno(
-                                SYNTHETIC_ERRNO(ERANGE),
-                                "Delegated transient UID range not mapped 1:1 in parent userns ("UID_FMT" -> "UID_FMT")",
-                                delegate->start_uid, start_uid);
-
                 if (strextendf(&uidmap,
                                UID_FMT " " UID_FMT " %" PRIu32 "\n",
                                delegate->start_uid,
-                               start_uid,
+                               delegate->start_uid,
                                delegate->size) < 0)
                         return log_oom();
 
                 log_debug("UID mapping: " UID_FMT " " UID_FMT " %" PRIu32,
-                          delegate->start_uid, start_uid, delegate->size);
+                          delegate->start_uid, delegate->start_uid, delegate->size);
         }
 
         if (map_foreign) {
-                r = uid_range_translate(outside_range, inside_range, FOREIGN_UID_MIN, &start_uid);
+                r = verify_mapped_identically(maps->uid_outside, maps->uid_inside, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K, "foreign UID");
                 if (r < 0)
-                        return log_debug_errno(r, "Failed to translate UID "UID_FMT" to parent userns: %m", FOREIGN_UID_MIN);
-
-                if (start_uid != FOREIGN_UID_MIN)
-                        return log_debug_errno(
-                                SYNTHETIC_ERRNO(ERANGE),
-                                "Foreign UID range not mapped 1:1 in parent userns ("UID_FMT" -> "UID_FMT")",
-                                FOREIGN_UID_MIN, start_uid);
+                        return r;
 
                 if (strextendf(&uidmap, UID_FMT " " UID_FMT " %" PRIu32 "\n",
-                               FOREIGN_UID_MIN, start_uid, NSRESOURCE_UIDS_64K) < 0)
+                               FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
                         return log_oom();
         }
 
-        outside_range = uid_range_free(outside_range);
-        inside_range = uid_range_free(inside_range);
-
-        r = uid_range_load_userns_by_fd_full(parent_userns_fd, GID_RANGE_USERNS_OUTSIDE, /* coalesce= */ false, &outside_range);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to read userns GID range: %m");
-
-        r = uid_range_load_userns_by_fd_full(parent_userns_fd, GID_RANGE_USERNS_INSIDE, /* coalesce= */ false, &inside_range);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to read userns GID range: %m");
-
         gid_t start_gid;
-        r = uid_range_translate(outside_range, inside_range, userns_info->start_gid, &start_gid);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to translate GID "GID_FMT" to parent userns: %m", userns_info->start_gid);
-
-        if (gid_is_transient(userns_info->start_gid) && start_gid != userns_info->start_gid)
-                return log_debug_errno(
-                        SYNTHETIC_ERRNO(ERANGE),
-                        "Transient GID range not mapped 1:1 in parent userns ("GID_FMT" -> "GID_FMT")",
-                        userns_info->start_gid, start_gid);
+        if (gid_is_transient(userns_info->start_gid))
+                start_gid = userns_info->start_gid;
+        else {
+                r = uid_range_translate_full(maps->gid_outside, maps->gid_inside, userns_info->start_gid, userns_info->size, &start_gid);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to translate GID "GID_FMT" to parent userns: %m", userns_info->start_gid);
+        }
 
         _cleanup_free_ char *gidmap = NULL;
         if (asprintf(&gidmap, GID_FMT " " GID_FMT " %" PRIu32 "\n",
@@ -1024,40 +1131,24 @@ static int write_userns(
                   userns_info->target_gid, userns_info->start_gid, userns_info->size);
 
         FOREACH_ARRAY(delegate, userns_info->delegates, userns_info->n_delegates) {
-                r = uid_range_translate(outside_range, inside_range, delegate->start_gid, &start_gid);
-                if (r < 0)
-                        return log_debug_errno(r, "Failed to translate GID "GID_FMT" to parent userns: %m", userns_info->start_gid);
-
-                if (start_gid != delegate->start_gid)
-                        return log_debug_errno(
-                                SYNTHETIC_ERRNO(ERANGE),
-                                "Delegated transient GID range not mapped 1:1 in parent userns ("GID_FMT" -> "GID_FMT")",
-                                delegate->start_gid, start_gid);
-
                 /* Delegated ranges are mapped 1:1 (inside GID == outside GID) */
                 if (strextendf(&gidmap, GID_FMT " " GID_FMT " %" PRIu32 "\n",
                                delegate->start_gid,
-                               start_gid,
+                               delegate->start_gid,
                                delegate->size) < 0)
                         return log_oom();
 
                 log_debug("GID mapping: " GID_FMT " " GID_FMT " %" PRIu32,
-                          delegate->start_gid, start_gid, delegate->size);
+                          delegate->start_gid, delegate->start_gid, delegate->size);
         }
 
         if (map_foreign) {
-                r = uid_range_translate(outside_range, inside_range, FOREIGN_UID_MIN, &start_gid);
+                r = verify_mapped_identically(maps->gid_outside, maps->gid_inside, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K, "foreign GID");
                 if (r < 0)
-                        return log_debug_errno(r, "Failed to translate GID "GID_FMT" to parent userns: %m", FOREIGN_UID_MIN);
-
-                if (start_gid != FOREIGN_UID_MIN)
-                        return log_debug_errno(
-                                SYNTHETIC_ERRNO(ERANGE),
-                                "Foreign GID range not mapped 1:1 in parent userns ("GID_FMT" -> "GID_FMT")",
-                                FOREIGN_UID_MIN, start_gid);
+                        return r;
 
                 if (strextendf(&gidmap, GID_FMT " " GID_FMT " %" PRIu32 "\n",
-                               FOREIGN_UID_MIN, start_gid, NSRESOURCE_UIDS_64K) < 0)
+                               FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
                         return log_oom();
         }
 
@@ -1524,7 +1615,13 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
                 userns_info->n_delegates = p.delegate_container_ranges;
         }
 
-        r = allocate_now(registry_dir_fd, userns_fd, parent_userns_fd, c->bpf, userns_info, &lock_fd);
+        /* Load the parent's maps before we take the registry lock: for a nested parent this forks */
+        _cleanup_(parent_maps_done) ParentMaps parent_maps = {};
+        r = parent_maps_load(parent_userns_fd, &parent_maps);
+        if (r < 0)
+                return r;
+
+        r = allocate_now(registry_dir_fd, userns_fd, parent_userns_fd, &parent_maps, c->bpf, userns_info, &lock_fd);
         if (r == -EHOSTDOWN) /* The needed UID range is not delegated to us */
                 return sd_varlink_error(link, "io.systemd.NamespaceResource.DynamicRangeUnavailable", /* parameters= */ NULL);
         if (r == -EBUSY)     /* All used up */
@@ -1554,7 +1651,7 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
                         goto fail;
         }
 
-        r = write_userns(userns_fd, parent_userns_fd, userns_info, p.map_foreign);
+        r = write_userns(userns_fd, parent_userns_fd, &parent_maps, userns_info, p.map_foreign);
         if (r < 0) {
                 /* The kernel keeps a uid_map that was written before the gid_map write failed. If the
                  * registration of a user namespace that has a map were removed, the next client could
@@ -1596,7 +1693,7 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
 fail:
         /* Note: we don't have to clean-up the BPF maps in the error path: the bpf map type used will
          * automatically do that once the userns inode goes away */
-        userns_registry_remove(registry_dir_fd, userns_info);
+        userns_registry_remove(registry_dir_fd, userns_info, /* ipc= */ NULL);
         return r;
 }
 
@@ -1751,7 +1848,7 @@ static int vl_method_register_user_namespace(sd_varlink *link, sd_json_variant *
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
-        r = inode_slot_is_available(registry_dir_fd, userns_fd, c->bpf, userns_st.st_ino);
+        r = inode_slot_is_available(registry_dir_fd, userns_fd, c->bpf, userns_st.st_ino, /* ipc= */ NULL);
         if (r < 0)
                 return r;
         if (r == 0)
@@ -1798,7 +1895,7 @@ static int vl_method_register_user_namespace(sd_varlink *link, sd_json_variant *
         return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_STRING("name", userns_info->name));
 
 fail:
-        userns_registry_remove(registry_dir_fd, userns_info);
+        userns_registry_remove(registry_dir_fd, userns_info, /* ipc= */ NULL);
         return r;
 }
 

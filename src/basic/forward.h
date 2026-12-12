@@ -142,6 +142,7 @@ typedef struct PidRef PidRef;
 typedef struct Prioq Prioq;
 typedef struct RateLimit RateLimit;
 typedef struct SocketAddress SocketAddress;
+typedef struct UIDRange UIDRange;
 
 /* Constants */
 
