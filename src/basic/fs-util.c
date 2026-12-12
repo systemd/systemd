@@ -212,33 +212,28 @@ int rename_noreplace(int olddirfd, const char *oldpath, int newdirfd, const char
         return RET_NERRNO(renameat(olddirfd, oldpath, newdirfd, newpath));
 }
 
-int readlinkat_malloc(int fd, const char *p, char **ret) {
-        size_t l = PATH_MAX;
+int readlinkat_append(int fd, const char *p, char **buf, size_t *len) {
+        assert(fd >= 0 || (fd == AT_FDCWD && !isempty(p)));
+        assert(buf);
+        assert(len);
+        assert(*buf || *len == 0);
 
-        assert(fd >= 0 || fd == AT_FDCWD);
+        /* Reads the target of a symlink into *buf at *len, NUL-terminated, and adds its length to *len. So callers
+         * can keep several targets in one buffer. */
 
-        if (fd < 0 && isempty(p))
-                return -EISDIR; /* In this case, the fd points to the current working directory, and is
-                                 * definitely not a symlink. Let's return earlier. */
-
-        for (;;) {
-                _cleanup_free_ char *c = NULL;
+        for (size_t l = PATH_MAX;; l *= 2) {
                 ssize_t n;
 
-                c = new(char, l+1);
-                if (!c)
+                if (!GREEDY_REALLOC(*buf, *len + l + 1))
                         return -ENOMEM;
 
-                n = readlinkat(fd, strempty(p), c, l);
+                n = readlinkat(fd, strempty(p), *buf + *len, l);
                 if (n < 0)
                         return -errno;
 
                 if ((size_t) n < l) {
-                        c[n] = 0;
-
-                        if (ret)
-                                *ret = TAKE_PTR(c);
-
+                        (*buf)[*len + n] = 0;
+                        *len += n;
                         return 0;
                 }
 
@@ -246,9 +241,33 @@ int readlinkat_malloc(int fd, const char *p, char **ret) {
                                           * trailing NUL, hence do an overflow check relative to SSIZE_MAX-1
                                           * here */
                         return -EFBIG;
-
-                l *= 2;
         }
+}
+
+int readlinkat_malloc(int fd, const char *p, char **ret) {
+        _cleanup_free_ char *c = NULL;
+        size_t n = 0;
+        int r;
+
+        assert(fd >= 0 || fd == AT_FDCWD);
+
+        if (fd < 0 && isempty(p))
+                return -EISDIR; /* In this case, the fd points to the current working directory, and is
+                                 * definitely not a symlink. Let's return earlier. */
+
+        /* Exactly what readlinkat_append() needs for targets shorter than PATH_MAX, rather than twice that */
+        c = new(char, PATH_MAX + 1);
+        if (!c)
+                return -ENOMEM;
+
+        r = readlinkat_append(fd, p, &c, &n);
+        if (r < 0)
+                return r;
+
+        if (ret)
+                *ret = TAKE_PTR(c);
+
+        return 0;
 }
 
 int readlink_value(const char *p, char **ret) {
