@@ -15,6 +15,7 @@
 #include "log.h"
 #include "log-context.h"
 #include "ratelimit.h"
+#include "stop-motivation.h"
 #include "time-util.h"
 #include "unit-def.h"
 #include "unit-dependency-atom.h"
@@ -31,6 +32,7 @@ typedef enum KillOperation {
         KILL_TERMINATE,
         KILL_TERMINATE_AND_LOG,
         KILL_RESTART,
+        KILL_REMOUNT,     /* Like KILL_RESTART, but kills a mount unit's remount helper, i.e. is not a stop */
         KILL_KILL,
         KILL_WATCHDOG,
         _KILL_OPERATION_MAX,
@@ -990,6 +992,8 @@ int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const ch
 int unit_write_settingf(Unit *u, UnitWriteFlags flags, const char *name, const char *format, ...) _printf_(4,5);
 
 int unit_kill_context(Unit *u, KillOperation k);
+
+StopMotivation unit_stop_motivation(Unit *u);
 
 int unit_make_transient(Unit *u);
 int manager_setup_transient_unit(Manager *m, const char *name, Unit **ret, sd_bus_error *reterr_error);

@@ -62,6 +62,7 @@
 #include "signal-util.h"
 #include "socket-util.h"
 #include "stdio-util.h"
+#include "stop-motivation.h"
 #include "string-util.h"
 #include "strv.h"
 #include "syslog-util.h"
@@ -1705,40 +1706,25 @@ static int dispatch_sigusr2(sd_event_source *es, const struct signalfd_siginfo *
         return 0;
 }
 
-static bool manager_should_exit_immediately(Manager *m, const struct signalfd_siginfo *si) {
+static bool manager_should_exit_immediately(Manager *m, StopMotivation motivation) {
         assert(m);
-        assert(si);
 
         /* The sockets of a namespaced instance are stopped together with the instance, hence nobody would
          * process the queued messages after we exit. Let's process them before exiting. */
         if (m->namespace)
                 return false;
 
-        /* In the initrd, PID 1 sends SIGTERM right before switching root, without waiting for us to exit.
-         * If we continued to process pending messages, PID 1 would refuse to start the new instance in the
-         * host until we exit, and messages from the host would be processed by us. This is especially
-         * problematic on old kernels that do not support pivot_root() from the initrd, as we would stay in
-         * the old root, which is being destroyed, and the messages would be lost. Hence, exit immediately
-         * without reading anything more. The messages that are still queued in the sockets will be
-         * processed by the new instance. */
-        if (!in_initrd())
-                return false;
-
-        /* If the signal is not sent by PID 1, e.g. by an administrator, we are not switching root. Let's
+        /* When switching root, PID 1 terminates us right before doing so, without waiting for us to exit,
+         * and tells us so via the stop motivation enqueued with SIGTERM. If we continued to process pending
+         * messages, PID 1 would refuse to start the new instance in the host until we exit, and messages
+         * from the host would be processed by us. This is especially problematic on old kernels that do not
+         * support pivot_root() from the initrd, as we would stay in the old root, which is being destroyed,
+         * and the messages would be lost. Hence, exit immediately without reading anything more. The
+         * messages that are still queued in the sockets will be processed by the new instance.
+         *
+         * In all other cases (including shutdown from the initrd, where there's no new instance), let's
          * process the queued messages before exiting. */
-        if (si->ssi_pid != 1)
-                return false;
-
-        /* Even if the sender PID is 1, it may be systemd-shutdown, which also sends SIGTERM on shutdown
-         * from the initrd and waits for us to exit. As there is no new instance in that case, let's process
-         * the queued messages before exiting. If the root has been already switched, reading the
-         * executable of PID 1 may fail. Then, the sender is not systemd-shutdown, hence let's exit
-         * immediately. */
-        _cleanup_free_ char *exe = NULL;
-        if (get_process_exe(1, &exe) < 0)
-                return true;
-
-        return !path_equal(exe, SYSTEMD_SHUTDOWN_BINARY_PATH);
+        return motivation == STOP_MOTIVATION_FINAL_SWITCH_ROOT;
 }
 
 static int dispatch_sigterm(sd_event_source *es, const struct signalfd_siginfo *si, void *userdata) {
@@ -1750,13 +1736,22 @@ static int dispatch_sigterm(sd_event_source *es, const struct signalfd_siginfo *
 
         log_received_signal(LOG_INFO, si);
 
-        if (manager_should_exit_immediately(m, si)) {
+        /* The service manager might have enqueued SIGTERM with a value telling us why we are stopped */
+        StopMotivation motivation = stop_motivation_from_siginfo(si);
+        if (motivation >= 0)
+                log_debug("Stop motivation: %s", stop_motivation_to_string(motivation));
+
+        if (manager_should_exit_immediately(m, motivation)) {
                 /* Pass the streams not stored in PID 1 yet, otherwise they would be closed on exit. */
                 (void) manager_flush_stream_notify_queue(m);
                 return sd_event_exit(m->event, /* code= */ 0);
         }
 
-        (void) sd_event_source_set_enabled(es, SD_EVENT_OFF); /* Make sure this handler is called at most once */
+        /* Make sure this is done at most once. Don't disable the event source for that though, so that a
+         * later signal telling us to exit immediately is still processed. */
+        if (m->exit_requested)
+                return 0;
+        m->exit_requested = true;
 
         /* So on one hand we want to ensure that SIGTERMs are definitely handled in appropriate, bounded
          * time. On the other hand we want that everything pending is first comprehensively processed and

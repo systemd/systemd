@@ -4817,6 +4817,41 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
             <xi:include href="version-info.xml" xpointer="v232"/></listitem>
         </varlistentry>
 
+        <varlistentry id='stop-motivation'>
+          <term><varname>$STOP_MOTIVATION</varname></term>
+
+          <listitem><para>Only defined for the service unit type. This environment variable is passed to all
+          <varname>ExecStop=</varname> and <varname>ExecStopPost=</varname> processes, and contains a hint
+          what likely motivates the service being stopped. The service manager does not actually know why a
+          stop was requested, but derives this from other jobs that are queued at the same time. It is set
+          to <literal>restart</literal> if a restart job is executed for the unit or a start job is queued
+          for it, i.e. if the service is likely to be started again right after being stopped. Note that
+          automatic restarts configured with <varname>Restart=</varname> (see
+          <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
+          are not covered: when the main process exits, the stop logic runs before the decision whether to
+          restart the service is made, and no restart job is queued at that point, hence
+          <literal>restart</literal> is not reported in that case. It is set to
+          <literal>switch-root</literal>, <literal>exit</literal>, <literal>soft-reboot</literal>,
+          <literal>kexec</literal>, <literal>reboot</literal>, <literal>halt</literal> or
+          <literal>poweroff</literal> if a start job is queued for the
+          <filename>initrd-switch-root.target</filename>, <filename>exit.target</filename>,
+          <filename>soft-reboot.target</filename>, <filename>kexec.target</filename>,
+          <filename>reboot.target</filename>, <filename>halt.target</filename> or
+          <filename>poweroff.target</filename> unit, respectively, i.e. if the system is about to transition
+          from the initrd into the host, or if the service manager or the system is going down. If multiple
+          of these conditions apply, the most "destructive" one is used, in the order listed here (i.e.
+          <literal>poweroff</literal> takes precedence over all others, and any of the other values over
+          <literal>restart</literal>). If none applies the variable is not set.</para>
+
+          <para>The same information is also passed to the processes of the unit along with
+          <constant>SIGTERM</constant>, if that is the signal configured with <varname>KillSignal=</varname>
+          or <varname>RestartKillSignal=</varname> (which is the default), see
+          <citerefentry><refentrytitle>systemd.kill</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+          for details.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+        </varlistentry>
+
         <varlistentry>
           <term><varname>$MONITOR_SERVICE_RESULT</varname></term>
           <term><varname>$MONITOR_EXIT_CODE</varname></term>

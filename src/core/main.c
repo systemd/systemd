@@ -2173,12 +2173,16 @@ static void finish_remaining_processes(ManagerObjective objective) {
         /* Kill all remaining processes from the initrd, but don't wait for them, so that we can handle the
          * SIGCHLD for them after deserializing. */
         if (IN_SET(objective, MANAGER_SWITCH_ROOT, MANAGER_SOFT_REBOOT))
-                broadcast_signal(SIGTERM, /* wait_for_exit= */ false, /* send_sighup= */ true, arg_defaults.timeout_stop_usec);
+                broadcast_signal(SIGTERM,
+                                 objective == MANAGER_SWITCH_ROOT ? STOP_MOTIVATION_FINAL_SWITCH_ROOT : STOP_MOTIVATION_FINAL_SOFT_REBOOT,
+                                 /* wait_for_exit= */ false,
+                                 /* send_sighup= */ true,
+                                 arg_defaults.timeout_stop_usec);
 
         /* On soft reboot really make sure nothing is left. Note that this will skip cgroups
          * of units that were configured with SurviveFinalKillSignal=yes. */
         if (objective == MANAGER_SOFT_REBOOT)
-                broadcast_signal(SIGKILL, /* wait_for_exit= */ false, /* send_sighup= */ false, arg_defaults.timeout_stop_usec);
+                broadcast_signal(SIGKILL, _STOP_MOTIVATION_INVALID, /* wait_for_exit= */ false, /* send_sighup= */ false, arg_defaults.timeout_stop_usec);
 }
 
 static void reduce_vt(ManagerObjective objective) {

@@ -232,7 +232,7 @@ static int wait_for_children(Set *pids, sigset_t *mask, usec_t timeout) {
         }
 }
 
-static int killall(int sig, Set *pids, bool send_sighup) {
+static int killall(int sig, StopMotivation motivation, Set *pids, bool send_sighup) {
         _cleanup_closedir_ DIR *dir = NULL;
         int n_killed = 0, r;
 
@@ -262,7 +262,9 @@ static int killall(int sig, Set *pids, bool send_sighup) {
                         log_notice("Sending SIGKILL to PID "PID_FMT" (%s).", pidref.pid, strna(s));
                 }
 
-                r = pidref_kill(&pidref, sig);
+                /* Enqueue the motivation with SIGTERM, like the service manager does when stopping units */
+                r = pidref_kill_full(&pidref, sig,
+                                     sig == SIGTERM ? stop_motivation_to_sigqueue_value(motivation) : 0);
                 if (r < 0) {
                         if (r != -ESRCH)
                                 log_warning_errno(r, "Could not kill " PID_FMT ", ignoring: %m", pidref.pid);
@@ -291,7 +293,7 @@ static int killall(int sig, Set *pids, bool send_sighup) {
         return n_killed;
 }
 
-int broadcast_signal(int sig, bool wait_for_exit, bool send_sighup, usec_t timeout) {
+int broadcast_signal(int sig, StopMotivation motivation, bool wait_for_exit, bool send_sighup, usec_t timeout) {
         int n_children_left;
         sigset_t mask, oldmask;
         _cleanup_set_free_ Set *pids = NULL;
@@ -312,7 +314,7 @@ int broadcast_signal(int sig, bool wait_for_exit, bool send_sighup, usec_t timeo
         if (kill(-1, SIGSTOP) < 0 && errno != ESRCH)
                 log_warning_errno(errno, "kill(-1, SIGSTOP) failed: %m");
 
-        n_children_left = killall(sig, pids, send_sighup);
+        n_children_left = killall(sig, motivation, pids, send_sighup);
 
         if (kill(-1, SIGCONT) < 0 && errno != ESRCH)
                 log_warning_errno(errno, "kill(-1, SIGCONT) failed: %m");

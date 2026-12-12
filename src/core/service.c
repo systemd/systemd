@@ -2205,7 +2205,7 @@ static int service_spawn_internal(
         if (r < 0)
                 return r;
 
-        our_env = new0(char*, 16);
+        our_env = new0(char*, 17);
         if (!our_env)
                 return -ENOMEM;
 
@@ -2294,6 +2294,11 @@ static int service_spawn_internal(
         if (FLAGS_SET(exec_params.flags, EXEC_SETENV_RESULT)) {
                 env_source = s;
                 monitor_prefix = "";
+
+                StopMotivation motivation = unit_stop_motivation(UNIT(s));
+                if (motivation >= 0 &&
+                    asprintf(our_env + n_env++, "STOP_MOTIVATION=%s", stop_motivation_to_string(motivation)) < 0)
+                        return -ENOMEM;
         } else if (FLAGS_SET(exec_params.flags, EXEC_SETENV_MONITOR_RESULT)) {
                 env_source = service_get_triggering_service(s);
                 monitor_prefix = "MONITOR_";
