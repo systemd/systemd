@@ -184,7 +184,49 @@ typedef struct {
         bool netboot;         /* Whether we have been booted from the network */
         int64_t console_mode;
         int64_t console_mode_efivar;
+        uint8_t menu_fg, menu_bg; /* EFI console colors for the menu, from menu-foreground/menu-background */
 } Config;
+
+static int efi_color_from_string(const char *name, uint8_t *ret) {
+        static const char *const color_names[] = {
+                [EFI_BLACK]        = "black",
+                [EFI_BLUE]         = "blue",
+                [EFI_GREEN]        = "green",
+                [EFI_CYAN]         = "cyan",
+                [EFI_RED]          = "red",
+                [EFI_MAGENTA]      = "magenta",
+                [EFI_BROWN]        = "brown",
+                [EFI_LIGHTGRAY]    = "lightgray",
+                [EFI_DARKGRAY]     = "darkgray",
+                [EFI_LIGHTBLUE]    = "lightblue",
+                [EFI_LIGHTGREEN]   = "lightgreen",
+                [EFI_LIGHTCYAN]    = "lightcyan",
+                [EFI_LIGHTRED]     = "lightred",
+                [EFI_LIGHTMAGENTA] = "lightmagenta",
+                [EFI_YELLOW]       = "yellow",
+                [EFI_WHITE]        = "white",
+        };
+
+        assert(name);
+        assert(ret);
+
+        for (size_t i = 0; i < ELEMENTSOF(color_names); i++)
+                if (color_names[i] && streq8(name, color_names[i])) {
+                        *ret = (uint8_t) i;
+                        return 0;
+                }
+
+        return -EINVAL;
+}
+
+static size_t menu_attr(const Config *config) {
+        assert(config);
+        return EFI_TEXT_ATTR(config->menu_fg, config->menu_bg);
+}
+
+static size_t menu_highlight_attr(const Config *config) {
+        return EFI_TEXT_ATTR_SWAP(menu_attr(config));
+}
 
 /* These values have been chosen so that the transitions the user sees could employ unsigned over-/underflow
  * like this:
@@ -323,7 +365,7 @@ static void print_status(Config *config, char16_t *loaded_image_path) {
 
         assert(config);
 
-        clear_screen(COLOR_NORMAL);
+        clear_screen(menu_attr(config));
         console_query_mode(&x_max, &y_max);
         query_screen_resolution(&screen_width, &screen_height);
 
@@ -560,7 +602,7 @@ static bool menu_run(
         err = console_set_mode(config->console_mode_efivar != CONSOLE_MODE_KEEP ?
                                config->console_mode_efivar : config->console_mode);
         if (err != EFI_SUCCESS) {
-                clear_screen(COLOR_NORMAL);
+                clear_screen(menu_attr(config));
                 log_error_status(err, "Error switching console mode: %m");
         }
 
@@ -651,7 +693,7 @@ static bool menu_run(
                 }
 
                 if (clear) {
-                        clear_screen(COLOR_NORMAL);
+                        clear_screen(menu_attr(config));
                         clear = false;
                         refresh = true;
                 }
@@ -659,27 +701,27 @@ static bool menu_run(
                 if (refresh) {
                         for (size_t i = idx_first; i <= idx_last && i < config->n_entries; i++) {
                                 print_at(x_start, y_start + i - idx_first,
-                                         i == idx_highlight ? COLOR_HIGHLIGHT : COLOR_ENTRY,
+                                         i == idx_highlight ? menu_highlight_attr(config) : menu_attr(config),
                                          lines[i]);
                                 if (i == config->idx_default_efivar)
                                         print_at(x_start,
                                                  y_start + i - idx_first,
-                                                 i == idx_highlight ? COLOR_HIGHLIGHT : COLOR_ENTRY,
+                                                 i == idx_highlight ? menu_highlight_attr(config) : menu_attr(config),
                                                  unicode_supported() ? u" ►" : u"=>");
                         }
                         refresh = false;
                 } else if (highlight) {
-                        print_at(x_start, y_start + idx_highlight_prev - idx_first, COLOR_ENTRY, lines[idx_highlight_prev]);
-                        print_at(x_start, y_start + idx_highlight - idx_first, COLOR_HIGHLIGHT, lines[idx_highlight]);
+                        print_at(x_start, y_start + idx_highlight_prev - idx_first, menu_attr(config), lines[idx_highlight_prev]);
+                        print_at(x_start, y_start + idx_highlight - idx_first, menu_highlight_attr(config), lines[idx_highlight]);
                         if (idx_highlight_prev == config->idx_default_efivar)
                                 print_at(x_start,
                                          y_start + idx_highlight_prev - idx_first,
-                                         COLOR_ENTRY,
+                                         menu_attr(config),
                                          unicode_supported() ? u" ►" : u"=>");
                         if (idx_highlight == config->idx_default_efivar)
                                 print_at(x_start,
                                          y_start + idx_highlight - idx_first,
-                                         COLOR_HIGHLIGHT,
+                                         menu_highlight_attr(config),
                                          unicode_supported() ? u" ►" : u"=>");
                         highlight = false;
                 }
@@ -697,16 +739,16 @@ static bool menu_run(
                         size_t len = strnlen16(status, x_max - 1);
                         size_t x = (x_max - len) / 2;
                         status[len] = '\0';
-                        print_at(0, y_status, COLOR_NORMAL, clearline + x_max - x);
+                        print_at(0, y_status, menu_attr(config), clearline + x_max - x);
                         ST->ConOut->OutputString(ST->ConOut, status);
                         ST->ConOut->OutputString(ST->ConOut, clearline + 1 + x + len);
 
                         len = MIN(MAX(len, line_width) + 2 * entry_padding, x_max);
                         x = (x_max - len) / 2;
-                        print_at(x, y_status - 1, COLOR_NORMAL, separator + x_max - len);
+                        print_at(x, y_status - 1, menu_attr(config), separator + x_max - len);
                 } else {
-                        print_at(0, y_status - 1, COLOR_NORMAL, clearline);
-                        print_at(0, y_status, COLOR_NORMAL, clearline + 1); /* See comment above. */
+                        print_at(0, y_status - 1, menu_attr(config), clearline);
+                        print_at(0, y_status, menu_attr(config), clearline + 1); /* See comment above. */
                 }
 
                 /* Beep several times so that the selected entry can be distinguished. */
@@ -1053,7 +1095,7 @@ static bool menu_run(
         }
 
         *chosen_entry = config->entries[idx_highlight];
-        clear_screen(COLOR_NORMAL);
+        clear_screen(menu_attr(config));
         return action == ACTION_RUN;
 }
 
@@ -1257,6 +1299,18 @@ static void config_defaults_load_from_file(Config *config, char *content) {
                 } else if (streq8(key, "log-level")) {
                         if (log_set_max_level_from_string(value) < 0)
                                 log_warning("Error parsing 'log-level' config option, ignoring: %s", value);
+                } else if (streq8(key, "menu-foreground")) {
+                        uint8_t c;
+                        if (efi_color_from_string(value, &c) < 0)
+                                log_warning("Error parsing 'menu-foreground' config option, ignoring: %s", value);
+                        else
+                                config->menu_fg = c;
+                } else if (streq8(key, "menu-background")) {
+                        uint8_t c;
+                        if (efi_color_from_string(value, &c) < 0)
+                                log_warning("Error parsing 'menu-background' config option, ignoring: %s", value);
+                        else
+                                config->menu_bg = c;
                 }
 }
 
@@ -1656,6 +1710,8 @@ static void config_load_defaults(Config *config, EFI_FILE *root_dir) {
                 .idx_default_efivar = IDX_INVALID,
                 .console_mode = CONSOLE_MODE_KEEP,
                 .console_mode_efivar = CONSOLE_MODE_KEEP,
+                .menu_fg = COLOR_NORMAL & 0xF,
+                .menu_bg = (COLOR_NORMAL >> 4) & 0xF,
                 .timeout_sec_config = TIMEOUT_UNSET,
                 .timeout_sec_efivar = TIMEOUT_UNSET,
                 .timeout_sec_smbios = TIMEOUT_UNSET,

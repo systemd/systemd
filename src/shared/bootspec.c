@@ -670,7 +670,8 @@ int boot_loader_read_conf(BootConfig *config, FILE *file, const char *path) {
                                     "auto-poweroff", "auto-reboot", "beep",
                                     "reboot-for-bitlocker", /* obsolete no-op, dropped in v263 */
                                     "reboot-on-error", "secure-boot-enroll", "secure-boot-enroll-action",
-                                    "secure-boot-enroll-timeout-sec", "console-mode", "log-level"))
+                                    "secure-boot-enroll-timeout-sec", "console-mode", "log-level",
+                                    "menu-foreground", "menu-background"))
                         r = 0; /* we don't parse these in userspace, but they are OK */
                 else {
                         log_syntax(NULL, LOG_WARNING, path, line, 0, "Unknown line '%s', ignoring.", field);
