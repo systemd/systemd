@@ -335,14 +335,12 @@ static int parse_env_file_push(
 
                 if (streq(key, k)) {
                         r = free_and_strdup(v, value);
-                        if (r < 0)
-                                return r;
                         break;
                 }
         }
 
         va_end(aq);
-        return 0;
+        return r < 0 ? r : 0;
 }
 
 int parse_env_filev(
