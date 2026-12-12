@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include <sys/stat.h>
+
 #include "sd-json.h"
 
 #include "dirent-util.h"
@@ -96,6 +98,16 @@ typedef enum ManifestHash {
 /* The digest size of the largest hash algorithm we support (i.e. SHA512) */
 #define MANIFEST_HASH_SIZE_MAX 64U
 
+/* An entry to list in the top-level directory of a UAPI.16 manifest as if it existed in the tree, unless
+ * the tree has an entry of the same name itself. Useful when the manifest is generated from a staging
+ * directory a file system is created from, and the mkfs tool adds entries of its own (e.g. lost+found/ on
+ * ext4). The statx data describes the entry: only the fields set in stx_mask are recorded, STATX_TYPE is
+ * required. */
+typedef struct ManifestSynthetic {
+        const char *name;
+        struct statx stat;
+} ManifestSynthetic;
+
 typedef struct ManifestContext {
         ManifestFormat format;
         ManifestField fields;
@@ -146,6 +158,12 @@ typedef struct ManifestContext {
         /* When verifying, the maximum deviation of timestamps (currently only the modification time) from
          * the manifest we accept */
         nsec_t timestamp_accuracy_nsec;
+
+        /* UAPI.16 generation only: entries to synthesize in the top-level directory, see above. Not owned,
+         * sorted by name in strcmp() order. */
+        const ManifestSynthetic *synthetic;
+        size_t n_synthetic;
+        size_t synthetic_next; /* Index of the next synthetic entry to process */
 
         /* Signing (generation) and signature verification (verification), UAPI.16 only */
         X509 *certificate;                        /* Not owned. Used for signing */
