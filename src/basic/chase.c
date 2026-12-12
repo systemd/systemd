@@ -785,7 +785,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (FLAGS_SET(flags, CHASE_PROHIBIT_SYMLINKS))
                                 return log_prohibited_symlink(child, flags);
 
-                        r = readlinkat_malloc(fd, first, &destination);
+                        r = readlinkat_malloc(child, "", &destination);
                         if (r < 0)
                                 return r;
                         if (isempty(destination))
@@ -805,14 +805,6 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 if (r < 0)
                                         return r;
 
-                                if (FLAGS_SET(flags, CHASE_SAFE)) {
-                                        r = statx_unsafe_transition(&stx_child, &stx);
-                                        if (r < 0)
-                                                return r;
-                                        if (r > 0)
-                                                return log_unsafe_transition(child, fd, path, flags);
-                                }
-
                                 r = chase_verify_mode(fd, &stx, path, flags);
                                 if (r < 0)
                                         return r;
@@ -823,6 +815,16 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 r = free_and_strdup(&done, need_absolute ? "/" : NULL);
                                 if (r < 0)
                                         return r;
+                        }
+
+                        /* An absolute destination starts at the root directory, a relative one at the
+                         * symlink's directory. Either way, check the symlink against that directory. */
+                        if (FLAGS_SET(flags, CHASE_SAFE)) {
+                                r = statx_unsafe_transition(&stx_child, &stx);
+                                if (r < 0)
+                                        return r;
+                                if (r > 0)
+                                        return log_unsafe_transition(child, fd, path, flags);
                         }
 
                         /* Prefix what's left to do with what we just read, and start the loop again, but
