@@ -3624,7 +3624,7 @@ int config_parse_io_uring_filter(
                 void *data,
                 void *userdata) {
 
-        ExecContext *c = ASSERT_PTR(data);
+        IOUringFilterContext *c = ASSERT_PTR(data);
         bool invert = false;
         int r;
 
@@ -3633,8 +3633,8 @@ int config_parse_io_uring_filter(
         assert(rvalue);
 
         if (isempty(rvalue)) {
-                c->io_uring_filter = set_free(c->io_uring_filter);
-                c->io_uring_filter_allow_list = false;
+                c->filter = set_free(c->filter);
+                c->allow_list = false;
                 return 0;
         }
 
@@ -3643,12 +3643,12 @@ int config_parse_io_uring_filter(
                 rvalue++;
         }
 
-        if (!c->io_uring_filter) {
-                c->io_uring_filter = set_new(/* hash_ops= */ NULL);
-                if (!c->io_uring_filter)
+        if (!c->filter) {
+                c->filter = set_new(/* hash_ops= */ NULL);
+                if (!c->filter)
                         return log_oom();
 
-                c->io_uring_filter_allow_list = !invert;
+                c->allow_list = !invert;
         }
 
         for (const char *p = rvalue;;) {
@@ -3673,12 +3673,12 @@ int config_parse_io_uring_filter(
                 }
 
                 /* An assignment of the other list type removes the listed operations from the list. */
-                if (invert != c->io_uring_filter_allow_list) {
-                        r = set_put(c->io_uring_filter, INT_TO_PTR(op + 1));
+                if (invert != c->allow_list) {
+                        r = set_put(c->filter, INT_TO_PTR(op + 1));
                         if (r < 0)
                                 return log_oom();
                 } else
-                        set_remove(c->io_uring_filter, INT_TO_PTR(op + 1));
+                        set_remove(c->filter, INT_TO_PTR(op + 1));
         }
 }
 

@@ -9,6 +9,7 @@
 #include "core-forward.h"
 #include "cpu-set-util.h"
 #include "exec-util.h"
+#include "io-uring-filter.h"
 #include "list.h"
 #include "log-context.h"
 #include "namespace.h"
@@ -380,8 +381,7 @@ typedef struct ExecContext {
         bool address_families_allow_list:1;
         Set *address_families;
 
-        bool io_uring_filter_allow_list:1;
-        Set *io_uring_filter; /* io_uring opcodes plus one */
+        IOUringFilterContext io_uring_context;
 
         char *user_namespace_path;
         char *network_namespace_path;

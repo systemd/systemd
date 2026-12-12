@@ -350,7 +350,7 @@ static int property_get_io_uring_filter(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(reply, "b", c->io_uring_filter_allow_list);
+        r = sd_bus_message_append(reply, "b", c->io_uring_context.allow_list);
         if (r < 0)
                 return r;
 
@@ -2512,31 +2512,31 @@ int bus_exec_context_set_transient_property(
                         _cleanup_free_ char *joined = NULL;
 
                         if (strv_isempty(l)) {
-                                c->io_uring_filter_allow_list = false;
-                                c->io_uring_filter = set_free(c->io_uring_filter);
+                                c->io_uring_context.allow_list = false;
+                                c->io_uring_context.filter = set_free(c->io_uring_context.filter);
 
                                 unit_write_setting(u, flags, name, "IOUringFilter=");
                                 return 1;
                         }
 
-                        if (!c->io_uring_filter) {
-                                c->io_uring_filter = set_new(/* hash_ops= */ NULL);
-                                if (!c->io_uring_filter)
+                        if (!c->io_uring_context.filter) {
+                                c->io_uring_context.filter = set_new(/* hash_ops= */ NULL);
+                                if (!c->io_uring_context.filter)
                                         return -ENOMEM;
 
-                                c->io_uring_filter_allow_list = allow_list;
+                                c->io_uring_context.allow_list = allow_list;
                         }
 
                         STRV_FOREACH(s, l) {
                                 int op = io_uring_op_from_string(*s);
                                 assert(op >= 0);
 
-                                if (allow_list == c->io_uring_filter_allow_list) {
-                                        r = set_put(c->io_uring_filter, INT_TO_PTR(op + 1));
+                                if (allow_list == c->io_uring_context.allow_list) {
+                                        r = set_put(c->io_uring_context.filter, INT_TO_PTR(op + 1));
                                         if (r < 0)
                                                 return r;
                                 } else
-                                        set_remove(c->io_uring_filter, INT_TO_PTR(op + 1));
+                                        set_remove(c->io_uring_context.filter, INT_TO_PTR(op + 1));
                         }
 
                         joined = strv_join(l, " ");

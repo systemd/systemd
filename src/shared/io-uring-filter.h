@@ -13,3 +13,8 @@ int io_uring_bpf_filter_supported(void);
 int io_uring_restrict_ops(Set *ops, bool allow_list);
 int io_uring_restrict_address_families(Set *address_families, bool allow_list);
 int io_uring_restrict_suid_sgid(void);
+
+typedef struct IOUringFilterContext {
+        bool allow_list;
+        Set *filter; /* io_uring opcodes plus one */
+} IOUringFilterContext;

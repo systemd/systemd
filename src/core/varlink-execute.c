@@ -457,7 +457,7 @@ static int io_uring_filter_build_json(sd_json_variant **ret, const char *name, v
 
         return sd_json_buildo(
                         ret,
-                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->io_uring_filter_allow_list),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->io_uring_context.allow_list),
                         SD_JSON_BUILD_PAIR_STRV("operations", l));
 }
 
@@ -1453,8 +1453,8 @@ static int apply_exec_io_uring_filter(Unit *u, ExecContext *c, TransientExecCont
         if (!p->io_uring_filter_set)
                 return 0;
 
-        c->io_uring_filter = set_free(c->io_uring_filter);
-        c->io_uring_filter_allow_list = false;
+        c->io_uring_context.filter = set_free(c->io_uring_context.filter);
+        c->io_uring_context.allow_list = false;
 
         /* Like in unit files and on D-Bus, an empty list resets the setting. */
         if (strv_isempty(p->io_uring_filter)) {
@@ -1462,13 +1462,13 @@ static int apply_exec_io_uring_filter(Unit *u, ExecContext *c, TransientExecCont
                 return 0;
         }
 
-        c->io_uring_filter_allow_list = p->io_uring_filter_allow_list;
+        c->io_uring_context.allow_list = p->io_uring_filter_allow_list;
 
         STRV_FOREACH(s, p->io_uring_filter) {
                 int op = io_uring_op_from_string(*s);
                 assert(op >= 0);
 
-                r = set_ensure_put(&c->io_uring_filter, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
+                r = set_ensure_put(&c->io_uring_context.filter, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
                 if (r < 0)
                         return r;
         }

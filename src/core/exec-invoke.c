@@ -1986,7 +1986,7 @@ static int apply_io_uring_filter(const ExecContext *c, const ExecParameters *p) 
                 return 0;
 
         if (check_io_uring_bpf_filters(c, p, "IOUringFilter="))
-                return io_uring_restrict_ops(c->io_uring_filter, c->io_uring_filter_allow_list);
+                return io_uring_restrict_ops(c->io_uring_context.filter, c->io_uring_context.allow_list);
 
         if (syscall_filter_denies_io_uring(c))
                 return 0;

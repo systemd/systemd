@@ -765,7 +765,7 @@ void exec_context_done(ExecContext *c) {
         c->syscall_archs = set_free(c->syscall_archs);
         c->syscall_filter_context.log = hashmap_free(c->syscall_filter_context.log);
         c->address_families = set_free(c->address_families);
-        c->io_uring_filter = set_free(c->io_uring_filter);
+        c->io_uring_context.filter = set_free(c->io_uring_context.filter);
 
         FOREACH_ARRAY(d, c->directories, _EXEC_DIRECTORY_TYPE_MAX)
                 exec_directory_done(d);
@@ -1688,7 +1688,7 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                 _cleanup_free_ char *joined = strv_join(l, " ");
 
                 fprintf(f, "%sIOUringFilter: %s%s\n",
-                        prefix, c->io_uring_filter_allow_list ? "" : "~", strnull(joined));
+                        prefix, c->io_uring_context.allow_list ? "" : "~", strnull(joined));
         }
 
         if (c->user_namespace_path)
@@ -2148,7 +2148,7 @@ char** exec_context_get_io_uring_filter(const ExecContext *c) {
 
         assert(c);
 
-        SET_FOREACH(op, c->io_uring_filter) {
+        SET_FOREACH(op, c->io_uring_context.filter) {
                 const char *name;
 
                 name = io_uring_op_to_string(PTR_TO_INT(op) - 1);
@@ -2216,8 +2216,8 @@ bool exec_context_restrict_filesystems_set(const ExecContext *c) {
 bool exec_context_io_uring_filter_set(const ExecContext *c) {
         assert(c);
 
-        return c->io_uring_filter_allow_list ||
-                !set_isempty(c->io_uring_filter);
+        return c->io_uring_context.allow_list ||
+                !set_isempty(c->io_uring_context.filter);
 }
 
 bool exec_context_with_separate_rootfs(const ExecContext *c) {

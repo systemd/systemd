@@ -720,9 +720,9 @@ static void check_io_uring_filter(ExecContext *c, const char *rvalue, bool allow
 
         ASSERT_OK(config_parse_io_uring_filter(/* unit= */ NULL, "fake", 1, "section", 1,
                                                "IOUringFilter", /* ltype= */ 0, rvalue,
-                                               c, /* userdata= */ NULL));
+                                               &c->io_uring_context, /* userdata= */ NULL));
 
-        ASSERT_EQ((bool) c->io_uring_filter_allow_list, allow_list);
+        ASSERT_EQ((bool) c->io_uring_context.allow_list, allow_list);
         l = ASSERT_NOT_NULL(exec_context_get_io_uring_filter(c));
         joined = ASSERT_NOT_NULL(strv_join(l, " "));
         ASSERT_STREQ(joined, expected);
@@ -741,7 +741,7 @@ TEST(config_parse_io_uring_filter) {
         check_io_uring_filter(&c, "socket", /* allow_list= */ false, "uring_cmd");
         check_io_uring_filter(&c, "~send_zc", /* allow_list= */ false, "send_zc uring_cmd");
 
-        c.io_uring_filter = set_free(c.io_uring_filter);
+        c.io_uring_context.filter = set_free(c.io_uring_context.filter);
 }
 
 TEST(config_parse_rlimit) {
