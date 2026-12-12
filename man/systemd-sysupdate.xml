@@ -113,7 +113,9 @@
         shows a summarizing table with the discovered versions and their properties, including whether
         there's a newer candidate version to update to. If a version argument is specified, shows details
         about the specific version, including the individual files that need to be transferred to acquire the
-        version.</para>
+        version. In JSON output, the <literal>current+pending</literal> property indicates that the current
+        version has been acquired (downloaded) but is pending installation; it does not indicate that an
+        installed version is waiting for a reboot.</para>
 
         <para>If no command is explicitly specified this command is implied.</para>
 

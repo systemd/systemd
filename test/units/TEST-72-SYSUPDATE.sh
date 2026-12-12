@@ -12,6 +12,7 @@ VARLINK_SOCKET=/run/systemd/io.systemd.SysUpdate
 SECTOR_SIZES=(512 4096)
 WORKDIR="$(mktemp -d /var/tmp/test-72-XXXXXX)"
 CONFIGDIR="/run/sysupdate.d"
+OS_RELEASE_TEST_DROPIN="/run/systemd/system/systemd-sysupdate@.service.d/90-test-os-release.conf"
 BACKING_FILE="$WORKDIR/joined.raw"
 export SYSTEMD_ESP_PATH="$WORKDIR/esp"
 export SYSTEMD_XBOOTLDR_PATH="$WORKDIR/xbootldr"
@@ -67,6 +68,9 @@ RPTEST_GPGHOME=
 
 at_exit() {
     set +e
+
+    rm -f "$OS_RELEASE_TEST_DROPIN"
+    systemctl daemon-reload
 
     systemctl stop test-sysupdate-notify-recorder.socket
     systemctl stop test-72-http-a.service test-72-http-b.service
@@ -207,6 +211,7 @@ update_now() {
     local update_type="${1:?}"
     local client="${2:?}"
     local checks="${3:-}"
+    local pending_version="${4:-}"
 
     # Update to newest version. First there should be an update ready, then we
     # do the update, and then there should not be any ready anymore
@@ -225,9 +230,15 @@ update_now() {
         "$SYSUPDATE" --verify=no update
     elif [[ "$update_type" == "split-offline" ]]; then
         "$SYSUPDATE" --verify=no acquire
+        if [[ -n "$pending_version" ]]; then
+            check_acquired_current_pending "$pending_version" "$client"
+        fi
         "$SYSUPDATE" --verify=no update --offline
     elif [[ "$update_type" == "split" ]]; then
         "$SYSUPDATE" --verify=no acquire
+        if [[ -n "$pending_version" ]]; then
+            check_acquired_current_pending "$pending_version" "$client"
+        fi
         "$SYSUPDATE" --verify=no update
     elif [[ "$update_type" == "updatectl" ]]; then
         if [[ -x "$UPDATECTL" ]]; then
@@ -243,6 +254,23 @@ update_now() {
 
     if [[ "$checks" != "no-checks" ]]; then
         check_no_new_update_available "$client"
+    fi
+}
+
+check_acquired_current_pending() {
+    local version="${1:?}"
+    local client="${2:?}"
+
+    "$SYSUPDATE" --verify=no --offline list "$version" | grep -F 'State: current+pending' >/dev/null
+    "$SYSUPDATE" --verify=no --offline --json=short list |
+        jq -e --arg version "$version" '."current+pending" == $version and (has("current") | not)' >/dev/null
+
+    if [[ "$client" == "varlink" ]]; then
+        varlinkctl call "$VARLINK_SOCKET" io.systemd.SysUpdate.ListTargets |
+            jq -e --arg version "$version" \
+                '.targets[] | select(.id.class == "host") |
+                 .currentVersion == $version and .currentVersionIsPending and
+                 (.currentVersionIsPendingReboot | not)' >/dev/null
     fi
 }
 
@@ -291,6 +319,35 @@ verify_object_fields() {
        "${updatectl_output}" != *"Missing object field"* &&
        "${updatectl_output}" != *"Failed to dispatch JSON"* &&
        "${updatectl_output}" != *"Failed to parse JSON"* ]]
+}
+
+check_current_version_state() {
+    local image_version="${1:?}"
+    local expected="${2:?}"
+    local current_version="${3:?}"
+
+    # Override os-release only inside the socket-activated service's mount namespace.
+    # This lets us test the host comparison without changing the test machine's os-release.
+    printf 'IMAGE_VERSION=%s\n' "$image_version" >"$WORKDIR/os-release"
+    cat >"$OS_RELEASE_TEST_DROPIN" <<EOF
+[Service]
+BindReadOnlyPaths=$WORKDIR/os-release:/etc/os-release
+EOF
+    systemctl daemon-reload
+
+    varlinkctl call "$VARLINK_SOCKET" io.systemd.SysUpdate.ListTargets |
+        jq -e --arg current "$current_version" --argjson expected "$expected" \
+            '.targets[] | select(.id.class == "host") | .currentVersion == $current and
+             (.currentVersionIsPending | not) and .currentVersionIsPendingReboot == $expected' \
+            >/dev/null
+
+    systemd-run --quiet --pipe --wait -E SYSTEMD_ESP_PATH -E SYSTEMD_XBOOTLDR_PATH \
+        --property="BindReadOnlyPaths=$WORKDIR/os-release:/etc/os-release" \
+        "$SYSUPDATE" --verify=no --offline --json=short list |
+        jq -e --arg current "$current_version" '.current == $current and (has("current+pending") | not)' >/dev/null
+
+    rm -f "$OS_RELEASE_TEST_DROPIN"
+    systemctl daemon-reload
 }
 
 for sector_size in "${SECTOR_SIZES[@]}"; do
@@ -574,7 +631,7 @@ EOF
     mkdir "$CONFIGDIR/optional.feature.d"
     echo -e "[Feature]\nEnabled=true" > "$CONFIGDIR/optional.feature.d/enable.conf"
     "$SYSUPDATE" --offline list v5 | grep "incomplete" >/dev/null
-    update_now "$update_type" "$client"
+    update_now "$update_type" "$client" "" v5
     "$SYSUPDATE" --offline list v5 | grep -v "incomplete" >/dev/null
     verify_version "$blockdev" "$sector_size" v3 1
     verify_version_current "$blockdev" "$sector_size" v5 2
@@ -712,6 +769,9 @@ EOF
     new_version "$sector_size" v9 "corrupt-checksum"
     (! update_now "$update_type" "$client")
     "$SYSUPDATE" --offline list v9 | grep "partial" >/dev/null
+    if [[ "$client" == "varlink" ]]; then
+        check_current_version_state v8 false v9
+    fi
     verify_version_current "$blockdev" "$sector_size" v8 1
     # don’t verify the other part of the block device as it’s in an indeterminate state
     (! update_now "$update_type" "$client" "no-checks") |& tee "$WORKDIR"/update_now-9
@@ -747,6 +807,11 @@ EOF
     [[ $(jq -cr '.allVersions' <<<"$host") == '["v9","v8","v7","v6"]' ]]
     [[ $(jq -cr '.currentVersion' <<<"$host") == 'v9' ]]
     [[ $(jq -cr '.appStream' <<<"$host") == '["https://example.com/appstream/main.xml","https://example.com/appstream/second.xml","https://example.com/appstream/fourth.xml"]' ]]
+
+    if [[ "$client" == "varlink" ]]; then
+        check_current_version_state v8 true v9
+        check_current_version_state v9 false v9
+    fi
 
     # Cleanup
     [[ -b "$blockdev" ]] && losetup --detach "$blockdev"
