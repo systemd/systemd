@@ -14,6 +14,7 @@
 #include "dns-rr.h"
 #include "dns-type.h"
 #include "errno-util.h"
+#include "event-util.h"
 #include "fd-util.h"
 #include "hostname-util.h"
 #include "json-util.h"
@@ -162,6 +163,12 @@ DnsScope* dns_scope_free(DnsScope *s) {
         sd_event_source_disable_unref(s->announce_event_source);
 
         sd_event_source_disable_unref(s->mdns_goodbye_event_source);
+
+        /* Pending retransmissions are lost with the scope, but the first transmission went out. */
+        if (!dns_answer_isempty(s->pending_withdrawals))
+                log_debug("Scope freed, dropping the retransmission of %zu withdrawn mDNS record(s).",
+                          dns_answer_size(s->pending_withdrawals));
+        dns_answer_unref(s->pending_withdrawals);
 
         dns_cache_flush(&s->cache);
         dns_zone_flush(&s->zone);
@@ -1358,6 +1365,11 @@ void dns_scope_check_conflicts(DnsScope *scope, DnsPacket *p) {
         if (!IN_SET(p->protocol, DNS_PROTOCOL_LLMNR, DNS_PROTOCOL_MDNS))
                 return;
 
+        /* Not during the shutdown grace second: a re-verification would hardly finish before we exit, and a
+         * conflict it lost would change nothing then. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return;
+
         if (DNS_PACKET_RRCOUNT(p) <= 0)
                 return;
 
@@ -1488,6 +1500,16 @@ bool dns_scope_name_wants_search_domain(DnsScope *s, const char *name) {
         return true;
 }
 
+/* Whether the daemon is stopping: from the shutdown goodbyes on, nothing may publish this scope's records
+ * again (probes already under way still finish). Never true for LLMNR scopes: their records are not
+ * withdrawn. */
+bool dns_scope_mdns_shutting_down(const DnsScope *scope) {
+        assert(scope);
+        assert(scope->manager);
+
+        return scope->protocol == DNS_PROTOCOL_MDNS && scope->manager->mdns_shutting_down;
+}
+
 bool dns_scope_network_good(DnsScope *s) {
         /* Checks whether the network is in good state for lookups on this scope. For mDNS/LLMNR/Classic DNS scopes
          * bound to links this is easy, as they don't even exist if the link isn't in a suitable state. For the global
@@ -1501,6 +1523,14 @@ bool dns_scope_network_good(DnsScope *s) {
                 return true;
 
         return manager_routable(s->manager);
+}
+
+DnsScope* dns_scope_first_mdns(DnsScope *s) {
+        LIST_FOREACH(scopes, i, s)
+                if (i->protocol == DNS_PROTOCOL_MDNS)
+                        return i;
+
+        return NULL;
 }
 
 int dns_scope_ifindex(DnsScope *s) {
@@ -1582,20 +1612,188 @@ static int dns_scope_emit_announcement(DnsScope *scope, DnsAnswer *answer) {
         return ret;
 }
 
-int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer) {
+/* RFC 6762 section 10.2: the cache-flush bit is for unique records only. DNS-SD PTRs are shared,
+ * and flushing them would also evict other publishers' records from peer caches. */
+static DnsAnswerFlags dns_scope_announce_flags(const DnsResourceKey *key, bool goodbye) {
+        DnsAnswerFlags flags = dns_resource_key_is_dnssd_ptr(key) ? 0 : DNS_ANSWER_CACHE_FLUSH;
+
+        return goodbye ? (flags | DNS_ANSWER_GOODBYE) : flags;
+}
+
+bool dns_scope_rr_is_host_record(const DnsScope *scope, const DnsResourceRecord *rr) {
         assert(scope);
-        assert(answer);
+        assert(scope->link);
+        assert(rr);
 
-        /* Sends an unsolicited response withdrawing the specified RRs, which are expected to be flagged as
-         * goodbye (TTL 0), without touching anything else published in the zone. */
+        /* Only address records and their reverse-mapping PTRs can be host records. */
+        if (!IN_SET(rr->key->type, DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_PTR))
+                return false;
 
-        if (scope->protocol != DNS_PROTOCOL_MDNS)
-                return 0;
+        LIST_FOREACH(addresses, a, scope->link->addresses) {
+                if (a->mdns_address_rr && dns_resource_record_equal(rr, a->mdns_address_rr) > 0)
+                        return true;
+                if (a->mdns_ptr_rr && dns_resource_record_equal(rr, a->mdns_ptr_rr) > 0)
+                        return true;
+        }
 
-        if (dns_answer_isempty(answer))
-                return 0;
+        return false;
+}
 
-        return dns_scope_emit_announcement(scope, answer);
+/* Which zone items an announcement carries. A goodbye also covers items being re-verified, e.g. right
+ * after a reload: they were announced before. */
+static bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bool exclude_host_records) {
+        assert(i);
+
+        if (!goodbye)
+                return i->state == DNS_ZONE_ITEM_ESTABLISHED;
+
+        if (!IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                return false;
+
+        /* A PTR goes only with its target. A DNS-SD instance that lost its name to another host, or has not
+         * won it yet, may share this PTR with that host, and a goodbye for it would delete theirs from peer
+         * caches. For the same reason, the type's enumeration PTR goes only with an instance that goes. */
+        if (i->rr->key->type == DNS_TYPE_PTR &&
+            !dns_zone_ptr_target_established(&i->scope->zone, i->rr->ptr.name))
+                return false;
+
+        /* Nor does a record at a name that lost a conflict: the name is the winner's now, and a goodbye
+         * with the cache-flush bit would drop the winner's records from peer caches. */
+        if (i->rr->key->type != DNS_TYPE_PTR &&
+            dns_zone_name_lost(&i->scope->zone, dns_resource_key_name(i->rr->key)))
+                return false;
+
+        /* The shutdown goodbye leaves out the host's own records: the host usually outlives its resolver
+         * and must stay resolvable. A parameter rather than the manager's flag, so that
+         * manager_needs_mdns_goodbyes() can ask before the flag is set. */
+        if (exclude_host_records && dns_scope_rr_is_host_record(i->scope, i->rr))
+                return false;
+
+        return true;
+}
+
+/* Whether the shutdown goodbye would carry anything on this scope. A non-empty zone is not enough: the
+ * goodbye skips items still probing or withdrawn, records at a name that lost a conflict, PTRs without an
+ * established target, and the host's own records. */
+bool dns_scope_shutdown_goodbye_has_content(const DnsScope *scope) {
+        DnsZoneItem *z;
+
+        assert(scope);
+
+        HASHMAP_FOREACH(z, scope->zone.by_key)
+                LIST_FOREACH(by_key, i, z)
+                        if (dns_scope_wants_announce_item(i, /* goodbye= */ true,
+                                                          /* exclude_host_records= */ true))
+                                return true;
+
+        return false;
+}
+
+/* Send this scope's queued withdrawals a second time, like an announcement (RFC 6762 section 8.3), and
+ * clear the queue. Skip records the zone holds again, e.g. a service re-registered or restored by a
+ * reload in the meantime: a second goodbye would withdraw the live record. Skip a unique record also once
+ * the zone holds other data under its name and type, e.g. a new port: its goodbye carries the cache-flush
+ * bit, which would evict the new data from peer caches, and the new data's announcement flushes the old
+ * anyway (section 8.4). */
+void dns_scope_flush_pending_withdrawals(DnsScope *scope) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *pending = NULL, *gone = NULL;
+        DnsAnswerItem *item;
+        int r;
+
+        assert(scope);
+
+        pending = TAKE_PTR(scope->pending_withdrawals);
+        if (dns_answer_isempty(pending))
+                return;
+
+        DNS_ANSWER_FOREACH_ITEM(item, pending) {
+                if (FLAGS_SET(item->flags, DNS_ANSWER_CACHE_FLUSH) ?
+                    hashmap_contains(scope->zone.by_key, item->rr->key) :
+                    !!dns_zone_get(&scope->zone, item->rr))
+                        continue;
+
+                r = dns_answer_add_extend_full(&gone, item->rr, item->ifindex,
+                                               item->flags, item->rrsig, item->until);
+                if (r < 0)
+                        /* Carry on with the rest, at the cost of this record's retransmission. */
+                        log_debug_errno(r, "Failed to add record to mDNS withdrawal, ignoring: %m");
+        }
+
+        if (dns_answer_isempty(gone)) {
+                log_debug("Skipping the retransmission of %zu withdrawn mDNS record(s) on scope %s: "
+                          "the zone publishes them again, or new data in their place.",
+                          dns_answer_size(pending), dns_scope_ifname(scope) ?: "*");
+                return;
+        }
+
+        log_debug("Retransmitting mDNS withdrawal of %zu record(s) on scope %s.",
+                  dns_answer_size(gone), dns_scope_ifname(scope) ?: "*");
+
+        r = dns_scope_emit_announcement(scope, gone);
+        if (r < 0)
+                log_debug_errno(r, "Failed to retransmit mDNS withdrawal, ignoring: %m");
+}
+
+/* Withdraw the given records from this scope: send a goodbye for those the zone has established or is
+ * re-verifying, never for records still probing or lost to a conflict (RFC 6762 sections 8.1 and 9), nor
+ * for a PTR to such a record, and remove all of them from the zone, even if the goodbye fails. Returns
+ * true if the goodbye was queued to be sent again a second later. */
+bool dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *goodbyes = NULL, *subset = NULL;
+        DnsResourceRecord *rr;
+        int r;
+
+        assert(scope);
+
+        /* Pick the goodbyes before removing anything, so that a PTR is judged with its target still in
+         * the zone. */
+        DNS_ANSWER_FOREACH(rr, candidates) {
+                DnsZoneItem *i;
+
+                i = dns_zone_get(&scope->zone, rr);
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true,
+                                                         /* exclude_host_records= */ false))
+                        continue;
+
+                r = dns_answer_add_extend(&goodbyes, rr, /* ifindex= */ 0, /* flags= */ 0,
+                                          /* rrsig= */ NULL);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add record to mDNS withdrawal, ignoring: %m");
+        }
+
+        DNS_ANSWER_FOREACH(rr, candidates)
+                dns_zone_remove_rr(&scope->zone, rr);
+
+        DNS_ANSWER_FOREACH(rr, goodbyes) {
+                DnsAnswerFlags flags = dns_scope_announce_flags(rr->key, /* goodbye= */ true);
+
+                /* A unique record whose name and type the zone still holds, e.g. one of several TXT records
+                 * of a service, gets no goodbye: the others' next announcement carries the cache-flush bit,
+                 * which drops it from peer caches (RFC 6762 section 8.4). A goodbye would have to carry that
+                 * bit too (section 10.2), and would drop the others as well. */
+                if (FLAGS_SET(flags, DNS_ANSWER_CACHE_FLUSH) &&
+                    hashmap_contains(scope->zone.by_key, rr->key))
+                        continue;
+
+                r = dns_answer_add_extend(&subset, rr, /* ifindex= */ 0, flags, /* rrsig= */ NULL);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add record to mDNS withdrawal, ignoring: %m");
+        }
+
+        if (dns_answer_isempty(subset))
+                return false;
+
+        r = dns_scope_emit_announcement(scope, subset);
+        if (r < 0)
+                log_debug_errno(r, "Failed to emit mDNS withdrawal, ignoring: %m");
+
+        r = dns_answer_extend(&scope->pending_withdrawals, subset);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to queue the mDNS withdrawal for retransmission, ignoring: %m");
+                return false;
+        }
+
+        return true;
 }
 
 int dns_scope_announce(DnsScope *scope, bool goodbye) {
@@ -1612,6 +1810,11 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (scope->protocol != DNS_PROTOCOL_MDNS)
                 return 0;
 
+        /* After the shutdown goodbyes, a completing probe or a pending re-announcement must not
+         * publish the withdrawn records again. */
+        if (dns_scope_mdns_shutting_down(scope) && !goodbye)
+                return 0;
+
         r = sd_event_get_state(scope->manager->event);
         if (r < 0)
                 return log_debug_errno(r, "Failed to get event loop state: %m");
@@ -1620,18 +1823,30 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (r == SD_EVENT_FINISHED)
                 return 0;
 
-        /* Check if we're done with probing. */
-        LIST_FOREACH(transactions_by_scope, t, scope->transactions)
-                if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
-                        return 0;
+        /* Probing or pending conflict resolution must not hold back a goodbye: it only carries records
+         * that passed probing, and dropping it would leave peers caching them for their full TTL. */
+        if (!goodbye) {
+                /* Check if we're done with probing. */
+                LIST_FOREACH(transactions_by_scope, t, scope->transactions)
+                        if (t->probing && DNS_TRANSACTION_IS_LIVE(t->state))
+                                return 0;
 
-        /* Check if there're services pending conflict resolution. */
-        if (manager_next_dnssd_names(scope->manager))
-                return 0; /* we reach this point only if changing hostname didn't help */
+                /* Check if there're services pending conflict resolution. A pass that the pending rename
+                 * timer holds back may be the repeat of an announcement: mark the scope as not announced,
+                 * so that the timer's pass announces it again, repeat included. A rename marks the scopes
+                 * that it adds the service to itself, and may announce them right away: marking them again
+                 * here would turn that announcement's repeat into a first announcement of its own. */
+                bool held = scope->manager->dnssd_rename_event_source;
+                if (manager_next_dnssd_names(scope->manager)) {
+                        if (held)
+                                scope->announced = false;
+                        return 0;
+                }
+        }
 
         /* Calculate answer's size. */
         HASHMAP_FOREACH(z, scope->zone.by_key) {
-                if (z->state != DNS_ZONE_ITEM_ESTABLISHED)
+                if (!dns_scope_wants_announce_item(z, goodbye, dns_scope_mdns_shutting_down(scope)))
                         continue;
 
                 if (z->rr->key->type == DNS_TYPE_PTR &&
@@ -1644,8 +1859,9 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                 }
 
                 /* Collect service types for _services._dns-sd._udp.local RRs in a set. Only two-label names
-                 * (not selective names) are considered according to RFC6763 § 9. */
-                if (!scope->announced &&
+                 * (not selective names) are considered according to RFC 6763 section 9. Not for a goodbye:
+                 * the PTRs synthesized below carry a positive TTL and are put back into the zone. */
+                if (!scope->announced && !goodbye &&
                     dns_resource_key_is_dnssd_two_label_ptr(z->rr->key)) {
                         if (!set_contains(types, dns_resource_key_name(z->rr->key))) {
                                 r = set_ensure_put(&types, &dns_name_hash_ops, dns_resource_key_name(z->rr->key));
@@ -1667,13 +1883,10 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
                 LIST_FOREACH (by_key, i, z) {
                         DnsAnswerFlags flags;
 
-                        if (i->state != DNS_ZONE_ITEM_ESTABLISHED)
+                        if (!dns_scope_wants_announce_item(i, goodbye, dns_scope_mdns_shutting_down(scope)))
                                 continue;
 
-                        if (dns_resource_key_is_dnssd_ptr(i->rr->key))
-                                flags = goodbye ? DNS_ANSWER_GOODBYE : 0;
-                        else
-                                flags = goodbye ? (DNS_ANSWER_GOODBYE|DNS_ANSWER_CACHE_FLUSH) : DNS_ANSWER_CACHE_FLUSH;
+                        flags = dns_scope_announce_flags(i->rr->key, goodbye);
 
                         r = dns_answer_add(answer, i->rr, /* ifindex= */ 0, flags, /* rrsig= */ NULL);
                         if (r < 0)
@@ -1684,16 +1897,9 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         SET_FOREACH(service_type, types) {
                 _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
 
-                rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR,
-                                                  "_services._dns-sd._udp.local");
-                if (!rr)
+                r = mdns_enumeration_service_ptr_new(service_type, &rr);
+                if (r < 0)
                         return log_oom();
-
-                rr->ptr.name = strdup(service_type);
-                if (!rr->ptr.name)
-                        return log_oom();
-
-                rr->ttl = MDNS_DEFAULT_TTL;
 
                 r = dns_zone_put(&scope->zone, scope, rr, /* probe= */ false);
                 if (r < 0)
@@ -1716,60 +1922,85 @@ int dns_scope_announce(DnsScope *scope, bool goodbye) {
         if (r < 0)
                 log_debug_errno(r, "Failed to emit some announcement packets, ignoring: %m");
 
-        /* In section 8.3 of RFC6762: "The Multicast DNS responder MUST send at least two unsolicited
-         * responses, one second apart." */
-        if (!scope->announced) {
+        /* RFC 6762 section 8.3: "The Multicast DNS responder MUST send at least two unsolicited responses,
+         * one second apart." A goodbye is not one of those initial announcements. */
+        if (!scope->announced && !goodbye) {
                 scope->announced = true;
 
-                r = sd_event_add_time_relative(
+                /* Re-arm a repeat still pending from an earlier pass, rather than lose track of it. */
+                r = event_reset_time_relative(
                                 scope->manager->event,
                                 &scope->announce_event_source,
                                 CLOCK_BOOTTIME,
                                 MDNS_ANNOUNCE_DELAY,
                                 /* accuracy= */ 0,
-                                on_announcement_timeout, scope);
+                                on_announcement_timeout,
+                                scope,
+                                /* priority= */ 0,
+                                "mdns-announce",
+                                /* force_reset= */ true);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to schedule second announcement: %m");
-
-                (void) sd_event_source_set_description(scope->announce_event_source, "mdns-announce");
         }
 
         return 0;
 }
 
-int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
-        DnssdRegisteredService *service;
+void dns_scope_add_dnssd_registered_service(DnsScope *scope, DnssdRegisteredService *service) {
         int r;
 
         assert(scope);
+        assert(service);
 
-        if (hashmap_isempty(scope->manager->dnssd_registered_services))
-                return 0;
+        /* Publish nothing once the shutdown goodbyes went out, not even on a scope that came up since:
+         * the probes would put the withdrawn records back on the wire. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return;
 
         scope->announced = false;
 
+        r = dns_zone_put(&scope->zone, scope, service->ptr_rr, /* probe= */ false);
+        if (r < 0)
+                log_warning_errno(r, "Failed to add PTR record to MDNS zone: %m");
+
+        if (service->sub_ptr_rr) {
+                r = dns_zone_put(&scope->zone, scope, service->sub_ptr_rr, /* probe= */ false);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add selective PTR record to MDNS zone: %m");
+        }
+
+        r = dns_zone_put(&scope->zone, scope, service->srv_rr, /* probe= */ true);
+        if (r < 0)
+                log_warning_errno(r, "Failed to add SRV record to MDNS zone: %m");
+
+        /* The zone keeps the state of a record it holds already, so one that lost a conflict stays
+         * withdrawn. A service loaded anew by a reload no longer knows that it awaits a new name: tell it
+         * again. */
+        DnsZoneItem *i = dns_zone_get(&scope->zone, service->srv_rr);
+        if (i && i->state == DNS_ZONE_ITEM_WITHDRAWN && !service->withdrawn) {
+                service->withdrawn = true;
+                manager_schedule_dnssd_rename(scope->manager, /* conflict= */ false);
+        }
+
+        LIST_FOREACH(items, txt_data, service->txt_data_items) {
+                r = dns_zone_put(&scope->zone, scope, txt_data->rr, /* probe= */ true);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to add TXT record to MDNS zone: %m");
+        }
+}
+
+int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
+        DnssdRegisteredService *service;
+
+        assert(scope);
+
         HASHMAP_FOREACH(service, scope->manager->dnssd_registered_services) {
-                service->withdrawn = false;
+                /* A service whose records failed to render, e.g. after a hostname change made its name
+                 * too long, has none to add. */
+                if (!service->srv_rr)
+                        continue;
 
-                r = dns_zone_put(&scope->zone, scope, service->ptr_rr, /* probe= */ false);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to add PTR record to MDNS zone: %m");
-
-                if (service->sub_ptr_rr) {
-                        r = dns_zone_put(&scope->zone, scope, service->sub_ptr_rr, /* probe= */ false);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to add selective PTR record to MDNS zone: %m");
-                }
-
-                r = dns_zone_put(&scope->zone, scope, service->srv_rr, /* probe= */ true);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to add SRV record to MDNS zone: %m");
-
-                LIST_FOREACH(items, txt_data, service->txt_data_items) {
-                        r = dns_zone_put(&scope->zone, scope, txt_data->rr, /* probe= */ true);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to add TXT record to MDNS zone: %m");
-                }
+                dns_scope_add_dnssd_registered_service(scope, service);
         }
 
         return 0;
@@ -1781,6 +2012,11 @@ int dns_scope_remove_dnssd_registered_services(DnsScope *scope) {
         int r;
 
         assert(scope);
+
+        /* Keep the zone as it is during the grace second: the goodbyes' second transmission is built
+         * from it, and dns_scope_add_dnssd_registered_services() would not put anything back. */
+        if (dns_scope_mdns_shutting_down(scope))
+                return 0;
 
         key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_PTR,
                                    "_services._dns-sd._udp.local");

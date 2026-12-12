@@ -1,5 +1,48 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Announcements of Future Feature Removals and Incompatible Changes:
+
+        Feature Removals and Incompatible Changes:
+
+        * org.freedesktop.resolve1.Manager.RegisterService() now fails with
+          org.freedesktop.resolve1.ShuttingDown while systemd-resolved is
+          shutting down, as the service would never be announced. Clients may
+          retry once systemd-resolved is running again.
+
+        * org.freedesktop.resolve1.Manager.RegisterService() now fails for a
+          service whose DNS records cannot be built, e.g. because its name
+          contains an invalid escape sequence. Previously, such a
+          registration crashed systemd-resolved if mDNS was enabled on any
+          link.
+
+        Changes in systemd-resolved and resolvectl:
+
+        * As before v256, systemd-resolved sends mDNS goodbye announcements
+          (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
+          that peers drop them within about two seconds instead of when the
+          record TTL runs out. As the goodbyes are repeated after a second,
+          like announcements (section 8.3), stopping systemd-resolved now
+          takes about a second longer on hosts that publish DNS-SD services.
+
+        * When a DNS-SD service goes away at runtime, systemd-resolved now
+          repeats its goodbyes after a second, also withdraws its type's
+          enumeration PTR once the last instance of the type is gone, and
+          spares records that another service still publishes. This covers
+          org.freedesktop.resolve1.Manager.UnregisterService() and clients
+          that disconnect. Reloads now also withdraw the records that removed
+          or changed .dnssd files no longer configure, with goodbyes where no
+          new data replaces them. Previously, such records stayed published
+          until the next restart.
+
+        * Registering or unregistering a DNS-SD service, or renaming one after
+          a name conflict, no longer makes systemd-resolved probe all other
+          published records again. A renamed service's old name now gets
+          goodbyes on the links where it did not lose the conflict, and a
+          name that the appended number would make too long for a DNS label
+          is shortened in front of the number, as Avahi does.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:

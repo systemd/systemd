@@ -410,6 +410,25 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
                         }
                 }
 
+                /* After the shutdown goodbyes, answering for the withdrawn records would put them back
+                 * into the caches the goodbyes just cleaned. Only the host's own records are still
+                 * answered: a peer probing for our hostname must see it defended (RFC 6762 section 8.1). */
+                if (dns_scope_mdns_shutting_down(s)) {
+                        _cleanup_(dns_answer_unrefp) DnsAnswer *kept = NULL;
+
+                        DNS_ANSWER_FOREACH_ITEM(item, answer) {
+                                if (!dns_scope_rr_is_host_record(s, item->rr))
+                                        continue;
+
+                                r = dns_answer_add_extend_full(&kept, item->rr, item->ifindex,
+                                                               item->flags, item->rrsig, item->until);
+                                if (r < 0)
+                                        return log_debug_errno(r, "Failed to add host record to answer: %m");
+                        }
+
+                        DNS_ANSWER_REPLACE(answer, TAKE_PTR(kept));
+                }
+
                 if (dns_answer_isempty(answer))
                         continue;
 
@@ -459,6 +478,29 @@ static int mdns_scope_process_query(DnsScope *s, DnsPacket *p) {
         return 0;
 }
 
+/* The RFC 6763 section 9 type enumeration PTR for a service type. The announce and withdrawal paths
+ * both use this, as removing the record from the zone and from peer caches needs an identical one. */
+int mdns_enumeration_service_ptr_new(const char *service_type, DnsResourceRecord **ret) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+
+        assert(service_type);
+        assert(ret);
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR,
+                                          "_services._dns-sd._udp.local");
+        if (!rr)
+                return -ENOMEM;
+
+        rr->ptr.name = strdup(service_type);
+        if (!rr->ptr.name)
+                return -ENOMEM;
+
+        rr->ttl = MDNS_DEFAULT_TTL;
+
+        *ret = TAKE_PTR(rr);
+        return 0;
+}
+
 static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userdata) {
         DnsScope *scope = userdata;
         int r;
@@ -490,30 +532,15 @@ static int mdns_goodbye_callback(sd_event_source *s, uint64_t usec, void *userda
         return 0;
 }
 
-static int on_mdns_packet(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
-        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
-        Manager *m = userdata;
-        DnsScope *scope;
+/* Handle an mDNS packet that arrived on the scope: check a reply for conflicts with our records, cache it
+ * and pass it on to the transactions and browsers waiting for it, or answer a query. Kept apart from the
+ * socket read, so that unit tests can hand it packets. */
+int mdns_scope_process_packet(DnsScope *scope, DnsPacket *p) {
         int r;
         bool unsolicited_packet = true;
 
-        r = manager_recv(m, fd, DNS_PROTOCOL_MDNS, &p);
-        if (r <= 0)
-                return r;
-
-        /* Refuse traffic from the local host, to avoid query loops. However, allow legacy mDNS
-         * unicast queries through anyway (we never send those ourselves, hence no risk).
-         * i.e. check for the source port nr. */
-        if (p->sender_port == MDNS_PORT && manager_packet_from_local_address(m, p)) {
-                log_debug("Got mDNS UDP packet from local host, ignoring.");
-                return 0;
-        }
-
-        scope = manager_find_scope(m, p);
-        if (!scope) {
-                log_debug("Got mDNS UDP packet on unknown scope. Ignoring.");
-                return 0;
-        }
+        assert(scope);
+        assert(p);
 
         if (dns_packet_validate_reply(p) > 0) {
                 DnsResourceRecord *rr;
@@ -626,7 +653,7 @@ static int on_mdns_packet(sd_event_source *s, int fd, uint32_t revents, void *us
                 }
                 /* Check if incoming packet key matches with active browse clients. If yes, update the same */
                 if (unsolicited_packet)
-                        mdns_notify_browsers_unsolicited_updates(m, p->answer, p->family);
+                        mdns_notify_browsers_unsolicited_updates(scope->manager, p->answer, p->family);
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got mDNS query packet for id %u", DNS_PACKET_ID(p));
 
@@ -639,6 +666,33 @@ static int on_mdns_packet(sd_event_source *s, int fd, uint32_t revents, void *us
                 log_debug("Invalid mDNS UDP packet.");
 
         return 0;
+}
+
+static int on_mdns_packet(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+        Manager *m = userdata;
+        DnsScope *scope;
+        int r;
+
+        r = manager_recv(m, fd, DNS_PROTOCOL_MDNS, &p);
+        if (r <= 0)
+                return r;
+
+        /* Refuse traffic from the local host, to avoid query loops. However, allow legacy mDNS
+         * unicast queries through anyway (we never send those ourselves, hence no risk).
+         * i.e. check for the source port nr. */
+        if (p->sender_port == MDNS_PORT && manager_packet_from_local_address(m, p)) {
+                log_debug("Got mDNS UDP packet from local host, ignoring.");
+                return 0;
+        }
+
+        scope = manager_find_scope(m, p);
+        if (!scope) {
+                log_debug("Got mDNS UDP packet on unknown scope. Ignoring.");
+                return 0;
+        }
+
+        return mdns_scope_process_packet(scope, p);
 }
 
 int manager_mdns_ipv4_fd(Manager *m) {
