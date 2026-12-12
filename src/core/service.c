@@ -154,6 +154,7 @@ static void service_reload_finish(Service *s, ServiceResult f);
 static void service_enter_reload_by_notify(Service *s);
 
 static bool service_can_reload_extensions(Service *s, bool warn);
+static bool service_restart_expected(Service *s);
 
 static void service_set_state(Service *s, ServiceState state);
 
@@ -2316,7 +2317,12 @@ static int service_spawn_internal(
                                 return -ENOMEM;
                 }
 
-                if (env_source != s) {
+                if (env_source == s) {
+                        char *t = strjoin("SERVICE_RESTART=", one_zero(service_restart_expected(s)));
+                        if (!t)
+                                return -ENOMEM;
+                        our_env[n_env++] = t;
+                } else {
                         if (unit_has_invocation_id(UNIT(env_source)))
                                 if (asprintf(our_env + n_env++, "%sINVOCATION_ID=" SD_ID128_FORMAT_STR,
                                              monitor_prefix, SD_ID128_FORMAT_VAL(UNIT(env_source)->invocation_id)) < 0)
@@ -2447,6 +2453,14 @@ static bool service_shall_restart(Service *s, const char **reason) {
         assert(s);
         assert(reason);
 
+        /* If a stop job is queued, an automatic restart would undo what has already been enqueued. A stop
+         * job can be queued before service_stop() sets forbid_restart, for example if the stop job waits for
+         * the stop job of another unit. */
+        if (unit_stop_pending(UNIT(s))) {
+                *reason = "stop job queued";
+                return false;
+        }
+
         /* Don't restart after manual stops */
         if (s->forbid_restart) {
                 *reason = "manual stop";
@@ -2501,6 +2515,19 @@ static bool service_shall_restart(Service *s, const char **reason) {
         }
 }
 
+static bool service_restart_expected(Service *s) {
+        const char *reason;
+
+        assert(s);
+
+        if (unit_has_job_type(UNIT(s), JOB_RESTART))
+                return true;
+
+        /* The return value is a prediction for the automatic restart: the result of the service can still
+         * change while the stop commands run, and service_enter_dead() can refuse the restart. */
+        return service_shall_restart(s, &reason);
+}
+
 static bool service_will_restart(Unit *u) {
         Service *s = SERVICE(u);
 
@@ -2523,11 +2550,6 @@ static void service_enter_dead(Service *s, ServiceResult f, bool allow_restart) 
         int r;
 
         assert(s);
-
-        /* If there's a stop job queued before we enter the DEAD state, we shouldn't act on Restart=, in order to not
-         * undo what has already been enqueued. */
-        if (unit_stop_pending(UNIT(s)))
-                allow_restart = false;
 
         if (s->result == SERVICE_SUCCESS || f == SERVICE_FAILURE_START_LIMIT_HIT)
                 s->result = f;

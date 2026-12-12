@@ -4818,6 +4818,47 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
         </varlistentry>
 
         <varlistentry>
+          <term><varname>$SERVICE_RESTART</varname></term>
+
+          <listitem><para>Only defined for the service unit type. This environment variable is passed to all
+          <varname>ExecStop=</varname> and <varname>ExecStopPost=</varname> processes. It is set to
+          <literal>1</literal> if the service is expected to be started again after it has stopped, and to
+          <literal>0</literal> otherwise. A start is expected in two cases:</para>
+
+          <itemizedlist>
+            <listitem><para>A restart job is queued for the service when the <varname>ExecStop=</varname> or
+            <varname>ExecStopPost=</varname> process is started, for example because <command>systemctl
+            restart</command> was called. This is the condition that selects
+            <varname>RestartKillSignal=</varname> in place of <varname>KillSignal=</varname>, see
+            <citerefentry><refentrytitle>systemd.kill</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+            </para></listitem>
+
+            <listitem><para>No stop job is queued for the service, and the <varname>Restart=</varname>,
+            <varname>RestartPreventExitStatus=</varname> and <varname>RestartForceExitStatus=</varname>
+            settings request an automatic restart for the current result of the service and the exit status
+            of its main process, see
+            <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+            </para></listitem>
+          </itemizedlist>
+
+          <para>The variable is set to <literal>0</literal> for example if the service is stopped with
+          <command>systemctl stop</command> or during system shutdown, because a stop job disables the
+          automatic restart. A start job that is queued while the service stops does not change the value.
+          </para>
+
+          <para>A value of <literal>1</literal> does not guarantee that the service is started again. The
+          start can still fail or be refused, for example because of <varname>StartLimitBurst=</varname> or
+          an unmet condition. The value is determined separately for each <varname>ExecStop=</varname> and
+          <varname>ExecStopPost=</varname> process, from the state at the time the process is started. The
+          queued job, the result of the service and the exit status of the main process can change during
+          the stop operation. In particular, the main process is usually still running when
+          <varname>ExecStop=</varname> processes are started, and its exit status is not known then. The
+          value passed to <varname>ExecStopPost=</varname> processes is hence the more reliable one.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+        </varlistentry>
+
+        <varlistentry>
           <term><varname>$MONITOR_SERVICE_RESULT</varname></term>
           <term><varname>$MONITOR_EXIT_CODE</varname></term>
           <term><varname>$MONITOR_EXIT_STATUS</varname></term>
