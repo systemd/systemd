@@ -151,6 +151,7 @@ Manager* manager_free(Manager *manager);
 DEFINE_TRIVIAL_CLEANUP_FUNC(Manager*, manager_free);
 
 Worker* worker_free(Worker *worker);
+DEFINE_TRIVIAL_CLEANUP_FUNC(Worker*, worker_free);
 
 int manager_main(Manager *manager);
 void manager_reload(Manager *manager, bool force);
@@ -165,5 +166,9 @@ int manager_reset_kill_workers_timer(Manager *manager);
 bool devpath_conflict(const char *a, const char *b);
 
 int manager_requeue_locked_events_by_device(Manager *manager, sd_device *dev);
+int manager_requeue_locked_events(Manager *manager);
+int event_queue_insert(Manager *manager, sd_device *dev);
+void event_find_blocker(Event *event);
+int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata);
 
 int manager_create_queue_file(Manager *manager);
