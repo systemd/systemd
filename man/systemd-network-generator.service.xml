@@ -105,6 +105,16 @@
           files.</para>
 
           <xi:include href="version-info.xml" xpointer="v245"/>
+
+          <para>The bonding options of <varname>bond=</varname>, e.g.
+          <literal>bond=bond0:eth0,eth1:mode=802.3ad,miimon=100,arp_ip_target=10.0.0.1;10.0.0.2</literal>,
+          are translated into the corresponding settings of the [Bond] section. Both names and numbers are
+          accepted for enumerated values, as with the kernel. Options without a [Bond] equivalent and
+          invalid values are ignored with a warning. MAC addresses take the hyphen separated form, e.g.
+          <literal>00-11-22-33-44-55</literal>. Other values containing a colon may be enclosed in brackets,
+          e.g. <literal>[fe80::1]</literal>.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
       </varlistentry>
 

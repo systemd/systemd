@@ -246,6 +246,8 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_warning_errno(r, "Failed to merge multiple command line options: %m");
 
+        context_finalize_bond_options(&context);
+
         RET_GATHER(ret, context_save(&context));
 
         const PickUpCredential table[] = {

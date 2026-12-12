@@ -71,6 +71,8 @@ struct Network {
         char **vlan;
         char *bridge;
         char *bond;
+        bool primary_slave;
+        bool active_slave;
         char *ntp;
 
         /* [DHCP] */
@@ -89,6 +91,12 @@ struct NetDev {
 
         /* [VLAN] */
         uint16_t vlan_id;
+
+        /* [Bond], as "Key=value" lines */
+        char **bond_options;
+        /* Slave interface names, written to their .network files. */
+        char *primary_slave;
+        char *active_slave;
 };
 
 struct Link {
@@ -117,6 +125,7 @@ typedef struct Context {
 
 int parse_cmdline_item(const char *key, const char *value, void *data);
 int context_merge_networks(Context *context);
+void context_finalize_bond_options(Context *context);
 void context_clear(Context *context);
 void context_finalize_bootif(Context *context);
 
