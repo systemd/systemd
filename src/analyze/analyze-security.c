@@ -2616,10 +2616,10 @@ static int get_security_info(Unit *u, ExecContext *c, CGroupContext *g, RuntimeS
                                         return log_oom();
                         }
 
-                        info->system_call_filter_allow_list = c->syscall_allow_list;
+                        info->system_call_filter_allow_list = c->syscall_filter_context.allow_list;
 
                         void *id, *num;
-                        HASHMAP_FOREACH_KEY(num, id, c->syscall_filter) {
+                        HASHMAP_FOREACH_KEY(num, id, c->syscall_filter_context.filter) {
                                 _cleanup_free_ char *name = NULL;
 
                                 if (info->system_call_filter_allow_list && PTR_TO_INT(num) >= 0)
