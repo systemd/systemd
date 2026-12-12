@@ -693,7 +693,8 @@ static sd_json_variant* peer_read_reply(sd_event *e, int fd) {
         while (n == 0 || !memchr(buf, 0, n)) {
                 ASSERT_NOT_NULL(GREEDY_REALLOC(buf, n + 64U * 1024U));
 
-                ssize_t k = recv(fd, buf + n, MALLOC_ELEMENTSOF(buf) - n, MSG_DONTWAIT);
+                size_t available = MALLOC_ELEMENTSOF(buf) - n;
+                ssize_t k = recv(fd, buf + n, available, MSG_DONTWAIT);
                 if (k < 0 && errno == EAGAIN) {
                         ASSERT_LT(now(CLOCK_MONOTONIC), until);
                         ASSERT_OK(sd_event_run(e, 100 * USEC_PER_MSEC));

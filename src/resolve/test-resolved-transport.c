@@ -1088,7 +1088,7 @@ TEST(policy_drops_stream) {
                 ASSERT_EQ((DnsTransportKind) dns_server_possible_feature_level(s).transport, DNS_TRANSPORT_DNS);
                 ASSERT_NULL(s->transports[DNS_TRANSPORT_DOT]->stream);
 
-                stream = dns_stream_unref(stream);
+                dns_stream_unref(stream);
                 peer = safe_close(peer);
         }
 
