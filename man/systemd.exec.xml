@@ -4679,6 +4679,10 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
                   <entry>A service process was terminated by the Out-Of-Memory (OOM) killer.</entry>
                 </row>
                 <row>
+                  <entry><literal>health-check</literal></entry>
+                  <entry>The service was stopped because its health checks reported bad health, see <varname>HealthCheckPolicy=</varname> in <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</entry>
+                </row>
+                <row>
                   <entry><literal>start-limit-hit</literal></entry>
                   <entry>A start limit was defined for the unit and it was hit, causing the unit to fail to start. See <citerefentry><refentrytitle>systemd.unit</refentrytitle><manvolnum>5</manvolnum></citerefentry>'s <varname>StartLimitIntervalSec=</varname> and <varname>StartLimitBurst=</varname> for details.</entry>
                 </row>
@@ -4796,6 +4800,16 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
                   <entry valign="top"><literal>oom-kill</literal></entry>
                   <entry valign="top"><literal>killed</literal></entry>
                   <entry><literal>TERM</literal>, <literal>KILL</literal></entry>
+                </row>
+                <row>
+                  <entry morerows="1" valign="top"><literal>health-check</literal></entry>
+                  <entry valign="top"><literal>killed</literal></entry>
+                  <entry><literal>TERM</literal>, <literal>KILL</literal></entry>
+                </row>
+                <row>
+                  <entry valign="top"><literal>exited</literal></entry>
+                  <entry><literal>0</literal>, <literal>1</literal>, <literal>2</literal>, <literal
+                  >3</literal>, …, <literal>255</literal></entry>
                 </row>
                 <row>
                   <entry><literal>start-limit-hit</literal></entry>

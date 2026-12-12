@@ -185,6 +185,8 @@ typedef struct UnitStatusInfo {
         const char *load_state;
         const char *active_state;
         const char *freezer_state;
+        const char *health_state;
+        usec_t health_state_timestamp;
         const char *sub_state;
         const char *unit_file_state;
         const char *unit_file_preset;
@@ -530,6 +532,21 @@ static void print_status_info(
                 }
         } else
                 printf("\n");
+
+        if (!isempty(i->health_state)) {
+                const char *health_on =
+                        streq(i->health_state, "bad")  ? ansi_highlight_red() :
+                        streq(i->health_state, "good") ? ansi_highlight_green() : "";
+
+                printf("     Health: %s%s%s", health_on, i->health_state, isempty(health_on) ? "" : ansi_normal());
+
+                if (timestamp_is_set(i->health_state_timestamp))
+                        printf(" (checked %s; %s)\n",
+                               FORMAT_TIMESTAMP_STYLE(i->health_state_timestamp, arg_timestamp_style),
+                               FORMAT_TIMESTAMP_RELATIVE(i->health_state_timestamp));
+                else
+                        putchar('\n');
+        }
 
         if (i->job_id != 0)
                 printf("        Job: %" PRIu32 "\n", i->job_id);
@@ -2232,6 +2249,8 @@ static int show_one(
                 { "LoadState",                      "s",               NULL,           offsetof(UnitStatusInfo, load_state)                        },
                 { "ActiveState",                    "s",               NULL,           offsetof(UnitStatusInfo, active_state)                      },
                 { "FreezerState",                   "s",               NULL,           offsetof(UnitStatusInfo, freezer_state)                     },
+                { "HealthState",                    "s",               NULL,           offsetof(UnitStatusInfo, health_state)                      },
+                { "HealthStateTimestamp",           "t",               NULL,           offsetof(UnitStatusInfo, health_state_timestamp)            },
                 { "SubState",                       "s",               NULL,           offsetof(UnitStatusInfo, sub_state)                         },
                 { "Job",                            "(uo)",            bus_map_job_id, offsetof(UnitStatusInfo, job_id)                            },
                 { "UnitFileState",                  "s",               NULL,           offsetof(UnitStatusInfo, unit_file_state)                   },

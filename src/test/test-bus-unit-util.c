@@ -902,6 +902,9 @@ TEST(service_properties) {
                         "OOMPolicy=stop",
                         "OOMPolicy=continue",
                         "OOMPolicy=kill",
+                        "HealthCheckPolicy=off",
+                        "HealthCheckPolicy=log",
+                        "HealthCheckPolicy=fail",
                         "TimeoutStartFailureMode=terminate",
                         "TimeoutStartFailureMode=abort",
                         "TimeoutStartFailureMode=kill",
@@ -930,11 +933,13 @@ TEST(service_properties) {
                         "RuntimeRandomizedExtraSec=30s",
                         "WatchdogSec=30s",
                         "TimeoutSec=90s",
+                        "HealthCheckSec=30s",
 
                         /* Unsigned integer values */
                         "FileDescriptorStoreMax=0",
                         "FileDescriptorStoreMax=9999999",
                         "RestartSteps=10",
+                        "HealthCheckFailureThreshold=3",
 
                         /* Exec command properties */
                         "ExecCondition=test -f /etc/myservice.conf",

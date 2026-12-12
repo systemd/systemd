@@ -1425,6 +1425,7 @@ SD_VARLINK_DEFINE_ENUM_TYPE(
                 SD_VARLINK_DEFINE_ENUM_VALUE(watchdog),
                 SD_VARLINK_DEFINE_ENUM_VALUE(start_limit_hit),
                 SD_VARLINK_DEFINE_ENUM_VALUE(oom_kill),
+                SD_VARLINK_DEFINE_ENUM_VALUE(health_check),
                 SD_VARLINK_DEFINE_ENUM_VALUE(exec_condition));
 
 static SD_VARLINK_DEFINE_STRUCT_TYPE(

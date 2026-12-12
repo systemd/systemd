@@ -1030,6 +1030,16 @@ StartLimitBurst=5</programlisting>
                 <entry/>
                 <entry/>
               </row>
+              <row>
+                <entry>Health check failure</entry>
+                <entry/>
+                <entry>X</entry>
+                <entry/>
+                <entry>X</entry>
+                <entry>X</entry>
+                <entry/>
+                <entry/>
+              </row>
             </tbody>
           </tgroup>
         </table>
@@ -1431,6 +1441,78 @@ StartLimitBurst=5</programlisting>
         above.</para>
 
         <xi:include href="version-info.xml" xpointer="v227"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>HealthCheckSec=</varname></term>
+
+        <listitem><para>Configures the interval between periodic health checks of the service. Takes a
+        unit-less value in seconds, or a time span value such as "5min 20s". If set to
+        <constant>0</constant> or <literal>infinity</literal>, no periodic health checks are done. Values
+        below 1s are raised to 1s. Defaults to <constant>0</constant>.</para>
+
+        <para>For each health check the service manager calls the method
+        <function>io.systemd.HealthCheck.CheckHealth()</function> on every Varlink socket (or symlink to a
+        socket) in the directory <filename>/run/systemd/health/<replaceable>UNIT</replaceable>/</filename>,
+        where <replaceable>UNIT</replaceable> is the name of the unit. The per-user service manager uses
+        <filename>$XDG_RUNTIME_DIR/systemd/health/<replaceable>UNIT</replaceable>/</filename>. Each backend
+        replies with one of <literal>good</literal>, <literal>bad</literal> or
+        <literal>dont_know</literal>. The results are combined as follows: if at least one backend replies
+        <literal>bad</literal> the result is <literal>bad</literal>; otherwise, if at least one backend
+        replies <literal>good</literal> the result is <literal>good</literal>; otherwise the result is
+        <literal>dont-know</literal>. A backend that cannot be contacted, returns an error or does not
+        reply within 15s is logged and counts as <literal>dont-know</literal>. A unit without backends has
+        the result <literal>dont-know</literal>.
+        <citerefentry><refentrytitle>systemd-health-check-exec</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        is a backend that runs a command and reports its exit status. The
+        <constant>io.systemd.HealthCheck</constant> interface is experimental and may change
+        incompatibly.</para>
+
+        <para>Periodic health checks are only done while the service is in the <literal>running</literal>
+        state, i.e. not while it starts, reloads or stops. The first check is done after the service has
+        been running for the configured interval. The interval is measured from the end of a check to the
+        start of the next check. What happens on a <literal>bad</literal> result is configured with
+        <varname>HealthCheckPolicy=</varname>. The result of the most recent health check is shown by
+        <command>systemctl status</command>, and a health check may be requested at any time with
+        <command>systemctl health-check</command>, see
+        <citerefentry><refentrytitle>systemctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
+        </para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>HealthCheckPolicy=</varname></term>
+
+        <listitem><para>Configures what happens when a periodic health check of the service has the result
+        <literal>bad</literal>. Takes one of <constant>off</constant>, <constant>log</constant> or
+        <constant>fail</constant>. If set to <constant>off</constant>, no periodic health checks are done,
+        regardless of <varname>HealthCheckSec=</varname>. If set to <constant>log</constant>, a structured
+        log message is generated for each <literal>bad</literal> result, and the service continues running.
+        If set to <constant>fail</constant>, the log message is generated too, and once the number of
+        consecutive <literal>bad</literal> results reaches <varname>HealthCheckFailureThreshold=</varname>
+        the service is stopped (the <varname>ExecStop=</varname> commands are run) and enters the
+        <constant>health-check</constant> failed state, after which <varname>Restart=</varname> and
+        <varname>FailureAction=</varname> may apply. Defaults to <constant>log</constant>.</para>
+
+        <para>Health checks requested with <command>systemctl health-check</command> are not subject to
+        this setting: their result is reported and shown, but is not counted and never stops the
+        service.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>HealthCheckFailureThreshold=</varname></term>
+
+        <listitem><para>Configures the number of consecutive periodic health checks with the result
+        <literal>bad</literal> after which <varname>HealthCheckPolicy=fail</varname> stops the service.
+        A <literal>good</literal> result resets the count. A <literal>dont-know</literal> result neither
+        increases nor resets the count. The count is also reset when the service is started. Takes a
+        positive integer. Defaults to <constant>1</constant>, i.e. the first <literal>bad</literal> result
+        stops the service.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
 
       <varlistentry id='oom-policy'>

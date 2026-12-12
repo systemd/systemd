@@ -170,6 +170,9 @@ _SD_BEGIN_DECLARATIONS;
 #define SD_MESSAGE_UNIT_RESTART_SCHEDULED             SD_ID128_MAKE(5e,b0,34,94,b6,58,48,70,a5,36,b3,37,29,08,09,b3)
 #define SD_MESSAGE_UNIT_RESTART_SCHEDULED_STR         SD_ID128_MAKE_STR(5e,b0,34,94,b6,58,48,70,a5,36,b3,37,29,08,09,b3)
 
+#define SD_MESSAGE_UNIT_HEALTH_CHECK_BAD              SD_ID128_MAKE(f9,dd,1b,fa,cd,65,4e,b2,b3,d3,2d,c3,cf,6d,58,0a)
+#define SD_MESSAGE_UNIT_HEALTH_CHECK_BAD_STR          SD_ID128_MAKE_STR(f9,dd,1b,fa,cd,65,4e,b2,b3,d3,2d,c3,cf,6d,58,0a)
+
 #define SD_MESSAGE_UNIT_RESOURCES                     SD_ID128_MAKE(ae,8f,7b,86,6b,03,47,b9,af,31,fe,1c,80,b1,27,c0)
 #define SD_MESSAGE_UNIT_RESOURCES_STR                 SD_ID128_MAKE_STR(ae,8f,7b,86,6b,03,47,b9,af,31,fe,1c,80,b1,27,c0)
 

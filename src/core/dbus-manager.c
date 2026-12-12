@@ -1013,6 +1013,10 @@ static int method_clean_unit(sd_bus_message *message, void *userdata, sd_bus_err
         return method_generic_unit_operation(message, userdata, reterr_error, _UNIT_TYPE_INVALID, bus_unit_method_clean, GENERIC_UNIT_LOAD|GENERIC_UNIT_VALIDATE_LOADED);
 }
 
+static int method_check_unit_health(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
+        return method_generic_unit_operation(message, userdata, reterr_error, _UNIT_TYPE_INVALID, bus_unit_method_check_health, GENERIC_UNIT_LOAD|GENERIC_UNIT_VALIDATE_LOADED);
+}
+
 static int method_freeze_unit(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
         /* Only active units can be frozen, which must be properly loaded already */
         return method_generic_unit_operation(message, userdata, reterr_error, _UNIT_TYPE_INVALID, bus_unit_method_freeze, GENERIC_UNIT_VALIDATE_LOADED);
@@ -3282,6 +3286,11 @@ const sd_bus_vtable bus_manager_vtable[] = {
                                 SD_BUS_ARGS("s", name, "as", mask),
                                 SD_BUS_NO_RESULT,
                                 method_clean_unit,
+                                SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD_WITH_ARGS("CheckUnitHealth",
+                                SD_BUS_ARGS("s", name),
+                                SD_BUS_RESULT("s", health),
+                                method_check_unit_health,
                                 SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD_WITH_ARGS("FreezeUnit",
                                 SD_BUS_ARGS("s", name),

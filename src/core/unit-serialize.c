@@ -128,6 +128,11 @@ int unit_serialize_state(Unit *u, FILE *f, FDSet *fds, bool switching_root) {
 
         (void) serialize_item(f, "freezer-state", freezer_state_to_string(u->freezer_state));
 
+        if (u->health_state >= 0) {
+                (void) serialize_item(f, "health-state", health_state_to_string(u->health_state));
+                (void) serialize_dual_timestamp(f, "health-state-timestamp", &u->health_state_timestamp);
+        }
+
         (void) serialize_markers(f, u->markers);
 
         bus_track_serialize(u->bus_track, f, "ref");
@@ -336,6 +341,14 @@ int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds) {
 
                 } else if (MATCH_DESERIALIZE("freezer-state", l, v, freezer_state_from_string, u->freezer_state))
                         continue;
+
+                else if (MATCH_DESERIALIZE("health-state", l, v, health_state_from_string, u->health_state))
+                        continue;
+
+                else if (streq(l, "health-state-timestamp")) {
+                        (void) deserialize_dual_timestamp(v, &u->health_state_timestamp);
+                        continue;
+                }
 
                 else if (streq(l, "markers")) {
                         r = deserialize_markers(u, v);

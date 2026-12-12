@@ -390,6 +390,9 @@ Most service unit settings are available for transient units.
 ✓ TimeoutSec=
 ✓ FileDescriptorStoreMax=
 ✓ RestartSteps=
+✓ HealthCheckSec=
+✓ HealthCheckPolicy=
+✓ HealthCheckFailureThreshold=
 ✓ ExecCondition=
 ✓ ExecStartPre=
 ✓ ExecStart=

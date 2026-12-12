@@ -181,6 +181,7 @@ static int log_job_error_with_service_result(
                 { "watchdog",        ECONNRESET,      "the service failed to send watchdog ping"                              },
                 { "start-limit-hit", EBUSY,           "start of the service was attempted too often"                          },
                 { "oom-kill",        ENOMEM,          "of an out-of-memory (OOM) situation"                                   },
+                { "health-check",    EHOSTDOWN,       "a health check of the service reported bad health"                     },
         };
 
         _cleanup_free_ char *service_shell_quoted = NULL;

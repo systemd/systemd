@@ -315,6 +315,23 @@ typedef struct Unit {
         dual_timestamp active_exit_timestamp;
         dual_timestamp inactive_enter_timestamp;
 
+        /* The result of the most recent health check, and the time the check finished */
+        HealthState health_state;
+        dual_timestamp health_state_timestamp;
+
+        /* The connections to the backends that did not reply to the running health check yet, and the
+         * combined result of the backends that did */
+        Set *health_check_links;
+        HealthState health_check_result;
+        sd_event_source *health_check_timeout_event_source;
+
+        /* The D-Bus requests that wait for the result of the running health check */
+        sd_bus_message **health_check_requests;
+        size_t n_health_check_requests;
+
+        /* Limits the warnings about health check backends that fail */
+        RateLimit health_check_log_ratelimit;
+
         /* Per type list */
         LIST_FIELDS(Unit, units_by_type);
 
@@ -473,6 +490,10 @@ typedef struct Unit {
 
         /* For transient units: whether to add a bus track reference after creating the unit */
         bool bus_track_add:1;
+
+        /* The running health check is a periodic check of the unit, and not only a check that a client
+         * requested. */
+        bool health_check_periodic:1;
 
         /* Remember which unit state files we created */
         bool exported_invocation_id:1;
@@ -660,6 +681,10 @@ typedef struct UnitVTable {
 
         /* Called whenever an OOM kill event on this unit was seen */
         void (*notify_cgroup_oom)(Unit *u, bool managed_oom);
+
+        /* Called whenever a health check of the unit finished. periodic is false if only clients requested
+         * the check. */
+        void (*notify_health_check)(Unit *u, HealthState state, bool periodic);
 
         /* Called whenever a process of this unit sends us a message */
         void (*notify_message)(Unit *u, PidRef *pidref, const struct ucred *ucred, char * const *tags, FDSet *fds);

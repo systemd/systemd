@@ -133,6 +133,14 @@ static const char* const freezer_state_table[_FREEZER_STATE_MAX] = {
 
 DEFINE_STRING_TABLE_LOOKUP(freezer_state, FreezerState);
 
+static const char* const health_state_table[_HEALTH_STATE_MAX] = {
+        [HEALTH_GOOD]      = "good",
+        [HEALTH_BAD]       = "bad",
+        [HEALTH_DONT_KNOW] = "dont-know",
+};
+
+DEFINE_STRING_TABLE_LOOKUP(health_state, HealthState);
+
 /* Maps in-progress freezer states to the corresponding finished state */
 static const FreezerState freezer_state_finish_table[_FREEZER_STATE_MAX] = {
         [FREEZER_FREEZING]           = FREEZER_FROZEN,
