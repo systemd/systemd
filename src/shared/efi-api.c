@@ -90,7 +90,8 @@ static int get_os_indications(uint64_t *ret) {
                 return r;
 
         /* stat() the EFI variable, to see if the mtime changed. If it did we need to cache again. */
-        if (stat(EFIVAR_PATH(EFI_GLOBAL_VARIABLE_STR("OsIndications")), &new_stat) < 0) {
+        const char *p = EFIVAR_PATH(EFI_GLOBAL_VARIABLE_STR("OsIndications"));
+        if (stat(p, &new_stat) < 0) {
                 if (errno != ENOENT)
                         return -errno;
 
@@ -496,7 +497,8 @@ int efi_get_boot_options(uint16_t **ret_options) {
         if (!is_efi_boot())
                 return -EOPNOTSUPP;
 
-        dir = opendir(EFIVAR_PATH("."));
+        const char *p = EFIVAR_PATH(".");
+        dir = opendir(p);
         if (!dir)
                 return -errno;
 
