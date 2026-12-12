@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "sd-bus.h"
 #include "sd-json.h"
 #include "sd-varlink.h"
 
@@ -123,6 +124,21 @@ static int machine_cid(const char *name, sd_json_variant *variant, sd_json_dispa
         return 0;
 }
 
+int machine_send_create_varlink_reply(Machine *m, const sd_bus_error *error) {
+        _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
+
+        assert(m);
+
+        link = TAKE_PTR(m->create_link);
+        if (!link)
+                return 0;
+
+        if (sd_bus_error_is_set(error))
+                return sd_varlink_error(link, VARLINK_ERROR_MACHINE_UNIT_ALLOCATION_FAILED, /* parameters= */ NULL);
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
 int vl_method_register(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         _cleanup_(machine_freep) Machine *machine = NULL;
@@ -223,6 +239,15 @@ int vl_method_register(sd_varlink *link, sd_json_variant *parameters, sd_varlink
         r = machine_start(machine, /* properties= */ NULL, /* error= */ NULL);
         if (r < 0)
                 return r;
+
+        /* Like CreateMachine() on D-Bus, reply only once the unit we started for the machine is up, so that
+         * its processes are in the machine's control group by the time the caller learns that it is
+         * registered. */
+        if (machine->scope_job && !FLAGS_SET(flags, SD_VARLINK_METHOD_ONEWAY)) {
+                machine->create_link = sd_varlink_ref(link);
+                TAKE_PTR(machine);
+                return 0;
+        }
 
         /* the manager will free this machine */
         TAKE_PTR(machine);
