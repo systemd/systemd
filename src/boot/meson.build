@@ -27,7 +27,16 @@ efi_test_template = test_template + efitest_base
 efi_fuzz_template = fuzz_template + efitest_base
 
 test_hwids_section_c = custom_target(
-        input : ['hwids/test/device1.json', 'hwids/test/device2.json', 'hwids/test/device3.json', 'hwids/test/device4.json'],
+        input : ['hwids/test/device1.json',
+                 'hwids/test/device2.json',
+                 'hwids/test/device3.json',
+                 'hwids/test/device4.json',
+                 'hwids/test/device5.json',
+                 'hwids/test/device6.json',
+                 'hwids/test/device7.json',
+                 'hwids/test/device8.json',
+                 'hwids/test/device9.json',
+                 'hwids/test/device10.json'],
         output : 'test-hwids-section.c',
         command : [python,
                    files('generate-hwids-section.py'),

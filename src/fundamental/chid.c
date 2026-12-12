@@ -163,6 +163,33 @@ const uint32_t chid_smbios_table[CHID_TYPES_MAX] = {
         [EXTRA_CHID_BASE + 2] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
                                 (UINT32_C(1) << CHID_SMBIOS_PRODUCT_SKU) |
                                 (UINT32_C(1) << CHID_EDID_PANEL),
+
+        /* Processor (SMBIOS Type 4 Part Number) + EDID extensions */
+        [EXTRA_CHID_BASE + 3] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_FAMILY) |
+                                (UINT32_C(1) << CHID_SMBIOS_PRODUCT_NAME) |
+                                (UINT32_C(1) << CHID_SMBIOS_PROCESSOR_PART_NUMBER) |
+                                (UINT32_C(1) << CHID_EDID_PANEL),
+
+        [EXTRA_CHID_BASE + 4] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_PRODUCT_SKU) |
+                                (UINT32_C(1) << CHID_SMBIOS_PROCESSOR_PART_NUMBER) |
+                                (UINT32_C(1) << CHID_EDID_PANEL),
+
+        /* Processor-only extensions */
+        [EXTRA_CHID_BASE + 5] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_FAMILY) |
+                                (UINT32_C(1) << CHID_SMBIOS_PRODUCT_NAME) |
+                                (UINT32_C(1) << CHID_SMBIOS_PROCESSOR_PART_NUMBER),
+
+        [EXTRA_CHID_BASE + 6] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_PRODUCT_SKU) |
+                                (UINT32_C(1) << CHID_SMBIOS_PROCESSOR_PART_NUMBER),
+
+        [EXTRA_CHID_BASE + 7] = (UINT32_C(1) << CHID_SMBIOS_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_BASEBOARD_MANUFACTURER) |
+                                (UINT32_C(1) << CHID_SMBIOS_BASEBOARD_PRODUCT) |
+                                (UINT32_C(1) << CHID_SMBIOS_PROCESSOR_PART_NUMBER),
 };
 
 void chid_calculate(const char16_t *const smbios_fields[static _CHID_SMBIOS_FIELDS_MAX], EFI_GUID ret_chids[static CHID_TYPES_MAX]) {
