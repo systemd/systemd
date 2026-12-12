@@ -1000,9 +1000,12 @@ static int resolve_mutable_directory(
                 _cleanup_close_ int path_fd = -EBADF, chmod_fd = -EBADF;
 
                 /* This also creates, e.g., /var/lib/extensions.mutable/usr if needed and all parent
-                 * directories plus it also works when the last part is a symlink to the real /usr but we
-                 * can't use chase_and_open here because it does not behave the same. */
-                r = chase(path, root, CHASE_MKDIR_0755|CHASE_MUST_BE_DIRECTORY|CHASE_PREFIX_ROOT, /* ret_path= */ NULL, &path_fd);
+                 * directories plus it also works when the last part is a symlink to the real /usr, or to a
+                 * directory that doesn't exist yet (e.g. below /tmp/), but we can't use chase_and_open here
+                 * because it does not behave the same. */
+                r = chase(path, root,
+                          CHASE_MKDIR_0755|CHASE_MKDIR_DANGLING|CHASE_MUST_BE_DIRECTORY|CHASE_PREFIX_ROOT,
+                          /* ret_path= */ NULL, &path_fd);
                 if (r < 0)
                         return log_error_errno(r, "Failed to chase/create base directory '%s/%s': %m", strempty(root), skip_leading_slash(path));
 

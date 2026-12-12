@@ -773,6 +773,41 @@ extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
 
 
 ( init_trap
+: "/var/lib/extensions.mutable/… is a dangling symlink, mutability enabled, target created, mutable merged"
+fake_root=${roots_dir:+"$roots_dir/mutable-dangling-symlink"}
+hierarchy=/opt
+extension_data_dir="$fake_root/var/lib/extensions.mutable$hierarchy"
+extension_data_dir_usr="$fake_root/var/lib/extensions.mutable/usr"
+upper_root="$fake_root/dangling-upper"
+extension_real_dir="$upper_root$hierarchy"
+
+[[ "$FSTYPE" == "fuseblk" ]] && exit 0
+
+prepare_root "$fake_root" "$hierarchy"
+prepare_extension_image "$fake_root" "$hierarchy"
+ln -sfTr "$extension_real_dir" "$extension_data_dir"
+prepend_trap "rm -f ${extension_data_dir@Q}"
+prepare_read_only_hierarchy "$fake_root" "$hierarchy"
+(! touch "$fake_root$hierarchy/should-fail-on-read-only-fs")
+test ! -e "$upper_root"
+
+# systemd-sysext with --mutable=yes creates the target of the symlink, and
+# extensions.mutable/usr as well
+prepend_trap "rm -rf ${upper_root@Q} ${extension_data_dir_usr@Q}"
+run_systemd_sysext "$fake_root" --mutable=yes merge
+test -d "$extension_real_dir"
+touch "$fake_root$hierarchy/now-is-mutable"
+extension_verify_after_merge "$fake_root" "$hierarchy" -e -h
+test -f "$extension_real_dir/now-is-mutable"
+
+run_systemd_sysext "$fake_root" unmerge
+extension_verify_after_unmerge "$fake_root" "$hierarchy" -h
+test -f "$extension_real_dir/now-is-mutable"
+test ! -f "$fake_root$hierarchy/now-is-mutable"
+)
+
+
+( init_trap
 : "/var/lib/extensions.mutable/… exists but ignored, mutability disabled explicitly, read-only merged"
 fake_root=${roots_dir:+"$roots_dir/disabled"}
 hierarchy=/opt

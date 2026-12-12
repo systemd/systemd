@@ -25,7 +25,8 @@ typedef enum ChaseFlags {
                                              * CHASE_EXTRACT_FILENAME_HARDER, the filename is '.' in that case.
                                              * When this specified, chase() will succeed with 1 even if the
                                              * file points to the last path component does not exist. */
-        CHASE_MKDIR_0755         = 1 << 11, /* Create any missing directories in the given path. */
+        CHASE_MKDIR_0755         = 1 << 11, /* Create any missing directories in the given path, but not in the
+                                             * target of a symlink, unless CHASE_MKDIR_DANGLING is set. */
         CHASE_EXTRACT_FILENAME   = 1 << 12, /* Extract a filename that passes filename_is_valid(), or fail. */
         CHASE_MUST_BE_DIRECTORY  = 1 << 13, /* Fail if returned inode fd is not a dir */
         CHASE_MUST_BE_REGULAR    = 1 << 14, /* Fail if returned inode fd is not a regular file */
@@ -42,13 +43,20 @@ typedef enum ChaseFlags {
         CHASE_EXTRACT_FILENAME_HARDER = CHASE_EXTRACT_FILENAME | (1 << 18), /* Return "." if there is no filename. */
         CHASE_EMPTY_PATH         = 1 << 19, /* An empty path refers to the inode of dir_fd itself. */
         CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
+        CHASE_MKDIR_DANGLING     = 1 << 21, /* With CHASE_MKDIR_0755, also create missing directories in the
+                                             * target of a dangling symlink. */
+        CHASE_REFUSE_DANGLING    = 1 << 22, /* With CHASE_PARENT, fail with -ELOOP if the path ends in a dangling
+                                             * symlink, i.e. the missing last component is part of its target. */
 } ChaseFlags;
 
 int statx_unsafe_transition(const struct statx *a, const struct statx *b);
 bool stat_unsafe_transition(const struct stat *a, const struct stat *b);
 
-/* How many iterations to execute before returning -ELOOP */
-#define CHASE_MAX 128U
+/* How many symlinks to follow before returning -ELOOP, same as the kernel's MAXSYMLINKS */
+#define CHASE_LINKS_MAX 40U
+
+/* How many path components to process before returning -ELOOP */
+#define CHASE_STEPS_MAX 4096U
 
 int chase(const char *path_with_prefix, const char *root, ChaseFlags flags, char **ret_path, int *ret_fd);
 
