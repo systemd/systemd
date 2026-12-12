@@ -242,6 +242,7 @@ typedef struct Context {
         Set *unix_sockets;
         Hashmap *uid_cache;
         Hashmap *gid_cache;
+        Set *item_parents;      /* the directories some item is below, see context_load_item_parents() */
 } Context;
 
 STATIC_DESTRUCTOR_REGISTER(arg_include_prefixes, strv_freep);
@@ -277,6 +278,8 @@ static void context_done(Context *c) {
 
         hashmap_free(c->uid_cache);
         hashmap_free(c->gid_cache);
+
+        set_free(c->item_parents);
 }
 
 /* Different kinds of errors that mean that information is not available in the environment. */
@@ -685,6 +688,176 @@ static bool needs_cleanup(
         return true;
 }
 
+typedef struct CleanupDir {
+        DIR *dir;
+        size_t path_len;        /* length of the directory's path in the path buffer */
+        size_t name_len;        /* length of its name at the end of that path */
+        nsec_t atime_nsec, btime_nsec, ctime_nsec, mtime_nsec;
+        bool deleted;           /* something in it was removed */
+        bool done;              /* no more entries are read from it */
+        bool items_below;       /* an item may be configured for a path below it */
+        bool globs_below;       /* a glob may match a path below it */
+} CleanupDir;
+
+static void cleanup_dir_array_free(CleanupDir *dirs, size_t n) {
+        /* The first directory belongs to the caller of dir_cleanup() */
+        for (size_t k = 1; k < n; k++)
+                safe_closedir(dirs[k].dir);
+
+        free(dirs);
+}
+
+static int context_load_item_parents(Context *c) {
+        _cleanup_set_free_ Set *parents = NULL;
+        ItemArray *a;
+        const char *key;
+        int r;
+
+        assert(c);
+
+        if (c->item_parents)
+                return 0;
+
+        /* Collects the paths of all directories that an item is below, i.e. its path up to every slash that is
+         * followed by more, and "/" for a leading one. Whether a directory has an item below it is then a single
+         * lookup. path_hash_ops ignores trailing and duplicate slashes, so one spelling of each is enough. */
+
+        ORDERED_HASHMAP_FOREACH_KEY(a, key, c->items) {
+                size_t n = strlen(key);
+
+                for (size_t j = 0; j + 1 < n; j++) {
+                        if (key[j] != '/')
+                                continue;
+
+                        r = set_put_strndup_full(&parents, &path_hash_ops_free, key, j > 0 ? j : 1);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        c->item_parents = TAKE_PTR(parents);
+        return 0;
+}
+
+static size_t count_slashes(const char *s, size_t n) {
+        size_t k = 0;
+
+        assert(s);
+
+        for (size_t i = 0; i < n; i++)
+                k += s[i] == '/';
+
+        return k;
+}
+
+static bool globs_may_match_below(OrderedHashmap *globs, const char *p, size_t n) {
+        assert(p);
+
+        bool slash = n > 0 && p[n - 1] != '/';
+        size_t n_slashes = count_slashes(p, n) + slash;
+        ItemArray *a;
+
+        /* find_glob() matches with FNM_PATHNAME, hence a '/' in a path only matches a '/' in the pattern, and
+         * the pattern up to its first special character matches literally. A pattern that can't match the
+         * prefix that everything below p starts with by either rule can't match anything below p. */
+
+        ORDERED_HASHMAP_FOREACH(a, globs)
+                FOREACH_ARRAY(item, a->items, a->n_items) {
+                        const char *pattern = item->path;
+                        size_t l = strcspn(pattern, GLOB_CHARS "\\");
+
+                        if (count_slashes(pattern, strlen(pattern)) < n_slashes)
+                                continue;
+                        if (!strneq(pattern, p, MIN(l, n)))
+                                continue;
+                        if (slash && l > n && pattern[n] != '/')
+                                continue;
+
+                        return true;
+                }
+
+        return false;
+}
+
+static void dir_cleanup_restore_timestamps(DIR *d, const char *p, nsec_t self_atime_nsec, nsec_t self_mtime_nsec) {
+        struct timespec ts[2];
+
+        assert(d);
+        assert(p);
+
+        if (self_atime_nsec >= NSEC_INFINITY && self_mtime_nsec >= NSEC_INFINITY)
+                return;
+
+        log_action("Would restore", "Restoring",
+                   "%s access and modification time on \"%s\": %s, %s",
+                   p,
+                   self_atime_nsec != NSEC_INFINITY
+                        ? FORMAT_TIMESTAMP_STYLE(self_atime_nsec / NSEC_PER_USEC, TIMESTAMP_US)
+                        : "(omitted)",
+                   self_mtime_nsec != NSEC_INFINITY
+                        ? FORMAT_TIMESTAMP_STYLE(self_mtime_nsec / NSEC_PER_USEC, TIMESTAMP_US)
+                        : "(omitted)");
+
+        ts[0] = self_atime_nsec != NSEC_INFINITY
+                ? *TIMESPEC_STORE_NSEC(self_atime_nsec)
+                : TIMESPEC_OMIT;
+        ts[1] = self_mtime_nsec != NSEC_INFINITY
+                ? *TIMESPEC_STORE_NSEC(self_mtime_nsec)
+                : TIMESPEC_OMIT;
+
+        /* Restore original directory timestamps */
+        if (!arg_dry_run &&
+            futimens(dirfd(d), ts) < 0)
+                log_warning_errno(errno, "Failed to revert timestamps of '%s', ignoring: %m", p);
+}
+
+/* Returns 0 if the directory was left alone, > 0 if it was removed, and < 0 if removing it failed. */
+static int dir_cleanup_remove_dir(
+                DIR *d,
+                const char *name,
+                const char *sub_path,
+                nsec_t atime_nsec,
+                nsec_t btime_nsec,
+                nsec_t ctime_nsec,
+                nsec_t mtime_nsec,
+                nsec_t cutoff_nsec,
+                AgeBy age_by_dir,
+                bool keep_this_level) {
+
+        assert(d);
+        assert(name);
+        assert(sub_path);
+
+        /* Note: if you are wondering why we don't support the sticky bit for excluding
+         * directories from cleaning like we do it for other file system objects: well, the
+         * sticky bit already has a meaning for directories, so we don't want to overload
+         * that. */
+
+        if (keep_this_level) {
+                log_debug("Keeping directory \"%s\".", sub_path);
+                return 0;
+        }
+
+        /*
+         * Check the file timestamps of an entry against the
+         * given cutoff time; delete if it is older.
+         */
+        if (!needs_cleanup(atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
+                           cutoff_nsec, sub_path, age_by_dir, /* is_dir= */ true))
+                return 0;
+
+        log_action("Would remove", "Removing", "%s directory \"%s\"", sub_path);
+        if (!arg_dry_run &&
+            unlinkat(dirfd(d), name, AT_REMOVEDIR) < 0) {
+                if (errno == ENOTEMPTY)
+                        return 0;
+                if (errno != ENOENT)
+                        return log_warning_errno(errno, "Failed to remove directory \"%s\", ignoring: %m", sub_path);
+        }
+
+        return 1;
+}
+
 static int dir_cleanup(
                 Context *c,
                 Item *i,
@@ -693,47 +866,106 @@ static int dir_cleanup(
                 nsec_t self_atime_nsec,
                 nsec_t self_mtime_nsec,
                 nsec_t cutoff_nsec,
-                dev_t rootdev_major,
-                dev_t rootdev_minor,
                 bool mountpoint,
                 int maxdepth,
                 bool keep_this_level,
                 AgeBy age_by_file,
                 AgeBy age_by_dir) {
 
-        bool deleted = false;
-        int r = 0;
+        CleanupDir *dirs = NULL;
+        size_t n_dirs = 0;
+        int r = 0, k;
+
+        CLEANUP_ARRAY(dirs, n_dirs, cleanup_dir_array_free);
 
         assert(c);
         assert(i);
+        assert(p);
         assert(d);
 
-        FOREACH_DIRENT_ALL(de, d, break) {
-                _cleanup_free_ char *sub_path = NULL;
+        /* mountpoint and keep_this_level only apply to the entries of d itself */
+
+        _cleanup_free_ char *path = strdup(p);
+        if (!path)
+                return log_oom();
+        size_t path_len = strlen(path);
+
+        dirs = new(CleanupDir, MAX(maxdepth, 0) + 1);
+        if (!dirs)
+                return log_oom();
+
+        if (context_load_item_parents(c) < 0)
+                return log_oom();
+
+        dirs[n_dirs++] = (CleanupDir) {
+                .dir = d,
+                .path_len = path_len,
+                .atime_nsec = self_atime_nsec,
+                .btime_nsec = NSEC_INFINITY,
+                .ctime_nsec = NSEC_INFINITY,
+                .mtime_nsec = self_mtime_nsec,
+                .items_below = set_contains(c->item_parents, path),
+                .globs_below = globs_may_match_below(c->globs, path, path_len),
+        };
+
+        for (;;) {
+                CleanupDir *top = dirs + n_dirs - 1;
+                bool top_level = n_dirs == 1;
+                struct dirent *de;
+
+                /* Drop the name of the previous entry */
+                path_len = top->path_len;
+                path[path_len] = 0;
+
+                de = top->done ? NULL : readdir_ensure_type(top->dir);
+                if (!de) {
+                        if (top->deleted)
+                                dir_cleanup_restore_timestamps(top->dir, path, top->atime_nsec, top->mtime_nsec);
+
+                        if (top_level)
+                                break;
+
+                        /* Back in the parent, deal with the directory itself. Its lock is only released
+                         * after that. */
+                        _unused_ _cleanup_closedir_ DIR *sub_dir = TAKE_PTR(top->dir);
+                        CleanupDir *parent = top - 1;
+
+                        n_dirs--;
+
+                        k = dir_cleanup_remove_dir(parent->dir, path + path_len - top->name_len, path,
+                                                   top->atime_nsec, top->btime_nsec, top->ctime_nsec, top->mtime_nsec,
+                                                   cutoff_nsec, age_by_dir, keep_this_level && n_dirs == 1);
+                        if (k < 0)
+                                r = k;
+                        if (k != 0)
+                                parent->deleted = true;
+                        continue;
+                }
+
                 nsec_t atime_nsec, mtime_nsec, ctime_nsec, btime_nsec;
 
                 if (dot_or_dot_dot(de->d_name))
                         continue;
 
                 struct statx sx;
-                int k = xstatx_full(dirfd(d), de->d_name,
-                                    AT_SYMLINK_NOFOLLOW|AT_NO_AUTOMOUNT,
-                                    /* xstatx_flags= */ 0,
-                                    STATX_TYPE|STATX_MODE|STATX_UID,
-                                    STATX_ATIME|STATX_MTIME|STATX_CTIME|STATX_BTIME,
-                                    STATX_ATTR_MOUNT_ROOT,
-                                    &sx);
+                k = xstatx_full(dirfd(top->dir), de->d_name,
+                                AT_SYMLINK_NOFOLLOW|AT_NO_AUTOMOUNT,
+                                /* xstatx_flags= */ 0,
+                                STATX_TYPE|STATX_MODE|STATX_UID,
+                                STATX_ATIME|STATX_MTIME|STATX_CTIME|STATX_BTIME,
+                                STATX_ATTR_MOUNT_ROOT,
+                                &sx);
                 if (k == -ENOENT)
                         continue;
                 if (k < 0) {
                         /* FUSE, NFS mounts, SELinux might return EACCES */
                         log_full_errno(k == -EACCES ? LOG_DEBUG : LOG_ERR, k,
-                                       "statx(%s/%s) failed: %m", p, de->d_name);
+                                       "statx(%s/%s) failed: %m", path, de->d_name);
                         continue;
                 }
 
                 if (FLAGS_SET(sx.stx_attributes, STATX_ATTR_MOUNT_ROOT)) {
-                        log_debug("Ignoring \"%s/%s\": different mount points.", p, de->d_name);
+                        log_debug("Ignoring \"%s/%s\": different mount points.", path, de->d_name);
                         continue;
                 }
 
@@ -742,39 +974,40 @@ static int dir_cleanup(
                 ctime_nsec = FLAGS_SET(sx.stx_mask, STATX_CTIME) ? statx_timestamp_load_nsec(&sx.stx_ctime) : NSEC_INFINITY;
                 btime_nsec = FLAGS_SET(sx.stx_mask, STATX_BTIME) ? statx_timestamp_load_nsec(&sx.stx_btime) : NSEC_INFINITY;
 
-                sub_path = path_join(p, de->d_name);
-                if (!sub_path) {
+                if (path_buffer_append(&path, &path_len, de->d_name) < 0) {
                         r = log_oom();
-                        goto finish;
+                        top->done = true;
+                        continue;
                 }
 
+                const char *sub_path = path;
+
                 /* Is there an item configured for this path? */
-                if (ordered_hashmap_get(c->items, sub_path)) {
+                if (top->items_below && ordered_hashmap_get(c->items, sub_path)) {
                         log_debug("Ignoring \"%s\": a separate entry exists.", sub_path);
                         continue;
                 }
 
-                if (find_glob(c->globs, sub_path)) {
+                if (top->globs_below && find_glob(c->globs, sub_path)) {
                         log_debug("Ignoring \"%s\": a separate glob exists.", sub_path);
                         continue;
                 }
 
                 if (S_ISDIR(sx.stx_mode)) {
-                        _cleanup_closedir_ DIR *sub_dir = NULL;
-
-                        if (mountpoint &&
+                        if (top_level &&
+                            mountpoint &&
                             streq(de->d_name, "lost+found") &&
                             sx.stx_uid == 0) {
                                 log_debug("Ignoring directory \"%s\".", sub_path);
                                 continue;
                         }
 
-                        if (maxdepth <= 0)
+                        if ((int) n_dirs > maxdepth)
                                 log_warning("Reached max depth on \"%s\".", sub_path);
                         else {
-                                int q;
+                                _cleanup_closedir_ DIR *sub_dir = NULL;
 
-                                sub_dir = xopendirat_nomod(dirfd(d), de->d_name);
+                                sub_dir = xopendirat_nomod(dirfd(top->dir), de->d_name);
                                 if (!sub_dir) {
                                         if (errno != ENOENT)
                                                 r = log_warning_errno(errno, "Opening directory \"%s\" failed, ignoring: %m", sub_path);
@@ -788,44 +1021,28 @@ static int dir_cleanup(
                                         continue;
                                 }
 
-                                q = dir_cleanup(c, i,
-                                                sub_path, sub_dir,
-                                                atime_nsec, mtime_nsec, cutoff_nsec,
-                                                rootdev_major, rootdev_minor,
-                                                /* mountpoint= */ false, maxdepth-1, /* keep_this_level= */ false,
-                                                age_by_file, age_by_dir);
-                                if (q < 0)
-                                        r = q;
-                        }
-
-                        /* Note: if you are wondering why we don't support the sticky bit for excluding
-                         * directories from cleaning like we do it for other file system objects: well, the
-                         * sticky bit already has a meaning for directories, so we don't want to overload
-                         * that. */
-
-                        if (keep_this_level) {
-                                log_debug("Keeping directory \"%s\".", sub_path);
+                                /* Descend, the directory itself is dealt with once it's done */
+                                dirs[n_dirs++] = (CleanupDir) {
+                                        .dir = TAKE_PTR(sub_dir),
+                                        .path_len = path_len,
+                                        .name_len = strlen(de->d_name),
+                                        .atime_nsec = atime_nsec,
+                                        .btime_nsec = btime_nsec,
+                                        .ctime_nsec = ctime_nsec,
+                                        .mtime_nsec = mtime_nsec,
+                                        .items_below = top->items_below && set_contains(c->item_parents, path),
+                                        .globs_below = top->globs_below && globs_may_match_below(c->globs, path, path_len),
+                                };
                                 continue;
                         }
 
-                        /*
-                         * Check the file timestamps of an entry against the
-                         * given cutoff time; delete if it is older.
-                         */
-                        if (!needs_cleanup(atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
-                                           cutoff_nsec, sub_path, age_by_dir, /* is_dir= */ true))
-                                continue;
-
-                        log_action("Would remove", "Removing", "%s directory \"%s\"", sub_path);
-                        if (!arg_dry_run &&
-                            unlinkat(dirfd(d), de->d_name, AT_REMOVEDIR) < 0) {
-                                if (errno == ENOTEMPTY)
-                                        continue;
-                                if (errno != ENOENT)
-                                        r = log_warning_errno(errno, "Failed to remove directory \"%s\", ignoring: %m", sub_path);
-                        }
-
-                        deleted = true;
+                        k = dir_cleanup_remove_dir(top->dir, de->d_name, sub_path,
+                                                   atime_nsec, btime_nsec, ctime_nsec, mtime_nsec,
+                                                   cutoff_nsec, age_by_dir, keep_this_level && top_level);
+                        if (k < 0)
+                                r = k;
+                        if (k != 0)
+                                top->deleted = true;
 
                 } else {
                         _cleanup_close_ int fd = -EBADF; /* This file descriptor is defined here so that the
@@ -839,7 +1056,8 @@ static int dir_cleanup(
                                 continue;
                         }
 
-                        if (mountpoint &&
+                        if (top_level &&
+                            mountpoint &&
                             S_ISREG(sx.stx_mode) &&
                             sx.stx_uid == 0 &&
                             STR_IN_SET(de->d_name,
@@ -863,7 +1081,7 @@ static int dir_cleanup(
                         }
 
                         /* Keep files on this level if this was requested */
-                        if (keep_this_level) {
+                        if (keep_this_level && top_level) {
                                 log_debug("Keeping \"%s\".", sub_path);
                                 continue;
                         }
@@ -873,7 +1091,7 @@ static int dir_cleanup(
                                 continue;
 
                         if (!arg_dry_run) {
-                                fd = xopenat(dirfd(d), de->d_name, O_RDONLY|O_NOFOLLOW|O_NOATIME|O_NONBLOCK|O_NOCTTY);
+                                fd = xopenat(dirfd(top->dir), de->d_name, O_RDONLY|O_NOFOLLOW|O_NOATIME|O_NONBLOCK|O_NOCTTY);
                                 if (fd < 0 && !IN_SET(fd, -ENOENT, -ELOOP))
                                         log_warning_errno(fd, "Opening file \"%s\" failed, proceeding without lock: %m", sub_path);
                                 if (fd >= 0 && flock(fd, LOCK_EX|LOCK_NB) < 0 && errno == EAGAIN) {
@@ -884,39 +1102,12 @@ static int dir_cleanup(
 
                         log_action("Would remove", "Removing", "%s \"%s\"", sub_path);
                         if (!arg_dry_run &&
-                            unlinkat(dirfd(d), de->d_name, 0) < 0 &&
+                            unlinkat(dirfd(top->dir), de->d_name, 0) < 0 &&
                             errno != ENOENT)
                                 r = log_warning_errno(errno, "Failed to remove \"%s\", ignoring: %m", sub_path);
 
-                        deleted = true;
+                        top->deleted = true;
                 }
-        }
-
-finish:
-        if (deleted && (self_atime_nsec < NSEC_INFINITY || self_mtime_nsec < NSEC_INFINITY)) {
-                struct timespec ts[2];
-
-                log_action("Would restore", "Restoring",
-                           "%s access and modification time on \"%s\": %s, %s",
-                           p,
-                           self_atime_nsec != NSEC_INFINITY
-                                ? FORMAT_TIMESTAMP_STYLE(self_atime_nsec / NSEC_PER_USEC, TIMESTAMP_US)
-                                : "(omitted)",
-                           self_mtime_nsec != NSEC_INFINITY
-                                ? FORMAT_TIMESTAMP_STYLE(self_mtime_nsec / NSEC_PER_USEC, TIMESTAMP_US)
-                                : "(omitted)");
-
-                ts[0] = self_atime_nsec != NSEC_INFINITY
-                        ? *TIMESPEC_STORE_NSEC(self_atime_nsec)
-                        : TIMESPEC_OMIT;
-                ts[1] = self_mtime_nsec != NSEC_INFINITY
-                        ? *TIMESPEC_STORE_NSEC(self_mtime_nsec)
-                        : TIMESPEC_OMIT;
-
-                /* Restore original directory timestamps */
-                if (!arg_dry_run &&
-                    futimens(dirfd(d), ts) < 0)
-                        log_warning_errno(errno, "Failed to revert timestamps of '%s', ignoring: %m", p);
         }
 
         return r;
@@ -2853,6 +3044,63 @@ static int create_symlink(Context *c, Item *i) {
 typedef int (*action_t)(Context *c, Item *i, const char *path, CreationMode creation);
 typedef int (*fdaction_t)(Context *c, Item *i, int fd, const char *path, const struct stat *st, CreationMode creation);
 
+/* Every level holds a DIR and the depth of a tree is up to whoever owns it, hence don't go deeper than a tree
+ * can be whose paths fit into PATH_MAX */
+#define ITEM_DO_DEPTH_MAX 2048U
+
+typedef struct ItemDoDir {
+        DIR *dir;
+        size_t path_len;        /* length of the directory's path in the path buffer */
+        int r;
+        bool done;              /* no more entries are read from it */
+} ItemDoDir;
+
+static void item_do_dir_array_free(ItemDoDir *dirs, size_t n) {
+        FOREACH_ARRAY(d, dirs, n)
+                safe_closedir(d->dir);
+
+        free(dirs);
+}
+
+static int item_do_one(
+                Context *c,
+                Item *i,
+                int fd,
+                const char *path,
+                CreationMode creation,
+                fdaction_t action,
+                DIR **ret_dir) {
+
+        _unused_ _cleanup_close_ int fd_close = fd; /* take possession */
+        struct stat st;
+        int r;
+
+        assert(fd >= 0);
+        assert(ret_dir);
+
+        /* Applies the action, and if this is a directory, returns it opened for reading its entries */
+
+        *ret_dir = NULL;
+
+        if (fstat(fd, &st) < 0)
+                return log_error_errno(errno, "fstat() on file failed: %m");
+
+        /* This returns the first error we run into, but nevertheless tries to go on */
+        r = action(c, i, fd, path, &st, creation);
+
+        if (S_ISDIR(st.st_mode)) {
+                /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
+                 * reading the directory content. */
+                _cleanup_close_ int dfd = fd_reopen(fd, O_RDONLY|O_DIRECTORY);
+                if (dfd >= 0)
+                        *ret_dir = take_fdopendir(&dfd);
+                if (!*ret_dir)
+                        RET_GATHER(r, log_error_errno(dfd < 0 ? dfd : -errno, "Failed to open directory '%s': %m", path));
+        }
+
+        return r;
+}
+
 static int item_do(
                 Context *c,
                 Item *i,
@@ -2861,8 +3109,12 @@ static int item_do(
                 CreationMode creation,
                 fdaction_t action) {
 
-        struct stat st;
+        ItemDoDir *dirs = NULL;
+        size_t n_dirs = 0;
+        DIR *d;
         int r;
+
+        CLEANUP_ARRAY(dirs, n_dirs, item_do_dir_array_free);
 
         assert(c);
         assert(i);
@@ -2870,53 +3122,94 @@ static int item_do(
         assert(path);
         assert(action);
 
-        if (fstat(fd, &st) < 0) {
-                r = log_error_errno(errno, "fstat() on file failed: %m");
-                goto finish;
+        /* Takes ownership of fd. Walks the tree with a stack of directories and a single path buffer, and
+         * merges the results like a recursion would. */
+
+        _cleanup_free_ char *p = strdup(path);
+        if (!p) {
+                safe_close(fd);
+                return log_oom();
+        }
+        size_t n = strlen(p);
+
+        r = item_do_one(c, i, fd, p, creation, action, &d);
+        if (!d)
+                return r;
+
+        if (!GREEDY_REALLOC(dirs, 1)) {
+                safe_closedir(d);
+                return log_oom();
         }
 
-        /* This returns the first error we run into, but nevertheless tries to go on */
-        r = action(c, i, fd, path, &st, creation);
+        dirs[n_dirs++] = (ItemDoDir) {
+                .dir = d,
+                .path_len = n,
+                .r = r,
+        };
 
-        if (S_ISDIR(st.st_mode)) {
-                _cleanup_closedir_ DIR *d = NULL;
+        for (;;) {
+                ItemDoDir *top = dirs + n_dirs - 1;
+                struct dirent *de;
 
-                /* The passed 'fd' was opened with O_PATH. We need to convert it into a 'regular' fd before
-                 * reading the directory content. */
-                d = opendir(FORMAT_PROC_FD_PATH(fd));
+                /* Drop the name of the previous entry */
+                n = top->path_len;
+                p[n] = 0;
+
+                de = top->done ? NULL : readdir_ensure_type(top->dir);
+                if (!de) {
+                        if (!top->done && errno > 0)
+                                RET_GATHER(top->r, -errno);
+
+                        r = top->r;
+                        safe_closedir(top->dir);
+                        n_dirs--;
+
+                        if (n_dirs == 0)
+                                return r;
+
+                        RET_GATHER(dirs[n_dirs - 1].r, r);
+                        continue;
+                }
+
+                if (dot_or_dot_dot(de->d_name))
+                        continue;
+
+                _cleanup_close_ int de_fd = xopenat(dirfd(top->dir), de->d_name, O_NOFOLLOW|O_PATH);
+                if (de_fd < 0) {
+                        if (de_fd != -ENOENT)
+                                RET_GATHER(top->r, log_error_errno(de_fd, "Failed to open file '%s': %m", de->d_name));
+                        continue;
+                }
+
+                if (path_buffer_append(&p, &n, de->d_name) < 0 || !GREEDY_REALLOC(dirs, n_dirs + 1)) {
+                        top = dirs + n_dirs - 1;
+                        top->r = log_oom();
+                        top->done = true;
+                        continue;
+                }
+
+                /* Pass ownership of dirent fd over */
+                r = item_do_one(c, i, TAKE_FD(de_fd), p, CREATION_EXISTING, action, &d);
                 if (!d) {
-                        RET_GATHER(r, log_error_errno(errno, "Failed to opendir() '%s': %m", FORMAT_PROC_FD_PATH(fd)));
-                        goto finish;
+                        RET_GATHER(dirs[n_dirs - 1].r, r);
+                        continue;
                 }
 
-                FOREACH_DIRENT_ALL(de, d, RET_GATHER(r, -errno); goto finish) {
-                        _cleanup_close_ int de_fd = -EBADF;
-                        _cleanup_free_ char *de_path = NULL;
-
-                        if (dot_or_dot_dot(de->d_name))
-                                continue;
-
-                        de_fd = xopenat(fd, de->d_name, O_NOFOLLOW|O_PATH);
-                        if (de_fd < 0) {
-                                if (de_fd != -ENOENT)
-                                        RET_GATHER(r, log_error_errno(de_fd, "Failed to open file '%s': %m", de->d_name));
-                                continue;
-                        }
-
-                        de_path = path_join(path, de->d_name);
-                        if (!de_path) {
-                                r = log_oom();
-                                goto finish;
-                        }
-
-                        /* Pass ownership of dirent fd over */
-                        RET_GATHER(r, item_do(c, i, TAKE_FD(de_fd), de_path, CREATION_EXISTING, action));
+                if (n_dirs >= ITEM_DO_DEPTH_MAX) {
+                        safe_closedir(d);
+                        RET_GATHER(r, log_error_errno(SYNTHETIC_ERRNO(E2BIG),
+                                                      "Not descending into '%s', it is already %u levels below '%s'.",
+                                                      p, ITEM_DO_DEPTH_MAX, path));
+                        RET_GATHER(dirs[n_dirs - 1].r, r);
+                        continue;
                 }
+
+                dirs[n_dirs++] = (ItemDoDir) {
+                        .dir = d,
+                        .path_len = n,
+                        .r = r,
+                };
         }
-
-finish:
-        safe_close(fd);
-        return r;
 }
 
 static int glob_item(Context *c, Item *i, action_t action) {
@@ -3002,7 +3295,9 @@ static int rm_if_wrong_type_safe(
 
         r = fstatat_harder(parent_fd, name, &st, flags, REMOVE_CHMOD | REMOVE_CHMOD_RESTORE);
         if (r < 0) {
-                (void) fd_get_path(parent_fd, &parent_name);
+                /* ENOENT is expected for every parent that is created, only resolve the path if it's logged */
+                if (r != -ENOENT || DEBUG_LOGGING)
+                        (void) fd_get_path(parent_fd, &parent_name);
                 return log_full_errno(r == -ENOENT ? LOG_DEBUG : LOG_ERR, r,
                                       "Failed to stat \"%s/%s\": %m", parent_name ?: "...", name);
         }
@@ -3372,7 +3667,6 @@ static int remove_recursive(
                         /* self_atime_nsec= */ NSEC_INFINITY,
                         /* self_mtime_nsec= */ NSEC_INFINITY,
                         /* cutoff_nsec= */ NSEC_INFINITY,
-                        sx.stx_dev_major, sx.stx_dev_minor,
                         mountpoint,
                         MAX_DEPTH,
                         /* keep_this_level= */ false,
@@ -3874,7 +4168,6 @@ static int clean_item_instance_from_dir(
                            atime_nsec,
                            mtime_nsec,
                            cutoff * NSEC_PER_USEC,
-                           sx->stx_dev_major, sx->stx_dev_minor,
                            mountpoint,
                            MAX_DEPTH, i->keep_first_level,
                            i->age_by_file, i->age_by_dir);

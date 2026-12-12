@@ -76,7 +76,8 @@ assert_cc(RECURSE_DIR_SKIP_ENTRY < -ERRNO_MAX);
  */
 typedef int (*recurse_dir_func_t)(
                 RecurseDirEvent event,
-                const char *path,        /* Full non-normalized path, i.e. the path specified during recurise_dir() with what we found appended */
+                const char *path,        /* Full non-normalized path, i.e. the path specified during recurise_dir() with what we found appended.
+                                          * Only valid during the call, like sx. */
                 int dir_fd,              /* fd of the current dir */
                 int inode_fd,            /* fd of the current entry in the current dir (O_DIRECTORY if directory, and O_PATH otherwise, but only if RECURSE_DIR_INODE_FD was set) */
                 const struct dirent *de, /* directory entry (always valid) */
