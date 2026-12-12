@@ -6,11 +6,13 @@
 #include "alloc-util.h"
 #include "architecture.h"
 #include "bitfield.h"
+#include "bpf-socket-ratelimit.h"
 #include "build.h"
 #include "bus-error.h"
 #include "bus-polkit.h"
 #include "confidential-virt.h"
 #include "errno-util.h"
+#include "fd-util.h"
 #include "glyph-util.h"
 #include "json-util.h"
 #include "manager.h"
@@ -22,6 +24,8 @@
 #include "strv.h"
 #include "syslog-util.h"
 #include "taint.h"
+#include "unit.h"
+#include "user-util.h"
 #include "version.h"
 #include "varlink-common.h"
 #include "varlink-manager.h"
@@ -497,4 +501,47 @@ int vl_method_kexec(sd_varlink *link, sd_json_variant *parameters, sd_varlink_me
 
 int vl_method_soft_reboot(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         return manager_do_set_objective(link, parameters, MANAGER_SOFT_REBOOT, "reboot", /* can_do_root= */ true);
+}
+
+int vl_method_get_socket_rate_limit_map(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        _cleanup_close_ int fd = -EBADF;
+        Manager *m = ASSERT_PTR(userdata);
+        uid_t uid;
+        int r;
+
+        assert(link);
+
+        r = sd_varlink_dispatch(link, parameters, /* dispatch_table= */ NULL, /* userdata= */ NULL);
+        if (r != 0)
+                return r;
+
+        if (!MANAGER_IS_SYSTEM(m))
+                return sd_varlink_error(link, SD_VARLINK_ERROR_METHOD_NOT_IMPLEMENTED, NULL);
+
+        r = sd_varlink_get_peer_uid(link, &uid);
+        if (r < 0)
+                return r;
+
+        /* Do not accept a UID from the client: an inner map grants write access to all of its entries.
+         * Tie allocation to user@.service so unprivileged callers cannot leave maps behind indefinitely. */
+        if (uid != 0) {
+                char name[STRLEN("user@.service") + DECIMAL_STR_MAX(uid_t)];
+                Unit *u;
+
+                xsprintf(name, "user@" UID_FMT ".service", uid);
+                u = manager_get_unit(m, name);
+                if (!u || !UNIT_IS_ACTIVE_OR_ACTIVATING(unit_active_state(u)))
+                        return sd_varlink_error_errno(link, ESRCH);
+        }
+
+        fd = bpf_socket_ratelimit_get_user_map(m, uid);
+        if (fd < 0)
+                return sd_varlink_error_errno(link, fd);
+
+        r = sd_varlink_push_fd(link, fd);
+        if (r < 0)
+                return r;
+        TAKE_FD(fd);
+
+        return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_UNSIGNED("mapFileDescriptor", r));
 }

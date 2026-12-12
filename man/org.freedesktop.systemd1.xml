@@ -2979,6 +2979,10 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       readonly s PIDFile = '...';
       readonly s NotifyAccess = '...';
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly t NotifyRateLimitIntervalUSec = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly u NotifyRateLimitBurst = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RestartUSec = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly u RestartSteps = ...;
@@ -3716,6 +3720,10 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <!--property NotifyAccess is not documented!-->
 
+    <!--property NotifyRateLimitIntervalUSec is not documented!-->
+
+    <!--property NotifyRateLimitBurst is not documented!-->
+
     <!--property RestartUSec is not documented!-->
 
     <!--property RestartSteps is not documented!-->
@@ -4353,6 +4361,10 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
     <variablelist class="dbus-property" generated="True" extra-ref="PIDFile"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="NotifyAccess"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="NotifyRateLimitIntervalUSec"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="NotifyRateLimitBurst"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="RestartUSec"/>
 
@@ -13094,6 +13106,8 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <para><varname>RestartRandomizedDelayUSec</varname> was added in version 262.</para>
       <para><varname>ConfigurationDirectorySymlink</varname> was added in version 263.</para>
       <para><varname>IOUringFilter</varname> was added in version 263.</para>
+      <para><varname>NotifyRateLimitIntervalUSec</varname> and
+      <varname>NotifyRateLimitBurst</varname> were added in version 263.</para>
     </refsect2>
     <refsect2>
       <title>Socket Unit Objects</title>

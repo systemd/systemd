@@ -331,6 +331,17 @@ if use_generated_vmlinux_h or use_provided_vmlinux_h
 endif
 conf.set10('HAVE_LSM_INTEGRITY_TYPE', have_lsm_integrity_type)
 
+# Socket rate limiting needs dynptr helpers and map creation with BTF. Probe the socket-xattr kfunc at
+# runtime: the build kernel need not provide it, and vmlinux.h does not declare kfuncs.
+have_socket_ratelimit_types = false
+if (use_generated_vmlinux_h or use_provided_vmlinux_h) and libbpf.version().version_compare('>= 1.0')
+        socket_ratelimit_vmlinux_h_path = use_generated_vmlinux_h ? vmlinux_h_path : provided_vmlinux_h_path
+        have_socket_ratelimit_types = cc.compiles(
+                '#include "@0@"\nstruct bpf_dynptr _p;\n'.format(socket_ratelimit_vmlinux_h_path),
+                name : 'socket rate limit BPF types in vmlinux.h')
+endif
+conf.set10('ENABLE_BPF_SOCKET_RATELIMIT', have_socket_ratelimit_types)
+
 conf.set10('ENABLE_SYSCTL_BPF', conf.get('HAVE_VMLINUX_H') == 1 and libbpf.version().version_compare('>= 0.7'))
 
 bpf_programs = [
@@ -370,6 +381,11 @@ bpf_programs = [
                 'condition' : 'HAVE_VMLINUX_H',
                 'depend_files' : vmlinux_h_depend_files,
         },
+        {
+                'source' : files('socket-ratelimit.bpf.c'),
+                'condition' : 'ENABLE_BPF_SOCKET_RATELIMIT',
+                'depend_files' : vmlinux_h_depend_files,
+        }
 ]
 
 bpf_programs_by_name = {}
