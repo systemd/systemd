@@ -153,6 +153,10 @@ int sd_dhcp_client_send_decline(sd_dhcp_client *client);
 int sd_dhcp_client_send_renew(sd_dhcp_client *client);
 int sd_dhcp_client_set_ipv6_connectivity(sd_dhcp_client *client, int have);
 int sd_dhcp_client_is_waiting_for_ipv6_connectivity(sd_dhcp_client *client);
+int sd_dhcp_client_set_lease_file(sd_dhcp_client *client, int dir_fd, const char *path);
+int sd_dhcp_client_load_lease(sd_dhcp_client *client, sd_dhcp_lease **ret);
+int sd_dhcp_client_save_lease(sd_dhcp_client *client);
+int sd_dhcp_client_set_keep_expired_lease(sd_dhcp_client *client, int keep);
 
 _SD_DECLARE_TRIVIAL_REF_UNREF_FUNC(sd_dhcp_client);
 
