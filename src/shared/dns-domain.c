@@ -476,8 +476,9 @@ int dns_name_equal(const char *x, const char *y) {
         }
 }
 
-int dns_name_endswith(const char *name, const char *suffix) {
+static int dns_name_endswith_internal(const char *name, const char *suffix, bool strict) {
         const char *n, *s, *saved_n = NULL;
+        bool skipped = false;
         int r, q;
 
         assert(name);
@@ -501,7 +502,9 @@ int dns_name_endswith(const char *name, const char *suffix) {
                         return q;
 
                 if (r == 0 && q == 0)
-                        return true;
+                        /* In strict mode only report a match if at least one label of the name was
+                         * skipped, i.e. the name is not equal to the suffix. */
+                        return !strict || skipped;
                 if (r == 0 && saved_n == n)
                         return false;
 
@@ -510,8 +513,19 @@ int dns_name_endswith(const char *name, const char *suffix) {
                         /* Not the same, let's jump back, and try with the next label again */
                         s = suffix;
                         n = TAKE_PTR(saved_n);
+                        skipped = true;
                 }
         }
+}
+
+int dns_name_endswith(const char *name, const char *suffix) {
+        return dns_name_endswith_internal(name, suffix, /* strict= */ false);
+}
+
+int dns_name_endswith_strict(const char *name, const char *suffix) {
+        /* Like dns_name_endswith(), but returns false if the name is equal to the suffix, i.e. only
+         * returns true if the name is strictly below the suffix. */
+        return dns_name_endswith_internal(name, suffix, /* strict= */ true);
 }
 
 int dns_name_startswith(const char *name, const char *prefix) {
@@ -1370,14 +1384,12 @@ bool dns_name_dont_resolve(const char *name) {
 
         /* Never respond to the domains listed in RFC7686. We refuse names below ".onion", but not the
          * bare "onion" label, as that might be a local host name that is resolved via search domains. */
-        if (dns_name_endswith(name, "onion") > 0 &&
-            dns_name_equal(name, "onion") <= 0)
+        if (dns_name_endswith_strict(name, "onion") > 0)
                 return true;
 
         /* Never respond to some of the domains listed in RFC9476. Only names below ".alt" are refused, not
          * the bare "alt" label, which might be a local host name that is resolved via search domains. */
-        if (dns_name_endswith(name, "alt") > 0 &&
-            dns_name_equal(name, "alt") <= 0)
+        if (dns_name_endswith_strict(name, "alt") > 0)
                 return true;
 
         return false;
