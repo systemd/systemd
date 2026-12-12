@@ -132,7 +132,6 @@ Worker* worker_free(Worker *worker) {
         return mfree(worker);
 }
 
-DEFINE_TRIVIAL_CLEANUP_FUNC(Worker*, worker_free);
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
                 worker_hash_op,
                 PidRef,
@@ -636,7 +635,7 @@ bool devpath_conflict(const char *a, const char *b) {
         return *a == '/' || *b == '/' || *a == *b;
 }
 
-static void event_find_blocker(Event *event) {
+void event_find_blocker(Event *event) {
         assert(event);
 
         /* lookup event for identical, parent, child device */
@@ -747,7 +746,7 @@ static int on_requeue_locked_events(sd_event_source *s, uint64_t usec, void *use
         return 1;
 }
 
-static int manager_requeue_locked_events(Manager *manager) {
+int manager_requeue_locked_events(Manager *manager) {
         usec_t now_usec = 0;
         int r;
 
@@ -869,7 +868,7 @@ static int event_enter_locked(Event *event, const char *whole_disk) {
         return 0;
 }
 
-static int event_queue_insert(Manager *manager, sd_device *dev) {
+int event_queue_insert(Manager *manager, sd_device *dev) {
         const char *devpath, *devpath_old = NULL, *id = NULL, *devnode = NULL;
         sd_device_action_t action;
         uint64_t seqnum;
@@ -928,8 +927,12 @@ static int event_queue_insert(Manager *manager, sd_device *dev) {
         /* The kernel sometimes sends events in a wrong order, and we may receive an event with smaller
          * SEQNUM after one with larger SEQNUM. To workaround the issue, let's reorder events if necessary. */
 
+        /* Not LIST_FOREACH_BACKWARDS(), which caches the previous event before the body runs. Unreffing
+         * e->blocker below may free that very event, if it has been processed and was only kept alive as
+         * e's blocker. event_free() would then unlink it, updating e->event_prev, turning the cached value
+         * into a dangling ref. */
         Event *prev = NULL;
-        LIST_FOREACH_BACKWARDS(event, e, manager->last_event) {
+        for (Event *e = manager->last_event; e; e = e->event_prev) {
                 if (e->seqnum < event->seqnum) {
                         prev = e;
                         break;
@@ -1134,7 +1137,7 @@ static int manager_start_device_monitor(Manager *manager) {
         return 0;
 }
 
-static int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
+int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         int r;
 
