@@ -203,6 +203,9 @@ executables += [
         resolve_fuzz_template + {
                 'sources' : files('fuzz-resource-record.c'),
         },
+        resolve_fuzz_template + {
+                'sources' : files('fuzz-dns-cache.c'),
+        },
 ]
 
 install_data('org.freedesktop.resolve1.conf',
