@@ -1738,11 +1738,12 @@ int cg_get_owner(const char *path, uid_t *ret_uid) {
         return 0;
 }
 
-int cg_get_keyed_attribute(
+int cg_get_keyed_attribute_full(
                 const char *path,
                 const char *attribute,
                 char * const *keys,
-                char **values) {
+                char **values,
+                bool graceful) {
 
         _cleanup_free_ char *filename = NULL, *contents = NULL;
         size_t n;
@@ -1755,7 +1756,9 @@ int cg_get_keyed_attribute(
          * all keys to retrieve. The 'values' parameter should be passed as string size with the same number of
          * entries as 'keys'. On success each entry will be set to the value of the matching key.
          *
-         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO. */
+         * If the attribute file doesn't exist at all returns ENOENT, if any key is not found returns ENXIO.
+         *
+         * If running in graceful mode: set missing keys' values to NULL and return the number that were parsed successfully. */
 
         r = cg_get_path(path, attribute, &filename);
         if (r < 0)
@@ -1809,12 +1812,16 @@ int cg_get_keyed_attribute(
                 p += strspn(p, NEWLINE);
         }
 
-        if (n_done < n) {
+        if (n_done < n && !graceful) {
                 r = -ENXIO;
                 goto fail;
         }
 
         memcpy(values, v, sizeof(char*) * n);
+
+        if (graceful)
+                return n_done;
+
         return 0;
 
 fail:
