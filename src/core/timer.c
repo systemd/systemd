@@ -313,10 +313,14 @@ static int timer_coldplug(Unit *u) {
         if (t->deserialized_state == t->state)
                 return 0;
 
-        if (t->deserialized_state == TIMER_WAITING)
+        /* Restore the state first so OnActiveSec= uses the original activation timestamp, including when
+         * the timer was still waiting. Otherwise, reloading postpones pending one-shot triggers and may
+         * rearm those that already fired when another trigger keeps the timer waiting. */
+        timer_set_state(t, t->deserialized_state);
+
+        /* Do not rearm timers that have already elapsed. */
+        if (t->state == TIMER_WAITING)
                 timer_enter_waiting(t, /* time_change= */ false);
-        else
-                timer_set_state(t, t->deserialized_state);
 
         return 0;
 }
@@ -377,6 +381,15 @@ static void timer_enter_waiting(Timer *t, bool time_change) {
         int r;
 
         assert(t);
+
+        /* A rejected or masked unit may have no timer values or trigger unit. Do not lose the waiting
+         * state when recalculation is requested before the unit file is repaired (#44667). A missing file
+         * can be reloaded by a start job, so let that timer fail below if its trigger vanished. */
+        if (IN_SET(UNIT(t)->load_state, UNIT_BAD_SETTING, UNIT_ERROR, UNIT_MASKED)) {
+                if (t->state == TIMER_RUNNING)
+                        timer_set_state(t, TIMER_WAITING);
+                return;
+        }
 
         trigger = UNIT_TRIGGER(UNIT(t));
         if (!trigger) {
@@ -526,8 +539,18 @@ static void timer_enter_waiting(Timer *t, bool time_change) {
                                 if (!oneshot_triggered || v->next_elapse == 0)
                                         v->next_elapse = usec_add(usec_shift_clock(base, CLOCK_MONOTONIC, TIMER_MONOTONIC_CLOCK(t)), v->value);
 
+                                /* A waiting OnActiveSec= timer can be overdue after a reload while still
+                                 * pending. Keep deadlines skipped while the service was running disabled
+                                 * across reloads. */
                                 if (oneshot_triggered &&
-                                    v->next_elapse < triple_timestamp_by_clock(&ts, TIMER_MONOTONIC_CLOCK(t))) {
+                                    (v->base == TIMER_ACTIVE && t->state == TIMER_WAITING
+                                     ? v->value <= t->skipped_on_active_usec ||
+                                       v->next_elapse <= usec_shift_clock(t->last_trigger.monotonic, CLOCK_MONOTONIC,
+                                                                         TIMER_MONOTONIC_CLOCK(t))
+                                     : v->next_elapse < triple_timestamp_by_clock(&ts, TIMER_MONOTONIC_CLOCK(t)))) {
+                                        if (v->base == TIMER_ACTIVE && t->state == TIMER_RUNNING)
+                                                t->skipped_on_active_usec = MAX(t->skipped_on_active_usec, v->value);
+
                                         /* This is a one time trigger, disable it now. */
                                         v->disabled = true;
                                         continue;
@@ -697,6 +720,7 @@ static int timer_start(Unit *u) {
                 return r;
 
         /* Reenable all timers that depend on unit activation time */
+        t->skipped_on_active_usec = 0;
         LIST_FOREACH(value, v, t->values)
                 if (v->base == TIMER_ACTIVE)
                         v->disabled = false;
@@ -751,6 +775,9 @@ static int timer_serialize(Unit *u, FILE *f, FDSet *fds) {
         if (t->last_trigger.monotonic > 0)
                 (void) serialize_usec(f, "last-trigger-monotonic", t->last_trigger.monotonic);
 
+        if (t->skipped_on_active_usec > 0)
+                (void) serialize_usec(f, "skipped-on-active-usec", t->skipped_on_active_usec);
+
         return 0;
 }
 
@@ -783,6 +810,8 @@ static int timer_deserialize_item(Unit *u, const char *key, const char *value, F
                 (void) deserialize_usec(value, &t->last_trigger.realtime);
         else if (streq(key, "last-trigger-monotonic"))
                 (void) deserialize_usec(value, &t->last_trigger.monotonic);
+        else if (streq(key, "skipped-on-active-usec"))
+                (void) deserialize_usec(value, &t->skipped_on_active_usec);
         else
                 log_unit_debug(u, "Unknown serialization key: %s", key);
 
@@ -864,7 +893,7 @@ static void timer_time_change(Unit *u) {
         Timer *t = ASSERT_PTR(TIMER(u));
         usec_t ts;
 
-        if (t->state != TIMER_WAITING)
+        if (u->load_state != UNIT_LOADED || t->state != TIMER_WAITING)
                 return;
 
         /* If we appear to have triggered in the future, the system clock must
@@ -887,7 +916,7 @@ static void timer_time_change(Unit *u) {
 static void timer_timezone_change(Unit *u) {
         Timer *t = ASSERT_PTR(TIMER(u));
 
-        if (t->state != TIMER_WAITING)
+        if (u->load_state != UNIT_LOADED || t->state != TIMER_WAITING)
                 return;
 
         if (t->on_timezone_change) {
