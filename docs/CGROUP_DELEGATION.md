@@ -348,11 +348,8 @@ that the systemd on the host and the one in the container won't fight for the
 attributes. That said, you likely should do that anyway, due to the
 no-processes-in-inner-cgroups rule, see below.
 
-When systemd runs as container payload it will make use of all hierarchies it
-has write access to. For legacy mode you need to make at least
-`/sys/fs/cgroup/systemd/` available, all other hierarchies are optional. For
-hybrid mode you need to add `/sys/fs/cgroup/unified/`. Finally, for fully
-unified you (of course, I guess) need to provide only `/sys/fs/cgroup/` itself.
+When systemd runs as container payload it will make use of the cgroup tree it
+has write access to, which you need to provide as `/sys/fs/cgroup/`.
 
 ## Some Dos
 

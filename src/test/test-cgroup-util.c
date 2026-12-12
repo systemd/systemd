@@ -340,14 +340,17 @@ static void test_escape_one(const char *s, const char *expected) {
         ASSERT_TRUE(!cg_needs_escape(s) || b[0] == '_');
 }
 
-TEST(escape, .sd_booted = true) {
+TEST(escape) {
         test_escape_one("foobar", "foobar");
         test_escape_one(".foobar", "_.foobar");
         test_escape_one("foobar.service", "foobar.service");
         test_escape_one("cgroup.service", "_cgroup.service");
         test_escape_one("tasks", "_tasks");
-        if (access("/sys/fs/cgroup/cpu", F_OK) == 0)
-                test_escape_one("cpu.service", "_cpu.service");
+        test_escape_one("cpu.service", "_cpu.service");
+        test_escape_one("cpuacct.service", "_cpuacct.service");
+        test_escape_one("blkio.slice", "_blkio.slice");
+        test_escape_one("devices.slice", "_devices.slice");
+        test_escape_one("devices", "devices");
         test_escape_one("_foobar", "__foobar");
         test_escape_one("", "_");
         test_escape_one("_", "__");
