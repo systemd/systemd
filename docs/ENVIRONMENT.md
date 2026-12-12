@@ -164,6 +164,10 @@ All tools:
   It cannot turn this on for other uses (including `systemd-mountfsd`),
   which act on behalf of unprivileged clients.
 
+*  `$SYSTEMD_PTYFWD_ALLOW_HOTKEYS=` — takes a boolean. If false, turns off
+  the ^] disconnect sequence, and other hotkeys in systemd's PTY handling
+  utilites, such as in `systemd-run`, and in `ptyctl`.
+
 `systemctl`:
 
 * `$SYSTEMCTL_FORCE_BUS=1` — if set, do not connect to PID 1's private D-Bus
