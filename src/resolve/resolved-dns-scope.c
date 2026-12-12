@@ -855,9 +855,10 @@ DnsScopeMatch dns_scope_good_domain(
                     (s->family == AF_INET6 && dns_name_endswith(domain, "ip6.arpa") > 0))
                         return DNS_SCOPE_LAST_RESORT;
 
-                if ((dns_name_endswith(domain, "local") > 0 && /* only resolve names ending in .local via mDNS */
-                     dns_name_equal(domain, "local") == 0 &&   /* but not the single-label "local" name itself */
-                     manager_is_own_hostname(s->manager, domain) <= 0)) /* never resolve the local hostname via mDNS */
+                /* Only resolve names below .local via mDNS, but not the single-label "local" name itself,
+                 * and never the local hostname */
+                if (dns_name_endswith_strict(domain, "local") > 0 &&
+                    manager_is_own_hostname(s->manager, domain) <= 0)
                         return DNS_SCOPE_YES_BASE + 1; /* Return +1, as the top-level .local domain matches, i.e. one label */
 
                 return DNS_SCOPE_NO;
