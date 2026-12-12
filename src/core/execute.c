@@ -880,6 +880,188 @@ int exec_context_apply_set_credential(
         return 0;
 }
 
+#if HAVE_SECCOMP
+int exec_context_apply_syscall_filter(
+                Unit *u,
+                ExecContext *c,
+                bool allow_list,
+                char **syscalls,
+                UnitWriteFlags flags,
+                const char **reterr_entry) {
+
+        int r;
+
+        assert(u);
+        assert(c);
+
+        /* The entries go into the unit file as they are. Accept only the characters of a name, a group and
+         * an errno, so that no entry reads back as a separator, the "~" marker or a line continuation. An
+         * allow list entry cannot carry an errno. */
+        STRV_FOREACH(s, syscalls) {
+                _cleanup_free_ char *n = NULL;
+                int e;
+
+                r = in_charset(*s, ALPHANUMERICAL "@:_-") ? parse_syscall_and_errno(*s, &n, &e) : -EINVAL;
+                if (r == -ENOMEM)
+                        return r;
+                if (r < 0 || (allow_list && e >= 0)) {
+                        if (reterr_entry)
+                                *reterr_entry = *s;
+                        return -EINVAL;
+                }
+        }
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return 0;
+
+        if (strv_isempty(syscalls)) {
+                c->syscall_allow_list = false;
+                c->syscall_filter = hashmap_free(c->syscall_filter);
+
+                unit_write_setting(u, flags, "SystemCallFilter", "SystemCallFilter=");
+                return 0;
+        }
+
+        if (!c->syscall_filter) {
+                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
+                if (!c->syscall_filter)
+                        return -ENOMEM;
+
+                c->syscall_allow_list = allow_list;
+
+                if (c->syscall_allow_list) {
+                        r = seccomp_parse_syscall_filter(
+                                        "@default",
+                                        /* errno_num= */ -1,
+                                        c->syscall_filter,
+                                        SECCOMP_PARSE_PERMISSIVE|SECCOMP_PARSE_ALLOW_LIST,
+                                        u->id,
+                                        /* filename= */ NULL, /* line= */ 0);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        STRV_FOREACH(s, syscalls) {
+                _cleanup_free_ char *n = NULL;
+                int e;
+
+                r = parse_syscall_and_errno(*s, &n, &e);
+                if (r < 0)
+                        return r;
+
+                r = seccomp_parse_syscall_filter(
+                                n,
+                                e,
+                                c->syscall_filter,
+                                SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
+                                (allow_list ? 0 : SECCOMP_PARSE_INVERT)|
+                                (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                u->id,
+                                /* filename= */ NULL, /* line= */ 0);
+                if (r < 0)
+                        return r;
+        }
+
+        _cleanup_free_ char *joined = strv_join(syscalls, " ");
+        if (!joined)
+                return -ENOMEM;
+
+        unit_write_settingf(u, flags, "SystemCallFilter", "SystemCallFilter=%s%s", allow_list ? "" : "~", joined);
+        return 0;
+}
+#endif
+
+int exec_context_apply_bind_mount(
+                Unit *u,
+                ExecContext *c,
+                const BindMount *item,
+                UnitWriteFlags flags,
+                const char **reterr_path) {
+
+        int r;
+
+        assert(u);
+        assert(c);
+        assert(item);
+
+        _cleanup_free_ char *source = strdup(item->source);
+        if (!source)
+                return -ENOMEM;
+
+        _cleanup_free_ char *destination = strdup(item->destination);
+        if (!destination)
+                return -ENOMEM;
+
+        r = bind_mount_path_normalize(source);
+        if (r < 0) {
+                if (reterr_path)
+                        *reterr_path = item->source;
+                return r;
+        }
+
+        r = bind_mount_path_normalize(destination);
+        if (r < 0) {
+                if (reterr_path)
+                        *reterr_path = item->destination;
+                return r;
+        }
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return 0;
+
+        /* Escape tuple separators, quotes and whitespace so the unit file parser preserves each path when
+         * it splits the assignment into words and fields. */
+        const char *const escape_chars = ":\"' ";
+
+        _cleanup_free_ char *source_escaped = xescape(source, escape_chars);
+        if (!source_escaped)
+                return -ENOMEM;
+
+        _cleanup_free_ char *destination_escaped = xescape(destination, escape_chars);
+        if (!destination_escaped)
+                return -ENOMEM;
+
+        BindMount normalized = *item;
+        normalized.source = source;
+        normalized.destination = destination;
+
+        r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts, &normalized);
+        if (r < 0)
+                return r;
+
+        const char *name = item->read_only ? "BindReadOnlyPaths" : "BindPaths";
+        unit_write_settingf(
+                        u, flags|UNIT_ESCAPE_SPECIFIERS, name,
+                        "%s=%s%s:%s:%s",
+                        name,
+                        item->ignore_enoent ? "-" : "",
+                        source_escaped,
+                        destination_escaped,
+                        item->recursive ? "rbind" : "norbind");
+        return 0;
+}
+
+void exec_context_reset_bind_mounts(
+                Unit *u,
+                ExecContext *c,
+                const char *name,
+                UnitWriteFlags flags) {
+
+        assert(u);
+        assert(c);
+        assert(name);
+
+        if (UNIT_WRITE_FLAGS_NOOP(flags))
+                return;
+
+        bind_mount_free_many(c->bind_mounts, c->n_bind_mounts);
+        c->bind_mounts = NULL;
+        c->n_bind_mounts = 0;
+
+        unit_write_settingf(u, flags, name, "%s=", name);
+}
+
 int exec_context_destroy_runtime_directory(const ExecContext *c, const char *runtime_prefix) {
         assert(c);
 

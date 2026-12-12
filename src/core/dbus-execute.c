@@ -2897,67 +2897,13 @@ int bus_exec_context_set_transient_property(
                 if (r < 0)
                         return r;
 
-                if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
-                        _cleanup_free_ char *joined = NULL;
-                        SeccompParseFlags invert_flag = allow_list ? 0 : SECCOMP_PARSE_INVERT;
-
-                        if (strv_isempty(l)) {
-                                c->syscall_allow_list = false;
-                                c->syscall_filter = hashmap_free(c->syscall_filter);
-
-                                unit_write_settingf(u, flags, name, "SystemCallFilter=");
-                                return 1;
-                        }
-
-                        if (!c->syscall_filter) {
-                                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
-                                if (!c->syscall_filter)
-                                        return log_oom();
-
-                                c->syscall_allow_list = allow_list;
-
-                                if (c->syscall_allow_list) {
-                                        r = seccomp_parse_syscall_filter("@default",
-                                                                         -1,
-                                                                         c->syscall_filter,
-                                                                         SECCOMP_PARSE_PERMISSIVE |
-                                                                         SECCOMP_PARSE_ALLOW_LIST,
-                                                                         u->id,
-                                                                         /* filename= */ NULL, /* line= */ 0);
-                                        if (r < 0)
-                                                return r;
-                                }
-                        }
-
-                        STRV_FOREACH(s, l) {
-                                _cleanup_free_ char *n = NULL;
-                                int e;
-
-                                r = parse_syscall_and_errno(*s, &n, &e);
-                                if (r < 0)
-                                        return r;
-
-                                if (allow_list && e >= 0)
-                                        return -EINVAL;
-
-                                r = seccomp_parse_syscall_filter(n,
-                                                                 e,
-                                                                 c->syscall_filter,
-                                                                 SECCOMP_PARSE_LOG | SECCOMP_PARSE_PERMISSIVE |
-                                                                 invert_flag |
-                                                                 (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
-                                                                 u->id,
-                                                                 /* filename= */ NULL, /* line= */ 0);
-                                if (r < 0)
-                                        return r;
-                        }
-
-                        joined = strv_join(l, " ");
-                        if (!joined)
-                                return -ENOMEM;
-
-                        unit_write_settingf(u, flags, name, "SystemCallFilter=%s%s", allow_list ? "" : "~", joined);
-                }
+                const char *bad = NULL;
+                r = exec_context_apply_syscall_filter(u, c, allow_list, l, flags, &bad);
+                if (r == -EINVAL && bad)
+                        return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS,
+                                                 "Invalid system call filter entry: %s", bad);
+                if (r < 0)
+                        return r;
 
                 return 1;
 
@@ -3938,6 +3884,7 @@ int bus_exec_context_set_transient_property(
                         return r;
 
                 while ((r = sd_bus_message_read(message, "(ssbt)", &source, &destination, &ignore_enoent, &mount_flags)) > 0) {
+                        const char *bad = NULL;
 
                         if (!path_is_absolute(source))
                                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Source path %s is not absolute.", source);
@@ -3946,27 +3893,22 @@ int bus_exec_context_set_transient_property(
                         if (!IN_SET(mount_flags, 0, MS_REC))
                                 return sd_bus_error_set(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Unknown mount flags.");
 
-                        if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
-                                r = bind_mount_add(&c->bind_mounts, &c->n_bind_mounts,
-                                                   &(BindMount) {
-                                                           .source = source,
-                                                           .destination = destination,
-                                                           .read_only = !!strstr(name, "ReadOnly"),
-                                                           .recursive = !!(mount_flags & MS_REC),
-                                                           .ignore_enoent = ignore_enoent,
-                                                   });
-                                if (r < 0)
-                                        return r;
-
-                                unit_write_settingf(
-                                                u, flags|UNIT_ESCAPE_SPECIFIERS, name,
-                                                "%s=%s%s:%s:%s",
-                                                name,
-                                                ignore_enoent ? "-" : "",
-                                                source,
-                                                destination,
-                                                (mount_flags & MS_REC) ? "rbind" : "norbind");
-                        }
+                        r = exec_context_apply_bind_mount(
+                                        u, c,
+                                        &(BindMount) {
+                                                .source = source,
+                                                .destination = destination,
+                                                .read_only = !!strstr(name, "ReadOnly"),
+                                                .recursive = !!(mount_flags & MS_REC),
+                                                .ignore_enoent = ignore_enoent,
+                                        },
+                                        flags,
+                                        &bad);
+                        if (r == -EINVAL && bad)
+                                return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "Path %s is not normalized.", bad);
+                        if (r < 0)
+                                return r;
 
                         empty = false;
                 }
@@ -3977,13 +3919,8 @@ int bus_exec_context_set_transient_property(
                 if (r < 0)
                         return r;
 
-                if (!UNIT_WRITE_FLAGS_NOOP(flags) && empty) {
-                        bind_mount_free_many(c->bind_mounts, c->n_bind_mounts);
-                        c->bind_mounts = NULL;
-                        c->n_bind_mounts = 0;
-
-                        unit_write_settingf(u, flags, name, "%s=", name);
-                }
+                if (empty)
+                        exec_context_reset_bind_mounts(u, c, name, flags);
 
                 return 1;
 
