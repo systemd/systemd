@@ -5,10 +5,10 @@
 
 #include "../basic/mkdir.h"      /* IWYU pragma: export */
 
-int mkdirat_label(int dirfd, const char *path, mode_t mode, LabelContext *label_context);
+int mkdirat_label(int dirfd, const char *path, mode_t mode, int label_dir_fd, const char *label_path, LabelContext *label_context);
 
 static inline int mkdir_label(const char *path, mode_t mode) {
-        return mkdirat_label(AT_FDCWD, path, mode, /* label_context= */ NULL);
+        return mkdirat_label(AT_FDCWD, path, mode, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
 }
 
 int mkdirat_safe_label(int dir_fd, const char *path, mode_t mode, uid_t uid, gid_t gid, MkdirFlags flags, LabelContext *label_context);
