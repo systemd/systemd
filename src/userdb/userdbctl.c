@@ -59,7 +59,7 @@ static char** arg_services = NULL;
 static UserDBFlags arg_userdb_flags = 0;
 static sd_json_format_flags_t arg_json_format_flags = SD_JSON_FORMAT_OFF;
 static bool arg_chain = false;
-static uint64_t arg_disposition_mask = UINT64_MAX;
+static uint64_t arg_disposition_mask = UINT64_MAX; /* → USER_DISPOSITION_MASK_ALL if not specified */
 static uid_t arg_uid_min = 0;
 static uid_t arg_uid_max = UID_INVALID-1;
 static sd_id128_t arg_uuid = SD_ID128_NULL;
@@ -1584,6 +1584,18 @@ static int parse_from_file(const char *arg, sd_json_variant **ret) {
         return 0;
 }
 
+static int parse_disposition(const char *s) {
+        int r;
+
+        assert(s);
+
+        r = user_disposition_mask_from_string(s, &arg_disposition_mask);
+        if (r < 0)
+                return log_error_errno(r, "Failed to parse user disposition list: %s", s);
+
+        return 0;
+}
+
 static int parse_argv(int argc, char *argv[], char ***remaining_args) {
         const char *e;
         int r;
@@ -1739,37 +1751,28 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                         arg_fuzzy = true;
                         break;
 
-                OPTION_LONG("disposition", "VALUE", "Filter by disposition"): {
-                        UserDisposition d = user_disposition_from_string(opts.arg);
-                        if (d < 0)
-                                return log_error_errno(d, "Unknown user disposition: %s", opts.arg);
-
-                        if (arg_disposition_mask == UINT64_MAX)
-                                arg_disposition_mask = 0;
-
-                        arg_disposition_mask |= UINT64_C(1) << d;
+                OPTION_LONG("disposition", "VALUES", "Filter by dispositions"):
+                        r = parse_disposition(opts.arg);
+                        if (r < 0)
+                                return r;
                         break;
-                }
 
                 OPTION_SHORT('I', NULL, "Equivalent to --disposition=intrinsic"):
-                        if (arg_disposition_mask == UINT64_MAX)
-                                arg_disposition_mask = 0;
-
-                        arg_disposition_mask |= UINT64_C(1) << USER_INTRINSIC;
+                        r = parse_disposition("intrinsic");
+                        if (r < 0)
+                                return r;
                         break;
 
                 OPTION_SHORT('S', NULL, "Equivalent to --disposition=system"):
-                        if (arg_disposition_mask == UINT64_MAX)
-                                arg_disposition_mask = 0;
-
-                        arg_disposition_mask |= UINT64_C(1) << USER_SYSTEM;
+                        r = parse_disposition("system");
+                        if (r < 0)
+                                return r;
                         break;
 
                 OPTION_SHORT('R', NULL, "Equivalent to --disposition=regular"):
-                        if (arg_disposition_mask == UINT64_MAX)
-                                arg_disposition_mask = 0;
-
-                        arg_disposition_mask |= UINT64_C(1) << USER_REGULAR;
+                        r = parse_disposition("regular");
+                        if (r < 0)
+                                return r;
                         break;
 
                 OPTION_LONG("boundaries", "BOOL",
@@ -1812,7 +1815,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                                        "Minimum UID/GID " UID_FMT " is above maximum UID/GID " UID_FMT ", refusing.",
                                        arg_uid_min, arg_uid_max);
 
-        /* If not mask was specified, use the all bits on mask */
+        /* If no mask was specified, use the all bits on mask */
         if (arg_disposition_mask == UINT64_MAX)
                 arg_disposition_mask = USER_DISPOSITION_MASK_ALL;
 
