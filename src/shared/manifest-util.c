@@ -1384,19 +1384,18 @@ static int manifest_uapi16_fs_identity(
         return 0;
 }
 
-static int manifest_uapi16_item(
+static int manifest_uapi16_object(
+                ManifestContext *c,
                 RecurseDirEvent event,
                 const char *path,
-                int dir_fd,
                 int inode_fd,
-                const struct dirent *de,
-                const struct statx *sx,
-                void *userdata) {
+                const struct statx *sx) {
 
-        ManifestContext *c = ASSERT_PTR(userdata);
         int r;
 
-        /* Generates a UAPI.16 Manifest of the directory tree */
+        assert(c);
+
+        /* Generates the UAPI.16 file object of one inode of the directory tree */
 
         if (manifest_handle_skip_event(c, event, path))
                 return RECURSE_DIR_CONTINUE;
@@ -1572,6 +1571,70 @@ static int manifest_uapi16_item(
                 c->top_level_covered = true;
 
         return RECURSE_DIR_CONTINUE;
+}
+
+static int manifest_uapi16_synthetic(ManifestContext *c, const char *path) {
+        int r;
+
+        assert(c);
+
+        /* Writes the synthetic top-level entries that sort before the top-level entry 'path' is located
+         * in (or all remaining ones, if 'path' is NULL), and drops the one matching it, if any, since the
+         * tree carries that entry itself. */
+
+        size_t n = path ? strcspn(path, "/") : 0;
+
+        for (; c->synthetic_next < c->n_synthetic; c->synthetic_next++) {
+                const ManifestSynthetic *s = c->synthetic + c->synthetic_next;
+
+                if (path) {
+                        /* Compare with the first component of the path, the same way recurse_dir() with
+                         * RECURSE_DIR_SORT orders the entries of a directory */
+                        int k = strncmp(s->name, path, n);
+                        if (k == 0 && s->name[n] != 0)
+                                k = 1;
+
+                        if (k > 0)
+                                break;
+                        if (k == 0) {
+                                log_debug("Tree contains '%s' itself, not synthesizing it.", s->name);
+                                continue;
+                        }
+                }
+
+                log_debug("Synthesizing manifest entry for '%s'.", s->name);
+
+                assert(FLAGS_SET(s->stat.stx_mask, STATX_TYPE));
+
+                r = manifest_uapi16_object(c, RECURSE_DIR_ENTRY, s->name, /* inode_fd= */ -EBADF, &s->stat);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int manifest_uapi16_item(
+                RecurseDirEvent event,
+                const char *path,
+                int dir_fd,
+                int inode_fd,
+                const struct dirent *de,
+                const struct statx *sx,
+                void *userdata) {
+
+        ManifestContext *c = ASSERT_PTR(userdata);
+        int r;
+
+        /* Generates a UAPI.16 Manifest of the directory tree */
+
+        if (!isempty(path)) {
+                r = manifest_uapi16_synthetic(c, path);
+                if (r < 0)
+                        return r;
+        }
+
+        return manifest_uapi16_object(c, event, path, inode_fd, sx);
 }
 
 static int sums_escape(const char *s, char **ret) {
@@ -1843,9 +1906,14 @@ int manifest_make(ManifestContext *c, int dir_fd) {
         if (r < 0)
                 return r;
 
+        if (c->n_synthetic > 0 && c->format != MANIFEST_FORMAT_UAPI16)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Synthetic entries are only supported for UAPI.16 manifests.");
+
         r = manifest_context_setup(c);
         if (r < 0)
                 return r;
+
+        c->synthetic_next = 0;
 
         recurse_dir_func_t item_callback = NULL;
         unsigned statx_mask = 0;
@@ -1894,6 +1962,13 @@ int manifest_make(ManifestContext *c, int dir_fd) {
         r = recurse_dir(dir_fd, path, statx_mask, /* n_depth_max= */ UINT_MAX, flags, item_callback, c);
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate directory tree: %m");
+
+        if (c->format == MANIFEST_FORMAT_UAPI16) {
+                /* Write the synthetic entries sorting after everything in the tree */
+                r = manifest_uapi16_synthetic(c, /* path= */ NULL);
+                if (r < 0)
+                        return r;
+        }
 
         /* These formats do not list the top-level inode itself, hence enumerating it is all we can do */
         if (IN_SET(c->format, MANIFEST_FORMAT_LIST, MANIFEST_FORMAT_SHA256SUMS))
