@@ -561,6 +561,9 @@ typedef struct Manager {
          * serialization/deserialization compatibility issues during upgrades. */
         int executor_fd;
 
+        /* Worker processes that close file descriptors for us, see asynchronous_close() */
+        AsyncPool *async_pool;
+
         unsigned soft_reboots_count;
 
         /* When LUO is enabled we can count consecutive kexec reboots. */

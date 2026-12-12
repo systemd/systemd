@@ -7,6 +7,7 @@
 
 #include "alloc-util.h"
 #include "async.h"
+#include "async-pool.h"
 #include "dirent-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
@@ -61,7 +62,8 @@ int fdset_steal_first(FDSet *fds) {
 }
 
 void fdset_close(FDSet *fds, bool async) {
-        int fd;
+        int batch[ASYNC_POOL_FDS_MAX], fd;
+        size_t n_batch = 0;
 
         while ((fd = fdset_steal_first(fds)) >= 0) {
                 /* Valgrind's fd might have ended up in this set here, due to fdset_new_fill(). We'll ignore
@@ -79,11 +81,20 @@ void fdset_close(FDSet *fds, bool async) {
                         log_debug("Closing set fd %i (%s)", fd, strna(path));
                 }
 
-                if (async)
-                        (void) asynchronous_close(fd);
-                else
+                if (!async) {
                         (void) close(fd);
+                        continue;
+                }
+
+                batch[n_batch++] = fd;
+                if (n_batch == ELEMENTSOF(batch)) {
+                        asynchronous_close_many(batch, n_batch);
+                        n_batch = 0;
+                }
         }
+
+        if (async)
+                asynchronous_close_many(batch, n_batch);
 }
 
 FDSet* fdset_free(FDSet *s) {
