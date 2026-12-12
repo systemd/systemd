@@ -208,10 +208,25 @@ static int device_wait_for_initialization_internal(
                 if (r < 0 && !ERRNO_IS_DEVICE_ABSENT(r))
                         return log_error_errno(r, "Failed to create sd-device object from %s: %m", devlink);
         }
-        if (device && device_is_processed(device) > 0) {
-                if (ret)
-                        *ret = sd_device_ref(device);
-                return 0;
+        if (device) {
+                _cleanup_(sd_device_unrefp) sd_device *fresh = NULL;
+                const char *syspath;
+
+                /* Not 'device' itself: it keeps the database as first read, which may be from while udevd
+                 * was still processing the device (ID_PROCESSING=1). If udevd finished before the monitor
+                 * was started, its broadcast is lost, and only a fresh read sees that. */
+                r = sd_device_get_syspath(device, &syspath);
+                if (r < 0)
+                        return log_device_error_errno(device, r, "Failed to get syspath: %m");
+
+                r = sd_device_new_from_syspath(&fresh, syspath);
+                if (r < 0 && !ERRNO_IS_DEVICE_ABSENT(r))
+                        return log_device_error_errno(device, r, "Failed to create sd-device object from %s: %m", syspath);
+                if (fresh && device_is_processed(fresh) > 0) {
+                        if (ret)
+                                *ret = TAKE_PTR(fresh);
+                        return 0;
+                }
         }
 
         r = sd_event_loop(event);
