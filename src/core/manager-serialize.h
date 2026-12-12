@@ -8,3 +8,4 @@
 int manager_open_serialization(Manager *m, FILE **ret_f);
 int manager_serialize(Manager *m, FILE *f, FDSet *fds, bool switching_root);
 int manager_deserialize(Manager *m, FILE *f, FDSet *fds);
+int manager_deserialize_early(FILE *f, char **applied_syscall_archs, char **applied_syscall_filter, char **applied_syscall_log);
