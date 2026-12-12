@@ -29,7 +29,8 @@ TEST(sigbus) {
         ASSERT_OK_ERRNO(unlink(template));
         ASSERT_OK(posix_fallocate_loop(fd, /* offset= */ 0, page_size() * 8)); /* NOLINT (posix-return) */
 
-        p = mmap(NULL, page_size() * 16, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
+        size_t map_size = page_size() * 16;
+        p = mmap(NULL, map_size, PROT_READ|PROT_WRITE, MAP_SHARED, fd, 0);
         ASSERT_TRUE(p != MAP_FAILED);
 
         ASSERT_OK_EQ(sigbus_pop(&addr), 0);
@@ -49,6 +50,7 @@ TEST(sigbus) {
         ASSERT_PTR_EQ(addr, p + page_size() * 10);
         ASSERT_OK_EQ(sigbus_pop(&addr), 0);
 
+        ASSERT_OK_ERRNO(munmap(p, map_size));
         sigbus_reset();
 }
 
