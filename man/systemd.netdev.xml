@@ -400,6 +400,17 @@
         </listitem>
       </varlistentry>
       <varlistentry>
+        <term><varname>MulticastQueryUseInterfaceAddress=</varname></term>
+        <listitem>
+          <para>Takes a boolean. This setting controls the IFLA_BR_MCAST_QUERY_USE_IFADDR option in the kernel.
+          If enabled, the kernel will use the src address of the interface to send queries.
+          When unset, the kernel's default will be used.
+          </para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
         <term><varname>MulticastSnooping=</varname></term>
         <listitem>
           <para>Takes a boolean. This setting controls the IFLA_BR_MCAST_SNOOPING option in the kernel.
