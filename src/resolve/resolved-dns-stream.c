@@ -505,6 +505,10 @@ static DnsStream *dns_stream_free(DnsStream *s) {
 
         ordered_set_free(s->write_queue);
 
+        /* Each query in the set holds a reference to the stream, hence it must be empty here. */
+        assert(set_isempty(s->queries));
+        set_free(s->queries);
+
         return mfree(s);
 }
 
