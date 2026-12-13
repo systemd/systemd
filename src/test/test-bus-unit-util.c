@@ -923,6 +923,7 @@ TEST(service_properties) {
                         "RestartSec=5s",
                         "RestartSec=1 y 2 months 30s",
                         "RestartMaxDelaySec=5min",
+                        "StartSuccessSec=1h",
                         "TimeoutStartSec=infinity",
                         "TimeoutStopSec=infinity",
                         "TimeoutAbortSec=0",
@@ -1374,6 +1375,8 @@ TEST(values_basic) {
                      "RuntimeDirectoryMode", "u", "488");
         test_setting(UNIT_SERVICE, "TimerSlackNSec=1ms",
                      "TimerSlackNSec", "t", "1000000");
+        test_setting(UNIT_SERVICE, "RestartMaxConsecutive=infinity",
+                     "RestartMaxConsecutive", "u", "4294967295");
 
         /* Boolean or string, with the "Ex" suffix added or dropped as appropriate */
         test_setting(UNIT_SERVICE, "PrivateTmp=yes",
