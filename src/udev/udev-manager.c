@@ -99,7 +99,7 @@ static Event* event_free(Event *event) {
         return mfree(event);
 }
 
-static Event* event_enter_processed(Event *event) {
+Event* event_enter_processed(Event *event) {
         if (!event)
                 return NULL;
 
@@ -636,7 +636,7 @@ bool devpath_conflict(const char *a, const char *b) {
         return *a == '/' || *b == '/' || *a == *b;
 }
 
-static void event_find_blocker(Event *event) {
+void event_find_blocker(Event *event) {
         assert(event);
 
         /* lookup event for identical, parent, child device */
@@ -869,7 +869,7 @@ static int event_enter_locked(Event *event, const char *whole_disk) {
         return 0;
 }
 
-static int event_queue_insert(Manager *manager, sd_device *dev) {
+int event_queue_insert(Manager *manager, sd_device *dev) {
         const char *devpath, *devpath_old = NULL, *id = NULL, *devnode = NULL;
         sd_device_action_t action;
         uint64_t seqnum;
@@ -938,18 +938,20 @@ static int event_queue_insert(Manager *manager, sd_device *dev) {
                         return log_device_warning_errno(dev, SYNTHETIC_ERRNO(EALREADY),
                                                         "The event (SEQNUM=%"PRIu64") has been already queued.",
                                                         event->seqnum);
-
-                /* The inserted event may be a blocker of an already queued event, hence the already found
-                 * blocker may not be the last one. Let's find the last blocker again later. */
-                e->blocker = event_unref(e->blocker);
         }
 
         LIST_INSERT_AFTER(event, manager->events, prev, event);
         if (prev == manager->last_event)
                 manager->last_event = event;
-        else
+        else {
                 log_device_debug(dev, "Unordered event is received (last queued event seqnum=%"PRIu64", newly received event seqnum=%"PRIu64"), reordering.",
                                  manager->last_event->seqnum, event->seqnum);
+
+                /* The inserted event may be a blocker of an already queued event, hence the already found
+                 * blocker may not be the last one. Let's find the last blocker again later. */
+                LIST_FOREACH(event, e, event->event_next)
+                        e->blocker = event_unref(e->blocker);
+        }
 
         event->manager = manager;
         TAKE_PTR(event);
