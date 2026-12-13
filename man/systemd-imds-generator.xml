@@ -54,6 +54,12 @@
     that detects various IMDS environments automatically. However, this logic may be overridden via
     <varname>systemd.imds=</varname>, see below.</para>
 
+    <para>In confidential computing environments (i.e. if a confidential virtual machine is detected, see
+    <varname>ConditionSecurity=cvm</varname> in
+    <citerefentry><refentrytitle>systemd.unit</refentrytitle><manvolnum>5</manvolnum></citerefentry>), the
+    IMDS logic is disabled by default, since IMDS data is provided by the host, which is not trusted in such
+    environments. It may be enabled explicitly via <varname>systemd.imds=1</varname>, see below.</para>
+
     <para><command>systemd-imds-generator</command> implements
     <citerefentry><refentrytitle>systemd.generator</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
   </refsect1>
@@ -70,10 +76,17 @@
         <term><varname>systemd.imds=</varname></term>
         <listitem>
           <para>Takes a boolean argument or the special value <literal>auto</literal>, and may be used to
-          enable or disable the IMDS logic. Note that this controls only whether the relevant services (as
-          listed above) are automatically pulled into the initial transaction, it has no effect if some other
-          unit or the user explicitly activates the relevant units. If this option is not used (or set to
-          <literal>auto</literal>) automatic detection of IMDS is used, see above.</para>
+          enable or disable the IMDS logic. If this option is not used (or set to <literal>auto</literal>)
+          automatic detection of IMDS is used, see above. If set to true (or <literal>auto</literal>), this
+          only controls whether the relevant services (as listed above) are automatically pulled into the
+          initial transaction. If set to false,
+          <citerefentry><refentrytitle>systemd-imdsd@.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+          also refuses to operate.</para>
+
+          <para>In confidential computing environments automatic detection always disables the IMDS
+          logic, hence it has to be enabled explicitly with this option there, if desired. In such
+          environments <command>systemd-imdsd</command> refuses to operate unless this option is set to
+          true.</para>
 
           <xi:include href="version-info.xml" xpointer="v261"/>
         </listitem>
