@@ -6,10 +6,12 @@
 #include "resolved-conf.h"
 #include "resolved-forward.h"
 
-enum {
+typedef enum DnsTxtItemType {
         DNS_TXT_ITEM_TEXT,
         DNS_TXT_ITEM_DATA,
-};
+        _DNS_TXT_ITEM_MAX,
+        _DNS_TXT_ITEM_INVALID = -EINVAL,
+} DnsTxtItemType;
 
 typedef struct DnssdTxtData {
         DnsResourceRecord *rr;
