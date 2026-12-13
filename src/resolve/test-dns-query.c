@@ -8,6 +8,7 @@
 #include "dns-packet.h"
 #include "dns-question.h"
 #include "dns-rr.h"
+#include "hashmap.h"
 #include "resolved-dns-query.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-search-domain.h"
@@ -15,6 +16,7 @@
 #include "resolved-dns-transaction.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
+#include "resolved-socket-graveyard.h"
 #include "tests.h"
 
 static char* checked_strdup(const char *str) {
@@ -764,12 +766,16 @@ static void go_env_teardown(GoEnvironment *env) {
         ASSERT_NOT_NULL(env);
 
         for (size_t i = 0 ; i < env->n_search_domains; i++)
-                dns_search_domain_unref(env->search_domains[i]);
+                dns_search_domain_unlink(env->search_domains[i]);
 
-        dns_server_unref(env->server);
-        dns_server_unref(env->server);
-        free(env->server_name);
         dns_scope_free(env->scope);
+        if (env->server)
+                dns_server_unlink(env->server);
+        free(env->server_name);
+
+        manager_socket_graveyard_clear(&env->manager);
+        hashmap_free(env->manager.dns_transactions);
+        hashmap_free(env->manager.links);
         sd_event_unref(env->manager.event);
 }
 
