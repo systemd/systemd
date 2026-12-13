@@ -359,6 +359,7 @@ const sd_bus_vtable bus_service_vtable[] = {
         SD_BUS_PROPERTY("RestartSteps", "u", bus_property_get_unsigned, offsetof(Service, restart_steps), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("RestartMaxDelayUSec", "t", bus_property_get_usec, offsetof(Service, restart_max_delay_usec), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("StabilityUSec", "t", bus_property_get_usec, offsetof(Service, stability_usec), SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("RestartMaxConsecutive", "u", bus_property_get_unsigned, offsetof(Service, restart_max_consecutive), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("RestartRandomizedDelayUSec", "t", bus_property_get_usec, offsetof(Service, restart_randomized_delay_usec), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("RestartUSecNext", "t", property_get_restart_usec_next, 0, 0),
         SD_BUS_PROPERTY("TimeoutStartUSec", "t", bus_property_get_usec, offsetof(Service, timeout_start_usec), SD_BUS_VTABLE_PROPERTY_CONST),
@@ -627,6 +628,9 @@ static int bus_service_set_transient_property(
 
         if (streq(name, "TimeoutStopUSec"))
                 return bus_set_transient_usec(u, name, &s->timeout_stop_usec, message, flags, reterr_error);
+
+        if (streq(name, "RestartMaxConsecutive"))
+                return bus_set_transient_unsigned(u, name, &s->restart_max_consecutive, message, flags, reterr_error);
 
         if (streq(name, "StabilityUSec")) {
                 r = bus_set_transient_usec(u, name, &s->stability_usec, message, flags, reterr_error);
