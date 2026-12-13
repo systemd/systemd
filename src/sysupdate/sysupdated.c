@@ -447,6 +447,7 @@ static int job_start(Job *j) {
                         NULL, /* maybe --component=, --root=, or --image= */
                         NULL, /* maybe --offline */
                         NULL, /* list, check-new, acquire, update, vacuum, features */
+                        NULL, /* maybe "--" */
                         NULL, /* maybe version (for list, acquire, update), maybe feature (features) */
                         NULL
                 };
@@ -482,6 +483,7 @@ static int job_start(Job *j) {
 
                 case JOB_DESCRIBE:
                         cmd[k++] = "list";
+                        cmd[k++] = "--"; /* Make sure the version is never interpreted as option */
                         assert(!isempty(j->version));
                         cmd[k++] = j->version;
                         break;
@@ -492,11 +494,13 @@ static int job_start(Job *j) {
 
                 case JOB_ACQUIRE:
                         cmd[k++] = "acquire";
+                        cmd[k++] = "--";
                         cmd[k++] = empty_to_null(j->version);
                         break;
 
                 case JOB_INSTALL:
                         cmd[k++] = "update";  /* install is implemented as `update --offline` */
+                        cmd[k++] = "--";
                         cmd[k++] = empty_to_null(j->version);
                         break;
 
@@ -506,6 +510,7 @@ static int job_start(Job *j) {
 
                 case JOB_DESCRIBE_FEATURE:
                         cmd[k++] = "features";
+                        cmd[k++] = "--"; /* Make sure the feature name is never interpreted as option */
                         assert(!isempty(j->feature));
                         cmd[k++] = j->feature;
                         break;
