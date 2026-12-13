@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "alloc-util.h"
+#include "dirent-util.h"
 #include "errno-list.h"
 #include "errno-util.h"
 #include "fd-util.h"
@@ -356,6 +357,54 @@ TEST(inode_type_from_string) {
 
         FOREACH_ELEMENT(m, types)
                 ASSERT_EQ(inode_type_from_string(inode_type_to_string(*m)), *m);
+}
+
+TEST(dt_type_from_string) {
+        ASSERT_EQ(dt_type_from_string("reg"), DT_REG);
+        ASSERT_EQ(dt_type_from_string("dir"), DT_DIR);
+        ASSERT_EQ(dt_type_from_string("lnk"), DT_LNK);
+        ASSERT_EQ(dt_type_from_string("chr"), DT_CHR);
+        ASSERT_EQ(dt_type_from_string("blk"), DT_BLK);
+        ASSERT_EQ(dt_type_from_string("fifo"), DT_FIFO);
+        ASSERT_EQ(dt_type_from_string("sock"), DT_SOCK);
+
+        ASSERT_ERROR(dt_type_from_string("foo"), EINVAL);
+        ASSERT_ERROR(dt_type_from_string(""), EINVAL);
+        ASSERT_ERROR(dt_type_from_string(NULL), EINVAL);
+}
+
+TEST(dt_type_mask_from_string) {
+        uint32_t m;
+
+        /* The first list replaces the default (all types) if plain, … */
+        m = UINT32_MAX;
+        ASSERT_OK(dt_type_mask_from_string("reg,dir", &m));
+        ASSERT_EQ(m, (UINT32_C(1) << DT_REG) | (UINT32_C(1) << DT_DIR));
+
+        /* … and later ones add to it, as do "+" items, while "-" items remove */
+        ASSERT_OK(dt_type_mask_from_string("sock", &m));
+        ASSERT_EQ(m, (UINT32_C(1) << DT_REG) | (UINT32_C(1) << DT_DIR) | (UINT32_C(1) << DT_SOCK));
+        ASSERT_OK(dt_type_mask_from_string("+lnk,-reg,-dir", &m));
+        ASSERT_EQ(m, (UINT32_C(1) << DT_LNK) | (UINT32_C(1) << DT_SOCK));
+
+        /* A first list of prefixed items modifies the default */
+        m = UINT32_MAX;
+        ASSERT_OK(dt_type_mask_from_string("-chr,-blk", &m));
+        ASSERT_EQ(m, DT_TYPE_MASK_ALL & ~((UINT32_C(1) << DT_CHR) | (UINT32_C(1) << DT_BLK)));
+
+        m = UINT32_MAX;
+        ASSERT_OK(dt_type_mask_from_string("none", &m));
+        ASSERT_EQ(m, 0U);
+
+        m = UINT32_MAX;
+        ASSERT_OK(dt_type_mask_from_string("all", &m));
+        ASSERT_EQ(m, DT_TYPE_MASK_ALL);
+
+        /* The mask is left unchanged on failure */
+        m = UINT32_MAX;
+        ASSERT_ERROR(dt_type_mask_from_string("foo", &m), EINVAL);
+        ASSERT_ERROR(dt_type_mask_from_string("reg,", &m), EINVAL);
+        ASSERT_EQ(m, UINT32_MAX);
 }
 
 TEST(anonymous_inode) {

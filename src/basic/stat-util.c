@@ -19,6 +19,7 @@
 #include "path-util.h"
 #include "siphash24.h"
 #include "stat-util.h"
+#include "string-table.h"
 #include "string-util.h"
 #include "time-util.h"
 
@@ -998,6 +999,24 @@ mode_t inode_type_from_string(const char *s) {
 
         return MODE_INVALID;
 }
+
+int dt_type_from_string(const char *s) {
+        /* Like inode_type_from_string(), but returns the DT_* value (as used for struct dirent's d_type),
+         * instead of the S_IF* one */
+
+        mode_t m = inode_type_from_string(s);
+        if (m == MODE_INVALID)
+                return -EINVAL;
+
+        return IFTODT(m);
+}
+
+DEFINE_STRING_TABLE_MASK_FROM_STRING(
+                dt_type,
+                uint32_t,
+                /* all= */ DT_TYPE_MASK_ALL,
+                /* niche= */ UINT32_MAX,
+                /* def= */ DT_TYPE_MASK_ALL);
 
 int vfs_free_bytes(int fd, uint64_t *ret) {
         assert(fd >= 0);
