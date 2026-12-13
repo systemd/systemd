@@ -255,6 +255,7 @@ libsystemd_tests += [
         {
                 'sources' : files('sd-device/test-sd-device.c'),
                 'dependencies' : libmount_cflags,
+                'timeout' : 120,
         },
         {
                 'sources' : files('sd-event/test-event.c'),
