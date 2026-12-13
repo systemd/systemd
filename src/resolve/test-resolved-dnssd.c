@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+
+#include "alloc-util.h"
+#include "dns-rr.h"
+#include "list.h"
+#include "log.h"
+#include "resolved-dnssd.h"
+#include "strv.h"
+#include "tests.h"
+
+static int parse_txt(DnssdRegisteredService *service, DnsTxtItemType type, const char *s) {
+        log_debug("/* %s(%s) */", type == DNS_TXT_ITEM_TEXT ? "TxtText" : "TxtData", s);
+
+        return config_parse_dnssd_txt("test", "test.dnssd", 1, "Service", 1,
+                                      type == DNS_TXT_ITEM_TEXT ? "TxtText" : "TxtData",
+                                      type, s, /* data= */ NULL, service);
+}
+
+static void check_txt_data(DnssdTxtData *txt_data, char * const *expected) {
+        size_t n = 0;
+
+        ASSERT_NOT_NULL(txt_data);
+
+        LIST_FOREACH(items, i, txt_data->txts) {
+                ASSERT_LT(n, strv_length(expected));
+                ASSERT_EQ(i->length, strlen(expected[n]));
+                ASSERT_MEMEQ(i->data, expected[n], i->length);
+                n++;
+        }
+
+        ASSERT_EQ(n, strv_length(expected));
+}
+
+static void test_txt_one(DnsTxtItemType type, const char *s, char * const *expected) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        ASSERT_OK(parse_txt(service, type, s));
+
+        if (strv_isempty(expected)) {
+                ASSERT_NULL(service->txt_data_items);
+                return;
+        }
+
+        check_txt_data(service->txt_data_items, expected);
+        ASSERT_NULL(service->txt_data_items->items_next);
+}
+
+TEST(config_parse_dnssd_txt_text) {
+        test_txt_one(DNS_TXT_ITEM_TEXT, "key", STRV_MAKE("key"));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "key=", STRV_MAKE("key="));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "key=value", STRV_MAKE("key=value"));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "key=a=b", STRV_MAKE("key=a=b"));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "\"key=a b\"", STRV_MAKE("key=a b"));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "a b= c=d u= p=",
+                     STRV_MAKE("a", "b=", "c=d", "u=", "p="));
+
+        /* Invalid keys are ignored. */
+        test_txt_one(DNS_TXT_ITEM_TEXT, "k\xc3\xa9y=value", NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "a k\xc3\xa9y=value b", STRV_MAKE("a", "b"));
+
+        /* Invalid syntax makes the whole line ignored. */
+        test_txt_one(DNS_TXT_ITEM_TEXT, "\"key=value", NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "a \"key=value", NULL);
+}
+
+TEST(config_parse_dnssd_txt_data) {
+        test_txt_one(DNS_TXT_ITEM_DATA, "key", STRV_MAKE("key"));
+        test_txt_one(DNS_TXT_ITEM_DATA, "key=", STRV_MAKE("key="));
+        test_txt_one(DNS_TXT_ITEM_DATA, "key=dmFsdWU=", STRV_MAKE("key=value"));
+        test_txt_one(DNS_TXT_ITEM_DATA, "a b= c=ZA==",
+                     STRV_MAKE("a", "b=", "c=d"));
+
+        /* Invalid keys and invalid base64 values are ignored. */
+        test_txt_one(DNS_TXT_ITEM_DATA, "k\xc3\xa9y=dmFsdWU=", NULL);
+        test_txt_one(DNS_TXT_ITEM_DATA, "key=!!!", NULL);
+        test_txt_one(DNS_TXT_ITEM_DATA, "a k\xc3\xa9y=dmFsdWU= key=!!! b", STRV_MAKE("a", "b"));
+
+        /* Invalid syntax makes the whole line ignored. */
+        test_txt_one(DNS_TXT_ITEM_DATA, "\"key=dmFsdWU=", NULL);
+        test_txt_one(DNS_TXT_ITEM_DATA, "a \"key=dmFsdWU=", NULL);
+}
+
+TEST(config_parse_dnssd_txt_multiple) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        /* Each assignment creates a separate TXT RR. The latest one comes first. */
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "a=1 b"));
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_DATA, "c=Mw== d="));
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "e="));
+
+        DnssdTxtData *item = service->txt_data_items;
+        check_txt_data(item, STRV_MAKE("e="));
+        item = item->items_next;
+        check_txt_data(item, STRV_MAKE("c=3", "d="));
+        item = item->items_next;
+        check_txt_data(item, STRV_MAKE("a=1", "b"));
+        item = item->items_next;
+        ASSERT_NULL(item);
+
+        /* An empty assignment clears all previous assignments, including ones made by the other setting. */
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, ""));
+        ASSERT_NULL(service->txt_data_items);
+
+        /* Assignments after that work as usual. */
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "f"));
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_DATA, "g=Zw=="));
+
+        item = service->txt_data_items;
+        check_txt_data(item, STRV_MAKE("g=g"));
+        item = item->items_next;
+        check_txt_data(item, STRV_MAKE("f"));
+        item = item->items_next;
+        ASSERT_NULL(item);
+
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_DATA, ""));
+        ASSERT_NULL(service->txt_data_items);
+}
+
+DEFINE_TEST_MAIN(LOG_DEBUG);
