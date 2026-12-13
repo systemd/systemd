@@ -196,6 +196,30 @@ int cryptsetup_get_token_as_json(
         return 0;
 }
 
+int cryptsetup_has_token_type(struct crypt_device *cd, const char *type) {
+        int r;
+
+        assert(cd);
+        assert(type);
+
+        /* Returns > 0 if the device is LUKS2 and carries a token of the specified type. */
+
+        if (!streq_ptr(sym_crypt_get_type(cd), CRYPT_LUKS2))
+                return false;
+
+        for (int token = 0; token < sym_crypt_token_max(CRYPT_LUKS2); token++) {
+                r = cryptsetup_get_token_as_json(cd, token, type, /* ret= */ NULL);
+                if (ERRNO_IS_NEG_CRYPTSETUP_TOKEN_SKIP(r))
+                        continue;
+                if (r < 0)
+                        return r;
+
+                return true;
+        }
+
+        return false;
+}
+
 int cryptsetup_add_token_json(struct crypt_device *cd, sd_json_variant *v) {
         _cleanup_free_ char *text = NULL;
         int r;
