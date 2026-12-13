@@ -16,6 +16,7 @@
 #include "build.h"
 #include "bus-polkit.h"
 #include "chase.h"
+#include "confidential-virt.h"
 #include "copy.h"
 #include "creds-util.h"
 #include "curl-util.h"
@@ -3069,6 +3070,17 @@ static int run(int argc, char* argv[]) {
         r = parse_argv(argc, argv);
         if (r <= 0)
                 return r;
+
+        /* IMDS data is provided by the host, which is not trusted in confidential computing environments.
+         * The IMDS units are conditioned accordingly, but we might also be forked off directly (e.g. by
+         * systemd-imds if the socket is not around), hence check here too. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0)
+                return log_error_errno(cv, "Failed to detect confidential virtualization: %m");
+        if (cv > 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Running in a confidential virtualization environment (%s), refusing to access IMDS.",
+                                       confidential_virtualization_to_string(cv));
 
         r = dlopen_curl(LOG_DEBUG);
         if (r < 0)

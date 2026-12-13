@@ -10,6 +10,7 @@
 [Unit]
 Description=Cloud Instance Metadata Metrics
 Documentation=man:systemd-imds(1)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Conflicts=shutdown.target initrd-switch-root.target
 Before=shutdown.target initrd-switch-root.target
