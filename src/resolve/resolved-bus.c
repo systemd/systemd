@@ -1994,6 +1994,13 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         if (r < 0)
                                 return r;
 
+                        /* The a{say} signature cannot distinguish "key" from "key=". Hence, an empty array
+                         * means no value ("key"), and a single NUL byte means an empty value ("key="). */
+                        if (size == 0)
+                                value = NULL;
+                        else if (size == 1 && *(const uint8_t*) value == 0)
+                                size = 0;
+
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
                         if (r < 0)
                                 return r;
