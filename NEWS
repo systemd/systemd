@@ -11,6 +11,15 @@ CHANGES WITH 263 in spe:
 
         Feature Removals and Incompatible Changes:
 
+        * The IMDS logic (systemd-imds-generator, systemd-imdsd and related
+          units, introduced in v261) is now disabled in confidential
+          computing environments (i.e. when ConditionSecurity=cvm holds),
+          regardless of systemd.imds=, since IMDS data is provided by the
+          untrusted host. Confidential VMs that relied on IMDS for the
+          hostname, SSH keys, userdata or other system credentials will no
+          longer receive them from IMDS and need to provision them by other
+          means.
+
         * The default sysctl.d/50-default.conf now sets
           net.vsock.child_ns_mode=local (on kernels ≥ v7.0), and PID 1 now
           loads the vsock kernel module early during boot so that this setting

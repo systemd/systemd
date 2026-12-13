@@ -3,6 +3,7 @@
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
+#include "confidential-virt.h"
 #include "dropin.h"
 #include "fileio.h"
 #include "generator.h"
@@ -182,6 +183,20 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
         assert(arg_enabled >= 0);
         if (!arg_enabled) {
                 log_debug("IMDS not enabled, skipping generator.");
+                return 0;
+        }
+
+        /* IMDS data is provided by the cloud provider's infrastructure, i.e. the host, which is not trusted
+         * in confidential computing environments. Hence never enable IMDS there, regardless of whether it
+         * was configured explicitly or detected automatically. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0) {
+                log_warning_errno(cv, "Failed to detect confidential virtualization, refusing to enable IMDS logic: %m");
+                return 0;
+        }
+        if (cv > 0) {
+                log_notice("Running in a confidential virtualization environment (%s), refusing to enable IMDS logic.",
+                           confidential_virtualization_to_string(cv));
                 return 0;
         }
 

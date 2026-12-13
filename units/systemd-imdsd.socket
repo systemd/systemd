@@ -10,6 +10,7 @@
 [Unit]
 Description=Cloud Instance Metadata Access (IMDS)
 Documentation=man:systemd-imdsd@.service(8)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Before=sockets.target
 
