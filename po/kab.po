@@ -10,7 +10,7 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-12 19:18+0000\n"
+"PO-Revision-Date: 2026-12-13 09:39+0000\n"
 "Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
@@ -587,19 +587,21 @@ msgstr "Asesteb yettwasuter akken ad teslekmeḍ ahilen am useqdac ur neqqin ara
 
 #: src/login/org.freedesktop.login1.policy:148
 msgid "Allow attaching devices to seats"
-msgstr ""
+msgstr "Sireg tuqqna n yibenkan i teɣsar (seats)"
 
 #: src/login/org.freedesktop.login1.policy:149
 msgid "Authentication is required to attach a device to a seat."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad teqqneḍ ibenk ɣer teɣsert (seat)."
 
 #: src/login/org.freedesktop.login1.policy:159
 msgid "Flush device to seat attachments"
-msgstr ""
+msgstr "Kkes akk tuqqniwin n yibenkan ɣer teɣsar (seats)"
 
 #: src/login/org.freedesktop.login1.policy:160
 msgid "Authentication is required to reset how devices are attached to seats."
 msgstr ""
+"Asesteb yettwasuter akken ad talseḍ awennez n tuqqniwin n yibenkan ɣer "
+"teɣsar (seats)."
 
 #: src/login/org.freedesktop.login1.policy:169
 msgid "Power off the system"
@@ -607,27 +609,29 @@ msgstr "Sexsi anagraw"
 
 #: src/login/org.freedesktop.login1.policy:170
 msgid "Authentication is required to power off the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tessenseḍ anagraw."
 
 #: src/login/org.freedesktop.login1.policy:180
 msgid "Power off the system while other users are logged in"
-msgstr ""
+msgstr "Sens anagraw ma llan yiseqdacen-nniḍen ldin tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:181
 msgid ""
 "Authentication is required to power off the system while other users are "
 "logged in."
 msgstr ""
+"Asesteb yettwasuter akken ad tessenseḍ anagraw ma ldin yiseqdacen-nniḍen "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:191
 msgid "Power off the system while an application is inhibiting this"
-msgstr ""
+msgstr "Sens anagraw ma yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:192
 msgid ""
 "Authentication is required to power off the system while an application is "
 "inhibiting this."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tessenseḍ anagraw ma yesseḥbas-it usnas."
 
 #: src/login/org.freedesktop.login1.policy:202
 msgid "Reboot the system"
@@ -635,7 +639,7 @@ msgstr "Ales asenker n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:203
 msgid "Authentication is required to reboot the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad talseḍ asenker n unagraw."
 
 #: src/login/org.freedesktop.login1.policy:213
 msgid "Reboot the system while other users are logged in"
