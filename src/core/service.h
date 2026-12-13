@@ -153,6 +153,7 @@ typedef struct Service {
 
         unsigned n_restarts;
         unsigned n_consecutive_restarts; /* like n_restarts, but also reset once a start is successful */
+        unsigned restart_max_consecutive; /* UINT_MAX for no limit */
         unsigned restart_steps;
         usec_t restart_usec;
         usec_t restart_max_delay_usec;

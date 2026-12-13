@@ -6229,7 +6229,7 @@ int config_parse_mount_node(
         return config_parse_string(unit, filename, line, section, section_line, lvalue, ltype, path, data, userdata);
 }
 
-int config_parse_concurrency_max(
+int config_parse_unsigned_or_infinity(
                 const char *unit,
                 const char *filename,
                 unsigned line,
@@ -6241,10 +6241,10 @@ int config_parse_concurrency_max(
                 void *data,
                 void *userdata) {
 
-        unsigned *concurrency_max = ASSERT_PTR(data);
+        unsigned *value = ASSERT_PTR(data);
 
         if (isempty(rvalue) || streq(rvalue, "infinity")) {
-                *concurrency_max = UINT_MAX;
+                *value = UINT_MAX;
                 return 0;
         }
 
