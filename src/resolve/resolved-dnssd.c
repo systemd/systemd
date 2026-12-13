@@ -669,14 +669,14 @@ int config_parse_dnssd_txt(
         if (!txt_data)
                 return log_oom();
 
-        for (;;) {
+        for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL, *key = NULL, *value = NULL;
                 _cleanup_free_ void *decoded = NULL;
                 size_t length = 0;
                 DnsTxtItem *i;
                 int r;
 
-                r = extract_first_word(&rvalue, &word, NULL,
+                r = extract_first_word(&p, &word, /* separators= */ NULL,
                                        EXTRACT_UNQUOTE|EXTRACT_CUNESCAPE|EXTRACT_UNESCAPE_RELAX);
                 if (r == 0)
                         break;
