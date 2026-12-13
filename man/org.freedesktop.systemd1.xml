@@ -2987,6 +2987,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t StartSuccessUSec = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly u RestartMaxConsecutive = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly t RestartRandomizedDelayUSec = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
       readonly t RestartUSecNext = ...;
@@ -3727,6 +3729,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <!--property StartSuccessUSec is not documented!-->
 
+    <!--property RestartMaxConsecutive is not documented!-->
+
     <!--property RestartRandomizedDelayUSec is not documented!-->
 
     <!--property RestartUSecNext is not documented!-->
@@ -4368,6 +4372,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
     <variablelist class="dbus-property" generated="True" extra-ref="RestartMaxDelayUSec"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="StartSuccessUSec"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="RestartMaxConsecutive"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="RestartRandomizedDelayUSec"/>
 
@@ -13105,8 +13111,9 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <para><varname>RestartRandomizedDelayUSec</varname> was added in version 262.</para>
       <para><varname>ConfigurationDirectorySymlink</varname> was added in version 263.</para>
       <para><varname>IOUringFilter</varname> was added in version 263.</para>
-      <para><varname>StartSuccessUSec</varname> and
-      <varname>NConsecutiveRestarts</varname> were added in version 264.</para>
+      <para><varname>StartSuccessUSec</varname>,
+      <varname>NConsecutiveRestarts</varname>, and
+      <varname>RestartMaxConsecutive</varname> were added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Socket Unit Objects</title>

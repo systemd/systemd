@@ -1039,7 +1039,7 @@ stored sock 0:8   4213190 -      socket:[4213190] ro
       successful, see <varname>StartSuccessSec=</varname>. Any start other than an
       automatic restart resets the restart counters, unless the unit is waiting for an automatic restart at
       that point. <command>systemctl reset-failed</command> resets the restart counters and start rate
-      limit.</para>
+      limit. <command>systemd-analyze</command> ignores <varname>RestartMaxConsecutive=</varname>.</para>
 
       <para>With <option>--offline=yes</option>, the arguments are unit files, which
       <command>systemd-analyze</command> loads together with their drop-ins. Settings that neither the unit
