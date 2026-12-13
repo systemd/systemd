@@ -385,7 +385,10 @@
 
         <listitem><para>Reset the restart counter of the service, which has the effect of restoring
         the restart duration to <varname>RestartSec=</varname> if <varname>RestartSteps=</varname> and
-        <varname>RestartMaxDelaySec=</varname> are in use. For more information, refer to
+        <varname>RestartMaxDelaySec=</varname> are in use. This resets both the restart counter in the
+        <varname>NRestarts</varname> property and the consecutive restart counter in the
+        <varname>NConsecutiveRestarts</varname> property. The service manager also resets the consecutive
+        restart counter when a start is successful, see <varname>StartSuccessSec=</varname>. For more information, refer to
         <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
         </para>
 
