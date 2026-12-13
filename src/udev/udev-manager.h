@@ -154,6 +154,9 @@ void manager_kill_workers(Manager *manager, int signo);
 int manager_reset_kill_workers_timer(Manager *manager);
 
 bool devpath_conflict(const char *a, const char *b);
+Event* event_enter_processed(Event *event);
+void event_find_blocker(Event *event);
+int event_queue_insert(Manager *manager, sd_device *dev);
 
 int manager_requeue_locked_events_by_device(Manager *manager, sd_device *dev);
 

@@ -99,7 +99,7 @@ static Event* event_free(Event *event) {
         return mfree(event);
 }
 
-static Event* event_enter_processed(Event *event) {
+Event* event_enter_processed(Event *event) {
         if (!event)
                 return NULL;
 
@@ -622,7 +622,7 @@ bool devpath_conflict(const char *a, const char *b) {
         return *a == '/' || *b == '/' || *a == *b;
 }
 
-static void event_find_blocker(Event *event) {
+void event_find_blocker(Event *event) {
         assert(event);
 
         /* lookup event for identical, parent, child device */
@@ -855,7 +855,7 @@ static int event_enter_locked(Event *event, const char *whole_disk) {
         return 0;
 }
 
-static int event_queue_insert(Manager *manager, sd_device *dev) {
+int event_queue_insert(Manager *manager, sd_device *dev) {
         const char *devpath, *devpath_old = NULL, *id = NULL, *devnode = NULL;
         sd_device_action_t action;
         uint64_t seqnum;
