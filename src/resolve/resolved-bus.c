@@ -1994,6 +1994,11 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         if (r < 0)
                                 return r;
 
+                        /* The a{say} signature cannot distinguish "key" from "key=". For backward
+                         * compatibility, an empty array means no value ("key"). */
+                        if (size == 0)
+                                value = NULL;
+
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
                         if (r < 0)
                                 return r;
