@@ -7,14 +7,12 @@
 #include "sd-event.h"
 #include "sd-id128.h"
 
-#include "alloc-util.h"
 #include "device-nodes.h"
 #include "device-private.h"
 #include "device-util.h"
 #include "errno-util.h"
 #include "hashmap.h"
 #include "log.h"
-#include "path-util.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "strv.h"
@@ -60,7 +58,7 @@ int udev_parse_config(void) {
 }
 
 struct DeviceMonitorData {
-        const char *sysname;
+        const char *device_id;
         const char *devlink;
         sd_device *device;
 };
@@ -71,12 +69,44 @@ static void device_monitor_data_free(struct DeviceMonitorData *d) {
         sd_device_unref(d->device);
 }
 
-static int device_monitor_handler(sd_device_monitor *monitor, sd_device *device, void *userdata) {
+static int devlink_get_processed_device(const char *devlink, int log_level, sd_device **ret) {
+        int r;
+
+        assert(devlink);
+        assert(ret);
+
+        _cleanup_(sd_device_unrefp) sd_device *device = NULL;
+        r = sd_device_new_from_devname(&device, devlink);
+        if (ERRNO_IS_NEG_DEVICE_ABSENT(r)) {
+                *ret = NULL;
+                return 0;
+        }
+        if (r < 0)
+                return log_full_errno(log_level, r, "Failed to create sd-device object from %s: %m", devlink);
+
+        r = device_is_processed(device);
+        if (r < 0)
+                return log_device_full_errno(device, log_level, r,
+                                             "Failed to check if the device is processed: %m");
+        if (r == 0) {
+                *ret = NULL;
+                return 0;
+        }
+
+        *ret = TAKE_PTR(device);
+        return 1;
+}
+
+static int device_monitor_handler_for_initialization(
+                sd_device_monitor *monitor,
+                sd_device *device,
+                void *userdata) {
+
         struct DeviceMonitorData *data = ASSERT_PTR(userdata);
-        const char *sysname;
+        int r;
 
         assert(device);
-        assert(data->sysname || data->devlink);
+        assert(data->device_id);
         assert(!data->device);
 
         /* Ignore REMOVE events here. We are waiting for initialization after all, not de-initialization. We
@@ -95,77 +125,64 @@ static int device_monitor_handler(sd_device_monitor *monitor, sd_device *device,
         if (device_for_action(device, SD_DEVICE_REMOVE))
                 return 0;
 
-        if (data->sysname && sd_device_get_sysname(device, &sysname) >= 0 && streq(sysname, data->sysname))
-                goto found;
+        const char *id;
+        r = sd_device_get_device_id(device, &id);
+        if (IN_SET(r, -ENOENT, -EINVAL))
+                return 0;
+        if (r < 0)
+                return log_device_debug_errno(device, r, "Failed to get device ID: %m");
+        if (!streq(id, data->device_id))
+                return 0;
 
-        if (data->devlink) {
-                const char *devlink;
-
-                FOREACH_DEVICE_DEVLINK(device, link)
-                        if (path_equal(link, data->devlink))
-                                goto found;
-
-                if (sd_device_get_devname(device, &devlink) >= 0 && path_equal(devlink, data->devlink))
-                        goto found;
-        }
-
-        return 0;
-
-found:
         data->device = sd_device_ref(device);
         return sd_event_exit(sd_device_monitor_get_event(monitor), 0);
 }
 
-static int device_wait_for_initialization_internal(
-                sd_device *_device,
-                const char *devlink,
-                const char *subsystem,
-                usec_t timeout_usec,
-                sd_device **ret) {
+static int device_monitor_handler_for_devlink(
+                sd_device_monitor *monitor,
+                sd_device *device,
+                void *userdata) {
 
-        _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
-        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
-        /* Ensure that if !_device && devlink, device gets unrefd on errors since it will be new */
-        _cleanup_(sd_device_unrefp) sd_device *device = sd_device_ref(_device);
-        _cleanup_(device_monitor_data_free) struct DeviceMonitorData data = {
-                .devlink = devlink,
-        };
+        struct DeviceMonitorData *data = ASSERT_PTR(userdata);
         int r;
 
-        assert(device || (subsystem && devlink));
+        assert(device);
+        assert(data->devlink);
+        assert(!data->device);
 
-        /* Devlink might already exist, if it does get the device to use the sysname filtering */
-        if (!device && devlink) {
-                r = sd_device_new_from_devname(&device, devlink);
-                if (r < 0 && !ERRNO_IS_DEVICE_ABSENT(r))
-                        return log_error_errno(r, "Failed to create sd-device object from %s: %m", devlink);
-        }
+        /* The devlink may be claimed by multiple devices, and the device it points to may be changed on any
+         * uevent, including REMOVE. Hence, ignore the uevent itself, and check the device the devlink
+         * currently points to. */
+        r = devlink_get_processed_device(data->devlink, LOG_DEBUG, &data->device);
+        if (r <= 0)
+                return r;
 
-        if (device) {
-                if (device_is_processed(device) > 0) {
-                        if (ret)
-                                *ret = sd_device_ref(device);
-                        return 0;
-                }
-                /* We need either the sysname or the devlink for filtering */
-                assert_se(sd_device_get_sysname(device, &data.sysname) >= 0 || devlink);
-        }
+        return sd_event_exit(sd_device_monitor_get_event(monitor), /* code= */ 0);
+}
 
-        /* Wait until the device is initialized, so that we can get access to the ID_PATH property */
+static int device_monitor_new_for_wait(
+                const char *subsystem,
+                const char *description,
+                usec_t timeout_usec,
+                sd_device_monitor_handler_t handler,
+                struct DeviceMonitorData *data,
+                sd_device_monitor **ret) {
 
+        int r;
+
+        assert(handler);
+        assert(data);
+        assert(ret);
+
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
         r = sd_event_new(&event);
         if (r < 0)
                 return log_error_errno(r, "Failed to get default event: %m");
 
+        _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
         r = sd_device_monitor_new(&monitor);
         if (r < 0)
                 return log_error_errno(r, "Failed to acquire monitor: %m");
-
-        if (device && !subsystem) {
-                r = sd_device_get_subsystem(device, &subsystem);
-                if (r < 0 && r != -ENOENT)
-                        return log_device_error_errno(device, r, "Failed to get subsystem: %m");
-        }
 
         if (subsystem) {
                 r = sd_device_monitor_filter_add_match_subsystem_devtype(monitor, subsystem, NULL);
@@ -173,22 +190,20 @@ static int device_wait_for_initialization_internal(
                         return log_error_errno(r, "Failed to add %s subsystem match to monitor: %m", subsystem);
         }
 
-        _cleanup_free_ char *desc = NULL;
-        const char *sysname = NULL;
-        if (device)
-                (void) sd_device_get_sysname(device, &sysname);
-
-        desc = strjoin(sysname ?: subsystem, devlink ? ":" : ":initialization", devlink);
-        if (desc)
-                (void) sd_device_monitor_set_description(monitor, desc);
+        if (description)
+                (void) sd_device_monitor_set_description(monitor, description);
 
         r = sd_device_monitor_attach_event(monitor, event);
         if (r < 0)
                 return log_error_errno(r, "Failed to attach event to device monitor: %m");
 
-        r = sd_device_monitor_start(monitor, device_monitor_handler, &data);
+        r = sd_device_monitor_start(monitor, handler, data);
         if (r < 0)
                 return log_error_errno(r, "Failed to start device monitor: %m");
+
+        r = sd_event_source_set_exit_on_failure(sd_device_monitor_get_event_source(monitor), true);
+        if (r < 0)
+                return log_error_errno(r, "Failed to make device monitor exit on failure: %m");
 
         if (timeout_usec != USEC_INFINITY) {
                 r = sd_event_add_time_relative(
@@ -199,33 +214,120 @@ static int device_wait_for_initialization_internal(
                         return log_error_errno(r, "Failed to add timeout event source: %m");
         }
 
-        /* Check again, maybe things changed. Udev will re-read the db if the device wasn't initialized yet. */
-        if (!device && devlink) {
-                r = sd_device_new_from_devname(&device, devlink);
-                if (r < 0 && !ERRNO_IS_DEVICE_ABSENT(r))
-                        return log_error_errno(r, "Failed to create sd-device object from %s: %m", devlink);
-        }
-        if (device && device_is_processed(device) > 0) {
+        *ret = TAKE_PTR(monitor);
+        return 0;
+}
+
+static int device_monitor_wait(sd_device_monitor *monitor, struct DeviceMonitorData *data, sd_device **ret) {
+        int r;
+
+        assert(monitor);
+        assert(data);
+
+        r = sd_event_loop(sd_device_monitor_get_event(monitor));
+        if (r < 0)
+                return log_error_errno(r, "Failed to wait for device to be initialized: %m");
+
+        if (ret)
+                *ret = TAKE_PTR(data->device);
+        return 0;
+}
+
+int device_wait_for_initialization(sd_device *device, const char *subsystem, usec_t timeout_usec, sd_device **ret) {
+        int r;
+
+        assert(device);
+
+        r = device_is_processed(device);
+        if (r < 0)
+                return log_device_error_errno(device, r, "Failed to check if the device is processed: %m");
+        if (r > 0) {
                 if (ret)
                         *ret = sd_device_ref(device);
                 return 0;
         }
 
-        r = sd_event_loop(event);
+        if (!subsystem) {
+                r = sd_device_get_subsystem(device, &subsystem);
+                if (r < 0 && r != -ENOENT)
+                        return log_device_error_errno(device, r, "Failed to get subsystem: %m");
+        }
+
+        /* Use the device ID rather than the sysname or syspath, as they may change when the device is
+         * renamed, e.g. network interfaces. */
+        _cleanup_(device_monitor_data_free) struct DeviceMonitorData data = {};
+        r = sd_device_get_device_id(device, &data.device_id);
         if (r < 0)
-                return log_error_errno(r, "Failed to wait for device to be initialized: %m");
+                return log_device_error_errno(device, r, "Failed to get device ID: %m");
 
-        if (ret)
-                *ret = TAKE_PTR(data.device);
-        return 0;
-}
+        const char *desc = strjoina(data.device_id, ":initialization");
 
-int device_wait_for_initialization(sd_device *device, const char *subsystem, usec_t timeout_usec, sd_device **ret) {
-        return device_wait_for_initialization_internal(device, NULL, subsystem, timeout_usec, ret);
+        _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
+        r = device_monitor_new_for_wait(
+                        subsystem, desc, timeout_usec,
+                        device_monitor_handler_for_initialization, &data, &monitor);
+        if (r < 0)
+                return r;
+
+        /* Check again, maybe things changed. Use a new object, as the existing one caches the database. */
+        _cleanup_(sd_device_unrefp) sd_device *new_dev = NULL;
+        r = sd_device_new_from_device_id(&new_dev, data.device_id);
+        if (r < 0 && !ERRNO_IS_DEVICE_ABSENT(r))
+                return log_device_error_errno(device, r, "Failed to create sd-device object from device ID %s: %m",
+                                              data.device_id);
+        if (new_dev) {
+                r = device_is_processed(new_dev);
+                if (r < 0)
+                        return log_device_error_errno(new_dev, r, "Failed to check if the device is processed: %m");
+                if (r > 0) {
+                        if (ret)
+                                *ret = TAKE_PTR(new_dev);
+                        return 0;
+                }
+        }
+
+        return device_monitor_wait(monitor, &data, ret);
 }
 
 int device_wait_for_devlink(const char *devlink, const char *subsystem, usec_t timeout_usec, sd_device **ret) {
-        return device_wait_for_initialization_internal(NULL, devlink, subsystem, timeout_usec, ret);
+        int r;
+
+        assert(devlink);
+        assert(subsystem);
+
+        _cleanup_(sd_device_unrefp) sd_device *device = NULL;
+        r = devlink_get_processed_device(devlink, LOG_ERR, &device);
+        if (r < 0)
+                return r;
+        if (r > 0) {
+                if (ret)
+                        *ret = TAKE_PTR(device);
+                return 0;
+        }
+
+        const char *desc = strjoina(subsystem, ":", devlink);
+
+        _cleanup_(device_monitor_data_free) struct DeviceMonitorData data = {
+                .devlink = devlink,
+        };
+        _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
+        r = device_monitor_new_for_wait(
+                        subsystem, desc, timeout_usec,
+                        device_monitor_handler_for_devlink, &data, &monitor);
+        if (r < 0)
+                return r;
+
+        /* Check again, maybe things changed. */
+        r = devlink_get_processed_device(devlink, LOG_ERR, &device);
+        if (r < 0)
+                return r;
+        if (r > 0) {
+                if (ret)
+                        *ret = TAKE_PTR(device);
+                return 0;
+        }
+
+        return device_monitor_wait(monitor, &data, ret);
 }
 
 int device_is_renaming(sd_device *dev) {
