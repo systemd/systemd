@@ -9,12 +9,14 @@
 #include "core-forward.h"
 #include "cpu-set-util.h"
 #include "exec-util.h"
+#include "io-uring-filter.h"
 #include "list.h"
 #include "log-context.h"
 #include "namespace.h"
 #include "numa-util.h"
 #include "ratelimit.h"
 #include "rlimit-util.h"
+#include "seccomp-util.h"
 #include "time-util.h"
 
 #define EXEC_STDIN_DATA_MAX (64U*1024U*1024U)
@@ -373,19 +375,13 @@ typedef struct ExecContext {
         Set *restrict_filesystems;
         bool restrict_filesystems_allow_list:1;
 
-        Hashmap *syscall_filter;
+        SyscallFilterContext syscall_filter_context;
         Set *syscall_archs;
-        int syscall_errno;
-        bool syscall_allow_list:1;
-
-        Hashmap *syscall_log;
-        bool syscall_log_allow_list:1; /* Log listed system calls */
 
         bool address_families_allow_list:1;
         Set *address_families;
 
-        bool io_uring_filter_allow_list:1;
-        Set *io_uring_filter; /* io_uring opcodes plus one */
+        IOUringFilterContext io_uring_context;
 
         char *user_namespace_path;
         char *network_namespace_path;

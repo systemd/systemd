@@ -2354,9 +2354,9 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                 return r;
 
 #if HAVE_SECCOMP
-        if (!hashmap_isempty(c->syscall_filter)) {
+        if (!hashmap_isempty(c->syscall_filter_context.filter)) {
                 void *errno_num, *id;
-                HASHMAP_FOREACH_KEY(errno_num, id, c->syscall_filter) {
+                HASHMAP_FOREACH_KEY(errno_num, id, c->syscall_filter_context.filter) {
                         r = serialize_item_format(f, "exec-context-syscall-filter", "%d %d", PTR_TO_INT(id) - 1, PTR_TO_INT(errno_num));
                         if (r < 0)
                                 return r;
@@ -2372,26 +2372,26 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                 }
         }
 
-        if (c->syscall_errno > 0) {
-                r = serialize_item_format(f, "exec-context-syscall-errno", "%d", c->syscall_errno);
+        if (c->syscall_filter_context.filter_errno > 0) {
+                r = serialize_item_format(f, "exec-context-syscall-errno", "%d", c->syscall_filter_context.filter_errno);
                 if (r < 0)
                         return r;
         }
 
-        r = serialize_bool_elide(f, "exec-context-syscall-allow-list", c->syscall_allow_list);
+        r = serialize_bool_elide(f, "exec-context-syscall-allow-list", c->syscall_filter_context.allow_list);
         if (r < 0)
                 return r;
 
-        if (!hashmap_isempty(c->syscall_log)) {
+        if (!hashmap_isempty(c->syscall_filter_context.log)) {
                 void *errno_num, *id;
-                HASHMAP_FOREACH_KEY(errno_num, id, c->syscall_log) {
+                HASHMAP_FOREACH_KEY(errno_num, id, c->syscall_filter_context.log) {
                         r = serialize_item_format(f, "exec-context-syscall-log", "%d %d", PTR_TO_INT(id) - 1, PTR_TO_INT(errno_num));
                         if (r < 0)
                                 return r;
                 }
         }
 
-        r = serialize_bool_elide(f, "exec-context-syscall-log-allow-list", c->syscall_log_allow_list);
+        r = serialize_bool_elide(f, "exec-context-syscall-log-allow-list", c->syscall_filter_context.log_allow_list);
         if (r < 0)
                 return r;
 #endif
@@ -2443,13 +2443,13 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                 return r;
 
         void *op;
-        SET_FOREACH(op, c->io_uring_filter) {
+        SET_FOREACH(op, c->io_uring_context.filter) {
                 r = serialize_item_format(f, "exec-context-io-uring-filter", "%d", PTR_TO_INT(op) - 1);
                 if (r < 0)
                         return r;
         }
 
-        r = serialize_bool_elide(f, "exec-context-io-uring-filter-allow-list", c->io_uring_filter_allow_list);
+        r = serialize_bool_elide(f, "exec-context-io-uring-filter-allow-list", c->io_uring_context.allow_list);
         if (r < 0)
                 return r;
 
@@ -3426,7 +3426,7 @@ static int exec_context_deserialize(ExecContext *c, FILE *f) {
                         if (r < 0)
                                 return r;
 
-                        r = hashmap_ensure_put(&c->syscall_filter, /* hash_ops= */ NULL, INT_TO_PTR(id + 1), INT_TO_PTR(errno_num));
+                        r = hashmap_ensure_put(&c->syscall_filter_context.filter, /* hash_ops= */ NULL, INT_TO_PTR(id + 1), INT_TO_PTR(errno_num));
                         if (r < 0)
                                 return r;
                 } else if ((val = startswith(l, "exec-context-syscall-archs="))) {
@@ -3440,14 +3440,14 @@ static int exec_context_deserialize(ExecContext *c, FILE *f) {
                         if (r < 0)
                                 return r;
                 } else if ((val = startswith(l, "exec-context-syscall-errno="))) {
-                        r = safe_atoi(val, &c->syscall_errno);
+                        r = safe_atoi(val, &c->syscall_filter_context.filter_errno);
                         if (r < 0)
                                 return r;
                 } else if ((val = startswith(l, "exec-context-syscall-allow-list="))) {
                         r = parse_boolean(val);
                         if (r < 0)
                                 return r;
-                        c->syscall_allow_list = r;
+                        c->syscall_filter_context.allow_list = r;
                 } else if ((val = startswith(l, "exec-context-syscall-log="))) {
                         _cleanup_free_ char *s_id = NULL, *s_errno_num = NULL;
                         int id, errno_num;
@@ -3466,14 +3466,14 @@ static int exec_context_deserialize(ExecContext *c, FILE *f) {
                         if (r < 0)
                                 return r;
 
-                        r = hashmap_ensure_put(&c->syscall_log, /* hash_ops= */ NULL, INT_TO_PTR(id + 1), INT_TO_PTR(errno_num));
+                        r = hashmap_ensure_put(&c->syscall_filter_context.log, /* hash_ops= */ NULL, INT_TO_PTR(id + 1), INT_TO_PTR(errno_num));
                         if (r < 0)
                                 return r;
                 } else if ((val = startswith(l, "exec-context-syscall-log-allow-list="))) {
                         r = parse_boolean(val);
                         if (r < 0)
                                 return r;
-                        c->syscall_log_allow_list = r;
+                        c->syscall_filter_context.log_allow_list = r;
 #endif
                 } else if ((val = startswith(l, "exec-context-restrict-namespaces="))) {
                         r = safe_atolu(val, &c->restrict_namespaces);
@@ -3516,14 +3516,14 @@ static int exec_context_deserialize(ExecContext *c, FILE *f) {
                         if (op < 0)
                                 return -EINVAL;
 
-                        r = set_ensure_put(&c->io_uring_filter, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
+                        r = set_ensure_put(&c->io_uring_context.filter, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
                         if (r < 0)
                                 return r;
                 } else if ((val = startswith(l, "exec-context-io-uring-filter-allow-list="))) {
                         r = parse_boolean(val);
                         if (r < 0)
                                 return r;
-                        c->io_uring_filter_allow_list = r;
+                        c->io_uring_context.allow_list = r;
                 } else if ((val = startswith(l, "exec-context-network-namespace-path="))) {
                         r = free_and_strdup(&c->network_namespace_path, val);
                         if (r < 0)
