@@ -201,6 +201,7 @@ static void service_init(Unit *u) {
         s->timeout_abort_set = u->manager->defaults.timeout_abort_set;
         s->restart_usec = u->manager->defaults.restart_usec;
         s->restart_max_delay_usec = USEC_INFINITY;
+        s->restart_max_consecutive = UINT_MAX;
         s->runtime_max_usec = USEC_INFINITY;
         s->type = _SERVICE_TYPE_INVALID;
         s->socket_fd = -EBADF;
@@ -1516,6 +1517,9 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 prefix, service_timeout_failure_mode_to_string(s->timeout_start_failure_mode),
                 prefix, service_timeout_failure_mode_to_string(s->timeout_stop_failure_mode));
 
+        if (s->restart_max_consecutive != UINT_MAX)
+                fprintf(f, "%sRestartMaxConsecutive: %u\n", prefix, s->restart_max_consecutive);
+
         if (s->timeout_abort_set)
                 fprintf(f,
                         "%sTimeoutAbortSec: %s\n",
@@ -2534,7 +2538,7 @@ static int cgroup_good(Service *s) {
         return r == 0;
 }
 
-static bool service_shall_restart(Service *s, const char **reason) {
+static bool service_restart_requested(Service *s, const char **reason) {
         assert(s);
         assert(reason);
 
@@ -2590,6 +2594,26 @@ static bool service_shall_restart(Service *s, const char **reason) {
         default:
                 assert_not_reached();
         }
+}
+
+static bool service_shall_restart(Service *s, const char **reason) {
+        assert(s);
+        assert(reason);
+
+        if (!service_restart_requested(s, reason))
+                return false;
+
+        /* This also applies if RestartForceExitStatus= requested the restart. */
+        if (s->restart_max_consecutive != UINT_MAX &&
+            s->n_consecutive_restarts >= s->restart_max_consecutive) {
+                log_unit_notice(UNIT(s),
+                                "Not restarting service, consecutive restart limit reached (RestartMaxConsecutive=%u).",
+                                s->restart_max_consecutive);
+                *reason = "consecutive restart limit reached";
+                return false;
+        }
+
+        return true;
 }
 
 static bool service_will_restart(Unit *u) {
