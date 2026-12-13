@@ -3,6 +3,7 @@
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
+#include "confidential-virt.h"
 #include "dropin.h"
 #include "fileio.h"
 #include "generator.h"
@@ -163,6 +164,24 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
         r = proc_cmdline_parse(parse_proc_cmdline_item, /* userdata= */ NULL, PROC_CMDLINE_STRIP_RD_PREFIX);
         if (r < 0)
                 log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
+
+        /* IMDS data is provided by the cloud provider's infrastructure, i.e. the host, which is not trusted
+         * in confidential computing environments. Hence never enable IMDS there, regardless of what is
+         * configured. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0) {
+                log_warning_errno(cv, "Failed to detect confidential virtualization, disabling IMDS logic: %m");
+                return 0;
+        }
+        if (cv > 0) {
+                if (arg_enabled > 0)
+                        log_notice("Running in a confidential virtualization environment (%s), refusing to enable IMDS logic.",
+                                   confidential_virtualization_to_string(cv));
+                else
+                        log_debug("Running in a confidential virtualization environment (%s), disabling IMDS logic.",
+                                  confidential_virtualization_to_string(cv));
+                return 0;
+        }
 
         if (arg_enabled < 0) {
                 Virtualization v = detect_container();
