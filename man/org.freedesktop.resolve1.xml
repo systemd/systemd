@@ -449,8 +449,10 @@ node /org/freedesktop/resolve1 {
       service name visible on the network. This string is subject to specifier expansation, as documented for
       the <varname>Name=</varname> setting in <filename>*.dnssd</filename> files. It also takes a service
       type string containing the DNS-SD service type, as well as an IP port, a priority/weight pair for the
-      DNS-SD SRV record. Finally, it takes an array of TXT record data. It returns an object path which may be
-      used as handle to the registered service.</para>
+      DNS-SD SRV record. Finally, it takes an array of TXT record data. Each TXT record is a dictionary of
+      keys and values. A key with an empty value array is announced as a boolean attribute without
+      <literal>=</literal> (e.g. <literal>key</literal>). It returns an object path which may be used as
+      handle to the registered service.</para>
 
       <para>The <function>UnregisterService()</function> method undoes the effect of
       <function>RegisterService()</function> and deletes a DNS-SD service previously created via IPC
