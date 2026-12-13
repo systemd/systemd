@@ -198,3 +198,20 @@ done
 systemd-run --unit=io-uring-filter-test --remain-after-exit -p IOUringFilter="~uring_cmd socket" true
 [[ "$(systemctl show -P IOUringFilter io-uring-filter-test.service)" == "~socket uring_cmd" ]]
 systemctl stop io-uring-filter-test.service
+
+# Test global configuration option
+
+[[ $(python3 "$HELPER" nop) != "$EACCESS" ]]
+
+mkdir -p /etc/systemd/system.conf.d
+cat >/etc/systemd/system.conf.d/50-test-iouringfilter.conf <<EOF
+[Manager]
+IOUringFilter=nop
+EOF
+
+systemctl daemon-reexec
+
+[[ $(python3 "$HELPER" nop) == "$EACCESS" ]]
+
+rm -f /etc/systemd/system.conf.d/50-test-iouringfilter.conf
+systemctl daemon-reexec
