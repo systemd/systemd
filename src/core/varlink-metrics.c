@@ -21,6 +21,7 @@ typedef enum ManagerMetric {
         MANAGER_METRIC_UNIT_LOAD_STATE,
         MANAGER_METRIC_JOBS_QUEUED,
         MANAGER_METRIC_N_RESTARTS,
+        MANAGER_METRIC_N_CONSECUTIVE_RESTARTS,
         MANAGER_METRIC_STATUS_ERRNO,
         MANAGER_METRIC_UNITS_BY_LOAD_STATE_TOTAL,
         MANAGER_METRIC_UNITS_BY_STATE_TOTAL,
@@ -150,6 +151,15 @@ static int service_metrics_build_json(const MetricFamily *mf, sd_varlink *vl, vo
                                 vl,
                                 unit->id,
                                 service->n_restarts,
+                                /* fields= */ NULL);
+                if (r < 0)
+                        return r;
+
+                r = metric_build_send_unsigned(
+                                metric_family_table + MANAGER_METRIC_N_CONSECUTIVE_RESTARTS,
+                                vl,
+                                unit->id,
+                                service->n_consecutive_restarts,
                                 /* fields= */ NULL);
                 if (r < 0)
                         return r;
@@ -569,6 +579,11 @@ static const MetricFamily metric_family_table[_MANAGER_METRIC_MAX + 1] = {
                 .description = "Per unit metric: number of restarts",
                 .type = METRIC_FAMILY_TYPE_COUNTER,
                 .generate = service_metrics_build_json,
+        },
+        [MANAGER_METRIC_N_CONSECUTIVE_RESTARTS] = {
+                .name = METRIC_IO_SYSTEMD_MANAGER_PREFIX "NConsecutiveRestarts",
+                .description = "Per unit metric: number of restarts since the last successful start",
+                .type = METRIC_FAMILY_TYPE_GAUGE,
         },
         [MANAGER_METRIC_STATUS_ERRNO] = {
                 .name = METRIC_IO_SYSTEMD_MANAGER_PREFIX "StatusErrno",
