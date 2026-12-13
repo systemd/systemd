@@ -50,7 +50,7 @@ static int start_qemu(const char *qemu_binary, int fd, PidRef *ret) {
                       "-nographic",
                       "-nodefaults",
                       "-chardev", chardev_arg,
-                      "-mon", "chardev=qmp,mode=control",
+                      "-qmp", "chardev:qmp",
                       NULL);
                 log_error_errno(errno, "Failed to exec %s: %m", qemu_binary);
                 _exit(EXIT_FAILURE);
