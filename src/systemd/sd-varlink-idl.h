@@ -36,9 +36,14 @@ _SD_BEGIN_DECLARATIONS;
  * the same marker can be used in all three. */
 #define SD_VARLINK_EXPERIMENTAL (1 << 4)
 
+/* Marks an interface, a symbol, or a field (including enum values) as obsolete, i.e. only kept for
+ * compatibility. */
+#define SD_VARLINK_OBSOLETE (1 << 5)
+
 __extension__ typedef enum _SD_ENUM_TYPE_S64(sd_varlink_interface_flags_t) {
         _SD_VARLINK_INTERFACE_EXPERIMENTAL  = SD_VARLINK_EXPERIMENTAL, /* reserved, use SD_VARLINK_EXPERIMENTAL */
-        _SD_VARLINK_INTERFACE_FLAGS_MAX     = (1 << 5) - 1,
+        _SD_VARLINK_INTERFACE_OBSOLETE      = SD_VARLINK_OBSOLETE,     /* reserved, use SD_VARLINK_OBSOLETE */
+        _SD_VARLINK_INTERFACE_FLAGS_MAX     = (1 << 6) - 1,
         _SD_VARLINK_INTERFACE_FLAGS_INVALID = -EINVAL,
         _SD_ENUM_FORCE_S64(SD_VARLINK_INTERFACE_FLAGS)
 } sd_varlink_interface_flags_t;
@@ -61,7 +66,8 @@ __extension__ typedef enum _SD_ENUM_TYPE_S64(sd_varlink_symbol_flags_t) {
         SD_VARLINK_SUPPORTS_UPGRADE      = 1 << 2, /* Call supports "upgrade" flag */
         SD_VARLINK_REQUIRES_UPGRADE      = 1 << 3, /* Call requires "upgrade" flag */
         _SD_VARLINK_SYMBOL_EXPERIMENTAL  = SD_VARLINK_EXPERIMENTAL, /* reserved, use SD_VARLINK_EXPERIMENTAL */
-        _SD_VARLINK_SYMBOL_FLAGS_MAX     = (1 << 5) - 1,
+        _SD_VARLINK_SYMBOL_OBSOLETE      = SD_VARLINK_OBSOLETE,     /* reserved, use SD_VARLINK_OBSOLETE */
+        _SD_VARLINK_SYMBOL_FLAGS_MAX     = (1 << 6) - 1,
         _SD_VARLINK_SYMBOL_FLAGS_INVALID = -EINVAL,
         _SD_ENUM_FORCE_S64(SD_VARLINK_SYMBOL_FLAGS)
 } sd_varlink_symbol_flags_t;
@@ -99,7 +105,8 @@ __extension__ typedef enum _SD_ENUM_TYPE_S64(sd_varlink_field_flags_t) {
         SD_VARLINK_NULLABLE             = 1 << 2,
         /* 1 << 3 is unused, so that SD_VARLINK_EXPERIMENTAL has the same value in all flag sets */
         _SD_VARLINK_FIELD_EXPERIMENTAL  = SD_VARLINK_EXPERIMENTAL, /* reserved, use SD_VARLINK_EXPERIMENTAL */
-        _SD_VARLINK_FIELD_FLAGS_MAX     = (1 << 5) - 1,
+        _SD_VARLINK_FIELD_OBSOLETE      = SD_VARLINK_OBSOLETE,     /* reserved, use SD_VARLINK_OBSOLETE */
+        _SD_VARLINK_FIELD_FLAGS_MAX     = (1 << 6) - 1,
         _SD_VARLINK_FIELD_FLAGS_INVALID = -EINVAL,
         _SD_ENUM_FORCE_S64(SD_VARLINK_FIELD_FLAGS)
 } sd_varlink_field_flags_t;

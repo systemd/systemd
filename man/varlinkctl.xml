@@ -177,7 +177,8 @@
         in the specified interfaces.</para>
 
         <para>If standard output and standard error are connected to a terminal, methods that are marked as
-        experimental are highlighted and suffixed with <literal>(experimental)</literal>.</para>
+        experimental or obsolete are highlighted and suffixed with <literal>(experimental)</literal> or
+        <literal>(obsolete)</literal>.</para>
 
         <xi:include href="version-info.xml" xpointer="v257"/></listitem>
       </varlistentry>
@@ -215,7 +216,7 @@
 
         <para>If standard error is connected to a terminal and <option>--quiet</option> is not specified,
         the interface description is queried first, and a notice is shown if the method is marked as
-        experimental.</para>
+        experimental or obsolete.</para>
 
         <xi:include href="version-info.xml" xpointer="v255"/></listitem>
       </varlistentry>

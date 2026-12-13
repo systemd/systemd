@@ -1,5 +1,16 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Changes in libsystemd:
+
+        * sd-varlink-idl.h gained SD_VARLINK_OBSOLETE, which may be used like
+          SD_VARLINK_EXPERIMENTAL to mark Varlink interfaces, methods, errors,
+          types, fields and enum values that are only kept for compatibility.
+          Obsolete items are shown with a "# [Obsolete]" comment line in the
+          interface description, which sd_varlink_idl_parse() turns back into
+          the flag.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
