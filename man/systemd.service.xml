@@ -666,23 +666,11 @@ RestartMaxDelaySec=160s</programlisting>
         <citerefentry><refentrytitle>systemd-system.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
         With the built-in defaults of 5 starts in 10s, the example restarts indefinitely.</para>
 
-        <para>The start limit example below assumes that the restart counter and start rate limit are reset
-        before the first start, for example by <command>systemctl reset-failed</command>. Earlier starts in
-        the current rate limit interval may cause an earlier failure. If the interval expires during the
-        restart sequence, the service may restart indefinitely. The start rate limit counts every start,
-        including those after which the service became stable and reset the consecutive restart counter.
-        After starting, the service can reset both restart counters with <literal>RESTART_RESET=1</literal>,
-        see
-        <citerefentry><refentrytitle>sd_notify</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
-
         <para>To make the unit fail once the delay reaches <varname>RestartMaxDelaySec=</varname>, set
-        <varname>StartLimitBurst=</varname> to <varname>RestartSteps</varname> + 1, and set
-        <varname>StartLimitIntervalSec=</varname> to more than the total plus the time the service takes to
-        start, run, and stop each time. For the example above:</para>
-
-        <programlisting>[Unit]
-StartLimitIntervalSec=10min
-StartLimitBurst=5</programlisting>
+        <varname>RestartMaxConsecutive=</varname> to the value of <varname>RestartSteps=</varname>. With
+        <varname>RestartMaxConsecutive=4</varname>, the service manager restarts the service in the example
+        above after 10s, 20s, 40s, and 80s. If the fifth run also fails before the service is stable, the
+        unit enters the failed state.</para>
 
         <para>This setting is effective only if <varname>RestartMaxDelaySec=</varname> is also set and
         <varname>RestartSec=</varname> is not zero.</para>
@@ -753,6 +741,26 @@ StabilitySec=1h</programlisting>
         <citerefentry><refentrytitle>sd_notify</refentrytitle><manvolnum>3</manvolnum></citerefentry>)
         reset both counters. This setting does not affect the start rate limit configured with
         <varname>StartLimitIntervalSec=</varname> and <varname>StartLimitBurst=</varname>.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>RestartMaxConsecutive=</varname></term>
+        <listitem><para>Configures how many times in a row the service manager restarts the service if it
+        does not become stable in between. Takes a non-negative integer, or <literal>infinity</literal> for
+        no limit. Defaults to <literal>infinity</literal>. When the service stops and the consecutive restart
+        counter (see <varname>StabilitySec=</varname> above) has reached this value, the service manager does
+        not restart the service, even if <varname>Restart=</varname> or
+        <varname>RestartForceExitStatus=</varname> request a restart. With 0, the service manager never
+        restarts the service automatically. If set to the empty string, the setting is reset to
+        <literal>infinity</literal>.</para>
+
+        <para>If this setting prevents a restart, the unit keeps the result of its last run. If that run
+        failed, the unit enters the failed state, <command>systemctl status</command> shows why the run
+        failed, and the units listed in <varname>OnFailure=</varname> are started. The start rate limit
+        configured with <varname>StartLimitIntervalSec=</varname> and <varname>StartLimitBurst=</varname>
+        applies independently of this setting.</para>
 
         <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>
