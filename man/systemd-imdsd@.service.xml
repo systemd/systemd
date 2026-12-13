@@ -48,6 +48,12 @@
     <para>The
     <citerefentry><refentrytitle>systemd-imds</refentrytitle><manvolnum>1</manvolnum></citerefentry> tool may
     be used to query information from this service.</para>
+
+    <para>The IMDS units are not started in confidential computing environments (i.e. if a confidential
+    virtual machine is detected, see <varname>ConditionSecurity=cvm</varname> in
+    <citerefentry><refentrytitle>systemd.unit</refentrytitle><manvolnum>5</manvolnum></citerefentry>),
+    since IMDS data is provided by the host, which is not trusted in such environments. If invoked
+    directly, <command>systemd-imdsd</command> refuses to operate in such environments, too.</para>
   </refsect1>
 
   <!-- Note: we do not document the command line switches here for now. The systemd-imdsd binary itself
