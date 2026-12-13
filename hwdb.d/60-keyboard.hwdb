@@ -1001,6 +1001,12 @@ evdev:input:b0005v03F0p854Ae044C*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHONOR:pnDRA-XX:*
  KEYBOARD_KEY_f7=unknown
 
+# MagicBook Pro 14 (2025): the EC sends dummy scancodes 0xe078 and 0xf8 together
+# with hotkeys that are reported through WMI (huawei-wmi)
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHONOR:pnFMB-P:*
+ KEYBOARD_KEY_e078=unknown
+ KEYBOARD_KEY_f8=unknown
+
 ##########################################################
 # Huawei
 ##########################################################
