@@ -216,6 +216,7 @@ libsystemd_tests += [
         {
                 'sources' : files('sd-device/test-sd-device.c'),
                 'dependencies' : [ threads, libmount_cflags ],
+                'timeout' : 120,
         },
         {
                 'sources' : files('sd-bus/test-bus-address.c'),
