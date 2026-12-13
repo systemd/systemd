@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <stdlib.h>
+#include <sys/socket.h>
 
 #include "sd-event.h"
 
@@ -8,15 +9,18 @@
 #include "dns-packet.h"
 #include "dns-question.h"
 #include "dns-rr.h"
+#include "fd-util.h"
 #include "hashmap.h"
 #include "resolved-dns-query.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-search-domain.h"
 #include "resolved-dns-server.h"
+#include "resolved-dns-stream.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "resolved-socket-graveyard.h"
+#include "set.h"
 #include "tests.h"
 
 static char* checked_strdup(const char *str) {
@@ -222,6 +226,51 @@ TEST(dns_query_make_auxiliary) {
 
         ASSERT_TRUE(q2->auxiliary_for == q1);
         ASSERT_TRUE(q3->auxiliary_for == q1);
+}
+
+/* ================================================================
+ * dns_query_free()
+ * ================================================================ */
+
+static int on_stream_packet(DnsStream *s, DnsPacket *p) {
+        assert_not_reached();
+}
+
+TEST(dns_query_free_request_stream) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_stream_unrefp) DnsStream *stream = NULL;
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        _cleanup_(dns_query_freep) DnsQuery *query = NULL;
+        Manager manager = {};
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair));
+        ASSERT_OK(dns_stream_new(&manager, &stream, DNS_STREAM_STUB, DNS_PROTOCOL_DNS, pair[0],
+                                 /* tfo_address= */ NULL, on_stream_packet, /* complete= */ NULL,
+                                 DNS_STREAM_STUB_TIMEOUT_USEC));
+        TAKE_FD(pair[0]);
+
+        ASSERT_OK(dns_question_new_address(&question, AF_INET, "www.example.com", /* convert_idna= */ false));
+        ASSERT_OK(dns_query_new(&manager, &query, question, /* question_idna= */ NULL, /* question_bypass= */ NULL, 1, /* flags= */ 0));
+
+        /* Attach the query to the stream as dns_stub_process_query() does for TCP stub queries. */
+        query->request_stream = dns_stream_ref(stream);
+        ASSERT_OK_POSITIVE(set_ensure_put(&stream->queries, /* hash_ops= */ NULL, query));
+        ASSERT_EQ(stream->n_ref, 2U);
+
+        /* Freeing the query detaches it from the stream and drops its reference, but leaves the now empty
+         * set allocated. LeakSanitizer checks that freeing the stream also frees the set. */
+        query = dns_query_free(query);
+        ASSERT_NOT_NULL(stream->queries);
+        ASSERT_TRUE(set_isempty(stream->queries));
+        ASSERT_EQ(stream->n_ref, 1U);
+
+        stream = dns_stream_unref(stream);
+        ASSERT_NULL(manager.dns_streams);
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], 0U);
 }
 
 /* ================================================================
