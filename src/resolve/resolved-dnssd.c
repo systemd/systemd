@@ -451,7 +451,8 @@ static int dnssd_txt_item_new_from_string(const char *key, const char *value, Dn
 
         length = strlen(key);
 
-        if (!isempty(value))
+        /* Per RFC 6763 section 6.4, "key" (no value) and "key=" (empty value) are different. */
+        if (value)
                 length += strlen(value) + 1; /* length of value plus '=' */
 
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
@@ -459,7 +460,7 @@ static int dnssd_txt_item_new_from_string(const char *key, const char *value, Dn
                 return -ENOMEM;
 
         memcpy(i->data, key, strlen(key));
-        if (!isempty(value)) {
+        if (value) {
                 memcpy(i->data + strlen(key), "=", 1);
                 memcpy(i->data + strlen(key) + 1, value, strlen(value));
         }
@@ -480,15 +481,16 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
 
         length = strlen(key);
 
-        if (size > 0)
-                length += size + 1; /* size of date plus '=' */
+        /* NULL data means the key has no value, which is different from an empty value. */
+        if (data)
+                length += size + 1; /* size of data plus '=' */
 
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
         if (!i)
                 return -ENOMEM;
 
         memcpy(i->data, key, strlen(key));
-        if (size > 0) {
+        if (data) {
                 memcpy(i->data + strlen(key), "=", 1);
                 memcpy(i->data + strlen(key) + 1, data, size);
         }
@@ -705,6 +707,7 @@ int config_parse_dnssd_txt(
                         return 0;
                 }
 
+                /* Note, "key" (without "=") and "key=" (with empty value) have different meanings. */
                 r = split_pair(word, "=", &key, &value);
                 if (r == -ENOMEM)
                         return log_oom();

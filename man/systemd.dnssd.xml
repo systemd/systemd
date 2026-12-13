@@ -160,7 +160,11 @@
             <para>A whitespace-separated list of arbitrary key/value pairs
             conveying additional information about the named service in the corresponding TXT resource record,
             e.g. <literal>path=/portal/index.html</literal>. Keys and values can contain C-style escape
-            sequences which get translated upon reading configuration files.
+            sequences which get translated upon reading configuration files. A key without
+            <literal>=</literal> (e.g. <literal>key</literal>) is announced as a boolean attribute, while a key
+            followed by <literal>=</literal> and an empty value (e.g. <literal>key=</literal>) is announced as
+            an attribute with an empty value, as defined in the section 6.4 of
+            <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>.
             </para>
             <para>This option together with <varname>TxtData=</varname> may be specified more than once, in which
             case multiple TXT resource records will be created for the service. If the empty string is assigned to
@@ -177,7 +181,9 @@
             conveying additional information about the named service in the corresponding TXT resource record
             where values are base64-encoded string representing any binary data,
             e.g. <literal>data=YW55IGJpbmFyeSBkYXRhCg==</literal>. Keys can contain C-style escape
-            sequences which get translated upon reading configuration files.
+            sequences which get translated upon reading configuration files. As with
+            <varname>TxtText=</varname>, <literal>key</literal> and <literal>key=</literal> are announced as a
+            boolean attribute and an attribute with an empty value, respectively.
             </para>
             <para>This option together with <varname>TxtText=</varname> may be specified more than once, in which
             case multiple TXT resource records will be created for the service. If the empty string is assigned to
