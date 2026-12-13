@@ -152,6 +152,19 @@ DEFINE_BUS_APPEND_PARSE_PTR("u", uint32_t, unsigned, safe_atou);
 DEFINE_BUS_APPEND_PARSE_PTR("x", int64_t, int64_t, safe_atoi64);
 DEFINE_BUS_APPEND_PARSE_PTR("t", uint64_t, uint64_t, coredump_filter_mask_from_string);
 
+static int parse_unsigned_or_infinity(const char *s, unsigned *ret) {
+        assert(ret);
+
+        if (isempty(s) || streq(s, "infinity")) {
+                *ret = UINT_MAX;
+                return 0;
+        }
+
+        return safe_atou(s, ret);
+}
+
+DEFINE_BUS_APPEND_PARSE_PTR("u", uint32_t, unsigned, parse_unsigned_or_infinity);
+
 static int bus_append_string(sd_bus_message *m, const char *field, const char *eq) {
         int r;
 
@@ -2864,6 +2877,7 @@ static const BusProperty service_properties[] = {
         { "TimeoutSec",                            bus_append_timeout_sec                        },
         { "FileDescriptorStoreMax",                bus_append_safe_atou                          },
         { "RestartSteps",                          bus_append_safe_atou                          },
+        { "RestartMaxConsecutive",                 bus_append_parse_unsigned_or_infinity         },
         { "ExecCondition",                         bus_append_exec_command                       },
         { "ExecConditionEx",                       bus_append_exec_command                       }, /* compat */
         { "ExecStartPre",                          bus_append_exec_command                       },
