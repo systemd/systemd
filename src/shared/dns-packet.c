@@ -567,7 +567,7 @@ int dns_packet_append_raw_string(DnsPacket *p, const void *s, size_t size, size_
         assert(p);
         assert(s || size == 0);
 
-        if (size > 255)
+        if (size > DNS_CHARACTER_STRING_MAX)
                 return -E2BIG;
 
         r = dns_packet_extend(p, 1 + size, &d, start);
