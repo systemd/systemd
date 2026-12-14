@@ -643,8 +643,8 @@ int config_parse_dnssd_type(
                 return 0;
         }
 
-        if (!dnssd_srv_type_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service type is invalid. Ignoring.");
+        if (!dnssd_srv_type_is_valid_full(rvalue, /* strict= */ true)) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service type, ignoring: %s", rvalue);
                 return 0;
         }
 
