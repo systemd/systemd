@@ -136,7 +136,8 @@
         <varlistentry>
           <term><varname>Port=</varname></term>
           <listitem>
-            <para>An IP port number of the network service.</para>
+            <para>An IP port number of the network service, in the range 1…65535. This setting is
+            mandatory.</para>
 
           <xi:include href="version-info.xml" xpointer="v236"/>
           </listitem>

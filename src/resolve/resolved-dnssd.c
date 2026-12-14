@@ -259,6 +259,12 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                                        "%s doesn't define service type",
                                        service->id);
 
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "%s doesn't define service port.",
+                                       service->id);
+
         if (!service->txt_data_items) {
                 txt_data = new0(DnssdTxtData, 1);
                 if (!txt_data)
