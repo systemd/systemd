@@ -458,19 +458,7 @@ static int synthesize_gateway_ptr(
         return answer_add_addresses_ptr(answer, "_gateway", addresses, n, af, address);
 }
 
-bool shall_synthesize_own_hostname_rrs(void) {
-        static int cached = -1;
-        int r;
-
-        if (cached >= 0)
-                return cached;
-
-        r = secure_getenv_bool("SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME: %m");
-
-        return (cached = (r != 0));
-}
+DEFINE_SECURE_GETENV_BOOL_CACHED(shall_synthesize_own_hostname_rrs, "SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME", true);
 
 int dns_synthesize_answer(
                 Manager *m,

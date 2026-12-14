@@ -797,23 +797,7 @@ static int hook_query_add_candidate(HookQuery *hq, Hook *h) {
         return 0;
 }
 
-static bool use_hooks(void) {
-        static int cache = -1;
-        int r;
-
-        if (cache >= 0)
-                return cache;
-
-        r = secure_getenv_bool("SYSTEMD_RESOLVED_HOOK");
-        if (r < 0) {
-                if (r != -ENXIO)
-                        log_debug_errno(r, "Failed to parse $SYSTEMD_RESOLVED_HOOK, ignoring: %m");
-
-                return (cache = true);
-        }
-
-        return (cache = r);
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(use_hooks, "SYSTEMD_RESOLVED_HOOK", true);
 
 int manager_hook_query(
                 Manager *m,
