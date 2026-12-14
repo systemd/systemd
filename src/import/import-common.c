@@ -1,21 +1,28 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <sched.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "sd-event.h"
+#include "sd-varlink.h"
 
 #include "acl-util.h"
 #include "alloc-util.h"
 #include "blockdev-util.h"
+#include "btrfs-util.h"
 #include "capability-util.h"
 #include "compress.h"
 #include "dirent-util.h"
 #include "dissect-image.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
 #include "hexdecoct.h"
 #include "import-common.h"
+#include "import-util.h"
+#include "io-util.h"
 #include "iovec-util.h"
 #include "libarchive-util.h"
 #include "log.h"
@@ -31,6 +38,9 @@
 #include "string-util.h"
 #include "tar-util.h"
 #include "tmpfile-util.h"
+
+/* Sent by the parent to the tar_x child, once it verified the archive successfully */
+#define TAR_X_COMMIT_BYTE UINT8_C(1)
 
 static int drain_null_padding(int fd) {
         uint64_t n = 0;
@@ -70,11 +80,46 @@ static int drain_null_padding(int fd) {
         return 0;
 }
 
-int import_fork_tar_x(int tree_fd, int userns_fd, PidRef *ret_pid) {
+typedef struct TarCommitContext {
+        int input_fd;
+        int commit_fd;
+} TarCommitContext;
+
+static int tar_x_wait_for_commit(void *userdata) {
+        TarCommitContext *c = ASSERT_PTR(userdata);
+        ssize_t l;
+        uint8_t b;
+        int r;
+
+        /* Consume the trailing padding first: the parent only verifies the archive (and then commits) after
+         * it pushed everything into the pipe and closed it, hence we must not wait for the commit before. */
+        r = drain_null_padding(c->input_fd);
+        if (r < 0)
+                return r;
+
+        /* The archive has been unpacked completely, but has not been verified yet. Wait until the parent
+         * tells us it has been verified successfully before applying the root inode's metadata, and thus
+         * making it accessible. If the parent closes the connection instead, leave everything locked
+         * down. */
+        l = loop_read(c->commit_fd, &b, sizeof(b), /* do_poll= */ false);
+        if (l < 0)
+                return log_error_errno(l, "Failed to read commit notification: %m");
+        if (l == 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(ECANCELED),
+                                       "Unpacked archive was not committed, leaving it inaccessible.");
+        if (b != TAR_X_COMMIT_BYTE)
+                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                       "Unexpected commit notification 0x%02x, leaving unpacked archive inaccessible.", b);
+
+        return 0;
+}
+
+int import_fork_tar_x(int tree_fd, int userns_fd, mode_t root_mode, PidRef *ret_pid, int *ret_commit_fd) {
         int r;
 
         assert(tree_fd >= 0);
         assert(ret_pid);
+        assert(ret_commit_fd);
 
         r = dlopen_libarchive(LOG_ERR);
         if (r < 0)
@@ -98,10 +143,16 @@ int import_fork_tar_x(int tree_fd, int userns_fd, PidRef *ret_pid) {
 
         (void) fcntl(pipefd[0], F_SETPIPE_SZ, COMPRESS_PIPE_BUFFER_SIZE);
 
+        /* The parent uses this to tell the child that the archive has been verified, see
+         * tar_x_wait_for_commit() */
+        _cleanup_close_pair_ int commit_pair[2] = EBADF_PAIR;
+        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, commit_pair) < 0)
+                return log_error_errno(errno, "Failed to create commit socket pair for tar: %m");
+
         r = pidref_safe_fork_full(
                         "tar-x",
                         /* stdio_fds= */ NULL,
-                        (int[]) { tree_fd, pipefd[0], userns_fd }, userns_fd >= 0 ? 3 : 2,
+                        (int[]) { tree_fd, pipefd[0], commit_pair[1], userns_fd }, userns_fd >= 0 ? 4 : 3,
                         FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_REOPEN_LOG,
                         ret_pid);
         if (r < 0)
@@ -137,16 +188,126 @@ int import_fork_tar_x(int tree_fd, int userns_fd, PidRef *ret_pid) {
                 if (r < 0)
                         log_warning_errno(r, "Failed to enable PR_SET_NO_NEW_PRIVS, ignoring: %m");
 
-                if (tar_x(pipefd[0], tree_fd, flags) < 0)
-                        _exit(EXIT_FAILURE);
+                TarCommitContext c = {
+                        .input_fd = pipefd[0],
+                        .commit_fd = commit_pair[1],
+                };
 
-                if (drain_null_padding(pipefd[0]) < 0)
+                if (tar_x_full(pipefd[0], tree_fd, flags, root_mode, tar_x_wait_for_commit, &c) < 0)
                         _exit(EXIT_FAILURE);
 
                 _exit(EXIT_SUCCESS);
         }
 
+        *ret_commit_fd = TAKE_FD(commit_pair[0]);
         return TAKE_FD(pipefd[1]);
+}
+
+int import_tar_x_commit(PidRef *pid, int *commit_fd) {
+        int r;
+
+        assert(pid);
+        assert(commit_fd);
+
+        /* Tells the child forked off by import_fork_tar_x() that the archive has been verified, and that
+         * it may now finish unpacking, then waits for it to exit. Before this is called, the unpacked tree
+         * remains inaccessible to anyone but us. Call this only after closing the input pipe. */
+
+        if (!pidref_is_set(pid))
+                return 0;
+
+        /* If this fails the child likely died already, in which case we'll learn why below */
+        if (send(*commit_fd, &(const uint8_t) { TAR_X_COMMIT_BYTE }, 1, MSG_NOSIGNAL) < 0)
+                log_debug_errno(errno, "Failed to send commit notification to tar, ignoring: %m");
+
+        *commit_fd = safe_close(*commit_fd);
+
+        r = pidref_wait_for_terminate_and_check("tar", pid, WAIT_LOG);
+        if (r < 0)
+                return r;
+
+        pidref_done(pid);
+        if (r != EXIT_SUCCESS)
+                return -EPROTO;
+
+        return 0;
+}
+
+int import_make_tree(
+                const char *path,
+                const char *quota_parent,
+                ImportFlags flags,
+                int *userns_fd,
+                int *ret_tree_fd,
+                mode_t *ret_root_mode) {
+
+        _cleanup_close_ int tree_fd = -EBADF;
+        mode_t root_mode = 0755;
+        int r;
+
+        assert(path);
+        assert(userns_fd);
+        assert(ret_tree_fd);
+        assert(ret_root_mode);
+
+        /* Creates the directory (or subvolume) to unpack a tar archive into. It's always created with access
+         * mode 0700, so that nothing below it is accessible before the archive has been verified, see
+         * tar_x_full(). The access mode to apply afterwards, if the archive carries none for its root, is
+         * returned in ret_root_mode. We use a fixed mode for that, independent of the umask, so that the
+         * resulting tree is the same regardless of the context we run in. */
+
+        if (FLAGS_SET(flags, IMPORT_FOREIGN_UID)) {
+                r = import_make_foreign_userns(userns_fd);
+                if (r < 0)
+                        return r;
+
+                _cleanup_(sd_varlink_unrefp) sd_varlink *mountfsd_link = NULL;
+                r = mountfsd_connect(&mountfsd_link);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to connect to mountfsd: %m");
+
+                _cleanup_close_ int directory_fd = -EBADF;
+                r = mkdir_foreign(path, 0700, &directory_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to make foreign UID range owned directory: %m");
+
+                r = mountfsd_mount_directory_fd(
+                                mountfsd_link,
+                                directory_fd,
+                                *userns_fd,
+                                DISSECT_IMAGE_FOREIGN_UID,
+                                &tree_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to mount directory via mountfsd: %m");
+        } else {
+                if (FLAGS_SET(flags, IMPORT_BTRFS_SUBVOL))
+                        r = btrfs_subvol_make_fallback(AT_FDCWD, path, 0700);
+                else
+                        r = RET_NERRNO(mkdir(path, 0700));
+                if (r == -EEXIST && FLAGS_SET(flags, IMPORT_DIRECT)) {
+                        /* EEXIST is OK if in direct mode, but not otherwise, because in that case our
+                         * temporary path collided. If the directory exists already we keep its access mode
+                         * if the archive carries none. (Note that a pre-existing directory should have
+                         * access mode 0700 already, so that nobody can access the unverified contents.) */
+                        root_mode = MODE_INVALID;
+                        r = 0;
+                }
+                if (r < 0)
+                        return log_error_errno(r, "Failed to create directory/subvolume %s: %m", path);
+                if (r > 0 && FLAGS_SET(flags, IMPORT_BTRFS_QUOTA)) { /* actually btrfs subvol */
+                        if (quota_parent)
+                                (void) import_assign_pool_quota_and_warn(quota_parent);
+                        (void) import_assign_pool_quota_and_warn(path);
+                }
+
+                tree_fd = xopenat(AT_FDCWD, path, O_DIRECTORY|O_NOFOLLOW);
+                if (tree_fd < 0)
+                        return log_error_errno(tree_fd, "Failed to open '%s': %m", path);
+        }
+
+        *ret_tree_fd = TAKE_FD(tree_fd);
+        *ret_root_mode = root_mode;
+        return 0;
 }
 
 int import_fork_tar_c(int tree_fd, int userns_fd, PidRef *ret_pid) {
