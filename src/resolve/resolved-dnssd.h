@@ -70,6 +70,7 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
 void dnssd_registered_service_next_name(DnssdRegisteredService *s);
+uint64_t dnssd_services_max(void);
 int dnssd_load(Manager *manager);
 int dnssd_reload(Manager *m);
 bool dnssd_txt_key_is_valid(const char *key);
