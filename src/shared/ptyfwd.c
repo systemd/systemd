@@ -475,20 +475,7 @@ static int insert_background_fix(PTYForward *f, size_t offset) {
         return insert_string(f, offset, s);
 }
 
-bool shall_set_terminal_title(void) {
-        static int cache = -1;
-
-        if (cache >= 0)
-                return cache;
-
-        cache = getenv_bool("SYSTEMD_ADJUST_TERMINAL_TITLE");
-        if (cache == -ENXIO)
-                return (cache = true);
-        if (cache < 0)
-                log_debug_errno(cache, "Failed to parse $SYSTEMD_ADJUST_TERMINAL_TITLE, leaving terminal title setting enabled: %m");
-
-        return cache != 0;
-}
+DEFINE_SECURE_GETENV_BOOL_CACHED(shall_set_terminal_title, "SYSTEMD_ADJUST_TERMINAL_TITLE", true);
 
 static int insert_window_title_fix(PTYForward *f, size_t offset) {
         assert(f);
