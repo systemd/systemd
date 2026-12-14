@@ -1894,7 +1894,7 @@ static int dnssd_registered_service_on_bus_track(sd_bus_track *t, void *userdata
         assert(t);
 
         log_debug("Client of DNS-SD service '%s' vanished, unregistering.", s->id);
-        dnssd_registered_service_unregister(s);
+        dnssd_registered_service_unregister(s, /* restore_file= */ true);
 
         return 0;
 }
@@ -2113,6 +2113,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 if (r < 0)
                         return r;
 
+                service->shadows_file = s->config_source == RESOLVE_CONFIG_SOURCE_FILE || s->shadows_file;
                 s->manager = NULL;
         } else {
                 if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
@@ -2122,6 +2123,14 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
                 if (r < 0)
                         return r;
+
+                /* If the service loaded from a .dnssd file with the same ID is unregistered at runtime, the
+                 * new registration supersedes it. */
+                DnssdMaskedService *mask = hashmap_get(m->dnssd_masked_services, service->id);
+                if (mask) {
+                        service->shadows_file = true;
+                        dnssd_masked_service_free(mask);
+                }
         }
 
         TAKE_PTR(service);

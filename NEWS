@@ -17,6 +17,15 @@ CHANGES WITH 264 in spe:
           a *.dnssd file or registered by another client. Previously, the call
           failed with org.freedesktop.resolve1.DnssdServiceExists.
 
+        * A DNS-SD service loaded from a *.dnssd file and unregistered via
+          systemd-resolved's D-Bus API is no longer loaded again on reload as
+          long as the client that unregistered it stays connected to the bus.
+          When the client disconnects, the service is loaded from the file
+          again. Previously, such a service came back on reload. Similarly, a
+          service registered via RegisterService() now takes precedence over
+          a *.dnssd file with the same identifier until the client that
+          registered it disconnects.
+
         * systemd-resolved now validates DNS-SD services more strictly, as
           defined in RFC 6763 and RFC 6335, both for *.dnssd files and for the
           D-Bus method RegisterService(). Services with port 0 are refused,
