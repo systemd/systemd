@@ -1956,6 +1956,145 @@ with socket.create_connection(("127.0.0.53", 53), timeout=10) as s:
 EOF
 }
 
+testcase_icmp_errors_ignored() {
+    local unit="resolved-icmp-server.service" script journal_cursor resolved_pid
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        systemctl stop "$unit"
+        # In case the server got stopped while it had resolved stopped
+        if [[ -n "${resolved_pid:-}" ]]; then
+            kill -CONT "$resolved_pid" || :
+        fi
+        rm -f "$script" "$journal_cursor"
+        resolvectl revert dns1
+        resolvectl flush-caches
+    }
+    trap cleanup RETURN ERR
+
+    # ICMP errors are not authenticated, hence those we have no use for must not fail the lookup. The DNS
+    # server below forges ICMP "fragmentation needed" and "source route failed" errors quoting each query
+    # it receives, and answers only after that. For names starting with "refused." it forges a "port
+    # unreachable" ahead of those, and does not answer: that must not get lost among the ignored ones.
+    # resolved is stopped while the errors are forged, so that they are all queued up by the time it
+    # looks at them, whichever order the kernel delivers them in relative to its wakeups.
+    script="$(mktemp --suffix=.py)"
+    journal_cursor="$(mktemp)"
+    cat >"$script" <<'EOF'
+import os
+import signal
+import socket
+import struct
+import sys
+import time
+
+SERVER = ("10.99.0.1", 5300)
+RESOLVED_PID = int(sys.argv[1])
+
+def checksum(data):
+    if len(data) % 2:
+        data += b"\0"
+    s = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    s = (s >> 16) + (s & 0xffff)
+    s += s >> 16
+    return ~s & 0xffff
+
+def notify_ready():
+    address = os.environ["NOTIFY_SOCKET"]
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.connect(address)
+        s.sendall(b"READY=1")
+
+def forge_icmp_errors(icmp, query, address, port, codes):
+    # The quoted datagram: the IPv4 header and the UDP header of the query, as the client sent it
+    ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + 8 + len(query), 0, 0x4000, 64, socket.IPPROTO_UDP, 0,
+                     socket.inet_aton(address), socket.inet_aton(SERVER[0]))
+    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
+    udp = struct.pack("!HHHH", port, SERVER[1], 8 + len(query), 0)
+
+    # Destination unreachable, code 3: port unreachable (ECONNREFUSED), code 4: fragmentation needed
+    # (EMSGSIZE), code 5: source route failed (EOPNOTSUPP). For code 4 claim the largest possible MTU, so
+    # that no path MTU is cached that could affect other tests.
+    for code in codes:
+        packet = struct.pack("!BBHHH", 3, code, 0, 0, 65535 if code == 4 else 0) + ip + udp
+        packet = packet[:2] + struct.pack("!H", checksum(packet)) + packet[4:]
+        icmp.sendto(packet, (address, 0))
+
+def forge_icmp_errors_queued(icmp, query, address, port, codes):
+    os.kill(RESOLVED_PID, signal.SIGSTOP)
+    try:
+        forge_icmp_errors(icmp, query, address, port, codes)
+        # Give the kernel time to deliver them all
+        time.sleep(0.1)
+    finally:
+        os.kill(RESOLVED_PID, signal.SIGCONT)
+
+def make_reply(query):
+    end = 12
+    while query[end]:
+        end += query[end] + 1
+    end += 5
+    question = query[12:end]
+    qtype = struct.unpack("!H", query[end - 4:end - 2])[0]
+
+    reply = query[:2] + struct.pack("!HHHHH", 0x8180, 1, 1 if qtype == 1 else 0, 0, 0) + question
+    if qtype == 1:
+        reply += struct.pack("!HHHIH4s", 0xc00c, 1, 1, 60, 4, socket.inet_aton("10.0.0.99"))
+    return reply
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server, \
+     socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as icmp:
+    server.bind(SERVER)
+    notify_ready()
+
+    while True:
+        query, (address, port) = server.recvfrom(4096)
+        if query[12:20] == b"\x07refused":
+            forge_icmp_errors_queued(icmp, query, address, port, (3, 4, 5, 4, 5))
+            continue
+
+        # Several of them, so that they queue up
+        forge_icmp_errors_queued(icmp, query, address, port, (4, 5, 4, 5, 4))
+        # Well below resolved's minimal retransmission timeout
+        time.sleep(0.2)
+        server.sendto(make_reply(query), (address, port))
+EOF
+    resolved_pid="$(systemctl show -P MainPID systemd-resolved.service)"
+    systemd-run -u "$unit" -p Type=notify --collect python3 "$script" "$resolved_pid"
+
+    resolvectl dns dns1 10.99.0.1:5300
+    resolvectl domain dns1 '~icmp.test'
+    resolvectl dnsovertls dns1 no
+    resolvectl dnssec dns1 no
+    resolvectl flush-caches
+
+    journalctl -n0 -q --cursor-file="$journal_cursor"
+    run resolvectl query --cache=no -t A forged.icmp.test
+    grep -qF "10.0.0.99" "$RUN_OUT"
+
+    # Make sure the forged errors actually made it to resolved, via the error queue. Match on the ERRNO=
+    # field rather than on the strerror() text, as the latter differs between libcs.
+    journalctl --sync
+    journalctl -u systemd-resolved.service --after-cursor="$(cat "$journal_cursor")" \
+        "ERRNO=$(python3 -c 'import errno; print(errno.EMSGSIZE)')" \
+        --grep "Received ICMP error on DNS UDP socket, ignoring"
+    journalctl -u systemd-resolved.service --after-cursor="$(cat "$journal_cursor")" \
+        "ERRNO=$(python3 -c 'import errno; print(errno.EOPNOTSUPP)')" \
+        --grep "Received ICMP error on DNS UDP socket, ignoring"
+
+    # The port unreachable is acted upon, even though ignored errors are queued behind it. Empty the cursor
+    # file first, as journalctl would otherwise continue from the cursor in it, instead of the end.
+    : >"$journal_cursor"
+    journalctl -n0 -q --cursor-file="$journal_cursor"
+    (! run resolvectl query --cache=no -t A refused.icmp.test)
+    journalctl --sync
+    journalctl -u systemd-resolved.service --after-cursor="$(cat "$journal_cursor")" \
+        "ERRNO=$(python3 -c 'import errno; print(errno.ECONNREFUSED)')" \
+        --grep "Connection failure for DNS UDP packet"
+}
+
 testcase_cd_bypass_not_cached() {
     # shellcheck disable=SC2317,SC2329
     cleanup() {
