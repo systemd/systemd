@@ -41,7 +41,6 @@
 #include "set.h"
 #include "socket-netlink.h"
 #include "string-util.h"
-#include "utf8.h"
 
 BUS_DEFINE_PROPERTY_GET_ENUM(bus_property_get_resolve_support, resolve_support, ResolveSupport);
 
@@ -1895,20 +1894,18 @@ static int dnssd_registered_service_on_bus_track(sd_bus_track *t, void *userdata
         assert(t);
 
         log_debug("Client of DNS-SD service '%s' vanished, unregistering.", s->id);
-        dnssd_registered_service_unregister(s);
+        dnssd_registered_service_unregister(s, /* restore_file= */ true);
 
         return 0;
 }
 
 static int bus_method_register_service(sd_bus_message *message, void *userdata, sd_bus_error *error) {
-        _cleanup_(sd_bus_creds_unrefp) sd_bus_creds *creds = NULL;
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(sd_bus_track_unrefp) sd_bus_track *bus_track = NULL;
         const char *id, *name_template, *type;
         _cleanup_free_ char *path = NULL;
         DnssdRegisteredService *s = NULL;
         Manager *m = ASSERT_PTR(userdata);
-        uid_t euid;
         int r;
 
         assert(message);
@@ -1920,14 +1917,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!service)
                 return log_oom();
 
-        r = sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID, &creds);
-        if (r < 0)
-                return r;
-
-        r = sd_bus_creds_get_euid(creds, &euid);
-        if (r < 0)
-                return r;
-        service->originator = euid;
         service->config_source = RESOLVE_CONFIG_SOURCE_DBUS;
 
         r = sd_bus_message_read(message, "sssqqq", &id, &name_template, &type,
@@ -1939,12 +1928,12 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!filename_part_is_valid(id))
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service identifier '%s' is invalid", id);
 
-        if (!dnssd_srv_type_is_valid(type))
+        if (!dnssd_srv_type_is_valid_full(type, /* strict= */ true))
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service type '%s' is invalid", type);
 
-        s = hashmap_get(m->dnssd_registered_services, id);
-        if (s)
-                return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", id);
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service port must not be zero.");
 
         service->id = strdup(id);
         if (!service->id)
@@ -1987,12 +1976,37 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         if (isempty(key))
                                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "Keys in DNS-SD TXT RRs can't be empty");
 
-                        if (!ascii_is_valid(key))
-                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' contains non-ASCII symbols", key);
-
                         r = sd_bus_message_read_array(message, 'y', &value, &size);
                         if (r < 0)
                                 return r;
+
+                        /* The a{say} signature cannot distinguish "key" from "key=". Hence, an empty array
+                         * means no value ("key"), and a single NUL byte means an empty value ("key="). */
+                        _cleanup_free_ char *stripped = NULL;
+                        const char *eq = strchr(key, '=');
+                        if (eq) {
+                                /* Keys cannot contain '='. But for backward compatibility, accept a trailing
+                                 * '=' with an empty array as a key with an empty value. */
+                                if (eq == key || eq[1] != '\0' || size > 0)
+                                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' contains '='.", key);
+
+                                stripped = strndup(key, eq - key);
+                                if (!stripped)
+                                        return -ENOMEM;
+
+                                key = stripped;
+                                value = "";
+                        } else if (size == 0)
+                                value = NULL;
+                        else if (size == 1 && *(const uint8_t*) value == 0)
+                                size = 0;
+
+                        if (!dnssd_txt_key_is_valid(key))
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' is invalid.", key);
+
+                        /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+                        if (dnssd_txt_items_contain_key(txt_data->txts, key))
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Duplicate TXT key '%s'.", key);
 
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
                         if (r < 0)
@@ -2012,6 +2026,12 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 r = sd_bus_message_exit_container(message);
                 if (r < 0)
                         return r;
+
+                size_t size = dnssd_txt_items_size(txt_data->txts);
+                if (size > DNSSD_TXT_SIZE_MAX)
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                 "TXT record is too large (%zu bytes, maximum is %u bytes).",
+                                                 size, DNSSD_TXT_SIZE_MAX);
 
                 if (txt_data->txts) {
                         LIST_PREPEND(items, service->txt_data_items, txt_data);
@@ -2055,15 +2075,24 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r == 0)
                 return 1; /* Polkit will call us back */
 
-        /* First, attach the service to the manager. */
-        r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
-        if (r < 0)
-                return r;
-
         service->manager = m;
 
+        /* If the service replaces one renamed on conflict, and the name is unchanged, keep the new name.
+         * Otherwise, the service would probe the name it lost again, and would be renamed to yet another
+         * name. */
+        s = hashmap_get(m->dnssd_registered_services, service->id);
+        if (s && s->name_suffix > 0 && streq(s->name_template, service->name_template))
+                service->name_suffix = s->name_suffix;
+
+        /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
+         * rendered. */
+        r = dnssd_update_rrs(service);
+        if (r < 0)
+                return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
+                                               service->id);
+
         /* Then, attach the bus track to the service. As dnssd_registered_service_on_bus_track() requires
-         * service->manager is set, this must be done after attaching to the manager in the above. */
+         * service->manager is set, this must be done after setting it in the above. */
         r = sd_bus_track_new(sd_bus_message_get_bus(message), &bus_track, dnssd_registered_service_on_bus_track, service);
         if (r < 0)
                 return r;
@@ -2076,7 +2105,41 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
          * bus, hence keep the bus track object pinned for the lifetime of the service. */
         service->bus_track = TAKE_PTR(bus_track);
 
+        /* Finally, attach the service to the manager. If a service with the same ID exists, e.g. loaded
+         * from a .dnssd file or registered by another client, replace it. */
+        s = hashmap_get(m->dnssd_registered_services, service->id);
+        if (s) {
+                r = hashmap_replace(m->dnssd_registered_services, service->id, service);
+                if (r < 0)
+                        return r;
+
+                service->shadows_file = s->config_source == RESOLVE_CONFIG_SOURCE_FILE || s->shadows_file;
+                s->manager = NULL;
+        } else {
+                if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                                 "Too many DNS-SD services (maximum is %" PRIu64 ").", dnssd_services_max());
+
+                r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
+                if (r < 0)
+                        return r;
+
+                /* If the service loaded from a .dnssd file with the same ID is unregistered at runtime, the
+                 * new registration supersedes it. */
+                DnssdMaskedService *mask = hashmap_get(m->dnssd_masked_services, service->id);
+                if (mask) {
+                        service->shadows_file = true;
+                        dnssd_masked_service_free(mask);
+                }
+        }
+
         TAKE_PTR(service);
+
+        if (s) {
+                /* Send goodbye messages for the records of the old service not provided by the new one. */
+                dnssd_registered_service_withdraw(m, s);
+                dnssd_registered_service_free(s);
+        }
 
         manager_refresh_rrs(m);
 

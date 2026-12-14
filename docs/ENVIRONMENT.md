@@ -462,6 +462,11 @@ All tools:
   won't synthesize A/AAAA/PTR RRs for the system hostname on either regular nor
   reverse lookups.
 
+* `$SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX` – takes a positive integer. Defaults
+  to 1024. Limits the number of DNS-SD services that `systemd-resolved` may
+  register, including both the ones loaded from `*.dnssd` files and the ones
+  registered at runtime.
+
 `systemd-sysext`:
 
 * `$SYSTEMD_SYSEXT_HIERARCHIES` — this variable may be used to override which
