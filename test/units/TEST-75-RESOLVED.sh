@@ -491,9 +491,9 @@ manual_testcase_03_register_service() {
               "$(busctl call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager \
                      UnregisterService 'o' /org/freedesktop/resolve1/dnssd/testservice 2>&1 || :)"
 
-    # Re-registering the same identifier must succeed: before client tracking worked, the identifier
-    # stayed taken by the vanished client's service and this failed with DNSSD_SERVICE_EXISTS. Take a
-    # fresh cursor so the wait below cannot match the first round's identical message.
+    # Re-registering the same identifier must succeed, and the new registration must be bound to the
+    # client's bus connection as well. Take a fresh cursor so the wait below cannot match the first round's
+    # identical message.
     rm -f "$cursor_file"
     journalctl -n 0 --cursor-file="$cursor_file"
     assert_in '/org/freedesktop/resolve1/dnssd/testservice' \
