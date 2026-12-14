@@ -2646,19 +2646,7 @@ static int validate_partition_gpt(
         return validate_fields_check_gpt_type(f, &p->type_uuid, LOG_DEBUG);
 }
 
-static bool validatefs_enabled(void) {
-        static int cached = -1;
-        int r;
-
-        if (cached >= 0)
-                return cached;
-
-        r = secure_getenv_bool("SYSTEMD_DISSECT_VALIDATEFS");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VALIDATEFS, ignoring: %m");
-
-        return (cached = r != 0);
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(validatefs_enabled, "SYSTEMD_DISSECT_VALIDATEFS", true);
 
 static int validate_partition_xattrs(
                 const DissectedImage *m,
