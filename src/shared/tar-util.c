@@ -193,21 +193,6 @@ static int open_inode_finalize(OpenInode *of) {
         return r;
 }
 
-static int open_inode_finalize_many(OpenInode **array, size_t *n) {
-        int r = 0;
-        assert(array);
-        assert(n);
-        assert(*array || *n == 0);
-
-        /* Go backwards, so that we adjust innermost first */
-        for (size_t i = *n; i > 0; i--)
-                RET_GATHER(r, open_inode_finalize(*array + i - 1));
-
-        *array = mfree(*array);
-        *n = 0;
-        return r;
-}
-
 static const struct {
         int libarchive;
         acl_tag_t libacl;
@@ -760,15 +745,40 @@ static int archive_entry_read_stat(
         return 0;
 }
 
-int tar_x(int input_fd, int tree_fd, TarFlags flags) {
+int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_x_commit_t commit, void *userdata) {
         int ar, r;
 
         assert(input_fd >= 0);
         assert(tree_fd >= 0);
+        assert(root_mode == MODE_INVALID || (root_mode & ~07777) == 0);
 
         r = dlopen_libarchive(LOG_DEBUG);
         if (r < 0)
                 return r;
+
+        if (commit) {
+                /* Callers that validate the archive only after unpacking it are supposed to create the root
+                 * inode with access mode 0700 already, so that nobody but us can access anything below it
+                 * until the commit callback agreed. As a safety net, let's enforce that here too, before we
+                 * read anything from the archive. If the archive carries no access mode for the root inode,
+                 * and the caller specified none either, restore the original one at the end. */
+                struct stat root_st;
+                if (fstat(tree_fd, &root_st) < 0)
+                        return log_error_errno(errno, "Failed to stat root inode: %m");
+
+                r = stat_verify_directory(&root_st);
+                if (r < 0)
+                        return log_error_errno(r, "Root inode is not a directory, refusing: %m");
+
+                if ((root_st.st_mode & 07777) != 0700) {
+                        r = fchmod_opath(tree_fd, 0700);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to restrict access mode of root inode: %m");
+
+                        if (root_mode == MODE_INVALID)
+                                root_mode = root_st.st_mode & 07777;
+                }
+        }
 
         _cleanup_(archive_read_freep) struct archive *a = NULL;
         a = sym_archive_read_new();
@@ -806,7 +816,7 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
         open_inodes[0] = (OpenInode) {
                 .fd = tree_fd,
                 .filetype = S_IFDIR,
-                .mode = MODE_INVALID,
+                .mode = root_mode,
                 .mtime = { .tv_nsec = UTIME_OMIT },
                 .uid = UID_INVALID,
                 .gid = GID_INVALID,
@@ -1098,8 +1108,19 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                                                                (int) filetype, j);
                                 }
                         } else {
-                                /* This is some intermediary node in the path that we haven't opened yet. Create it with default attributes */
-                                fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                /* This is some intermediary node in the path that we haven't opened yet. If
+                                 * it doesn't exist yet (i.e. the archive carries no entry for it, or carries
+                                 * one only later on) create it, and give it the fixed access mode 0755,
+                                 * independent of the umask. (Note that systemd-import/systemd-pull use the
+                                 * same mode for the root directory if the archive carries no entry for it,
+                                 * keep the two in sync.) If it exists already (because an earlier entry of
+                                 * the archive created it, or because it was there before we started), leave
+                                 * its metadata as it is. */
+                                fd = open_mkdir_at(parent_fd, e, O_EXCL, 0700);
+                                if (fd == -EEXIST)
+                                        fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                else if (fd >= 0)
+                                        mode = 0755;
                                 if (fd < 0)
                                         return log_error_errno(fd, "Failed to create directory '%s': %m", j);
 
@@ -1135,11 +1156,26 @@ int tar_x(int input_fd, int tree_fd, TarFlags flags) {
                 }
         }
 
-        r = open_inode_finalize_many(&open_inodes, &n_open_inodes);
+        /* Finalize all inodes but the root inode, going backwards, so that we adjust innermost first */
+        r = 0;
+        while (n_open_inodes > 1) {
+                n_open_inodes--;
+                RET_GATHER(r, open_inode_finalize(open_inodes + n_open_inodes));
+        }
         if (r < 0)
                 return r;
 
-        return 0;
+        /* Before we apply the root inode's metadata, and thus potentially make the tree accessible to
+         * others, give the caller a chance to validate what we unpacked. */
+        if (commit) {
+                r = commit(userdata);
+                if (r < 0)
+                        return r;
+        }
+
+        assert(n_open_inodes == 1);
+        n_open_inodes = 0;
+        return open_inode_finalize(open_inodes);
 }
 
 int tar_hardlink_db_new(void) {
@@ -1699,7 +1735,7 @@ int tar_c(int tree_fd, int output_fd, const char *filename, int hardlink_db_fd, 
 
 #else
 
-int tar_x(int input_fd, int tree_fd, TarFlags flags) {
+int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_x_commit_t commit, void *userdata) {
         assert(input_fd >= 0);
         assert(tree_fd >= 0);
 
@@ -1718,3 +1754,7 @@ int tar_hardlink_db_new(void) {
 }
 
 #endif
+
+int tar_x(int input_fd, int tree_fd, TarFlags flags) {
+        return tar_x_full(input_fd, tree_fd, flags, /* root_mode= */ MODE_INVALID, /* commit= */ NULL, /* userdata= */ NULL);
+}
