@@ -51,6 +51,31 @@ _coco_assert_smbios_injected() {
 # COCO_TYPE is provided by the injected guest unit (Environment=, see lib.sh).
 testcase_coco_detect_virt() {
     assert_eq "$(systemd-detect-virt --cvm)" "${COCO_TYPE:?}"
+
+    # Unprivileged callers cannot read the SEV MSR. On SEV-SNP they have to rely on the SEV status the
+    # kernel exposes in sysfs (since kernel 7.4). If the kernel does not provide that file, detection
+    # must not fail open, but report plain SEV.
+    local expected="$COCO_TYPE"
+    if [[ "$COCO_TYPE" == "sev-snp" && ! -e /sys/devices/system/cpu/sev/sev_status ]]; then
+        expected="sev"
+    fi
+    assert_eq "$(setpriv --reuid=65534 --regid=65534 --clear-groups systemd-detect-virt --cvm)" "$expected"
+
+    # If the kernel exposes the SEV status in sysfs, hide it in a private mount namespace, so that the MSR
+    # fallback (as root) and the fail-safe (unprivileged, i.e. without access to the MSR) are covered too.
+    if [[ -d /sys/devices/system/cpu/sev ]]; then
+        assert_eq \
+            "$(unshare --mount bash -c 'mount -t tmpfs tmpfs /sys/devices/system/cpu/sev && systemd-detect-virt --cvm')" \
+            "$COCO_TYPE"
+
+        expected="$COCO_TYPE"
+        if [[ "$COCO_TYPE" == "sev-snp" ]]; then
+            expected="sev"
+        fi
+        assert_eq \
+            "$(unshare --mount bash -c 'mount -t tmpfs tmpfs /sys/devices/system/cpu/sev && setpriv --reuid=65534 --regid=65534 --clear-groups systemd-detect-virt --cvm')" \
+            "$expected"
+    fi
 }
 
 # Assert the host attached no TPM: systemd-vmspawn doesn't offer one to confidential guests by default.

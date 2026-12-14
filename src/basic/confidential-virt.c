@@ -13,6 +13,7 @@
 #include "fileio.h"                                     /* IWYU pragma: keep */
 #include "fs-util.h"
 #include "log.h"
+#include "parse-util.h"                                 /* IWYU pragma: keep */
 #include "string-table.h"
 #include "string-util.h"
 #include "utf8.h"
@@ -76,6 +77,29 @@ static int msr(uint64_t index, uint64_t *ret) {
         return 0;
 }
 
+static int sev_status_sysfs(uint64_t *ret) {
+        _cleanup_free_ char *s = NULL;
+        uint64_t v;
+        int r;
+
+        assert(ret);
+
+        /* Since kernel 7.4 the kernel exposes the SEV_STATUS MSR value (as read during early boot) in sysfs,
+         * readable without privileges. Note that it is not available in all SEV guest types. */
+
+        r = read_one_line_file("/sys/devices/system/cpu/sev/sev_status", &s);
+        if (r < 0)
+                return log_debug_errno(r, "Cannot read /sys/devices/system/cpu/sev/sev_status: %m");
+
+        r = safe_atoux64(s, &v);
+        if (r < 0)
+                return log_debug_errno(r, "Cannot parse /sys/devices/system/cpu/sev/sev_status contents '%s': %m", s);
+
+        log_debug("/sys/devices/system/cpu/sev/sev_status result 0x%" PRIx64, v);
+        *ret = v;
+        return 0;
+}
+
 static bool detect_hyperv_cvm(uint32_t isoltype) {
         uint32_t eax, ebx, ecx, edx, feat;
         char sig[13] = {};
@@ -109,7 +133,7 @@ static bool detect_hyperv_cvm(uint32_t isoltype) {
 
 static ConfidentialVirtualization detect_sev(void) {
         uint32_t eax, ebx, ecx, edx;
-        uint64_t msrval;
+        uint64_t sev_status;
         int r;
 
         eax = CPUID_GET_HIGHEST_FUNCTION;
@@ -141,23 +165,29 @@ static ConfidentialVirtualization detect_sev(void) {
                 return CONFIDENTIAL_VIRTUALIZATION_NONE;
         }
 
-        r = msr(MSR_AMD64_SEV, &msrval);
+        /* Prefer the sysfs file, since it doesn't require privileges, but fall back to the MSR, since the
+         * sysfs file is only available on newer kernels and not in all SEV guest types. */
+        r = sev_status_sysfs(&sev_status);
+        if (r < 0)
+                r = msr(MSR_AMD64_SEV, &sev_status);
         if (r < 0) {
                 /* The CPU advertises SEV support and we're running under a hypervisor, but we couldn't read
-                 * the SEV MSR to determine the exact mode (e.g. /dev/cpu/0/msr is unavailable because the
-                 * msr module isn't loaded). Assume plain SEV. Misreporting a genuine confidential guest as
-                 * non-confidential would wrongly make us trust hypervisor-provided data such as firmware credentials. */
-                log_debug_errno(r, "Failed to read SEV MSR, assuming SEV: %m");
+                 * the SEV status to determine the exact mode (e.g. the sysfs file is unavailable because this
+                 * is an older kernel or the SEV guest type doesn't provide it, and /dev/cpu/0/msr is
+                 * unavailable because the msr module isn't loaded or we lack privileges). Assume plain SEV.
+                 * Misreporting a genuine confidential guest as non-confidential would wrongly make us trust
+                 * hypervisor-provided data such as firmware credentials. */
+                log_debug_errno(r, "Failed to read SEV status, assuming SEV: %m");
                 return CONFIDENTIAL_VIRTUALIZATION_SEV;
         }
 
         /* Test reverse order, since the SEV-SNP bit implies
          * the SEV-ES bit, which implies the SEV bit */
-        if (msrval & MSR_SEV_SNP)
+        if (sev_status & MSR_SEV_SNP)
                 return CONFIDENTIAL_VIRTUALIZATION_SEV_SNP;
-        if (msrval & MSR_SEV_ES)
+        if (sev_status & MSR_SEV_ES)
                 return CONFIDENTIAL_VIRTUALIZATION_SEV_ES;
-        if (msrval & MSR_SEV)
+        if (sev_status & MSR_SEV)
                 return CONFIDENTIAL_VIRTUALIZATION_SEV;
 
         return CONFIDENTIAL_VIRTUALIZATION_NONE;
