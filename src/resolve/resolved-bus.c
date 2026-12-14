@@ -1942,6 +1942,10 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!dnssd_srv_type_is_valid_full(type, /* strict= */ true))
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service type '%s' is invalid", type);
 
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service port must not be zero.");
+
         s = hashmap_get(m->dnssd_registered_services, id);
         if (s)
                 return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", id);
