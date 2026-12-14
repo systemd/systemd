@@ -12838,7 +12838,7 @@ static int find_root(Context *context) {
                 return 0;
         }
 
-        return log_error_errno(SYNTHETIC_ERRNO(ENODEV), "Failed to discover root block device.");
+        return log_notice_errno(SYNTHETIC_ERRNO(ENODEV), "Failed to discover root block device, not repartitioning.");
 }
 
 static int resize_pt(int fd, uint64_t sector_size) {
