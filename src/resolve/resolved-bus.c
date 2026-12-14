@@ -1973,6 +1973,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 if (!txt_data)
                         return log_oom();
 
+                size_t txt_size = 0;
                 while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_DICT_ENTRY, "say")) > 0) {
                         const char *key;
                         const void *value;
@@ -2021,6 +2022,14 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
 
                         LIST_INSERT_AFTER(items, txt_data->txts, last, i);
                         last = i;
+
+                        /* Refuse a too large record as soon as possible, so that the duplicate key check above
+                         * does not take quadratic time on a huge number of keys. */
+                        txt_size += 1 + i->length; /* length octet and data */
+                        if (txt_size > DNSSD_TXT_SIZE_MAX)
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "TXT record is too large (maximum is %u bytes).",
+                                                         DNSSD_TXT_SIZE_MAX);
 
                         r = sd_bus_message_exit_container(message);
                         if (r < 0)
