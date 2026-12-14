@@ -574,6 +574,7 @@ TEST(dns_srv_type_is_valid) {
         assert_se(dns_srv_type_is_valid("_9pfs._tcp"));
         assert_se(dns_srv_type_is_valid("_800a._tcp"));
         assert_se(dns_srv_type_is_valid("_9-pfs._tcp"));
+        assert_se(dns_srv_type_is_valid("_androidtvremote2._tcp"));
 
         assert_se(!dns_srv_type_is_valid(NULL));
         assert_se(!dns_srv_type_is_valid(""));
@@ -606,6 +607,7 @@ TEST(dnssd_srv_type_is_valid) {
         assert_se(dnssd_srv_type_is_valid("_9pfs._tcp"));
         assert_se(dnssd_srv_type_is_valid("_800a._tcp"));
         assert_se(dnssd_srv_type_is_valid("_9-pfs._tcp"));
+        assert_se(dnssd_srv_type_is_valid("_androidtvremote2._tcp"));
 
         assert_se(!dnssd_srv_type_is_valid(NULL));
         assert_se(!dnssd_srv_type_is_valid(""));
@@ -630,6 +632,22 @@ TEST(dnssd_srv_type_is_valid) {
         assert_se(!dnssd_srv_type_is_valid("_foo._unknown"));
 }
 
+TEST(dnssd_srv_type_is_valid_full) {
+        ASSERT_TRUE(dnssd_srv_type_is_valid_full("_http._tcp", /* strict= */ true));
+        ASSERT_TRUE(dnssd_srv_type_is_valid_full("_9pfs._tcp", /* strict= */ true));
+        ASSERT_TRUE(dnssd_srv_type_is_valid_full("_abcdefghijklmno._udp", /* strict= */ true));
+
+        /* Service names longer than 15 characters are refused only in strict mode. */
+        ASSERT_TRUE(dnssd_srv_type_is_valid_full("_abcdefghijklmnop._tcp", /* strict= */ false));
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full("_abcdefghijklmnop._tcp", /* strict= */ true));
+        ASSERT_TRUE(dnssd_srv_type_is_valid_full("_androidtvremote2._tcp", /* strict= */ false));
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full("_androidtvremote2._tcp", /* strict= */ true));
+
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full(/* name= */ NULL, /* strict= */ true));
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full("_http", /* strict= */ true));
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full("_http._sctp", /* strict= */ true));
+        ASSERT_FALSE(dnssd_srv_type_is_valid_full("_foo-._tcp", /* strict= */ true));
+}
 
 static void test_dns_service_join_one(const char *a, const char *b, const char *c, int r, const char *d) {
         _cleanup_free_ char *x = NULL, *y = NULL, *z = NULL, *t = NULL;
