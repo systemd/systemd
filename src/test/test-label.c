@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "chase.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
@@ -120,6 +121,10 @@ TEST(label_ops_pre) {
         ASSERT_ERROR(label_ops_pre(fd, "", 0700, /* label_context= */ NULL), EINVAL);
         ASSERT_OK_ZERO(label_ops_pre(fd, "/tmp", 0700, /* label_context= */ NULL));
         ASSERT_ERROR(label_ops_pre(fd, "wekrgoierhgoierhqgherhgwklegnlweehgorwfkryrit", 0644, /* label_context= */ NULL), ENAMETOOLONG);
+
+        /* The test policy rejects long names, including intermediate directories created by chaseat(). */
+        ASSERT_ERROR(chaseat(fd, fd, "directory-name-longer-than-the-forty-character-limit/leaf",
+                             CHASE_MKDIR_0755_LABEL|CHASE_PARENT, /* ret_path= */ NULL, /* ret_fd= */ NULL), ENAMETOOLONG);
 }
 
 TEST(label_ops_post) {
