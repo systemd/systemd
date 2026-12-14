@@ -12,7 +12,7 @@ typedef enum DHCPServerPersistLeases {
 } DHCPServerPersistLeases;
 
 int network_adjust_dhcp_server(Network *network, Set **addresses);
-int address_acquire_from_dhcp_server_leases_file(Link *link, const Address *address, union in_addr_union *ret);
+int address_acquire_from_dhcp_server(Link *link, const Address *address, union in_addr_union *ret);
 int link_request_dhcp_server(Link *link);
 
 int link_start_dhcp4_server(Link *link);
