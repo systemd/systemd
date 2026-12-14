@@ -27,6 +27,7 @@
                         <allow_active>auth_admin_keep</allow_active>
                 </defaults>
                 <annotate key="org.freedesktop.policykit.owner">unix-user:systemd-resolve</annotate>
+                <annotate key="org.freedesktop.policykit.imply">org.freedesktop.resolve1.unregister-service</annotate>
         </action>
 
         <action id="org.freedesktop.resolve1.unregister-service">
