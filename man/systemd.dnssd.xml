@@ -126,9 +126,13 @@
         <varlistentry>
           <term><varname>SubType=</varname></term>
           <listitem>
-            <para>A subtype of the network service as defined in the section 7.1 of <ulink
-            url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g. <literal>_printer</literal>.
-            </para>
+            <para>A whitespace-separated list of subtypes of the network service as defined in the section 7.1
+            of <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g.
+            <literal>_printer</literal>. Each subtype may contain spaces if quoted, and must be a valid UTF-8
+            string without control characters of at most 63 bytes. Subtypes are compared case-insensitively,
+            and duplicates are ignored. This option may be specified more than once, in which case all listed
+            subtypes are used, up to 16 by default. If the empty string is assigned to this option, the list is reset and all prior
+            assignments will have no effect.</para>
 
           <xi:include href="version-info.xml" xpointer="v256"/>
           </listitem>

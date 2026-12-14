@@ -481,6 +481,10 @@ All tools:
   Defaults to 16. Limits the number of TXT records of a DNS-SD service, both
   loaded from `*.dnssd` files and registered at runtime.
 
+* `$SYSTEMD_RESOLVED_DNSSD_SUBTYPES_MAX` — takes a positive integer. Defaults
+  to 16. Limits the number of subtypes of a DNS-SD service loaded from
+  `*.dnssd` files.
+
 `systemd-sysext`:
 
 * `$SYSTEMD_SYSEXT_HIERARCHIES` — this variable may be used to override which
