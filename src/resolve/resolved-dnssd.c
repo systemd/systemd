@@ -310,10 +310,19 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
 static int specifier_dnssd_hostname(char specifier, const void *data, const char *root, const void *userdata, char **ret) {
         const Manager *m = ASSERT_PTR(userdata);
+        int r;
 
         assert(m->llmnr_hostname);
 
-        return strdup_to(ret, m->llmnr_hostname);
+        /* The hostname is stored escaped, e.g. an IDN label as "b\195\188cher", but the instance name is
+         * escaped as a whole later. */
+        const char *p = m->llmnr_hostname;
+        char label[DNS_LABEL_MAX + 1];
+        r = dns_label_unescape(&p, label, sizeof(label), /* flags= */ 0);
+        if (r < 0)
+                return r;
+
+        return strdup_to(ret, label);
 }
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret) {
@@ -391,14 +400,22 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         r = dns_name_concat(s->type, "local", 0, &service_name);
         if (r < 0)
                 return r;
-        r = dns_name_concat(n, service_name, 0, &full_name);
+        /* The instance name and the subtype may contain dots and backslashes (RFC 6763 sections 4.1.1 and
+         * 7.2), hence they need to be escaped as single labels. */
+        r = dns_service_join(n, s->type, "local", &full_name);
         if (r < 0)
                 return r;
         if (s->subtype) {
                 r = dns_name_concat("_sub", service_name, 0, &sub_name);
                 if (r < 0)
                         return r;
-                r = dns_name_concat(s->subtype, sub_name, 0, &selective_name);
+
+                _cleanup_free_ char *escaped_subtype = NULL;
+                r = dns_label_escape_new(s->subtype, strlen(s->subtype), &escaped_subtype);
+                if (r < 0)
+                        return r;
+
+                r = dns_name_concat(escaped_subtype, sub_name, /* flags= */ 0, &selective_name);
                 if (r < 0)
                         return r;
         }
