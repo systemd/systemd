@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+ACTION=="remove", GOTO="docked_end"
+
+# Lenovo ThinkPad Universal USB-C Dock (40AY)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="17ef", ATTR{idProduct}=="30a9", TAG+="docked"
+
+LABEL="docked_end"
