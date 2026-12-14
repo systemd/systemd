@@ -27,6 +27,7 @@
 #include "logind-user.h"
 #include "parse-util.h"
 #include "process-util.h"
+#include "set.h"
 #include "stdio-util.h"
 #include "strv.h"
 #include "terminal-util.h"
@@ -608,12 +609,41 @@ bool manager_is_lid_closed(Manager *m) {
         return false;
 }
 
-static bool manager_dock_switch_engaged(Manager *m) {
+int manager_process_dock_device(Manager *m, sd_device *d) {
+        const char *id;
+        int r;
+
+        assert(m);
+        assert(d);
+
+        r = sd_device_get_device_id(d, &id);
+        if (r < 0)
+                return r;
+
+        if (device_for_action(d, SD_DEVICE_REMOVE) ||
+            sd_device_has_current_tag(d, "docked") <= 0) {
+                free(set_remove(m->dock_devices, id));
+                return 0;
+        }
+
+        return set_put_strdup(&m->dock_devices, id);
+}
+
+bool manager_has_docking_station(Manager *m) {
         Button *b;
 
+        assert(m);
+
+        if (!set_isempty(m->dock_devices)) {
+                log_debug("Device with the 'docked' udev tag present.");
+                return true;
+        }
+
         HASHMAP_FOREACH(b, m->buttons)
-                if (b->docked)
+                if (b->docked) {
+                        log_debug("Dock switch engaged.");
                         return true;
+                }
 
         return false;
 }
@@ -754,10 +784,8 @@ bool manager_is_docked(Manager *m) {
 
         assert(m);
 
-        if (manager_dock_switch_engaged(m)) {
-                log_debug("System is docked.");
+        if (manager_has_docking_station(m))
                 return true;
-        }
 
         r = count_external_displays(&active, &attached);
         if (r < 0) {
