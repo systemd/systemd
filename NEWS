@@ -12,6 +12,23 @@ CHANGES WITH 264 in spe:
           for the org.freedesktop.resolve1.register-service polkit action now
           implies org.freedesktop.resolve1.unregister-service.
 
+        * systemd-resolved now validates DNS-SD services more strictly, as
+          defined in RFC 6763 and RFC 6335, both for *.dnssd files and for the
+          D-Bus method RegisterService(). Services with port 0 are refused,
+          hence Port= is now mandatory in *.dnssd files. Service types must
+          follow the service name rules of RFC 6335, e.g. at most 15
+          characters. TXT keys must consist of printable US-ASCII characters
+          except for "=", and must not be duplicated (case-insensitively).
+          Each TXT item must not be longer than 255 bytes, and each TXT record
+          must not be larger than 1300 bytes. Invalid settings in *.dnssd files
+          are ignored with a warning (hence, a file without a valid Port= or
+          Type= is ignored entirely), and invalid D-Bus requests are refused.
+
+        * SubType= in *.dnssd files now takes a whitespace-separated list of
+          subtypes, and may be specified multiple times. Previously, only a
+          single subtype was supported, and a later assignment overrode earlier
+          ones. Subtypes containing spaces now need to be quoted.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
