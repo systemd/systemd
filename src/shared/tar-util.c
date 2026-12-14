@@ -1108,8 +1108,18 @@ int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_
                                                                (int) filetype, j);
                                 }
                         } else {
-                                /* This is some intermediary node in the path that we haven't opened yet. Create it with default attributes */
-                                fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                /* This is some intermediary node in the path that we haven't opened yet. If
+                                 * it doesn't exist yet (i.e. the archive carries no entry for it, or carries
+                                 * one only later on) create it, and give it the same fixed default access
+                                 * mode systemd-import/systemd-pull use for the root directory in that case.
+                                 * If it exists already (because an earlier entry of the archive created it,
+                                 * or because it was there before we started), leave its metadata as it
+                                 * is. */
+                                fd = open_mkdir_at(parent_fd, e, O_EXCL, 0700);
+                                if (fd == -EEXIST)
+                                        fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                else if (fd >= 0)
+                                        mode = 0755;
                                 if (fd < 0)
                                         return log_error_errno(fd, "Failed to create directory '%s': %m", j);
 
