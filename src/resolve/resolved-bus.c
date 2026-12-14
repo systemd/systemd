@@ -1900,14 +1900,12 @@ static int dnssd_registered_service_on_bus_track(sd_bus_track *t, void *userdata
 }
 
 static int bus_method_register_service(sd_bus_message *message, void *userdata, sd_bus_error *error) {
-        _cleanup_(sd_bus_creds_unrefp) sd_bus_creds *creds = NULL;
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(sd_bus_track_unrefp) sd_bus_track *bus_track = NULL;
         const char *id, *name_template, *type;
         _cleanup_free_ char *path = NULL;
         DnssdRegisteredService *s = NULL;
         Manager *m = ASSERT_PTR(userdata);
-        uid_t euid;
         int r;
 
         assert(message);
@@ -1919,14 +1917,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!service)
                 return log_oom();
 
-        r = sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID, &creds);
-        if (r < 0)
-                return r;
-
-        r = sd_bus_creds_get_euid(creds, &euid);
-        if (r < 0)
-                return r;
-        service->originator = euid;
         service->config_source = RESOLVE_CONFIG_SOURCE_DBUS;
 
         r = sd_bus_message_read(message, "sssqqq", &id, &name_template, &type,
