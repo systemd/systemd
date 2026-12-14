@@ -41,6 +41,15 @@ if [ ! -e "$D/etc/udev/hwdb.bin" ]; then
     exit 1
 fi
 
+# The glob for a three-letter PNP ID (INT*, Interphase) also matches four-letter ACPI IDs with the same
+# prefix (INTC, Intel). The ACPI ID must win, which depends on the order of entries in 20-acpi-vendor.hwdb.
+out=$("$SYSTEMD_HWDB" query --root "$D" acpi:INTC1056:)
+if ! printf '%s\n' "$out" | grep -Fx 'ID_VENDOR_FROM_DATABASE=Intel Corporation' >/dev/null; then
+    echo "Unexpected properties for acpi:INTC1056:"
+    echo "$out"
+    exit 1
+fi
+
 # Test "bad" properties" — warnings required, errors not allowed
 rm -rf "$D/etc/udev/hwdb.bin" "$D/etc/udev/hwdb.d"
 
