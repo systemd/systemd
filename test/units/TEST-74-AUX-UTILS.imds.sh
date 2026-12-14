@@ -12,6 +12,11 @@ if ! test -x /usr/lib/systemd/systemd-imdsd ; then
     exit 77
 fi
 
+if systemd-detect-virt -q --cvm ; then
+    echo "Running in a confidential VM, IMDS is disabled by default, skipping test."
+    exit 77
+fi
+
 at_exit() {
     set +e
     systemctl stop fake-imds systemd-imdsd.socket
@@ -56,6 +61,11 @@ assert_eq "$("${IMDSD[@]}" --well-known=hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" --well-known=userdata)" "$USERDATA"
 assert_eq "$("${IMDSD[@]}" /hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" /userdata)" "$USERDATA"
+
+# systemd.imds=0 turns imdsd off (EXIT_NOTCONFIGURED), systemd.imds=1 keeps it on, and invalid values are ignored
+assert_rc 6 env SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD[@]}" /hostname
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=1 "${IMDSD[@]}" /hostname)" "piff"
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=foo "${IMDSD[@]}" /hostname)" "piff"
 
 # A request restarted with a new token after 401 still caches its result: a second request must find it in
 # the cache, as its data URL is unreachable.

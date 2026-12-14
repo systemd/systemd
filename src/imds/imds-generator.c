@@ -3,6 +3,7 @@
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
+#include "confidential-virt.h"
 #include "dropin.h"
 #include "fileio.h"
 #include "generator.h"
@@ -40,7 +41,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 r = parse_tristate_full(value, "auto", &arg_enabled);
                 if (r < 0)
-                        return log_warning_errno(r, "Failed to parse systemd.imds= value: %m");
+                        log_warning_errno(r, "Failed to parse systemd.imds= value, ignoring: %m");
 
         } else if (proc_cmdline_key_streq(key, "systemd.imds.import")) {
                 if (proc_cmdline_value_missing(key, value))
@@ -137,6 +138,38 @@ static int smbios_query(void) {
         return false;
 }
 
+static int imds_autodetect(void) {
+        int r;
+
+        Virtualization v = detect_container();
+        if (v < 0)
+                return log_error_errno(v, "Container detection failed: %m");
+        if (v > 0) {
+                log_debug("Running in a container, disabling IMDS logic.");
+                return false;
+        }
+
+        r = smbios_query();
+        if (r <= 0)
+                return r;
+
+        /* IMDS data is provided by the cloud provider's infrastructure, i.e. the host, which is not trusted
+         * in confidential computing environments. Hence do not enable IMDS automatically there. It may still
+         * be enabled explicitly via systemd.imds=1. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0) {
+                log_warning_errno(cv, "Failed to detect confidential virtualization, disabling IMDS logic: %m");
+                return false;
+        }
+        if (cv > 0) {
+                log_notice("Running in a confidential virtualization environment (%s), disabling IMDS logic. Use systemd.imds=1 to enable it explicitly.",
+                           confidential_virtualization_to_string(cv));
+                return false;
+        }
+
+        return true;
+}
+
 static int add_dmi_id_dependency(const char *dest, const char *unit) {
         int r;
 
@@ -165,18 +198,11 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
                 log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
 
         if (arg_enabled < 0) {
-                Virtualization v = detect_container();
-                if (v < 0)
-                        return log_error_errno(v, "Container detection failed: %m");
-                if (v > 0) {
-                        log_debug("Running in a container, disabling IMDS logic.");
-                        arg_enabled = false;
-                } else {
-                        r = smbios_query();
-                        if (r < 0)
-                                return r;
-                        arg_enabled = r > 0;
-                }
+                r = imds_autodetect();
+                if (r < 0)
+                        return r;
+
+                arg_enabled = r > 0;
         }
 
         assert(arg_enabled >= 0);

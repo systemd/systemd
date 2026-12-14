@@ -48,6 +48,17 @@
     <para>The
     <citerefentry><refentrytitle>systemd-imds</refentrytitle><manvolnum>1</manvolnum></citerefentry> tool may
     be used to query information from this service.</para>
+
+    <para>In confidential computing environments (i.e. if a confidential virtual machine is detected, see
+    <varname>ConditionSecurity=cvm</varname> in
+    <citerefentry><refentrytitle>systemd.unit</refentrytitle><manvolnum>5</manvolnum></citerefentry>),
+    <command>systemd-imdsd</command> refuses to operate unless IMDS has been enabled explicitly via
+    <varname>systemd.imds=1</varname> on the kernel command line (see
+    <citerefentry><refentrytitle>systemd-imds-generator</refentrytitle><manvolnum>8</manvolnum></citerefentry>),
+    since IMDS data is provided by the host, which is not trusted in such environments.</para>
+
+    <para><command>systemd-imdsd</command> also refuses to operate if IMDS has been disabled explicitly via
+    <varname>systemd.imds=0</varname> on the kernel command line.</para>
   </refsect1>
 
   <!-- Note: we do not document the command line switches here for now. The systemd-imdsd binary itself
@@ -58,11 +69,25 @@
   <refsect1>
     <title>Kernel Command Line Options</title>
 
-    <para>The IMDS endpoint is typically determined automatically via
+    <para>Whether <command>systemd-imdsd</command> operates at all may be controlled via the kernel command
+    line. The IMDS endpoint is typically determined automatically via
     <citerefentry><refentrytitle>hwdb</refentrytitle><manvolnum>7</manvolnum></citerefentry> records, but can
-    also be configured explicitly via the kernel command line, via the following options:</para>
+    also be configured explicitly via the kernel command line. The following options are understood:</para>
 
     <variablelist class='kernel-commandline-options'>
+      <varlistentry>
+        <term><varname>systemd.imds=</varname></term>
+        <listitem>
+          <para>Takes a boolean argument or the special value <literal>auto</literal>. If false,
+          <command>systemd-imdsd</command> refuses to operate. In confidential computing environments it
+          also refuses to operate unless this option is set to true. See
+          <citerefentry><refentrytitle>systemd-imds-generator</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+          for details.</para>
+
+          <xi:include href="version-info.xml" xpointer="v263"/>
+        </listitem>
+      </varlistentry>
+
       <varlistentry id='kernel-cmdline-imds-network'>
         <term><varname>systemd.imds.network=</varname></term>
         <listitem>
