@@ -104,6 +104,31 @@ TEST(config_parse_dnssd_txt_too_long) {
         test_txt_one(DNS_TXT_ITEM_TEXT, t, /* expected= */ NULL);
 }
 
+TEST(config_parse_dnssd_txt_too_large) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        /* A TXT record can be at most 1300 bytes (RFC 6763 section 6.2). Each item takes one length octet
+         * in addition to its data, hence 5 items of 252 bytes and one of 34 bytes make 1300 bytes. */
+        _cleanup_free_ char *v = ASSERT_NOT_NULL(strrep("v", 250));
+        _cleanup_free_ char *w = ASSERT_NOT_NULL(strrep("w", 32));
+        _cleanup_free_ char *s = ASSERT_NOT_NULL(strjoin("a=", v, " b=", v, " c=", v, " d=", v, " e=", v, " f=", w));
+
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, s));
+        ASSERT_NOT_NULL(service->txt_data_items);
+        size_t size = 0;
+        LIST_FOREACH(items, i, service->txt_data_items->txts)
+                size += 1 + i->length;
+        ASSERT_EQ(size, (size_t) DNSSD_TXT_SIZE_MAX);
+
+        /* Reset, and then try one byte more. */
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, ""));
+        _cleanup_free_ char *x = ASSERT_NOT_NULL(strrep("x", 33));
+        _cleanup_free_ char *t = ASSERT_NOT_NULL(strjoin("a=", v, " b=", v, " c=", v, " d=", v, " e=", v, " f=", x));
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, t));
+        ASSERT_NULL(service->txt_data_items);
+}
+
 TEST(config_parse_dnssd_txt_multiple) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
                 ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
