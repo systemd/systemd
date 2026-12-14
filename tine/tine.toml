@@ -5,3 +5,6 @@ settings = "tine/settings"
 
 [buckconfig.tine]
 distribution = "fedora"
+
+[github]
+repository = "systemd/systemd"

@@ -72,6 +72,7 @@ The following exceptions apply:
    **BSD-3-Clause** license.
  * the following files are copied from tine (https://github.com/amutable/tine)
    and are licensed under the **MPL-2.0** license:
+   - .github/workflows/bump.yml
    - tine/bin/tine
  * the following sources are under **Public Domain** (LicenseRef-alg-sha1-public-domain):
    - src/fundamental/sha1.c
