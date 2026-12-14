@@ -1137,28 +1137,11 @@ static int on_dns_stub_stream_packet(DnsStream *s, DnsPacket *p) {
 }
 
 static int on_dns_stub_stream_internal(sd_event_source *s, int fd, uint32_t revents, Manager *m, DnsStubListenerExtra *l) {
-        DnsStream *stream;
-        int cfd, r;
-
-        cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC);
-        if (cfd < 0) {
-                if (ERRNO_IS_ACCEPT_AGAIN(errno))
-                        return 0;
-
-                return -errno;
-        }
-
-        r = dns_stream_new(m, &stream, DNS_STREAM_STUB, DNS_PROTOCOL_DNS, cfd, /* tfo_address= */ NULL,
-                           on_dns_stub_stream_packet, dns_stub_stream_complete, DNS_STREAM_STUB_TIMEOUT_USEC);
-        if (r < 0) {
-                safe_close(cfd);
-                return r;
-        }
-
-        stream->stub_listener_extra = l;
-
-        /* We let the reference to the stream dangle here, it will be dropped later by the complete callback. */
-
+        dns_stream_accept_batch(
+                        m, fd, DNS_STREAM_STUB, l,
+                        on_dns_stub_stream_packet,
+                        dns_stub_stream_complete,
+                        DNS_STREAM_STUB_TIMEOUT_USEC);
         return 0;
 }
 
@@ -1217,6 +1200,8 @@ static int manager_dns_stub_fd(
 
         sd_event_source **event_source;
         _cleanup_close_ int fd = -EBADF;
+        /* Declared after fd, so that it is freed before fd is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         union sockaddr_union sa;
         int r;
 
@@ -1285,25 +1270,35 @@ static int manager_dns_stub_fd(
             listen(fd, SOMAXCONN_DELUXE) < 0)
                 return -errno;
 
-        r = sd_event_add_io(m->event, event_source, fd, EPOLLIN,
+        r = sd_event_add_io(m->event, &source, fd, EPOLLIN,
                             type == SOCK_DGRAM ? on_dns_stub_packet : on_dns_stub_stream,
                             m);
         if (r < 0)
                 return r;
 
-        r = sd_event_source_set_io_fd_own(*event_source, /* own= */ true);
+        if (type == SOCK_STREAM) {
+                r = dns_stream_listener_set_ratelimit(source);
+                if (r < 0)
+                        return r;
+        }
+
+        (void) sd_event_source_set_description(source,
+                                               type == SOCK_DGRAM ? "dns-stub-udp" : "dns-stub-tcp");
+
+        /* Hand over the fd to the event source only once nothing can fail anymore */
+        r = sd_event_source_set_io_fd_own(source, /* own= */ true);
         if (r < 0)
                 return r;
 
-        (void) sd_event_source_set_description(*event_source,
-                                               type == SOCK_DGRAM ? "dns-stub-udp" : "dns-stub-tcp");
-
+        *event_source = TAKE_PTR(source);
         return TAKE_FD(fd);
 }
 
 static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int type) {
         _cleanup_free_ char *pretty = NULL;
         _cleanup_close_ int fd = -EBADF;
+        /* Declared after fd, so that it is freed before fd is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         union sockaddr_union sa;
         int r;
 
@@ -1377,18 +1372,27 @@ static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int ty
                 goto fail;
         }
 
-        r = sd_event_add_io(m->event, event_source, fd, EPOLLIN,
+        r = sd_event_add_io(m->event, &source, fd, EPOLLIN,
                             type == SOCK_DGRAM ? on_dns_stub_packet_extra : on_dns_stub_stream_extra,
                             l);
         if (r < 0)
                 goto fail;
 
-        r = sd_event_source_set_io_fd_own(*event_source, /* own= */ true);
+        if (type == SOCK_STREAM) {
+                r = dns_stream_listener_set_ratelimit(source);
+                if (r < 0)
+                        goto fail;
+        }
+
+        (void) sd_event_source_set_description(source,
+                                               type == SOCK_DGRAM ? "dns-stub-udp-extra" : "dns-stub-tcp-extra");
+
+        /* Hand over the fd to the event source only once nothing can fail anymore */
+        r = sd_event_source_set_io_fd_own(source, /* own= */ true);
         if (r < 0)
                 goto fail;
 
-        (void) sd_event_source_set_description(*event_source,
-                                               type == SOCK_DGRAM ? "dns-stub-udp-extra" : "dns-stub-tcp-extra");
+        *event_source = TAKE_PTR(source);
 
         if (DEBUG_LOGGING) {
                 (void) in_addr_port_to_string(l->family, &l->address, l->port, &pretty);
