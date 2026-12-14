@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-id128.h"
 #include "sd-json.h"
 
+#include "fd-util.h"
+#include "fileio.h"
 #include "id128-util.h"
+#include "rm-rf.h"
+#include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 #include "user-record.h"
 
 #define USER(ret, ...)                          \
@@ -201,6 +208,117 @@ TEST(self_changes) {
              SD_JSON_BUILD_PAIR_STRING("userName", "test"),
              SD_JSON_BUILD_PAIR_STRING("birthDate", "1990-06-15"));
         ASSERT_FALSE(user_record_self_changes_allowed(curr, new));
+}
+
+TEST(load_extra_self_modifiable_blobs) {
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_strv_free_ char **blobs = NULL;
+        _cleanup_close_ int root_fd = -EBADF;
+
+        ASSERT_OK(root_fd = mkdtemp_open(/* template= */ NULL, O_PATH, &root));
+
+        /* Missing configuration directories are fine, and the loader does not add built-in defaults. */
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_NULL(blobs);
+
+        ASSERT_OK(write_string_file_at(
+                          root_fd, "usr/lib/systemd/homed-self-modifiable-blobs.d/50-test.conf",
+                          "\n"
+                          "  # Comment\n"
+                          "\t; Another comment\n"
+                          " \t \n"
+                          "  project-z \t\n"
+                          "\tproject-A_1.~  \n"
+                          "project-z\n"
+                          "avatar\n"
+                          "avatar\n"
+                          ".hidden\n"
+                          "../escape\n"
+                          "/absolute\n"
+                          "with spaces\n"
+                          "special@chars\n"
+                          "with=equals\n"
+                          "файл\n"
+                          "inline-comment # not stripped\n"
+                          "project-last",
+                          WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755|WRITE_STRING_FILE_AVOID_NEWLINE));
+
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_STRV_EQ(blobs, STRV_MAKE("avatar", "project-A_1.~", "project-last", "project-z"));
+}
+
+TEST(self_modifiable_blob_dropin_precedence) {
+        static const struct {
+                const char *path;
+                const char *contents;
+        } files[] = {
+                { "usr/lib/systemd/homed-self-modifiable-blobs.d/10-vendor.conf",     "vendor-blob\nshared-blob" },
+                { "usr/local/lib/systemd/homed-self-modifiable-blobs.d/20-local.conf", "local-blob\nshared-blob" },
+                { "run/systemd/homed-self-modifiable-blobs.d/30-runtime.conf",        "runtime-blob" },
+                { "etc/systemd/homed-self-modifiable-blobs.d/40-admin.conf",          "admin-blob" },
+                { "usr/lib/systemd/homed-self-modifiable-blobs.d/50-override.conf",   "vendor-choice" },
+                { "usr/local/lib/systemd/homed-self-modifiable-blobs.d/50-override.conf", "local-choice" },
+                { "run/systemd/homed-self-modifiable-blobs.d/50-override.conf",       "runtime-choice" },
+                { "etc/systemd/homed-self-modifiable-blobs.d/50-override.conf",       "admin-choice" },
+                { "usr/lib/systemd/homed-self-modifiable-blobs.d/60-masked.conf",     "masked-blob" },
+                { "usr/lib/systemd/homed-self-modifiable-blobs.d/70-empty.conf",      "empty-masked-blob" },
+                { "etc/systemd/homed-self-modifiable-blobs.d/70-empty.conf",          "" },
+                { "etc/systemd/homed-self-modifiable-blobs.d/80-ignored.txt",         "ignored-blob" },
+        };
+        _cleanup_(rm_rf_physical_and_freep) char *root = NULL;
+        _cleanup_strv_free_ char **blobs = NULL;
+        _cleanup_close_ int root_fd = -EBADF;
+
+        ASSERT_OK(root_fd = mkdtemp_open(/* template= */ NULL, O_PATH, &root));
+
+        FOREACH_ELEMENT(f, files)
+                ASSERT_OK(write_string_file_at(root_fd, f->path, f->contents,
+                                               WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755|
+                                               WRITE_STRING_FILE_AVOID_NEWLINE));
+
+        ASSERT_OK_ERRNO(symlinkat("/dev/null", root_fd, "etc/systemd/homed-self-modifiable-blobs.d/60-masked.conf"));
+
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_STRV_EQ(blobs, STRV_MAKE("admin-blob", "admin-choice", "local-blob",
+                                       "runtime-blob", "shared-blob", "vendor-blob"));
+        blobs = strv_free(blobs);
+
+        ASSERT_OK_ERRNO(unlinkat(root_fd, "etc/systemd/homed-self-modifiable-blobs.d/50-override.conf", 0));
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_STRV_EQ(blobs, STRV_MAKE("admin-blob", "local-blob", "runtime-blob",
+                                       "runtime-choice", "shared-blob", "vendor-blob"));
+        blobs = strv_free(blobs);
+
+        ASSERT_OK_ERRNO(unlinkat(root_fd, "run/systemd/homed-self-modifiable-blobs.d/50-override.conf", 0));
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_STRV_EQ(blobs, STRV_MAKE("admin-blob", "local-blob", "local-choice",
+                                       "runtime-blob", "shared-blob", "vendor-blob"));
+        blobs = strv_free(blobs);
+
+        ASSERT_OK_ERRNO(unlinkat(root_fd, "usr/local/lib/systemd/homed-self-modifiable-blobs.d/50-override.conf", 0));
+        ASSERT_OK(user_record_load_extra_self_modifiable_blobs(root, &blobs));
+        ASSERT_STRV_EQ(blobs, STRV_MAKE("admin-blob", "local-blob", "runtime-blob",
+                                       "shared-blob", "vendor-blob", "vendor-choice"));
+}
+
+TEST(self_modifiable_blobs_override) {
+        _cleanup_(user_record_unrefp) UserRecord *u = NULL;
+
+        USER(&u,
+             SD_JSON_BUILD_PAIR_STRING("userName", "test"),
+             SD_JSON_BUILD_PAIR_ARRAY("selfModifiableBlobs", SD_JSON_BUILD_STRING("project-blob")));
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_MAKE("project-blob"));
+
+        /* Exercise the getter's distinction between an unset list and an allocated empty list. */
+        u->self_modifiable_blobs = strv_free(u->self_modifiable_blobs);
+        ASSERT_NOT_NULL(u->self_modifiable_blobs = strv_new(NULL));
+        ASSERT_NOT_NULL(user_record_self_modifiable_blobs(u));
+        ASSERT_NULL(user_record_self_modifiable_blobs(u)[0]);
+
+        u->disposition = USER_SYSTEM;
+        ASSERT_NOT_NULL(user_record_self_modifiable_blobs(u));
+        u->self_modifiable_blobs = strv_free(u->self_modifiable_blobs);
+        ASSERT_NULL(user_record_self_modifiable_blobs(u));
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

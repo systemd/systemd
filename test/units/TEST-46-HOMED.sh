@@ -642,6 +642,87 @@ testcase_blob() {
     homectl remove blob-user
 }
 
+testcase_blob_dropins() (
+    local vendor=/usr/lib/systemd/homed-self-modifiable-blobs.d/50-test-46-homed.conf
+    local mask=/etc/systemd/homed-self-modifiable-blobs.d/50-test-46-homed.conf
+    local rule=/etc/polkit-1/rules.d/00-test-46-homed-blobs.rules
+    local workdir
+
+    workdir=$(mktemp -d)
+    cleanup_blob_dropins() {
+        homectl deactivate blob-dropin-user || :
+        homectl remove blob-dropin-user || :
+        rm -f "$vendor" "$mask" "$rule"
+        rm -rf "$workdir"
+        systemctl restart systemd-homed.service
+        systemctl try-reload-or-restart polkit.service
+    }
+    trap cleanup_blob_dropins EXIT
+
+    chmod 0755 "$workdir"
+
+    mkdir -p "${vendor%/*}" "${mask%/*}" "${rule%/*}"
+    echo test-46-blob >"$vendor"
+    # Grant only owner updates, even without an active console session. General updates still require an admin.
+    cat >"$rule" <<'EOF'
+polkit.addRule(function(action, subject) {
+    if (subject.user == "blob-dropin-user") {
+        if (action.id == "org.freedesktop.home1.update-home-by-owner")
+            return polkit.Result.YES;
+        if (action.id == "org.freedesktop.home1.update-home")
+            return polkit.Result.AUTH_ADMIN;
+    }
+});
+EOF
+    systemctl try-reload-or-restart polkit.service
+    systemctl restart systemd-homed.service
+
+    NEWPASSWORD=foobar homectl create blob-dropin-user \
+        --storage=directory --shell=/bin/bash --enforce-password-policy=no --rebalance-weight=off
+    PASSWORD=foobar homectl activate blob-dropin-user
+
+    # Check the displayed defaults before the blob exists, so its manifest entry cannot satisfy the check.
+    homectl inspect blob-dropin-user | grep -F test-46-blob >/dev/null
+
+    echo blob-data >"$workdir/expected"
+    systemd-run --wait --pipe --collect --uid=blob-dropin-user --setenv=PASSWORD=foobar \
+        homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+
+    # Updating an existing blob must replace both copies, not just permit its initial creation.
+    echo updated-blob-data >"$workdir/expected"
+    systemd-run --wait --pipe --collect --uid=blob-dropin-user --setenv=PASSWORD=foobar \
+        homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+
+    ln -s /dev/null "$mask"
+    systemctl restart systemd-homed.service
+    wait_for_exist blob-dropin-user
+    wait_for_state blob-dropin-user active
+
+    echo changed-blob-data >"$workdir/expected"
+    if systemd-run --wait --pipe --collect --uid=blob-dropin-user --setenv=PASSWORD=foobar \
+        homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected" \
+        >"$workdir/error" 2>&1; then
+        echo "Updating a masked blob unexpectedly succeeded"
+        return 1
+    fi
+    cat "$workdir/error"
+    grep -E 'Access denied|Interactive authentication required' "$workdir/error" >/dev/null
+    # A rejected update must leave both managed copies matching the previous contents.
+    echo updated-blob-data >"$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+
+    # The same update is still permitted for an administrator.
+    echo changed-blob-data >"$workdir/expected"
+    PASSWORD=foobar homectl --no-ask-password update blob-dropin-user --blob="test-46-blob=$workdir/expected"
+    cmp "$workdir/expected" /var/cache/systemd/home/blob-dropin-user/test-46-blob
+    cmp "$workdir/expected" /home/blob-dropin-user/.identity-blob/test-46-blob
+)
+
 testcase_userdbctl() {
     # userdbctl tests
     export PAGER=
