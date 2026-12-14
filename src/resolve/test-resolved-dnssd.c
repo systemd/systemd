@@ -262,7 +262,7 @@ TEST(dnssd_update_rrs) {
         service->manager = &manager;
         service->name_template = ASSERT_NOT_NULL(strdup("Printer v1.0\\2 on %H"));
         service->type = ASSERT_NOT_NULL(strdup("_ipp._tcp"));
-        service->subtype = ASSERT_NOT_NULL(strdup("_print.er"));
+        service->subtypes = ASSERT_NOT_NULL(strv_new("_print.er", "_color"));
         service->port = 631;
         ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "key=value"));
 
@@ -281,12 +281,38 @@ TEST(dnssd_update_rrs) {
         ASSERT_OK_POSITIVE(dns_name_equal(service->ptr_rr->ptr.name, full_name));
 
         /* The subtype may contain dots, and must be a single label. */
-        const char *p = dns_resource_key_name(service->sub_ptr_rr->key);
+        ASSERT_EQ(service->n_sub_ptr_rrs, 2u);
+        const char *p = dns_resource_key_name(service->sub_ptr_rrs[0]->key);
         char label[DNS_LABEL_MAX + 1];
         ASSERT_OK_POSITIVE(dns_label_unescape(&p, label, sizeof(label), /* flags= */ 0));
         ASSERT_STREQ(label, "_print.er");
         ASSERT_OK_POSITIVE(dns_name_equal(p, "_sub._ipp._tcp.local"));
-        ASSERT_OK_POSITIVE(dns_name_equal(service->sub_ptr_rr->ptr.name, full_name));
+        ASSERT_OK_POSITIVE(dns_name_equal(service->sub_ptr_rrs[0]->ptr.name, full_name));
+
+        ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->sub_ptr_rrs[1]->key), "_color._sub._ipp._tcp.local"));
+        ASSERT_OK_POSITIVE(dns_name_equal(service->sub_ptr_rrs[1]->ptr.name, full_name));
+}
+
+static void test_subtype_one(DnssdRegisteredService *service, const char *s, char * const *expected) {
+        log_debug("/* %s(%s) */", __func__, s);
+
+        ASSERT_OK(config_parse_dnssd_subtype("test", "test.dnssd", 1, "Service", 1, "SubType", /* ltype= */ 0, s, /* data= */ NULL, service));
+        ASSERT_TRUE(strv_equal(service->subtypes, expected));
+}
+
+TEST(config_parse_dnssd_subtype) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        test_subtype_one(service, "_printer", STRV_MAKE("_printer"));
+        /* Multiple assignments are concatenated, and duplicates (case-insensitive) are ignored. */
+        test_subtype_one(service, "_color \"my subtype\" _PRINTER \\x01", STRV_MAKE("_printer", "_color", "my subtype"));
+        test_subtype_one(service, "\"unterminated", STRV_MAKE("_printer", "_color", "my subtype"));
+        /* Invalid syntax makes the whole value ignored. */
+        test_subtype_one(service, "_scanner \"unterminated", STRV_MAKE("_printer", "_color", "my subtype"));
+        /* An empty assignment clears the list. */
+        test_subtype_one(service, "", /* expected= */ NULL);
+        test_subtype_one(service, "_a.b", STRV_MAKE("_a.b"));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
