@@ -32,13 +32,14 @@ typedef struct DnssdRegisteredService {
         /* Set on conflict. Replaces the trailing digits of the rendered template. 0 if not renamed. */
         uint64_t name_suffix;
         char *type;
-        char *subtype;
+        char **subtypes;
         uint16_t port;
         uint16_t priority;
         uint16_t weight;
 
         DnsResourceRecord *ptr_rr;
-        DnsResourceRecord *sub_ptr_rr;
+        DnsResourceRecord **sub_ptr_rrs;
+        size_t n_sub_ptr_rrs;
         DnsResourceRecord *srv_rr;
 
         /* Section 6.8 of RFC 6763 allows having service
@@ -76,6 +77,7 @@ int dnssd_reload(Manager *m);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
 unsigned dnssd_txt_records_max(void);
+unsigned dnssd_subtypes_max(void);
 int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
 int dnssd_update_rrs(DnssdRegisteredService *s);
 int dnssd_signal_conflict(Manager *manager, const char *name);
