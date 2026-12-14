@@ -662,6 +662,8 @@ static void manager_set_defaults(Manager *m) {
 }
 
 static int manager_dispatch_reload_signal(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *old_dnssd_rrs = NULL;
+        _cleanup_hashmap_free_ Hashmap *renamed_dnssd_names = NULL;
         Manager *m = ASSERT_PTR(userdata);
         Link *l;
         int r;
@@ -673,6 +675,10 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         dns_search_domain_unlink_all(m->search_domains);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
+        /* Snapshot the file-sourced services' records before dropping them, so that whatever does
+         * not come back out of dnssd_load() below can be withdrawn. */
+        dnssd_snapshot_file_service_rrs(m, &old_dnssd_rrs);
+        dnssd_snapshot_renamed_names(m, &renamed_dnssd_names);
         dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
         m->unicast_scope = dns_scope_free(m->unicast_scope);
         m->delegates = hashmap_free(m->delegates);
@@ -696,6 +702,14 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 log_info("Config file reloaded.");
 
         (void) dnssd_load(m);
+        dnssd_restore_renamed_names(m, renamed_dnssd_names);
+
+        /* Send goodbyes for service records that did not survive the reload, or peers would keep
+         * the vanished services listed until their TTLs expire. */
+        r = dnssd_withdraw_filtered(m, old_dnssd_rrs, /* except= */ NULL);
+        if (r < 0)
+                log_warning_errno(r, "Failed to withdraw dropped DNS-SD records on reload, ignoring: %m");
+
         (void) manager_load_delegates(m);
 
         /* The default scope configuration is influenced by the manager's configuration (modes, etc.), so
@@ -727,6 +741,25 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 return sd_event_exit(sd_event_source_get_event(s), r);
 
         (void) sd_notify(/* unset_environment= */ false, NOTIFY_READY_MESSAGE);
+        return 0;
+}
+
+/* Runs while the event loop exits, before it finishes. */
+int on_mdns_exit(sd_event_source *s, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        /* Send mDNS goodbyes (RFC 6762 section 10.1) for our DNS-SD services on the way out, so that peers
+         * drop them within a second instead of when their TTL runs out. Not from manager_free():
+         * link_free() finds the event loop finished, and dns_scope_announce() does nothing then. The
+         * host's own records were put into the zone without goodbyes, so there is nothing to send
+         * without a service. */
+        if (hashmap_isempty(m->dnssd_registered_services))
+                return 0;
+
+        log_debug("Sending mDNS goodbyes for the published DNS-SD services.");
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                (void) dns_scope_announce(scope, /* goodbye= */ true);
+
         return 0;
 }
 
@@ -771,6 +804,10 @@ int manager_new(Manager **ret) {
                 return r;
 
         r = sd_event_set_signal_exit(m->event, true);
+        if (r < 0)
+                return r;
+
+        r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
                 return r;
 
@@ -914,6 +951,8 @@ Manager* manager_free(Manager *m) {
         sd_event_source_unref(m->hostname_event_source);
         safe_close(m->hostname_fd);
 
+        sd_event_source_unref(m->dnssd_rename_event_source);
+
         sd_event_unref(m->event);
 
         free(m->full_hostname);
@@ -926,7 +965,10 @@ Manager* manager_free(Manager *m) {
         manager_etc_hosts_flush(m);
         manager_static_records_flush(m);
 
+        /* Browsers first: freeing a querier's last browser removes it from the queriers map. Freeing
+         * the map then lets go of the queriers kept until a second after their last query. */
         hashmap_free(m->dns_service_browsers);
+        hashmap_free(m->dns_service_queriers);
 
         hashmap_free(m->hooks);
 
@@ -1281,18 +1323,21 @@ static int dns_query_client_to_json(const DnsQuery *q, sd_json_variant **ret) {
         /* Get original query if this is an auxiliary query. */
         const DnsQuery *origin = q->auxiliary_for ?: q;
 
-        if (origin->varlink_request || origin->service_browser_request) {
+        if (origin->varlink_request || origin->service_querier_request) {
                 _cleanup_free_ char *cgroup = NULL;
                 _cleanup_strv_free_ char **cmdline = NULL;
                 _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
                 uid_t uid = UID_INVALID;
                 uint64_t cgroup_id = 0;
-                sd_varlink *link = origin->varlink_request ?: origin->service_browser_request->link;
+                /* A browse query asks for every subscriber of its question: name its client only
+                 * while there is just one. */
+                sd_varlink *link = origin->varlink_request ?:
+                        dns_service_querier_sole_client(origin->service_querier_request);
 
                 /* Read peer credentials only while the varlink
                  * connection is open, to avoid reading from a closed
                  * socket. */
-                if (sd_varlink_is_connected(link) > 0) {
+                if (link && sd_varlink_is_connected(link) > 0) {
                         (void) sd_varlink_get_peer_uid(link, &uid);
 
                         if (varlink_get_peer_pidref(link, &pidref) > 0) {
@@ -1532,9 +1577,13 @@ void manager_refresh_rrs(Manager *m) {
                 link_add_rrs(l, /* force_remove= */ true);
 
         if (m->mdns_support == RESOLVE_SUPPORT_YES)
-                HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                        /* Every service probes again, those awaiting a new name after a conflict too. */
+                        s->withdrawn = false;
+
                         if (dnssd_update_rrs(s) < 0)
                                 log_warning("Failed to refresh DNS-SD service '%s'", s->id);
+                }
 
         HASHMAP_FOREACH(l, m->links)
                 link_add_rrs(l, /* force_remove= */ false);
@@ -1547,16 +1596,7 @@ static int manager_next_random_name(const char *old, char **ret_new) {
 
         assert(ret_new);
 
-        p = strchr(old, 0);
-        assert(p);
-
-        while (p > old) {
-                if (!ascii_isdigit(p[-1]))
-                        break;
-
-                p--;
-        }
-
+        p = dnssd_name_number(old);
         if (*p == 0 || safe_atou64(p, &u) < 0 || u <= 0)
                 u = 1;
 
@@ -1940,8 +1980,10 @@ void manager_flush_caches(Manager *m, int log_level) {
         LIST_FOREACH(scopes, scope, m->dns_scopes)
                 dns_cache_flush(&scope->cache);
 
-        dns_browse_services_purge(m, AF_UNSPEC); /* Clear records of DNS service browse subscriber, since caches are flushed */
-        dns_browse_services_restart(m);
+        /* Report the browsed records as removed, then ask again right away rather than when the
+         * RFC 6762 section 5.2 backoff next allows, which can be an hour away. */
+        dns_browse_services_purge(m, AF_UNSPEC, /* ifindex= */ 0);
+        dns_browse_services_restart(m, /* ifindex= */ 0);
 
         log_full(log_level, "Flushed all caches.");
 }
@@ -2009,12 +2051,30 @@ void manager_cleanup_saved_user(Manager *m) {
         }
 }
 
+static bool manager_dnssd_rename_pending(Manager *m) {
+        DnssdRegisteredService *s;
+
+        assert(m);
+
+        HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                if (s->withdrawn)
+                        return true;
+
+        return false;
+}
+
 bool manager_next_dnssd_names(Manager *m) {
         DnssdRegisteredService *s;
         bool tried = false;
         int r;
 
         assert(m);
+
+        /* While the timer that paces renames is pending, leave them to it, and hold back the announcement
+         * passes too: they would announce a lost name on the links where the conflict was not seen, only to
+         * withdraw it a moment later. The timer runs the passes. */
+        if (m->dnssd_rename_event_source)
+                return manager_dnssd_rename_pending(m);
 
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
                 _cleanup_free_ char * new_name = NULL;
@@ -2028,17 +2088,93 @@ bool manager_next_dnssd_names(Manager *m) {
                         continue;
                 }
 
-                free_and_replace(s->name_template, new_name);
-
-                s->withdrawn = false;
+                r = dnssd_registered_service_rename(s, new_name);
+                if (r < 0) {
+                        /* Not retried right away. The service keeps its old name: a refresh renders it
+                         * anew, and adding it to a scope again finds the name it lost. */
+                        log_warning_errno(r, "Failed to rename DNS-SD service '%s', ignoring: %m", s->id);
+                        s->withdrawn = false;
+                        continue;
+                }
 
                 tried = true;
         }
 
-        if (tried)
-                manager_refresh_rrs(m);
-
         return tried;
+}
+
+static int on_dnssd_rename(sd_event_source *s, uint64_t usec, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        bool rename;
+
+        m->dnssd_rename_event_source = sd_event_source_disable_unref(m->dnssd_rename_event_source);
+
+        /* Nothing may be left to rename, e.g. after a hostname change gave every service a fresh try, or
+         * once the service went away. Then the pass runs only on the scopes that still owe an
+         * announcement, because a pass was held back there while this timer was pending: on the others,
+         * it would only announce whole zones again. */
+        rename = manager_dnssd_rename_pending(m);
+
+        /* The announcement pass renames once probing is over, so that a new hostname gets a chance to
+         * resolve the conflict first. A scope still probing returns early, and runs the pass again when
+         * a probe runs out of attempts. Leave out scopes that publish nothing: they never probe, so the
+         * pass would rename there before the publishing scopes are done probing. */
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (link_get_mdns_support(scope->link) == RESOLVE_SUPPORT_YES &&
+                    (rename || !scope->announced))
+                        (void) dns_scope_announce(scope, /* goodbye= */ false);
+
+        return 0;
+}
+
+/* A service that lost a conflict is renamed by an announcement pass, but not before this timer fires:
+ * passes wait for it while it is pending. It also makes sure that a pass runs, since nothing else may
+ * start one, e.g. when that service was the only one probing. It fires a second after the conflict, the
+ * wait RFC 6762 section 8.2 gives the loser of simultaneous probes before it probes again, or five seconds
+ * after it if fifteen conflicts happened within the last ten seconds (section 8.1). Services that lose
+ * while it is pending are renamed by the same pass. 'conflict' is false when a service is found to await
+ * a new name again, which does not count as a conflict. */
+void manager_schedule_dnssd_rename(Manager *m, bool conflict) {
+        usec_t n, oldest, pending, delay = USEC_PER_SEC;
+        bool push = false;
+        int r;
+
+        assert(m);
+
+        n = now(CLOCK_BOOTTIME);
+
+        /* Count every conflict, also one that a pending pass covers already, in a ring of the last
+         * DNSSD_CONFLICT_BURST: the new entry replaces the oldest, and the one after it becomes the
+         * oldest. */
+        if (conflict) {
+                m->dnssd_conflict_usec[m->dnssd_conflict_next] = n;
+                m->dnssd_conflict_next = (m->dnssd_conflict_next + 1) % DNSSD_CONFLICT_BURST;
+        }
+
+        oldest = m->dnssd_conflict_usec[m->dnssd_conflict_next];
+        if (oldest > 0 && n - oldest <= DNSSD_CONFLICT_PERIOD_USEC) {
+                delay = DNSSD_CONFLICT_DELAY_USEC;
+
+                /* A pass already pending keeps its time, unless it is due in less than five seconds:
+                 * every probe attempt has to wait that long (section 8.1). */
+                push = m->dnssd_rename_event_source &&
+                        sd_event_source_get_time(m->dnssd_rename_event_source, &pending) >= 0 &&
+                        pending < usec_add(n, delay);
+        }
+
+        r = event_reset_time(
+                        m->event,
+                        &m->dnssd_rename_event_source,
+                        CLOCK_BOOTTIME,
+                        usec_add(n, delay),
+                        /* accuracy= */ 0,
+                        on_dnssd_rename,
+                        m,
+                        /* priority= */ 0,
+                        "dnssd-rename",
+                        /* force_reset= */ push);
+        if (r < 0)
+                log_warning_errno(r, "Failed to schedule the DNS-SD service rename, ignoring: %m");
 }
 
 bool manager_server_is_stub(Manager *m, DnsServer *s) {
