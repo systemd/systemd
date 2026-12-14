@@ -68,6 +68,7 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service);
 void dnssd_registered_service_clear_on_reload(Hashmap *services);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
+unsigned dnssd_services_max(void);
 int dnssd_load(Manager *manager);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
