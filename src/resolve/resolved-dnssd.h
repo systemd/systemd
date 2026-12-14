@@ -56,9 +56,26 @@ typedef struct DnssdRegisteredService {
         ResolveConfigSource config_source;
 
         bool withdrawn:1;
+        /* Set for a service registered at runtime, if it replaced or hides a service loaded from a .dnssd
+         * file with the same ID. */
+        bool shadows_file:1;
 } DnssdRegisteredService;
 
 extern const struct hash_ops dnssd_registered_service_hash_ops;
+
+typedef struct DnssdMaskedService {
+        Manager *manager;
+        char *id;
+
+        /* Tracks the D-Bus client that unregistered the service. The mask is dropped when the client
+         * disconnects from the bus. */
+        sd_bus_track *bus_track;
+} DnssdMaskedService;
+
+extern const struct hash_ops dnssd_masked_service_hash_ops;
+
+DnssdMaskedService* dnssd_masked_service_free(DnssdMaskedService *mask);
+DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdMaskedService*, dnssd_masked_service_free);
 
 DnssdTxtData* dnssd_txtdata_free(DnssdTxtData *txt_data);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdTxtData*, dnssd_txtdata_free);
@@ -67,12 +84,13 @@ DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *se
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_free);
 
 void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *service);
-void dnssd_registered_service_unregister(DnssdRegisteredService *service);
+void dnssd_registered_service_unregister(DnssdRegisteredService *service, bool restore_file);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
 void dnssd_registered_service_next_name(DnssdRegisteredService *s);
 unsigned dnssd_services_max(void);
 int dnssd_load(Manager *manager);
+int dnssd_load_one(Manager *m, const char *id);
 int dnssd_reload(Manager *m);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
