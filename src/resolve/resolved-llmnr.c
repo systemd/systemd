@@ -10,11 +10,13 @@
 #include "fd-util.h"
 #include "hashmap.h"
 #include "log.h"
+#include "log-ratelimit.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "time-util.h"
 
 void manager_llmnr_stop(Manager *m) {
         assert(m);
@@ -341,8 +343,13 @@ static int on_llmnr_stream(sd_event_source *s, int fd, uint32_t revents, void *u
         r = dns_stream_new(m, &stream, DNS_STREAM_LLMNR_RECV, DNS_PROTOCOL_LLMNR, cfd, /* tfo_address= */ NULL,
                            on_llmnr_stream_packet, /* complete= */ NULL, DNS_STREAM_DEFAULT_TIMEOUT_USEC);
         if (r < 0) {
+                /* Never propagate the error to sd-event here: it would disable the listening socket's
+                 * event source, and we'd never accept any further connections. Instead, just drop this
+                 * one connection (e.g. because we reached the limit on concurrent streams). */
                 safe_close(cfd);
-                return r;
+                log_ratelimit_warning_errno(r, ((const RateLimit) { .interval = 10 * USEC_PER_SEC, .burst = 5 }),
+                                            "Failed to create LLMNR TCP stream, dropping connection: %m");
+                return 0;
         }
 
         return 0;

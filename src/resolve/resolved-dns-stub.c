@@ -15,6 +15,7 @@
 #include "errno-util.h"
 #include "fd-util.h"
 #include "log.h"
+#include "log-ratelimit.h"
 #include "missing-network.h"
 #include "resolve-util.h"
 #include "resolved-dns-query.h"
@@ -1151,8 +1152,13 @@ static int on_dns_stub_stream_internal(sd_event_source *s, int fd, uint32_t reve
         r = dns_stream_new(m, &stream, DNS_STREAM_STUB, DNS_PROTOCOL_DNS, cfd, /* tfo_address= */ NULL,
                            on_dns_stub_stream_packet, dns_stub_stream_complete, DNS_STREAM_STUB_TIMEOUT_USEC);
         if (r < 0) {
+                /* Never propagate the error to sd-event here: it would disable the listening socket's
+                 * event source, and we'd never accept any further connections. Instead, just drop this
+                 * one connection (e.g. because we reached the limit on concurrent streams). */
                 safe_close(cfd);
-                return r;
+                log_ratelimit_warning_errno(r, ((const RateLimit) { .interval = 10 * USEC_PER_SEC, .burst = 5 }),
+                                            "Failed to create DNS stub TCP stream, dropping connection: %m");
+                return 0;
         }
 
         stream->stub_listener_extra = l;
