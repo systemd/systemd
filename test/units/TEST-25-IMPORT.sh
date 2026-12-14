@@ -347,6 +347,36 @@ mkdir -m 0750 "$COMPDIR/tardir"
 test "$(stat -c %a "$COMPDIR/tardir")" = 750
 rm -rf "$COMPDIR/tardir"
 
+# Intermediary directories the archive carries no entry for get the same fixed access mode, regardless of
+# the umask. If the archive carries an entry for a directory, and lists more paths below it later on (after
+# having left it), the access mode from the entry must stick. The same applies if the entry for a directory
+# only comes after paths below it.
+mkdir -p "$COMPDIR/deep/a/b" "$COMPDIR/deep/c" "$COMPDIR/deep/d"
+echo x >"$COMPDIR/deep/a/b/f"
+echo y >"$COMPDIR/deep/c/g"
+echo z >"$COMPDIR/deep/c/h"
+echo w >"$COMPDIR/deep/a/e"
+echo v >"$COMPDIR/deep/d/x"
+chmod 0750 "$COMPDIR/deep/c" "$COMPDIR/deep/d"
+tar cf "$COMPDIR/deep.tar" -C "$COMPDIR/deep" --no-recursion a/b/f c c/g a/e c/h d/x d
+for umask in 022 077; do
+    (umask "$umask" && "$IMPORT" tar --direct "$COMPDIR/deep.tar" "$COMPDIR/tardir")
+    test "$(stat -c %a "$COMPDIR/tardir/a")" = 755
+    test "$(stat -c %a "$COMPDIR/tardir/a/b")" = 755
+    test "$(stat -c %a "$COMPDIR/tardir/c")" = 750
+    test "$(stat -c %a "$COMPDIR/tardir/d")" = 750
+    diff -r "$COMPDIR/deep" "$COMPDIR/tardir"
+    rm -rf "$COMPDIR/tardir"
+done
+# Intermediary directories that exist already must be left alone
+mkdir -p "$COMPDIR/tardir/a"
+chmod 0750 "$COMPDIR/tardir/a"
+"$IMPORT" tar --direct "$COMPDIR/deep.tar" "$COMPDIR/tardir"
+test "$(stat -c %a "$COMPDIR/tardir/a")" = 750
+test "$(stat -c %a "$COMPDIR/tardir/a/b")" = 755
+cmp "$COMPDIR/deep/a/b/f" "$COMPDIR/tardir/a/b/f"
+rm -rf "$COMPDIR/tardir"
+
 # → systemd-pull can extract a range of the decoded data ← #
 
 PAYLOAD_SIZE="$(stat -c %s "$COMPDIR/payload.raw")"

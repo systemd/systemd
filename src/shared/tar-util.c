@@ -745,12 +745,20 @@ static int archive_entry_read_stat(
         return 0;
 }
 
-int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_x_commit_t commit, void *userdata) {
+int tar_x_full(
+                int input_fd,
+                int tree_fd,
+                TarFlags flags,
+                mode_t root_mode,
+                mode_t implicit_dir_mode,
+                tar_x_commit_t commit,
+                void *userdata) {
         int ar, r;
 
         assert(input_fd >= 0);
         assert(tree_fd >= 0);
         assert(root_mode == MODE_INVALID || (root_mode & ~07777) == 0);
+        assert((implicit_dir_mode & ~07777) == 0);
 
         r = dlopen_libarchive(LOG_DEBUG);
         if (r < 0)
@@ -1108,8 +1116,17 @@ int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_
                                                                (int) filetype, j);
                                 }
                         } else {
-                                /* This is some intermediary node in the path that we haven't opened yet. Create it with default attributes */
-                                fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                /* This is some intermediary node in the path that we haven't opened yet. If
+                                 * it doesn't exist yet (i.e. the archive carries no entry for it, or carries
+                                 * one only later on) create it, and give it the fixed access mode the caller
+                                 * specified, independent of the umask. If it exists already (because an
+                                 * earlier entry of the archive created it, or because it was there before we
+                                 * started), leave its metadata as it is. */
+                                fd = open_mkdir_at(parent_fd, e, O_EXCL, 0700);
+                                if (fd == -EEXIST)
+                                        fd = open_mkdir_at(parent_fd, e, /* flags= */ 0, 0700);
+                                else if (fd >= 0)
+                                        mode = implicit_dir_mode;
                                 if (fd < 0)
                                         return log_error_errno(fd, "Failed to create directory '%s': %m", j);
 
@@ -1724,7 +1741,14 @@ int tar_c(int tree_fd, int output_fd, const char *filename, int hardlink_db_fd, 
 
 #else
 
-int tar_x_full(int input_fd, int tree_fd, TarFlags flags, mode_t root_mode, tar_x_commit_t commit, void *userdata) {
+int tar_x_full(
+                int input_fd,
+                int tree_fd,
+                TarFlags flags,
+                mode_t root_mode,
+                mode_t implicit_dir_mode,
+                tar_x_commit_t commit,
+                void *userdata) {
         assert(input_fd >= 0);
         assert(tree_fd >= 0);
 

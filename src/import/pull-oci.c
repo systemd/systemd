@@ -463,7 +463,12 @@ static int oci_pull_job_on_open_disk(PullJob *j) {
         if (r < 0)
                 return r;
 
-        j->disk_fd = import_fork_tar_x(st->tree_fd, i->userns_fd, root_mode, &st->tar_pid, &st->tar_commit_fd);
+        /* Layers are unpacked into separate trees, which are then stacked via overlayfs. There, the metadata
+         * of a directory in an upper layer hides the one of the same directory in lower layers. Hence, if a
+         * layer carries no entry for a directory it unpacks files into, we don't know its intended access
+         * mode, and must not expose it (and thus possibly the contents of a lower layer's private
+         * directory) to others. */
+        j->disk_fd = import_fork_tar_x(st->tree_fd, i->userns_fd, root_mode, /* implicit_dir_mode= */ 0700, &st->tar_pid, &st->tar_commit_fd);
         if (j->disk_fd < 0)
                 return j->disk_fd;
 

@@ -618,7 +618,7 @@ static int tar_pull_job_on_open_disk_tar(PullJob *j) {
         if (r < 0)
                 return r;
 
-        j->disk_fd = import_fork_tar_x(p->tree_fd, p->userns_fd, root_mode, &p->tar_pid, &p->tar_commit_fd);
+        j->disk_fd = import_fork_tar_x(p->tree_fd, p->userns_fd, root_mode, /* implicit_dir_mode= */ 0755, &p->tar_pid, &p->tar_commit_fd);
         if (j->disk_fd < 0)
                 return j->disk_fd;
 

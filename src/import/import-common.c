@@ -114,7 +114,13 @@ static int tar_x_wait_for_commit(void *userdata) {
         return 0;
 }
 
-int import_fork_tar_x(int tree_fd, int userns_fd, mode_t root_mode, PidRef *ret_pid, int *ret_commit_fd) {
+int import_fork_tar_x(
+                int tree_fd,
+                int userns_fd,
+                mode_t root_mode,
+                mode_t implicit_dir_mode,
+                PidRef *ret_pid,
+                int *ret_commit_fd) {
         int r;
 
         assert(tree_fd >= 0);
@@ -193,7 +199,7 @@ int import_fork_tar_x(int tree_fd, int userns_fd, mode_t root_mode, PidRef *ret_
                         .commit_fd = commit_pair[1],
                 };
 
-                if (tar_x_full(pipefd[0], tree_fd, flags, root_mode, tar_x_wait_for_commit, &c) < 0)
+                if (tar_x_full(pipefd[0], tree_fd, flags, root_mode, implicit_dir_mode, tar_x_wait_for_commit, &c) < 0)
                         _exit(EXIT_FAILURE);
 
                 _exit(EXIT_SUCCESS);

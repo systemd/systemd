@@ -259,7 +259,7 @@ static int tar_import_fork_tar(TarImport *i) {
         if (r < 0)
                 return r;
 
-        i->tar_fd = import_fork_tar_x(i->tree_fd, i->userns_fd, root_mode, &i->tar_pid, &i->tar_commit_fd);
+        i->tar_fd = import_fork_tar_x(i->tree_fd, i->userns_fd, root_mode, /* implicit_dir_mode= */ 0755, &i->tar_pid, &i->tar_commit_fd);
         if (i->tar_fd < 0)
                 return i->tar_fd;
 
