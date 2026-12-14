@@ -130,7 +130,8 @@
         <varlistentry>
           <term><constant>-ENOBUFS</constant></term>
 
-          <listitem><para>The bus connection's write queue is full.</para>
+          <listitem><para>The bus connection's write queue is full, or the complete outgoing message
+          (including the header and alignment padding) exceeds 128 MiB.</para>
 
           <xi:include href="version-info.xml" xpointer="v221"/></listitem>
         </varlistentry>
