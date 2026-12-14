@@ -2214,6 +2214,11 @@ _public_ int sd_bus_send(sd_bus *bus, sd_bus_message *_m, uint64_t *ret_cookie) 
         if (m->dont_send)
                 goto finish;
 
+        /* Only the sealed, remarshalled message includes all header fields and their final padding so check
+         * against the max message size here. */
+        if (BUS_MESSAGE_SIZE(m) >= BUS_MESSAGE_SIZE_MAX)
+                return -ENOBUFS;
+
         if (IN_SET(bus->state, BUS_RUNNING, BUS_HELLO) && bus->wqueue_size <= 0) {
                 size_t idx = 0;
 
