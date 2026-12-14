@@ -10,6 +10,7 @@
 [Unit]
 Description=Cloud Instance Metadata Metrics
 Documentation=man:systemd-imds(1)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Before=sockets.target
 

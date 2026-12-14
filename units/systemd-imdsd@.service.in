@@ -10,6 +10,7 @@
 [Unit]
 Description=Cloud Instance Metadata Access (IMDS)
 Documentation=man:systemd-imdsd@.service(8)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Conflicts=shutdown.target initrd-switch-root.target
 Before=shutdown.target initrd-switch-root.target
