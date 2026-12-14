@@ -711,6 +711,11 @@ int config_parse_dnssd_txt(
                 if (r == -EINVAL)
                         key = TAKE_PTR(word);
 
+                if (isempty(key)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Empty key, ignoring.");
+                        continue;
+                }
+
                 if (!ascii_is_valid(key)) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
                         continue;
