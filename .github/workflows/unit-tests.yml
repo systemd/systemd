@@ -69,7 +69,7 @@ jobs:
             runner: ubuntu-24.04-s390x
     env:
       CROSS_ARCH: ${{ matrix.cross_arch || '' }}
-    steps:
+    steps: &unit-test-steps
       - name: Repository checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -85,6 +85,20 @@ jobs:
           sudo --preserve-env=GITHUB_ACTIONS,CI,CROSS_ARCH .github/workflows/unit-tests.sh SETUP
       - name: Build & test
         run: sudo --preserve-env=GITHUB_ACTIONS,CI,CROSS_ARCH .github/workflows/unit-tests.sh RUN_${{ matrix.run_phase }}
+
+  # This is not part of the matrix above, as an include entry that only adds cross_arch would be merged
+  # into the existing native x86-64 combination instead of creating a new one.
+  build-i386:
+    name: Build & test (i386, ${{ matrix.run_phase }})
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        run_phase: [GCC, CLANG]
+    env:
+      CROSS_ARCH: i386
+    steps: *unit-test-steps
 
   build-musl:
     name: Build & test (musl, Nura)
