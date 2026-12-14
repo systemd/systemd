@@ -295,6 +295,19 @@ static int dns_scope_emit_one(DnsScope *s, int fd, int family, DnsPacket *p) {
                         return -EMSGSIZE; /* This means: try TCP instead */
 
                 r = manager_write(s->manager, fd, p);
+                if (dns_transaction_icmp_error_is_ignorable(r)) {
+                        /* The packet fits, hence this is an ICMP error we ignore that arrived on the connected
+                         * socket just now, and was returned instead of sending anything. Reporting it cleared
+                         * it, hence simply try again, once. */
+                        log_debug_errno(r, "Got ICMP error as pending socket error on DNS UDP socket while sending, retrying: %m");
+                        r = manager_write(s->manager, fd, p);
+                }
+                if (dns_transaction_icmp_error_is_ignorable(r)) {
+                        /* Again? Then treat it like a lost packet, i.e. let the regular timeout trigger a
+                         * retransmission. Our caller would interpret these errors as something else. */
+                        log_debug_errno(r, "Got ICMP error as pending socket error on DNS UDP socket while sending again, treating packet as lost: %m");
+                        break;
+                }
                 if (r < 0)
                         return r;
 
