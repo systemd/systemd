@@ -168,6 +168,75 @@ TEST(config_parse_dnssd_txt_multiple) {
         ASSERT_NULL(service->txt_data_items);
 }
 
+static void test_render_one(Manager *m, const char *template, uint64_t suffix, const char *expected) {
+        DnssdRegisteredService service = {
+                .name_template = (char*) template,
+                .name_suffix = suffix,
+        };
+
+        log_debug("/* %s(%s, %" PRIu64 ") */", __func__, template, suffix);
+
+        _cleanup_free_ char *name = NULL;
+        ASSERT_OK(dnssd_render_instance_name(m, &service, &name));
+        ASSERT_STREQ(name, expected);
+}
+
+TEST(dnssd_render_instance_name) {
+        Manager manager = {
+                .llmnr_hostname = (char*) "myhost",
+        };
+
+        test_render_one(&manager, "Printer on %H", /* suffix= */ 0, "Printer on myhost");
+        test_render_one(&manager, "Printer 2", /* suffix= */ 0, "Printer 2");
+
+        /* On conflict, the trailing digits of the template are replaced. */
+        test_render_one(&manager, "Printer on %H", 5, "Printer on myhost5");
+        test_render_one(&manager, "Printer 2", 7, "Printer 7");
+        test_render_one(&manager, "42", 45, "45");
+
+        _cleanup_free_ char *a = ASSERT_NOT_NULL(strrep("a", DNS_LABEL_MAX - 2));
+
+        /* The name is truncated to make the suffix fit in a label. */
+        _cleanup_free_ char *t = ASSERT_NOT_NULL(strjoin(a, "aa"));
+        _cleanup_free_ char *e = ASSERT_NOT_NULL(strjoin(a, "12"));
+        test_render_one(&manager, t, 12, e);
+
+        /* The truncation does not split a multi-byte character. */
+        _cleanup_free_ char *u = ASSERT_NOT_NULL(strjoin(a, "\xc3\xa9"));
+        _cleanup_free_ char *f = ASSERT_NOT_NULL(strjoin(a, "3"));
+        test_render_one(&manager, u, 3, f);
+}
+
+TEST(dnssd_registered_service_next_name) {
+        DnssdRegisteredService service = {
+                .name_template = (char*) "Printer on %H",
+        };
+
+        dnssd_registered_service_next_name(&service);
+        ASSERT_GE(service.name_suffix, 2u);
+        ASSERT_LE(service.name_suffix, 11u);
+
+        for (unsigned i = 0; i < 10; i++) {
+                uint64_t old = service.name_suffix;
+
+                dnssd_registered_service_next_name(&service);
+                ASSERT_GE(service.name_suffix, old + 1);
+                ASSERT_LE(service.name_suffix, old + 10);
+        }
+
+        /* The trailing number of the template is increased. */
+        service = (DnssdRegisteredService) {
+                .name_template = (char*) "Printer 5",
+        };
+
+        dnssd_registered_service_next_name(&service);
+        ASSERT_GE(service.name_suffix, 6u);
+        ASSERT_LE(service.name_suffix, 15u);
+
+        /* The template is kept as is. */
+        ASSERT_STREQ(service.name_template, "Printer 5");
+}
+
 TEST(dnssd_update_rrs) {
         Manager manager = {
                 .llmnr_hostname = (char*) "myhost",
