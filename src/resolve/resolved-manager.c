@@ -2011,23 +2011,14 @@ void manager_cleanup_saved_user(Manager *m) {
 bool manager_next_dnssd_names(Manager *m) {
         DnssdRegisteredService *s;
         bool tried = false;
-        int r;
 
         assert(m);
 
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
-                _cleanup_free_ char * new_name = NULL;
-
                 if (!s->withdrawn)
                         continue;
 
-                r = manager_next_random_name(s->name_template, &new_name);
-                if (r < 0) {
-                        log_warning_errno(r, "Failed to get new name for service '%s': %m", s->id);
-                        continue;
-                }
-
-                free_and_replace(s->name_template, new_name);
+                dnssd_registered_service_next_name(s);
 
                 s->withdrawn = false;
 
