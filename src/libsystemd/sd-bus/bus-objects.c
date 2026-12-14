@@ -1440,7 +1440,10 @@ int bus_process_object(sd_bus *bus, sd_bus_message *m) {
         do {
                 bus->nodes_modified = false;
 
-                r = object_find_and_run(bus, m, m->path, false, &found_object);
+                r = object_find_and_run(bus, m, m->path, /* require_fallback= */ false, &found_object);
+                /* Report an oversized reply to the caller unless the write queue cannot take even an error reply. */
+                if (r == -ENOBUFS && bus->wqueue_size < BUS_WQUEUE_MAX)
+                        return bus_maybe_reply_error(m, r, /* e= */ NULL);
                 if (r != 0)
                         return r;
 
@@ -1450,7 +1453,9 @@ int bus_process_object(sd_bus *bus, sd_bus_message *m) {
                         if (bus->nodes_modified)
                                 break;
 
-                        r = object_find_and_run(bus, m, prefix, true, &found_object);
+                        r = object_find_and_run(bus, m, prefix, /* require_fallback= */ true, &found_object);
+                        if (r == -ENOBUFS && bus->wqueue_size < BUS_WQUEUE_MAX)
+                                return bus_maybe_reply_error(m, r, /* e= */ NULL);
                         if (r != 0)
                                 return r;
                 }
