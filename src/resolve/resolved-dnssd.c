@@ -483,6 +483,8 @@ int dnssd_load(Manager *manager) {
 }
 
 int dnssd_reload(Manager *m) {
+        int r;
+
         assert(m);
 
         /* Drops the services loaded from .dnssd files, and loads the files again. */
@@ -510,6 +512,24 @@ int dnssd_reload(Manager *m) {
         /* Withdraw the old services after the files are loaded again, so that goodbye messages are sent
          * only for the RRs that are not provided by the new services anymore. */
         FOREACH_ARRAY(i, old, n_old) {
+                DnssdRegisteredService *s_new = hashmap_get(m->dnssd_registered_services, (*i)->id);
+
+                /* If the service was renamed on conflict, and the file still configures the same name, keep
+                 * the new name. Otherwise, the service would probe the name it lost again, and would be
+                 * renamed to yet another name. */
+                if ((*i)->name_suffix > 0 &&
+                    s_new &&
+                    s_new->config_source == RESOLVE_CONFIG_SOURCE_FILE &&
+                    streq(s_new->name_template, (*i)->name_template)) {
+
+                        s_new->name_suffix = (*i)->name_suffix;
+
+                        r = dnssd_update_rrs(s_new);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m",
+                                                  s_new->id);
+                }
+
                 dnssd_registered_service_withdraw(m, *i);
                 dnssd_registered_service_free(*i);
         }
