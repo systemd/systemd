@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "alloc-util.h"
+#include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
 #include "list.h"
 #include "log.h"
 #include "resolved-dnssd.h"
 #include "resolved-manager.h"
+#include "string-util.h"
 #include "strv.h"
 #include "tests.h"
 
@@ -92,6 +94,16 @@ TEST(config_parse_dnssd_txt_data) {
         /* Invalid syntax makes the whole line ignored. */
         test_txt_one(DNS_TXT_ITEM_DATA, "\"key=dmFsdWU=", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "a \"key=dmFsdWU=", /* expected= */ NULL);
+}
+
+TEST(config_parse_dnssd_txt_too_long) {
+        /* Each TXT item ("key=value") can be at most 255 bytes long (RFC 6763 section 6.1). */
+        _cleanup_free_ char *v = ASSERT_NOT_NULL(strrep("a", DNS_CHARACTER_STRING_MAX - STRLEN("key=")));
+        _cleanup_free_ char *s = ASSERT_NOT_NULL(strjoin("key=", v));
+        _cleanup_free_ char *t = ASSERT_NOT_NULL(strjoin("key=", v, "a"));
+
+        test_txt_one(DNS_TXT_ITEM_TEXT, s, STRV_MAKE(s));
+        test_txt_one(DNS_TXT_ITEM_TEXT, t, /* expected= */ NULL);
 }
 
 TEST(config_parse_dnssd_txt_multiple) {

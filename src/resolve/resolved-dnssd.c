@@ -7,6 +7,7 @@
 #include "conf-parser.h"
 #include "constants.h"
 #include "dns-answer.h"
+#include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
 #include "extract-word.h"
@@ -496,6 +497,9 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
         if (data)
                 length += size + 1; /* size of data plus '=' */
 
+        if (length > DNS_CHARACTER_STRING_MAX)
+                return -EINVAL;
+
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
         if (!i)
                 return -ENOMEM;
@@ -756,18 +760,21 @@ int config_parse_dnssd_txt(
                         }
 
                         r = dnssd_txt_item_new_from_data(key, decoded, length, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 case DNS_TXT_ITEM_TEXT:
                         r = dnssd_txt_item_new_from_string(key, value, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 default:
                         assert_not_reached();
+                }
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r,
+                                   "Failed to create TXT item for key '%s', ignoring: %m", key);
+                        continue;
                 }
 
                 LIST_INSERT_AFTER(items, txt_data->txts, last, i);
