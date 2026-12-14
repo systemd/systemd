@@ -41,7 +41,6 @@
 #include "set.h"
 #include "socket-netlink.h"
 #include "string-util.h"
-#include "utf8.h"
 
 BUS_DEFINE_PROPERTY_GET_ENUM(bus_property_get_resolve_support, resolve_support, ResolveSupport);
 
@@ -1987,9 +1986,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         if (isempty(key))
                                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "Keys in DNS-SD TXT RRs can't be empty");
 
-                        if (!ascii_is_valid(key))
-                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' contains non-ASCII symbols", key);
-
                         r = sd_bus_message_read_array(message, 'y', &value, &size);
                         if (r < 0)
                                 return r;
@@ -2014,6 +2010,9 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                                 value = NULL;
                         else if (size == 1 && *(const uint8_t*) value == 0)
                                 size = 0;
+
+                        if (!dnssd_txt_key_is_valid(key))
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' is invalid.", key);
 
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
                         if (r < 0)
