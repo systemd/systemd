@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "alloc-util.h"
+#include "dns-domain.h"
 #include "dns-rr.h"
 #include "list.h"
 #include "log.h"
 #include "resolved-dnssd.h"
+#include "resolved-manager.h"
 #include "strv.h"
 #include "tests.h"
 
@@ -120,6 +122,44 @@ TEST(config_parse_dnssd_txt_multiple) {
 
         ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_DATA, ""));
         ASSERT_NULL(service->txt_data_items);
+}
+
+TEST(dnssd_update_rrs) {
+        Manager manager = {
+                .llmnr_hostname = (char*) "myhost",
+                .mdns_hostname = (char*) "myhost.local",
+        };
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        service->manager = &manager;
+        service->name_template = ASSERT_NOT_NULL(strdup("Printer v1.0\\2 on %H"));
+        service->type = ASSERT_NOT_NULL(strdup("_ipp._tcp"));
+        service->subtype = ASSERT_NOT_NULL(strdup("_print.er"));
+        service->port = 631;
+        ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "key=value"));
+
+        ASSERT_OK(dnssd_update_rrs(service));
+
+        /* The instance name may contain dots and backslashes, and must be a single label. */
+        const char *full_name = dns_resource_key_name(service->srv_rr->key);
+        _cleanup_free_ char *name = NULL, *type = NULL, *domain = NULL;
+        ASSERT_OK(dns_service_split(full_name, &name, &type, &domain));
+        ASSERT_STREQ(name, "Printer v1.0\\2 on myhost");
+        ASSERT_STREQ(type, "_ipp._tcp");
+        ASSERT_STREQ(domain, "local");
+
+        ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->txt_data_items->rr->key), full_name));
+        ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->ptr_rr->key), "_ipp._tcp.local"));
+        ASSERT_OK_POSITIVE(dns_name_equal(service->ptr_rr->ptr.name, full_name));
+
+        /* The subtype may contain dots, and must be a single label. */
+        const char *p = dns_resource_key_name(service->sub_ptr_rr->key);
+        char label[DNS_LABEL_MAX + 1];
+        ASSERT_OK_POSITIVE(dns_label_unescape(&p, label, sizeof(label), /* flags= */ 0));
+        ASSERT_STREQ(label, "_print.er");
+        ASSERT_OK_POSITIVE(dns_name_equal(p, "_sub._ipp._tcp.local"));
+        ASSERT_OK_POSITIVE(dns_name_equal(service->sub_ptr_rr->ptr.name, full_name));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

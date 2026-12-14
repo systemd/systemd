@@ -373,14 +373,22 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         r = dns_name_concat(s->type, "local", /* flags= */ 0, &service_name);
         if (r < 0)
                 return r;
-        r = dns_name_concat(n, service_name, /* flags= */ 0, &full_name);
+        /* The instance name and the subtype may contain dots and backslashes (RFC 6763 sections 4.1.1 and
+         * 7.2), hence they need to be escaped as single labels. */
+        r = dns_service_join(n, s->type, "local", &full_name);
         if (r < 0)
                 return r;
         if (s->subtype) {
                 r = dns_name_concat("_sub", service_name, /* flags= */ 0, &sub_name);
                 if (r < 0)
                         return r;
-                r = dns_name_concat(s->subtype, sub_name, /* flags= */ 0, &selective_name);
+
+                _cleanup_free_ char *escaped_subtype = NULL;
+                r = dns_label_escape_new(s->subtype, strlen(s->subtype), &escaped_subtype);
+                if (r < 0)
+                        return r;
+
+                r = dns_name_concat(escaped_subtype, sub_name, /* flags= */ 0, &selective_name);
                 if (r < 0)
                         return r;
         }
