@@ -1996,7 +1996,21 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
 
                         /* The a{say} signature cannot distinguish "key" from "key=". For backward
                          * compatibility, an empty array means no value ("key"). */
-                        if (size == 0)
+                        _cleanup_free_ char *stripped = NULL;
+                        const char *eq = strchr(key, '=');
+                        if (eq) {
+                                /* Keys cannot contain '='. But for backward compatibility, accept a trailing
+                                 * '=' with an empty array as a key with an empty value. */
+                                if (eq == key || eq[1] != '\0' || size > 0)
+                                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' contains '='.", key);
+
+                                stripped = strndup(key, eq - key);
+                                if (!stripped)
+                                        return -ENOMEM;
+
+                                key = stripped;
+                                value = "";
+                        } else if (size == 0)
                                 value = NULL;
 
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
