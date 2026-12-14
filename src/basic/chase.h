@@ -30,6 +30,7 @@ typedef enum ChaseFlags {
         CHASE_MUST_BE_DIRECTORY  = 1 << 14, /* Fail if returned inode fd is not a dir */
         CHASE_MUST_BE_REGULAR    = 1 << 15, /* Fail if returned inode fd is not a regular file */
         CHASE_MUST_BE_REGULAR_FS = 1 << 20, /* Fail with -EMEDIUMTYPE if returned inode fd is on a kernel API or pseudo filesystem */
+        CHASE_MKDIR_0755_LABEL   = CHASE_MKDIR_0755 | (1 << 21), /* Apply MAC labels to the directories we create. */
 } ChaseFlags;
 
 bool unsafe_transition(const struct stat *a, const struct stat *b);
