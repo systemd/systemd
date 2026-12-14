@@ -7,6 +7,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include "sd-gpt.h"
 #include "sd-json.h"
 
 #include "alloc-util.h"
@@ -938,9 +939,12 @@ TEST(uapi16_dispatch) {
         uapi16_object_done(&o);
         ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"readOnly\":true,\"gptFlags\":9223372036854775808}", 1, &o), EBADMSG);
         ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"readOnly\":false,\"gptFlags\":1152921504606846976}", 1, &o), EBADMSG);
-        /* If the features are listed, absent fields count as cleared when checking consistency */
+        /* If the features are listed, absent named fields count as cleared when checking consistency, but an
+         * absent "gptFlags" follows them */
         ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"gptFlags\":1152921504606846976}", 1, &o), EBADMSG);
-        ASSERT_ERROR(dispatch_one("{\"name\":\"a\",\"gptFlagNoAuto\":true}", 1, &o), EBADMSG);
+        ASSERT_OK(dispatch_one("{\"name\":\"a\",\"gptFlagNoAuto\":true}", 1, &o));
+        ASSERT_EQ(o.gpt_flags, SD_GPT_FLAG_NO_AUTO);
+        uapi16_object_done(&o);
         ASSERT_OK(dispatch_with_features("{\"name\":\"a\",\"gptFlags\":1152921504606846976}", 1, MANIFEST_FIELD_GPT_FLAGS, &o));
         ASSERT_EQ(o.read_only, -1);
         uapi16_object_done(&o);
@@ -1225,6 +1229,24 @@ TEST(uapi16_dispatch_features) {
         ASSERT_FALSE(o.gpt_flags_set);
         ASSERT_EQ(o.gpt_no_auto, -1);
         uapi16_object_done(&o);
+
+        /* An absent "gptFlags" follows the named flag fields, instead of contradicting them */
+        ASSERT_OK(dispatch_with_features("{\"name\":\"a\",\"readOnly\":true,\"gptFlagGrowFileSystem\":true}", 1, _MANIFEST_FIELD_GPT_ALL, &o));
+        ASSERT_TRUE(o.gpt_flags_set);
+        ASSERT_EQ(o.gpt_flags, SD_GPT_FLAG_READ_ONLY|SD_GPT_FLAG_GROWFS);
+        ASSERT_EQ(o.gpt_no_auto, 0);
+        uapi16_object_done(&o);
+        ASSERT_OK(dispatch_with_features("{\"name\":\"a\",\"gptFlagNoAuto\":true}", 1, _MANIFEST_FIELD_GPT_ALL, &o));
+        ASSERT_EQ(o.gpt_flags, SD_GPT_FLAG_NO_AUTO);
+        ASSERT_EQ(o.read_only, 0);
+        uapi16_object_done(&o);
+        /* … and if none of them is listed, all flags are cleared */
+        ASSERT_OK(dispatch_with_features("{\"name\":\"a\"}", 1, MANIFEST_FIELD_GPT_FLAGS, &o));
+        ASSERT_TRUE(o.gpt_flags_set);
+        ASSERT_EQ(o.gpt_flags, 0U);
+        uapi16_object_done(&o);
+        /* An explicit "gptFlags" must still match */
+        ASSERT_ERROR(dispatch_with_features("{\"name\":\"a\",\"readOnly\":true,\"gptFlags\":0}", 1, _MANIFEST_FIELD_GPT_ALL, &o), EBADMSG);
 
         /* If "symlink" is listed, symlinks carry their target */
         ASSERT_ERROR(dispatch_with_features("{\"name\":\"a\",\"type\":\"lnk\"}", 1, MANIFEST_FIELD_SYMLINK, &o), EBADMSG);

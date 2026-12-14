@@ -1134,16 +1134,21 @@ static int uapi16_object_apply_features(sd_json_variant *v, sd_json_dispatch_fla
         }
 
         /* If the features are listed, absent partition attribute flag fields mean the flags are cleared. But
-         * only where these fields are defined at all, see uapi16_object_validate(). */
+         * only where these fields are defined at all, see uapi16_object_validate(). An absent "gptFlags"
+         * however follows the named flag fields: it has exactly those flags set whose field is true, hence
+         * is 0 if none of them is. This is determined last, so that the defaults of the named fields
+         * apply. */
         if (o->type == S_IFREG) {
-                if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAGS) && !o->gpt_flags_set) {
-                        o->gpt_flags = 0;
-                        o->gpt_flags_set = true;
-                }
                 if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAG_NO_AUTO) && o->gpt_no_auto < 0)
                         o->gpt_no_auto = false;
                 if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAG_GROWFS) && o->gpt_growfs < 0)
                         o->gpt_growfs = false;
+                if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAGS) && !o->gpt_flags_set) {
+                        o->gpt_flags = (o->gpt_no_auto > 0 ? SD_GPT_FLAG_NO_AUTO : 0) |
+                                       (o->read_only > 0 ? SD_GPT_FLAG_READ_ONLY : 0) |
+                                       (o->gpt_growfs > 0 ? SD_GPT_FLAG_GROWFS : 0);
+                        o->gpt_flags_set = true;
+                }
         }
 
         /* The individual partition attribute flag fields must be consistent with the raw flags. This is
