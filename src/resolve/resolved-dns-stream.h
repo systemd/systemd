@@ -21,6 +21,9 @@
 /* Once connections are established apply this timeout once nothing happens anymore */
 #define DNS_STREAM_ESTABLISHED_TIMEOUT_USEC (10 * USEC_PER_SEC)
 
+/* How many incoming connections to accept at most per wakeup of a listening TCP socket */
+#define DNS_STREAM_LISTEN_ACCEPT_MAX 64U
+
 typedef enum DnsStreamType {
         DNS_STREAM_LOOKUP,        /* Outgoing connection to a classic DNS server */
         DNS_STREAM_LLMNR_SEND,    /* Outgoing LLMNR TCP lookup */
@@ -122,3 +125,13 @@ static inline bool DNS_STREAM_QUEUED(DnsStream *s) {
 
 void dns_stream_detach(DnsStream *s);
 int dns_stream_disconnect_all(Manager *m);
+
+int dns_stream_listener_set_ratelimit(sd_event_source *s);
+void dns_stream_accept_batch(
+                Manager *m,
+                int listen_fd,
+                DnsStreamType type,
+                DnsStubListenerExtra *stub_listener_extra,
+                int (on_packet)(DnsStream*, DnsPacket*),
+                int (complete)(DnsStream*, int), /* optional */
+                usec_t timeout_usec);
