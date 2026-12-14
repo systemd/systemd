@@ -40,6 +40,8 @@ struct OomdCGroupContext {
         bool mem_pressure_duration_overridden;
         loadavg_t mem_pressure_limit;
         usec_t mem_pressure_limit_hit_start;
+        usec_t mem_pressure_accumulated_usec;
+        usec_t mem_pressure_below_limit_start;
         usec_t last_had_mem_reclaim;
         usec_t mem_pressure_duration_usec;
         char **rules;
@@ -60,11 +62,12 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(OomdCGroupContext*, oomd_cgroup_context_unref);
  * key: cgroup paths -> value: OomdCGroupContext. */
 
 /* Scans all the OomdCGroupContexts in `h` and returns 1 and a set of pointers to those OomdCGroupContexts in `ret`
- * if any of them have exceeded their supplied memory pressure limits for the `ctx->mem_pressure_duration_usec` length of time.
- * `mem_pressure_limit_hit_start` is updated accordingly for the first time the limit is exceeded, and when it returns
- * below the limit.
- * Returns 0 and sets `ret` to an empty set if no entries exceeded limits for `ctx->mem_pressure_duration_usec`.
+ * if their accumulated time above the supplied memory pressure limits reaches `ctx->mem_pressure_duration_usec`.
+ * Time spent below the limit is not accumulated. Accumulated time is preserved if the pressure rises above the limit
+ * again within the grace period, and reset if the time below the limit exceeds it.
+ * Returns 0 and sets `ret` to NULL if no entries exceeded their limits.
  * Returns -ENOMEM for allocation errors. */
+int oomd_pressure_above_at(Hashmap *h, Set **ret, usec_t usec_now, usec_t grace_period_usec);
 int oomd_pressure_above(Hashmap *h, Set **ret);
 
 /* Returns true if the amount of memory available (see proc(5)) is below the permyriad of memory specified by `threshold_permyriad`. */

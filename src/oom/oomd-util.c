@@ -88,7 +88,7 @@ static OomdCGroupContext *oomd_cgroup_context_free(OomdCGroupContext *ctx) {
 
 DEFINE_TRIVIAL_REF_UNREF_FUNC(OomdCGroupContext, oomd_cgroup_context, oomd_cgroup_context_free);
 
-int oomd_pressure_above(Hashmap *h, Set **ret) {
+int oomd_pressure_above_at(Hashmap *h, Set **ret, usec_t usec_now, usec_t grace_period_usec) {
         _cleanup_set_free_ Set *targets = NULL;
         OomdCGroupContext *ctx;
         char *key;
@@ -105,17 +105,43 @@ int oomd_pressure_above(Hashmap *h, Set **ret) {
                 if (ctx->memory_pressure.avg10 > ctx->mem_pressure_limit) {
                         usec_t diff;
 
-                        if (ctx->mem_pressure_limit_hit_start == 0)
-                                ctx->mem_pressure_limit_hit_start = now(CLOCK_MONOTONIC);
+                        if (ctx->mem_pressure_below_limit_start > 0) {
+                                usec_t below_duration;
 
-                        diff = now(CLOCK_MONOTONIC) - ctx->mem_pressure_limit_hit_start;
+                                below_duration = usec_sub_unsigned(usec_now, ctx->mem_pressure_below_limit_start);
+
+                                if (below_duration > grace_period_usec)
+                                        ctx->mem_pressure_accumulated_usec = 0;
+
+                                ctx->mem_pressure_below_limit_start = 0;
+                        }
+
+                        if (ctx->mem_pressure_limit_hit_start == 0)
+                                ctx->mem_pressure_limit_hit_start = usec_now;
+
+                        diff = usec_add(
+                                        ctx->mem_pressure_accumulated_usec,
+                                        usec_sub_unsigned(usec_now, ctx->mem_pressure_limit_hit_start));
+
                         if (diff >= ctx->mem_pressure_duration_usec) {
                                 r = set_put(targets, ctx);
                                 if (r < 0)
                                         return -ENOMEM;
                         }
-                } else
-                        ctx->mem_pressure_limit_hit_start = 0;
+                } else {
+                        if (ctx->mem_pressure_limit_hit_start > 0) {
+                                ctx->mem_pressure_accumulated_usec = usec_add(
+                                                ctx->mem_pressure_accumulated_usec,
+                                                usec_sub_unsigned(usec_now, ctx->mem_pressure_limit_hit_start));
+
+                                ctx->mem_pressure_limit_hit_start = 0;
+                                ctx->mem_pressure_below_limit_start = usec_now;
+                        } else if (ctx->mem_pressure_below_limit_start > 0 &&
+                                   usec_sub_unsigned(usec_now, ctx->mem_pressure_below_limit_start) > grace_period_usec) {
+                                ctx->mem_pressure_accumulated_usec = 0;
+                                ctx->mem_pressure_below_limit_start = 0;
+                        }
+                }
         }
 
         if (!set_isempty(targets)) {
@@ -125,6 +151,10 @@ int oomd_pressure_above(Hashmap *h, Set **ret) {
 
         *ret = NULL;
         return 0;
+}
+
+int oomd_pressure_above(Hashmap *h, Set **ret) {
+        return oomd_pressure_above_at(h, ret, now(CLOCK_MONOTONIC), 3 * USEC_PER_SEC);
 }
 
 uint64_t oomd_pgscan_rate(const OomdCGroupContext *c) {
@@ -818,6 +848,8 @@ int oomd_insert_cgroup_context(Hashmap *old_h, Hashmap *new_h, const char *path)
                 curr_ctx->mem_pressure_duration_overridden = old_ctx->mem_pressure_duration_overridden;
                 curr_ctx->mem_pressure_limit = old_ctx->mem_pressure_limit;
                 curr_ctx->mem_pressure_limit_hit_start = old_ctx->mem_pressure_limit_hit_start;
+                curr_ctx->mem_pressure_accumulated_usec = old_ctx->mem_pressure_accumulated_usec;
+                curr_ctx->mem_pressure_below_limit_start = old_ctx->mem_pressure_below_limit_start;
                 curr_ctx->mem_pressure_duration_usec = old_ctx->mem_pressure_duration_usec;
                 curr_ctx->last_had_mem_reclaim = old_ctx->last_had_mem_reclaim;
                 curr_ctx->rules = strv_copy(old_ctx->rules);
@@ -852,6 +884,8 @@ void oomd_update_cgroup_contexts_between_hashmaps(Hashmap *old_h, Hashmap *curr_
                 ctx->last_pgscan = old_ctx->pgscan;
                 ctx->mem_pressure_limit = old_ctx->mem_pressure_limit;
                 ctx->mem_pressure_limit_hit_start = old_ctx->mem_pressure_limit_hit_start;
+                ctx->mem_pressure_accumulated_usec = old_ctx->mem_pressure_accumulated_usec;
+                ctx->mem_pressure_below_limit_start = old_ctx->mem_pressure_below_limit_start;
                 ctx->mem_pressure_duration_usec = old_ctx->mem_pressure_duration_usec;
                 ctx->last_had_mem_reclaim = old_ctx->last_had_mem_reclaim;
                 /* Note: rules are intentionally not copied here. This function is only used on
