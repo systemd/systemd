@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+ACTION!="remove", ENV{ID_TAG_DOCKED}=="1", TAG+="docked"
