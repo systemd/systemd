@@ -10915,16 +10915,15 @@ static int context_open_copy_block_paths(
                                 return log_error_errno(errno, "Failed to stat block device '%s': %m", bdev);
                 }
 
-                if (S_ISREG(st.st_mode))
-                        size = st.st_size;
-                else if (S_ISBLK(st.st_mode)) {
-                        r = blockdev_get_device_size(source_fd, &size);
-                        if (r < 0)
-                                return log_error_errno(r, "Failed to determine size of block device to copy from: %m");
-                } else if (S_ISCHR(st.st_mode))
+                if (S_ISCHR(st.st_mode))
                         size = UINT64_MAX;
-                else
-                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Specified path to copy blocks from '%s' is not a regular file, block device or directory, refusing.", opened);
+                else {
+                        r = get_inode_size_stat(source_fd, &st, &size);
+                        if (r == -ENOTTY)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Specified path to copy blocks from '%s' is not a regular file, block device or directory, refusing.", opened);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to determine size of '%s' to copy from: %m", opened);
+                }
 
                 if (size != UINT64_MAX) {
                         if (size <= 0)
@@ -12898,24 +12897,16 @@ static int resize_backing_fd(
         if (fstat(*fd, &st) < 0)
                 return log_error_errno(errno, "Failed to stat '%s': %m", node);
 
-        if (S_ISBLK(st.st_mode)) {
-                if (!backing_file)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADF), "Cannot resize block device '%s'.", node);
+        r = stat_verify_regular_or_block(&st);
+        if (r < 0)
+                return log_error_errno(r, "Specified path '%s' is not a regular file or loopback block device, cannot resize: %m", node);
 
-                assert(loop_device);
+        if (S_ISBLK(st.st_mode) && !backing_file)
+                return log_error_errno(SYNTHETIC_ERRNO(EBADF), "Cannot resize block device '%s'.", node);
 
-                r = blockdev_get_device_size(*fd, &current_size);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to determine size of block device %s: %m", node);
-        } else {
-                r = stat_verify_regular(&st);
-                if (r < 0)
-                        return log_error_errno(r, "Specified path '%s' is not a regular file or loopback block device, cannot resize: %m", node);
-
-                assert(!backing_file);
-                assert(!loop_device);
-                current_size = st.st_size;
-        }
+        r = get_inode_size_stat(*fd, &st, &current_size);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine current size of image '%s': %m", node);
 
         if (current_size >= arg_size) {
                 log_info("File '%s' already is of requested size or larger, not growing. (%s >= %s)",
@@ -12925,6 +12916,7 @@ static int resize_backing_fd(
 
         if (S_ISBLK(st.st_mode)) {
                 assert(backing_file);
+                assert(loop_device);
 
                 /* This is a loopback device. We can't really grow those directly, but we can grow the
                  * backing file, hence let's do that. */
@@ -12947,6 +12939,7 @@ static int resize_backing_fd(
         } else {
                 assert(S_ISREG(st.st_mode));
                 assert(!backing_file);
+                assert(!loop_device);
 
                 /* The file descriptor is read-only. In order to grow the file we need to have a writable fd. We
                  * reopen the file for that temporarily. We keep the writable fd only open for this operation though,
