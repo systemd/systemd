@@ -83,6 +83,39 @@ DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
         DnssdRegisteredService,
         dnssd_registered_service_free);
 
+static bool dnssd_registered_services_provide_rr(Manager *m, DnsResourceRecord *rr) {
+        assert(m);
+        assert(rr);
+
+        DnssdRegisteredService *s;
+        HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                DnsResourceRecord *rrs[] = { s->ptr_rr, s->sub_ptr_rr, s->srv_rr };
+
+                FOREACH_ELEMENT(i, rrs)
+                        if (*i && dns_resource_record_equal(*i, rr) > 0)
+                                return true;
+
+                LIST_FOREACH(items, txt_data, s->txt_data_items)
+                        if (txt_data->rr && dns_resource_record_equal(txt_data->rr, rr) > 0)
+                                return true;
+        }
+
+        return false;
+}
+
+static void dnssd_zone_remove_rr(DnsScope *scope, DnsResourceRecord *rr) {
+        assert(scope);
+
+        if (!rr)
+                return;
+
+        /* Keep the RR if it is still provided by another service. */
+        if (dnssd_registered_services_provide_rr(scope->manager, rr))
+                return;
+
+        dns_zone_remove_rr(&scope->zone, rr);
+}
+
 static int dnssd_registered_service_make_goodbye(
                 DnssdRegisteredService *service,
                 DnsScope *scope,
@@ -100,7 +133,8 @@ static int dnssd_registered_service_make_goodbye(
          * re-verification, in which case they are still served from the zone), flagged as goodbye (TTL 0),
          * so that only this service is withdrawn, and only where we actually asserted ownership of the
          * records, i.e. not while a record is still being probed for uniqueness, was withdrawn again after
-         * a conflict, or was never published in this scope in the first place. */
+         * a conflict, or was never published in this scope in the first place. RRs still provided by
+         * other services, e.g. the ones loaded again on reload, are not included. */
 
         LIST_FOREACH(items, txt_data, service->txt_data_items)
                 n_rrs++;
@@ -119,6 +153,9 @@ static int dnssd_registered_service_make_goodbye(
                 if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
                         continue;
 
+                if (dnssd_registered_services_provide_rr(scope->manager, *rr))
+                        continue;
+
                 r = dns_answer_add(answer, *rr, /* ifindex= */ 0,
                                    dns_resource_key_is_dnssd_ptr((*rr)->key) ?
                                    DNS_ANSWER_GOODBYE : (DNS_ANSWER_GOODBYE|DNS_ANSWER_CACHE_FLUSH),
@@ -133,6 +170,9 @@ static int dnssd_registered_service_make_goodbye(
 
                 DnsZoneItem *i = dns_zone_get(&scope->zone, txt_data->rr);
                 if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                        continue;
+
+                if (dnssd_registered_services_provide_rr(scope->manager, txt_data->rr))
                         continue;
 
                 r = dns_answer_add(answer, txt_data->rr, /* ifindex= */ 0,
@@ -152,7 +192,8 @@ static void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService
         assert(m);
         assert(service);
 
-        /* Sends goodbye messages for the service, and removes its RRs from all mDNS zones. */
+        /* Sends goodbye messages for the service, and removes its RRs from all mDNS zones, except for the
+         * RRs still provided by other services. The service must be already dropped from the manager. */
 
         HASHMAP_FOREACH(l, m->links)
                 FOREACH_ELEMENT(scope, ((DnsScope*[]) { l->mdns_ipv4_scope, l->mdns_ipv6_scope })) {
@@ -167,11 +208,11 @@ static void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService
                         if (r < 0)
                                 log_warning_errno(r, "Failed to send goodbye messages, ignoring: %m");
 
-                        dns_zone_remove_rr(&(*scope)->zone, service->ptr_rr);
-                        dns_zone_remove_rr(&(*scope)->zone, service->sub_ptr_rr);
-                        dns_zone_remove_rr(&(*scope)->zone, service->srv_rr);
+                        dnssd_zone_remove_rr(*scope, service->ptr_rr);
+                        dnssd_zone_remove_rr(*scope, service->sub_ptr_rr);
+                        dnssd_zone_remove_rr(*scope, service->srv_rr);
                         LIST_FOREACH(items, txt_data, service->txt_data_items)
-                                dns_zone_remove_rr(&(*scope)->zone, txt_data->rr);
+                                dnssd_zone_remove_rr(*scope, txt_data->rr);
                 }
 }
 
@@ -181,10 +222,12 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
         /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
          * zones, and drops it from the manager. Note that this also frees the passed object. */
 
-        dnssd_registered_service_withdraw(m, service);
+        /* Drop the service from the manager first, hence its RRs are not considered to be still provided,
+         * and the subsequent refresh will not simply add its RRs back. */
+        hashmap_remove_value(m->dnssd_registered_services, service->id, service);
+        service->manager = NULL;
 
-        /* This drops the service from the manager's hashmap, hence the subsequent refresh will not simply
-         * add its RRs back. */
+        dnssd_registered_service_withdraw(m, service);
         dnssd_registered_service_free(service);
 
         manager_refresh_rrs(m);
@@ -392,15 +435,34 @@ int dnssd_reload(Manager *m) {
 
         /* Drops the services loaded from .dnssd files, and loads the files again. */
 
+        /* Allocate the array in advance, so that no service is lost on allocation failure after it is taken
+         * out of the hashmap. */
+        _cleanup_free_ DnssdRegisteredService **old =
+                new0(DnssdRegisteredService*, hashmap_size(m->dnssd_registered_services));
+        if (!old)
+                return log_oom();
+
+        size_t n_old = 0;
         DnssdRegisteredService *s;
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
                 if (s->config_source != RESOLVE_CONFIG_SOURCE_FILE)
                         continue;
 
-                dnssd_registered_service_free(s);
+                hashmap_remove_value(m->dnssd_registered_services, s->id, s);
+                s->manager = NULL;
+                old[n_old++] = s;
         }
 
         (void) dnssd_load(m);
+
+        /* Withdraw the old services after the files are loaded again, so that goodbye messages are sent
+         * only for the RRs that are not provided by the new services anymore. */
+        FOREACH_ARRAY(i, old, n_old) {
+                dnssd_registered_service_withdraw(m, *i);
+                dnssd_registered_service_free(*i);
+        }
+
+        manager_refresh_rrs(m);
 
         return 0;
 }
