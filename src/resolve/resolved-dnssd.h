@@ -25,6 +25,8 @@ typedef struct DnssdRegisteredService {
         char *path;
         char *id;
         char *name_template;
+        /* Set on conflict. Replaces the trailing digits of the rendered template. 0 if not renamed. */
+        uint64_t name_suffix;
         char *type;
         char *subtype;
         uint16_t port;
@@ -63,6 +65,7 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_fr
 void dnssd_registered_service_unregister(DnssdRegisteredService *service);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
+void dnssd_registered_service_next_name(DnssdRegisteredService *s);
 int dnssd_load(Manager *manager);
 int dnssd_reload(Manager *m);
 bool dnssd_txt_key_is_valid(const char *key);
