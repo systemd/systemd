@@ -222,11 +222,13 @@ static int hwdb_add_property(sd_hwdb *hwdb, const struct trie_value_entry_f *ent
                         bool lower;
 
                         if (entry2->file_priority == 0)
-                                lower = entry2->filename_off < old->filename_off ||
-                                        (entry2->filename_off == old->filename_off && entry2->line_number < old->line_number);
+                                lower = le64toh(entry2->filename_off) < le64toh(old->filename_off) ||
+                                        (entry2->filename_off == old->filename_off &&
+                                         le32toh(entry2->line_number) < le32toh(old->line_number));
                         else
-                                lower = entry2->file_priority < old->file_priority ||
-                                        (entry2->file_priority == old->file_priority && entry2->line_number < old->line_number);
+                                lower = le16toh(entry2->file_priority) < le16toh(old->file_priority) ||
+                                        (entry2->file_priority == old->file_priority &&
+                                         le32toh(entry2->line_number) < le32toh(old->line_number));
                         if (lower)
                                 return 0;
                 }
