@@ -2009,6 +2009,10 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         if (!dnssd_txt_key_is_valid(key))
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' is invalid.", key);
 
+                        /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+                        if (dnssd_txt_items_contain_key(txt_data->txts, key))
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Duplicate TXT key '%s'.", key);
+
                         r = dnssd_txt_item_new_from_data(key, value, size, &i);
                         if (r < 0)
                                 return r;

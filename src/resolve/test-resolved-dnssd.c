@@ -63,6 +63,9 @@ TEST(config_parse_dnssd_txt_text) {
         test_txt_one(DNS_TXT_ITEM_TEXT, "k\xc3\xa9y=value", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_TEXT, "k\\x01y=value", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_TEXT, "k\\x7fy=value", /* expected= */ NULL);
+
+        /* Duplicate keys are ignored. Keys are case-insensitive. */
+        test_txt_one(DNS_TXT_ITEM_TEXT, "a A=1 a= b ab=2 B=3", STRV_MAKE("a", "b", "ab=2"));
         test_txt_one(DNS_TXT_ITEM_TEXT, "a =value k\xc3\xa9y=value b", STRV_MAKE("a", "b"));
 
         /* Invalid syntax makes the whole line ignored. */
@@ -82,6 +85,7 @@ TEST(config_parse_dnssd_txt_data) {
         test_txt_one(DNS_TXT_ITEM_DATA, "=dmFsdWU=", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "k\xc3\xa9y=dmFsdWU=", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "key=!!!", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_DATA, "a=MQ== A b=", STRV_MAKE("a=1", "b="));
         test_txt_one(DNS_TXT_ITEM_DATA, "a k\xc3\xa9y=dmFsdWU= key=!!! b", STRV_MAKE("a", "b"));
 
         /* Invalid syntax makes the whole line ignored. */
