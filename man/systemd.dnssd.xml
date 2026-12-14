@@ -113,6 +113,11 @@
           <listitem>
             <para>A type of the network service as defined in the section 4.1.2 of <ulink
             url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g. <literal>_http._tcp</literal>.
+            The service name, i.e. the first label without the leading underscore, must be a valid service name
+            as defined in the section 5.1 of <ulink url="https://tools.ietf.org/html/rfc6335">RFC 6335</ulink>:
+            at most 15 characters long, consisting of US-ASCII letters, digits, and hyphens, containing at
+            least one letter, not beginning or ending with a hyphen, and not containing consecutive hyphens.
+            The second label must be either <literal>_tcp</literal> or <literal>_udp</literal>.
             </para>
 
           <xi:include href="version-info.xml" xpointer="v236"/>
