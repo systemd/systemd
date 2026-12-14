@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/vfs.h>
 
+#include "sd-device.h"
 #include "sd-json.h"
 
 #include "alloc-util.h"
@@ -10,6 +11,7 @@
 #include "btrfs-util.h"
 #include "build.h"
 #include "cryptsetup-util.h"
+#include "device-private.h"
 #include "device-util.h"
 #include "devnum-util.h"
 #include "dissect-image.h"
@@ -36,10 +38,13 @@ COMMAND(
 
 #if HAVE_LIBCRYPTSETUP
 static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_devno) {
-        _cleanup_free_ char *devpath = NULL, *main_devpath = NULL;
+        _cleanup_(sd_device_unrefp) sd_device *dev = NULL;
+        _cleanup_free_ char *main_devpath = NULL;
         _cleanup_(crypt_freep) struct crypt_device *cd = NULL;
         _cleanup_close_ int main_devfd = -EBADF;
-        uint64_t size;
+        uint64_t size, backing_size, data_offset, new_size;
+        const char *devpath;
+        int sector_size;
         int r;
 
         r = dlopen_cryptsetup(LOG_WARNING);
@@ -58,10 +63,19 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
 
         log_debug("%s is %"PRIu64" bytes", main_devpath, size);
 
-        r = devname_from_devnum(S_IFBLK, devno, &devpath);
+        r = sd_device_new_from_devnum(&dev, 'b', devno);
         if (r < 0)
-                return log_error_errno(r, "Failed to get devpath of " DEVNUM_FORMAT_STR ": %m",
+                return log_error_errno(r, "Failed to get device for block device " DEVNUM_FORMAT_STR ": %m",
                                        DEVNUM_FORMAT_VAL(devno));
+
+        r = sd_device_get_devname(dev, &devpath);
+        if (r < 0)
+                return log_device_error_errno(dev, r, "Failed to get device node of block device: %m");
+
+        /* sysfs reports this in 512 byte sectors, even on 4K sector block devices */
+        r = device_get_sysattr_u64(dev, "size", &backing_size);
+        if (r < 0)
+                return log_device_error_errno(dev, r, "Failed to query size of \"%s\": %m", devpath);
 
         r = sym_crypt_init(&cd, devpath);
         if (r < 0)
@@ -73,10 +87,30 @@ static int resize_crypt_luks_device(dev_t devno, const char *fstype, dev_t main_
         if (r < 0)
                 return log_debug_errno(r, "Failed to load LUKS metadata for %s: %m", devpath);
 
+        /* With a size of 0, crypt_resize() uses all of the backing device, and refuses if that isn't a
+         * multiple of the encryption sector size. So round down ourselves. backing_size, data_offset and
+         * new_size are in 512 byte sectors. */
+        data_offset = sym_crypt_get_data_offset(cd);
+        if (backing_size <= data_offset)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "%s is smaller than its LUKS data offset.", devpath);
+        sector_size = sym_crypt_get_sector_size(cd);
+        if (sector_size < 512 || sector_size % 512 != 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "%s has invalid encryption sector size %i.", devpath, sector_size);
+        new_size = backing_size - data_offset;
+        new_size -= new_size % (sector_size / 512);
+
+        /* Common case on most boots: crypt_resize() fails with EPERM if the volume key is
+         * in the kernel keyring (default for LUKS2), as in our context we did not load the key. Avoid
+         * that noise; see https://github.com/systemd/systemd/issues/30270 */
+        if (size / 512 >= new_size) {
+                log_debug("%s already has the maximum size for %s, not resizing it.", main_devpath, devpath);
+                return 0;
+        }
+
         if (arg_dry_run)
                 return 0;
 
-        r = sym_crypt_resize(cd, main_devpath, /* new_size= */ 0);
+        r = sym_crypt_resize(cd, main_devpath, new_size);
         if (r < 0)
                 return log_error_errno(r, "crypt_resize() of %s failed: %m", devpath);
 
