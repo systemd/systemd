@@ -920,6 +920,7 @@ Manager* manager_free(Manager *m) {
         free(m->mdns_hostname);
 
         hashmap_free(m->dnssd_registered_services);
+        hashmap_free(m->dnssd_masked_services);
 
         dns_trust_anchor_flush(&m->trust_anchor);
         manager_etc_hosts_flush(m);

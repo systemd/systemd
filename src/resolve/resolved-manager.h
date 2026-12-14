@@ -93,6 +93,9 @@ typedef struct Manager {
 
         /* DNS-SD */
         Hashmap *dnssd_registered_services;
+        /* DNS-SD services loaded from .dnssd files but unregistered at runtime, keyed by their IDs. Such
+         * files are not loaded as long as the client that unregistered the service is connected. */
+        Hashmap *dnssd_masked_services;
 
         /* dbus */
         sd_bus *bus;

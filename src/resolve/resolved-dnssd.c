@@ -97,6 +97,27 @@ DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
         DnssdRegisteredService,
         dnssd_registered_service_free);
 
+DnssdMaskedService* dnssd_masked_service_free(DnssdMaskedService *mask) {
+        if (!mask)
+                return NULL;
+
+        if (mask->manager)
+                hashmap_remove_value(mask->manager->dnssd_masked_services, mask->id, mask);
+
+        sd_bus_track_unref(mask->bus_track);
+        free(mask->id);
+
+        return mfree(mask);
+}
+
+DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
+        dnssd_masked_service_hash_ops,
+        char,
+        string_hash_func,
+        string_compare_func,
+        DnssdMaskedService,
+        dnssd_masked_service_free);
+
 static bool dnssd_registered_services_provide_rr(Manager *m, DnsResourceRecord *rr) {
         assert(m);
         assert(rr);
@@ -243,16 +264,23 @@ void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *servi
                 }
 }
 
-void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
+void dnssd_registered_service_unregister(DnssdRegisteredService *service, bool restore_file) {
         Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
 
         /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
-         * zones, and drops it from the manager. Note that this also frees the passed object. */
+         * zones, and drops it from the manager. If restore_file is true and the service replaced or hides a
+         * service loaded from a .dnssd file, the file is loaded again. Note that this also frees the passed
+         * object. */
 
         /* Drop the service from the manager first, hence its RRs are not considered to be still provided,
          * and the subsequent refresh will not simply add its RRs back. */
         hashmap_remove_value(m->dnssd_registered_services, service->id, service);
         service->manager = NULL;
+
+        /* Load the file before withdrawing the service, so that goodbye messages are sent only for the
+         * records not provided by the restored service. */
+        if (restore_file && service->shadows_file)
+                (void) dnssd_load_one(m, service->id);
 
         dnssd_registered_service_withdraw(m, service);
         dnssd_registered_service_free(service);
@@ -324,6 +352,19 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
         r = dnssd_id_from_path(path, &service->id);
         if (r < 0)
                 return log_warning_errno(r, "Failed to extract DNS-SD service id from '%s', ignoring: %m", path);
+
+        /* Services registered or unregistered at runtime take precedence over .dnssd files. */
+        if (hashmap_contains(manager->dnssd_masked_services, service->id)) {
+                log_debug("DNS-SD service '%s' was unregistered at runtime, ignoring %s.", service->id, path);
+                return 0;
+        }
+
+        DnssdRegisteredService *existing = hashmap_get(manager->dnssd_registered_services, service->id);
+        if (existing && existing->config_source != RESOLVE_CONFIG_SOURCE_FILE) {
+                log_debug("DNS-SD service '%s' is registered at runtime, ignoring %s.", service->id, path);
+                existing->shadows_file = true;
+                return 0;
+        }
 
         dropin_dirname = strjoin(service->id, ".dnssd.d");
         if (!dropin_dirname)
@@ -501,6 +542,35 @@ int dnssd_load(Manager *manager) {
 
         STRV_FOREACH_BACKWARDS(f, files)
                 (void) dnssd_registered_service_load(manager, *f);
+
+        return 0;
+}
+
+int dnssd_load_one(Manager *m, const char *id) {
+        int r;
+
+        assert(m);
+        assert(id);
+
+        /* Loads the .dnssd file of the service with the specified ID, if any. */
+
+        if (m->mdns_support != RESOLVE_SUPPORT_YES)
+                return 0;
+
+        _cleanup_strv_free_ char **files = NULL;
+        r = conf_files_list_strv(&files, ".dnssd", /* root= */ NULL, CONF_FILES_WARN, DNSSD_SERVICE_DIRS);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enumerate .dnssd files: %m");
+
+        STRV_FOREACH(f, files) {
+                _cleanup_free_ char *i = NULL;
+
+                if (dnssd_id_from_path(*f, &i) < 0)
+                        continue;
+
+                if (streq(i, id))
+                        return dnssd_registered_service_load(m, *f);
+        }
 
         return 0;
 }
