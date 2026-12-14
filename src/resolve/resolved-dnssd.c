@@ -450,6 +450,21 @@ bool dnssd_txt_key_is_valid(const char *key) {
         return true;
 }
 
+bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
+        assert(key);
+
+        /* Keys are case-insensitive (RFC 6763 section 6.4). */
+
+        size_t n = strlen(key);
+        LIST_FOREACH(items, i, items)
+                if (i->length >= n &&
+                    ascii_strcasecmp_n((const char*) i->data, key, n) == 0 &&
+                    (i->length == n || i->data[n] == '='))
+                        return true;
+
+        return false;
+}
+
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
         return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
@@ -700,6 +715,12 @@ int config_parse_dnssd_txt(
 
                 if (!dnssd_txt_key_is_valid(key)) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
+                        continue;
+                }
+
+                /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+                if (dnssd_txt_items_contain_key(txt_data->txts, key)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Duplicate key, ignoring: %s", key);
                         continue;
                 }
 
