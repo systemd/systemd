@@ -1,5 +1,17 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Feature Removals and Incompatible Changes:
+
+        * A DNS-SD service registered via systemd-resolved's D-Bus method
+          RegisterService() can now be unregistered without authentication
+          only via the bus connection that registered it. Previously, any
+          client running as the same user as the one that registered the
+          service could unregister it without authentication. Authorization
+          for the org.freedesktop.resolve1.register-service polkit action now
+          implies org.freedesktop.resolve1.unregister-service.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
