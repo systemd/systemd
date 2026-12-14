@@ -313,39 +313,8 @@ JournalFile* journal_file_close(JournalFile *f) {
         return mfree(f);
 }
 
-static bool keyed_hash_requested(void) {
-        static thread_local int cached = -1;
-        int r;
-
-        if (cached < 0) {
-                r = secure_getenv_bool("SYSTEMD_JOURNAL_KEYED_HASH");
-                if (r < 0) {
-                        if (r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_JOURNAL_KEYED_HASH environment variable, ignoring: %m");
-                        cached = true;
-                } else
-                        cached = r;
-        }
-
-        return cached;
-}
-
-static bool compact_mode_requested(void) {
-        static thread_local int cached = -1;
-        int r;
-
-        if (cached < 0) {
-                r = secure_getenv_bool("SYSTEMD_JOURNAL_COMPACT");
-                if (r < 0) {
-                        if (r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_JOURNAL_COMPACT environment variable, ignoring: %m");
-                        cached = true;
-                } else
-                        cached = r;
-        }
-
-        return cached;
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(keyed_hash_requested, "SYSTEMD_JOURNAL_KEYED_HASH", true);
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(compact_mode_requested, "SYSTEMD_JOURNAL_COMPACT", true);
 
 #if HAVE_COMPRESSION
 static Compression getenv_compression(void) {

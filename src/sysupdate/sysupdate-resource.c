@@ -597,19 +597,7 @@ static int download_manifest(
         return 0;
 }
 
-static bool verify_freshness(void) {
-        static int cache = -1;
-        int r;
-
-        if (cache >= 0)
-                return cache;
-
-        r = secure_getenv_bool("SYSTEMD_SYSUPDATE_VERIFY_FRESHNESS");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_SYSUPDATE_VERIFY_FRESHNESS, ignoring: %m");
-
-        return (cache = r != 0);
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(verify_freshness, "SYSTEMD_SYSUPDATE_VERIFY_FRESHNESS", true);
 
 static int sha256sums_process_magic_file(
                 size_t line_nr,
