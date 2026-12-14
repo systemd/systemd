@@ -679,6 +679,7 @@ int config_parse_dnssd_txt(
         if (!txt_data)
                 return log_oom();
 
+        size_t txt_size = 0;
         for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL, *key = NULL, *value = NULL;
                 _cleanup_free_ void *decoded = NULL;
@@ -749,6 +750,17 @@ int config_parse_dnssd_txt(
 
                 LIST_INSERT_AFTER(items, txt_data->txts, last, i);
                 last = i;
+
+                /* Refuse a too large record as soon as possible, so that the duplicate key check above does
+                 * not take quadratic time on a huge number of keys. */
+                assert(i->length <= DNS_CHARACTER_STRING_MAX);
+                txt_size += 1 + i->length; /* length octet and data */
+                if (txt_size > DNSSD_TXT_SIZE_MAX) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "TXT record is too large (maximum is %u bytes), ignoring assignment.",
+                                   DNSSD_TXT_SIZE_MAX);
+                        return 0;
+                }
         }
 
         if (txt_data->txts) {
