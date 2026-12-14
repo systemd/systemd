@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <linux/errqueue.h>
 #include <linux/if.h>
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
@@ -1775,6 +1776,59 @@ int socket_get_mtu(int fd, int af, size_t *ret) {
 
         *ret = (size_t) mtu;
         return 0;
+}
+
+int socket_dequeue_error(int fd, int *ret_error) {
+        /* The extended error is followed by the address of the offender. If enabled on the socket, the
+         * kernel puts further control messages ahead of the extended error, hence leave room for those too:
+         * the packet info (IP_PKTINFO/IPV6_RECVPKTINFO), and the int-sized fragment size
+         * (IP_RECVFRAGSIZE/IPV6_RECVFRAGSIZE), TTL/hop limit (IP_RECVTTL/IPV6_RECVHOPLIMIT), TOS/traffic
+         * class (IP_RECVTOS/IPV6_RECVTCLASS) and one more for good measure. */
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct sock_extended_err) + sizeof(struct sockaddr_in6)) +
+                         CMSG_SPACE(MAXSIZE(struct in_pktinfo, struct in6_pktinfo)) +
+                         4 * CMSG_SPACE(sizeof(int))) control;
+        struct msghdr mh = {
+                .msg_control = &control,
+                .msg_controllen = sizeof(control),
+        };
+        struct cmsghdr *cmsg;
+        int error = 0;
+
+        assert(fd >= 0);
+
+        /* Dequeues one entry from the error queue of a socket, i.e. one of the ICMP or local errors
+         * reported to sockets with IP_RECVERR/IPV6_RECVERR enabled. As long as that queue is non-empty the
+         * socket is signalled with EPOLLERR, even after the pending socket error was read. Returns 0 if the
+         * queue is empty, > 0 if an entry was dequeued. In the latter case the errno carried by the entry is
+         * returned in *ret_error as negative errno, or 0 if there was none. We are not interested in the
+         * payload, hence let the kernel truncate it, the entry is dropped from the queue either way. Since
+         * the extended error comes last, truncated control data means we lost it, which is reported as
+         * -ECHRNG (like recvmsg_safe() does), as the entry is gone then too. */
+
+        if (recvmsg(fd, &mh, MSG_ERRQUEUE|MSG_DONTWAIT|MSG_CMSG_CLOEXEC) < 0) {
+                if (errno != EAGAIN)
+                        return -errno;
+
+                if (ret_error)
+                        *ret_error = 0;
+                return 0;
+        }
+        if (FLAGS_SET(mh.msg_flags, MSG_CTRUNC))
+                return -ECHRNG;
+
+        CMSG_FOREACH(cmsg, &mh)
+                if (((cmsg->cmsg_level == IPPROTO_IP && cmsg->cmsg_type == IP_RECVERR) ||
+                     (cmsg->cmsg_level == IPPROTO_IPV6 && cmsg->cmsg_type == IPV6_RECVERR)) &&
+                    cmsg->cmsg_len >= CMSG_LEN(sizeof(struct sock_extended_err))) {
+                        /* The kernel reports a positive errno in ee_errno (like SO_ERROR does), turn it
+                         * into a negative one, as everywhere else in our codebase. */
+                        error = -(int) CMSG_TYPED_DATA(cmsg, struct sock_extended_err)->ee_errno;
+                        break;
+                }
+
+        if (ret_error)
+                *ret_error = error;
+        return 1;
 }
 
 static int connect_unix_path_simple(int fd, const char *path) {
