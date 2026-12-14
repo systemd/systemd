@@ -56,7 +56,6 @@ typedef struct DnssdRegisteredService {
         ResolveConfigSource config_source;
 
         bool withdrawn:1;
-        uid_t originator;
 } DnssdRegisteredService;
 
 extern const struct hash_ops dnssd_registered_service_hash_ops;
