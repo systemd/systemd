@@ -15,8 +15,10 @@
 #include "hashmap.h"
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
+#include "rm-rf.h"
 #include "set.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 TEST(basic) {
         struct in_addr address_lo = {
@@ -652,6 +654,65 @@ TEST(sd_dhcp_server_set_domain_name) {
 
         /* Test single-label domain */
         ASSERT_OK_POSITIVE(sd_dhcp_server_set_domain_name(server, "local"));
+}
+
+/* Put a dynamic lease for 10.0.<subnet>.<i> into the server. */
+static void put_lease(sd_dhcp_server *server, uint8_t subnet, uint8_t i) {
+        _cleanup_(sd_dhcp_server_lease_unrefp) sd_dhcp_server_lease *lease = NULL;
+
+        ASSERT_NOT_NULL(lease = new(sd_dhcp_server_lease, 1));
+        *lease = (sd_dhcp_server_lease) {
+                .n_ref = 1,
+                .address = htobe32(UINT32_C(10) << 24 | (uint32_t) subnet << 8 | i),
+                .hw_addr.length = ETH_ALEN,
+                .hw_addr.bytes = { 3, 3, 3, 3, 3, i, },
+                .expiration = usec_add(now(CLOCK_BOOTTIME), USEC_PER_DAY),
+                .htype = ARPHRD_ETHER,
+                .client_id.size = 2,
+        };
+        lease->client_id.raw[0] = 2;
+        lease->client_id.raw[1] = i;
+
+        ASSERT_OK(dhcp_server_put_lease(server, lease, /* is_static= */ false));
+        TAKE_PTR(lease);
+}
+
+/* A server for 10.0.<subnet>.1/24 with the leases file in dir_fd, handing out .10 to .19. */
+static sd_dhcp_server* server_new_for_subnet(sd_event *event, int dir_fd, uint8_t subnet) {
+        struct in_addr address = { .s_addr = htobe32(UINT32_C(10) << 24 | (uint32_t) subnet << 8 | 1) };
+        sd_dhcp_server *server;
+
+        ASSERT_OK(sd_dhcp_server_new(&server, 1));
+        ASSERT_OK(sd_dhcp_server_attach_event(server, event, SD_EVENT_PRIORITY_NORMAL));
+        ASSERT_OK(sd_dhcp_server_set_lease_file(server, dir_fd, "leases"));
+        ASSERT_OK(sd_dhcp_server_configure_pool(server, &address, 24, /* offset= */ 10, /* size= */ 10));
+
+        return server;
+}
+
+/* Saved leases are taken back only while they are in the server's subnet: a server that moved to another
+ * subnet leaves the old ones behind. Within the subnet, a lease outside the pool, such as the one of a
+ * client with a static lease, is taken back too. */
+TEST(dhcp_server_load_leases_outside_subnet) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_close_ int dir_fd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &tmpdir));
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_(sd_dhcp_server_unrefp) sd_dhcp_server *saved = NULL, *same = NULL, *moved = NULL;
+
+        ASSERT_OK(sd_event_new(&event));
+
+        saved = server_new_for_subnet(event, dir_fd, 1);
+        put_lease(saved, 1, 2);
+        put_lease(saved, 1, 12);
+        ASSERT_OK(dhcp_server_save_leases(saved));
+
+        same = server_new_for_subnet(event, dir_fd, 1);
+        ASSERT_OK(dhcp_server_load_leases(same));
+        ASSERT_EQ(hashmap_size(same->bound_leases_by_address), 2u);
+
+        moved = server_new_for_subnet(event, dir_fd, 2);
+        ASSERT_OK(dhcp_server_load_leases(moved));
+        ASSERT_TRUE(hashmap_isempty(moved->bound_leases_by_address));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
