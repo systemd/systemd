@@ -258,6 +258,11 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                 return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
                                          "%s: Service type is not specified, ignoring file.", path);
 
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service port is not specified, ignoring file.", path);
+
         if (!service->txt_data_items) {
                 txt_data = new0(DnssdTxtData, 1);
                 if (!txt_data)
