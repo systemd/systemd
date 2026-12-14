@@ -1935,10 +1935,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (service->port == 0)
                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service port must not be zero.");
 
-        s = hashmap_get(m->dnssd_registered_services, id);
-        if (s)
-                return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", id);
-
         service->id = strdup(id);
         if (!service->id)
                 return log_oom();
@@ -2079,11 +2075,14 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r == 0)
                 return 1; /* Polkit will call us back */
 
-        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
-                return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
-                                         "Too many DNS-SD services (maximum is %" PRIu64 ").", dnssd_services_max());
-
         service->manager = m;
+
+        /* If the service replaces one renamed on conflict, and the name is unchanged, keep the new name.
+         * Otherwise, the service would probe the name it lost again, and would be renamed to yet another
+         * name. */
+        s = hashmap_get(m->dnssd_registered_services, service->id);
+        if (s && s->name_suffix > 0 && streq(s->name_template, service->name_template))
+                service->name_suffix = s->name_suffix;
 
         /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
          * rendered. */
@@ -2092,13 +2091,8 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
                                                service->id);
 
-        /* Then, attach the service to the manager. */
-        r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
-        if (r < 0)
-                return r;
-
         /* Then, attach the bus track to the service. As dnssd_registered_service_on_bus_track() requires
-         * service->manager is set, this must be done after attaching to the manager in the above. */
+         * service->manager is set, this must be done after setting it in the above. */
         r = sd_bus_track_new(sd_bus_message_get_bus(message), &bus_track, dnssd_registered_service_on_bus_track, service);
         if (r < 0)
                 return r;
@@ -2111,7 +2105,32 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
          * bus, hence keep the bus track object pinned for the lifetime of the service. */
         service->bus_track = TAKE_PTR(bus_track);
 
+        /* Finally, attach the service to the manager. If a service with the same ID exists, e.g. loaded
+         * from a .dnssd file or registered by another client, replace it. */
+        s = hashmap_get(m->dnssd_registered_services, service->id);
+        if (s) {
+                r = hashmap_replace(m->dnssd_registered_services, service->id, service);
+                if (r < 0)
+                        return r;
+
+                s->manager = NULL;
+        } else {
+                if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                                 "Too many DNS-SD services (maximum is %" PRIu64 ").", dnssd_services_max());
+
+                r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
+                if (r < 0)
+                        return r;
+        }
+
         TAKE_PTR(service);
+
+        if (s) {
+                /* Send goodbye messages for the records of the old service not provided by the new one. */
+                dnssd_registered_service_withdraw(m, s);
+                dnssd_registered_service_free(s);
+        }
 
         manager_refresh_rrs(m);
 

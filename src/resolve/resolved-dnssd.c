@@ -211,7 +211,7 @@ static int dnssd_registered_service_make_goodbye(
         return 0;
 }
 
-static void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *service) {
+void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *service) {
         Link *l;
         int r;
 

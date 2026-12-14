@@ -12,6 +12,11 @@ CHANGES WITH 264 in spe:
           for the org.freedesktop.resolve1.register-service polkit action now
           implies org.freedesktop.resolve1.unregister-service.
 
+        * systemd-resolved's D-Bus method RegisterService() now replaces an
+          existing DNS-SD service with the same identifier, either loaded from
+          a *.dnssd file or registered by another client. Previously, the call
+          failed with org.freedesktop.resolve1.DnssdServiceExists.
+
         * systemd-resolved now validates DNS-SD services more strictly, as
           defined in RFC 6763 and RFC 6335, both for *.dnssd files and for the
           D-Bus method RegisterService(). Services with port 0 are refused,
