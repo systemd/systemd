@@ -145,16 +145,14 @@ static int dnssd_registered_service_make_goodbye(
         return 0;
 }
 
-void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
+static void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *service) {
         Link *l;
         int r;
 
+        assert(m);
         assert(service);
 
-        Manager *m = ASSERT_PTR(service->manager);
-
-        /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
-         * zones, and drops it from the manager. Note that this also frees the passed object. */
+        /* Sends goodbye messages for the service, and removes its RRs from all mDNS zones. */
 
         HASHMAP_FOREACH(l, m->links)
                 FOREACH_ELEMENT(scope, ((DnsScope*[]) { l->mdns_ipv4_scope, l->mdns_ipv6_scope })) {
@@ -175,6 +173,15 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
                         LIST_FOREACH(items, txt_data, service->txt_data_items)
                                 dns_zone_remove_rr(&(*scope)->zone, txt_data->rr);
                 }
+}
+
+void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
+        Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
+
+        /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
+         * zones, and drops it from the manager. Note that this also frees the passed object. */
+
+        dnssd_registered_service_withdraw(m, service);
 
         /* This drops the service from the manager's hashmap, hence the subsequent refresh will not simply
          * add its RRs back. */
