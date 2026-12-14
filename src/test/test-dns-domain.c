@@ -571,6 +571,9 @@ TEST(dns_srv_type_is_valid) {
         assert_se(dns_srv_type_is_valid("_w._udp"));
         assert_se(dns_srv_type_is_valid("_a800._tcp"));
         assert_se(dns_srv_type_is_valid("_a-800._tcp"));
+        assert_se(dns_srv_type_is_valid("_9pfs._tcp"));
+        assert_se(dns_srv_type_is_valid("_800a._tcp"));
+        assert_se(dns_srv_type_is_valid("_9-pfs._tcp"));
 
         assert_se(!dns_srv_type_is_valid(NULL));
         assert_se(!dns_srv_type_is_valid(""));
@@ -584,6 +587,13 @@ TEST(dns_srv_type_is_valid) {
         assert_se(!dns_srv_type_is_valid("_800._tcp"));
         assert_se(!dns_srv_type_is_valid("_-800._tcp"));
         assert_se(!dns_srv_type_is_valid("_-foo._tcp"));
+        assert_se(!dns_srv_type_is_valid("_-9pfs._tcp"));
+        assert_se(!dns_srv_type_is_valid("_-._tcp"));
+        assert_se(!dns_srv_type_is_valid("_0._tcp"));
+        assert_se(!dns_srv_type_is_valid("_12345._udp"));
+        assert_se(!dns_srv_type_is_valid("_1-2._udp"));
+        assert_se(!dns_srv_type_is_valid("_foo-._tcp"));
+        assert_se(!dns_srv_type_is_valid("_foo--bar._tcp"));
         assert_se(!dns_srv_type_is_valid("_piep._foo._udp"));
 }
 
@@ -593,6 +603,9 @@ TEST(dnssd_srv_type_is_valid) {
         assert_se(dnssd_srv_type_is_valid("_w._udp"));
         assert_se(dnssd_srv_type_is_valid("_a800._tcp"));
         assert_se(dnssd_srv_type_is_valid("_a-800._tcp"));
+        assert_se(dnssd_srv_type_is_valid("_9pfs._tcp"));
+        assert_se(dnssd_srv_type_is_valid("_800a._tcp"));
+        assert_se(dnssd_srv_type_is_valid("_9-pfs._tcp"));
 
         assert_se(!dnssd_srv_type_is_valid(NULL));
         assert_se(!dnssd_srv_type_is_valid(""));
@@ -606,9 +619,17 @@ TEST(dnssd_srv_type_is_valid) {
         assert_se(!dnssd_srv_type_is_valid("_800._tcp"));
         assert_se(!dnssd_srv_type_is_valid("_-800._tcp"));
         assert_se(!dnssd_srv_type_is_valid("_-foo._tcp"));
+        assert_se(!dnssd_srv_type_is_valid("_-9pfs._tcp"));
+        assert_se(!dnssd_srv_type_is_valid("_-._tcp"));
+        assert_se(!dnssd_srv_type_is_valid("_0._tcp"));
+        assert_se(!dnssd_srv_type_is_valid("_12345._udp"));
+        assert_se(!dnssd_srv_type_is_valid("_1-2._udp"));
+        assert_se(!dnssd_srv_type_is_valid("_foo-._tcp"));
+        assert_se(!dnssd_srv_type_is_valid("_foo--bar._tcp"));
         assert_se(!dnssd_srv_type_is_valid("_piep._foo._udp"));
         assert_se(!dnssd_srv_type_is_valid("_foo._unknown"));
 }
+
 
 static void test_dns_service_join_one(const char *a, const char *b, const char *c, int r, const char *d) {
         _cleanup_free_ char *x = NULL, *y = NULL, *z = NULL, *t = NULL;
@@ -670,7 +691,7 @@ TEST(dns_service_split) {
         test_dns_service_split_one("_foo._bar", NULL, "_foo._bar", ".", 0);
         test_dns_service_split_one("_meh._foo._bar", "_meh", "_foo._bar", ".", 0);
         test_dns_service_split_one("Wuff\\032Wuff._foo._bar.waldo.com", "Wuff Wuff", "_foo._bar", "waldo.com", 0);
-        test_dns_service_split_one("_Q._Q-------------------------------------------------------------", NULL, "_Q._Q-------------------------------------------------------------", ".", 0);
+        test_dns_service_split_one("_Q._Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-QQ", NULL, "_Q._Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-Q-QQ", ".", 0);
 }
 
 static void test_dns_name_change_suffix_one(const char *name, const char *old_suffix, const char *new_suffix, int r, const char *result) {

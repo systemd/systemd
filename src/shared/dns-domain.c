@@ -896,6 +896,8 @@ int dns_name_from_wire_format(const uint8_t **data, size_t *len, char **ret) {
 }
 
 static bool srv_type_label_is_valid(const char *label, size_t n) {
+        bool has_letter = false;
+
         assert(label);
 
         if (n < 2) /* Label needs to be at least 2 chars long */
@@ -904,18 +906,23 @@ static bool srv_type_label_is_valid(const char *label, size_t n) {
         if (label[0] != '_') /* First label char needs to be underscore */
                 return false;
 
-        /* Second char must be a letter */
-        if (!ascii_isalpha(label[1]))
+        /* RFC 6335 section 5.1: must not begin or end with a hyphen. */
+        if (label[1] == '-' || label[n - 1] == '-')
                 return false;
 
-        /* Third and further chars must be alphanumeric or a hyphen */
-        for (size_t k = 2; k < n; k++)
-                if (!ascii_isalpha(label[k]) &&
-                    !ascii_isdigit(label[k]) &&
-                    label[k] != '-')
+        /* Further chars must be alphanumeric or a hyphen, hyphens must not be adjacent, and at least one
+         * letter is required. */
+        for (size_t k = 1; k < n; k++) {
+                if (ascii_isalpha(label[k]))
+                        has_letter = true;
+                else if (label[k] == '-') {
+                        if (label[k - 1] == '-')
+                                return false;
+                } else if (!ascii_isdigit(label[k]))
                         return false;
+        }
 
-        return true;
+        return has_letter;
 }
 
 bool dns_srv_type_is_valid(const char *name) {
