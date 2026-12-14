@@ -2214,6 +2214,11 @@ _public_ int sd_bus_send(sd_bus *bus, sd_bus_message *_m, uint64_t *ret_cookie) 
         if (m->dont_send)
                 goto finish;
 
+        /* Only the sealed, remarshalled message includes all header fields and their final padding so check
+         * agains the max message size here. */
+        if (BUS_MESSAGE_SIZE(m) >= BUS_MESSAGE_SIZE_MAX)
+                return -ENOBUFS;
+
         if (IN_SET(bus->state, BUS_RUNNING, BUS_HELLO) && bus->wqueue_size <= 0) {
                 size_t idx = 0;
 
@@ -3048,6 +3053,10 @@ static int process_message(sd_bus *bus, sd_bus_message *m) {
                 goto finish;
 
         r = bus_process_object(bus, m);
+        /* Built-in object methods such as GetAll() may have assembled an oversized reply. Report the
+         * limit to the caller unless the write queue itself is full and cannot take even an error reply. */
+        if (r == -ENOBUFS && bus->wqueue_size < BUS_WQUEUE_MAX)
+                r = bus_maybe_reply_error(m, r, /* e= */ NULL);
 
 finish:
         bus->current_message = NULL;
