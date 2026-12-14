@@ -1939,7 +1939,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!filename_part_is_valid(id))
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service identifier '%s' is invalid", id);
 
-        if (!dnssd_srv_type_is_valid(type))
+        if (!dnssd_srv_type_is_valid_full(type, /* strict= */ true))
                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service type '%s' is invalid", type);
 
         s = hashmap_get(m->dnssd_registered_services, id);
