@@ -6,501 +6,6 @@
 #
 # With various additions from other sources
 
-acpi:3GVR*:
- ID_VENDOR_FROM_DATABASE=VR Technology Holdings Limited
-
-acpi:3NOD*:
- ID_VENDOR_FROM_DATABASE=Shenzhen three Connaught Information Technology Co., Ltd. (3nod Group)
-
-acpi:AANT*:
- ID_VENDOR_FROM_DATABASE=AAEON Technology Inc.
-
-acpi:AAVA*:
- ID_VENDOR_FROM_DATABASE=Aava Mobile Oy
-
-acpi:ACPI*:
- ID_VENDOR_FROM_DATABASE=Intel Corporation
-
-acpi:AHCL*:
- ID_VENDOR_FROM_DATABASE=Advantech Co., Ltd.
-
-acpi:AMDI*:
- ID_VENDOR_FROM_DATABASE=AMD
-
-acpi:AMPC*:
- ID_VENDOR_FROM_DATABASE=Ampere Computing
-
-acpi:AMZN*:
- ID_VENDOR_FROM_DATABASE=Amazon Corporation
-
-acpi:APMC*:
- ID_VENDOR_FROM_DATABASE=Applied Micro Circuits Corporation
-
-acpi:APTA*:
- ID_VENDOR_FROM_DATABASE=Aptina Imaging Corporation
-
-acpi:AREU*:
- ID_VENDOR_FROM_DATABASE=Areus GmbH
-
-acpi:ARMH*:
- ID_VENDOR_FROM_DATABASE=ARM Ltd.
-
-acpi:ARML*:
- ID_VENDOR_FROM_DATABASE=ARM Ltd.
-
-acpi:ASEM*:
- ID_VENDOR_FROM_DATABASE=ASEM S.p.A.
-
-acpi:ASUS*:
- ID_VENDOR_FROM_DATABASE=ASUS
-
-acpi:ATML*:
- ID_VENDOR_FROM_DATABASE=Atmel
-
-acpi:AUTH*:
- ID_VENDOR_FROM_DATABASE=AuthenTec
-
-acpi:AWDZ*:
- ID_VENDOR_FROM_DATABASE=Shanghai Aiwei Electronic Technology Co., Ltd.
-
-acpi:BABA*:
- ID_VENDOR_FROM_DATABASE=Alibaba Co., Ltd.
-
-acpi:BECS*:
- ID_VENDOR_FROM_DATABASE=Beijer Electronics AB
-
-acpi:BOOT*:
- ID_VENDOR_FROM_DATABASE=Coreboot Project
-
-acpi:BOSC*:
- ID_VENDOR_FROM_DATABASE=Robert Bosch GmbH
-
-acpi:BRCM*:
- ID_VENDOR_FROM_DATABASE=Broadcom Corporation
-
-acpi:BRJX*:
- ID_VENDOR_FROM_DATABASE=Borui Semiconductor Co., Ltd.
-
-acpi:CIRQ*:
- ID_VENDOR_FROM_DATABASE=Cirque Corporation
-
-acpi:CIXH*:
- ID_VENDOR_FROM_DATABASE=Cix Technology (Shanghai) Co., Ltd.
-
-acpi:CMHR*:
- ID_VENDOR_FROM_DATABASE=COMHEAR, INC.
-
-acpi:CORE*:
- ID_VENDOR_FROM_DATABASE=CoreOS, Inc
-
-acpi:CORT*:
- ID_VENDOR_FROM_DATABASE=Coretronic Corporation
-
-acpi:CPLM*:
- ID_VENDOR_FROM_DATABASE=Capella Microsystems Inc.
-
-acpi:DBSI*:
- ID_VENDOR_FROM_DATABASE=DreamBig Semiconductor Inc.
-
-acpi:DELI*:
- ID_VENDOR_FROM_DATABASE=Deli Group Co., Ltd.
-
-acpi:DELL*:
- ID_VENDOR_FROM_DATABASE=Dell, Inc.
-
-acpi:DIOO*:
- ID_VENDOR_FROM_DATABASE=Dioo Microcircuits Co., Ltd. Jiangsu
-
-acpi:DLGS*:
- ID_VENDOR_FROM_DATABASE=Dialog Semiconductor PLC
-
-acpi:DLLK*:
- ID_VENDOR_FROM_DATABASE=Dell, Inc.
-
-acpi:DMST*:
- ID_VENDOR_FROM_DATABASE=DMIST RESEARCH LTD
-
-acpi:DNBK*:
- ID_VENDOR_FROM_DATABASE=Dynabook Inc.
-
-acpi:DSHR*:
- ID_VENDOR_FROM_DATABASE=3mdeb
-
-acpi:DSUO*:
- ID_VENDOR_FROM_DATABASE=Shenzhen DSO Microelectronics Co.,Ltd.
-
-acpi:ELAN*:
- ID_VENDOR_FROM_DATABASE=ELAN MICROELECTRONICS CORPORATION
-
-acpi:ELAS*:
- ID_VENDOR_FROM_DATABASE=Elliptic Laboratories AS
-
-acpi:ESSX*:
- ID_VENDOR_FROM_DATABASE=Everest Semiconductor Co., Ltd.
-
-acpi:ESWN*:
- ID_VENDOR_FROM_DATABASE=Beijing Eswin Computing Technology Co., Ltd.
-
-acpi:ETDS*:
- ID_VENDOR_FROM_DATABASE=EyeTech Digital Systems
-
-acpi:EXAR*:
- ID_VENDOR_FROM_DATABASE=Exar Corporation
-
-acpi:FRMW*:
- ID_VENDOR_FROM_DATABASE=Framework Computer LLC
-
-acpi:FRSC*:
- ID_VENDOR_FROM_DATABASE=Freescale, Inc
-
-acpi:FSAS*:
- ID_VENDOR_FROM_DATABASE=Fsas Technologies Inc.
-
-acpi:FTSC*:
- ID_VENDOR_FROM_DATABASE=FocalTech Systems Co., Ltd.
-
-acpi:FUJI*:
- ID_VENDOR_FROM_DATABASE=Fujitsu Limited
-
-acpi:GHIP*:
- ID_VENDOR_FROM_DATABASE=Green Hippo
-
-acpi:GHSW*:
- ID_VENDOR_FROM_DATABASE=Green Hills Software
-
-acpi:GOOG*:
- ID_VENDOR_FROM_DATABASE=Google, Inc.
-
-acpi:GOUP*:
- ID_VENDOR_FROM_DATABASE=GoUp Co.,Ltd
-
-acpi:GTCH*:
- ID_VENDOR_FROM_DATABASE=G2touch Co., LTD
-
-acpi:HIMX*:
- ID_VENDOR_FROM_DATABASE=Himax Technologies, Inc.
-
-acpi:HISI*:
- ID_VENDOR_FROM_DATABASE=HiSilicon Technologies Co., Ltd.
-
-acpi:HJMC*:
- ID_VENDOR_FROM_DATABASE=Hangzhou hj-micro Technology Co., Ltd
-
-acpi:HPIC*:
- ID_VENDOR_FROM_DATABASE=HP Inc.
-
-acpi:HPQC*:
- ID_VENDOR_FROM_DATABASE=Hewlett-Packard Company
-
-acpi:HTLM*:
- ID_VENDOR_FROM_DATABASE=HTBLuVA Mödling
-
-acpi:HWPE*:
- ID_VENDOR_FROM_DATABASE=Hewlett Packard Enterprise
-
-acpi:HXTS*:
- ID_VENDOR_FROM_DATABASE=Guizhou Huaxintong Semiconductor Technology Co., Ltd
-
-acpi:HYGO*:
- ID_VENDOR_FROM_DATABASE=CHENGDU HAIGUANG IC DESIGN CO., LTD
-
-acpi:IBMX*:
- ID_VENDOR_FROM_DATABASE=IBM
-
-acpi:IDEA*:
- ID_VENDOR_FROM_DATABASE=Lenovo Beijing Co. Ltd.
-
-acpi:IDEM*:
- ID_VENDOR_FROM_DATABASE=IDEMIA
-
-acpi:IHSE*:
- ID_VENDOR_FROM_DATABASE=IHSE GmbH
-
-acpi:ILIT*:
- ID_VENDOR_FROM_DATABASE=ILI Technology Corp
-
-acpi:IMPJ*:
- ID_VENDOR_FROM_DATABASE=Impinj
-
-acpi:INIT*:
- ID_VENDOR_FROM_DATABASE=INIT - Innovative Informatikanwendungen GmbH
-
-acpi:INSY*:
- ID_VENDOR_FROM_DATABASE=Insyde Software
-
-acpi:INTC*:
- ID_VENDOR_FROM_DATABASE=Intel Corporation
-
-acpi:INTL*:
- ID_VENDOR_FROM_DATABASE=Intel Corporation
-
-acpi:INVN*:
- ID_VENDOR_FROM_DATABASE=Invensense, Inc
-
-acpi:IP3T*:
- ID_VENDOR_FROM_DATABASE=IP3 Technology Ltd.
-
-acpi:IPHI*:
- ID_VENDOR_FROM_DATABASE=Inphi Corporation
-
-acpi:ISIC*:
- ID_VENDOR_FROM_DATABASE=Shenzhen Istaric Technology Co., Ltd.
-
-acpi:JMIC*:
- ID_VENDOR_FROM_DATABASE=Shenzhen Jaguar Microsystems Co.,Ltd.
-
-acpi:JPMC*:
- ID_VENDOR_FROM_DATABASE=JP Morgan Chase N.A.
-
-acpi:JSYS*:
- ID_VENDOR_FROM_DATABASE=Juniper Systems, Inc.
-
-acpi:JUMP*:
- ID_VENDOR_FROM_DATABASE=JUMPtec GmbH
-
-acpi:KAYA*:
- ID_VENDOR_FROM_DATABASE=KAYA N CO., LTD.
-
-acpi:KDCB*:
- ID_VENDOR_FROM_DATABASE=Shenzhen K&D Technology Co., Ltd
-
-acpi:KIOX*:
- ID_VENDOR_FROM_DATABASE=Kionix, Inc.
-
-acpi:KOMF*:
- ID_VENDOR_FROM_DATABASE=Kontron France
-
-acpi:LECA*:
- ID_VENDOR_FROM_DATABASE=Theo End (Shenzhen) Computing Technology Co., Ltd.
-
-acpi:LNRO*:
- ID_VENDOR_FROM_DATABASE=Linaro, Ltd.
-
-acpi:LNUX*:
- ID_VENDOR_FROM_DATABASE=The Linux Foundation
-
-acpi:LOON*:
- ID_VENDOR_FROM_DATABASE=Loongson Technology Corporation Limited
-
-acpi:LPRS*:
- ID_VENDOR_FROM_DATABASE=Beijing LeapRise Technology Co., Ltd.
-
-acpi:LTSC*:
- ID_VENDOR_FROM_DATABASE=Lontium Semiconductor Corporation
-
-acpi:MCHP*:
- ID_VENDOR_FROM_DATABASE=Microchip Technology Inc
-
-acpi:MCRY*:
- ID_VENDOR_FROM_DATABASE=Micro Crystal AG
-
-acpi:MEIK*:
- ID_VENDOR_FROM_DATABASE=Meiko Electronics Co.,Ltd.
-
-acpi:MIPI*:
- ID_VENDOR_FROM_DATABASE=MIPI Alliance
-
-acpi:MITH*:
- ID_VENDOR_FROM_DATABASE=Mesiontech
-
-acpi:MPTR*:
- ID_VENDOR_FROM_DATABASE=Megapolis-Telecom Region LLC
-
-acpi:MRVL*:
- ID_VENDOR_FROM_DATABASE=Marvell Technology Group Ltd.
-
-acpi:MSAY*:
- ID_VENDOR_FROM_DATABASE=Microsoft Corporation
-
-acpi:MSFT*:
- ID_VENDOR_FROM_DATABASE=Microsoft Corporation
-
-acpi:MSHW*:
- ID_VENDOR_FROM_DATABASE=Microsoft Corporation
-
-acpi:MXIM*:
- ID_VENDOR_FROM_DATABASE=Maxim Integrated
-
-acpi:NAIM*:
- ID_VENDOR_FROM_DATABASE=Vervent Audio Group
-
-acpi:NDTL*:
- ID_VENDOR_FROM_DATABASE=Shenzhen New Degree Technology Co.,Ltd
-
-acpi:NOLO*:
- ID_VENDOR_FROM_DATABASE=NOLO Co., Ltd.
-
-acpi:NVDA*:
- ID_VENDOR_FROM_DATABASE=Nvidia
-
-acpi:NVTN*:
- ID_VENDOR_FROM_DATABASE=Nuvoton Technology Corporation
-
-acpi:NXGO*:
- ID_VENDOR_FROM_DATABASE=Nexstgo Company Limited
-
-acpi:NXHP*:
- ID_VENDOR_FROM_DATABASE=Nexthop Systems Inc.
-
-acpi:OBDA*:
- ID_VENDOR_FROM_DATABASE=REALTEK Semiconductor Corp.
-
-acpi:OMPS*:
- ID_VENDOR_FROM_DATABASE=OmniPreSense
-
-acpi:OVTI*:
- ID_VENDOR_FROM_DATABASE=OmniVision Technologies, Inc.
-
-acpi:PEGA*:
- ID_VENDOR_FROM_DATABASE=Pegatron Corporation
-
-acpi:PHYT*:
- ID_VENDOR_FROM_DATABASE=Phytium Technology Co. Ltd.
-
-acpi:PICO*:
- ID_VENDOR_FROM_DATABASE=Picoheart (SG) Pte. Ltd.
-
-acpi:PIXA*:
- ID_VENDOR_FROM_DATABASE=PixArt imaging inc.
-
-acpi:PNSO*:
- ID_VENDOR_FROM_DATABASE=Pensando Systems, Inc.
-
-acpi:PURI*:
- ID_VENDOR_FROM_DATABASE=Purism SPC
-
-acpi:QCOM*:
- ID_VENDOR_FROM_DATABASE=Qualcomm Inc
-
-acpi:QEMU*:
- ID_VENDOR_FROM_DATABASE=Red Hat, Inc.
-
-acpi:RAYD*:
- ID_VENDOR_FROM_DATABASE=Raydium Semiconductor Corporation
-
-acpi:RKCP*:
- ID_VENDOR_FROM_DATABASE=Fuzhou Rockchip Electronics Co., Ltd.
-
-acpi:ROKL*:
- ID_VENDOR_FROM_DATABASE=Rockwell Automation, Inc
-
-acpi:ROKU*:
- ID_VENDOR_FROM_DATABASE=Roku, Inc.
-
-acpi:RPIL*:
- ID_VENDOR_FROM_DATABASE=Raspberry Pi
-
-acpi:RSCV*:
- ID_VENDOR_FROM_DATABASE=RISC-V International
-
-acpi:RVOS*:
- ID_VENDOR_FROM_DATABASE=Rivos Inc.
-
-acpi:RZSN*:
- ID_VENDOR_FROM_DATABASE=Rozsnyó, s.r.o.
-
-acpi:SECC*:
- ID_VENDOR_FROM_DATABASE=Seiko Epson Corporation
-
-acpi:SGSN*:
- ID_VENDOR_FROM_DATABASE=SigmaSense, LLC
-
-acpi:SHRP*:
- ID_VENDOR_FROM_DATABASE=Sharp Corporation
-
-acpi:SILC*:
- ID_VENDOR_FROM_DATABASE=Silicom Ltd. Connectivity Solutions
-
-acpi:SIPL*:
- ID_VENDOR_FROM_DATABASE=SIPEARL
-
-acpi:SNSL*:
- ID_VENDOR_FROM_DATABASE=Sensel, Inc.
-
-acpi:SONY*:
- ID_VENDOR_FROM_DATABASE=Sony Corporation
-
-acpi:SOPH*:
- ID_VENDOR_FROM_DATABASE=Sophgo Technologies Ltd.
-
-acpi:SPPH*:
- ID_VENDOR_FROM_DATABASE=SAPPHIRE TECHNOLOGY PTE. LTD.
-
-acpi:SSLC*:
- ID_VENDOR_FROM_DATABASE=SmartSens Technology (Shanghai) CO., Ltd.
-
-acpi:ST86*:
- ID_VENDOR_FROM_DATABASE=Shenzhen South-Top Computer Co., Ltd.
-
-acpi:SUNW*:
- ID_VENDOR_FROM_DATABASE=Wuxi Institute of Advanced Technology
-
-acpi:SWEM*:
- ID_VENDOR_FROM_DATABASE=Sierra Wireless
-
-acpi:SYNA*:
- ID_VENDOR_FROM_DATABASE=Synaptics Inc
-
-acpi:SYNC*:
- ID_VENDOR_FROM_DATABASE=SYNCS / Aviot Systems Pte Ltd
-
-acpi:TCAG*:
- ID_VENDOR_FROM_DATABASE=Teracue AG
-
-acpi:TOSB*:
- ID_VENDOR_FROM_DATABASE=Dynabook Inc.
-
-acpi:TPSC*:
- ID_VENDOR_FROM_DATABASE=TPS Co., Ltd.
-
-acpi:TXNW*:
- ID_VENDOR_FROM_DATABASE=Texas Instruments
-
-acpi:TYHX*:
- ID_VENDOR_FROM_DATABASE=Nanjing Tianyihexin Electronics Ltd
-
-acpi:UBLX*:
- ID_VENDOR_FROM_DATABASE=u-blox AG
-
-acpi:UBOO*:
- ID_VENDOR_FROM_DATABASE=Das U-Boot
-
-acpi:UBTI*:
- ID_VENDOR_FROM_DATABASE=Ubiquiti Inc.
-
-acpi:ULRV*:
- ID_VENDOR_FROM_DATABASE=UltraRISC Technology (Shanghai) Co., Ltd
-
-acpi:VAIO*:
- ID_VENDOR_FROM_DATABASE=VAIO Corporation
-
-acpi:VFSI*:
- ID_VENDOR_FROM_DATABASE=Validity Sensors, Inc
-
-acpi:VNTN*:
- ID_VENDOR_FROM_DATABASE=Ventana Micro Systems
-
-acpi:VROC*:
- ID_VENDOR_FROM_DATABASE=Graid Technology Inc.
-
-acpi:VSHY*:
- ID_VENDOR_FROM_DATABASE=Vishay Intertechnology, Inc.
-
-acpi:WACF*:
- ID_VENDOR_FROM_DATABASE=Wacom Technology
-
-acpi:WCOM*:
- ID_VENDOR_FROM_DATABASE=Wacom
-
-acpi:WSDR*:
- ID_VENDOR_FROM_DATABASE=Winsider Seminars & Solutions Inc.
-
-acpi:XMCC*:
- ID_VENDOR_FROM_DATABASE=Xiaomi Inc.
-
-acpi:ZHIC*:
- ID_VENDOR_FROM_DATABASE=Zhihe Computing
-
 acpi:AAA*:
  ID_VENDOR_FROM_DATABASE=Avolites Ltd
 
@@ -582,7 +87,7 @@ acpi:ACM*:
 acpi:ACO*:
  ID_VENDOR_FROM_DATABASE=Allion Computer Inc.
 
-acpi:ACP[0-9A-F]*:
+acpi:ACP*:
  ID_VENDOR_FROM_DATABASE=Aspen Tech Inc
 
 acpi:ACR*:
@@ -1187,9 +692,6 @@ acpi:AXC*:
 
 acpi:AXE*:
  ID_VENDOR_FROM_DATABASE=Axell Corporation
-
-acpi:AXE*:
- ID_VENDOR_FROM_DATABASE=D-Link Systems Inc
 
 acpi:AXI*:
  ID_VENDOR_FROM_DATABASE=American Magnetics
@@ -2947,7 +2449,7 @@ acpi:FOV*:
  ID_VENDOR_FROM_DATABASE=FOVE INC
 
 acpi:FOX*:
- ID_VENDOR_FROM_DATABASE=HON HAI PRECISON IND.CO.,LTD.
+ ID_VENDOR_FROM_DATABASE=HON HAI PRECISION IND.CO.,LTD.
 
 acpi:FPC*:
  ID_VENDOR_FROM_DATABASE=Fingerprint Cards AB
@@ -4320,9 +3822,6 @@ acpi:LEC*:
 acpi:LED*:
  ID_VENDOR_FROM_DATABASE=Long Engineering Design Inc
 
-acpi:LED*:
- ID_VENDOR_FROM_DATABASE=LeafNet
-
 acpi:LEG*:
  ID_VENDOR_FROM_DATABASE=Legerity, Inc
 
@@ -4337,9 +3836,6 @@ acpi:LEX*:
 
 acpi:LGC*:
  ID_VENDOR_FROM_DATABASE=Logic Ltd
-
-acpi:LGD*:
- ID_VENDOR_FROM_DATABASE=LG Display
 
 acpi:LGD*:
  ID_VENDOR_FROM_DATABASE=LG Display
@@ -5949,17 +5445,11 @@ acpi:PTL*:
 acpi:PTS*:
  ID_VENDOR_FROM_DATABASE=Plain Tree Systems Inc
 
-acpi:PTW*:
- ID_VENDOR_FROM_DATABASE=DO NOT USE - PTW
-
 acpi:PTX*:
  ID_VENDOR_FROM_DATABASE=Printronix LLC
 
 acpi:PUL*:
  ID_VENDOR_FROM_DATABASE=Pulse-Eight Ltd
-
-acpi:PVC*:
- ID_VENDOR_FROM_DATABASE=DO NOT USE - PVC
 
 acpi:PVG*:
  ID_VENDOR_FROM_DATABASE=Proview Global Co., Ltd
@@ -7617,13 +7107,13 @@ acpi:UNB*:
 acpi:UNC*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UND*
+acpi:UND*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UNE*
+acpi:UNE*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UNF*
+acpi:UNF*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
 acpi:UNI*:
@@ -8240,3 +7730,498 @@ acpi:ZZZ*:
 
 acpi:inu*:
  ID_VENDOR_FROM_DATABASE=Inovatec S.p.A.
+
+acpi:3GVR*:
+ ID_VENDOR_FROM_DATABASE=VR Technology Holdings Limited
+
+acpi:3NOD*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen three Connaught Information Technology Co., Ltd. (3nod Group)
+
+acpi:AANT*:
+ ID_VENDOR_FROM_DATABASE=AAEON Technology Inc.
+
+acpi:AAVA*:
+ ID_VENDOR_FROM_DATABASE=Aava Mobile Oy
+
+acpi:ACPI*:
+ ID_VENDOR_FROM_DATABASE=Intel Corporation
+
+acpi:AHCL*:
+ ID_VENDOR_FROM_DATABASE=Advantech Co., Ltd.
+
+acpi:AMDI*:
+ ID_VENDOR_FROM_DATABASE=AMD
+
+acpi:AMPC*:
+ ID_VENDOR_FROM_DATABASE=Ampere Computing
+
+acpi:AMZN*:
+ ID_VENDOR_FROM_DATABASE=Amazon Corporation
+
+acpi:APMC*:
+ ID_VENDOR_FROM_DATABASE=Applied Micro Circuits Corporation
+
+acpi:APTA*:
+ ID_VENDOR_FROM_DATABASE=Aptina Imaging Corporation
+
+acpi:AREU*:
+ ID_VENDOR_FROM_DATABASE=Areus GmbH
+
+acpi:ARMH*:
+ ID_VENDOR_FROM_DATABASE=ARM Ltd.
+
+acpi:ARML*:
+ ID_VENDOR_FROM_DATABASE=ARM Ltd.
+
+acpi:ASEM*:
+ ID_VENDOR_FROM_DATABASE=ASEM S.p.A.
+
+acpi:ASUS*:
+ ID_VENDOR_FROM_DATABASE=ASUS
+
+acpi:ATML*:
+ ID_VENDOR_FROM_DATABASE=Atmel
+
+acpi:AUTH*:
+ ID_VENDOR_FROM_DATABASE=AuthenTec
+
+acpi:AWDZ*:
+ ID_VENDOR_FROM_DATABASE=Shanghai Aiwei Electronic Technology Co., Ltd.
+
+acpi:BABA*:
+ ID_VENDOR_FROM_DATABASE=Alibaba Co., Ltd.
+
+acpi:BECS*:
+ ID_VENDOR_FROM_DATABASE=Beijer Electronics AB
+
+acpi:BOOT*:
+ ID_VENDOR_FROM_DATABASE=Coreboot Project
+
+acpi:BOSC*:
+ ID_VENDOR_FROM_DATABASE=Robert Bosch GmbH
+
+acpi:BRCM*:
+ ID_VENDOR_FROM_DATABASE=Broadcom Corporation
+
+acpi:BRJX*:
+ ID_VENDOR_FROM_DATABASE=Borui Semiconductor Co., Ltd.
+
+acpi:CIRQ*:
+ ID_VENDOR_FROM_DATABASE=Cirque Corporation
+
+acpi:CIXH*:
+ ID_VENDOR_FROM_DATABASE=Cix Technology (Shanghai) Co., Ltd.
+
+acpi:CMHR*:
+ ID_VENDOR_FROM_DATABASE=COMHEAR, INC.
+
+acpi:CORE*:
+ ID_VENDOR_FROM_DATABASE=CoreOS, Inc
+
+acpi:CORT*:
+ ID_VENDOR_FROM_DATABASE=Coretronic Corporation
+
+acpi:CPLM*:
+ ID_VENDOR_FROM_DATABASE=Capella Microsystems Inc.
+
+acpi:DBSI*:
+ ID_VENDOR_FROM_DATABASE=DreamBig Semiconductor Inc.
+
+acpi:DELI*:
+ ID_VENDOR_FROM_DATABASE=Deli Group Co., Ltd.
+
+acpi:DELL*:
+ ID_VENDOR_FROM_DATABASE=Dell, Inc.
+
+acpi:DIOO*:
+ ID_VENDOR_FROM_DATABASE=Dioo Microcircuits Co., Ltd. Jiangsu
+
+acpi:DLGS*:
+ ID_VENDOR_FROM_DATABASE=Dialog Semiconductor PLC
+
+acpi:DLLK*:
+ ID_VENDOR_FROM_DATABASE=Dell, Inc.
+
+acpi:DMST*:
+ ID_VENDOR_FROM_DATABASE=DMIST RESEARCH LTD
+
+acpi:DNBK*:
+ ID_VENDOR_FROM_DATABASE=Dynabook Inc.
+
+acpi:DSHR*:
+ ID_VENDOR_FROM_DATABASE=3mdeb
+
+acpi:DSUO*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen DSO Microelectronics Co.,Ltd.
+
+acpi:ELAN*:
+ ID_VENDOR_FROM_DATABASE=ELAN MICROELECTRONICS CORPORATION
+
+acpi:ELAS*:
+ ID_VENDOR_FROM_DATABASE=Elliptic Laboratories AS
+
+acpi:ESSX*:
+ ID_VENDOR_FROM_DATABASE=Everest Semiconductor Co., Ltd.
+
+acpi:ESWN*:
+ ID_VENDOR_FROM_DATABASE=Beijing Eswin Computing Technology Co., Ltd.
+
+acpi:ETDS*:
+ ID_VENDOR_FROM_DATABASE=EyeTech Digital Systems
+
+acpi:EXAR*:
+ ID_VENDOR_FROM_DATABASE=Exar Corporation
+
+acpi:FRMW*:
+ ID_VENDOR_FROM_DATABASE=Framework Computer LLC
+
+acpi:FRSC*:
+ ID_VENDOR_FROM_DATABASE=Freescale, Inc
+
+acpi:FSAS*:
+ ID_VENDOR_FROM_DATABASE=Fsas Technologies Inc.
+
+acpi:FTSC*:
+ ID_VENDOR_FROM_DATABASE=FocalTech Systems Co., Ltd.
+
+acpi:FUJI*:
+ ID_VENDOR_FROM_DATABASE=Fujitsu Limited
+
+acpi:GHIP*:
+ ID_VENDOR_FROM_DATABASE=Green Hippo
+
+acpi:GHSW*:
+ ID_VENDOR_FROM_DATABASE=Green Hills Software
+
+acpi:GOOG*:
+ ID_VENDOR_FROM_DATABASE=Google, Inc.
+
+acpi:GOUP*:
+ ID_VENDOR_FROM_DATABASE=GoUp Co.,Ltd
+
+acpi:GTCH*:
+ ID_VENDOR_FROM_DATABASE=G2touch Co., LTD
+
+acpi:HIMX*:
+ ID_VENDOR_FROM_DATABASE=Himax Technologies, Inc.
+
+acpi:HISI*:
+ ID_VENDOR_FROM_DATABASE=HiSilicon Technologies Co., Ltd.
+
+acpi:HJMC*:
+ ID_VENDOR_FROM_DATABASE=Hangzhou hj-micro Technology Co., Ltd
+
+acpi:HPIC*:
+ ID_VENDOR_FROM_DATABASE=HP Inc.
+
+acpi:HPQC*:
+ ID_VENDOR_FROM_DATABASE=Hewlett-Packard Company
+
+acpi:HTLM*:
+ ID_VENDOR_FROM_DATABASE=HTBLuVA Mödling
+
+acpi:HWPE*:
+ ID_VENDOR_FROM_DATABASE=Hewlett Packard Enterprise
+
+acpi:HXTS*:
+ ID_VENDOR_FROM_DATABASE=Guizhou Huaxintong Semiconductor Technology Co., Ltd
+
+acpi:HYGO*:
+ ID_VENDOR_FROM_DATABASE=CHENGDU HAIGUANG IC DESIGN CO., LTD
+
+acpi:IBMX*:
+ ID_VENDOR_FROM_DATABASE=IBM
+
+acpi:IDEA*:
+ ID_VENDOR_FROM_DATABASE=Lenovo Beijing Co. Ltd.
+
+acpi:IDEM*:
+ ID_VENDOR_FROM_DATABASE=IDEMIA
+
+acpi:IHSE*:
+ ID_VENDOR_FROM_DATABASE=IHSE GmbH
+
+acpi:ILIT*:
+ ID_VENDOR_FROM_DATABASE=ILI Technology Corp
+
+acpi:IMPJ*:
+ ID_VENDOR_FROM_DATABASE=Impinj
+
+acpi:INIT*:
+ ID_VENDOR_FROM_DATABASE=INIT - Innovative Informatikanwendungen GmbH
+
+acpi:INSY*:
+ ID_VENDOR_FROM_DATABASE=Insyde Software
+
+acpi:INTC*:
+ ID_VENDOR_FROM_DATABASE=Intel Corporation
+
+acpi:INTL*:
+ ID_VENDOR_FROM_DATABASE=Intel Corporation
+
+acpi:INVN*:
+ ID_VENDOR_FROM_DATABASE=Invensense, Inc
+
+acpi:IP3T*:
+ ID_VENDOR_FROM_DATABASE=IP3 Technology Ltd.
+
+acpi:IPHI*:
+ ID_VENDOR_FROM_DATABASE=Inphi Corporation
+
+acpi:ISIC*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen Istaric Technology Co., Ltd.
+
+acpi:JMIC*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen Jaguar Microsystems Co.,Ltd.
+
+acpi:JPMC*:
+ ID_VENDOR_FROM_DATABASE=JP Morgan Chase N.A.
+
+acpi:JSYS*:
+ ID_VENDOR_FROM_DATABASE=Juniper Systems, Inc.
+
+acpi:JUMP*:
+ ID_VENDOR_FROM_DATABASE=JUMPtec GmbH
+
+acpi:KAYA*:
+ ID_VENDOR_FROM_DATABASE=KAYA N CO., LTD.
+
+acpi:KDCB*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen K&D Technology Co., Ltd
+
+acpi:KIOX*:
+ ID_VENDOR_FROM_DATABASE=Kionix, Inc.
+
+acpi:KOMF*:
+ ID_VENDOR_FROM_DATABASE=Kontron France
+
+acpi:LECA*:
+ ID_VENDOR_FROM_DATABASE=Theo End (Shenzhen) Computing Technology Co., Ltd.
+
+acpi:LNRO*:
+ ID_VENDOR_FROM_DATABASE=Linaro, Ltd.
+
+acpi:LNUX*:
+ ID_VENDOR_FROM_DATABASE=The Linux Foundation
+
+acpi:LOON*:
+ ID_VENDOR_FROM_DATABASE=Loongson Technology Corporation Limited
+
+acpi:LPRS*:
+ ID_VENDOR_FROM_DATABASE=Beijing LeapRise Technology Co., Ltd.
+
+acpi:LTSC*:
+ ID_VENDOR_FROM_DATABASE=Lontium Semiconductor Corporation
+
+acpi:MCHP*:
+ ID_VENDOR_FROM_DATABASE=Microchip Technology Inc
+
+acpi:MCRY*:
+ ID_VENDOR_FROM_DATABASE=Micro Crystal AG
+
+acpi:MEIK*:
+ ID_VENDOR_FROM_DATABASE=Meiko Electronics Co.,Ltd.
+
+acpi:MIPI*:
+ ID_VENDOR_FROM_DATABASE=MIPI Alliance
+
+acpi:MITH*:
+ ID_VENDOR_FROM_DATABASE=Mesiontech
+
+acpi:MPTR*:
+ ID_VENDOR_FROM_DATABASE=Megapolis-Telecom Region LLC
+
+acpi:MRVL*:
+ ID_VENDOR_FROM_DATABASE=Marvell Technology Group Ltd.
+
+acpi:MSAY*:
+ ID_VENDOR_FROM_DATABASE=Microsoft Corporation
+
+acpi:MSFT*:
+ ID_VENDOR_FROM_DATABASE=Microsoft Corporation
+
+acpi:MSHW*:
+ ID_VENDOR_FROM_DATABASE=Microsoft Corporation
+
+acpi:MXIM*:
+ ID_VENDOR_FROM_DATABASE=Maxim Integrated
+
+acpi:NAIM*:
+ ID_VENDOR_FROM_DATABASE=Vervent Audio Group
+
+acpi:NDTL*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen New Degree Technology Co.,Ltd
+
+acpi:NOLO*:
+ ID_VENDOR_FROM_DATABASE=NOLO Co., Ltd.
+
+acpi:NVDA*:
+ ID_VENDOR_FROM_DATABASE=Nvidia
+
+acpi:NVTN*:
+ ID_VENDOR_FROM_DATABASE=Nuvoton Technology Corporation
+
+acpi:NXGO*:
+ ID_VENDOR_FROM_DATABASE=Nexstgo Company Limited
+
+acpi:NXHP*:
+ ID_VENDOR_FROM_DATABASE=Nexthop Systems Inc.
+
+acpi:OBDA*:
+ ID_VENDOR_FROM_DATABASE=REALTEK Semiconductor Corp.
+
+acpi:OMPS*:
+ ID_VENDOR_FROM_DATABASE=OmniPreSense
+
+acpi:OVTI*:
+ ID_VENDOR_FROM_DATABASE=OmniVision Technologies, Inc.
+
+acpi:PEGA*:
+ ID_VENDOR_FROM_DATABASE=Pegatron Corporation
+
+acpi:PHYT*:
+ ID_VENDOR_FROM_DATABASE=Phytium Technology Co. Ltd.
+
+acpi:PICO*:
+ ID_VENDOR_FROM_DATABASE=Picoheart (SG) Pte. Ltd.
+
+acpi:PIXA*:
+ ID_VENDOR_FROM_DATABASE=PixArt imaging inc.
+
+acpi:PNSO*:
+ ID_VENDOR_FROM_DATABASE=Pensando Systems, Inc.
+
+acpi:PURI*:
+ ID_VENDOR_FROM_DATABASE=Purism SPC
+
+acpi:QCOM*:
+ ID_VENDOR_FROM_DATABASE=Qualcomm Inc
+
+acpi:QEMU*:
+ ID_VENDOR_FROM_DATABASE=Red Hat, Inc.
+
+acpi:RAYD*:
+ ID_VENDOR_FROM_DATABASE=Raydium Semiconductor Corporation
+
+acpi:RKCP*:
+ ID_VENDOR_FROM_DATABASE=Fuzhou Rockchip Electronics Co., Ltd.
+
+acpi:ROKL*:
+ ID_VENDOR_FROM_DATABASE=Rockwell Automation, Inc
+
+acpi:ROKU*:
+ ID_VENDOR_FROM_DATABASE=Roku, Inc.
+
+acpi:RPIL*:
+ ID_VENDOR_FROM_DATABASE=Raspberry Pi
+
+acpi:RSCV*:
+ ID_VENDOR_FROM_DATABASE=RISC-V International
+
+acpi:RVOS*:
+ ID_VENDOR_FROM_DATABASE=Rivos Inc.
+
+acpi:RZSN*:
+ ID_VENDOR_FROM_DATABASE=Rozsnyó, s.r.o.
+
+acpi:SECC*:
+ ID_VENDOR_FROM_DATABASE=Seiko Epson Corporation
+
+acpi:SGSN*:
+ ID_VENDOR_FROM_DATABASE=SigmaSense, LLC
+
+acpi:SHRP*:
+ ID_VENDOR_FROM_DATABASE=Sharp Corporation
+
+acpi:SILC*:
+ ID_VENDOR_FROM_DATABASE=Silicom Ltd. Connectivity Solutions
+
+acpi:SIPL*:
+ ID_VENDOR_FROM_DATABASE=SIPEARL
+
+acpi:SNSL*:
+ ID_VENDOR_FROM_DATABASE=Sensel, Inc.
+
+acpi:SONY*:
+ ID_VENDOR_FROM_DATABASE=Sony Corporation
+
+acpi:SOPH*:
+ ID_VENDOR_FROM_DATABASE=Sophgo Technologies Ltd.
+
+acpi:SPPH*:
+ ID_VENDOR_FROM_DATABASE=SAPPHIRE TECHNOLOGY PTE. LTD.
+
+acpi:SSLC*:
+ ID_VENDOR_FROM_DATABASE=SmartSens Technology (Shanghai) CO., Ltd.
+
+acpi:ST86*:
+ ID_VENDOR_FROM_DATABASE=Shenzhen South-Top Computer Co., Ltd.
+
+acpi:SUNW*:
+ ID_VENDOR_FROM_DATABASE=Wuxi Institute of Advanced Technology
+
+acpi:SWEM*:
+ ID_VENDOR_FROM_DATABASE=Sierra Wireless
+
+acpi:SYNA*:
+ ID_VENDOR_FROM_DATABASE=Synaptics Inc
+
+acpi:SYNC*:
+ ID_VENDOR_FROM_DATABASE=SYNCS / Aviot Systems Pte Ltd
+
+acpi:TCAG*:
+ ID_VENDOR_FROM_DATABASE=Teracue AG
+
+acpi:TOSB*:
+ ID_VENDOR_FROM_DATABASE=Dynabook Inc.
+
+acpi:TPSC*:
+ ID_VENDOR_FROM_DATABASE=TPS Co., Ltd.
+
+acpi:TXNW*:
+ ID_VENDOR_FROM_DATABASE=Texas Instruments
+
+acpi:TYHX*:
+ ID_VENDOR_FROM_DATABASE=Nanjing Tianyihexin Electronics Ltd
+
+acpi:UBLX*:
+ ID_VENDOR_FROM_DATABASE=u-blox AG
+
+acpi:UBOO*:
+ ID_VENDOR_FROM_DATABASE=Das U-Boot
+
+acpi:UBTI*:
+ ID_VENDOR_FROM_DATABASE=Ubiquiti Inc.
+
+acpi:ULRV*:
+ ID_VENDOR_FROM_DATABASE=UltraRISC Technology (Shanghai) Co., Ltd
+
+acpi:VAIO*:
+ ID_VENDOR_FROM_DATABASE=VAIO Corporation
+
+acpi:VFSI*:
+ ID_VENDOR_FROM_DATABASE=Validity Sensors, Inc
+
+acpi:VNTN*:
+ ID_VENDOR_FROM_DATABASE=Ventana Micro Systems
+
+acpi:VROC*:
+ ID_VENDOR_FROM_DATABASE=Graid Technology Inc.
+
+acpi:VSHY*:
+ ID_VENDOR_FROM_DATABASE=Vishay Intertechnology, Inc.
+
+acpi:WACF*:
+ ID_VENDOR_FROM_DATABASE=Wacom Technology
+
+acpi:WCOM*:
+ ID_VENDOR_FROM_DATABASE=Wacom
+
+acpi:WSDR*:
+ ID_VENDOR_FROM_DATABASE=Winsider Seminars & Solutions Inc.
+
+acpi:XMCC*:
+ ID_VENDOR_FROM_DATABASE=Xiaomi Inc.
+
+acpi:ZHIC*:
+ ID_VENDOR_FROM_DATABASE=Zhihe Computing
