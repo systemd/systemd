@@ -120,6 +120,7 @@ TEST(vconsole_convert_to_x11) {
         ASSERT_OK(free_and_strdup(&vc.keymap, "us"));
         ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
         ASSERT_STREQ(xc.layout, "us");
+        ASSERT_STREQ(xc.model, "pc105");
         ASSERT_NULL(xc.variant);
         x11_context_clear(&xc);
 
@@ -178,9 +179,55 @@ TEST(vconsole_convert_to_x11) {
         x11_context_clear(&xc);
 }
 
+/* https://bugzilla.redhat.com/show_bug.cgi?id=2538553 */
+/* 'us-acentos' used to incorrectly win over 'us' in a multi-layout pc105 xmodel case. This prevents
+ * regressions. */
+static void test_x11_convert_to_vconsole_us_pc105(void) {
+        _cleanup_(rm_rf_physical_and_freep) char *keymap_dir = NULL;
+        _cleanup_free_ char *saved_keymap_dirs = NULL;
+
+        /* An installed xkb/us.map could mask a regression in the legacy mapping. */
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-localed-util.XXXXXX", &keymap_dir));
+        ASSERT_OK(free_and_strdup(&saved_keymap_dirs, getenv("SYSTEMD_KEYMAP_DIRECTORIES")));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_KEYMAP_DIRECTORIES", keymap_dir, /* overwrite= */ true));
+
+        /* Plain US must stay plain, even with a second layout. Explicit intl must still work. */
+        static const struct {
+                const char *layout;
+                const char *variant;
+                const char *keymap;
+        } cases[] = {
+                { "us,fr", NULL,   "us"         },
+                { "us",    NULL,   "us"         },
+                { "us",    "intl", "us-acentos" },
+        };
+
+        FOREACH_ELEMENT(test, cases) {
+                _cleanup_(vc_context_clear) VCContext vc = {};
+
+                ASSERT_OK(x11_convert_to_vconsole(
+                                &(X11Context) {
+                                        .layout = (char*) test->layout,
+                                        .model = (char*) "pc105",
+                                        .variant = (char*) test->variant,
+                                },
+                                &vc));
+                ASSERT_STREQ(vc.keymap, test->keymap);
+        }
+
+        /* Leave the keymap search path unchanged for other tests. */
+        if (saved_keymap_dirs)
+                ASSERT_OK_ERRNO(setenv("SYSTEMD_KEYMAP_DIRECTORIES", saved_keymap_dirs,
+                                /* overwrite= */ true));
+        else
+                ASSERT_OK_ERRNO(unsetenv("SYSTEMD_KEYMAP_DIRECTORIES"));
+}
+
 TEST(x11_convert_to_vconsole) {
         _cleanup_(x11_context_clear) X11Context xc = {};
         _cleanup_(vc_context_clear) VCContext vc = {};
+
+        test_x11_convert_to_vconsole_us_pc105();
 
         log_info("/* test empty layout (:) */");
         ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
