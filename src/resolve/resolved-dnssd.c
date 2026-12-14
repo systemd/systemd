@@ -626,7 +626,7 @@ int config_parse_dnssd_subtype(
         }
 
         if (!dns_subtype_name_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service subtype is invalid. Ignoring.");
+                log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service subtype, ignoring: %s", rvalue);
                 return 0;
         }
 
