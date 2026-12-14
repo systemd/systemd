@@ -56,7 +56,7 @@ DnssdRegisteredService *dnssd_registered_service_free(DnssdRegisteredService *se
                 return NULL;
 
         if (service->manager)
-                hashmap_remove(service->manager->dnssd_registered_services, service->id);
+                hashmap_remove_value(service->manager->dnssd_registered_services, service->id, service);
 
         sd_bus_track_unref(service->bus_track);
 

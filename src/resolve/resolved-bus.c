@@ -2112,6 +2112,13 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
 
         service->manager = m;
 
+        /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
+         * rendered. */
+        r = dnssd_update_rrs(service);
+        if (r < 0)
+                return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
+                                               service->id);
+
         r = hashmap_ensure_put(&m->dnssd_registered_services, &string_hash_ops, service->id, service);
         if (r < 0)
                 return r;
