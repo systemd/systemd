@@ -160,6 +160,8 @@ ssize_t flush_mqueue(int fd);
 struct cmsghdr* cmsg_find(struct msghdr *mh, int level, int type, socklen_t length);
 void* cmsg_find_and_copy_data(struct msghdr *mh, int level, int type, void *buf, size_t buf_len);
 
+int socket_dequeue_error(int fd, int *ret_error);
+
 /* Type-safe, dereferencing version of cmsg_find() */
 #define CMSG_FIND_DATA(mh, level, type, ctype)                          \
         CMSG_TYPED_DATA(cmsg_find(mh, level, type, CMSG_LEN(sizeof(ctype))), ctype)
