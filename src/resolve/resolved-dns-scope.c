@@ -1761,8 +1761,8 @@ int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
                 if (r < 0)
                         log_warning_errno(r, "Failed to add PTR record to MDNS zone: %m");
 
-                if (service->sub_ptr_rr) {
-                        r = dns_zone_put(&scope->zone, scope, service->sub_ptr_rr, /* probe= */ false);
+                FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs) {
+                        r = dns_zone_put(&scope->zone, scope, *rr, /* probe= */ false);
                         if (r < 0)
                                 log_warning_errno(r, "Failed to add selective PTR record to MDNS zone: %m");
                 }
@@ -1799,7 +1799,8 @@ int dns_scope_remove_dnssd_registered_services(DnsScope *scope) {
 
         HASHMAP_FOREACH(service, scope->manager->dnssd_registered_services) {
                 dns_zone_remove_rr(&scope->zone, service->ptr_rr);
-                dns_zone_remove_rr(&scope->zone, service->sub_ptr_rr);
+                FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs)
+                        dns_zone_remove_rr(&scope->zone, *rr);
                 dns_zone_remove_rr(&scope->zone, service->srv_rr);
                 LIST_FOREACH(items, txt_data, service->txt_data_items)
                         dns_zone_remove_rr(&scope->zone, txt_data->rr);

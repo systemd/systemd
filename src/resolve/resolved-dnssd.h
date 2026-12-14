@@ -28,13 +28,14 @@ typedef struct DnssdRegisteredService {
         /* Set on conflict. Replaces the trailing digits of the rendered template. 0 if not renamed. */
         uint64_t name_suffix;
         char *type;
-        char *subtype;
+        char **subtypes;
         uint16_t port;
         uint16_t priority;
         uint16_t weight;
 
         DnsResourceRecord *ptr_rr;
-        DnsResourceRecord *sub_ptr_rr;
+        DnsResourceRecord **sub_ptr_rrs;
+        size_t n_sub_ptr_rrs;
         DnsResourceRecord *srv_rr;
 
         /* Section 6.8 of RFC 6763 allows having service
