@@ -10,6 +10,7 @@
 #include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
+#include "env-util.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
@@ -213,6 +214,29 @@ static int dnssd_id_from_path(const char *path, char **ret_id) {
         return 0;
 }
 
+#define DNSSD_SERVICES_MAX_DEFAULT 1024U
+
+uint64_t dnssd_services_max(void) {
+        static uint64_t cached = 0;
+        int r;
+
+        /* The limit applies to all services, both loaded from .dnssd files and registered at runtime. */
+
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_SERVICES_MAX_DEFAULT;
+        else
+                cached = value;
+
+        return cached;
+}
+
 static int dnssd_registered_service_load(Manager *manager, const char *path) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
@@ -274,6 +298,11 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                 LIST_PREPEND(items, service->txt_data_items, txt_data);
                 TAKE_PTR(txt_data);
         }
+
+        if (hashmap_size(manager->dnssd_registered_services) >= dnssd_services_max())
+                return log_warning_errno(SYNTHETIC_ERRNO(E2BIG),
+                                         "%s: Too many DNS-SD services (maximum is %" PRIu64 "), ignoring file.",
+                                         path, dnssd_services_max());
 
         r = hashmap_ensure_put(&manager->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)

@@ -2089,6 +2089,10 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r == 0)
                 return 1; /* Polkit will call us back */
 
+        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+                return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
+                                         "Too many DNS-SD services (maximum is %" PRIu64 ").", dnssd_services_max());
+
         /* First, attach the service to the manager. */
         r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)
