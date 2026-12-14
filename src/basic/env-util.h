@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include <threads.h>
+
 #include "forward.h"
 
 #define ENVIRONMENT_ASSIGNMENTS_MAX 16384U
@@ -56,6 +58,25 @@ int strv_env_get_merged(char **l, char ***ret);
 
 int getenv_bool(const char *p);
 int secure_getenv_bool(const char *p);
+bool secure_getenv_bool_default(const char *p, bool default_value);
+
+/* Generates a function that returns the boolean value of the specified environment variable, as parsed via
+ * secure_getenv_bool_default(). The result is cached (per thread), i.e. the environment variable is only
+ * looked at the first time the function is called. */
+#define _DEFINE_SECURE_GETENV_BOOL_CACHED(scope, func, name, default_value)    \
+        scope bool func(void) {                                                 \
+                static thread_local int cached = -1;                            \
+                                                                                \
+                if (cached < 0)                                                 \
+                        cached = secure_getenv_bool_default(name, default_value); \
+                                                                                \
+                return cached;                                                  \
+        }
+
+#define DEFINE_SECURE_GETENV_BOOL_CACHED(func, name, default_value)            \
+        _DEFINE_SECURE_GETENV_BOOL_CACHED(, func, name, default_value)
+#define DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(func, name, default_value)    \
+        _DEFINE_SECURE_GETENV_BOOL_CACHED(static, func, name, default_value)
 
 int secure_getenv_uint64(const char *p, uint64_t *ret);
 int secure_getenv_usec(const char *p, usec_t *ret);

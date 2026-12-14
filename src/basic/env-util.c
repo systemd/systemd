@@ -1011,6 +1011,23 @@ int secure_getenv_bool(const char *p) {
         return parse_boolean(e);
 }
 
+bool secure_getenv_bool_default(const char *p, bool default_value) {
+        int r;
+
+        assert(p);
+
+        /* Like secure_getenv_bool(), but returns the specified default if the environment variable is not
+         * set, or cannot be parsed. */
+
+        r = secure_getenv_bool(p);
+        if (r >= 0)
+                return r;
+        if (r != -ENXIO)
+                log_debug_errno(r, "Failed to parse $%s, ignoring: %m", p);
+
+        return default_value;
+}
+
 int secure_getenv_uint64(const char *p, uint64_t *ret) {
         const char *e;
 

@@ -846,19 +846,7 @@ static const char* sysroot_fstab_path(void) {
         return getenv("SYSTEMD_SYSROOT_FSTAB") ?: "/sysroot/etc/fstab";
 }
 
-static bool sysfs_check(void) {
-        static int cached = -1;
-        int r;
-
-        if (cached < 0) {
-                r = secure_getenv_bool("SYSTEMD_SYSFS_CHECK");
-                if (r < 0 && r != -ENXIO)
-                        log_debug_errno(r, "Failed to parse $SYSTEMD_SYSFS_CHECK, ignoring: %m");
-                cached = r != 0;
-        }
-
-        return cached;
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(sysfs_check, "SYSTEMD_SYSFS_CHECK", true);
 
 static int add_sysusr_sysroot_usr_bind_mount(const char *source, bool validatefs) {
         log_debug("Synthesizing entry what=/sysusr/usr where=/sysroot/usr opts=bind validatefs=%s", yes_no(validatefs));

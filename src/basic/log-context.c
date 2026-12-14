@@ -10,26 +10,13 @@
 #include "string-util.h"
 #include "strv.h"
 
-static int saved_log_context_enabled = -1;
 static thread_local LIST_HEAD(LogContext, _log_context) = NULL;
 static thread_local size_t _log_context_num_fields = 0;
 
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(log_context_enabled_by_env, "SYSTEMD_ENABLE_LOG_CONTEXT", false);
+
 bool log_context_enabled(void) {
-        int r;
-
-        if (log_get_max_level() == LOG_DEBUG)
-                return true;
-
-        if (saved_log_context_enabled >= 0)
-                return saved_log_context_enabled;
-
-        r = secure_getenv_bool("SYSTEMD_ENABLE_LOG_CONTEXT");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_ENABLE_LOG_CONTEXT, ignoring: %m");
-
-        saved_log_context_enabled = r > 0;
-
-        return saved_log_context_enabled;
+        return log_get_max_level() == LOG_DEBUG || log_context_enabled_by_env();
 }
 
 static LogContext* log_context_attach(LogContext *c) {
