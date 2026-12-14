@@ -22,20 +22,21 @@ static bool pressure_absent(int r) {
 int report_cgroup_pressure_send(
                 const MetricFamily *mf,
                 sd_varlink *link,
-                const char *cgroup_fs_path,
+                const char *path,
                 const char *unit) {
 
         int r;
 
-        assert(mf && mf[0].name && mf[1].name);
+        /* Within this context, mf[0..3] are PressureAvg10, PressureAvg60, PressureAvg300 and PressureStallSeconds */
+        assert(mf && mf[0].name && mf[1].name && mf[2].name && mf[3].name);
         assert(link);
-        assert(cgroup_fs_path);
+        assert(path);
         assert(unit);
 
         for (PressureResource resource = 0; resource < _PRESSURE_RESOURCE_MAX; resource++) {
                 const char *name = pressure_resource_to_string(resource);
 
-                _cleanup_free_ char *p = path_join(cgroup_fs_path, strjoina(name, ".pressure"));
+                _cleanup_free_ char *p = path_join(path, strjoina(name, ".pressure"));
                 if (!p)
                         return log_oom();
 
@@ -81,6 +82,24 @@ int report_cgroup_pressure_send(
 
                         r = metric_build_send_double(
                                         mf + 1,
+                                        link,
+                                        unit,
+                                        (double) rp.avg60 / LOADAVG_FIXED_POINT_1_0,
+                                        fields);
+                        if (r < 0)
+                                return r;
+
+                        r = metric_build_send_double(
+                                        mf + 2,
+                                        link,
+                                        unit,
+                                        (double) rp.avg300 / LOADAVG_FIXED_POINT_1_0,
+                                        fields);
+                        if (r < 0)
+                                return r;
+
+                        r = metric_build_send_double(
+                                        mf + 3,
                                         link,
                                         unit,
                                         (double) rp.total / USEC_PER_SEC,
