@@ -651,6 +651,17 @@ bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
         return false;
 }
 
+size_t dnssd_txt_items_size(DnsTxtItem *items) {
+        size_t n = 0;
+
+        /* Returns the size of the RDATA of a TXT record consisting of the items. */
+
+        LIST_FOREACH(items, i, items)
+                n += 1 + i->length; /* length octet and data */
+
+        return n;
+}
+
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
         return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
@@ -975,6 +986,14 @@ int config_parse_dnssd_txt(
 
                 LIST_INSERT_AFTER(items, txt_data->txts, last, i);
                 last = i;
+        }
+
+        size_t size = dnssd_txt_items_size(txt_data->txts);
+        if (size > DNSSD_TXT_SIZE_MAX) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0,
+                           "TXT record is too large (%zu bytes, maximum is %u bytes), ignoring assignment.",
+                           size, DNSSD_TXT_SIZE_MAX);
+                return 0;
         }
 
         if (txt_data->txts) {

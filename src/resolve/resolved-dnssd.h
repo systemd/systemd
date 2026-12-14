@@ -21,6 +21,10 @@ typedef struct DnssdTxtData {
         LIST_FIELDS(DnssdTxtData, items);
 } DnssdTxtData;
 
+/* RFC 6763 section 6.2: Using TXT records larger than 1300 bytes is NOT RECOMMENDED. As we announce the
+ * records, let's refuse them. */
+#define DNSSD_TXT_SIZE_MAX 1300U
+
 typedef struct DnssdRegisteredService {
         char *path;
         char *id;
@@ -70,6 +74,7 @@ int dnssd_load(Manager *manager);
 int dnssd_reload(Manager *m);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
+size_t dnssd_txt_items_size(DnsTxtItem *items);
 int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
 int dnssd_update_rrs(DnssdRegisteredService *s);
 int dnssd_signal_conflict(Manager *manager, const char *name);

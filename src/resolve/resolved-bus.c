@@ -2031,6 +2031,12 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 if (r < 0)
                         return r;
 
+                size_t size = dnssd_txt_items_size(txt_data->txts);
+                if (size > DNSSD_TXT_SIZE_MAX)
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                 "TXT record is too large (%zu bytes, maximum is %u bytes).",
+                                                 size, DNSSD_TXT_SIZE_MAX);
+
                 if (txt_data->txts) {
                         LIST_PREPEND(items, service->txt_data_items, txt_data);
                         txt_data = NULL;

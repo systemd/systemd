@@ -175,7 +175,9 @@
             <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, and are compared
             case-insensitively. If the same key is specified more than once in an assignment, only the first one
             is used. Each pair, including the key, <literal>=</literal>, and the value, must not be longer than
-            255 bytes. A key without
+            255 bytes, and the TXT resource record created by an assignment must not be larger than 1300 bytes
+            as recommended in section 6.2 of <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>,
+            where each pair takes one more byte for its length. A key without
             <literal>=</literal> (e.g. <literal>key</literal>) is announced as a boolean attribute, while a key
             followed by <literal>=</literal> and an empty value (e.g. <literal>key=</literal>) is announced as
             an attribute with an empty value, as defined in section 6.4 of
