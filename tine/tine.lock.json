@@ -1,7 +1,7 @@
 {
   "tine": {
     "repository": "https://github.com/amutable/tine.git",
-    "ref": "main",
+    "ref": "refs/heads/main",
     "commit": "a6523bf0984344e8d8a333ee2806331bae686c94"
   }
 }
