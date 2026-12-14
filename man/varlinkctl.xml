@@ -520,7 +520,9 @@
           <para>Since v263, an interface whose providers are meant to be enumerated may be represented by a
           directory named after the interface instead. It contains one socket inode (or symlink to one) for
           each provider, named after the provider. The directory itself may not be a symlink. The name of a
-          provider has to be printable UTF-8 and may not contain control characters.</para>
+          provider has to be printable UTF-8 and may not contain control characters. For example, the storage
+          providers are linked as <filename>io.systemd.StorageProvider/fs</filename> and
+          <filename>io.systemd.StorageProvider/block</filename>.</para>
 
           <para>Use <command>varlinkctl list-registry</command> to show the contents of this
           directory.</para>
