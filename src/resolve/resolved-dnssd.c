@@ -15,7 +15,9 @@
 #include "hashmap.h"
 #include "hexdecoct.h"
 #include "log.h"
+#include "parse-util.h"
 #include "path-util.h"
+#include "random-util.h"
 #include "resolved-conf.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-zone.h"
@@ -23,8 +25,10 @@
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "specifier.h"
+#include "stdio-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "utf8.h"
 
 #define DNSSD_SERVICE_DIRS ((const char* const*) CONF_PATHS_STRV("systemd/dnssd"))
 
@@ -376,6 +380,38 @@ static int specifier_dnssd_hostname(char specifier, const void *data, const char
         return strdup_to(ret, label);
 }
 
+static size_t dnssd_name_template_base_length(const char *template) {
+        assert(template);
+
+        /* Returns the length of the template without the trailing digits. */
+
+        size_t n = strlen(template);
+        while (n > 0 && ascii_isdigit(template[n - 1]))
+                n--;
+
+        return n;
+}
+
+void dnssd_registered_service_next_name(DnssdRegisteredService *s) {
+        assert(s);
+        assert(s->name_template);
+
+        /* Picks a new name on conflict. The trailing number of the template, if any, is increased, e.g.
+         * "Printer 2" → "Printer 7", and a number is appended otherwise. The original template is kept. */
+
+        uint64_t u = s->name_suffix;
+        if (u == 0 &&
+            safe_atou64_full(s->name_template + dnssd_name_template_base_length(s->name_template), 10, &u) < 0)
+                u = 0;
+        if (u == 0 || u > UINT64_MAX - 11)
+                u = 1;
+
+        /* Similar to manager_next_random_name(), add a random value 1..10, see the comment there. */
+        uint64_t a;
+        random_bytes(&a, sizeof(a));
+        s->name_suffix = u + 1 + a % 10;
+}
+
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret) {
         static const Specifier specifier_table[] = {
                 { 'a', specifier_architecture,   NULL },
@@ -396,9 +432,34 @@ int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret
         assert(s);
         assert(s->name_template);
 
-        r = specifier_printf(s->name_template, DNS_LABEL_MAX, specifier_table, /* root= */ NULL, m, &name);
+        _cleanup_free_ char *base = NULL;
+        const char *template = s->name_template;
+        if (s->name_suffix > 0) {
+                base = strndup(s->name_template, dnssd_name_template_base_length(s->name_template));
+                if (!base)
+                        return log_oom_debug();
+
+                template = base;
+        }
+
+        r = specifier_printf(template, DNS_LABEL_MAX, specifier_table, /* root= */ NULL, m, &name);
         if (r < 0)
                 return log_debug_errno(r, "Failed to replace specifiers: %m");
+
+        if (s->name_suffix > 0) {
+                char suffix[DECIMAL_STR_MAX(uint64_t)];
+                xsprintf(suffix, "%" PRIu64, s->name_suffix);
+                size_t k = strlen(suffix);
+
+                /* Truncate the name at a character boundary, so that the result fits in a label. */
+                size_t n = strlen(name);
+                while (n > 0 && n + k > DNS_LABEL_MAX)
+                        n -= utf8_last_length(name, n);
+                name[n] = '\0';
+
+                if (!strextend(&name, suffix))
+                        return log_oom_debug();
+        }
 
         if (!dns_service_name_is_valid(name))
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
