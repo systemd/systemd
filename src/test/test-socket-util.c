@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "af-list.h"
 #include "alloc-util.h"
 #include "errno-util.h"
 #include "escape.h"
@@ -345,15 +346,27 @@ TEST(recvmsg_safe_packet) {
         ASSERT_ERROR(recvmsg_safe(fd, &msg, MSG_DONTWAIT), EAGAIN);
 }
 
-static int make_loopback_udp_socket(union sockaddr_union *ret) {
+static int make_loopback_udp_socket_full(int af, union sockaddr_union *ret) {
+        assert(IN_SET(af, AF_INET, AF_INET6));
         assert(ret);
 
-        _cleanup_close_ int fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
-        union sockaddr_union sa = {
-                .in.sin_family = AF_INET,
-                .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
-        };
-        socklen_t salen = sizeof(sa.in);
+        _cleanup_close_ int fd = ASSERT_OK(xsocket(af, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
+        union sockaddr_union sa = {};
+        socklen_t salen;
+
+        if (af == AF_INET) {
+                sa.in = (struct sockaddr_in) {
+                        .sin_family = AF_INET,
+                        .sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
+                };
+                salen = sizeof(sa.in);
+        } else {
+                sa.in6 = (struct sockaddr_in6) {
+                        .sin6_family = AF_INET6,
+                        .sin6_addr = in6addr_loopback,
+                };
+                salen = sizeof(sa.in6);
+        }
 
         /* The loopback interface is down when running in a network namespace without networking, e.g. in
          * package build sandboxes. Depending on the kernel either bind() fails then, or bind() succeeds
@@ -363,7 +376,7 @@ static int make_loopback_udp_socket(union sockaddr_union *ret) {
         if (r >= 0) {
                 ASSERT_OK_ERRNO(getsockname(fd, &sa.sa, &salen));
 
-                _cleanup_close_ int probe_fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
+                _cleanup_close_ int probe_fd = ASSERT_OK(xsocket(af, SOCK_DGRAM, /* protocol= */ 0));
                 r = RET_NERRNO(connect(probe_fd, &sa.sa, salen));
         }
         if (IN_SET(r, -EADDRNOTAVAIL, -ENETUNREACH)) {
@@ -374,6 +387,10 @@ static int make_loopback_udp_socket(union sockaddr_union *ret) {
 
         *ret = sa;
         return TAKE_FD(fd);
+}
+
+static int make_loopback_udp_socket(union sockaddr_union *ret) {
+        return make_loopback_udp_socket_full(AF_INET, ret);
 }
 
 TEST(recvmsg_safe_short_name) {
@@ -715,6 +732,88 @@ TEST(next_datagram_size_fd) {
         ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 2);
         ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 2);
         ASSERT_ERROR(next_datagram_size_fd(stream[1]), EAGAIN);
+}
+
+static void test_socket_dequeue_error_one(int af) {
+        union sockaddr_union sa;
+        int error;
+
+        log_info("/* %s(%s) */", __func__, af_to_name(af));
+
+        if (af == AF_INET6 && !socket_ipv6_is_enabled())
+                return (void) log_tests_skipped("IPv6 is not enabled");
+
+        /* Get a loopback port nobody listens on, by binding a socket and closing it again */
+        _cleanup_close_ int port_fd = make_loopback_udp_socket_full(af, &sa);
+        if (port_fd < 0)
+                return;
+
+        socklen_t salen = sockaddr_len(&sa);
+        _cleanup_close_ int fd = ASSERT_OK(xsocket(af, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
+
+        /* Bind to a port of our own while the other one is still taken, so that we don't end up connected
+         * to ourselves */
+        union sockaddr_union local = sa;
+        if (af == AF_INET)
+                local.in.sin_port = 0;
+        else
+                local.in6.sin6_port = 0;
+        ASSERT_OK_ERRNO(bind(fd, &local.sa, salen));
+        port_fd = safe_close(port_fd);
+
+        ASSERT_OK(socket_set_recverr(fd, af, true));
+        /* The kernel adds packet info ahead of the extended error, make sure we have room for that */
+        ASSERT_OK(socket_set_recvpktinfo(fd, af, true));
+        ASSERT_OK_ERRNO(connect(fd, &sa.sa, salen));
+
+        /* Nothing queued yet */
+        error = 1;
+        ASSERT_OK_ZERO(socket_dequeue_error(fd, &error));
+        ASSERT_EQ(error, 0);
+
+        /* The kernel answers the datagram with an ICMP port unreachable, which ends up in the error queue */
+        ASSERT_OK_EQ_ERRNO(send(fd, "foo", 3, /* flags= */ 0), (ssize_t) 3);
+        ASSERT_OK_POSITIVE(fd_wait_for_event(fd, POLLERR, 5 * USEC_PER_SEC));
+
+        /* Reading the pending socket error does not dequeue the error queue entry, hence the socket
+         * remains in POLLERR state */
+        ASSERT_ERROR_ERRNO(recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC), ECONNREFUSED);
+        ASSERT_OK_POSITIVE(fd_wait_for_event(fd, POLLERR, /* timeout= */ 0));
+
+        /* Queue up two more. A send() that finds the socket error of the previous one pending reports
+         * (and clears) that instead of sending anything, hence try again then. */
+        for (unsigned sent = 0; sent < 2;) {
+                ssize_t n = send(fd, "foo", 3, /* flags= */ 0);
+                if (n < 0) {
+                        ASSERT_EQ(errno, ECONNREFUSED);
+                        continue;
+                }
+
+                ASSERT_EQ(n, (ssize_t) 3);
+                sent++;
+        }
+
+        /* Dequeue the entries one by one, they might still be trickling in */
+        for (unsigned n = 0; n < 3;) {
+                error = 0;
+                if (ASSERT_OK(socket_dequeue_error(fd, &error)) == 0) {
+                        ASSERT_OK_POSITIVE(fd_wait_for_event(fd, POLLERR, 5 * USEC_PER_SEC));
+                        continue;
+                }
+
+                ASSERT_EQ(error, -ECONNREFUSED);
+                n++;
+        }
+
+        /* Now everything is gone */
+        ASSERT_OK_ZERO(socket_dequeue_error(fd, /* ret_error= */ NULL));
+        ASSERT_OK_ZERO(fd_wait_for_event(fd, POLLERR, /* timeout= */ 0));
+        ASSERT_ERROR_ERRNO(recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC), EAGAIN);
+}
+
+TEST(socket_dequeue_error) {
+        test_socket_dequeue_error_one(AF_INET);
+        test_socket_dequeue_error_one(AF_INET6);
 }
 
 TEST(ipv6_enabled) {
