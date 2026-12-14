@@ -87,7 +87,7 @@ acpi:ACM*:
 acpi:ACO*:
  ID_VENDOR_FROM_DATABASE=Allion Computer Inc.
 
-acpi:ACP[0-9A-F]*:
+acpi:ACP*:
  ID_VENDOR_FROM_DATABASE=Aspen Tech Inc
 
 acpi:ACR*:
@@ -692,9 +692,6 @@ acpi:AXC*:
 
 acpi:AXE*:
  ID_VENDOR_FROM_DATABASE=Axell Corporation
-
-acpi:AXE*:
- ID_VENDOR_FROM_DATABASE=D-Link Systems Inc
 
 acpi:AXI*:
  ID_VENDOR_FROM_DATABASE=American Magnetics
@@ -2452,7 +2449,7 @@ acpi:FOV*:
  ID_VENDOR_FROM_DATABASE=FOVE INC
 
 acpi:FOX*:
- ID_VENDOR_FROM_DATABASE=HON HAI PRECISON IND.CO.,LTD.
+ ID_VENDOR_FROM_DATABASE=HON HAI PRECISION IND.CO.,LTD.
 
 acpi:FPC*:
  ID_VENDOR_FROM_DATABASE=Fingerprint Cards AB
@@ -3825,9 +3822,6 @@ acpi:LEC*:
 acpi:LED*:
  ID_VENDOR_FROM_DATABASE=Long Engineering Design Inc
 
-acpi:LED*:
- ID_VENDOR_FROM_DATABASE=LeafNet
-
 acpi:LEG*:
  ID_VENDOR_FROM_DATABASE=Legerity, Inc
 
@@ -3842,9 +3836,6 @@ acpi:LEX*:
 
 acpi:LGC*:
  ID_VENDOR_FROM_DATABASE=Logic Ltd
-
-acpi:LGD*:
- ID_VENDOR_FROM_DATABASE=LG Display
 
 acpi:LGD*:
  ID_VENDOR_FROM_DATABASE=LG Display
@@ -7116,13 +7107,13 @@ acpi:UNB*:
 acpi:UNC*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UND*
+acpi:UND*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UNE*
+acpi:UNE*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
-acpi:UNF*
+acpi:UNF*:
  ID_VENDOR_FROM_DATABASE=Unisys Corporation
 
 acpi:UNI*:
