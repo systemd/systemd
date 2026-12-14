@@ -20,19 +20,20 @@ int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_
 
         m = s->manager;
 
-        r = bus_verify_polkit_async_full(
-                        message,
-                        "org.freedesktop.resolve1.unregister-service",
-                        /* details= */ NULL,
-                        /* good_user= */ s->originator,
-                        /* flags= */ 0,
-                        &m->polkit_registry,
-                        /* ret_admin= */ NULL,
-                        error);
-        if (r < 0)
-                return r;
-        if (r == 0)
-                return 1; /* Polkit will call us back */
+        /* The client that registered the service can unregister it without authentication. */
+        const char *sender = sd_bus_message_get_sender(message);
+        if (!sender || !sd_bus_track_contains(s->bus_track, sender)) {
+                r = bus_verify_polkit_async(
+                                message,
+                                "org.freedesktop.resolve1.unregister-service",
+                                /* details= */ NULL,
+                                &m->polkit_registry,
+                                error);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return 1; /* Polkit will call us back */
+        }
 
         dnssd_registered_service_unregister(s);
 

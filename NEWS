@@ -84,6 +84,14 @@ CHANGES WITH 264 in spe:
           single subtype was supported, and a later assignment overrode earlier
           ones. Subtypes containing spaces now need to be quoted.
 
+        * A DNS-SD service registered via systemd-resolved's D-Bus method
+          RegisterService() can now be unregistered without authentication
+          only via the bus connection that registered it. Previously, any
+          client running as the same user as the one that registered the
+          service could unregister it without authentication. Authorization
+          for the org.freedesktop.resolve1.register-service polkit action now
+          implies org.freedesktop.resolve1.unregister-service.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
