@@ -6,6 +6,11 @@ CHANGES WITH 264 in spe:
 
         Feature Removals and Incompatible Changes:
 
+        * SubType= in *.dnssd files now takes a whitespace-separated list of
+          subtypes, and may be specified multiple times. Previously, only a
+          single subtype was supported, and a later assignment overrode earlier
+          ones. Subtypes containing spaces now need to be quoted.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
