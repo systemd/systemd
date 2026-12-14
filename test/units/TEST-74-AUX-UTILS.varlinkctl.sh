@@ -59,6 +59,12 @@ varlinkctl info /run/varlink/registry/io.systemd.test.Providers/foo
 varlinkctl info /run/varlink/registry/io.systemd.test.Providers/bar
 rm -r /run/varlink/registry/io.systemd.test.Providers
 
+if systemctl is-active --quiet systemd-storage-fs.socket; then
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.StorageProvider" and .provider == "fs")'
+    varlinkctl info /run/varlink/registry/io.systemd.StorageProvider/fs
+fi
+
 if command -v userdbctl >/dev/null; then
     systemctl start systemd-userdbd
     varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
