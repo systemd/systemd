@@ -865,6 +865,19 @@ int blockdev_get_sector_size(int fd, uint32_t *ret) {
         return 0;
 }
 
+int blockdev_get_read_only(int fd) {
+        int ro = 0;
+
+        assert(fd >= 0);
+
+        /* Returns > 0 if the block device is read-only, 0 if not */
+
+        if (ioctl(fd, BLKROGET, &ro) < 0)
+                return -errno;
+
+        return ro != 0;
+}
+
 int blockdev_get_device_size(int fd, uint64_t *ret) {
         uint64_t sz = 0;
 
