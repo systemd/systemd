@@ -12,6 +12,11 @@ if ! test -x /usr/lib/systemd/systemd-imdsd ; then
     exit 77
 fi
 
+if systemd-detect-virt -q --cvm ; then
+    echo "Running in a confidential VM, IMDS is disabled, skipping test."
+    exit 77
+fi
+
 at_exit() {
     set +e
     systemctl stop fake-imds systemd-imdsd.socket

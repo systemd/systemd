@@ -54,6 +54,12 @@
     that detects various IMDS environments automatically. However, this logic may be overridden via
     <varname>systemd.imds=</varname>, see below.</para>
 
+    <para>In confidential computing environments (i.e. if a confidential virtual machine is detected, see
+    <varname>ConditionSecurity=cvm</varname> in
+    <citerefentry><refentrytitle>systemd.unit</refentrytitle><manvolnum>5</manvolnum></citerefentry>), the
+    IMDS logic is always disabled, regardless of <varname>systemd.imds=</varname>, since IMDS data is
+    provided by the untrusted host.</para>
+
     <para><command>systemd-imds-generator</command> implements
     <citerefentry><refentrytitle>systemd.generator</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
   </refsect1>
@@ -74,6 +80,9 @@
           listed above) are automatically pulled into the initial transaction, it has no effect if some other
           unit or the user explicitly activates the relevant units. If this option is not used (or set to
           <literal>auto</literal>) automatic detection of IMDS is used, see above.</para>
+
+          <para>In confidential computing environments the IMDS logic always remains disabled, regardless
+          of this setting.</para>
 
           <xi:include href="version-info.xml" xpointer="v261"/>
         </listitem>

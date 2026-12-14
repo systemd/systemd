@@ -10,6 +10,7 @@
 [Unit]
 Description=Enable Pre-IMDS Networking
 Documentation=man:systemd-imdsd@.service(8)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Before=network-pre.target
 Wants=network-pre.target

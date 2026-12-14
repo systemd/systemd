@@ -16,6 +16,7 @@
 #include "build.h"
 #include "bus-polkit.h"
 #include "chase.h"
+#include "confidential-virt.h"
 #include "copy.h"
 #include "creds-util.h"
 #include "curl-util.h"
@@ -1623,8 +1624,103 @@ static int context_spawn_children(Context *c) {
         return 0;
 }
 
+static int query_confidential_virtualization(ConfidentialVirtualization *ret) {
+        int r;
+
+        assert(ret);
+
+        /* Asks the service manager for the confidential virtualization state. Returns > 0 if it told us,
+         * 0 if it could not tell us (in which case the caller shall detect it on its own), and < 0 if it
+         * reported something we do not understand. */
+
+        _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
+        r = sd_varlink_connect_address(&link, "/run/systemd/io.systemd.Manager");
+        if (r < 0) {
+                log_debug_errno(r, "Failed to connect to service manager: %m");
+                return 0;
+        }
+
+        sd_json_variant *reply = NULL;
+        const char *error_id = NULL;
+        r = sd_varlink_call(link, "io.systemd.Manager.Describe", /* parameters= */ NULL, &reply, &error_id);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to issue io.systemd.Manager.Describe() varlink call: %m");
+                return 0;
+        }
+        if (error_id) {
+                log_debug("io.systemd.Manager.Describe() varlink call failed: %s", error_id);
+                return 0;
+        }
+
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "ConfidentialVirtualization", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, 0, 0 },
+                {},
+        };
+        const char *s = NULL;
+
+        r = sd_json_dispatch(
+                        sd_json_variant_by_key(reply, "runtime"),
+                        dispatch_table,
+                        SD_JSON_ALLOW_EXTENSIONS,
+                        &s);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to parse service manager runtime information: %m");
+                return 0;
+        }
+        if (!s) {
+                log_debug("Service manager did not report confidential virtualization.");
+                return 0;
+        }
+
+        ConfidentialVirtualization cv = confidential_virtualization_from_string(s);
+        if (cv < 0)
+                return log_debug_errno(cv, "Unknown confidential virtualization '%s' reported by service manager: %m", s);
+
+        *ret = cv;
+        return 1;
+}
+
+static ConfidentialVirtualization acquire_confidential_virtualization(void) {
+        ConfidentialVirtualization cv = _CONFIDENTIAL_VIRTUALIZATION_INVALID;
+        int r;
+
+        /* Ask the service manager first: we run unprivileged, and without privileges the SEV status can only
+         * be determined if the kernel exposes it in sysfs (which it only does on newer kernels and not for all
+         * SEV guest types), not via the MSR. If we'd detect this on our own, we'd hence assume SEV whenever
+         * the CPU advertises it (which might also be the case in non-confidential guests on SEV capable
+         * hosts), while the service manager (which evaluates ConditionSecurity=cvm for our units) might
+         * conclude otherwise. If the service manager cannot tell us, detect it on our own, which might
+         * mistake a non-confidential guest for a confidential one, but never the other way round. */
+
+        r = query_confidential_virtualization(&cv);
+        if (r < 0)
+                return r;
+        if (r > 0)
+                return cv;
+
+        return detect_confidential_virtualization();
+}
+
 static int imds_configured(int level) {
-        /* Checks if we have enough endpoint information to operate */
+        static ConfidentialVirtualization cached_cv = _CONFIDENTIAL_VIRTUALIZATION_INVALID;
+
+        /* Checks if we may and can operate, i.e. whether we are not in a confidential computing environment,
+         * and whether we have enough endpoint information */
+
+        /* IMDS data is provided by the host, which is not trusted in confidential computing environments.
+         * The IMDS units are conditioned accordingly, but we might also be forked off directly (e.g. by
+         * systemd-imds if the socket is not around), hence check here too. */
+        if (cached_cv < 0) {
+                ConfidentialVirtualization cv = acquire_confidential_virtualization();
+                if (cv < 0)
+                        return log_full_errno(level, cv, "Failed to detect confidential virtualization, refusing to access IMDS: %m");
+
+                cached_cv = cv;
+        }
+        if (cached_cv > 0)
+                return log_full_errno(level, SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                      "Running in a confidential virtualization environment (%s), refusing to access IMDS.",
+                                      confidential_virtualization_to_string(cached_cv));
 
         if (arg_endpoint_source < 0)
                 return log_full_errno(level, SYNTHETIC_ERRNO(EOPNOTSUPP), "No IMDS endpoint information provided or detected, cannot operate.");

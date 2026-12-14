@@ -11,6 +11,7 @@
 Description=Import System Credentials from IMDS
 Documentation=man:systemd-imds(1)
 Documentation=man:systemd.system-credentials(7)
+ConditionSecurity=!cvm
 DefaultDependencies=no
 Wants=systemd-imdsd.socket network-online.target
 After=systemd-imdsd.socket network-online.target

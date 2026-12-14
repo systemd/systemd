@@ -12,6 +12,7 @@ Description=Import System Credentials from IMDS in the initrd
 Documentation=man:systemd-imds(1)
 Documentation=man:systemd.system-credentials(7)
 ConditionPathExists=/etc/initrd-release
+ConditionSecurity=!cvm
 DefaultDependencies=no
 # We only wait for systemd-networkd here. Other network managers can order themselves after
 # local-fs.target, and some units that consume credentials in the initrd run before local-fs-pre.target.
