@@ -6,7 +6,9 @@
 #include "alloc-util.h"
 #include "bus-internal.h"
 #include "bus-message.h"
+#include "fd-util.h"
 #include "log.h"
+#include "memfd-util.h"
 #include "set.h"
 #include "strv.h"
 #include "tests.h"
@@ -269,6 +271,18 @@ static int client(void *p) {
         ASSERT_OK(sd_bus_new(&bus));
         ASSERT_OK(sd_bus_set_fd(bus, c->fds[1], c->fds[1]));
         ASSERT_OK(sd_bus_start(bus));
+
+        /* Check that large messages are rejected on send.  A sparse memfd avoids allocating the payload. */
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        _cleanup_close_ int fd = ASSERT_FD(memfd_new_full("test-bus-send", MFD_ALLOW_SEALING));
+        uint64_t queued;
+
+        ASSERT_OK(memfd_set_size(fd, BUS_OUTGOING_MESSAGE_SIZE_MAX));
+        ASSERT_OK(sd_bus_message_new_signal(bus, &m, "/foo", "org.freedesktop.systemd.test", "Data"));
+        ASSERT_OK(sd_bus_message_append_array_memfd(m, 'y', fd, /* offset= */ 0, UINT64_MAX));
+        ASSERT_ERROR(sd_bus_send(bus, m, /* ret_cookie= */ NULL), ENOBUFS);
+        ASSERT_OK(sd_bus_get_n_queued_write(bus, &queued));
+        ASSERT_EQ(queued, 0U);
 
         ASSERT_OK(sd_bus_call_method(bus, "org.freedesktop.systemd.test", "/foo", "org.freedesktop.systemd.test", "NoOperation", &error, /* ret_reply= */ NULL, /* types= */ NULL));
 
