@@ -1060,10 +1060,30 @@ bool dns_srv_type_is_valid(const char *name) {
         return c == 2; /* exactly two labels */
 }
 
-bool dnssd_srv_type_is_valid(const char *name) {
-        return dns_srv_type_is_valid(name) &&
-                ((dns_name_endswith(name, "_tcp") > 0) ||
-                 (dns_name_endswith(name, "_udp") > 0)); /* Specific to DNS-SD. RFC 6763, Section 7 */
+bool dnssd_srv_type_is_valid_full(const char *name, bool strict) {
+        int r;
+
+        if (!dns_srv_type_is_valid(name))
+                return false;
+
+        /* Specific to DNS-SD. RFC 6763, Section 7 */
+        if (dns_name_endswith(name, "_tcp") <= 0 &&
+            dns_name_endswith(name, "_udp") <= 0)
+                return false;
+
+        if (!strict)
+                return true;
+
+        /* RFC 6335 section 5.1: the service name must be at most 15 characters long. This is only checked in
+         * strict mode, as longer names are used in the wild, e.g. _androidtvremote2._tcp, and browsing or
+         * resolving them should work. */
+        char label[DNS_LABEL_MAX+1];
+        r = dns_label_unescape(&name, label, sizeof label, /* flags= */ 0);
+        if (r < 0)
+                return false;
+
+        assert(r >= 2 && label[0] == '_');
+        return r - 1 <= 15; /* drop the leading underscore */
 }
 
 bool dns_service_name_is_valid(const char *name) {
