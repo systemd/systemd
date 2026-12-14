@@ -608,12 +608,21 @@ bool manager_is_lid_closed(Manager *m) {
         return false;
 }
 
-static bool manager_dock_switch_engaged(Manager *m) {
+bool manager_has_docking_station(Manager *m) {
         Button *b;
 
+        assert(m);
+
+        if (m->has_dock_device) {
+                log_debug("Device with the 'docked' udev tag present.");
+                return true;
+        }
+
         HASHMAP_FOREACH(b, m->buttons)
-                if (b->docked)
+                if (b->docked) {
+                        log_debug("Dock switch engaged.");
                         return true;
+                }
 
         return false;
 }
@@ -754,10 +763,8 @@ bool manager_is_docked(Manager *m) {
 
         assert(m);
 
-        if (manager_dock_switch_engaged(m)) {
-                log_debug("System is docked.");
+        if (manager_has_docking_station(m))
                 return true;
-        }
 
         r = count_external_displays(&active, &attached);
         if (r < 0) {
