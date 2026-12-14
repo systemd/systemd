@@ -6,6 +6,8 @@
 #include "bitfield.h"
 #include "capability-list.h"
 #include "cgroup-util.h"
+#include "conf-files.h"
+#include "constants.h"
 #include "dns-domain.h"
 #include "glyph-util.h"
 #include "hashmap.h"
@@ -29,6 +31,14 @@
 
 #define DEFAULT_RATELIMIT_BURST 30
 #define DEFAULT_RATELIMIT_INTERVAL_USEC (1*USEC_PER_MINUTE)
+
+#define SELF_MODIFIABLE_BLOBS_DIRS CONF_PATHS_STRV("systemd/homed-self-modifiable-blobs.d")
+
+static char **cached_default_blobs = NULL;
+
+_destructor_ static void free_cached_default_blobs(void) {
+        strv_free(cached_default_blobs);
+}
 
 UserRecord* user_record_new(void) {
         UserRecord *h;
@@ -2349,6 +2359,49 @@ const char** user_record_self_modifiable_fields(UserRecord *h) {
         return user_record_disposition(h) == USER_REGULAR ? (const char**) default_fields : NULL;
 }
 
+static int parse_self_modifiable_blob_line(
+                const char *fname,
+                unsigned line,
+                const char *buffer,
+                bool *invalid_config,
+                void *userdata) {
+
+        char ***blobs = ASSERT_PTR(userdata);
+
+        if (!suitable_blob_filename(buffer)) {
+                log_syntax(/* unit= */ NULL, LOG_WARNING, fname, line, /* error= */ 0,
+                           "Invalid blob filename, ignoring: '%s'", buffer);
+                return 0;
+        }
+
+        return strv_extend(blobs, buffer);
+}
+
+int user_record_load_extra_self_modifiable_blobs(const char *root, char ***ret) {
+        _cleanup_strv_free_ char **files = NULL, **blobs = NULL;
+        int r;
+
+        assert(ret);
+
+        r = conf_files_list_strv(&files, ".conf", root,
+                                 CONF_FILES_REGULAR|CONF_FILES_FILTER_MASKED|CONF_FILES_WARN,
+                                 (const char**) SELF_MODIFIABLE_BLOBS_DIRS);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to enumerate self-modifiable blob drop-ins: %m");
+
+        STRV_FOREACH(f, files) {
+                r = conf_file_read(root, (const char**) SELF_MODIFIABLE_BLOBS_DIRS, *f,
+                                   parse_self_modifiable_blob_line, &blobs,
+                                   CONF_FILE_READ_SEMICOLON_COMMENTS, /* invalid_config= */ NULL);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to load self-modifiable blob drop-in '%s': %m", *f);
+        }
+
+        strv_sort_uniq(blobs);
+        *ret = TAKE_PTR(blobs);
+        return 0;
+}
+
 const char** user_record_self_modifiable_blobs(UserRecord *h) {
         static const char *const default_blobs[] = {
                 /* For display purposes */
@@ -2363,7 +2416,23 @@ const char** user_record_self_modifiable_blobs(UserRecord *h) {
         if (h->self_modifiable_blobs)
                 return (const char**) h->self_modifiable_blobs;
 
-        return user_record_disposition(h) == USER_REGULAR ? (const char**) default_blobs : NULL;
+        if (user_record_disposition(h) != USER_REGULAR)
+                return NULL;
+
+        if (!cached_default_blobs) {
+                _cleanup_strv_free_ char **extra = NULL, **all = NULL;
+
+                /* Cache the system-wide defaults for the lifetime of the process. On failure, return only
+                 * the built-in defaults and retry next time. */
+                if (user_record_load_extra_self_modifiable_blobs(/* root= */ NULL, &extra) < 0 ||
+                    !(all = strv_copy((char**) default_blobs)) ||
+                    strv_extend_strv(&all, extra, /* filter_duplicates= */ true) < 0)
+                        return (const char**) default_blobs;
+
+                cached_default_blobs = TAKE_PTR(all);
+        }
+
+        return (const char**) cached_default_blobs;
 }
 
 const char** user_record_self_modifiable_privileged(UserRecord *h) {

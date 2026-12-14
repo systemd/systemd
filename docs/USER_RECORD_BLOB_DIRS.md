@@ -93,6 +93,23 @@ files, as long as:
   this specification. If they are reasonably universally useful, it would be
   best to list them here.
 
+Projects can register additional blobs as self-modifiable by installing a drop-in such as
+`/usr/lib/systemd/homed-self-modifiable-blobs.d/50-gnome-settings-daemon.conf`:
+
+```text
+# Blobs published by gnome-settings-daemon
+gnome-example-blob
+```
+
+The file lists one blob filename per line. Leading and trailing whitespace is stripped,
+and empty lines and lines starting with `#` or `;` are ignored. Administrators can add
+drop-ins in `/etc/systemd/homed-self-modifiable-blobs.d/`.
+
+These names extend the default self-modifiable blob list for regular users. The same
+validation and polkit checks still apply. Only register blobs that are safe to contain
+arbitrary user-supplied, publicly readable data. Restart `systemd-homed.service` after
+changing the configuration for the changes to take effect.
+
 ## Examples
 
 The simplest way to define a user record is via the drop-in directories (as documented
