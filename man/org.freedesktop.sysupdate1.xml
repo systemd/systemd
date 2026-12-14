@@ -288,7 +288,9 @@ node /org/freedesktop/sysupdate1/target/host {
       <function>Install()</function> do not wait for their jobs to complete. Instead, they return the job's
       numeric ID and object path as soon as the job begins, so that the caller can listen for progress
       updates or cancel the operation. These methods also return the version the target will be updated to,
-      for cases where no version was specified by the caller. Listen for the Manager's
+      for cases where no version was specified by the caller. If the job first has to wait for another update
+      of the same target to complete, these methods return before the version is determined, and hence return
+      the version specified by the caller, i.e. possibly the empty string. Listen for the Manager's
       <function>JobRemoved()</function> signal to detect when the job is complete.</para>
 
       <para><function>Vacuum()</function> deletes old installed versions of this target to free up space.
@@ -553,6 +555,26 @@ node /org/freedesktop/sysupdate1/job/_1 {
   </refsect1>
 
   <refsect1>
+    <title>Common Errors</title>
+
+    <para>Many methods of the <interfacename>org.freedesktop.sysupdate1.Target</interfacename> interface
+    may return some of the following errors, in addition to the generic D-Bus errors:</para>
+
+    <variablelist>
+      <varlistentry><term><constant>org.freedesktop.sysupdate1.NoCandidate</constant></term>
+      <listitem><para>Returned by <function>Acquire()</function> and <function>Install()</function> if
+      there is nothing to do, i.e. the target is already up-to-date, or the requested version has already
+      been acquired or installed.</para></listitem>
+      </varlistentry>
+
+      <varlistentry><term><constant>org.freedesktop.sysupdate1.NoTransfers</constant></term>
+      <listitem><para>The target has no (enabled) transfer definitions, and hence cannot be operated
+      on.</para></listitem>
+      </varlistentry>
+    </variablelist>
+  </refsect1>
+
+  <refsect1>
     <title>Examples</title>
 
     <example>
@@ -611,6 +633,11 @@ node /org/freedesktop/sysupdate1/job/_1 {
       <varname>Class</varname>,
       <varname>Name</varname>, and
       <varname>Path</varname> were added in version 257.</para>
+    </refsect2>
+    <refsect2>
+      <title>Common Errors</title>
+      <para><constant>org.freedesktop.sysupdate1.NoCandidate</constant> was added in version 257.</para>
+      <para><constant>org.freedesktop.sysupdate1.NoTransfers</constant> was added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>The Job Object</title>
