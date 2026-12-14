@@ -4,14 +4,8 @@
 #include "mempool.h"
 #include "process-util.h"
 
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(mempool_enabled_by_env, "SYSTEMD_MEMPOOL", true);
+
 bool mempool_enabled(void) {
-        static int cache = -1;
-
-        if (!is_main_thread())
-                return false;
-
-        if (cache < 0)
-                cache = getenv_bool("SYSTEMD_MEMPOOL") != 0;
-
-        return cache;
+        return is_main_thread() && mempool_enabled_by_env();
 }
