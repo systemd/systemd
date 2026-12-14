@@ -472,7 +472,13 @@ node /org/freedesktop/resolve1 {
 
       <para>The <function>UnregisterService()</function> method undoes the effect of
       <function>RegisterService()</function> and deletes a DNS-SD service previously created via IPC
-      again. The client that registered the service may unregister it via the same bus connection without
+      again. If the service is loaded from a <filename>*.dnssd</filename> file, or replaced or hides such a
+      service, the file is not loaded again, even on reload, as long as the client that unregistered the
+      service stays connected to the bus. When the client disconnects, the service is loaded from the file
+      again. Similarly, a service registered via <function>RegisterService()</function> takes precedence
+      over a <filename>*.dnssd</filename> file with the same identifier, and the service is loaded from the
+      file again when the client that registered it disconnects. The client that
+      registered the service may unregister it via the same bus connection without
       authentication. Otherwise, the caller needs to be authorized for the
       <literal>org.freedesktop.resolve1.unregister-service</literal> polkit action, which is implied by
       the <literal>org.freedesktop.resolve1.register-service</literal> action. Note that prior to version
