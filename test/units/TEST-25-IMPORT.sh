@@ -279,12 +279,15 @@ done
 # The same for tarballs, where the decoded digest covers the uncompressed tar stream
 mkdir -p "$COMPDIR/tree/adirectory"
 echo "waldo" >"$COMPDIR/tree/adirectory/afile"
+# Use an access mode for the root that differs from the default, so that we can check it is applied
+chmod 0751 "$COMPDIR/tree"
 tar cf "$COMPDIR/tree.tar" -C "$COMPDIR/tree" .
 TAR_HASH="$(sha256sum "$COMPDIR/tree.tar" | cut -d' ' -f1)"
 gzip -c "$COMPDIR/tree.tar" >"$COMPDIR/tree.tar.gz"
 
 "$IMPORT" tar --image-root="$COMPDIR/root" --compression=gzip --verify-decoded="$TAR_HASH" "$COMPDIR/tree.tar.gz" good
 diff -r "$COMPDIR/tree" "$COMPDIR/root/good"
+test "$(stat -c %a "$COMPDIR/root/good")" = 751
 rm -rf "$COMPDIR/root/good"
 (! "$IMPORT" tar --image-root="$COMPDIR/root" --compression=xz "$COMPDIR/tree.tar.gz" bad)
 test ! -e "$COMPDIR/root/bad"
@@ -293,11 +296,76 @@ test ! -e "$COMPDIR/root/bad"
 
 "$PULL" tar --image-root="$COMPDIR/root" --keep-download=no --settings=no --verify=no --compression=gzip --verify-decoded="$TAR_HASH" "file://$COMPDIR/tree.tar.gz" good
 diff -r "$COMPDIR/tree" "$COMPDIR/root/good"
+test "$(stat -c %a "$COMPDIR/root/good")" = 751
 rm -rf "$COMPDIR/root/good"
 (! "$PULL" tar --image-root="$COMPDIR/root" --keep-download=no --settings=no --verify=no --compression=xz "file://$COMPDIR/tree.tar.gz" bad)
 test ! -e "$COMPDIR/root/bad"
 (! "$PULL" tar --image-root="$COMPDIR/root" --keep-download=no --settings=no --verify=no --verify-decoded="$WRONG_HASH" "file://$COMPDIR/tree.tar.gz" bad)
 test ! -e "$COMPDIR/root/bad"
+
+# Unpacked trees must remain inaccessible to others until the archive has been verified, hence check that a
+# refused tarball leaves the directory behind with access mode 0700 in --direct mode (where it is not
+# removed). Keep the input open for a bit after the archive, so that tar is done unpacking it before the
+# digest is checked. (The refusal of a downloaded tarball is tested with --verify=checksum below.)
+(! { cat "$COMPDIR/tree.tar"; sleep 2; } | "$IMPORT" tar --direct --verify-decoded="$WRONG_HASH" - "$COMPDIR/tardir")
+test "$(stat -c %a "$COMPDIR/tardir")" = 700
+test -e "$COMPDIR/tardir/adirectory"
+rm -rf "$COMPDIR/tardir"
+
+# If the archive carries no entry for its root, a directory we create gets a fixed access mode, regardless of
+# the umask, and a pre-existing one keeps its access mode.
+tar cf "$COMPDIR/noroot.tar" -C "$COMPDIR/tree" adirectory
+for umask in 022 077; do
+    (umask "$umask" && "$IMPORT" tar --direct "$COMPDIR/noroot.tar" "$COMPDIR/tardir")
+    test "$(stat -c %a "$COMPDIR/tardir")" = 755
+    diff -r "$COMPDIR/tree/adirectory" "$COMPDIR/tardir/adirectory"
+    rm -rf "$COMPDIR/tardir"
+    (umask "$umask" && "$PULL" tar --direct --verify=no "file://$COMPDIR/noroot.tar" "$COMPDIR/tardir")
+    test "$(stat -c %a "$COMPDIR/tardir")" = 755
+    diff -r "$COMPDIR/tree/adirectory" "$COMPDIR/tardir/adirectory"
+    rm -rf "$COMPDIR/tardir"
+done
+mkdir -m 0750 "$COMPDIR/tardir"
+"$IMPORT" tar --direct "$COMPDIR/noroot.tar" "$COMPDIR/tardir"
+test "$(stat -c %a "$COMPDIR/tardir")" = 750
+rm -rf "$COMPDIR/tardir"
+mkdir -m 0750 "$COMPDIR/tardir"
+"$PULL" tar --direct --verify=no "file://$COMPDIR/noroot.tar" "$COMPDIR/tardir"
+test "$(stat -c %a "$COMPDIR/tardir")" = 750
+rm -rf "$COMPDIR/tardir"
+
+# Intermediary directories the archive carries no entry for get the same fixed access mode, regardless of
+# the umask. If the archive carries an entry for a directory, and lists more paths below it later on (after
+# having left it), the access mode from the entry must stick. The same applies if the entry for a directory
+# only comes after paths below it.
+mkdir -p "$COMPDIR/deep/a/b" "$COMPDIR/deep/c" "$COMPDIR/deep/d"
+echo x >"$COMPDIR/deep/a/b/f"
+echo y >"$COMPDIR/deep/c/g"
+echo z >"$COMPDIR/deep/c/h"
+echo w >"$COMPDIR/deep/a/e"
+echo v >"$COMPDIR/deep/d/x"
+chmod 0750 "$COMPDIR/deep/c" "$COMPDIR/deep/d"
+tar cf "$COMPDIR/deep.tar" -C "$COMPDIR/deep" --no-recursion a/b/f c c/g a/e c/h d/x d
+for umask in 022 077; do
+    (umask "$umask" && "$IMPORT" tar --direct "$COMPDIR/deep.tar" "$COMPDIR/tardir")
+    test "$(stat -c %a "$COMPDIR/tardir/a")" = 755
+    test "$(stat -c %a "$COMPDIR/tardir/a/b")" = 755
+    test "$(stat -c %a "$COMPDIR/tardir/c")" = 750
+    test "$(stat -c %a "$COMPDIR/tardir/d")" = 750
+    cmp "$COMPDIR/deep/a/b/f" "$COMPDIR/tardir/a/b/f"
+    cmp "$COMPDIR/deep/a/e" "$COMPDIR/tardir/a/e"
+    cmp "$COMPDIR/deep/c/h" "$COMPDIR/tardir/c/h"
+    cmp "$COMPDIR/deep/d/x" "$COMPDIR/tardir/d/x"
+    rm -rf "$COMPDIR/tardir"
+done
+# Intermediary directories that exist already must be left alone
+mkdir -p "$COMPDIR/tardir/a"
+chmod 0750 "$COMPDIR/tardir/a"
+"$IMPORT" tar --direct "$COMPDIR/deep.tar" "$COMPDIR/tardir"
+test "$(stat -c %a "$COMPDIR/tardir/a")" = 750
+test "$(stat -c %a "$COMPDIR/tardir/a/b")" = 755
+cmp "$COMPDIR/deep/a/b/f" "$COMPDIR/tardir/a/b/f"
+rm -rf "$COMPDIR/tardir"
 
 # → systemd-pull can extract a range of the decoded data ← #
 
@@ -518,10 +586,13 @@ systemd-manifest make "$TSRV" >"$COMPDIR/Uapi16Manifest"
 mv "$COMPDIR/Uapi16Manifest" "$TSRV/Uapi16Manifest"
 "$PULL" tar --verify=checksum --direct "file://$TSRV/tree.tar" "$COMPDIR/tardir"
 diff -r "$COMPDIR/tree" "$COMPDIR/tardir"
+test "$(stat -c %a "$COMPDIR/tardir")" = 751
 rm -rf "$COMPDIR/tardir"
 echo "something else" >"$COMPDIR/tother/tree.tar"
 systemd-manifest make "$COMPDIR/tother" >"$TSRV/Uapi16Manifest"
 (! "$PULL" tar --verify=checksum --direct "file://$TSRV/tree.tar" "$COMPDIR/tardir")
+# The refused tree must have remained inaccessible to others (see above)
+test "$(stat -c %a "$COMPDIR/tardir")" = 700
 rm -rf "$COMPDIR/tardir"
 
 # gpg signatures of SHA256SUMS are used if there are no certificates for UAPI.16 manifests (in which case
