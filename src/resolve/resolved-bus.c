@@ -2098,12 +2098,19 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
                                          "Too many DNS-SD services (maximum is %u).", dnssd_services_max());
 
-        /* First, attach the service to the manager. */
+        service->manager = m;
+
+        /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
+         * rendered. */
+        r = dnssd_update_rrs(service);
+        if (r < 0)
+                return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
+                                               service->id);
+
+        /* Then, attach the service to the manager. */
         r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)
                 return r;
-
-        service->manager = m;
 
         /* Then, attach the bus track to the service. As dnssd_registered_service_on_bus_track() requires
          * service->manager is set, this must be done after attaching to the manager in the above. */
