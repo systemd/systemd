@@ -221,7 +221,7 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
         r = dnssd_id_from_path(path, &service->id);
         if (r < 0)
-                return log_error_errno(r, "Failed to extract DNS-SD service id from filename: %m");
+                return log_warning_errno(r, "Failed to extract DNS-SD service id from '%s', ignoring: %m", path);
 
         dropin_dirname = strjoin(service->id, ".dnssd.d");
         if (!dropin_dirname)
@@ -236,17 +236,15 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                         NULL,
                         NULL);
         if (r < 0)
-                return r;
+                return r; /* config_parse_many() already logged. */
 
         if (!service->name_template)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service instance name",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service instance name is not specified, ignoring file.", path);
 
         if (!service->type)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service type",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service type is not specified, ignoring file.", path);
 
         if (!service->txt_data_items) {
                 txt_data = new0(DnssdTxtData, 1);
@@ -255,7 +253,7 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
                 r = dns_txt_item_new_empty(&txt_data->txts);
                 if (r < 0)
-                        return r;
+                        return log_oom();
 
                 LIST_PREPEND(items, service->txt_data_items, txt_data);
                 TAKE_PTR(txt_data);
@@ -263,13 +261,13 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
         r = hashmap_ensure_put(&manager->dnssd_registered_services, &string_hash_ops, service->id, service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to add DNS-SD service '%s', ignoring: %m", service->id);
 
         service->manager = manager;
 
         r = dnssd_update_rrs(service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m", service->id);
 
         TAKE_PTR(service);
 
@@ -332,11 +330,8 @@ int dnssd_load(Manager *manager) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate .dnssd files: %m");
 
-        STRV_FOREACH_BACKWARDS(f, files) {
-                r = dnssd_registered_service_load(manager, *f);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to load '%s': %m", *f);
-        }
+        STRV_FOREACH_BACKWARDS(f, files)
+                (void) dnssd_registered_service_load(manager, *f);
 
         return 0;
 }
