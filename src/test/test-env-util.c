@@ -598,4 +598,34 @@ TEST(replace_env_argv_unterminated) {
         ASSERT_STRV_EQ_SET(d, "hello");
 }
 
+TEST(secure_getenv_bool_default) {
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "no", /* overwrite= */ true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", true));
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "yes", /* overwrite= */ true));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "waldo", /* overwrite= */ true));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", false));
+
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+}
+
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(test_getenv_bool_cached, "TEST_GETENV_BOOL_CACHED", true);
+
+TEST(secure_getenv_bool_cached) {
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL_CACHED", "0", /* overwrite= */ true));
+        ASSERT_FALSE(test_getenv_bool_cached());
+
+        /* Changing the environment variable after the first call has no effect, the result is cached */
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL_CACHED", "1", /* overwrite= */ true));
+        ASSERT_FALSE(test_getenv_bool_cached());
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL_CACHED"));
+        ASSERT_FALSE(test_getenv_bool_cached());
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
