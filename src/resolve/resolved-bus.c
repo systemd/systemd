@@ -1966,9 +1966,14 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r < 0)
                 return r;
 
+        size_t n_txt = 0;
         while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "{say}")) > 0) {
                 _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
                 DnsTxtItem *last = NULL;
+
+                if (++n_txt > dnssd_txt_records_max())
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                 "Too many TXT records (maximum is %u).", dnssd_txt_records_max());
 
                 txt_data = new0(DnssdTxtData, 1);
                 if (!txt_data)
