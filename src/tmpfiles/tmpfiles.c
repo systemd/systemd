@@ -2340,7 +2340,7 @@ static int create_directory_or_subvolume(
                 return pfd;
 
         if (subvol) {
-                r = getenv_bool("SYSTEMD_TMPFILES_FORCE_SUBVOL");
+                r = secure_getenv_bool("SYSTEMD_TMPFILES_FORCE_SUBVOL");
                 if (r < 0) {
                         if (r != -ENXIO) /* env var is unset */
                                 log_warning_errno(r, "Cannot parse value of $SYSTEMD_TMPFILES_FORCE_SUBVOL, ignoring.");

@@ -455,7 +455,7 @@ static int job_start(Job *j) {
                         _exit(EXIT_FAILURE);
                 }
 
-                if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+                if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                         cmd[k++] = "--verify=no"; /* For testing */
 
                 r = setenv_systemd_exec_pid(/* update_only= */ true);

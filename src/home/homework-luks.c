@@ -1215,6 +1215,8 @@ static int lock_image_fd(int image_fd, const char *ip) {
         assert(image_fd >= 0);
         assert(ip);
 
+        /* This is state passed to us by homed rather than a debugging knob, hence use getenv() rather than
+         * secure_getenv() here. */
         r = getenv_bool("SYSTEMD_LUKS_LOCK");
         if (r == -ENXIO)
                 return 0;

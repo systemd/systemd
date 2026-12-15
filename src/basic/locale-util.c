@@ -271,11 +271,7 @@ int get_locales(char ***ret) {
         if (!l)
                 return -ENOMEM;
 
-        r = getenv_bool("SYSTEMD_LIST_NON_UTF8_LOCALES");
-        if (r <= 0) {
-                if (!IN_SET(r, -ENXIO, 0))
-                        log_debug_errno(r, "Failed to parse $SYSTEMD_LIST_NON_UTF8_LOCALES as boolean, ignoring: %m");
-
+        if (!secure_getenv_bool_default("SYSTEMD_LIST_NON_UTF8_LOCALES", /* default_value= */ false)) {
                 /* Filter out non-UTF-8 locales, because it's 2019, by default */
                 char **b = l;
                 STRV_FOREACH(a, l)
@@ -358,7 +354,7 @@ static bool is_locale_utf8_impl(void) {
 
         /* Note that we default to 'true' here, since today UTF8 is pretty much supported everywhere. */
 
-        r = secure_getenv_bool("SYSTEMD_UTF8");
+        r = getenv_bool("SYSTEMD_UTF8");
         if (r >= 0)
                 return r;
         if (r != -ENXIO)

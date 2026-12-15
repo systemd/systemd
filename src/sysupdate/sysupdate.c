@@ -2934,7 +2934,7 @@ static int vl_method_list_features(sd_varlink *link, sd_json_variant *parameters
 
         /* Listing features doesn’t require a polkit check */
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* ListFeatures is always offline */
@@ -3050,7 +3050,7 @@ static int vl_method_check_new(sd_varlink *link, sd_json_variant *parameters, sd
         if (r <= 0)
                 return r;
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* CheckNew is always online */
@@ -3826,7 +3826,7 @@ static int vl_method_list_targets(sd_varlink *link, sd_json_variant *parameters,
 
         /* Listing targets doesn’t require a polkit check */
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* ListTargets is always offline */
