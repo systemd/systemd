@@ -8,7 +8,6 @@
 #include "alloc-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
-#include "format-util.h"
 #include "iovec-util.h"
 #include "journal-internal.h"
 #include "journald-client.h"
@@ -106,8 +105,7 @@ static int manager_process_entry(
                 const void *buffer, size_t *remaining,
                 ClientContext *context,
                 const struct ucred *ucred,
-                const struct timeval *tv,
-                const char *label) {
+                const struct timeval *tv) {
 
         /* Process a single entry from a native message. Returns 0 if nothing special happened and the message
          * processing should continue, and a negative or positive value otherwise.
@@ -119,9 +117,10 @@ static int manager_process_entry(
         size_t message_size = 0;
         struct iovec *iovec = NULL;
         int priority = LOG_INFO;
+        _cleanup_(pidref_done) PidRef object_pidref = PIDREF_NULL;
         pid_t object_pid = 0;
         const char *p;
-        int r = 1;
+        int r = 1, r_pid;
 
         assert(remaining);
 
@@ -281,20 +280,28 @@ static int manager_process_entry(
                 if (r <= 0)
                         goto finish;
 
+                const PidRef *pidref = client_context_get_pidref(context);
                 if (m->config.forward_to_syslog)
-                        manager_forward_syslog(m, syslog_fixup_facility(priority), identifier, message, ucred, tv);
+                        manager_forward_syslog(m, syslog_fixup_facility(priority), identifier, message, ucred, pidref, tv);
 
                 if (m->config.forward_to_kmsg)
-                        manager_forward_kmsg(m, priority, identifier, message, ucred);
+                        manager_forward_kmsg(m, priority, identifier, message, ucred, pidref);
 
                 if (m->config.forward_to_console)
-                        manager_forward_console(m, priority, identifier, message, ucred);
+                        manager_forward_console(m, priority, identifier, message, ucred, pidref);
 
                 if (m->config.forward_to_wall)
-                        manager_forward_wall(m, priority, identifier, message, ucred);
+                        manager_forward_wall(m, priority, identifier, message, ucred, pidref);
         }
 
-        manager_dispatch_message(m, iovec, n, MALLOC_ELEMENTSOF(iovec), context, tv, priority, &PIDREF_MAKE_FROM_PID(object_pid));
+        if (pid_is_valid(object_pid)) {
+                r_pid = pidref_set_pid(&object_pidref, object_pid);
+                if (r_pid < 0)
+                        log_ratelimit_full_errno(r_pid == -ESRCH ? LOG_DEBUG : LOG_WARNING, r_pid, JOURNAL_LOG_RATELIMIT,
+                                                 "Failed to acquire reference for object PID " PID_FMT ", ignoring: %m", object_pid);
+        }
+
+        manager_dispatch_message(m, iovec, n, MALLOC_ELEMENTSOF(iovec), context, tv, priority, &object_pidref);
 
 finish:
         for (j = 0; j < n; j++)  {
@@ -318,36 +325,22 @@ void manager_process_native_message(
                 const char *buffer, size_t buffer_size,
                 const struct ucred *ucred,
                 const struct timeval *tv,
-                const char *label) {
+                ClientContext *context) {
 
         size_t remaining = buffer_size;
-        ClientContext *context = NULL;
         int r;
 
         assert(m);
         assert(buffer || buffer_size == 0);
 
-        if (ucred && pid_is_valid(ucred->pid)) {
-                /* Pin the sender's context for the whole dispatch below, as processing an entry may look up
-                 * further contexts (e.g. for an OBJECT_PID=), which can flush already reaped entries from
-                 * the cache */
-                r = client_context_acquire(m, &PIDREF_MAKE_FROM_PID(ucred->pid), ucred, label, /* unit_id= */ NULL, &context);
-                if (r < 0)
-                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
-                                                    "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
-                                                    ucred->pid);
-        }
-
         do {
                 r = manager_process_entry(m,
                                          (const uint8_t*) buffer + (buffer_size - remaining), &remaining,
-                                         context, ucred, tv, label);
+                                         context, ucred, tv);
         } while (r == 0);
-
-        client_context_release(m, context);
 }
 
-static size_t entry_size_max_by_ucred(Manager *m, const struct ucred *ucred, const char *label) {
+static size_t entry_size_max_by_ucred(const struct ucred *ucred, const ClientContext *context) {
         static uint64_t entry_size_max = UINT64_MAX;
         static bool entry_size_max_checked = false;
         int r;
@@ -378,19 +371,10 @@ static size_t entry_size_max_by_ucred(Manager *m, const struct ucred *ucred, con
                 return ENTRY_SIZE_MAX;
 
         /* As an exception, allow coredumps to use the old max size for backward compatibility */
-        if (pid_is_valid(ucred->pid)) {
-                ClientContext *context = NULL;
-
-                r = client_context_get(m, &PIDREF_MAKE_FROM_PID(ucred->pid), ucred, label, /* unit_id= */ NULL, &context);
-                if (r < 0)
-                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
-                                                    "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
-                                                    ucred->pid);
-                else if (context->unit &&
-                         (startswith(context->unit, "systemd-coredump@") ||
-                          streq(context->unit, "systemd-coredumpd.service")))
-                        return ENTRY_SIZE_MAX;
-        }
+        if (context && context->unit &&
+            (startswith(context->unit, "systemd-coredump@") ||
+             streq(context->unit, "systemd-coredumpd.service")))
+                return ENTRY_SIZE_MAX;
 
         return ENTRY_SIZE_UNPRIV_MAX;
 }
@@ -400,7 +384,7 @@ int manager_process_native_file(
                 int fd,
                 const struct ucred *ucred,
                 const struct timeval *tv,
-                const char *label) {
+                ClientContext *context) {
 
         struct stat st;
         bool sealed;
@@ -459,7 +443,7 @@ int manager_process_native_file(
 
         /* When !sealed, set a lower memory limit. We have to read the file, effectively doubling memory
          * use. */
-        if ((size_t) st.st_size > entry_size_max_by_ucred(m, ucred, label) / (sealed ? 1 : 2))
+        if ((size_t) st.st_size > entry_size_max_by_ucred(ucred, context) / (sealed ? 1 : 2))
                 return log_ratelimit_error_errno(SYNTHETIC_ERRNO(EFBIG), JOURNAL_LOG_RATELIMIT,
                                                  "File passed too large (%"PRIu64" bytes), refusing.",
                                                  (uint64_t) st.st_size);
@@ -477,7 +461,7 @@ int manager_process_native_file(
                         return log_ratelimit_error_errno(errno, JOURNAL_LOG_RATELIMIT,
                                                          "Failed to map memfd: %m");
 
-                manager_process_native_message(m, p, st.st_size, ucred, tv, label);
+                manager_process_native_message(m, p, st.st_size, ucred, tv, context);
                 munmap_safe(p, ps);
 
                 return 0;
@@ -518,7 +502,7 @@ int manager_process_native_file(
                 return log_ratelimit_error_errno(errno, JOURNAL_LOG_RATELIMIT,
                                                  "Failed to read file: %m");
         if (n > 0)
-                manager_process_native_message(m, p, n, ucred, tv, label);
+                manager_process_native_message(m, p, n, ucred, tv, context);
 
         return 0;
 }
@@ -552,9 +536,9 @@ int manager_open_native_socket(Manager *m, const char *native_socket) {
         } else
                 (void) fd_nonblock(m->native_fd, /* nonblock= */ true);
 
-        r = setsockopt_int(m->native_fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = journal_socket_enable_credentials(m->native_fd);
         if (r < 0)
-                return log_error_errno(r, "SO_PASSCRED failed: %m");
+                return r;
 
         if (mac_selinux_use()) {
                 r = setsockopt_int(m->native_fd, SOL_SOCKET, SO_PASSSEC, /* value= */ true);
