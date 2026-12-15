@@ -36,7 +36,7 @@ rpm.package(
     package = "systemd",
     buildroot = "catalog//:fedora.rawhide.buildroot",
     source_tree = ":source",
-    in_place_packaging = "tools/packaging.json",
+    in_place_packaging = "tine/tine.lock.json",
     in_place_packaging_distro = "fedora",
     in_place_rpmbuild_options = [
         "--with=upstream",

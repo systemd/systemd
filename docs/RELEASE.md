@@ -29,8 +29,8 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 20. [FINAL] Edit in the new -stable branch `.obs/workflows.yml`, changing `project` from `system:systemd` to `system:systemd:stable` and the branch from `main` to `v${version}-stable`. This should be backported to older active stable branches too.
 21. [FINAL] Build and upload the documentation (on the -stable branch): `ninja -C build doc-sync`
 22. [FINAL] Create a new `ci/v${version}-stable` branch for deb package builds on https://github.com/systemd/systemd-deb
-23. [FINAL] Switch `.semaphore/semaphore-runner.sh` and the `debian.ref` field in `tools/packaging.json`
-    to the new `ci/v${version}-stable` branch on the -stable branch
+23. [FINAL] Switch `.semaphore/semaphore-runner.sh` and the `debian.ref` field in `tine/tine.lock.json`
+    to the new `ci/v${version}-stable` branch (`refs/heads/ci/v${version}-stable`) on the -stable branch
 24. [FINAL] Change the Github Pages branch to the newly created branch (https://github.com/systemd/systemd/settings/pages) and set the 'Custom domain' to 'systemd.io'
 25. [FINAL] Update version number in `meson.version` to the devel version of the next release (e.g. from `256` to `257~devel`)
 26. [FINAL] Build and upload the documentation (on the main branch): `ninja -C build doc-sync`

@@ -3,5 +3,38 @@
     "repository": "https://github.com/amutable/tine.git",
     "ref": "refs/heads/main",
     "commit": "a6523bf0984344e8d8a333ee2806331bae686c94"
+  },
+  "arch": {
+    "repository": "https://gitlab.archlinux.org/archlinux/packaging/packages/systemd.git",
+    "ref": "refs/heads/main",
+    "commit": "1a366822100fc46edec7308b8cb2424fde7f037f"
+  },
+  "debian": {
+    "repository": "https://github.com/systemd/systemd-deb.git",
+    "ref": "refs/heads/deb/main",
+    "commit": "23cf74c5cde1e6c8b17b2157c7660a6a97c7a092",
+    "path": "debian"
+  },
+  "fedora": {
+    "repository": "https://src.fedoraproject.org/rpms/systemd.git",
+    "ref": "refs/heads/rawhide",
+    "commit": "aade3c75e7bee53da9954ad78f5cdc9dd2159b45"
+  },
+  "hyperscale": {
+    "repository": "https://gitlab.com/CentOS/Hyperscale/rpms/systemd.git",
+    "ref": "refs/heads/c10s-sig-hyperscale",
+    "commit": "417b671b173ea6271c00a3c605215b5f68795a3a"
+  },
+  "nura": {
+    "repository": "https://gitlab.nura.eco/nura/pmaports",
+    "ref": "refs/heads/main",
+    "commit": "9758632276a494f2d0fab5d49a8f2c8dd7351d0b",
+    "path": "extra-repos/systemd/systemd"
+  },
+  "opensuse": {
+    "repository": "https://github.com/bmwiedemann/openSUSE",
+    "ref": "refs/heads/master",
+    "commit": "60fbc2d95581a933f9dcdfdb8d7e27d2a7d13e35",
+    "path": "packages/s/systemd"
   }
 }

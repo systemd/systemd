@@ -19,8 +19,8 @@ actions:
   post-upstream-clone:
     # Use the Fedora Rawhide specfile
     - >-
-      bash -ec 'read -r url branch commit < <(jq -r ".fedora // empty | [.repository, .ref, .commit] | @tsv" tools/packaging.json);
-      git clone --branch "$branch" "$url" .packit_rpm;
+      bash -ec 'read -r url commit < <(jq -r ".fedora // empty | [.repository, .commit] | @tsv" tine/tine.lock.json);
+      git clone "$url" .packit_rpm;
       git -C .packit_rpm checkout "$commit"'
     - bash -c 'echo "%bcond upstream 1" > .packit_rpm/systemd.spec.new'
     - bash -c 'echo "%define meson_extra_configure_options --werror" >> .packit_rpm/systemd.spec.new'
@@ -52,7 +52,7 @@ jobs:
 - job: tests
   trigger: pull_request
   fmf_url: https://src.fedoraproject.org/rpms/systemd
-  # This is automatically updated by tools/fetch-distro.py --update fedora
+  # tine/bump-hook.py updates fmf_ref automatically when `tine bump` moves the fedora pin.
   fmf_ref: aade3c75e7bee53da9954ad78f5cdc9dd2159b45
   targets:
   - fedora-rawhide-x86_64
