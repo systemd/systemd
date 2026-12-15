@@ -175,14 +175,6 @@ static inline int cg_get_keyed_attribute(
         return cg_get_keyed_attribute_full(path, attribute, keys, values, /* graceful= */ false);
 }
 
-static inline int cg_get_keyed_attribute_graceful(
-                const char *path,
-                const char *attribute,
-                char * const *keys,
-                char **values) {
-        return cg_get_keyed_attribute_full(path, attribute, keys, values, /* graceful= */ true);
-}
-
 int cg_get_keyed_attribute_uint64(const char *path, const char *attribute, const char *key, uint64_t *ret);
 
 int cg_get_owner(const char *path, uid_t *ret_uid);
