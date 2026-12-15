@@ -958,11 +958,18 @@ static int run_link_now(LinkContext *c) {
         if (r < 0)
                 return r;
 
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        r = pe_load_uki_headers_and_sections(c->kernel_fd, c->kernel_filename, &pe_header, &sections);
+        if (r < 0)
+                return r;
+
         for (unsigned p = 0; p < UNIFIED_PROFILES_MAX; p++) {
                 _cleanup_free_ char *osrelease = NULL, *profile = NULL;
-                r = pe_find_uki_sections(
+                r = pe_find_uki_profile_sections(
                                 c->kernel_fd,
-                                j,
+                                pe_header,
+                                sections,
                                 p,
                                 &osrelease,
                                 &profile,
