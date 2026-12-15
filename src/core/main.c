@@ -3702,6 +3702,11 @@ static int run_systemd(int argc, char *argv[]) {
                                 goto finish;
                         }
 
+                        /* Mount efivarfs as early as possible, but after MAC support is initialized,
+                         * to make EFI variables available in early stage, e.g. kmod_setup(). */
+                        if (!skip_setup)
+                                (void) mount_setup_efivarfs(loaded_policy);
+
                         if (!skip_setup)
                                 initialize_clock_timewarp();
 
