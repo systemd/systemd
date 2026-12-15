@@ -23,6 +23,7 @@
 #include "log.h"
 #include "log-ratelimit.h"
 #include "parse-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "selinux-util.h"
 #include "socket-util.h"
@@ -361,7 +362,7 @@ void manager_process_syslog_message(
         assert(buf[raw_len] == '\0');
 
         if (ucred && pid_is_valid(ucred->pid)) {
-                r = client_context_get(m, ucred->pid, ucred, label, /* unit_id= */ NULL, &context);
+                r = client_context_get(m, &PIDREF_MAKE_FROM_PID(ucred->pid), ucred, label, /* unit_id= */ NULL, &context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
@@ -481,7 +482,7 @@ void manager_process_syslog_message(
                 iovec[n++] = IOVEC_MAKE(msg_raw, hlen + raw_len);
         }
 
-        manager_dispatch_message(m, iovec, n, mm, context, tv, priority, /* object_pid= */ 0);
+        manager_dispatch_message(m, iovec, n, mm, context, tv, priority, /* object_pidref= */ NULL);
 }
 
 int manager_open_syslog_socket(Manager *m, const char *syslog_socket) {
@@ -557,7 +558,7 @@ void manager_maybe_warn_forward_syslog_missed(Manager *m) {
         if (m->last_warn_forward_syslog_missed + WARN_FORWARD_SYSLOG_MISSED_USEC > n)
                 return;
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object_pidref= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_FORWARD_SYSLOG_MISSED_STR),
                                LOG_MESSAGE("Forwarding to syslog missed %u messages.",
                                            m->n_forward_syslog_missed));
