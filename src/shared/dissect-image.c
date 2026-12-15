@@ -2071,18 +2071,12 @@ static int verity_dm_name_base(const struct iovec *root_hash, char **ret) {
 
 #if HAVE_LIBCRYPTSETUP
 static bool verity_use_signature(const VeritySettings *verity, PartitionPolicyFlags policy_flags) {
-        int r;
-
         assert(verity);
 
         if (!iovec_is_set(&verity->root_hash_sig) || !FLAGS_SET(policy_flags, PARTITION_POLICY_SIGNED))
                 return false;
 
-        r = secure_getenv_bool("SYSTEMD_DISSECT_VERITY_SIGNATURE");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VERITY_SIGNATURE, ignoring: %m");
-
-        return r != 0;
+        return secure_getenv_bool_default("SYSTEMD_DISSECT_VERITY_SIGNATURE", /* default_value= */ true);
 }
 #endif
 
@@ -4143,8 +4137,7 @@ int dissected_image_decrypt(
 
         /* The environment may only turn TPM2 unlocking off, never on: callers such as systemd-mountfsd
          * act on behalf of unprivileged clients and must not be talked into unsealing images for them. */
-        r = secure_getenv_bool("SYSTEMD_DISSECT_TPM2_UNLOCK");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_DISSECT_TPM2_UNLOCK", /* default_value= */ true))
                 flags &= ~DISSECT_IMAGE_TPM2_UNLOCK;
 
 #if HAVE_LIBCRYPTSETUP
@@ -4439,10 +4432,7 @@ int verity_settings_load(
         if (is_device_path(image))
                 return 0;
 
-        r = secure_getenv_bool("SYSTEMD_DISSECT_VERITY_SIDECAR");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VERITY_SIDECAR, ignoring: %m");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_DISSECT_VERITY_SIDECAR", /* default_value= */ true))
                 return 0;
 
         designator = verity->designator;
@@ -4657,10 +4647,7 @@ int dissected_image_load_verity_sig_partition(
         if (iovec_is_set(&verity->root_hash) && iovec_is_set(&verity->root_hash_sig)) /* Already loaded? */
                 return 0;
 
-        r = secure_getenv_bool("SYSTEMD_DISSECT_VERITY_EMBEDDED");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VERITY_EMBEDDED, ignoring: %m");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_DISSECT_VERITY_EMBEDDED", /* default_value= */ true))
                 return 0;
 
         PartitionDesignator dd = verity->designator;
@@ -4735,8 +4722,6 @@ int dissected_image_guess_verity_roothash(
                 DissectedImage *m,
                 VeritySettings *verity) {
 
-        int r;
-
         assert(m);
         assert(verity);
 
@@ -4751,10 +4736,7 @@ int dissected_image_guess_verity_roothash(
         if (iovec_is_set(&verity->root_hash)) /* Already loaded? */
                 return 0;
 
-        r = secure_getenv_bool("SYSTEMD_DISSECT_VERITY_GUESS");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_DISSECT_VERITY_GUESS, ignoring: %m");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_DISSECT_VERITY_GUESS", /* default_value= */ true))
                 return 0;
 
         PartitionDesignator dd = verity->designator;
