@@ -12,7 +12,7 @@
   "fedora": {
     "url": "https://src.fedoraproject.org/rpms/systemd.git",
     "branch": "rawhide",
-    "commit": "4d92276b8e2ec1d5ed53a369000e41178b8a453d"
+    "commit": "aade3c75e7bee53da9954ad78f5cdc9dd2159b45"
   },
   "hyperscale": {
     "url": "https://gitlab.com/CentOS/Hyperscale/rpms/systemd.git",
