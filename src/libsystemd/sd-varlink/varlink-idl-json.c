@@ -109,6 +109,10 @@ static int varlink_idl_json_enum_values(const sd_varlink_symbol *symbol, sd_json
                                                                    FLAGS_SET(field->field_flags, SD_VARLINK_EXPERIMENTAL),
                                                                    "experimental",
                                                                    true),
+                                                   JSON_BUILD_PAIR_CONDITION_BOOLEAN(
+                                                                   FLAGS_SET(field->field_flags, SD_VARLINK_OBSOLETE),
+                                                                   "obsolete",
+                                                                   true),
                                                    JSON_BUILD_PAIR_STRING_NON_EMPTY("comment", comment));
                 if (r < 0)
                         return r;
@@ -144,6 +148,10 @@ static int varlink_idl_json_one_field(const sd_varlink_field *field, const char 
                                            JSON_BUILD_PAIR_CONDITION_BOOLEAN(
                                                            FLAGS_SET(field->field_flags, SD_VARLINK_EXPERIMENTAL),
                                                            "experimental",
+                                                           true),
+                                           JSON_BUILD_PAIR_CONDITION_BOOLEAN(
+                                                           FLAGS_SET(field->field_flags, SD_VARLINK_OBSOLETE),
+                                                           "obsolete",
                                                            true));
         if (r < 0)
                 return r;
@@ -322,6 +330,10 @@ static int varlink_idl_json_symbol(const sd_varlink_symbol *symbol, const char *
                                            JSON_BUILD_PAIR_CONDITION_BOOLEAN(
                                                            FLAGS_SET(symbol->symbol_flags, SD_VARLINK_EXPERIMENTAL),
                                                            "experimental",
+                                                           true),
+                                           JSON_BUILD_PAIR_CONDITION_BOOLEAN(
+                                                           FLAGS_SET(symbol->symbol_flags, SD_VARLINK_OBSOLETE),
+                                                           "obsolete",
                                                            true),
                                            JSON_BUILD_PAIR_STRING_NON_EMPTY("comment", comment));
         if (r < 0)
@@ -505,6 +517,10 @@ _public_ int sd_varlink_idl_format_json(const sd_varlink_interface *interface, s
                         JSON_BUILD_PAIR_CONDITION_BOOLEAN(
                                         FLAGS_SET(interface->interface_flags, SD_VARLINK_EXPERIMENTAL),
                                         "experimental",
+                                        true),
+                        JSON_BUILD_PAIR_CONDITION_BOOLEAN(
+                                        FLAGS_SET(interface->interface_flags, SD_VARLINK_OBSOLETE),
+                                        "obsolete",
                                         true),
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("comment", interface_comment),
                         SD_JSON_BUILD_PAIR_VARIANT("symbols", symbols));

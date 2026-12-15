@@ -499,7 +499,7 @@ static int verb_introspect(int argc, char *argv[], uintptr_t _data, void *userda
         if (!list_methods && strv_length(interfaces) > 1)
                 arg_json_format_flags |= SD_JSON_FORMAT_SEQ;
 
-        _cleanup_strv_free_ char **methods = NULL, **experimental_methods = NULL;
+        _cleanup_strv_free_ char **methods = NULL, **experimental_methods = NULL, **obsolete_methods = NULL;
 
         STRV_FOREACH(i, interfaces) {
                 _cleanup_(sd_varlink_interface_freep) sd_varlink_interface *vi = NULL;
@@ -555,6 +555,13 @@ static int verb_introspect(int argc, char *argv[], uintptr_t _data, void *userda
                                         if (r < 0)
                                                 return log_oom();
                                 }
+
+                                if (FLAGS_SET(vi->interface_flags, SD_VARLINK_OBSOLETE) ||
+                                    FLAGS_SET(symbol->symbol_flags, SD_VARLINK_OBSOLETE)) {
+                                        r = strv_extendf(&obsolete_methods, "%s.%s", vi->name, symbol->name);
+                                        if (r < 0)
+                                                return log_oom();
+                                }
                         }
 
                         continue;
@@ -593,11 +600,19 @@ static int verb_introspect(int argc, char *argv[], uintptr_t _data, void *userda
                 strv_sort_uniq(methods);
 
                 if (!sd_json_format_enabled(arg_json_format_flags)) {
-                        STRV_FOREACH(m, methods)
-                                if (mark && strv_contains(experimental_methods, *m))
+                        STRV_FOREACH(m, methods) {
+                                bool experimental = mark && strv_contains(experimental_methods, *m),
+                                        obsolete = mark && strv_contains(obsolete_methods, *m);
+
+                                if (experimental && obsolete)
+                                        printf("%s%s (experimental, obsolete)%s\n", ansi_highlight_red(), *m, ansi_normal());
+                                else if (experimental)
                                         printf("%s%s (experimental)%s\n", ansi_bright_yellow(), *m, ansi_normal());
+                                else if (obsolete)
+                                        printf("%s%s (obsolete)%s\n", ansi_highlight_red(), *m, ansi_normal());
                                 else
                                         puts(*m);
+                        }
                 } else {
                         _cleanup_(sd_json_variant_unrefp) sd_json_variant *j = NULL;
 
@@ -740,7 +755,7 @@ static int exec_with_listen_fds(char **exec_cmdline, int *fds, size_t n_fds) {
         return log_error_errno(r, "Failed to execute '%s': %m", j);
 }
 
-static int notice_if_method_experimental(sd_varlink **vl, const char *url, const char *method) {
+static int notice_if_method_marked(sd_varlink **vl, const char *url, const char *method) {
         static const sd_json_dispatch_field dispatch_table[] = {
                 { "description", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, 0, SD_JSON_MANDATORY },
                 {}
@@ -813,6 +828,10 @@ static int notice_if_method_experimental(sd_varlink **vl, const char *url, const
             FLAGS_SET(symbol->symbol_flags, SD_VARLINK_EXPERIMENTAL))
                 log_notice("Method %s() is experimental, it may change incompatibly or be removed in future versions.", method);
 
+        if (FLAGS_SET(vi->interface_flags, SD_VARLINK_OBSOLETE) ||
+            FLAGS_SET(symbol->symbol_flags, SD_VARLINK_OBSOLETE))
+                log_notice("Method %s() is obsolete, it is only kept for compatibility and should not be used in new code.", method);
+
         return 0;
 }
 
@@ -828,7 +847,7 @@ static int varlink_call_and_upgrade(const char *url, const char *method, sd_json
         if (r < 0)
                 return r;
 
-        r = notice_if_method_experimental(&vl, url, method);
+        r = notice_if_method_marked(&vl, url, method);
         if (r < 0)
                 return r;
 
@@ -1006,7 +1025,7 @@ static int verb_call(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (r < 0)
                 return r;
 
-        r = notice_if_method_experimental(&vl, url, method);
+        r = notice_if_method_marked(&vl, url, method);
         if (r < 0)
                 return r;
 
