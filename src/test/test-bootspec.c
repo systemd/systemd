@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "bootspec.h"
+#include "fd-util.h"
 #include "fileio.h"
 #include "path-util.h"
 #include "rm-rf.h"
@@ -204,6 +208,54 @@ TEST_RET(bootspec_boot_config_find_entry) {
         entry = boot_config_find_entry(&config, "A-10.CONF");
         ASSERT_NOT_NULL(entry);
         ASSERT_STREQ(entry->id, "a-10.conf");
+
+        return 0;
+}
+
+TEST_RET(bootspec_invalid_uki) {
+        _cleanup_(rm_rf_physical_and_freep) char *d = NULL;
+        _cleanup_(boot_config_free) BootConfig config = BOOT_CONFIG_NULL;
+        _cleanup_free_ char *p = NULL, *log_buf = NULL;
+        _cleanup_close_ int log_fd = -EBADF, saved_stderr = -EBADF;
+        _cleanup_fclose_ FILE *f = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/bootspec-testXXXXXX", &d));
+
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/empty.efi"));
+        ASSERT_OK(write_string_file(p, "", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        p = mfree(p);
+
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/truncated.efi"));
+        ASSERT_OK(write_string_file(p, "MZnot-a-valid-pe-file", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        p = mfree(p);
+
+        p = ASSERT_NOT_NULL(path_join(d, "/loader/entries/a.conf"));
+        ASSERT_OK(write_string_file(p, "title A\nversion 1\n", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+
+        log_fd = ASSERT_OK(open_tmpfile_unlinkable(/* directory= */ NULL, O_RDWR|O_CLOEXEC));
+        saved_stderr = ASSERT_OK_ERRNO(fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
+        LogTarget saved_target = log_get_target();
+
+        ASSERT_OK_ERRNO(dup2(log_fd, STDERR_FILENO));
+        log_set_target(LOG_TARGET_CONSOLE);
+
+        int r = boot_config_load(&config, d, /* xbootldr_path= */ NULL);
+
+        log_set_target(saved_target);
+        ASSERT_OK_ERRNO(dup2(saved_stderr, STDERR_FILENO));
+
+        ASSERT_OK(r);
+        ASSERT_EQ(config.n_entries, 1U);
+        ASSERT_STREQ(config.entries[0].id, "a.conf");
+
+        ASSERT_OK_ERRNO(lseek(log_fd, 0, SEEK_SET));
+        ASSERT_OK(take_fdopen_unlocked(&log_fd, "r", &f));
+        ASSERT_OK(read_full_stream(f, &log_buf, /* ret_size= */ NULL));
+
+        size_t n_errors = 0;
+        for (const char *s = log_buf; (s = strstr(s, "Failed to parse PE file")); s++)
+                n_errors++;
+        ASSERT_EQ(n_errors, 2U);
 
         return 0;
 }
