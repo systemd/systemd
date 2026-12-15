@@ -19,7 +19,7 @@ actions:
   post-upstream-clone:
     # Use the Fedora Rawhide specfile
     - >-
-      bash -ec 'read -r url branch commit < <(jq -r ".fedora // empty | [.url, .branch, .commit] | @tsv" tools/packaging.json);
+      bash -ec 'read -r url branch commit < <(jq -r ".fedora // empty | [.repository, .ref, .commit] | @tsv" tools/packaging.json);
       git clone --branch "$branch" "$url" .packit_rpm;
       git -C .packit_rpm checkout "$commit"'
     - bash -c 'echo "%bcond upstream 1" > .packit_rpm/systemd.spec.new'
