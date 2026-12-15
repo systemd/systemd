@@ -5,8 +5,10 @@
 #include "fd-util.h"
 #include "fuzz.h"
 #include "fuzz-journald-util.h"
+#include "journald-context.h"
 #include "journald-native.h"
 #include "memfd-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -29,13 +31,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 .uid = geteuid(),
                 .gid = getegid(),
         };
-        (void) manager_process_native_file(m, sealed_fd, &ucred, tv, /* label= */ NULL);
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+        ClientContext *context;
+        ASSERT_OK(pidref_set_self(&self));
+        ASSERT_OK(client_context_acquire(m, &self, &ucred, /* label= */ NULL, /* unit_id= */ NULL, &context));
+        (void) manager_process_native_file(m, sealed_fd, &ucred, tv, context);
 
         unsealed_fd = mkostemp_safe(name);
         ASSERT_OK(unsealed_fd);
         ASSERT_EQ(write(unsealed_fd, data, size), (ssize_t) size);
         ASSERT_OK_ZERO_ERRNO(lseek(unsealed_fd, 0, SEEK_SET));
-        (void) manager_process_native_file(m, unsealed_fd, &ucred, tv, /* label= */ NULL);
+        (void) manager_process_native_file(m, unsealed_fd, &ucred, tv, context);
+        client_context_release(m, context);
 
         return 0;
 }

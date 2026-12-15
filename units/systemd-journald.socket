@@ -22,6 +22,7 @@ IgnoreOnIsolate=yes
 ListenDatagram=/run/systemd/journal/socket
 ListenStream=/run/systemd/journal/stdout
 PassCredentials=yes
+PassPIDFD=yes
 PassSecurity=yes
 ReceiveBuffer=8M
 Service=systemd-journald.service

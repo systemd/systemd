@@ -37,7 +37,8 @@ void manager_forward_kmsg(
                 int priority,
                 const char *identifier,
                 const char *message,
-                const struct ucred *ucred) {
+                const struct ucred *ucred,
+                const PidRef *pidref) {
 
         _cleanup_free_ char *ident_buf = NULL;
         struct iovec iovec[5];
@@ -66,10 +67,8 @@ void manager_forward_kmsg(
 
         /* Second: identifier and PID */
         if (ucred) {
-                if (!identifier) {
-                        (void) pid_get_comm(ucred->pid, &ident_buf);
+                if (!identifier && pidref_get_comm(pidref, &ident_buf) >= 0)
                         identifier = ident_buf;
-                }
 
                 if (identifier)
                         iovec[n++] = IOVEC_MAKE_STRING(identifier);
