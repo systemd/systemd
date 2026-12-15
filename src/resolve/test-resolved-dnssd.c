@@ -104,6 +104,20 @@ TEST(config_parse_dnssd_txt_too_long) {
         test_txt_one(DNS_TXT_ITEM_TEXT, t, /* expected= */ NULL);
 }
 
+TEST(config_parse_dnssd_txt_too_many) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        /* Each assignment creates a TXT record. The ones beyond the limit are ignored. */
+        for (unsigned k = 0; k <= dnssd_txt_records_max(); k++)
+                ASSERT_OK(parse_txt(service, DNS_TXT_ITEM_TEXT, "key=value"));
+
+        size_t n = 0;
+        LIST_FOREACH(items, t, service->txt_data_items)
+                n++;
+        ASSERT_EQ(n, (size_t) dnssd_txt_records_max());
+}
+
 TEST(config_parse_dnssd_txt_too_large) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service =
                 ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));

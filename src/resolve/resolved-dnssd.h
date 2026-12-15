@@ -71,6 +71,7 @@ int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret
 int dnssd_load(Manager *manager);
 bool dnssd_txt_key_is_valid(const char *key);
 bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
+unsigned dnssd_txt_records_max(void);
 int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
 int dnssd_update_rrs(DnssdRegisteredService *s);
 int dnssd_signal_conflict(Manager *manager, const char *name);
