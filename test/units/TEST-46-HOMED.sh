@@ -1475,4 +1475,58 @@ EOF
     homectl remove idgrouptest2
 }
 
+testcase_mountfsd_directory() {
+    local create_output="/tmp/mountfsdtest.create"
+
+    # 'run0 -u' requires systemd NSS module.
+    if ! check_nss_module systemd; then
+        return 0
+    fi
+
+    if ! can_do_unpriv_mountfsd; then
+        echo "Unprivileged mountfsd not supported, skipping mountfsd test."
+        return 0
+    fi
+
+    # LUKS homes store the user's files as owned by "nobody" and ID map that to the user. mountfsd has to
+    # recognize a directory in there as the user's and map it to root in a user namespace of theirs.
+    if ! NEWPASSWORD=quux homectl create mountfsdtest \
+            --storage=luks \
+            --disk-size=256M \
+            --luks-discard=yes \
+            --luks-pbkdf-type=pbkdf2 \
+            --luks-pbkdf-time-cost=1ms \
+            -P >"$create_output" 2>&1; then
+        if grep -F "System does not support selected storage backend" "$create_output" >/dev/null; then
+            cat "$create_output"
+            echo "LUKS storage backend not supported, skipping mountfsd test."
+            return 0
+        fi
+
+        cat "$create_output" >&2
+        return 1
+    fi
+
+    run0 --property=SetCredential=pam.authtok.systemd-run0:quux -u mountfsdtest mkdir dir
+    test "$(run0 --property=SetCredential=pam.authtok.systemd-run0:quux -u mountfsdtest --pipe \
+                unshare --user varlinkctl --exec call \
+                    --push-fd=/proc/self/ns/user \
+                    /run/systemd/userdb/io.systemd.NamespaceResource \
+                    io.systemd.NamespaceResource.AllocateUserRange \
+                    '{"name":"test-homed","size":65536,"userNamespaceFileDescriptor":0}' \
+                    -- varlinkctl --exec call \
+                        --push-fd=/home/mountfsdtest/dir \
+                        --push-fd=/proc/self/ns/user \
+                        /run/systemd/io.systemd.MountFileSystem \
+                        io.systemd.MountFileSystem.MountDirectory \
+                        '{"directoryFileDescriptor":0,"userNamespaceFileDescriptor":1,"mode":"root"}' \
+                        -- stat -Lc %u:%g /proc/self/fd/3)" = 0:0
+
+    systemctl stop user@"$(id -u mountfsdtest)".service
+    homectl deactivate mountfsdtest ||:
+    wait_for_state mountfsdtest inactive
+    homectl remove mountfsdtest
+    rm -f "$create_output"
+}
+
 run_testcases
