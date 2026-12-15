@@ -7,8 +7,10 @@
 #include "conf-parser.h"
 #include "constants.h"
 #include "dns-answer.h"
+#include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
+#include "env-util.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
@@ -23,7 +25,6 @@
 #include "specifier.h"
 #include "string-util.h"
 #include "strv.h"
-#include "utf8.h"
 
 #define DNSSD_SERVICE_DIRS ((const char* const*) CONF_PATHS_STRV("systemd/dnssd"))
 
@@ -55,7 +56,7 @@ DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *se
                 return NULL;
 
         if (service->manager)
-                hashmap_remove(service->manager->dnssd_registered_services, service->id);
+                hashmap_remove_value(service->manager->dnssd_registered_services, service->id, service);
 
         sd_bus_track_unref(service->bus_track);
 
@@ -213,6 +214,29 @@ static int dnssd_id_from_path(const char *path, char **ret_id) {
         return 0;
 }
 
+#define DNSSD_SERVICES_MAX_DEFAULT 1024U
+
+unsigned dnssd_services_max(void) {
+        static unsigned cached = 0;
+        int r;
+
+        /* The limit applies to all services, both loaded from .dnssd files and registered at runtime. */
+
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_SERVICES_MAX_DEFAULT;
+        else
+                cached = MIN(value, (uint64_t) UINT_MAX);
+
+        return cached;
+}
+
 static int dnssd_registered_service_load(Manager *manager, const char *path) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
@@ -232,7 +256,7 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
         r = dnssd_id_from_path(path, &service->id);
         if (r < 0)
-                return log_error_errno(r, "Failed to extract DNS-SD service id from filename: %m");
+                return log_warning_errno(r, "Failed to extract DNS-SD service id from '%s', ignoring: %m", path);
 
         dropin_dirname = strjoin(service->id, ".dnssd.d");
         if (!dropin_dirname)
@@ -247,17 +271,20 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                         CONFIG_PARSE_WARN,
                         service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to parse '%s', ignoring: %m", path);
 
         if (!service->name_template)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service instance name",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service instance name is not specified, ignoring file.", path);
 
         if (!service->type)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service type",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service type is not specified, ignoring file.", path);
+
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service port is not specified, ignoring file.", path);
 
         if (!service->txt_data_items) {
                 txt_data = new0(DnssdTxtData, 1);
@@ -266,21 +293,26 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
                 r = dns_txt_item_new_empty(&txt_data->txts);
                 if (r < 0)
-                        return r;
+                        return log_oom();
 
                 LIST_PREPEND(items, service->txt_data_items, txt_data);
                 TAKE_PTR(txt_data);
         }
 
+        if (hashmap_size(manager->dnssd_registered_services) >= dnssd_services_max())
+                return log_warning_errno(SYNTHETIC_ERRNO(E2BIG),
+                                         "%s: Too many DNS-SD services (maximum is %u), ignoring file.",
+                                         path, dnssd_services_max());
+
         r = hashmap_ensure_put(&manager->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to add DNS-SD service '%s', ignoring: %m", service->id);
 
         service->manager = manager;
 
         r = dnssd_update_rrs(service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m", service->id);
 
         TAKE_PTR(service);
 
@@ -343,11 +375,8 @@ int dnssd_load(Manager *manager) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate .dnssd files: %m");
 
-        STRV_FOREACH_BACKWARDS(f, files) {
-                r = dnssd_registered_service_load(manager, *f);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to load '%s': %m", *f);
-        }
+        STRV_FOREACH_BACKWARDS(f, files)
+                (void) dnssd_registered_service_load(manager, *f);
 
         return 0;
 }
@@ -373,14 +402,22 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         r = dns_name_concat(s->type, "local", /* flags= */ 0, &service_name);
         if (r < 0)
                 return r;
-        r = dns_name_concat(n, service_name, /* flags= */ 0, &full_name);
+        /* The instance name and the subtype may contain dots and backslashes (RFC 6763 sections 4.1.1 and
+         * 7.2), hence they need to be escaped as single labels. */
+        r = dns_service_join(n, s->type, "local", &full_name);
         if (r < 0)
                 return r;
         if (s->subtype) {
                 r = dns_name_concat("_sub", service_name, /* flags= */ 0, &sub_name);
                 if (r < 0)
                         return r;
-                r = dns_name_concat(s->subtype, sub_name, /* flags= */ 0, &selective_name);
+
+                _cleanup_free_ char *escaped_subtype = NULL;
+                r = dns_label_escape_new(s->subtype, strlen(s->subtype), &escaped_subtype);
+                if (r < 0)
+                        return r;
+
+                r = dns_name_concat(escaped_subtype, sub_name, /* flags= */ 0, &selective_name);
                 if (r < 0)
                         return r;
         }
@@ -442,32 +479,60 @@ oom:
         return -ENOMEM;
 }
 
-static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
-        size_t length;
-        DnsTxtItem *i;
+bool dnssd_txt_key_is_valid(const char *key) {
+        /* RFC 6763 section 6.4: the key must be at least one character long, and consist of printable
+         * US-ASCII characters (0x20-0x7E) except for '='. */
 
+        if (isempty(key))
+                return false;
+
+        for (const char *p = key; *p; p++)
+                if ((unsigned char) *p < 0x20 || (unsigned char) *p > 0x7E || *p == '=')
+                        return false;
+
+        return true;
+}
+
+bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
         assert(key);
-        assert(ret_item);
 
-        length = strlen(key);
+        /* Keys are case-insensitive (RFC 6763 section 6.4). */
 
-        if (!isempty(value))
-                length += strlen(value) + 1; /* length of value plus '=' */
+        size_t n = strlen(key);
+        LIST_FOREACH(items, i, items)
+                if (i->length >= n &&
+                    ascii_strcasecmp_n((const char*) i->data, key, n) == 0 &&
+                    (i->length == n || i->data[n] == '='))
+                        return true;
 
-        i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
-        if (!i)
-                return -ENOMEM;
+        return false;
+}
 
-        memcpy(i->data, key, strlen(key));
-        if (!isempty(value)) {
-                memcpy(i->data + strlen(key), "=", 1);
-                memcpy(i->data + strlen(key) + 1, value, strlen(value));
-        }
-        i->length = length;
+/* RFC 6763 section 6.8: Having multiple TXT records for a service is very rare. Hence, a small limit is
+ * enough by default. */
+#define DNSSD_TXT_RECORDS_MAX_DEFAULT 16U
 
-        *ret_item = TAKE_PTR(i);
+unsigned dnssd_txt_records_max(void) {
+        static unsigned cached = 0;
+        int r;
 
-        return 0;
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_TXT_RECORDS_MAX_DEFAULT;
+        else
+                cached = MIN(value, (uint64_t) UINT_MAX);
+
+        return cached;
+}
+
+static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
+        return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
 
 int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t size, DnsTxtItem **ret_item) {
@@ -480,15 +545,19 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
 
         length = strlen(key);
 
-        if (size > 0)
-                length += size + 1; /* size of date plus '=' */
+        /* NULL data means the key has no value, which is different from an empty value. */
+        if (data)
+                length += size + 1; /* size of data plus '=' */
+
+        if (length > DNS_CHARACTER_STRING_MAX)
+                return -EINVAL;
 
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
         if (!i)
                 return -ENOMEM;
 
         memcpy(i->data, key, strlen(key));
-        if (size > 0) {
+        if (data) {
                 memcpy(i->data + strlen(key), "=", 1);
                 memcpy(i->data + strlen(key) + 1, data, size);
         }
@@ -509,7 +578,8 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                 return 0;
 
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
-                if (s->withdrawn)
+                /* Already awaiting a new name, or without records after a failed render. */
+                if (s->withdrawn || !s->srv_rr)
                         continue;
 
                 if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
@@ -614,8 +684,8 @@ int config_parse_dnssd_type(
                 return 0;
         }
 
-        if (!dnssd_srv_type_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service type is invalid. Ignoring.");
+        if (!dnssd_srv_type_is_valid_full(rvalue, /* strict= */ true)) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service type, ignoring: %s", rvalue);
                 return 0;
         }
 
@@ -650,7 +720,7 @@ int config_parse_dnssd_subtype(
         }
 
         if (!dns_subtype_name_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service subtype is invalid. Ignoring.");
+                log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service subtype, ignoring: %s", rvalue);
                 return 0;
         }
 
@@ -683,18 +753,29 @@ int config_parse_dnssd_txt(
                 return 0;
         }
 
+        size_t n_txt = 0;
+        LIST_FOREACH(items, t, s->txt_data_items)
+                n_txt++;
+        if (n_txt >= dnssd_txt_records_max()) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0,
+                           "Too many TXT records (maximum is %u), ignoring assignment.",
+                           dnssd_txt_records_max());
+                return 0;
+        }
+
         txt_data = new0(DnssdTxtData, 1);
         if (!txt_data)
                 return log_oom();
 
-        for (;;) {
+        size_t txt_size = 0;
+        for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL, *key = NULL, *value = NULL;
                 _cleanup_free_ void *decoded = NULL;
                 size_t length = 0;
                 DnsTxtItem *i;
                 int r;
 
-                r = extract_first_word(&rvalue, &word, /* separators= */ NULL,
+                r = extract_first_word(&p, &word, /* separators= */ NULL,
                                        EXTRACT_UNQUOTE|EXTRACT_CUNESCAPE|EXTRACT_UNESCAPE_RELAX);
                 if (r == 0)
                         break;
@@ -705,14 +786,21 @@ int config_parse_dnssd_txt(
                         return 0;
                 }
 
+                /* Note, "key" (without "=") and "key=" (with empty value) have different meanings. */
                 r = split_pair(word, "=", &key, &value);
                 if (r == -ENOMEM)
                         return log_oom();
                 if (r == -EINVAL)
                         key = TAKE_PTR(word);
 
-                if (!ascii_is_valid(key)) {
+                if (!dnssd_txt_key_is_valid(key)) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
+                        continue;
+                }
+
+                /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+                if (dnssd_txt_items_contain_key(txt_data->txts, key)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Duplicate key, ignoring: %s", key);
                         continue;
                 }
 
@@ -731,22 +819,35 @@ int config_parse_dnssd_txt(
                         }
 
                         r = dnssd_txt_item_new_from_data(key, decoded, length, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 case DNS_TXT_ITEM_TEXT:
                         r = dnssd_txt_item_new_from_string(key, value, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 default:
                         assert_not_reached();
                 }
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r,
+                                   "Failed to create TXT item for key '%s', ignoring: %m", key);
+                        continue;
+                }
 
                 LIST_INSERT_AFTER(items, txt_data->txts, last, i);
                 last = i;
+
+                /* Refuse a too large record as soon as possible, so that the duplicate key check above does
+                 * not take quadratic time on a huge number of keys. */
+                txt_size += 1 + i->length; /* length octet and data */
+                if (txt_size > DNSSD_TXT_SIZE_MAX) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "TXT record is too large (maximum is %u bytes), ignoring assignment.",
+                                   DNSSD_TXT_SIZE_MAX);
+                        return 0;
+                }
         }
 
         if (txt_data->txts) {
