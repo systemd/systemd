@@ -5,6 +5,7 @@
 
 #include "sd-event.h"
 
+#include "alloc-util.h"
 #include "bitmap.h"
 #include "dns-answer.h"
 #include "dns-packet.h"
@@ -12,6 +13,7 @@
 #include "dns-rr.h"
 #include "fd-util.h"
 #include "hashmap.h"
+#include "list.h"
 #include "resolved-dns-cache.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-transaction.h"
@@ -530,6 +532,67 @@ TEST(dns_scope_goodbye_leaves_out_a_name_that_lost) {
         ASSERT_FALSE(dns_scope_shutdown_goodbye_has_content(&env.scope));
         ASSERT_OK(dns_scope_announce(&env.scope, /* goodbye= */ true));
         assert_no_packet(&env);
+}
+
+static DnssdRegisteredService* dnssd_service_new(ScopeEnv *env, const char *id) {
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *s =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+
+        s->manager = &env->manager;
+        s->id = ASSERT_NOT_NULL(strdup(id));
+        s->name_template = ASSERT_NOT_NULL(strdup(id));
+        s->type = ASSERT_NOT_NULL(strdup("_http._tcp"));
+        s->port = 80;
+
+        DnssdTxtData *txt_data = ASSERT_NOT_NULL(new0(DnssdTxtData, 1));
+        LIST_PREPEND(items, s->txt_data_items, txt_data);
+        ASSERT_OK(dns_txt_item_new_empty(&txt_data->txts));
+
+        ASSERT_OK(dnssd_update_rrs(s));
+        ASSERT_OK(hashmap_ensure_put(&env->manager.dnssd_registered_services, &string_hash_ops, s->id, s));
+
+        return TAKE_PTR(s);
+}
+
+/* Unregistering a service sends goodbyes for its records, except for the ones at a name that lost a
+ * conflict and the PTRs to it, as the name is the winner's now. */
+TEST(dnssd_unregister_goodbye_leaves_out_a_name_that_lost) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+
+        env.manager.llmnr_hostname = (char*) "myhost";
+        env.manager.mdns_hostname = (char*) "myhost.local";
+        env.link.mdns_ipv4_scope = &env.scope;
+        ASSERT_OK(hashmap_ensure_put(&env.manager.links, /* hash_ops= */ NULL, INT_TO_PTR(env.link.ifindex), &env.link));
+
+        DnssdRegisteredService *s = dnssd_service_new(&env, "printer");
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *ptr = dns_resource_record_ref(s->ptr_rr);
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *srv = dns_resource_record_ref(s->srv_rr);
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *txt = dns_resource_record_ref(s->txt_data_items->rr);
+        zone_put_in_state(&env, ptr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, srv, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, txt, DNS_ZONE_ITEM_ESTABLISHED);
+
+        dnssd_registered_service_unregister(s);
+
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 3u);
+        assert_goodbye_for(p, ptr, /* unique= */ false);
+        assert_goodbye_for(p, srv, /* unique= */ true);
+        assert_goodbye_for(p, txt, /* unique= */ true);
+        assert_no_packet(&env);
+
+        /* Now with the SRV having lost a conflict. */
+        s = dnssd_service_new(&env, "printer");
+        zone_put_in_state(&env, s->ptr_rr, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_in_state(&env, s->srv_rr, DNS_ZONE_ITEM_WITHDRAWN);
+        zone_put_in_state(&env, s->txt_data_items->rr, DNS_ZONE_ITEM_ESTABLISHED);
+
+        dnssd_registered_service_unregister(s);
+        assert_no_packet(&env);
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.links = hashmap_free(env.manager.links);
 }
 
 /* The shutdown goodbye does not wait for a probe still under way, e.g. of a service registered a moment ago:

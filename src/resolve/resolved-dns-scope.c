@@ -1609,7 +1609,7 @@ int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer) {
 
 /* Which zone items an announcement carries. A goodbye also covers items being re-verified, e.g. right
  * after a reload: they were announced before. */
-static bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bool exiting) {
+bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bool exiting) {
         assert(i);
 
         if (!goodbye)

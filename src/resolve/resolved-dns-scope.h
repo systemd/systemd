@@ -124,6 +124,7 @@ DnsScope* dns_scope_first_mdns(DnsScope *s);
 
 const char* dns_scope_ifname(DnsScope *s);
 
+bool dns_scope_wants_announce_item(const DnsZoneItem *i, bool goodbye, bool exiting);
 bool dns_scope_shutdown_goodbye_has_content(const DnsScope *scope);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
 int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer);
