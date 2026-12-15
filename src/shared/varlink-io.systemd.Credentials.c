@@ -92,6 +92,7 @@ static SD_VARLINK_DEFINE_ERROR(TPMInDictionaryLockout);
 static SD_VARLINK_DEFINE_ERROR(UnexpectedPCRState);
 static SD_VARLINK_DEFINE_ERROR(PCRsKeptChanging);
 static SD_VARLINK_DEFINE_ERROR(NVIndexUnusable);
+static SD_VARLINK_DEFINE_ERROR(NoMatchingPCRSignature);
 static SD_VARLINK_DEFINE_ERROR(NoAddonStub);
 
 SD_VARLINK_DEFINE_INTERFACE(
@@ -132,5 +133,7 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_error_PCRsKeptChanging,
                 SD_VARLINK_SYMBOL_COMMENT("The NV index referenced by the key is missing, unwritten, or unusable, it could be for another system."),
                 &vl_error_NVIndexUnusable,
+                SD_VARLINK_SYMBOL_COMMENT("No signature for the current PCR policy was found in the TPM2 signature JSON."),
+                &vl_error_NoMatchingPCRSignature,
                 SD_VARLINK_SYMBOL_COMMENT("The systemd-stub addon stub to build the addon from is not installed."),
                 &vl_error_NoAddonStub);
