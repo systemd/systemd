@@ -598,4 +598,38 @@ TEST(replace_env_argv_unterminated) {
         ASSERT_STRV_EQ_SET(d, "hello");
 }
 
+TEST(secure_getenv_bool_default) {
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "no", /* overwrite= */ true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "yes", /* overwrite= */ true));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "waldo", /* overwrite= */ true));
+        ASSERT_TRUE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_FALSE(secure_getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+}
+
+TEST(getenv_bool_default) {
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+        ASSERT_TRUE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_FALSE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "no", /* overwrite= */ true));
+        ASSERT_FALSE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "yes", /* overwrite= */ true));
+        ASSERT_TRUE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(setenv("TEST_GETENV_BOOL", "waldo", /* overwrite= */ true));
+        ASSERT_TRUE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ true));
+        ASSERT_FALSE(getenv_bool_default("TEST_GETENV_BOOL", /* default_value= */ false));
+
+        ASSERT_OK_ERRNO(unsetenv("TEST_GETENV_BOOL"));
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
