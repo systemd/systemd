@@ -1819,10 +1819,7 @@ int cg_get_keyed_attribute_full(
 
         memcpy(values, v, sizeof(char*) * n);
 
-        if (graceful)
-                return n_done;
-
-        return 0;
+        return n_done;
 
 fail:
         free_many_charp(v, n);
