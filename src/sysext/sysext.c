@@ -1747,8 +1747,6 @@ static int merge_hierarchy(
         assert(overlay_path);
         assert(workspace_path);
 
-        mac_selinux_init();
-
         r = determine_used_extensions(hierarchy, paths, &used_paths, &extensions_used);
         if (r < 0)
                 return r;
@@ -2066,6 +2064,13 @@ static int merge_subprocess(
                         log_info("No extensions found.");
                 return 0;
         }
+
+        /* We label the mutable directories and the new hierarchies below. If the label database can't be
+         * loaded in enforcing mode, fail now rather than merge with the wrong labels, and before we unmerge
+         * anything. */
+        r = mac_selinux_init();
+        if (r < 0)
+                return r;
 
         /* Order by version sort with strverscmp_improved() */
         typesafe_qsort(extensions, n_extensions, strverscmp_improvedp);
