@@ -7,6 +7,7 @@
 
 #include "capability-util.h"
 #include "journald-forward.h"
+#include "pidref.h"
 
 typedef struct ClientContext {
         unsigned n_ref;
@@ -14,7 +15,7 @@ typedef struct ClientContext {
         usec_t timestamp;
         bool in_lru;
 
-        pid_t pid;
+        PidRef pidref;
         uid_t uid;
         gid_t gid;
 
@@ -58,15 +59,16 @@ typedef struct ClientContext {
 
 int client_context_get(
                 Manager *m,
-                pid_t pid,
+                PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret);
 
+/* Takes ownership of pidref on success. */
 int client_context_acquire(
                 Manager *m,
-                pid_t pid,
+                PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,

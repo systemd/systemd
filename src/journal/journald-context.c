@@ -108,15 +108,15 @@ static int client_context_compare(const void *a, const void *b) {
         if (r != 0)
                 return r;
 
-        return CMP(x->pid, y->pid);
+        return pidref_compare_func(&x->pidref, &y->pidref);
 }
 
-static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
+static int client_context_new(Manager *m, PidRef *pidref, ClientContext **ret) {
         _cleanup_free_ ClientContext *c = NULL;
         int r;
 
         assert(m);
-        assert(pid_is_valid(pid));
+        assert(pidref_is_set(pidref));
         assert(ret);
 
         r = prioq_ensure_allocated(&m->client_contexts_lru, client_context_compare);
@@ -128,7 +128,7 @@ static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
                 return -ENOMEM;
 
         *c = (ClientContext) {
-                .pid = pid,
+                .pidref = *pidref,
                 .uid = UID_INVALID,
                 .gid = GID_INVALID,
                 .auditid = AUDIT_SESSION_INVALID,
@@ -143,10 +143,11 @@ static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
                 .capability_quintet = CAPABILITY_QUINTET_NULL,
         };
 
-        r = hashmap_ensure_put(&m->client_contexts, /* hash_ops= */ NULL, PID_TO_PTR(pid), c);
+        r = hashmap_ensure_put(&m->client_contexts, &pidref_hash_ops, &c->pidref, c);
         if (r < 0)
                 return r;
 
+        *pidref = PIDREF_NULL;
         *ret = TAKE_PTR(c);
         return 0;
 }
@@ -203,48 +204,49 @@ static ClientContext* client_context_free(Manager *m, ClientContext *c) {
         if (!c)
                 return NULL;
 
-        assert_se(hashmap_remove(m->client_contexts, PID_TO_PTR(c->pid)) == c);
+        assert_se(hashmap_remove(m->client_contexts, &c->pidref) == c);
 
         if (c->in_lru)
                 assert_se(prioq_remove(m->client_contexts_lru, c, &c->lru_index) >= 0);
 
         client_context_reset(m, c);
+        pidref_done(&c->pidref);
 
         return mfree(c);
 }
 
 static void client_context_read_uid_gid(ClientContext *c, const struct ucred *ucred) {
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         /* The ucred data passed in is always the most current and accurate, if we have any. Use it. */
         if (ucred && uid_is_valid(ucred->uid))
                 c->uid = ucred->uid;
         else
-                (void) pid_get_uid(c->pid, &c->uid);
+                (void) pidref_get_uid(&c->pidref, &c->uid);
 
         if (ucred && gid_is_valid(ucred->gid))
                 c->gid = ucred->gid;
         else
-                (void) get_process_gid(c->pid, &c->gid);
+                (void) get_process_gid(c->pidref.pid, &c->gid);
 }
 
 static void client_context_read_basic(ClientContext *c) {
         char *t;
 
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
-        if (pid_get_comm(c->pid, &t) >= 0)
+        if (pidref_get_comm(&c->pidref, &t) >= 0)
                 free_and_replace(c->comm, t);
 
-        if (get_process_exe(c->pid, &t) >= 0)
+        if (get_process_exe(c->pidref.pid, &t) >= 0)
                 free_and_replace(c->exe, t);
 
-        if (pid_get_cmdline(c->pid, SIZE_MAX, PROCESS_CMDLINE_QUOTE, &t) >= 0)
+        if (pidref_get_cmdline(&c->pidref, SIZE_MAX, PROCESS_CMDLINE_QUOTE, &t) >= 0)
                 free_and_replace(c->cmdline, t);
 
-        (void) pidref_get_capability(&PIDREF_MAKE_FROM_PID(c->pid), &c->capability_quintet);
+        (void) pidref_get_capability(&c->pidref, &c->capability_quintet);
 }
 
 static int client_context_read_label(
@@ -254,7 +256,7 @@ static int client_context_read_label(
         int r;
 
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         if (!mac_selinux_use())
                 return 0;
@@ -271,7 +273,7 @@ static int client_context_read_label(
 
                 /* If we got no SELinux label passed in, let's try to acquire one */
 
-                if (sym_getpidcon_raw(c->pid, &con) >= 0 && con)
+                if (sym_getpidcon_raw(c->pidref.pid, &con) >= 0 && con)
                         free_and_replace(c->label, con);
         }
 #endif
@@ -286,9 +288,9 @@ static int client_context_read_cgroup(Manager *m, ClientContext *c, const char *
         assert(c);
 
         /* Try to acquire the current cgroup path */
-        r = cg_pid_get_path_shifted(c->pid, m->cgroup_root, &t);
+        r = cg_pidref_get_path_shifted(&c->pidref, m->cgroup_root, &t);
         if (r < 0 || empty_or_root(t)) {
-                /* We use the unit ID passed in as fallback if cg_pid_get_path_shifted() failed (e.g. because
+                /* We use the unit ID passed in as fallback if cg_pidref_get_path_shifted() failed (e.g. because
                  * the process already exited by the time we process the stdout stream it connected to us) or
                  * the process is running in a root cgroup. Zombie processes are automatically migrated to root
                  * cgroup on cgroup v1 and we want to be able to map log messages from them too. */
@@ -530,7 +532,7 @@ static void client_context_really_refresh(
 
         assert(m);
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         if (timestamp == USEC_INFINITY)
                 timestamp = now(CLOCK_MONOTONIC);
@@ -552,8 +554,8 @@ static void client_context_really_refresh(
         client_context_read_basic(c);
         (void) client_context_read_label(c, label);
 
-        (void) audit_session_from_pid(&PIDREF_MAKE_FROM_PID(c->pid), &c->auditid);
-        (void) audit_loginuid_from_pid(&PIDREF_MAKE_FROM_PID(c->pid), &c->loginuid);
+        (void) audit_session_from_pid(&c->pidref, &c->auditid);
+        (void) audit_loginuid_from_pid(&c->pidref, &c->loginuid);
 
         (void) client_context_read_cgroup(m, c, unit_id);
         (void) client_context_read_invocation_id(m, c);
@@ -670,7 +672,7 @@ static void client_context_try_shrink_to(Manager *m, size_t limit) {
 
                         assert(c->n_ref == 0);
 
-                        if (pid_is_unwaited(c->pid) == 0)
+                        if (pidref_is_unwaited(&c->pidref) == 0)
                                 client_context_free(m, c);
                         else
                                 idx++;
@@ -720,7 +722,7 @@ void client_context_flush_all(Manager *m) {
 
 static int client_context_get_internal(
                 Manager *m,
-                pid_t pid,
+                PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
@@ -733,11 +735,12 @@ static int client_context_get_internal(
         assert(m);
         assert(ret);
 
-        if (!pid_is_valid(pid))
+        if (!pidref_is_set(pidref))
                 return -EINVAL;
 
-        c = hashmap_get(m->client_contexts, PID_TO_PTR(pid));
+        c = hashmap_get(m->client_contexts, pidref);
         if (c) {
+                pidref_done(pidref);
 
                 if (add_ref) {
                         if (c->in_lru) {
@@ -758,7 +761,7 @@ static int client_context_get_internal(
 
         client_context_try_shrink_to(m, cache_max()-1);
 
-        r = client_context_new(m, pid, &c);
+        r = client_context_new(m, pidref, &c);
         if (r < 0)
                 return r;
 
@@ -782,24 +785,24 @@ static int client_context_get_internal(
 
 int client_context_get(
                 Manager *m,
-                pid_t pid,
+                PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret) {
 
-        return client_context_get_internal(m, pid, ucred, label, unit_id, /* add_ref= */ false, ret);
+        return client_context_get_internal(m, pidref, ucred, label, unit_id, /* add_ref= */ false, ret);
 }
 
 int client_context_acquire(
                 Manager *m,
-                pid_t pid,
+                PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret) {
 
-        return client_context_get_internal(m, pid, ucred, label, unit_id, /* add_ref= */ true, ret);
+        return client_context_get_internal(m, pidref, ucred, label, unit_id, /* add_ref= */ true, ret);
 };
 
 ClientContext *client_context_release(Manager *m, ClientContext *c) {
@@ -839,7 +842,8 @@ void client_context_acquire_default(Manager *m) {
                         .gid = getgid(),
                 };
 
-                r = client_context_acquire(m, ucred.pid, &ucred, /* label= */ NULL, /* unit_id= */ NULL, &m->my_context);
+                r = client_context_acquire(m, &PIDREF_MAKE_FROM_PID(ucred.pid), &ucred,
+                                           /* label= */ NULL, /* unit_id= */ NULL, &m->my_context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to acquire our own context, ignoring: %m");
@@ -849,7 +853,8 @@ void client_context_acquire_default(Manager *m) {
                 /* Acquire PID1's context, but only if we are in non-namespaced mode, since PID 1 is only
                  * going to log to the non-namespaced journal instance. */
 
-                r = client_context_acquire(m, 1, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &m->pid1_context);
+                r = client_context_acquire(m, &PIDREF_MAKE_FROM_PID(1), /* ucred= */ NULL,
+                                           /* label= */ NULL, /* unit_id= */ NULL, &m->pid1_context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to acquire PID1's context, ignoring: %m");
