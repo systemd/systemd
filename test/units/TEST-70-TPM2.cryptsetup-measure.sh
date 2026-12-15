@@ -7,8 +7,8 @@ set -o pipefail
 # through the io.systemd.PCRExtend Varlink service.
 #
 # Note: the tpm2-measure-keyslot-nvpcr= (NvPCR) path is intentionally not covered here. NvPCRs use a
-# signed PCR policy that must be anchored first (see TEST-70-TPM2.nvpcr.sh), which is heavy setup
-# orthogonal to what this test checks; the NvPCR extend-via-pcrextend path is already covered there.
+# signed PCR policy that must be anchored first, which is heavy setup orthogonal to what this test
+# checks; it is covered in TEST-70-TPM2.nvpcr.sh instead.
 
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh

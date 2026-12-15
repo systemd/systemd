@@ -22,6 +22,9 @@ at_exit() {
         jq --seq --slurp </run/log/systemd/tpm2-measure.log
     fi
 
+    if [[ -e /dev/mapper/test-nvpcr ]]; then
+        systemd-cryptsetup detach test-nvpcr || :
+    fi
     mv -f /run/systemd/tpm2-pcr-public-key.pem.bak /run/systemd/tpm2-pcr-public-key.pem
     mv -f /run/systemd/tpm2-pcr-signature.json.bak /run/systemd/tpm2-pcr-signature.json
     rm -f /tmp/tpm2-pcr-private-key.pem /tmp/tpm2-pcr-public-key.pem /tmp/tpm2-pcr-signature.json.valid
@@ -356,13 +359,37 @@ fi
 systemd-analyze identify-tpm2
 udevadm test-builtin 'tpm2_id identify' /dev/tpmrm0
 
-# systemd-dissect calls io.systemd.PCRExtend over Varlink to extend the verity NvPCR after activation,
-# but systemd-pcrextend.socket has ConditionSecurity=measured-os which fails when the firmware did not
-# initialize PCRs (e.g. when not booting via a signed UKI). Skip the rest in that case, otherwise the
-# 'diff | grep' below would find no new measurement and fail.
+# systemd-cryptsetup and systemd-dissect call io.systemd.PCRExtend over Varlink to extend the cryptsetup
+# and verity NvPCRs after activation, but systemd-pcrextend.socket has ConditionSecurity=measured-os which
+# fails when the firmware did not initialize PCRs (e.g. when not booting via a signed UKI). Skip the rest
+# in that case, otherwise the checks below would find no new measurement and fail.
 if ! systemctl is-active --quiet systemd-pcrextend.socket; then
-    echo "systemd-pcrextend.socket not active, skipping verity NvPCR measurement check"
+    echo "systemd-pcrextend.socket not active, skipping cryptsetup and verity NvPCR measurement checks"
     exit 0
+fi
+
+# The used keyslot must be measured into the cryptsetup NvPCR even if tpm2-measure-pcr= is not set, also
+# when the volume is activated through its volume key, as it is when fixate-volume-key= is set.
+if command -v systemd-cryptsetup >/dev/null && command -v cryptsetup >/dev/null; then
+    mkdir -p /tmp/nvpcr
+    truncate -s 20M /tmp/nvpcr/luks.raw
+    echo -n passphrase >/tmp/nvpcr/passphrase
+    chmod 0600 /tmp/nvpcr/passphrase
+    cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --use-urandom /tmp/nvpcr/luks.raw /tmp/nvpcr/passphrase
+    UUID="$(cryptsetup luksUUID /tmp/nvpcr/luks.raw)"
+
+    # The expected volume key id is HMAC-SHA256(volume_key, "cryptsetup:<volume name>:<LUKS UUID>"), see
+    # cryptsetup_get_volume_key_id().
+    cryptsetup luksDump -q --dump-volume-key --volume-key-file=/tmp/nvpcr/vk --key-file=/tmp/nvpcr/passphrase /tmp/nvpcr/luks.raw
+    VK_HEX="$(od -An -v -tx1 /tmp/nvpcr/vk | tr -d ' \n')"
+    KEY_ID="$(printf '%s' "cryptsetup:test-nvpcr:$UUID" | openssl dgst -binary -sha256 -mac HMAC -macopt "hexkey:$VK_HEX" | od -An -v -tx1 | tr -d ' \n')"
+
+    systemd-cryptsetup attach test-nvpcr /tmp/nvpcr/luks.raw /tmp/nvpcr/passphrase \
+        "fixate-volume-key=$KEY_ID,tpm2-measure-keyslot-nvpcr=yes,headless=1"
+    systemd-cryptsetup detach test-nvpcr
+
+    # Unlocked with the key file, hence no mechanism, through keyslot 0.
+    grep -F "\"nvIndexName\":\"cryptsetup\",\"string\":\"cryptsetup-keyslot:test-nvpcr:$UUID::0\"" /run/log/systemd/tpm2-measure.log >/dev/null
 fi
 
 mkdir -p /tmp/nvpcr/tree
