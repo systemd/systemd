@@ -240,6 +240,9 @@ executables += [
                 'sources' : files('net/fuzz-link-parser.c'),
         },
         udev_fuzz_template + {
+                'sources' : files('fuzz-udev-manager.c', '../fuzz/fuzz-network.c'),
+        },
+        udev_fuzz_template + {
                 'sources' : files('fuzz-udev-rule-parse-value.c'),
         },
         udev_fuzz_template + {
