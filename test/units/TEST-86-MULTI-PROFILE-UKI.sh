@@ -325,12 +325,14 @@ systemd-cryptsetup detach multiprof
 if [[ "$ID" == "main" ]]; then
     if "$SD_PCRLOCK" is-supported; then
         # lock-uki generates a .pcrlock file for each profile that enables PCRLOCK=. Profile @0 enables it
-        # by default, and Profile2 (@2) sets PCRLOCK=yes.
+        # by default, and Profile2 (@3) sets PCRLOCK=yes. The profiles sort alphabetically: mok is @1,
+        # profile1 @2, Profile2 @3, and tofu @4.
         "$SD_PCRLOCK" lock-uki --pcrlock="$PCRLOCK_UKI" "$CURRENT_UKI"
         test -f "$PCRLOCK_UKI"
         test ! -e "${PCRLOCK_UKI%.pcrlock}@1.pcrlock"
-        test -f "${PCRLOCK_UKI%.pcrlock}@2.pcrlock"
-        test ! -e "${PCRLOCK_UKI%.pcrlock}@3.pcrlock"
+        test ! -e "${PCRLOCK_UKI%.pcrlock}@2.pcrlock"
+        test -f "${PCRLOCK_UKI%.pcrlock}@3.pcrlock"
+        test ! -e "${PCRLOCK_UKI%.pcrlock}@4.pcrlock"
 
         # make-policy picks a random NV index out of 24 if none is specified. Each policy that is created
         # here gets an NV index of its own, so that the NV index of one policy is never picked for another.
@@ -435,7 +437,7 @@ elif [[ "$ID" == "Profile2" ]]; then
         "$SD_PCRLOCK" remove-policy
         "$SD_PCRLOCK" unlock-uki --pcrlock="$PCRLOCK_UKI"
         test ! -e "$PCRLOCK_UKI"
-        test ! -e "${PCRLOCK_UKI%.pcrlock}@2.pcrlock"
+        test ! -e "${PCRLOCK_UKI%.pcrlock}@3.pcrlock"
     fi
 
     # The test image is built with secure boot auto-enrollment, hence when this test runs under UEFI
