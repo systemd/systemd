@@ -170,7 +170,7 @@ typedef struct Manager {
 #define N_IOVEC_AUDIT_FIELDS 64
 
 void manager_dispatch_message(Manager *m, struct iovec *iovec, size_t n, size_t mm, ClientContext *c, const struct timeval *tv, int priority, pid_t object_pid);
-void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *format, ...) _sentinel_;
+void manager_driver_message_internal(Manager *m, const ClientContext *object, const char *format, ...) _sentinel_;
 #define manager_driver_message(...) manager_driver_message_internal(__VA_ARGS__, NULL)
 
 int manager_new(Manager **ret);
@@ -186,6 +186,7 @@ int manager_flush_to_var(Manager *m, bool require_flag_file);
 void manager_full_flush(Manager *m);
 int manager_relinquish_var(Manager *m);
 void manager_maybe_append_tags(Manager *m);
+int journal_socket_enable_credentials(int fd);
 int manager_process_datagram(sd_event_source *es, int fd, uint32_t revents, void *userdata);
 void manager_space_usage_message(Manager *m, JournalStorage *storage);
 

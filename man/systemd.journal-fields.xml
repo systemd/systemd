@@ -207,9 +207,7 @@
         <term><varname>_GID=</varname></term>
         <listitem>
           <para>The process number, user number, and group number of the process the journal entry originates
-          from formatted as decimals. Note that entries obtained via <literal>stdout</literal> or
-          <literal>stderr</literal> of forked processes will contain credentials valid for a parent process
-          (that initiated the connection to <command>systemd-journald</command>).</para>
+          from formatted as decimals.</para>
         </listitem>
       </varlistentry>
 
