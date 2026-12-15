@@ -18,6 +18,10 @@
 /* Maximum number of labels per valid hostname */
 #define DNS_N_LABELS_MAX 127
 
+/* Maximum length of a <character-string>, e.g. each string in TXT RRs, excluding the length octet.
+ * RFC 1035 § 3.3 */
+#define DNS_CHARACTER_STRING_MAX 255
+
 /* RFC 1035 § 4.1.4 name compression: the two high bits tag a 16-bit field as a pointer, the
  * remaining 14 bits carry the offset, which is hence also the last position a name a pointer can
  * reference may start at. */

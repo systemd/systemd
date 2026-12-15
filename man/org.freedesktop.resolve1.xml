@@ -445,12 +445,17 @@ node /org/freedesktop/resolve1 {
       <citerefentry><refentrytitle>systemd.dnssd</refentrytitle><manvolnum>5</manvolnum></citerefentry>
       files. It takes a server identifier string as first parameter (this is just a local identifier, and
       should be chosen so that it neither collides with the basename of <filename>*.dnssd</filename> files
-      nor with names chosen by other IPC clients). It also takes a name template string for the DNS-SD
+      nor with names chosen by other IPC clients). If a service with the same identifier exists already,
+      either loaded from a <filename>*.dnssd</filename> file or registered by an IPC client, it is replaced
+      by the new one. Note that prior to version 264, the call failed with
+      <literal>org.freedesktop.resolve1.DnssdServiceExists</literal> in that case. It also takes a name template string for the DNS-SD
       service name visible on the network. This string is subject to specifier expansation, as documented for
       the <varname>Name=</varname> setting in <filename>*.dnssd</filename> files. It also takes a service
       type string containing the DNS-SD service type, as well as an IP port, a priority/weight pair for the
-      DNS-SD SRV record. Finally, it takes an array of TXT record data. It returns an object path which may be
-      used as handle to the registered service.</para>
+      DNS-SD SRV record. Finally, it takes an array of TXT record data. Each TXT record is a dictionary of
+      keys and values. A key with an empty value array is announced as a boolean attribute without
+      <literal>=</literal> (e.g. <literal>key</literal>). It returns an object path which may be used as
+      handle to the registered service.</para>
 
       <para>The lifetime of a service registered via this method is bound to the D-Bus connection of the
       client that registered it: when the client disconnects from the bus the service is automatically
@@ -466,7 +471,18 @@ node /org/freedesktop/resolve1 {
 
       <para>The <function>UnregisterService()</function> method undoes the effect of
       <function>RegisterService()</function> and deletes a DNS-SD service previously created via IPC
-      again.</para>
+      again. If the service is loaded from a <filename>*.dnssd</filename> file, or replaced or hides such a
+      service, the file is not loaded again, even on reload, as long as the client that unregistered the
+      service stays connected to the bus. When the client disconnects, the service is loaded from the file
+      again. Similarly, a service registered via <function>RegisterService()</function> takes precedence
+      over a <filename>*.dnssd</filename> file with the same identifier, and the service is loaded from the
+      file again when the client that registered it disconnects. The client that
+      registered the service may unregister it via the same bus connection without
+      authentication. Otherwise, the caller needs to be authorized for the
+      <literal>org.freedesktop.resolve1.unregister-service</literal> polkit action, which is implied by
+      the <literal>org.freedesktop.resolve1.register-service</literal> action. Note that prior to version
+      264, any client running as the same user as the one that registered the service could unregister it
+      without authentication.</para>
 
       <para>The <function>GetDelegate()</function> method returns the D-Bus object path for the specified DNS
       delegate ID.</para>
