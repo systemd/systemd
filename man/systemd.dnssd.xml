@@ -174,8 +174,8 @@
             <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>.
             </para>
             <para>This option together with <varname>TxtData=</varname> may be specified more than once, in which
-            case multiple TXT resource records will be created for the service. If the empty string is assigned to
-            this option, the list is reset and all prior assignments will have no effect.
+            case multiple TXT resource records will be created for the service, up to 16 by default. If the empty
+            string is assigned to this option, the list is reset and all prior assignments will have no effect.
             </para>
 
             <xi:include href="version-info.xml" xpointer="v236"/>
@@ -193,8 +193,8 @@
             boolean attribute and an attribute with an empty value, respectively.
             </para>
             <para>This option together with <varname>TxtText=</varname> may be specified more than once, in which
-            case multiple TXT resource records will be created for the service. If the empty string is assigned to
-            this option, the list is reset and all prior assignments will have no effect.
+            case multiple TXT resource records will be created for the service, up to 16 by default. If the empty
+            string is assigned to this option, the list is reset and all prior assignments will have no effect.
             </para>
 
             <xi:include href="version-info.xml" xpointer="v236"/>
