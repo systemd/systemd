@@ -53,7 +53,7 @@ int acquire_bus_full(BusFocus focus, bool graceful, sd_bus **ret) {
         if (!IN_SET(arg_transport, BUS_TRANSPORT_LOCAL, BUS_TRANSPORT_CAPSULE))
                 focus = BUS_FULL;
 
-        if (getenv_bool("SYSTEMCTL_FORCE_BUS") > 0)
+        if (secure_getenv_bool("SYSTEMCTL_FORCE_BUS") > 0)
                 focus = BUS_FULL;
 
         if (!buses[focus]) {
@@ -973,7 +973,7 @@ InstallClientSide install_client_side(void) {
          * server-side. */
 
         /* Unsupported environment variable, mostly for debugging purposes */
-        if (getenv_bool("SYSTEMCTL_INSTALL_CLIENT_SIDE") > 0)
+        if (secure_getenv_bool("SYSTEMCTL_INSTALL_CLIENT_SIDE") > 0)
                 return INSTALL_CLIENT_SIDE_OVERRIDE;
 
         if (!isempty(arg_root))

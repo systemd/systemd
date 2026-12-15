@@ -293,7 +293,7 @@ int seccomp_init_for_arch(scmp_filter_ctx *ret, uint32_t arch, uint32_t default_
                 return r;
 
 #if SCMP_VER_MAJOR >= 3 || (SCMP_VER_MAJOR == 2 && SCMP_VER_MINOR >= 4)
-        if (getenv_bool("SYSTEMD_LOG_SECCOMP") > 0) {
+        if (secure_getenv_bool("SYSTEMD_LOG_SECCOMP") > 0) {
                 r = sym_seccomp_attr_set(seccomp, SCMP_FLTATR_CTL_LOG, 1);
                 if (r < 0)
                         log_debug_errno(r, "Failed to enable seccomp event logging: %m");

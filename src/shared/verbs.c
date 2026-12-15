@@ -30,7 +30,7 @@ bool running_in_chroot_or_offline(void) {
          *
          * See docs/ENVIRONMENT.md for docs.
          */
-        r = getenv_bool("SYSTEMD_OFFLINE");
+        r = secure_getenv_bool("SYSTEMD_OFFLINE");
         if (r >= 0)
                 return r > 0;
         if (r != -ENXIO)
@@ -52,16 +52,12 @@ bool running_in_chroot_or_offline(void) {
 
 bool should_bypass(const char *env_prefix) {
         char *env;
-        int r;
 
         assert(env_prefix);
 
         env = strjoina(env_prefix, "_BYPASS");
 
-        r = getenv_bool(env);
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $%s, assuming no: %m", env);
-        if (r <= 0)
+        if (!secure_getenv_bool_default(env, /* default_value= */ false))
                 return false;
 
         log_debug("$%s is enabled, skipping execution.", env);

@@ -27,7 +27,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 return 0;
         }
 
-        if (getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0)
+        if (secure_getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0)
                 g = ASSERT_NOT_NULL(memstream_init(&m));
 
         sd_json_variant_dump(v, /* flags= */ 0, g ?: stdout, /* prefix= */ NULL);
