@@ -29,7 +29,9 @@ typedef struct Manager {
         sd_device_monitor *device_monitor;
         sd_device_monitor *device_vcsa_monitor;
         sd_device_monitor *device_button_monitor;
+        sd_device_monitor *device_dock_monitor;
         sd_device_monitor *device_uaccess_monitor;
+        bool has_dock_device;
 
         char **device_trigger_args;
 
@@ -152,6 +154,7 @@ int manager_add_user_by_name(Manager *m, const char *name, User **ret_user);
 int manager_add_user_by_uid(Manager *m, uid_t uid, User **ret_user);
 int manager_add_inhibitor(Manager *m, const char* id, Inhibitor **ret_inhibitor);
 
+void manager_update_dock_state(Manager *m, sd_device **devices, size_t n_devices);
 int manager_process_seat_device(Manager *m, sd_device *d);
 int manager_process_button_device(Manager *m, sd_device *d, Button **ret_button);
 
@@ -169,6 +172,7 @@ bool drm_connector_is_external(const char *sysname);
 bool drm_connector_is_active(const char *status, const char *enabled);
 
 bool manager_is_lid_closed(Manager *m);
+bool manager_has_docking_station(Manager *m);
 bool manager_is_docked(Manager *m);
 bool manager_is_on_external_power(void);
 bool manager_all_buttons_ignored(Manager *m);

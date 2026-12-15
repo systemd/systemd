@@ -14,6 +14,7 @@
 #include "bus-object.h"
 #include "common-signal.h"
 #include "daemon-util.h"
+#include "device-enumerator-private.h"
 #include "device-util.h"
 #include "devnum-util.h"
 #include "dirent-util.h"
@@ -160,6 +161,7 @@ static Manager* manager_free(Manager *m) {
         sd_device_monitor_unref(m->device_monitor);
         sd_device_monitor_unref(m->device_vcsa_monitor);
         sd_device_monitor_unref(m->device_button_monitor);
+        sd_device_monitor_unref(m->device_dock_monitor);
         sd_device_monitor_unref(m->device_uaccess_monitor);
 
         strv_free(m->device_trigger_args);
@@ -218,6 +220,30 @@ static int manager_enumerate_devices(Manager *m) {
         }
 
         return r;
+}
+
+static int manager_enumerate_docks(Manager *m) {
+        _cleanup_(sd_device_enumerator_unrefp) sd_device_enumerator *e = NULL;
+        int r;
+
+        assert(m);
+
+        r = sd_device_enumerator_new(&e);
+        if (r < 0)
+                return r;
+
+        r = sd_device_enumerator_add_match_tag(e, "docked");
+        if (r < 0)
+                return r;
+
+        r = device_enumerator_scan_devices(e);
+        if (r < 0)
+                return r;
+
+        size_t n_devices = 0;
+        sd_device **devices = device_enumerator_get_devices(e, &n_devices);
+        manager_update_dock_state(m, devices, n_devices);
+        return 0;
 }
 
 static int manager_enumerate_buttons(Manager *m) {
@@ -733,6 +759,19 @@ static int manager_dispatch_vcsa_udev(sd_device_monitor *monitor, sd_device *dev
         return 0;
 }
 
+static int manager_dispatch_dock_udev(sd_device_monitor *monitor, sd_device *device, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        int r;
+
+        assert(device);
+
+        r = manager_enumerate_docks(m);
+        if (r < 0)
+                log_device_warning_errno(device, r, "Failed to refresh dock state, ignoring: %m");
+
+        return 0;
+}
+
 static int manager_dispatch_button_udev(sd_device_monitor *monitor, sd_device *device, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
         Button *b;
@@ -954,6 +993,7 @@ static int manager_connect_udev(Manager *m) {
         assert(!m->device_uaccess_monitor);
         assert(!m->device_vcsa_monitor);
         assert(!m->device_button_monitor);
+        assert(!m->device_dock_monitor);
 
         r = sd_device_monitor_new(&m->device_seat_monitor);
         if (r < 0)
@@ -1010,6 +1050,24 @@ static int manager_connect_udev(Manager *m) {
                 return r;
 
         (void) sd_device_monitor_set_description(m->device_uaccess_monitor, "uaccess");
+
+        r = sd_device_monitor_new(&m->device_dock_monitor);
+        if (r < 0)
+                return r;
+
+        r = sd_device_monitor_filter_add_match_tag(m->device_dock_monitor, "docked");
+        if (r < 0)
+                return r;
+
+        r = sd_device_monitor_attach_event(m->device_dock_monitor, m->event);
+        if (r < 0)
+                return r;
+
+        r = sd_device_monitor_start(m->device_dock_monitor, manager_dispatch_dock_udev, m);
+        if (r < 0)
+                return r;
+
+        (void) sd_device_monitor_set_description(m->device_dock_monitor, "dock");
 
         /* Don't watch keys if nobody cares */
         if (!manager_all_buttons_ignored(m)) {
@@ -1267,6 +1325,10 @@ static int manager_startup(Manager *m) {
         r = manager_enumerate_inhibitors(m);
         if (r < 0)
                 log_warning_errno(r, "Inhibitor enumeration failed: %m");
+
+        r = manager_enumerate_docks(m);
+        if (r < 0)
+                log_warning_errno(r, "Dock enumeration failed: %m");
 
         r = manager_enumerate_buttons(m);
         if (r < 0)

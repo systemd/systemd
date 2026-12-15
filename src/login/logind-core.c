@@ -658,12 +658,34 @@ bool manager_is_lid_closed(Manager *m) {
         return false;
 }
 
-static bool manager_dock_switch_engaged(Manager *m) {
+void manager_update_dock_state(Manager *m, sd_device **devices, size_t n_devices) {
+        assert(m);
+        assert(devices || n_devices == 0);
+
+        for (size_t i = 0; i < n_devices; i++)
+                if (sd_device_has_current_tag(devices[i], "docked") > 0) {
+                        m->has_dock_device = true;
+                        return;
+                }
+
+        m->has_dock_device = false;
+}
+
+bool manager_has_docking_station(Manager *m) {
         Button *b;
 
+        assert(m);
+
+        if (m->has_dock_device) {
+                log_debug("Device with the 'docked' udev tag present.");
+                return true;
+        }
+
         HASHMAP_FOREACH(b, m->buttons)
-                if (b->docked)
+                if (b->docked) {
+                        log_debug("Dock switch engaged.");
                         return true;
+                }
 
         return false;
 }
@@ -804,10 +826,8 @@ bool manager_is_docked(Manager *m) {
 
         assert(m);
 
-        if (manager_dock_switch_engaged(m)) {
-                log_debug("System is docked.");
+        if (manager_has_docking_station(m))
                 return true;
-        }
 
         r = count_external_displays(&active, &attached);
         if (r < 0) {

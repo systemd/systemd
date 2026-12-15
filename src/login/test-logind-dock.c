@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "sd-device.h"
+
+#include "device-private.h"
+#include "hashmap.h"
 #include "logind.h"
+#include "logind-button.h"
 #include "strv.h"
 #include "tests.h"
 
@@ -54,6 +59,54 @@ TEST(drm_connector_is_active) {
         ASSERT_FALSE(drm_connector_is_active(/* status= */ NULL, "enabled"));
         ASSERT_FALSE(drm_connector_is_active("connected", /* enabled= */ NULL));
         ASSERT_FALSE(drm_connector_is_active(/* status= */ NULL, /* enabled= */ NULL));
+}
+
+static sd_device* make_dock_device(const char *path, bool tagged) {
+        _cleanup_strv_free_ char **properties = NULL;
+        sd_device *d;
+
+        properties = strv_new(path, "ACTION=change", "SUBSYSTEM=usb", "SEQNUM=1", "TAGS=:seat:docked:",
+                              tagged ? "CURRENT_TAGS=:seat:docked:" : "CURRENT_TAGS=:seat:");
+        ASSERT_NOT_NULL(properties);
+        ASSERT_OK(device_new_from_strv(&d, properties));
+        return d;
+}
+
+TEST(dock_devices) {
+        _cleanup_(sd_device_unrefp) sd_device *a = NULL, *b = NULL, *stale = NULL;
+
+        a = make_dock_device("DEVPATH=/devices/usb1/1-1", /* tagged= */ true);
+        b = make_dock_device("DEVPATH=/devices/usb1/1-2", /* tagged= */ true);
+        stale = make_dock_device("DEVPATH=/devices/usb1/1-3", /* tagged= */ false);
+        sd_device *devices[] = { stale, a, b };
+        Manager m = {};
+
+        ASSERT_FALSE(manager_has_docking_station(&m));
+        manager_update_dock_state(&m, devices, ELEMENTSOF(devices));
+        ASSERT_TRUE(manager_has_docking_station(&m));
+        manager_update_dock_state(&m, devices, 2);
+        ASSERT_TRUE(manager_has_docking_station(&m));
+
+        /* A rule change can drop the current tag without removing the device. */
+        manager_update_dock_state(&m, devices, 1);
+        ASSERT_FALSE(manager_has_docking_station(&m));
+        manager_update_dock_state(&m, devices, 2);
+        ASSERT_TRUE(manager_has_docking_station(&m));
+        manager_update_dock_state(&m, /* devices= */ NULL, /* n_devices= */ 0);
+        ASSERT_FALSE(manager_has_docking_station(&m));
+}
+
+TEST(dock_switch) {
+        Manager m = {};
+        Button button = {};
+
+        ASSERT_OK(hashmap_ensure_put(&m.buttons, &string_hash_ops, "event0", &button));
+        ASSERT_FALSE(manager_has_docking_station(&m));
+        button.docked = true;
+        ASSERT_TRUE(manager_has_docking_station(&m));
+        button.docked = false;
+        ASSERT_FALSE(manager_has_docking_station(&m));
+        hashmap_free(m.buttons);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
