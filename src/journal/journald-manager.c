@@ -1095,7 +1095,8 @@ static void manager_dispatch_message_real(
         char source_time[STRLEN("_SOURCE_REALTIME_TIMESTAMP=") + DECIMAL_STR_MAX(usec_t)];
         _unused_ _cleanup_free_ char *cmdline1 = NULL, *cmdline2 = NULL;
         uid_t journal_uid;
-        ClientContext *object;
+        ClientContext *object = NULL;
+        int r;
 
         assert(m);
         assert(iovec);
@@ -1104,6 +1105,13 @@ static void manager_dispatch_message_real(
                N_IOVEC_META_FIELDS +
                (pidref_is_set(object_pidref) ? N_IOVEC_OBJECT_FIELDS : 0) +
                client_context_extra_fields_n_iovec(c) <= mm);
+
+        if (pidref_is_set(object_pidref)) {
+                r = client_context_get(m, object_pidref, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &object);
+                if (r < 0)
+                        log_ratelimit_full_errno(r == -ESRCH ? LOG_DEBUG : LOG_WARNING, r, JOURNAL_LOG_RATELIMIT,
+                                                 "Failed to acquire context for object PID " PID_FMT ", ignoring: %m", object_pidref->pid);
+        }
 
         if (c) {
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->pidref.pid, pid_t, pid_is_valid, PID_FMT, "_PID");
@@ -1141,9 +1149,7 @@ static void manager_dispatch_message_real(
 
         assert(n <= mm);
 
-        if (pidref_is_set(object_pidref) &&
-            client_context_get(m, object_pidref, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &object) >= 0) {
-
+        if (object) {
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->pidref.pid, pid_t, pid_is_valid, PID_FMT, "OBJECT_PID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_UID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->gid, gid_t, gid_is_valid, GID_FMT, "OBJECT_GID");
@@ -1217,6 +1223,7 @@ static void manager_dispatch_message_real(
         (void) manager_forward_socket(m, iovec, n, &ts, priority);
 
         manager_write_to_journal(m, journal_uid, iovec, n, &ts, priority);
+        client_context_put(m, object);
 }
 
 void manager_driver_message_internal(Manager *m, const PidRef *object_pidref, const char *format, ...) {
@@ -1493,6 +1500,20 @@ int manager_relinquish_var(Manager *m) {
         return 0;
 }
 
+int journal_socket_enable_credentials(int fd) {
+        int r;
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (r < 0)
+                log_debug_errno(r, "Failed to enable SO_PASSPIDFD, ignoring: %m");
+
+        return 0;
+}
+
 int manager_process_datagram(
                 sd_event_source *es,
                 int fd,
@@ -1509,6 +1530,7 @@ int manager_process_datagram(
         ssize_t n;
         int *fds = NULL, v = 0;
         size_t n_fds = 0;
+        int r;
 
         /* We use NAME_MAX space for the SELinux label here. The kernel currently enforces no limit, but
          * according to suggestions from the SELinux people this will change and it will probably be
@@ -1520,7 +1542,8 @@ int manager_process_datagram(
          * The issue is fixed on glibc-2.35 (8fba672472ae0055387e9315fc2eddfa6775ca79). */
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) +
                          CMSG_SPACE_TIMEVAL +
-                         CMSG_SPACE(sizeof(int)) + /* fd */
+                         CMSG_SPACE(sizeof(int)) + /* SCM_RIGHTS */
+                         CMSG_SPACE(sizeof(int)) + /* SCM_PIDFD */
                          CMSG_SPACE(NAME_MAX) /* selinux label */) control = {};
 
         union sockaddr_union sa = {};
@@ -1597,39 +1620,54 @@ int manager_process_datagram(
         /* And a trailing NUL, just in case */
         m->buffer[n] = 0;
 
+        /* Only native messages need to pin the sender: looking up an OBJECT_PID= while dispatching
+         * an entry may evict unpinned contexts. */
+        bool message = n > 0 && n_fds == 0;
+        bool file = fd == m->native_fd && n == 0 && n_fds == 1;
+        ClientContext *context = NULL;
+        if ((message || file) && fd != m->audit_fd && ucred && pid_is_valid(ucred->pid)) {
+                r = client_context_get_for_datagram(m, &msghdr, label, /* add_ref= */ fd == m->native_fd, &context);
+                if (r < 0)
+                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
+                                                    "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
+                                                    ucred->pid);
+        }
+
         if (fd == m->syslog_fd) {
-                if (n > 0 && n_fds == 0)
-                        manager_process_syslog_message(m, m->buffer, n, ucred, tv, label);
+                if (message)
+                        manager_process_syslog_message(m, m->buffer, n, ucred, tv, context);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
                                               "Got file descriptors via syslog socket. Ignoring.");
 
+                client_context_put(m, context);
                 if (tv)
                         m->syslog_timestamp = timeval_load(tv);
 
         } else if (fd == m->native_fd) {
-                if (n > 0 && n_fds == 0)
-                        manager_process_native_message(m, m->buffer, n, ucred, tv, label);
-                else if (n == 0 && n_fds == 1)
-                        (void) manager_process_native_file(m, fds[0], ucred, tv, label);
+                if (message)
+                        manager_process_native_message(m, m->buffer, n, ucred, tv, context);
+                else if (file)
+                        (void) manager_process_native_file(m, fds[0], ucred, tv, context);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
                                               "Got too many file descriptors via native socket. Ignoring.");
 
+                client_context_release(m, context);
                 if (tv)
                         m->native_timestamp = timeval_load(tv);
 
         } else {
                 assert(fd == m->audit_fd);
 
-                if (n > 0 && n_fds == 0)
+                if (message)
                         manager_process_audit_message(m, m->buffer, n, ucred, &sa, msghdr.msg_namelen);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
                                               "Got file descriptors via audit socket. Ignoring.");
         }
 
-        close_many(fds, n_fds);
+        cmsg_close_all(&msghdr);
 
         if (tv)
                 sync_req_revalidate_by_timestamp(m);

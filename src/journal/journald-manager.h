@@ -186,6 +186,7 @@ int manager_flush_to_var(Manager *m, bool require_flag_file);
 void manager_full_flush(Manager *m);
 int manager_relinquish_var(Manager *m);
 void manager_maybe_append_tags(Manager *m);
+int journal_socket_enable_credentials(int fd);
 int manager_process_datagram(sd_event_source *es, int fd, uint32_t revents, void *userdata);
 void manager_space_usage_message(Manager *m, JournalStorage *storage);
 

@@ -3,4 +3,10 @@
 
 #include "journald-forward.h"
 
-void manager_forward_console(Manager *m, int priority, const char *identifier, const char *message, const struct ucred *ucred);
+void manager_forward_console(
+                Manager *m,
+                int priority,
+                const char *identifier,
+                const char *message,
+                const struct ucred *ucred,
+                const PidRef *pidref);
