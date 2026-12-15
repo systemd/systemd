@@ -23,7 +23,6 @@
 #include "specifier.h"
 #include "string-util.h"
 #include "strv.h"
-#include "utf8.h"
 
 #define DNSSD_SERVICE_DIRS ((const char* const*) CONF_PATHS_STRV("systemd/dnssd"))
 
@@ -437,6 +436,20 @@ oom:
         return -ENOMEM;
 }
 
+bool dnssd_txt_key_is_valid(const char *key) {
+        /* RFC 6763 section 6.4: the key must be at least one character long, and consist of printable
+         * US-ASCII characters (0x20-0x7E) except for '='. */
+
+        if (isempty(key))
+                return false;
+
+        for (const char *p = key; *p; p++)
+                if ((unsigned char) *p < 0x20 || (unsigned char) *p > 0x7E || *p == '=')
+                        return false;
+
+        return true;
+}
+
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
         return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
@@ -685,7 +698,7 @@ int config_parse_dnssd_txt(
                 if (r == -EINVAL)
                         key = TAKE_PTR(word);
 
-                if (!ascii_is_valid(key)) {
+                if (!dnssd_txt_key_is_valid(key)) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
                         continue;
                 }
