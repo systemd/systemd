@@ -63,4 +63,6 @@ int pty_forward_set_window_title(
                 const char *hostname,   /* Can be NULL, and obtained by gethostname_strict() in that case. */
                 char * const *msg);
 
+bool ptyfwd_allow_hotkeys(void);
+
 DEFINE_TRIVIAL_CLEANUP_FUNC(PTYForward*, pty_forward_free);
