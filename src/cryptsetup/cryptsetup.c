@@ -1493,10 +1493,11 @@ static bool use_token_plugins(void) {
                 return false;
         if (arg_tpm2_measure_keyslot_nvpcr)
                 return false;
+#endif
+
         /* Volume key is also needed if the expected key id is set */
         if (arg_fixate_volume_key)
                 return false;
-#endif
 
         /* Disable tokens if we're in FIDO2 mode with manual parameters. */
         if (arg_fido2_cid)
