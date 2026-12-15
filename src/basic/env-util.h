@@ -56,6 +56,8 @@ int strv_env_get_merged(char **l, char ***ret);
 
 int getenv_bool(const char *p);
 int secure_getenv_bool(const char *p);
+bool getenv_bool_default(const char *p, bool default_value);
+bool secure_getenv_bool_default(const char *p, bool default_value);
 
 int secure_getenv_uint64(const char *p, uint64_t *ret);
 int secure_getenv_usec(const char *p, usec_t *ret);
