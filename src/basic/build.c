@@ -299,14 +299,6 @@ bool experimental_enabled(void) {
 #if EXPERIMENTAL == EXPERIMENTAL_DISABLED
         return false;
 #else
-        int r;
-
-        r = secure_getenv_bool("SYSTEMD_EXPERIMENTAL");
-        if (r >= 0)
-                return r;
-        if (r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_EXPERIMENTAL, ignoring: %m");
-
-        return EXPERIMENTAL == EXPERIMENTAL_ENABLED;
+        return secure_getenv_bool_default("SYSTEMD_EXPERIMENTAL", EXPERIMENTAL == EXPERIMENTAL_ENABLED);
 #endif
 }

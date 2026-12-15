@@ -14,15 +14,7 @@
 #include "string-table.h"
 
 static bool factory_reset_supported(void) {
-        int r;
-
-        r = secure_getenv_bool("SYSTEMD_FACTORY_RESET_SUPPORTED");
-        if (r >= 0)
-                return r;
-        if (r != -ENXIO)
-                log_debug_errno(r, "Unable to parse $SYSTEMD_FACTORY_RESET_SUPPORTED, ignoring: %m");
-
-        return true;
+        return secure_getenv_bool_default("SYSTEMD_FACTORY_RESET_SUPPORTED", /* default_value= */ true);
 }
 
 static FactoryResetMode factory_reset_mode_efi_variable(void) {
