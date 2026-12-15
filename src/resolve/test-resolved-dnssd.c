@@ -53,10 +53,16 @@ TEST(config_parse_dnssd_txt_text) {
         test_txt_one(DNS_TXT_ITEM_TEXT, "\"key=a b\"", STRV_MAKE("key=a b"));
         test_txt_one(DNS_TXT_ITEM_TEXT, "a b= c=d u= p=",
                      STRV_MAKE("a", "b=", "c=d", "u=", "p="));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "' k\"ey ~=value'", STRV_MAKE(" k\"ey ~=value"));
 
         /* Invalid keys are ignored. */
+        test_txt_one(DNS_TXT_ITEM_TEXT, "=", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "=value", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "\"\"", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_TEXT, "k\xc3\xa9y=value", /* expected= */ NULL);
-        test_txt_one(DNS_TXT_ITEM_TEXT, "a k\xc3\xa9y=value b", STRV_MAKE("a", "b"));
+        test_txt_one(DNS_TXT_ITEM_TEXT, "k\\x01y=value", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "k\\x7fy=value", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_TEXT, "a =value k\xc3\xa9y=value b", STRV_MAKE("a", "b"));
 
         /* Invalid syntax makes the whole line ignored. */
         test_txt_one(DNS_TXT_ITEM_TEXT, "\"key=value", /* expected= */ NULL);
@@ -71,6 +77,8 @@ TEST(config_parse_dnssd_txt_data) {
                      STRV_MAKE("a", "b=", "c=d"));
 
         /* Invalid keys and invalid base64 values are ignored. */
+        test_txt_one(DNS_TXT_ITEM_DATA, "=", /* expected= */ NULL);
+        test_txt_one(DNS_TXT_ITEM_DATA, "=dmFsdWU=", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "k\xc3\xa9y=dmFsdWU=", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "key=!!!", /* expected= */ NULL);
         test_txt_one(DNS_TXT_ITEM_DATA, "a k\xc3\xa9y=dmFsdWU= key=!!! b", STRV_MAKE("a", "b"));
