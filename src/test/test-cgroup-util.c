@@ -486,18 +486,18 @@ TEST(cg_get_keyed_attribute) {
         ASSERT_ERROR(cg_get_keyed_attribute("/init.scope", "cpu.stat", STRV_MAKE("no_such_attr"), &val), ENXIO);
         ASSERT_NULL(val);
 
-        ASSERT_OK_ZERO(cg_get_keyed_attribute("/init.scope", "cpu.stat", STRV_MAKE("usage_usec"), &val));
+        ASSERT_EQ(cg_get_keyed_attribute("/init.scope", "cpu.stat", STRV_MAKE("usage_usec"), &val), 1);
         val = mfree(val);
 
         ASSERT_ERROR(cg_get_keyed_attribute("/init.scope", "cpu.stat", STRV_MAKE("usage_usec", "no_such_attr"), vals3), ENXIO);
 
-        ASSERT_OK_ZERO(cg_get_keyed_attribute("/init.scope", "cpu.stat",
-                                              STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3));
+        ASSERT_EQ(cg_get_keyed_attribute("/init.scope", "cpu.stat",
+                                          STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3), 3);
         for (size_t i = 0; i < 3; i++)
                 free(vals3[i]);
 
-        ASSERT_OK_ZERO(cg_get_keyed_attribute("/init.scope", "cpu.stat",
-                                              STRV_MAKE("system_usec", "user_usec", "usage_usec"), vals3a));
+        ASSERT_EQ(cg_get_keyed_attribute("/init.scope", "cpu.stat",
+                                         STRV_MAKE("system_usec", "user_usec", "usage_usec"), vals3a), 3);
         for (size_t i = 0; i < 3; i++)
                 free(vals3a[i]);
 }
@@ -510,7 +510,7 @@ TEST(cg_get_keyed_attribute_graceful) {
         if (cg_is_available() <= 0)
                 return (void) log_tests_skipped("cgroupfs v2 is not mounted");
 
-        r = cg_get_keyed_attribute_graceful("/init.scope", "no_such_file", STRV_MAKE("no_such_attr"), &val);
+        r = cg_get_keyed_attribute_full("/init.scope", "no_such_file", STRV_MAKE("no_such_attr"), &val, /* graceful= */ true);
         if (ERRNO_IS_PRIVILEGE(r))
                 return (void) log_tests_skipped_errno(r, "/sys/fs/cgroup not accessible");
 
@@ -520,32 +520,30 @@ TEST(cg_get_keyed_attribute_graceful) {
         if (access("/sys/fs/cgroup/init.scope/cpu.stat", R_OK) < 0)
                 return (void) log_tests_skipped_errno(errno, "/init.scope/cpu.stat not accessible");
 
-        ASSERT_OK_ZERO(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat", STRV_MAKE("no_such_attr"), &val));
+        ASSERT_OK_ZERO(cg_get_keyed_attribute_full("/init.scope", "cpu.stat", STRV_MAKE("no_such_attr"), &val, /* graceful= */ true));
         ASSERT_NULL(val);
 
-        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat", STRV_MAKE("usage_usec"), &val), 1);
+        ASSERT_EQ(cg_get_keyed_attribute_full("/init.scope", "cpu.stat", STRV_MAKE("usage_usec"), &val, /* graceful= */ true), 1);
         ASSERT_NOT_NULL(val);
         val = mfree(val);
 
         /* 2 real keys, 1 fake. */
-        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat",
-                                        STRV_MAKE("usage_usec", "no_such_attr", "system_usec"), vals3), 2);
+        ASSERT_EQ(cg_get_keyed_attribute_full("/init.scope", "cpu.stat",
+                                        STRV_MAKE("usage_usec", "no_such_attr", "system_usec"), vals3, /* graceful= */ true), 2);
         ASSERT_NOT_NULL(vals3[0]);
         ASSERT_NULL(vals3[1]);
         ASSERT_NOT_NULL(vals3[2]);
 
-        for (size_t i = 0; i < 3; i++)
-                free(vals3[i]);
+        free_many(vals3[i]);
 
         /* 3 real keys. */
-        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat",
-                                              STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3a), 3);
+        ASSERT_EQ(cg_get_keyed_attribute_full("/init.scope", "cpu.stat",
+                                              STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3a, /* graceful= */ true), 3);
         ASSERT_NOT_NULL(vals3a[0]);
         ASSERT_NOT_NULL(vals3a[1]);
         ASSERT_NOT_NULL(vals3a[2]);
 
-        for (size_t i = 0; i < 3; i++)
-                free(vals3a[i]);
+        free_many(vals3a[i]);
 }
 
 TEST(bfq_weight_conversion) {
