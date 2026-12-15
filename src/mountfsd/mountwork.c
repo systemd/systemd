@@ -1230,11 +1230,34 @@ static int vl_method_mount_directory(
             st_after.st_gid != st.st_gid)
                 return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Ownership of directory changed while mounting it, refusing.");
 
-        /* For now, let's simply refuse things if dropping the idmapping changed anything. For now that
-         * should be good enough, because the primary usecase for this (homed) will mount the foreign UID
-         * range 1:1. */
-        if (unmapped_st.st_uid != current_owner_uid)
-                return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Owner UID of mount after clearing ID mapping not the same anymore, refusing.");
+        /* Dropping the ID mapping may have changed the owner (e.g. for systemd-homed home directories). As
+         * long as the directory is owned by the peer, we can safely map the underlying owner into the new
+         * user namespace. For now this is only allowed when mapping to root, since that's all systemd-nspawn
+         * needs, but it can be expanded later. */
+        uid_t root_source_uid = peer_uid;
+        if (unmapped_st.st_uid != current_owner_uid) {
+                if (owned_by != DIRECTORY_IS_PEER_OWNED || p.mode != MOUNT_MAP_ROOT)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Owner UID of mount after clearing ID mapping not the same anymore, refusing.");
+
+                gid_t peer_gid;
+                r = sd_varlink_get_peer_gid(link, &peer_gid);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to get client GID: %m");
+
+                /* Below we use the same mapping for groups as for users, and users in the mount's user
+                 * namespace can create files owned by whatever group we map, including set-group-ID ones.
+                 * Hence, insist that this maps the directory's own group, and that it is the peer's primary
+                 * group. Also, "nobody" might stand for any user or group that isn't mapped, hence we can't
+                 * tell whether it's really the peer that owns the directory then. */
+                if (peer_uid == UID_NOBODY || peer_gid == GID_NOBODY ||
+                    st.st_gid != peer_gid ||
+                    unmapped_st.st_gid != unmapped_st.st_uid)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Group of directory on ID mapped mount is not the primary group of the peer, or doesn't match the owner after clearing ID mapping, refusing.");
+
+                log_debug("Directory '%s' is owned by UID/GID " UID_FMT " without ID mapping, mapping that to root.",
+                          strna(directory_path), unmapped_st.st_uid);
+                root_source_uid = unmapped_st.st_uid;
+        }
 
         if (p.read_only > 0 && mount_setattr(
                             mount_fd, "", AT_EMPTY_PATH,
@@ -1309,7 +1332,7 @@ static int vl_method_mount_directory(
                 switch (p.mode) {
                 case MOUNT_MAP_ROOT:
                         r = strextendf(&new_uid_map, UID_FMT " " UID_FMT " " UID_FMT,
-                                       peer_uid, start, (uid_t) 1);
+                                       root_source_uid, start, (uid_t) 1);
                         break;
                 case MOUNT_MAP_FOREIGN:
                         r = strextendf(&new_uid_map, UID_FMT " " UID_FMT " " UID_FMT,
