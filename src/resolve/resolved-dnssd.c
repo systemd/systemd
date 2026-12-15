@@ -10,6 +10,7 @@
 #include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
+#include "env-util.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
@@ -466,6 +467,29 @@ bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
         return false;
 }
 
+/* RFC 6763 section 6.8: Having multiple TXT records for a service is very rare. Hence, a small limit is
+ * enough by default. */
+#define DNSSD_TXT_RECORDS_MAX_DEFAULT 16U
+
+unsigned dnssd_txt_records_max(void) {
+        static unsigned cached = 0;
+        int r;
+
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_TXT_RECORDS_MAX_DEFAULT;
+        else
+                cached = MIN(value, (uint64_t) UINT_MAX);
+
+        return cached;
+}
+
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
         return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
@@ -685,6 +709,16 @@ int config_parse_dnssd_txt(
         if (isempty(rvalue)) {
                 /* Flush out collected items */
                 s->txt_data_items = dnssd_txtdata_free_all(s->txt_data_items);
+                return 0;
+        }
+
+        size_t n_txt = 0;
+        LIST_FOREACH(items, t, s->txt_data_items)
+                n_txt++;
+        if (n_txt >= dnssd_txt_records_max()) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0,
+                           "Too many TXT records (maximum is %u), ignoring assignment.",
+                           dnssd_txt_records_max());
                 return 0;
         }
 
