@@ -32,15 +32,26 @@ typedef struct DnsZoneItem {
 
         bool probing_enabled;
 
+        /* Whether a goodbye may withdraw the record. False for the host's own address records and their
+         * reverse mappings: the host usually outlives its resolver and must stay resolvable. */
+        bool allow_goodbye;
+
         LIST_FIELDS(DnsZoneItem, by_key);
         LIST_FIELDS(DnsZoneItem, by_name);
 
         DnsTransaction *probe_transaction;
+
+        /* When the record last went out in an mDNS refresh (RFC 6762 section 6.6), which sends a record at
+         * most once a second, unless a member of its unique RRset is due. */
+        usec_t mdns_refreshed_usec;
 } DnsZoneItem;
 
 void dns_zone_flush(DnsZone *z);
 
-int dns_zone_put(DnsZone *z, DnsScope *s, DnsResourceRecord *rr, bool probe);
+int dns_zone_put_full(DnsZone *z, DnsScope *s, DnsResourceRecord *rr, bool probe, bool allow_goodbye);
+static inline int dns_zone_put(DnsZone *z, DnsScope *s, DnsResourceRecord *rr, bool probe) {
+        return dns_zone_put_full(z, s, rr, probe, /* allow_goodbye= */ true);
+}
 DnsZoneItem* dns_zone_get(DnsZone *z, DnsResourceRecord *rr);
 void dns_zone_remove_rr(DnsZone *z, DnsResourceRecord *rr);
 int dns_zone_remove_rrs_by_key(DnsZone *z, DnsResourceKey *key);
@@ -60,3 +71,5 @@ void dns_zone_item_probe_stop(DnsZoneItem *i);
 void dns_zone_dump(DnsZone *zone, FILE *f);
 bool dns_zone_is_empty(DnsZone *zone);
 bool dns_zone_contains_name(DnsZone *z, const char *name);
+bool dns_zone_name_lost(const DnsZone *z, const char *name);
+bool dns_zone_ptr_target_established(const DnsZone *z, const char *name);
