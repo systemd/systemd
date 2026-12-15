@@ -94,7 +94,7 @@ static SD_VARLINK_DEFINE_METHOD(
 
 static SD_VARLINK_DEFINE_ENUM_TYPE(
                 MountMapMode,
-                SD_VARLINK_FIELD_COMMENT("Map the caller's UID to root in the user namespace, do not map anything else."),
+                SD_VARLINK_FIELD_COMMENT("Map the caller's UID to root in the user namespace, as well as the group owning the directory if the caller is a member of it, or the caller's primary group otherwise. Do not map anything else."),
                 SD_VARLINK_DEFINE_ENUM_VALUE(root),
                 SD_VARLINK_FIELD_COMMENT("Map the foreign UID range to the base UID range in the user namespace (i.e. UID zero and above), covering 64K users."),
                 SD_VARLINK_DEFINE_ENUM_VALUE(foreign),

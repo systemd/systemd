@@ -2002,6 +2002,39 @@ testcase_unpriv_dir() {
     chmod 0700 "$root"
     assert_eq "$(run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network bash -c 'echo foobar')" "foobar"
     run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network --boot
+
+    # If the directory is owned by the user itself, its group must be mapped to root, but only if the user is a
+    # member of it. Otherwise the user's primary group must be used, regardless of whether its GID matches the UID.
+    local owned primary member other
+    owned="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.unpriv-owned.XXX)"
+    create_dummy_container "$owned"
+    chmod 0755 "$owned"
+    primary="nspawn-$RANDOM"
+    member="$primary-member"
+    other="$primary-other"
+    groupadd "$primary"
+    groupadd "$member"
+    groupadd "$other"
+
+    chown -hR "testuser:$member" "$owned"
+    run0 --pipe -u testuser -g "$primary" --property=SupplementaryGroups="$member" \
+        systemd-nspawn --pipe --register=no -D "$owned" --private-network \
+            bash -xec '[[ "$(stat -c %u:%g /)" == 0:0 ]]; touch /member'
+    assert_eq "$(stat -c %U:%G "$owned/member")" "testuser:$member"
+
+    # Inodes whose group is not mapped cannot be written to, not even by the owner
+    chown -hR "testuser:$primary" "$owned"
+    chown "testuser:$other" "$owned"
+    run0 --pipe -u testuser -g "$primary" --property=SupplementaryGroups="$member" \
+        systemd-nspawn --pipe --register=no -D "$owned" --private-network \
+            bash -xec '[[ "$(stat -c %u:%g /)" == 0:65534 ]]; (! touch /other); touch /var/primary'
+    assert_eq "$(stat -c %U:%G "$owned/var/primary")" "testuser:$primary"
+
+    rm -rf "$owned"
+    groupdel "$primary"
+    groupdel "$member"
+    groupdel "$other"
+
     rm -f "$root/etc/os-release" "$root/usr/lib/os-release"
     (! run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network --boot)
     run0 --pipe -u testuser --setenv=SYSTEMD_NSPAWN_CHECK_OS_RELEASE=0 \
