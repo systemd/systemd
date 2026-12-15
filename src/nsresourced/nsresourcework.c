@@ -1098,7 +1098,8 @@ static int test_userns_api_support(sd_varlink *link) {
         /* We only expose the userns API if our manager daemon told us this OK to do. It will set this
          * boolean only if it managed to set up BPF correctly for itself (i.e. watches for userns going away
          * via BPF APIs). This should make very sure we don't accidentally allow any of the userns stuff to
-         * go through without the BPF LSM in effect. */
+         * go through without the BPF LSM in effect. Since this is state passed to us by the manager (rather
+         * than a debugging knob) use getenv() rather than secure_getenv() here. */
 
         r = getenv_bool("NSRESOURCE_API");
         if (r < 0)
@@ -2706,9 +2707,11 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enable exit-on-idle mode: %m");
 
+        /* This is state passed to us by our manager rather than a debugging knob, hence use getenv() rather
+         * than secure_getenv() here. */
         r = getenv_bool("NSRESOURCE_FIXED_WORKER");
         if (r < 0)
-                return log_error_errno(r, "Failed to parse NSRESOURCE_FIXED_WORKER: %m");
+                return log_error_errno(r, "Failed to parse $NSRESOURCE_FIXED_WORKER: %m");
         listen_idle_usec = r ? USEC_INFINITY : LISTEN_IDLE_USEC;
 
         r = pidref_set_parent(&parent);

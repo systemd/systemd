@@ -5476,7 +5476,6 @@ CGroupRuntime* unit_setup_cgroup_runtime(Unit *u) {
 
 bool unit_type_supported(UnitType t) {
         static int8_t cache[_UNIT_TYPE_MAX] = {}; /* -1: disabled, 1: enabled: 0: don't know */
-        int r;
 
         assert(t >= 0 && t < _UNIT_TYPE_MAX);
 
@@ -5485,11 +5484,7 @@ bool unit_type_supported(UnitType t) {
 
                 e = strjoina("SYSTEMD_SUPPORT_", unit_type_to_string(t));
 
-                r = getenv_bool(ascii_strupper(e));
-                if (r < 0 && r != -ENXIO)
-                        log_debug_errno(r, "Failed to parse $%s, ignoring: %m", e);
-
-                cache[t] = r == 0 ? -1 : 1;
+                cache[t] = secure_getenv_bool_default(ascii_strupper(e), /* default_value= */ true) ? 1 : -1;
         }
         if (cache[t] < 0)
                 return false;

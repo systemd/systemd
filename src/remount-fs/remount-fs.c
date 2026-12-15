@@ -147,7 +147,8 @@ static int run(int argc, char *argv[]) {
         if (r == 0) {
                 /* The $SYSTEMD_REMOUNT_ROOT_RW environment variable is set by systemd-gpt-auto-generator to tell us
                  * whether to remount things. We honour it only if there's no explicit line in /etc/fstab configured
-                 * which takes precedence. */
+                 * which takes precedence. Since this is state passed to us by the generator (rather than a
+                 * debugging knob), use getenv() rather than secure_getenv() here. */
 
                 r = getenv_bool("SYSTEMD_REMOUNT_ROOT_RW");
                 if (r < 0 && r != -ENXIO)

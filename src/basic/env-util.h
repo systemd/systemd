@@ -56,6 +56,31 @@ int strv_env_get_merged(char **l, char ***ret);
 
 int getenv_bool(const char *p);
 int secure_getenv_bool(const char *p);
+bool getenv_bool_default(const char *p, bool default_value);
+bool secure_getenv_bool_default(const char *p, bool default_value);
+
+/* Generates a function that returns the boolean value of the specified environment variable, as parsed via
+ * [secure_]getenv_bool_default(). The result is cached (per thread), i.e. the environment variable is only
+ * looked at the first time the function is called. Use the SECURE variants unless there's a good reason not
+ * to, see docs/CODING_STYLE.md. */
+#define _DEFINE_GETENV_BOOL_CACHED(func, name, default_value, getter, scope) \
+        scope bool func(void) {                                              \
+                static _Thread_local int cached = -1;                        \
+                                                                             \
+                if (cached < 0)                                              \
+                        cached = getter(name, default_value);                \
+                                                                             \
+                return cached;                                               \
+        }
+
+#define DEFINE_GETENV_BOOL_CACHED(func, name, default_value)                 \
+        _DEFINE_GETENV_BOOL_CACHED(func, name, default_value, getenv_bool_default,)
+#define DEFINE_PRIVATE_GETENV_BOOL_CACHED(func, name, default_value)         \
+        _DEFINE_GETENV_BOOL_CACHED(func, name, default_value, getenv_bool_default, static)
+#define DEFINE_SECURE_GETENV_BOOL_CACHED(func, name, default_value)          \
+        _DEFINE_GETENV_BOOL_CACHED(func, name, default_value, secure_getenv_bool_default,)
+#define DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(func, name, default_value)  \
+        _DEFINE_GETENV_BOOL_CACHED(func, name, default_value, secure_getenv_bool_default, static)
 
 int secure_getenv_uint64(const char *p, uint64_t *ret);
 int secure_getenv_usec(const char *p, usec_t *ret);
