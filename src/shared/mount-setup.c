@@ -364,6 +364,19 @@ int mount_setup_early(void) {
         return mount_points_setup(N_EARLY_MOUNT, /* loaded_policy= */ false);
 }
 
+int mount_setup_efivarfs(bool loaded_policy) {
+#if ENABLE_EFI
+        /* Mount efivarfs as early as possible, so that EFI variables can be used in early stage. */
+        FOREACH_ELEMENT(mp, mount_table)
+                if (streq(mp->type, "efivarfs"))
+                        return mount_one(mp, loaded_policy);
+
+        assert_not_reached();
+#else
+        return 0;
+#endif
+}
+
 #if HAVE_SELINUX || ENABLE_SMACK
 static int relabel_cb(
                 RecurseDirEvent event,
