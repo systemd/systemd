@@ -319,16 +319,10 @@ bool is_seccomp_available(void) {
                 if (dlopen_libseccomp(LOG_DEBUG) < 0)
                         return (cached_enabled = false);
 
-                int b = secure_getenv_bool("SYSTEMD_SECCOMP");
-                if (b != 0) {
-                        if (b < 0 && b != -ENXIO) /* ENXIO: env var unset */
-                                log_debug_errno(b, "Failed to parse $SYSTEMD_SECCOMP value, ignoring.");
-
-                        cached_enabled =
-                                is_basic_seccomp_available() &&
-                                is_seccomp_filter_available();
-                } else
-                        cached_enabled = false;
+                cached_enabled =
+                        secure_getenv_bool_default("SYSTEMD_SECCOMP", /* default_value= */ true) &&
+                        is_basic_seccomp_available() &&
+                        is_seccomp_filter_available();
         }
 
         return cached_enabled;
