@@ -39,6 +39,7 @@ typedef struct StdoutStream {
 
         bool fdstore:1;
         bool in_notify_queue:1;
+        bool context_pending:1;
 
         char *buffer;
         size_t length;

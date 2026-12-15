@@ -13,7 +13,7 @@ typedef struct ClientContext {
         unsigned n_ref;
         unsigned lru_index;
         usec_t timestamp;
-        bool in_lru;
+        bool in_cache;
 
         PidRef pidref;
         uid_t uid;
@@ -57,6 +57,9 @@ typedef struct ClientContext {
         Set *log_filter_denied_patterns;
 } ClientContext;
 
+const PidRef* client_context_get_pidref(const ClientContext *c);
+
+/* Put an unpinned context before the next cache lookup. Use acquire/release to pin it across lookups. */
 int client_context_get(
                 Manager *m,
                 const PidRef *pidref,
@@ -65,12 +68,24 @@ int client_context_get(
                 const char *unit_id,
                 ClientContext **ret);
 
+void client_context_put(Manager *m, ClientContext *c);
+
+/* Pin the context but defer reading metadata until the first message. */
+int client_context_acquire_lazy(Manager *m, const PidRef *pidref, ClientContext **ret);
+
 int client_context_acquire(
                 Manager *m,
                 const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
+                ClientContext **ret);
+
+int client_context_get_for_datagram(
+                Manager *m,
+                struct msghdr *mh,
+                const char *label,
+                bool add_ref,
                 ClientContext **ret);
 
 ClientContext* client_context_release(Manager *m, ClientContext *c);
