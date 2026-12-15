@@ -228,6 +228,34 @@ if ! systemd-detect-virt -cq; then
         systemd-run --wait --pipe -p SuccessExitStatus=124 "${ARGUMENTS[@]}" \
             bash -xec 'timeout 1s ncat -6 -l ::1 6666; exit 1'
 
+        # Rules are prepended. Make the last entry decisive in each list, including
+        # when both reach SOCKET_BIND_MAX_RULES. A missing filter must not pass.
+        for counts in 8:1 1:8 128:1 1:128 128:128; do
+            ARGUMENTS=(-p SocketBindAllow=tcp:1234 -p SocketBindDeny=any)
+            for ((i = 1; i < ${counts%:*}; i++)); do
+                ARGUMENTS+=(-p "SocketBindAllow=tcp:$((10000 + i))")
+            done
+            for ((i = 1; i < ${counts#*:}; i++)); do
+                ARGUMENTS+=(-p "SocketBindDeny=tcp:$((20000 + i))")
+            done
+            systemd-run --wait --pipe "${ARGUMENTS[@]}" python3 -c '
+import errno
+import socket
+
+for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+    with socket.socket(family) as s:
+        s.bind((address, 1234))
+    with socket.socket(family) as s:
+        try:
+            s.bind((address, 9999))
+        except OSError as e:
+            if e.errno != errno.EPERM:
+                raise
+        else:
+            raise RuntimeError("SocketBindDeny=any did not block bind")
+'
+        done
+
         # BindNetworkInterface*=
         # Create a VRF interface to later bind to and check if the binding is working
         ip link add vrf-test type vrf table 100
