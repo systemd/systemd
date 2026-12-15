@@ -1948,7 +1948,7 @@ ExecPaths=/usr/sbin/my_daemon /usr/lib /usr/lib64
         <literal>size=20%</literal> or <literal>ro</literal>. By default, each temporary file system is mounted
         with <literal>nodev,strictatime,mode=0755,size=10%,nr_inodes=400k</literal>. These can be disabled or
         overridden by explicitly specifying the corresponding mount options, e.g., <literal>dev</literal>,
-        <literal>nostrictatime</literal>, or <literal>size=50%</literal>.</para>
+        <literal>nostrictatime</literal>, or <literal>size=20%</literal>.</para>
 
         <para>This is useful to hide files or directories not relevant to the processes invoked by the unit, while necessary
         files or directories can be still accessed by combining with <varname>BindPaths=</varname> or
