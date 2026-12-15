@@ -1592,9 +1592,11 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enable exit-on-idle mode: %m");
 
+        /* This is state passed to us by our manager rather than a debugging knob, hence use getenv() rather
+         * than secure_getenv() here. */
         r = getenv_bool("MOUNTFS_FIXED_WORKER");
         if (r < 0)
-                return log_error_errno(r, "Failed to parse MOUNTFSD_FIXED_WORKER: %m");
+                return log_error_errno(r, "Failed to parse $MOUNTFS_FIXED_WORKER: %m");
         listen_idle_usec = r ? USEC_INFINITY : LISTEN_IDLE_USEC;
 
         r = pidref_set_parent(&parent);

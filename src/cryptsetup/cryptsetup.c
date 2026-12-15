@@ -1459,13 +1459,8 @@ static bool use_token_plugins(void) {
                 return false;
 
 #if HAVE_LIBCRYPTSETUP_PLUGINS
-        int r;
-
         /* Permit a way to disable libcryptsetup token module support, for debugging purposes. */
-        r = getenv_bool("SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE env var: %m");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE", /* default_value= */ true))
                 return false;
 
         return sym_crypt_token_external_path();
