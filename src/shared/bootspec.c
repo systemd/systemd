@@ -1113,9 +1113,39 @@ static int trim_cmdline(char **cmdline) {
         return 1;
 }
 
-int pe_find_uki_sections(
+int pe_load_uki_headers(
                 int fd,
                 const char *path,
+                PeHeader **ret_pe_header,
+                IMAGE_SECTION_HEADER **ret_sections) {
+
+        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+        _cleanup_free_ PeHeader *pe_header = NULL;
+        int r;
+
+        assert(fd >= 0);
+        assert(path);
+        assert(ret_pe_header);
+        assert(ret_sections);
+
+        r = pe_load_headers_and_sections(fd, &pe_header, &sections);
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r < 0)
+                return log_error_errno(r, "Failed to parse PE file '%s': %m", path);
+
+        if (!pe_is_uki(pe_header, sections))
+                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Parsed PE file '%s' is not a UKI.", path);
+
+        *ret_pe_header = TAKE_PTR(pe_header);
+        *ret_sections = TAKE_PTR(sections);
+        return 0;
+}
+
+int pe_find_uki_profile_sections(
+                int fd,
+                const PeHeader *pe_header,
+                const IMAGE_SECTION_HEADER *sections,
                 unsigned profile,
                 char **ret_osrelease,
                 char **ret_profile,
@@ -1123,20 +1153,12 @@ int pe_find_uki_sections(
                 char **ret_uname) {
 
         _cleanup_free_ char *osrelease_text = NULL, *profile_text = NULL, *cmdline_text = NULL, *uname_text = NULL;
-        _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
-        _cleanup_free_ PeHeader *pe_header = NULL;
         int r;
 
         assert(fd >= 0);
-        assert(path);
+        assert(pe_header);
+        assert(sections);
         assert(profile != UINT_MAX);
-
-        r = pe_load_headers_and_sections(fd, &pe_header, &sections);
-        if (r < 0)
-                return log_error_errno(r, "Failed to parse PE file '%s': %m", path);
-
-        if (!pe_is_uki(pe_header, sections))
-                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Parsed PE file '%s' is not a UKI.", path);
 
         if (!pe_is_native(pe_header)) /* Don't process non-native UKIs */
                 goto nothing;
@@ -1425,12 +1447,24 @@ static int boot_entries_find_unified(
                 if (!j)
                         return log_oom();
 
+                _cleanup_free_ PeHeader *pe_header = NULL;
+                _cleanup_free_ IMAGE_SECTION_HEADER *sections = NULL;
+                r = pe_load_uki_headers(fd, j, &pe_header, &sections);
+                if (r == -ENOMEM)
+                        return r;
+                if (r < 0)
+                        continue;
+
                 for (unsigned p = 0; p < UNIFIED_PROFILES_MAX; p++) {
                         _cleanup_free_ char *osrelease = NULL, *profile = NULL, *cmdline = NULL, *uname = NULL;
 
-                        r = pe_find_uki_sections(fd, j, p, &osrelease, &profile, &cmdline, &uname);
+                        r = pe_find_uki_profile_sections(
+                                        fd, pe_header, sections, p,
+                                        &osrelease, &profile, &cmdline, &uname);
                         if (r == 0) /* this profile does not exist, we are done */
                                 break;
+                        if (r == -ENOMEM)
+                                return r;
                         if (r < 0)
                                 continue;
 
@@ -1439,7 +1473,10 @@ static int boot_entries_find_unified(
 
                         BootEntry *entry = config->entries + config->n_entries;
 
-                        if (boot_entry_load_unified(root, source, j, p, osrelease, profile, cmdline, uname, entry) < 0)
+                        r = boot_entry_load_unified(root, source, j, p, osrelease, profile, cmdline, uname, entry);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
                                 continue;
 
                         /* Look for .efi.extra.d/ */
