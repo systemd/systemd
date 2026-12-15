@@ -223,7 +223,7 @@ void manager_space_usage_message(Manager *m, JournalStorage *storage) {
 
         const JournalMetrics *metrics = &storage->metrics;
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_USAGE_STR),
                                LOG_MESSAGE("%s (%s) is %s, max %s, %s free.",
                                            storage->name, storage->path,
@@ -1090,19 +1090,18 @@ static void manager_dispatch_message_real(
                 const ClientContext *c,
                 const struct timeval *tv,
                 int priority,
-                pid_t object_pid) {
+                const ClientContext *o) {
 
         char source_time[STRLEN("_SOURCE_REALTIME_TIMESTAMP=") + DECIMAL_STR_MAX(usec_t)];
         _unused_ _cleanup_free_ char *cmdline1 = NULL, *cmdline2 = NULL;
         uid_t journal_uid;
-        ClientContext *o;
 
         assert(m);
         assert(iovec);
         assert(n > 0);
         assert(n +
                N_IOVEC_META_FIELDS +
-               (pid_is_valid(object_pid) ? N_IOVEC_OBJECT_FIELDS : 0) +
+               (o ? N_IOVEC_OBJECT_FIELDS : 0) +
                client_context_extra_fields_n_iovec(c) <= mm);
 
         if (c) {
@@ -1141,9 +1140,7 @@ static void manager_dispatch_message_real(
 
         assert(n <= mm);
 
-        if (pid_is_valid(object_pid) &&
-            client_context_get(m, &PIDREF_MAKE_FROM_PID(object_pid), /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &o) >= 0) {
-
+        if (o) {
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->pidref.pid, pid_t, pid_is_valid, PID_FMT, "OBJECT_PID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_UID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->gid, gid_t, gid_is_valid, GID_FMT, "OBJECT_GID");
@@ -1219,7 +1216,7 @@ static void manager_dispatch_message_real(
         manager_write_to_journal(m, journal_uid, iovec, n, &ts, priority);
 }
 
-void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *format, ...) {
+void manager_driver_message_internal(Manager *m, const ClientContext *object, const char *format, ...) {
         struct iovec *iovec;
         size_t n = 0, k, mm;
         va_list ap;
@@ -1249,7 +1246,7 @@ void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *f
         va_end(ap);
 
         if (r >= 0)
-                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pid);
+                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object);
 
         while (k < n)
                 free(iovec[k++].iov_base);
@@ -1264,7 +1261,7 @@ void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *f
                 n = 3;
                 iovec[n++] = IOVEC_MAKE_STRING("PRIORITY=4");
                 iovec[n++] = IOVEC_MAKE_STRING(buf);
-                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pid);
+                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object);
         }
 }
 
@@ -1308,13 +1305,25 @@ void manager_dispatch_message(
 
                 /* Write a suppression message if we suppressed something */
                 if (rl > 1)
-                        manager_driver_message(m, c->pidref.pid,
+                        manager_driver_message(m, c,
                                               LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_DROPPED_STR),
                                               LOG_MESSAGE("Suppressed %i messages from %s", rl - 1, c->unit),
                                               LOG_ITEM("N_DROPPED=%i", rl - 1));
         }
 
-        manager_dispatch_message_real(m, iovec, n, mm, c, tv, priority, object_pid);
+        ClientContext *object = NULL;
+        if (pid_is_valid(object_pid)) {
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+                int r = pidref_set_pid(&pidref, object_pid);
+                if (r >= 0)
+                        r = client_context_get(m, &pidref, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &object);
+                if (r < 0)
+                        log_ratelimit_full_errno(r == -ESRCH ? LOG_DEBUG : LOG_WARNING, r, JOURNAL_LOG_RATELIMIT,
+                                                 "Failed to acquire context for object PID " PID_FMT ", ignoring: %m", object_pid);
+        }
+
+        manager_dispatch_message_real(m, iovec, n, mm, c, tv, priority, object);
+        client_context_put(m, object);
 }
 
 int manager_flush_to_var(Manager *m, bool require_flag_file) {
@@ -1453,7 +1462,7 @@ finish:
                 }
         }
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object= */ NULL,
                               LOG_MESSAGE("Time spent on flushing to %s is %s for %u entries.",
                                           m->system_storage.path,
                                           FORMAT_TIMESPAN(usec_sub_unsigned(now(CLOCK_MONOTONIC), start), 0),
@@ -1493,6 +1502,20 @@ int manager_relinquish_var(Manager *m) {
         return 0;
 }
 
+int journal_socket_enable_credentials(int fd) {
+        int r;
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (r < 0)
+                log_debug_errno(r, "Failed to enable SO_PASSPIDFD, ignoring: %m");
+
+        return 0;
+}
+
 int manager_process_datagram(
                 sd_event_source *es,
                 int fd,
@@ -1505,6 +1528,7 @@ int manager_process_datagram(
         struct timeval tv_buf, *tv = NULL;
         struct cmsghdr *cmsg;
         _cleanup_free_ char *label = NULL;
+        _cleanup_close_ int pidfd = -EBADF;
         struct iovec iovec;
         ssize_t n;
         int *fds = NULL, v = 0;
@@ -1520,7 +1544,8 @@ int manager_process_datagram(
          * The issue is fixed on glibc-2.35 (8fba672472ae0055387e9315fc2eddfa6775ca79). */
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) +
                          CMSG_SPACE_TIMEVAL +
-                         CMSG_SPACE(sizeof(int)) + /* fd */
+                         CMSG_SPACE(sizeof(int)) + /* SCM_RIGHTS */
+                         CMSG_SPACE(sizeof(int)) + /* SCM_PIDFD */
                          CMSG_SPACE(NAME_MAX) /* selinux label */) control = {};
 
         union sockaddr_union sa = {};
@@ -1578,6 +1603,10 @@ int manager_process_datagram(
                     cmsg->cmsg_len == CMSG_LEN(sizeof(struct ucred))) {
                         assert(!ucred);
                         ucred = CMSG_TYPED_DATA(cmsg, struct ucred);
+                } else if (cmsg->cmsg_type == SCM_PIDFD) {
+                        assert(cmsg->cmsg_len == CMSG_LEN(sizeof(int)));
+                        assert(pidfd < 0);
+                        pidfd = *CMSG_TYPED_DATA(cmsg, int);
                 } else if (cmsg->cmsg_type == SCM_SECURITY && mac_selinux_use()) {
                         assert(!label);
                         /* Here, we ignore any errors including OOM, as the field is optional. */
@@ -1597,32 +1626,54 @@ int manager_process_datagram(
         /* And a trailing NUL, just in case */
         m->buffer[n] = 0;
 
+        /* Only native messages need to pin the sender: looking up an OBJECT_PID= while dispatching
+         * an entry may evict unpinned contexts. */
+        bool message = n > 0 && n_fds == 0;
+        bool file = fd == m->native_fd && n == 0 && n_fds == 1;
+        ClientContext *context = NULL;
+        if ((message || file) && fd != m->audit_fd && ucred && pid_is_valid(ucred->pid)) {
+                _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
+                int r;
+
+                client_pidref_set(&sender, ucred->pid, TAKE_FD(pidfd));
+                if (fd == m->native_fd)
+                        r = client_context_acquire(m, &sender, ucred, label, /* unit_id= */ NULL, &context);
+                else
+                        r = client_context_get(m, &sender, ucred, label, /* unit_id= */ NULL, &context);
+                if (r < 0)
+                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
+                                                    "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
+                                                    ucred->pid);
+        }
+
         if (fd == m->syslog_fd) {
-                if (n > 0 && n_fds == 0)
-                        manager_process_syslog_message(m, m->buffer, n, ucred, tv, label);
+                if (message)
+                        manager_process_syslog_message(m, m->buffer, n, ucred, tv, context);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
                                               "Got file descriptors via syslog socket. Ignoring.");
 
+                client_context_put(m, context);
                 if (tv)
                         m->syslog_timestamp = timeval_load(tv);
 
         } else if (fd == m->native_fd) {
-                if (n > 0 && n_fds == 0)
-                        manager_process_native_message(m, m->buffer, n, ucred, tv, label);
-                else if (n == 0 && n_fds == 1)
-                        (void) manager_process_native_file(m, fds[0], ucred, tv, label);
+                if (message)
+                        manager_process_native_message(m, m->buffer, n, ucred, tv, context);
+                else if (file)
+                        (void) manager_process_native_file(m, fds[0], ucred, tv, context);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
                                               "Got too many file descriptors via native socket. Ignoring.");
 
+                client_context_release(m, context);
                 if (tv)
                         m->native_timestamp = timeval_load(tv);
 
         } else {
                 assert(fd == m->audit_fd);
 
-                if (n > 0 && n_fds == 0)
+                if (message)
                         manager_process_audit_message(m, m->buffer, n, ucred, &sa, msghdr.msg_namelen);
                 else if (n_fds > 0)
                         log_ratelimit_warning(JOURNAL_LOG_RATELIMIT,
