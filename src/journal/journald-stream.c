@@ -30,6 +30,7 @@
 #include "log-ratelimit.h"
 #include "mkdir.h"
 #include "parse-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "selinux-util.h"
 #include "socket-util.h"
@@ -81,6 +82,7 @@ StdoutStream* stdout_stream_free(StdoutStream *s) {
 
         sd_event_source_disable_unref(s->event_source);
         safe_close(s->fd);
+        pidref_done(&s->pidref);
         free(s->label);
         free(s->identifier);
         free(s->unit_id);
@@ -249,11 +251,13 @@ static int stdout_stream_log(
 
         if (s->context)
                 client_context_maybe_refresh(s->manager, s->context, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, USEC_INFINITY);
-        else if (pid_is_valid(s->ucred.pid)) {
-                r = client_context_acquire(s->manager, s->ucred.pid, &s->ucred, s->label, s->unit_id, &s->context);
+        else if (pidref_is_set(&s->pidref)) {
+                r = client_context_acquire(s->manager, &s->pidref, &s->ucred, s->label, s->unit_id, &s->context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to acquire client context, ignoring: %m");
+                else
+                        pidref_done(&s->pidref);
         }
 
         priority = s->priority;
@@ -325,7 +329,7 @@ static int stdout_stream_log(
         if (message)
                 iovec[n++] = IOVEC_MAKE_STRING(message);
 
-        manager_dispatch_message(s->manager, iovec, n, m, s->context, /* tv= */ NULL, priority, /* object_pid= */ 0);
+        manager_dispatch_message(s->manager, iovec, n, m, s->context, /* tv= */ NULL, priority, /* object_pidref= */ NULL);
         return 0;
 }
 
@@ -547,6 +551,7 @@ static int stdout_stream_scan(
 
 static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, void *userdata) {
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred))) control;
+        _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
         size_t limit, consumed, allocated;
         StdoutStream *s = ASSERT_PTR(userdata);
         struct ucred *ucred;
@@ -605,7 +610,11 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
          * inherits stdout/stderr from a parent. In this case getpeercred() returns the ucred of the parent,
          * which can be invalid if the parent has exited in the meantime. */
         ucred = CMSG_FIND_DATA(&msghdr, SOL_SOCKET, SCM_CREDENTIALS, struct ucred);
-        if (ucred && ucred->pid != s->ucred.pid) {
+        if (ucred && pid_is_valid(ucred->pid))
+                sender = PIDREF_MAKE_FROM_PID(ucred->pid);
+
+        PidRef *previous = s->context ? &s->context->pidref : &s->pidref;
+        if (ucred && !pidref_equal(previous, &sender)) {
                 /* Force out any previously half-written lines from a different process, before we switch to
                  * the new ucred structure for everything we just added */
                 r = stdout_stream_scan(s, s->buffer, s->length, /* force_flush= */ LINE_BREAK_PID_CHANGE, /* ret_consumed= */ NULL);
@@ -613,6 +622,8 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
                         goto terminate;
 
                 s->context = client_context_release(s->manager, s->context);
+                pidref_done(&s->pidref);
+                s->pidref = TAKE_PIDREF(sender);
 
                 p = s->buffer + s->length;
         } else {
@@ -664,6 +675,7 @@ int stdout_stream_install(Manager *m, int fd, StdoutStream **ret) {
                 .fd = -EBADF,
                 .priority = LOG_INFO,
                 .ucred = UCRED_INVALID,
+                .pidref = PIDREF_NULL,
         };
 
         xsprintf(stream->id_field, "_STREAM_ID=" SD_ID128_FORMAT_STR, SD_ID128_FORMAT_VAL(id));
@@ -671,6 +683,8 @@ int stdout_stream_install(Manager *m, int fd, StdoutStream **ret) {
         r = getpeercred(fd, &stream->ucred);
         if (r < 0)
                 return log_ratelimit_error_errno(r, JOURNAL_LOG_RATELIMIT, "Failed to determine peer credentials: %m");
+
+        stream->pidref = PIDREF_MAKE_FROM_PID(stream->ucred.pid);
 
         if (mac_selinux_use()) {
                 r = getpeersec(fd, &stream->label);
@@ -732,7 +746,7 @@ static int stdout_stream_new(sd_event_source *es, int listen_fd, uint32_t revent
                  */
                 fd = safe_close(fd);
 
-                manager_driver_message(m, u.pid, LOG_MESSAGE("Too many stdout streams, refusing connection."));
+                manager_driver_message(m, &PIDREF_MAKE_FROM_PID(u.pid), LOG_MESSAGE("Too many stdout streams, refusing connection."));
 
                 manager_notify_stream(m, /* stream= */ NULL);
                 return 0;

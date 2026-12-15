@@ -54,6 +54,7 @@
 #include "memory-util.h"
 #include "mkdir.h"
 #include "path-util.h"
+#include "pidref.h"
 #include "prioq.h"
 #include "process-util.h"
 #include "rm-rf.h"
@@ -222,7 +223,7 @@ void manager_space_usage_message(Manager *m, JournalStorage *storage) {
 
         const JournalMetrics *metrics = &storage->metrics;
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object_pidref= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_USAGE_STR),
                                LOG_MESSAGE("%s (%s) is %s, max %s, %s free.",
                                            storage->name, storage->path,
@@ -1089,23 +1090,23 @@ static void manager_dispatch_message_real(
                 const ClientContext *c,
                 const struct timeval *tv,
                 int priority,
-                pid_t object_pid) {
+                const PidRef *object_pidref) {
 
         char source_time[STRLEN("_SOURCE_REALTIME_TIMESTAMP=") + DECIMAL_STR_MAX(usec_t)];
         _unused_ _cleanup_free_ char *cmdline1 = NULL, *cmdline2 = NULL;
         uid_t journal_uid;
-        ClientContext *o;
+        ClientContext *object;
 
         assert(m);
         assert(iovec);
         assert(n > 0);
         assert(n +
                N_IOVEC_META_FIELDS +
-               (pid_is_valid(object_pid) ? N_IOVEC_OBJECT_FIELDS : 0) +
+               (pidref_is_set(object_pidref) ? N_IOVEC_OBJECT_FIELDS : 0) +
                client_context_extra_fields_n_iovec(c) <= mm);
 
         if (c) {
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->pid, pid_t, pid_is_valid, PID_FMT, "_PID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->pidref.pid, pid_t, pid_is_valid, PID_FMT, "_PID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->uid, uid_t, uid_is_valid, UID_FMT, "_UID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->gid, gid_t, gid_is_valid, GID_FMT, "_GID");
 
@@ -1140,32 +1141,33 @@ static void manager_dispatch_message_real(
 
         assert(n <= mm);
 
-        if (pid_is_valid(object_pid) && client_context_get(m, object_pid, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &o) >= 0) {
+        if (pidref_is_set(object_pidref) &&
+            client_context_get(m, object_pidref, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &object) >= 0) {
 
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->pid, pid_t, pid_is_valid, PID_FMT, "OBJECT_PID");
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_UID");
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->gid, gid_t, gid_is_valid, GID_FMT, "OBJECT_GID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->pidref.pid, pid_t, pid_is_valid, PID_FMT, "OBJECT_PID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_UID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->gid, gid_t, gid_is_valid, GID_FMT, "OBJECT_GID");
 
                 /* See above for size limits, only ->cmdline may be large, so use a heap allocation for it. */
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->comm, "OBJECT_COMM");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->exe, "OBJECT_EXE");
-                if (o->cmdline)
-                        cmdline2 = set_iovec_string_field(iovec, &n, "OBJECT_CMDLINE=", o->cmdline);
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->comm, "OBJECT_COMM");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->exe, "OBJECT_EXE");
+                if (object->cmdline)
+                        cmdline2 = set_iovec_string_field(iovec, &n, "OBJECT_CMDLINE=", object->cmdline);
 
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->capability_quintet.effective, uint64_t, capability_is_set, "%" PRIx64, "OBJECT_CAP_EFFECTIVE");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->label, "OBJECT_SELINUX_CONTEXT");
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->auditid, uint32_t, audit_session_is_valid, "%" PRIu32, "OBJECT_AUDIT_SESSION");
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->loginuid, uid_t, uid_is_valid, UID_FMT, "OBJECT_AUDIT_LOGINUID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->capability_quintet.effective, uint64_t, capability_is_set, "%" PRIx64, "OBJECT_CAP_EFFECTIVE");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->label, "OBJECT_SELINUX_CONTEXT");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->auditid, uint32_t, audit_session_is_valid, "%" PRIu32, "OBJECT_AUDIT_SESSION");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->loginuid, uid_t, uid_is_valid, UID_FMT, "OBJECT_AUDIT_LOGINUID");
 
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->cgroup, "OBJECT_SYSTEMD_CGROUP");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->session, "OBJECT_SYSTEMD_SESSION");
-                IOVEC_ADD_NUMERIC_FIELD(iovec, n, o->owner_uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_SYSTEMD_OWNER_UID");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->unit, "OBJECT_SYSTEMD_UNIT");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->user_unit, "OBJECT_SYSTEMD_USER_UNIT");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->slice, "OBJECT_SYSTEMD_SLICE");
-                IOVEC_ADD_STRING_FIELD(iovec, n, o->user_slice, "OBJECT_SYSTEMD_USER_SLICE");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->cgroup, "OBJECT_SYSTEMD_CGROUP");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->session, "OBJECT_SYSTEMD_SESSION");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->owner_uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_SYSTEMD_OWNER_UID");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->unit, "OBJECT_SYSTEMD_UNIT");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->user_unit, "OBJECT_SYSTEMD_USER_UNIT");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->slice, "OBJECT_SYSTEMD_SLICE");
+                IOVEC_ADD_STRING_FIELD(iovec, n, object->user_slice, "OBJECT_SYSTEMD_USER_SLICE");
 
-                IOVEC_ADD_ID128_FIELD(iovec, n, o->invocation_id, "OBJECT_SYSTEMD_INVOCATION_ID");
+                IOVEC_ADD_ID128_FIELD(iovec, n, object->invocation_id, "OBJECT_SYSTEMD_INVOCATION_ID");
         }
 
         assert(n <= mm);
@@ -1217,7 +1219,7 @@ static void manager_dispatch_message_real(
         manager_write_to_journal(m, journal_uid, iovec, n, &ts, priority);
 }
 
-void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *format, ...) {
+void manager_driver_message_internal(Manager *m, const PidRef *object_pidref, const char *format, ...) {
         struct iovec *iovec;
         size_t n = 0, k, mm;
         va_list ap;
@@ -1247,7 +1249,7 @@ void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *f
         va_end(ap);
 
         if (r >= 0)
-                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pid);
+                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pidref);
 
         while (k < n)
                 free(iovec[k++].iov_base);
@@ -1262,7 +1264,7 @@ void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *f
                 n = 3;
                 iovec[n++] = IOVEC_MAKE_STRING("PRIORITY=4");
                 iovec[n++] = IOVEC_MAKE_STRING(buf);
-                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pid);
+                manager_dispatch_message_real(m, iovec, n, mm, m->my_context, /* tv= */ NULL, LOG_INFO, object_pidref);
         }
 }
 
@@ -1272,7 +1274,7 @@ void manager_dispatch_message(
                 ClientContext *c,
                 const struct timeval *tv,
                 int priority,
-                pid_t object_pid) {
+                const PidRef *object_pidref) {
 
         uint64_t available = 0;
         int rl;
@@ -1306,13 +1308,13 @@ void manager_dispatch_message(
 
                 /* Write a suppression message if we suppressed something */
                 if (rl > 1)
-                        manager_driver_message(m, c->pid,
+                        manager_driver_message(m, &c->pidref,
                                               LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_DROPPED_STR),
                                               LOG_MESSAGE("Suppressed %i messages from %s", rl - 1, c->unit),
                                               LOG_ITEM("N_DROPPED=%i", rl - 1));
         }
 
-        manager_dispatch_message_real(m, iovec, n, mm, c, tv, priority, object_pid);
+        manager_dispatch_message_real(m, iovec, n, mm, c, tv, priority, object_pidref);
 }
 
 int manager_flush_to_var(Manager *m, bool require_flag_file) {
@@ -1451,7 +1453,7 @@ finish:
                 }
         }
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object_pidref= */ NULL,
                               LOG_MESSAGE("Time spent on flushing to %s is %s for %u entries.",
                                           m->system_storage.path,
                                           FORMAT_TIMESPAN(usec_sub_unsigned(now(CLOCK_MONOTONIC), start), 0),
