@@ -190,16 +190,6 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
         manager_refresh_rrs(m);
 }
 
-void dnssd_registered_service_clear_on_reload(Hashmap *services) {
-        DnssdRegisteredService *service;
-
-        HASHMAP_FOREACH(service, services)
-                if (service->config_source == RESOLVE_CONFIG_SOURCE_FILE) {
-                        hashmap_remove(services, service->id);
-                        dnssd_registered_service_free(service);
-                }
-}
-
 static int dnssd_id_from_path(const char *path, char **ret_id) {
         int r;
 
@@ -384,6 +374,24 @@ int dnssd_load(Manager *manager) {
 
         STRV_FOREACH_BACKWARDS(f, files)
                 (void) dnssd_registered_service_load(manager, *f);
+
+        return 0;
+}
+
+int dnssd_reload(Manager *m) {
+        assert(m);
+
+        /* Drops the services loaded from .dnssd files, and loads the files again. */
+
+        DnssdRegisteredService *s;
+        HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                if (s->config_source != RESOLVE_CONFIG_SOURCE_FILE)
+                        continue;
+
+                dnssd_registered_service_free(s);
+        }
+
+        (void) dnssd_load(m);
 
         return 0;
 }
