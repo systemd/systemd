@@ -933,6 +933,13 @@
         then allows later TPM objects to be securely bound to the root file system and hence the specific
         installation.</para>
 
+        <para>Note that enabling this option disables automatic unlocking via libcryptsetup token plugins,
+        because the volume key cannot be queried when external plugins are used. To unlock the volume using a
+        TPM2, FIDO2, or PKCS#11 token enrolled in the LUKS2 header alongside this option, specify
+        <option>tpm2-device=auto</option>, <option>fido2-device=auto</option>, or
+        <option>pkcs11-uri=auto</option> explicitly. Third-party libcryptsetup token plugins cannot be used
+        with this option.</para>
+
         <xi:include href="version-info.xml" xpointer="v253"/></listitem>
       </varlistentry>
 
@@ -955,6 +962,11 @@
         true the recommended default of <literal>cryptsetup</literal> is selected as NvPCR. The slot index
         and the used unlock mechanism (i.e. <literal>tpm2</literal>, <literal>fido2</literal>,
         <literal>pkcs11</literal>) are measured along with the activated volume name and its UUID.</para>
+
+        <para>As with <option>tpm2-measure-pcr=</option>, enabling this option disables automatic unlocking
+        via libcryptsetup token plugins; specify <option>tpm2-device=auto</option>,
+        <option>fido2-device=auto</option>, or <option>pkcs11-uri=auto</option> explicitly when unlocking with
+        a security token enrolled in the LUKS2 header.</para>
 
         <xi:include href="version-info.xml" xpointer="v259"/></listitem>
       </varlistentry>
@@ -1031,6 +1043,11 @@
         <citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
         For additional details, see the <option>EncryptedVolume=</option> description at
         <citerefentry><refentrytitle>repart.d</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
+
+        <para>As with <option>tpm2-measure-pcr=</option>, enabling this option disables automatic unlocking
+        via libcryptsetup token plugins; specify <option>tpm2-device=auto</option>,
+        <option>fido2-device=auto</option>, or <option>pkcs11-uri=auto</option> explicitly when unlocking with
+        a security token enrolled in the LUKS2 header.</para>
 
         <xi:include href="version-info.xml" xpointer="v260"/>
         </listitem>
