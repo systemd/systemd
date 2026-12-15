@@ -96,6 +96,9 @@ static int prepare_socket_bind_bpf(
                 return log_unit_full_errno(unit, unit ? LOG_ERR : LOG_WARNING, errno,
                                            "bpf-socket-bind: Failed to resize BPF map '%s': %m", sym_bpf_map__name(obj->maps.sd_bind_deny));
 
+        /* Bound both searches by the larger map. Empty lists have a single MATCH_NOTHING entry. */
+        obj->rodata->rule_limit = MAX3(allow_count, deny_count, 1u);
+
         if (socket_bind_bpf__load(obj) != 0)
                 return log_unit_full_errno(unit, unit ? LOG_ERR : LOG_DEBUG, errno,
                                            "bpf-socket-bind: Failed to load BPF object: %m");

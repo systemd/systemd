@@ -34,6 +34,9 @@ enum socket_bind_action {
 struct socket_bind_map_t sd_bind_allow SEC(".maps");
 struct socket_bind_map_t sd_bind_deny SEC(".maps");
 
+/* The verifier cannot infer the loop bound from a failed map lookup. */
+const volatile __u32 rule_limit = SOCKET_BIND_MAX_RULES;
+
 static __always_inline bool match_af(
                 __u8 address_family, const struct socket_bind_rule *r) {
         return r->address_family == AF_UNSPEC || address_family == r->address_family;
@@ -69,7 +72,9 @@ static __always_inline bool match_rules(
         volatile __u32 user_port = ctx->user_port;
         __u16 port = (__u16)bpf_ntohs(user_port);
 
-        for (__u32 i = 0; i < SOCKET_BIND_MAX_RULES; ++i) {
+        const __u32 limit = rule_limit;
+
+        for (__u32 i = 0; i < SOCKET_BIND_MAX_RULES && i < limit; ++i) {
                 const __u32 key = i;
                 const struct socket_bind_rule *rule = bpf_map_lookup_elem(rules, &key);
 
