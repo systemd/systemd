@@ -200,12 +200,13 @@ static int dnssd_registered_service_make_goodbye(
          * re-verification, in which case they are still served from the zone), flagged as goodbye (TTL 0),
          * so that only this service is withdrawn, and only where we actually asserted ownership of the
          * records, i.e. not while a record is still being probed for uniqueness, was withdrawn again after
-         * a conflict, or was never published in this scope in the first place. RRs still provided by
-         * other services, e.g. the ones loaded again on reload, are not included. Neither are unique RRs
-         * whose name and type are still provided by other services, e.g. the TXT records of a service
-         * whose TXT data changed on reload: the goodbye carries the cache-flush bit, hence peers would
-         * also drop the RRs that stay (RFC 6762 section 10.2). Instead, the announcement of the RRs that
-         * stay flushes the old ones from peer caches (RFC 6762 section 8.4). */
+         * a conflict, or was never published in this scope in the first place. Records at a name that lost
+         * a conflict, and PTRs to such a name, are not included either, as the name is the winner's now.
+         * RRs still provided by other services, e.g. the ones loaded again on reload, are not included.
+         * Neither are unique RRs whose name and type are still provided by other services, e.g. the TXT
+         * records of a service whose TXT data changed on reload: the goodbye carries the cache-flush bit,
+         * hence peers would also drop the RRs that stay (RFC 6762 section 10.2). Instead, the announcement
+         * of the RRs that stay flushes the old ones from peer caches (RFC 6762 section 8.4). */
 
         size_t n_rrs = 2 + service->n_sub_ptr_rrs;
         LIST_FOREACH(items, txt_data, service->txt_data_items)
@@ -230,7 +231,7 @@ static int dnssd_registered_service_make_goodbye(
                         continue;
 
                 DnsZoneItem *i = dns_zone_get(&scope->zone, *rr);
-                if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true, /* exiting= */ false))
                         continue;
 
                 bool ptr = dns_resource_key_is_dnssd_ptr((*rr)->key);
@@ -249,7 +250,7 @@ static int dnssd_registered_service_make_goodbye(
                         continue;
 
                 DnsZoneItem *i = dns_zone_get(&scope->zone, txt_data->rr);
-                if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true, /* exiting= */ false))
                         continue;
 
                 if (set_contains(provided_unique_keys, txt_data->rr->key))
