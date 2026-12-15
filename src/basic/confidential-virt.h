@@ -21,5 +21,6 @@ typedef enum ConfidentialVirtualization {
 } ConfidentialVirtualization;
 
 ConfidentialVirtualization detect_confidential_virtualization(void);
+bool detect_svsm_vtpm(void);
 
 DECLARE_STRING_TABLE_LOOKUP(confidential_virtualization, ConfidentialVirtualization);

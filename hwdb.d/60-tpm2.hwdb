@@ -28,6 +28,9 @@
 #   rsa-2048             RSA 2048, high range (H-1)
 #   ecc-nist-p256-legacy ECC NIST P256, low range (L-2)
 #   rsa-2048-legacy      RSA 2048, low range (L-1)
+#
+# TPM2_EK_TEMPLATES= may also be set by udev rules, where a TPM is better identified by its device than by
+# the vendor information it reports itself, see 60-tpm2-id.rules.
 
 # ST33TPHF2ESPI Firmware 73.4
 tpm2:*:mfSTM:*:fw73.4.*:

@@ -7,4 +7,10 @@ KERNEL!="tpmrm[0-9]*", GOTO="tpm2_id_end"
 IMPORT{builtin}="tpm2_id identify"
 ENV{ID_TPM2_MODALIAS}!="", IMPORT{builtin}="hwdb 'tpm2:$env{ID_TPM2_MODALIAS}'"
 
+# The COCONUT SVSM vTPM has no EK certificate. Its EK (default RSA 2048 L-1 template) is instead attested
+# by the SVSM's vTPM service report, which is bound to the SNP attestation report. Match on the "tpm-svsm"
+# platform device the guest kernel registers when the SVSM advertises the vTPM, not on vendor strings the
+# TPM reports itself, which a host-emulated TPM could fake.
+SUBSYSTEMS=="platform", KERNELS=="tpm-svsm", ENV{TPM2_EK_TEMPLATES}="rsa-2048-legacy"
+
 LABEL="tpm2_id_end"
