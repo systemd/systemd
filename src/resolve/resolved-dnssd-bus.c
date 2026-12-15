@@ -6,10 +6,68 @@
 #include "bus-object.h"
 #include "bus-polkit.h"
 #include "hashmap.h"
+#include "log.h"
 #include "resolved-dnssd.h"
 #include "resolved-dnssd-bus.h"
 #include "resolved-manager.h"
 #include "strv.h"
+
+static int dnssd_masked_service_on_bus_track(sd_bus_track *t, void *userdata) {
+        DnssdMaskedService *mask = ASSERT_PTR(userdata);
+        Manager *m = ASSERT_PTR(mask->manager);
+
+        assert(t);
+
+        log_debug("Client that unregistered DNS-SD service '%s' vanished, loading it again.", mask->id);
+
+        _cleanup_free_ char *id = strdup(mask->id);
+        dnssd_masked_service_free(mask);
+        if (!id)
+                return log_oom();
+
+        (void) dnssd_load_one(m, id);
+        manager_refresh_rrs(m);
+
+        return 0;
+}
+
+static int dnssd_mask_service(Manager *m, const char *id, sd_bus_message *message) {
+        int r;
+
+        assert(m);
+        assert(id);
+        assert(message);
+
+        _cleanup_(dnssd_masked_service_freep) DnssdMaskedService *mask = new(DnssdMaskedService, 1);
+        if (!mask)
+                return -ENOMEM;
+
+        *mask = (DnssdMaskedService) {
+                .id = strdup(id),
+        };
+        if (!mask->id)
+                return -ENOMEM;
+
+        /* The mask is dropped when the client disconnects from the bus. */
+        r = sd_bus_track_new(sd_bus_message_get_bus(message), &mask->bus_track, dnssd_masked_service_on_bus_track, mask);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_track_add_sender(mask->bus_track, message);
+        if (r < 0)
+                return r;
+
+        /* Drop the previous mask, if any. */
+        dnssd_masked_service_free(hashmap_get(m->dnssd_masked_services, id));
+
+        r = hashmap_ensure_put(&m->dnssd_masked_services, &dnssd_masked_service_hash_ops, mask->id, mask);
+        if (r < 0)
+                return r;
+
+        mask->manager = m;
+        TAKE_PTR(mask);
+        return 0;
+}
 
 int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_error *error) {
         DnssdRegisteredService *s = ASSERT_PTR(userdata);
@@ -20,21 +78,30 @@ int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_
 
         m = s->manager;
 
-        r = bus_verify_polkit_async_full(
-                        message,
-                        "org.freedesktop.resolve1.unregister-service",
-                        /* details= */ NULL,
-                        /* good_user= */ s->originator,
-                        /* flags= */ 0,
-                        &m->polkit_registry,
-                        /* ret_admin= */ NULL,
-                        error);
-        if (r < 0)
-                return r;
-        if (r == 0)
-                return 1; /* Polkit will call us back */
+        /* The client that registered the service can unregister it without authentication. */
+        const char *sender = sd_bus_message_get_sender(message);
+        if (!sender || !sd_bus_track_contains(s->bus_track, sender)) {
+                r = bus_verify_polkit_async(
+                                message,
+                                "org.freedesktop.resolve1.unregister-service",
+                                /* details= */ NULL,
+                                &m->polkit_registry,
+                                error);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return 1; /* Polkit will call us back */
+        }
 
-        dnssd_registered_service_unregister(s);
+        /* If the service is loaded from a .dnssd file, or replaced or hides such a service, do not load
+         * the file again as long as the client is connected. */
+        if (s->config_source == RESOLVE_CONFIG_SOURCE_FILE || s->shadows_file) {
+                r = dnssd_mask_service(m, s->id, message);
+                if (r < 0)
+                        return r;
+        }
+
+        dnssd_registered_service_unregister(s, /* restore_file= */ false);
 
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
