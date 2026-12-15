@@ -7,6 +7,7 @@
 
 #include "journald-forward.h"
 #include "list.h"
+#include "pidref.h"
 
 typedef enum StdoutStreamState {
         STDOUT_STREAM_IDENTIFIER,
@@ -26,6 +27,7 @@ typedef struct StdoutStream {
         int fd;
 
         struct ucred ucred;
+        PidRef pidref; /* Until we pin a context for this writer */
         char *label;
         char *identifier;
         char *unit_id;
