@@ -502,6 +502,52 @@ TEST(cg_get_keyed_attribute) {
                 free(vals3a[i]);
 }
 
+TEST(cg_get_keyed_attribute_graceful) {
+        _cleanup_free_ char *val = NULL;
+        char *vals3[3] = {}, *vals3a[3] = {};
+        int r;
+
+        if (cg_is_available() <= 0)
+                return (void) log_tests_skipped("cgroupfs v2 is not mounted");
+
+        r = cg_get_keyed_attribute_graceful("/init.scope", "no_such_file", STRV_MAKE("no_such_attr"), &val);
+        if (ERRNO_IS_PRIVILEGE(r))
+                return (void) log_tests_skipped_errno(r, "/sys/fs/cgroup not accessible");
+
+        ASSERT_ERROR(r, ENOENT);
+        ASSERT_NULL(val);
+
+        if (access("/sys/fs/cgroup/init.scope/cpu.stat", R_OK) < 0)
+                return (void) log_tests_skipped_errno(errno, "/init.scope/cpu.stat not accessible");
+
+        ASSERT_OK_ZERO(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat", STRV_MAKE("no_such_attr"), &val));
+        ASSERT_NULL(val);
+
+        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat", STRV_MAKE("usage_usec"), &val), 1);
+        ASSERT_NOT_NULL(val);
+        val = mfree(val);
+
+        /* 2 real keys, 1 fake. */
+        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat",
+                                        STRV_MAKE("usage_usec", "no_such_attr", "system_usec"), vals3), 2);
+        ASSERT_NOT_NULL(vals3[0]);
+        ASSERT_NULL(vals3[1]);
+        ASSERT_NOT_NULL(vals3[2]);
+
+        for (size_t i = 0; i < 3; i++)
+                free(vals3[i]);
+
+        /* 3 real keys. */
+        ASSERT_EQ(cg_get_keyed_attribute_graceful("/init.scope", "cpu.stat",
+                                              STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3a), 3);
+        ASSERT_NOT_NULL(vals3a[0]);
+        ASSERT_NOT_NULL(vals3a[1]);
+        ASSERT_NOT_NULL(vals3a[2]);
+
+        for (size_t i = 0; i < 3; i++)
+                free(vals3a[i]);
+}
+
 TEST(bfq_weight_conversion) {
         ASSERT_EQ(BFQ_WEIGHT(1), 1U);
         ASSERT_EQ(BFQ_WEIGHT(50), 50U);
