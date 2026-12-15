@@ -946,7 +946,7 @@
         <option>fido2-device=</option>, or <option>pkcs11-uri=</option> explicitly (e.g.
         <option>tpm2-device=auto</option>). Third-party libcryptsetup token plugins cannot be used with this
         option.</para>
-          
+
         <xi:include href="version-info.xml" xpointer="v253"/></listitem>
       </varlistentry>
 
@@ -974,7 +974,7 @@
         via libcryptsetup token plugins; specify <option>tpm2-device=</option>,
         <option>fido2-device=</option>, or <option>pkcs11-uri=</option> explicitly when unlocking with a
         security token.</para>
-          
+
         <xi:include href="version-info.xml" xpointer="v259"/></listitem>
       </varlistentry>
 
@@ -1055,7 +1055,7 @@
         via libcryptsetup token plugins; specify <option>tpm2-device=</option>,
         <option>fido2-device=</option>, or <option>pkcs11-uri=</option> explicitly when unlocking with a
         security token.</para>
-          
+
         <xi:include href="version-info.xml" xpointer="v260"/>
         </listitem>
       </varlistentry>
