@@ -131,6 +131,9 @@ executables += [
                 'sources' : files('test-mdns-announce.c'),
         },
         resolve_test_template + {
+                'sources' : files('test-resolved-dnssd.c'),
+        },
+        resolve_test_template + {
                 'sources' : files('test-resolved-etc-hosts.c'),
         },
         resolve_test_template + {

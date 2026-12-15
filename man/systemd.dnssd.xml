@@ -113,6 +113,11 @@
           <listitem>
             <para>A type of the network service as defined in the section 4.1.2 of <ulink
             url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g. <literal>_http._tcp</literal>.
+            The service name, i.e. the first label without the leading underscore, must be a valid service name
+            as defined in the section 5.1 of <ulink url="https://tools.ietf.org/html/rfc6335">RFC 6335</ulink>:
+            at most 15 characters long, consisting of US-ASCII letters, digits, and hyphens, containing at
+            least one letter, not beginning or ending with a hyphen, and not containing consecutive hyphens.
+            The second label must be either <literal>_tcp</literal> or <literal>_udp</literal>.
             </para>
 
           <xi:include href="version-info.xml" xpointer="v236"/>
@@ -121,9 +126,13 @@
         <varlistentry>
           <term><varname>SubType=</varname></term>
           <listitem>
-            <para>A subtype of the network service as defined in the section 7.1 of <ulink
-            url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g. <literal>_printer</literal>.
-            </para>
+            <para>A whitespace-separated list of subtypes of the network service as defined in the section 7.1
+            of <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, e.g.
+            <literal>_printer</literal>. Each subtype may contain spaces if quoted, and must be a valid UTF-8
+            string without control characters of at most 63 bytes. Subtypes are compared case-insensitively,
+            and duplicates are ignored. This option may be specified more than once, in which case all listed
+            subtypes are used. If the empty string is assigned to this option, the list is reset and all prior
+            assignments will have no effect.</para>
 
           <xi:include href="version-info.xml" xpointer="v256"/>
           </listitem>
@@ -131,7 +140,8 @@
         <varlistentry>
           <term><varname>Port=</varname></term>
           <listitem>
-            <para>An IP port number of the network service.</para>
+            <para>An IP port number of the network service, in the range 1…65535. This setting is
+            mandatory.</para>
 
           <xi:include href="version-info.xml" xpointer="v236"/>
           </listitem>
@@ -160,11 +170,22 @@
             <para>A whitespace-separated list of arbitrary key/value pairs
             conveying additional information about the named service in the corresponding TXT resource record,
             e.g. <literal>path=/portal/index.html</literal>. Keys and values can contain C-style escape
-            sequences which get translated upon reading configuration files.
+            sequences which get translated upon reading configuration files. Keys must be non-empty and consist of
+            printable US-ASCII characters, as defined in section 6.4 of
+            <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>, and are compared
+            case-insensitively. If the same key is specified more than once in an assignment, only the first one
+            is used. Each pair, including the key, <literal>=</literal>, and the value, must not be longer than
+            255 bytes, and the TXT resource record created by an assignment must not be larger than 1300 bytes
+            as recommended in section 6.2 of <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>,
+            where each pair takes one more byte for its length. A key without
+            <literal>=</literal> (e.g. <literal>key</literal>) is announced as a boolean attribute, while a key
+            followed by <literal>=</literal> and an empty value (e.g. <literal>key=</literal>) is announced as
+            an attribute with an empty value, as defined in section 6.4 of
+            <ulink url="https://tools.ietf.org/html/rfc6763">RFC 6763</ulink>.
             </para>
             <para>This option together with <varname>TxtData=</varname> may be specified more than once, in which
-            case multiple TXT resource records will be created for the service. If the empty string is assigned to
-            this option, the list is reset and all prior assignments will have no effect.
+            case multiple TXT resource records will be created for the service, up to 16 by default. If the empty
+            string is assigned to this option, the list is reset and all prior assignments will have no effect.
             </para>
 
             <xi:include href="version-info.xml" xpointer="v236"/>
@@ -177,11 +198,13 @@
             conveying additional information about the named service in the corresponding TXT resource record
             where values are base64-encoded string representing any binary data,
             e.g. <literal>data=YW55IGJpbmFyeSBkYXRhCg==</literal>. Keys can contain C-style escape
-            sequences which get translated upon reading configuration files.
+            sequences which get translated upon reading configuration files. As with
+            <varname>TxtText=</varname>, <literal>key</literal> and <literal>key=</literal> are announced as a
+            boolean attribute and an attribute with an empty value, respectively.
             </para>
             <para>This option together with <varname>TxtText=</varname> may be specified more than once, in which
-            case multiple TXT resource records will be created for the service. If the empty string is assigned to
-            this option, the list is reset and all prior assignments will have no effect.
+            case multiple TXT resource records will be created for the service, up to 16 by default. If the empty
+            string is assigned to this option, the list is reset and all prior assignments will have no effect.
             </para>
 
             <xi:include href="version-info.xml" xpointer="v236"/>

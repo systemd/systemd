@@ -1,5 +1,43 @@
 systemd System and Service Manager
 
+CHANGES WITH 264 in spe:
+
+        Feature Removals and Incompatible Changes:
+
+        * A DNS-SD service registered via systemd-resolved's D-Bus method
+          RegisterService() can now be unregistered without authentication
+          only via the bus connection that registered it. Previously, any
+          client running as the same user as the one that registered the
+          service could unregister it without authentication. Authorization
+          for the org.freedesktop.resolve1.register-service polkit action now
+          implies org.freedesktop.resolve1.unregister-service.
+
+        * systemd-resolved's D-Bus method RegisterService() now replaces an
+          existing DNS-SD service with the same identifier, either loaded from
+          a *.dnssd file or registered by another client. Previously, the call
+          failed with org.freedesktop.resolve1.DnssdServiceExists.
+
+        * A DNS-SD service loaded from a *.dnssd file and unregistered via
+          systemd-resolved's D-Bus API is no longer loaded again on reload as
+          long as the client that unregistered it stays connected to the bus.
+          When the client disconnects, the service is loaded from the file
+          again. Previously, such a service came back on reload. Similarly, a
+          service registered via RegisterService() now takes precedence over
+          a *.dnssd file with the same identifier until the client that
+          registered it disconnects.
+
+        * SubType= in *.dnssd files now takes a whitespace-separated list of
+          subtypes, and may be specified multiple times. Previously, only a
+          single subtype was supported, and a later assignment overrode earlier
+          ones. Subtypes containing spaces now need to be quoted.
+
+        Changes in systemd-resolved and resolvectl:
+
+        * As before v256, systemd-resolved sends mDNS goodbye announcements
+          (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
+          that peers drop them within a second instead of when the record TTL
+          runs out.
+
 CHANGES WITH 263 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:

@@ -7,13 +7,17 @@
 #include "conf-parser.h"
 #include "constants.h"
 #include "dns-answer.h"
+#include "dns-def.h"
 #include "dns-domain.h"
 #include "dns-rr.h"
+#include "env-util.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
 #include "log.h"
+#include "parse-util.h"
 #include "path-util.h"
+#include "random-util.h"
 #include "resolved-conf.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-zone.h"
@@ -21,6 +25,7 @@
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "specifier.h"
+#include "stdio-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "utf8.h"
@@ -50,25 +55,35 @@ static DnssdTxtData* dnssd_txtdata_free_all(DnssdTxtData *txt_data) {
         return dnssd_txtdata_free_all(next);
 }
 
+static void dnssd_registered_service_unref_rrs(DnssdRegisteredService *s) {
+        assert(s);
+
+        s->ptr_rr = dns_resource_record_unref(s->ptr_rr);
+        FOREACH_ARRAY(rr, s->sub_ptr_rrs, s->n_sub_ptr_rrs)
+                dns_resource_record_unref(*rr);
+        s->sub_ptr_rrs = mfree(s->sub_ptr_rrs);
+        s->n_sub_ptr_rrs = 0;
+        s->srv_rr = dns_resource_record_unref(s->srv_rr);
+        LIST_FOREACH(items, txt_data, s->txt_data_items)
+                txt_data->rr = dns_resource_record_unref(txt_data->rr);
+}
+
 DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *service) {
         if (!service)
                 return NULL;
 
         if (service->manager)
-                hashmap_remove(service->manager->dnssd_registered_services, service->id);
+                hashmap_remove_value(service->manager->dnssd_registered_services, service->id, service);
 
         sd_bus_track_unref(service->bus_track);
 
-        dns_resource_record_unref(service->ptr_rr);
-        dns_resource_record_unref(service->sub_ptr_rr);
-        dns_resource_record_unref(service->srv_rr);
-
+        dnssd_registered_service_unref_rrs(service);
         dnssd_txtdata_free_all(service->txt_data_items);
 
         free(service->path);
         free(service->id);
         free(service->type);
-        free(service->subtype);
+        strv_free(service->subtypes);
         free(service->name_template);
 
         return mfree(service);
@@ -82,13 +97,70 @@ DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
         DnssdRegisteredService,
         dnssd_registered_service_free);
 
+DnssdMaskedService* dnssd_masked_service_free(DnssdMaskedService *mask) {
+        if (!mask)
+                return NULL;
+
+        if (mask->manager)
+                hashmap_remove_value(mask->manager->dnssd_masked_services, mask->id, mask);
+
+        sd_bus_track_unref(mask->bus_track);
+        free(mask->id);
+
+        return mfree(mask);
+}
+
+DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
+        dnssd_masked_service_hash_ops,
+        char,
+        string_hash_func,
+        string_compare_func,
+        DnssdMaskedService,
+        dnssd_masked_service_free);
+
+static bool dnssd_registered_services_provide_rr(Manager *m, DnsResourceRecord *rr) {
+        assert(m);
+        assert(rr);
+
+        DnssdRegisteredService *s;
+        HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                DnsResourceRecord *rrs[] = { s->ptr_rr, s->srv_rr };
+
+                FOREACH_ELEMENT(i, rrs)
+                        if (*i && dns_resource_record_equal(*i, rr) > 0)
+                                return true;
+
+                FOREACH_ARRAY(i, s->sub_ptr_rrs, s->n_sub_ptr_rrs)
+                        if (dns_resource_record_equal(*i, rr) > 0)
+                                return true;
+
+                LIST_FOREACH(items, txt_data, s->txt_data_items)
+                        if (txt_data->rr && dns_resource_record_equal(txt_data->rr, rr) > 0)
+                                return true;
+        }
+
+        return false;
+}
+
+static void dnssd_zone_remove_rr(DnsScope *scope, DnsResourceRecord *rr) {
+        assert(scope);
+
+        if (!rr)
+                return;
+
+        /* Keep the RR if it is still provided by another service. */
+        if (dnssd_registered_services_provide_rr(scope->manager, rr))
+                return;
+
+        dns_zone_remove_rr(&scope->zone, rr);
+}
+
 static int dnssd_registered_service_make_goodbye(
                 DnssdRegisteredService *service,
                 DnsScope *scope,
                 DnsAnswer **ret) {
 
         _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
-        size_t n_rrs = 3;
         int r;
 
         assert(service);
@@ -99,8 +171,11 @@ static int dnssd_registered_service_make_goodbye(
          * re-verification, in which case they are still served from the zone), flagged as goodbye (TTL 0),
          * so that only this service is withdrawn, and only where we actually asserted ownership of the
          * records, i.e. not while a record is still being probed for uniqueness, was withdrawn again after
-         * a conflict, or was never published in this scope in the first place. */
+         * a conflict, or was never published in this scope in the first place. Records at a name that lost
+         * a conflict, and PTRs to such a name, are not included either, as the name is the winner's now.
+         * RRs still provided by other services, e.g. the ones loaded again on reload, are not included. */
 
+        size_t n_rrs = 2 + service->n_sub_ptr_rrs;
         LIST_FOREACH(items, txt_data, service->txt_data_items)
                 n_rrs++;
 
@@ -108,14 +183,25 @@ static int dnssd_registered_service_make_goodbye(
         if (!answer)
                 return -ENOMEM;
 
-        DnsResourceRecord *rrs[] = { service->ptr_rr, service->sub_ptr_rr, service->srv_rr };
+        _cleanup_free_ DnsResourceRecord **rrs = new(DnsResourceRecord*, 2 + service->n_sub_ptr_rrs);
+        if (!rrs)
+                return -ENOMEM;
 
-        FOREACH_ELEMENT(rr, rrs) {
+        size_t k = 0;
+        rrs[k++] = service->ptr_rr;
+        rrs[k++] = service->srv_rr;
+        FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs)
+                rrs[k++] = *rr;
+
+        FOREACH_ARRAY(rr, rrs, k) {
                 if (!*rr)
                         continue;
 
                 DnsZoneItem *i = dns_zone_get(&scope->zone, *rr);
-                if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true, /* exiting= */ false))
+                        continue;
+
+                if (dnssd_registered_services_provide_rr(scope->manager, *rr))
                         continue;
 
                 r = dns_answer_add(answer, *rr, /* ifindex= */ 0,
@@ -131,7 +217,10 @@ static int dnssd_registered_service_make_goodbye(
                         continue;
 
                 DnsZoneItem *i = dns_zone_get(&scope->zone, txt_data->rr);
-                if (!i || !IN_SET(i->state, DNS_ZONE_ITEM_ESTABLISHED, DNS_ZONE_ITEM_VERIFYING))
+                if (!i || !dns_scope_wants_announce_item(i, /* goodbye= */ true, /* exiting= */ false))
+                        continue;
+
+                if (dnssd_registered_services_provide_rr(scope->manager, txt_data->rr))
                         continue;
 
                 r = dns_answer_add(answer, txt_data->rr, /* ifindex= */ 0,
@@ -144,16 +233,15 @@ static int dnssd_registered_service_make_goodbye(
         return 0;
 }
 
-void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
+void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService *service) {
         Link *l;
         int r;
 
+        assert(m);
         assert(service);
 
-        Manager *m = ASSERT_PTR(service->manager);
-
-        /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
-         * zones, and drops it from the manager. Note that this also frees the passed object. */
+        /* Sends goodbye messages for the service, and removes its RRs from all mDNS zones, except for the
+         * RRs still provided by other services. The service must be already dropped from the manager. */
 
         HASHMAP_FOREACH(l, m->links)
                 FOREACH_ELEMENT(scope, ((DnsScope*[]) { l->mdns_ipv4_scope, l->mdns_ipv6_scope })) {
@@ -168,28 +256,37 @@ void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
                         if (r < 0)
                                 log_warning_errno(r, "Failed to send goodbye messages, ignoring: %m");
 
-                        dns_zone_remove_rr(&(*scope)->zone, service->ptr_rr);
-                        dns_zone_remove_rr(&(*scope)->zone, service->sub_ptr_rr);
-                        dns_zone_remove_rr(&(*scope)->zone, service->srv_rr);
+                        dnssd_zone_remove_rr(*scope, service->ptr_rr);
+                        FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs)
+                                dnssd_zone_remove_rr(*scope, *rr);
+                        dnssd_zone_remove_rr(*scope, service->srv_rr);
                         LIST_FOREACH(items, txt_data, service->txt_data_items)
-                                dns_zone_remove_rr(&(*scope)->zone, txt_data->rr);
+                                dnssd_zone_remove_rr(*scope, txt_data->rr);
                 }
+}
 
-        /* This drops the service from the manager's hashmap, hence the subsequent refresh will not simply
-         * add its RRs back. */
+void dnssd_registered_service_unregister(DnssdRegisteredService *service, bool restore_file) {
+        Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
+
+        /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
+         * zones, and drops it from the manager. If restore_file is true and the service replaced or hides a
+         * service loaded from a .dnssd file, the file is loaded again. Note that this also frees the passed
+         * object. */
+
+        /* Drop the service from the manager first, hence its RRs are not considered to be still provided,
+         * and the subsequent refresh will not simply add its RRs back. */
+        hashmap_remove_value(m->dnssd_registered_services, service->id, service);
+        service->manager = NULL;
+
+        /* Load the file before withdrawing the service, so that goodbye messages are sent only for the
+         * records not provided by the restored service. */
+        if (restore_file && service->shadows_file)
+                (void) dnssd_load_one(m, service->id);
+
+        dnssd_registered_service_withdraw(m, service);
         dnssd_registered_service_free(service);
 
         manager_refresh_rrs(m);
-}
-
-void dnssd_registered_service_clear_on_reload(Hashmap *services) {
-        DnssdRegisteredService *service;
-
-        HASHMAP_FOREACH(service, services)
-                if (service->config_source == RESOLVE_CONFIG_SOURCE_FILE) {
-                        hashmap_remove(services, service->id);
-                        dnssd_registered_service_free(service);
-                }
 }
 
 static int dnssd_id_from_path(const char *path, char **ret_id) {
@@ -213,6 +310,29 @@ static int dnssd_id_from_path(const char *path, char **ret_id) {
         return 0;
 }
 
+#define DNSSD_SERVICES_MAX_DEFAULT 1024U
+
+unsigned dnssd_services_max(void) {
+        static unsigned cached = 0;
+        int r;
+
+        /* The limit applies to all services, both loaded from .dnssd files and registered at runtime. */
+
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_SERVICES_MAX_DEFAULT;
+        else
+                cached = MIN(value, (uint64_t) UINT_MAX);
+
+        return cached;
+}
+
 static int dnssd_registered_service_load(Manager *manager, const char *path) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
@@ -232,7 +352,20 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
         r = dnssd_id_from_path(path, &service->id);
         if (r < 0)
-                return log_error_errno(r, "Failed to extract DNS-SD service id from filename: %m");
+                return log_warning_errno(r, "Failed to extract DNS-SD service id from '%s', ignoring: %m", path);
+
+        /* Services registered or unregistered at runtime take precedence over .dnssd files. */
+        if (hashmap_contains(manager->dnssd_masked_services, service->id)) {
+                log_debug("DNS-SD service '%s' was unregistered at runtime, ignoring %s.", service->id, path);
+                return 0;
+        }
+
+        DnssdRegisteredService *existing = hashmap_get(manager->dnssd_registered_services, service->id);
+        if (existing && existing->config_source != RESOLVE_CONFIG_SOURCE_FILE) {
+                log_debug("DNS-SD service '%s' is registered at runtime, ignoring %s.", service->id, path);
+                existing->shadows_file = true;
+                return 0;
+        }
 
         dropin_dirname = strjoin(service->id, ".dnssd.d");
         if (!dropin_dirname)
@@ -247,17 +380,20 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                         CONFIG_PARSE_WARN,
                         service);
         if (r < 0)
-                return r;
+                return r; /* config_parse_many() already logged. */
 
         if (!service->name_template)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service instance name",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service instance name is not specified, ignoring file.", path);
 
         if (!service->type)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
-                                       "%s doesn't define service type",
-                                       service->id);
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service type is not specified, ignoring file.", path);
+
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
+                                         "%s: Service port is not specified, ignoring file.", path);
 
         if (!service->txt_data_items) {
                 txt_data = new0(DnssdTxtData, 1);
@@ -266,21 +402,26 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
 
                 r = dns_txt_item_new_empty(&txt_data->txts);
                 if (r < 0)
-                        return r;
+                        return log_oom();
 
                 LIST_PREPEND(items, service->txt_data_items, txt_data);
                 TAKE_PTR(txt_data);
         }
 
+        if (hashmap_size(manager->dnssd_registered_services) >= dnssd_services_max())
+                return log_warning_errno(SYNTHETIC_ERRNO(E2BIG),
+                                         "%s: Too many DNS-SD services (maximum is %u), ignoring file.",
+                                         path, dnssd_services_max());
+
         r = hashmap_ensure_put(&manager->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to add DNS-SD service '%s', ignoring: %m", service->id);
 
         service->manager = manager;
 
         r = dnssd_update_rrs(service);
         if (r < 0)
-                return r;
+                return log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m", service->id);
 
         TAKE_PTR(service);
 
@@ -293,6 +434,38 @@ static int specifier_dnssd_hostname(char specifier, const void *data, const char
         assert(m->llmnr_hostname);
 
         return strdup_to(ret, m->llmnr_hostname);
+}
+
+static size_t dnssd_name_template_base_length(const char *template) {
+        assert(template);
+
+        /* Returns the length of the template without the trailing digits. */
+
+        size_t n = strlen(template);
+        while (n > 0 && ascii_isdigit(template[n - 1]))
+                n--;
+
+        return n;
+}
+
+void dnssd_registered_service_next_name(DnssdRegisteredService *s) {
+        assert(s);
+        assert(s->name_template);
+
+        /* Picks a new name on conflict. The trailing number of the template, if any, is increased, e.g.
+         * "Printer 2" → "Printer 7", and a number is appended otherwise. The original template is kept. */
+
+        uint64_t u = s->name_suffix;
+        if (u == 0 &&
+            safe_atou64_full(s->name_template + dnssd_name_template_base_length(s->name_template), 10, &u) < 0)
+                u = 0;
+        if (u == 0 || u > UINT64_MAX - 11)
+                u = 1;
+
+        /* Similar to manager_next_random_name(), add a random value 1..10, see the comment there. */
+        uint64_t a;
+        random_bytes(&a, sizeof(a));
+        s->name_suffix = u + 1 + a % 10;
 }
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret) {
@@ -315,9 +488,34 @@ int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret
         assert(s);
         assert(s->name_template);
 
-        r = specifier_printf(s->name_template, DNS_LABEL_MAX, specifier_table, /* root= */ NULL, m, &name);
+        _cleanup_free_ char *base = NULL;
+        const char *template = s->name_template;
+        if (s->name_suffix > 0) {
+                base = strndup(s->name_template, dnssd_name_template_base_length(s->name_template));
+                if (!base)
+                        return log_oom_debug();
+
+                template = base;
+        }
+
+        r = specifier_printf(template, DNS_LABEL_MAX, specifier_table, /* root= */ NULL, m, &name);
         if (r < 0)
                 return log_debug_errno(r, "Failed to replace specifiers: %m");
+
+        if (s->name_suffix > 0) {
+                char suffix[DECIMAL_STR_MAX(uint64_t)];
+                xsprintf(suffix, "%" PRIu64, s->name_suffix);
+                size_t k = strlen(suffix);
+
+                /* Truncate the name at a character boundary, so that the result fits in a label. */
+                size_t n = strlen(name);
+                while (n > 0 && n + k > DNS_LABEL_MAX)
+                        n -= utf8_last_length(name, n);
+                name[n] = '\0';
+
+                if (!strextend(&name, suffix))
+                        return log_oom_debug();
+        }
 
         if (!dns_service_name_is_valid(name))
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
@@ -343,28 +541,126 @@ int dnssd_load(Manager *manager) {
         if (r < 0)
                 return log_error_errno(r, "Failed to enumerate .dnssd files: %m");
 
-        STRV_FOREACH_BACKWARDS(f, files) {
-                r = dnssd_registered_service_load(manager, *f);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to load '%s': %m", *f);
+        STRV_FOREACH_BACKWARDS(f, files)
+                (void) dnssd_registered_service_load(manager, *f);
+
+        return 0;
+}
+
+int dnssd_load_one(Manager *m, const char *id) {
+        int r;
+
+        assert(m);
+        assert(id);
+
+        /* Loads the .dnssd file of the service with the specified ID, if any. */
+
+        if (m->mdns_support != RESOLVE_SUPPORT_YES)
+                return 0;
+
+        _cleanup_strv_free_ char **files = NULL;
+        r = conf_files_list_strv(&files, ".dnssd", /* root= */ NULL, CONF_FILES_WARN, DNSSD_SERVICE_DIRS);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to enumerate .dnssd files: %m");
+
+        STRV_FOREACH(f, files) {
+                _cleanup_free_ char *i = NULL;
+
+                if (dnssd_id_from_path(*f, &i) < 0)
+                        continue;
+
+                if (streq(i, id))
+                        return dnssd_registered_service_load(m, *f);
         }
 
         return 0;
 }
 
+int dnssd_reload(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Drops the services loaded from .dnssd files, and loads the files again. */
+
+        /* Allocate the array in advance, so that no service is lost on allocation failure after it is taken
+         * out of the hashmap. */
+        _cleanup_free_ DnssdRegisteredService **old =
+                new0(DnssdRegisteredService*, hashmap_size(m->dnssd_registered_services));
+        if (!old)
+                return log_oom();
+
+        size_t n_old = 0;
+        DnssdRegisteredService *s;
+        HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                if (s->config_source != RESOLVE_CONFIG_SOURCE_FILE)
+                        continue;
+
+                hashmap_remove_value(m->dnssd_registered_services, s->id, s);
+                s->manager = NULL;
+                old[n_old++] = s;
+        }
+
+        (void) dnssd_load(m);
+
+        /* Withdraw the old services after the files are loaded again, so that goodbye messages are sent
+         * only for the RRs that are not provided by the new services anymore. */
+        FOREACH_ARRAY(i, old, n_old) {
+                DnssdRegisteredService *s_new = hashmap_get(m->dnssd_registered_services, (*i)->id);
+
+                /* If the service was renamed on conflict, and the file still configures the same name, keep
+                 * the new name. Otherwise, the service would probe the name it lost again, and would be
+                 * renamed to yet another name. */
+                if ((*i)->name_suffix > 0 &&
+                    s_new &&
+                    s_new->config_source == RESOLVE_CONFIG_SOURCE_FILE &&
+                    streq(s_new->name_template, (*i)->name_template)) {
+
+                        s_new->name_suffix = (*i)->name_suffix;
+
+                        r = dnssd_update_rrs(s_new);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m",
+                                                  s_new->id);
+                }
+
+                dnssd_registered_service_withdraw(m, *i);
+                dnssd_registered_service_free(*i);
+        }
+
+        manager_refresh_rrs(m);
+
+        return 0;
+}
+
+static int dnssd_make_ptr_rr(const char *name, const char *target, DnsResourceRecord **ret) {
+        assert(name);
+        assert(target);
+        assert(ret);
+
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr =
+                dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR, name);
+        if (!rr)
+                return -ENOMEM;
+
+        rr->ttl = MDNS_DEFAULT_TTL;
+        rr->ptr.name = strdup(target);
+        if (!rr->ptr.name)
+                return -ENOMEM;
+
+        *ret = TAKE_PTR(rr);
+        return 0;
+}
+
 int dnssd_update_rrs(DnssdRegisteredService *s) {
-        _cleanup_free_ char *n = NULL, *service_name = NULL, *full_name = NULL, *sub_name = NULL, *selective_name = NULL;
+        _cleanup_free_ char *n = NULL, *service_name = NULL, *full_name = NULL, *sub_name = NULL;
         int r;
 
         assert(s);
         assert(s->txt_data_items);
         assert(s->manager);
 
-        s->ptr_rr = dns_resource_record_unref(s->ptr_rr);
-        s->sub_ptr_rr = dns_resource_record_unref(s->sub_ptr_rr);
-        s->srv_rr = dns_resource_record_unref(s->srv_rr);
-        LIST_FOREACH(items, txt_data, s->txt_data_items)
-                txt_data->rr = dns_resource_record_unref(txt_data->rr);
+        dnssd_registered_service_unref_rrs(s);
 
         r = dnssd_render_instance_name(s->manager, s, &n);
         if (r < 0)
@@ -373,14 +669,13 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         r = dns_name_concat(s->type, "local", /* flags= */ 0, &service_name);
         if (r < 0)
                 return r;
-        r = dns_name_concat(n, service_name, /* flags= */ 0, &full_name);
+        /* The instance name and the subtype may contain dots and backslashes (RFC 6763 sections 4.1.1 and
+         * 7.2), hence they need to be escaped as single labels. */
+        r = dns_service_join(n, s->type, "local", &full_name);
         if (r < 0)
                 return r;
-        if (s->subtype) {
+        if (!strv_isempty(s->subtypes)) {
                 r = dns_name_concat("_sub", service_name, /* flags= */ 0, &sub_name);
-                if (r < 0)
-                        return r;
-                r = dns_name_concat(s->subtype, sub_name, /* flags= */ 0, &selective_name);
                 if (r < 0)
                         return r;
         }
@@ -397,25 +692,32 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
                         goto oom;
         }
 
-        s->ptr_rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR,
-                                                 service_name);
-        if (!s->ptr_rr)
-                goto oom;
+        r = dnssd_make_ptr_rr(service_name, full_name, &s->ptr_rr);
+        if (r < 0)
+                goto fail;
 
-        s->ptr_rr->ttl = MDNS_DEFAULT_TTL;
-        s->ptr_rr->ptr.name = strdup(full_name);
-        if (!s->ptr_rr->ptr.name)
-                goto oom;
-
-        if (selective_name) {
-                s->sub_ptr_rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR, selective_name);
-                if (!s->sub_ptr_rr)
+        if (!strv_isempty(s->subtypes)) {
+                s->sub_ptr_rrs = new0(DnsResourceRecord*, strv_length(s->subtypes));
+                if (!s->sub_ptr_rrs)
                         goto oom;
 
-                s->sub_ptr_rr->ttl = MDNS_DEFAULT_TTL;
-                s->sub_ptr_rr->ptr.name = strdup(full_name);
-                if (!s->sub_ptr_rr->ptr.name)
-                        goto oom;
+                STRV_FOREACH(subtype, s->subtypes) {
+                        _cleanup_free_ char *escaped_subtype = NULL;
+                        r = dns_label_escape_new(*subtype, strlen(*subtype), &escaped_subtype);
+                        if (r < 0)
+                                goto fail;
+
+                        _cleanup_free_ char *selective_name = NULL;
+                        r = dns_name_concat(escaped_subtype, sub_name, /* flags= */ 0, &selective_name);
+                        if (r < 0)
+                                goto fail;
+
+                        r = dnssd_make_ptr_rr(selective_name, full_name, &s->sub_ptr_rrs[s->n_sub_ptr_rrs]);
+                        if (r < 0)
+                                goto fail;
+
+                        s->n_sub_ptr_rrs++;
+                }
         }
 
         s->srv_rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_SRV,
@@ -434,40 +736,66 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         return 0;
 
 oom:
-        LIST_FOREACH(items, txt_data, s->txt_data_items)
-                txt_data->rr = dns_resource_record_unref(txt_data->rr);
-        s->ptr_rr = dns_resource_record_unref(s->ptr_rr);
-        s->sub_ptr_rr = dns_resource_record_unref(s->sub_ptr_rr);
-        s->srv_rr = dns_resource_record_unref(s->srv_rr);
-        return -ENOMEM;
+        r = -ENOMEM;
+fail:
+        dnssd_registered_service_unref_rrs(s);
+        return r;
+}
+
+bool dnssd_txt_key_is_valid(const char *key) {
+        /* RFC 6763 section 6.4: the key must be at least one character long, and consist of printable
+         * US-ASCII characters (0x20-0x7E) except for '='. */
+
+        if (isempty(key))
+                return false;
+
+        for (const char *p = key; *p; p++)
+                if ((unsigned char) *p < 0x20 || (unsigned char) *p > 0x7E || *p == '=')
+                        return false;
+
+        return true;
+}
+
+bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
+        assert(key);
+
+        /* Keys are case-insensitive (RFC 6763 section 6.4). */
+
+        size_t n = strlen(key);
+        LIST_FOREACH(items, i, items)
+                if (i->length >= n &&
+                    ascii_strcasecmp_n((const char*) i->data, key, n) == 0 &&
+                    (i->length == n || i->data[n] == '='))
+                        return true;
+
+        return false;
+}
+
+/* RFC 6763 section 6.8: Having multiple TXT records for a service is very rare. Hence, a small limit is
+ * enough by default. */
+#define DNSSD_TXT_RECORDS_MAX_DEFAULT 16U
+
+unsigned dnssd_txt_records_max(void) {
+        static unsigned cached = 0;
+        int r;
+
+        if (cached > 0)
+                return cached;
+
+        uint64_t value;
+        r = secure_getenv_uint64("SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX", &value);
+        if (r < 0 && r != -ENXIO)
+                log_warning_errno(r, "Failed to parse environment variable $SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX, ignoring: %m");
+        if (r < 0 || value == 0)
+                cached = DNSSD_TXT_RECORDS_MAX_DEFAULT;
+        else
+                cached = MIN(value, (uint64_t) UINT_MAX);
+
+        return cached;
 }
 
 static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
-        size_t length;
-        DnsTxtItem *i;
-
-        assert(key);
-        assert(ret_item);
-
-        length = strlen(key);
-
-        if (!isempty(value))
-                length += strlen(value) + 1; /* length of value plus '=' */
-
-        i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
-        if (!i)
-                return -ENOMEM;
-
-        memcpy(i->data, key, strlen(key));
-        if (!isempty(value)) {
-                memcpy(i->data + strlen(key), "=", 1);
-                memcpy(i->data + strlen(key) + 1, value, strlen(value));
-        }
-        i->length = length;
-
-        *ret_item = TAKE_PTR(i);
-
-        return 0;
+        return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
 }
 
 int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t size, DnsTxtItem **ret_item) {
@@ -480,15 +808,19 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
 
         length = strlen(key);
 
-        if (size > 0)
-                length += size + 1; /* size of date plus '=' */
+        /* NULL data means the key has no value, which is different from an empty value. */
+        if (data)
+                length += size + 1; /* size of data plus '=' */
+
+        if (length > DNS_CHARACTER_STRING_MAX)
+                return -EINVAL;
 
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
         if (!i)
                 return -ENOMEM;
 
         memcpy(i->data, key, strlen(key));
-        if (size > 0) {
+        if (data) {
                 memcpy(i->data + strlen(key), "=", 1);
                 memcpy(i->data + strlen(key) + 1, data, size);
         }
@@ -509,7 +841,8 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                 return 0;
 
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
-                if (s->withdrawn)
+                /* Already awaiting a new name, or without records after a failed render. */
+                if (s->withdrawn || !s->srv_rr)
                         continue;
 
                 if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
@@ -614,8 +947,8 @@ int config_parse_dnssd_type(
                 return 0;
         }
 
-        if (!dnssd_srv_type_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service type is invalid. Ignoring.");
+        if (!dnssd_srv_type_is_valid_full(rvalue, /* strict= */ true)) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service type, ignoring: %s", rvalue);
                 return 0;
         }
 
@@ -639,22 +972,52 @@ int config_parse_dnssd_subtype(
                 void *userdata) {
 
         DnssdRegisteredService *s = ASSERT_PTR(userdata);
+        int r;
 
         assert(filename);
         assert(lvalue);
         assert(rvalue);
 
         if (isempty(rvalue)) {
-                s->subtype = mfree(s->subtype);
+                s->subtypes = strv_free(s->subtypes);
                 return 0;
         }
 
-        if (!dns_subtype_name_is_valid(rvalue)) {
-                log_syntax(unit, LOG_WARNING, filename, line, 0, "Service subtype is invalid. Ignoring.");
-                return 0;
+        _cleanup_strv_free_ char **l = NULL;
+        for (const char *p = rvalue;;) {
+                _cleanup_free_ char *word = NULL;
+
+                r = extract_first_word(&p, &word, /* separators= */ NULL,
+                                       EXTRACT_UNQUOTE|EXTRACT_CUNESCAPE|EXTRACT_UNESCAPE_RELAX);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r, "Invalid syntax, ignoring: %s", rvalue);
+                        return 0;
+                }
+                if (r == 0)
+                        break;
+
+                if (!dns_subtype_name_is_valid(word)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid service subtype, ignoring: %s", word);
+                        continue;
+                }
+
+                /* DNS names are case-insensitive. */
+                if (strv_contains_case(s->subtypes, word) || strv_contains_case(l, word)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Duplicate service subtype, ignoring: %s", word);
+                        continue;
+                }
+
+                if (strv_consume(&l, TAKE_PTR(word)) < 0)
+                        return log_oom();
         }
 
-        return free_and_strdup_warn(&s->subtype, rvalue);
+        /* Apply the words only after the whole value is parsed, as invalid syntax makes it ignored. */
+        if (strv_extend_strv_consume(&s->subtypes, TAKE_PTR(l), /* filter_duplicates= */ false) < 0)
+                return log_oom();
+
+        return 0;
 }
 
 int config_parse_dnssd_txt(
@@ -683,18 +1046,29 @@ int config_parse_dnssd_txt(
                 return 0;
         }
 
+        size_t n_txt = 0;
+        LIST_FOREACH(items, t, s->txt_data_items)
+                n_txt++;
+        if (n_txt >= dnssd_txt_records_max()) {
+                log_syntax(unit, LOG_WARNING, filename, line, 0,
+                           "Too many TXT records (maximum is %u), ignoring assignment.",
+                           dnssd_txt_records_max());
+                return 0;
+        }
+
         txt_data = new0(DnssdTxtData, 1);
         if (!txt_data)
                 return log_oom();
 
-        for (;;) {
+        size_t txt_size = 0;
+        for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL, *key = NULL, *value = NULL;
                 _cleanup_free_ void *decoded = NULL;
                 size_t length = 0;
                 DnsTxtItem *i;
                 int r;
 
-                r = extract_first_word(&rvalue, &word, /* separators= */ NULL,
+                r = extract_first_word(&p, &word, /* separators= */ NULL,
                                        EXTRACT_UNQUOTE|EXTRACT_CUNESCAPE|EXTRACT_UNESCAPE_RELAX);
                 if (r == 0)
                         break;
@@ -705,14 +1079,21 @@ int config_parse_dnssd_txt(
                         return 0;
                 }
 
+                /* Note, "key" (without "=") and "key=" (with empty value) have different meanings. */
                 r = split_pair(word, "=", &key, &value);
                 if (r == -ENOMEM)
                         return log_oom();
                 if (r == -EINVAL)
                         key = TAKE_PTR(word);
 
-                if (!ascii_is_valid(key)) {
+                if (!dnssd_txt_key_is_valid(key)) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
+                        continue;
+                }
+
+                /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+                if (dnssd_txt_items_contain_key(txt_data->txts, key)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Duplicate key, ignoring: %s", key);
                         continue;
                 }
 
@@ -731,22 +1112,35 @@ int config_parse_dnssd_txt(
                         }
 
                         r = dnssd_txt_item_new_from_data(key, decoded, length, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 case DNS_TXT_ITEM_TEXT:
                         r = dnssd_txt_item_new_from_string(key, value, &i);
-                        if (r < 0)
-                                return log_oom();
                         break;
 
                 default:
                         assert_not_reached();
                 }
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0) {
+                        log_syntax(unit, LOG_WARNING, filename, line, r,
+                                   "Failed to create TXT item for key '%s', ignoring: %m", key);
+                        continue;
+                }
 
                 LIST_INSERT_AFTER(items, txt_data->txts, last, i);
                 last = i;
+
+                /* Refuse a too large record as soon as possible, so that the duplicate key check above does
+                 * not take quadratic time on a huge number of keys. */
+                txt_size += 1 + i->length; /* length octet and data */
+                if (txt_size > DNSSD_TXT_SIZE_MAX) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "TXT record is too large (maximum is %u bytes), ignoring assignment.",
+                                   DNSSD_TXT_SIZE_MAX);
+                        return 0;
+                }
         }
 
         if (txt_data->txts) {
