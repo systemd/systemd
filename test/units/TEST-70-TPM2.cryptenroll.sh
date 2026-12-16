@@ -17,7 +17,7 @@ at_exit() {
         losetup --detach "$VAR_LOOP" || :
     fi
 
-    rm -f "${IMAGE:-}" "${VL_IMAGE:-}" "${VAR_IMAGE:-}" /tmp/cryptenroll.out /tmp/password /etc/polkit-1/rules.d/cryptenroll-unpriv.rules
+    rm -f "${IMAGE:-}" "${VL_IMAGE:-}" "${VAR_IMAGE:-}" /tmp/cryptenroll.out /tmp/password /tmp/test-pcr-priv.pem /tmp/test-pcr-pub.pem /etc/polkit-1/rules.d/cryptenroll-unpriv.rules
 
     # Ignore if polkit doesn't exist
     systemctl try-reload-or-restart polkit.service || :
@@ -92,6 +92,19 @@ systemd-cryptenroll --wipe-slot=tpm2 "$IMAGE"
 PASSWORD=foo systemd-cryptenroll --tpm2-device=auto --tpm2-public-key= --tpm2-public-key-policyref=foo "$IMAGE"
 cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey_ref") | not)'
 systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
+
+# An empty --tpm2-public-key-pcrs= must disable signed PCR policy enrollment even when a public key is set
+# or auto-discovered, rather than sealing against the public key with an empty PCR mask.
+openssl genpkey -algorithm RSA -out /tmp/test-pcr-priv.pem -pkeyopt rsa_keygen_bits:2048
+openssl pkey -in /tmp/test-pcr-priv.pem -pubout -out /tmp/test-pcr-pub.pem
+PASSWORD=foo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= \
+    --tpm2-public-key=/tmp/test-pcr-pub.pem --tpm2-public-key-pcrs=11 "$IMAGE"
+PASSWORD=foo cryptenroll_wipe_and_check --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= \
+    --tpm2-public-key=/tmp/test-pcr-pub.pem --tpm2-public-key-pcrs= "$IMAGE"
+cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
+    '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") | not) and (.[0] | has("tpm2_pubkey_pcrs") | not)'
+systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
+rm -f /tmp/test-pcr-priv.pem /tmp/test-pcr-pub.pem
 
 (! systemd-cryptenroll --fido2-with-client-pin=false)
 (! systemd-cryptenroll --fido2-with-user-presence=f "$IMAGE" /tmp/foo)
