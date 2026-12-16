@@ -1385,10 +1385,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
     Benefit: nspawn --ephemeral would start working nicely with the journal.
   - assign MESSAGE_ID to log messages about failed services
   - check if loop in decompress_blob_xz() is necessary
-  - log pidfid as another field, i.e. _PIDFDID=
-  - beef up ClientContext logic to store pidfd_id of peer, to validate
-    we really use the right cache entry
-  - log client's pidfd id as a new automatic field _PIDFDID= or so.
   - split up ClientContext cache in two: one cache keyed by pid/pidfdid
     with process information, and another one keyed by cgroup path/cgroupid with
     cgroup information. This way if a service consisting of many logging
