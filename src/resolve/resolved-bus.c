@@ -2061,7 +2061,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
 
         /* Attach the service to the manager. This also creates the resource records, to refuse e.g. an
          * instance name that becomes too long when rendered. */
-        r = dnssd_registered_service_add(m, service);
+        r = dnssd_registered_service_add(m, service, /* replace= */ false);
         if (r == -EEXIST)
                 return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", service->id);
         if (r == -E2BIG)
