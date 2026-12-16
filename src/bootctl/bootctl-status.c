@@ -754,6 +754,13 @@ int verb_list(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 return 0;
         }
 
+        /* If the boot loader didn't tell us which entries it found, we cannot say which entries are new
+         * or gone, hence say so, instead of marking all of them as not reported. (Other errors were
+         * already logged about by boot_config_load_and_select().) */
+        if (config.loader_entries_state == -ENOENT)
+                log_warning("Boot loader did not report the entries it found (EFI variable LoaderEntries is not set), "
+                            "not showing which entries are new.");
+
         pager_open(arg_pager_flags);
         return show_boot_entries(&config, arg_json_format_flags);
 }
