@@ -120,6 +120,11 @@ static inline int getpeerpidfd(int fd) {
         return getpeerpidfd_full(fd, /* flags= */ 0);
 }
 int getpeerpidref(int fd, PidRef *ret);
+int getpeerpidref_full(int fd, PidRef *ret, struct ucred *ret_ucred);
+
+/* Takes SCM_PIDFD out of the message on success. Returns a PID-only reference if control data was
+ * truncated. The credentials are borrowed from the control buffer. */
+int pidref_set_msghdr(PidRef *pidref, struct msghdr *mh, const struct ucred **ret_ucred);
 
 ssize_t send_one_fd_iov_sa(
                 int transport_fd,

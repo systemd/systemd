@@ -761,12 +761,16 @@ TEST(bind_unix_path) {
 
 TEST(getpeerpidref) {
         _cleanup_close_pair_ int fd[2] = EBADF_PAIR;
+        struct ucred ucred;
 
         ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, fd));
 
         _cleanup_(pidref_done) PidRef pidref0 = PIDREF_NULL, pidref1 = PIDREF_NULL, pidref_self = PIDREF_NULL, pidref_pid1 = PIDREF_NULL;
         ASSERT_OK(getpeerpidref(fd[0], &pidref0));
-        ASSERT_OK(getpeerpidref(fd[1], &pidref1));
+        ASSERT_OK(getpeerpidref_full(fd[1], &pidref1, &ucred));
+        ASSERT_EQ(ucred.pid, getpid_cached());
+        ASSERT_EQ(ucred.uid, geteuid());
+        ASSERT_EQ(ucred.gid, getegid());
 
         ASSERT_OK(pidref_set_self(&pidref_self));
         ASSERT_OK(pidref_set_pid(&pidref_pid1, 1));
@@ -778,6 +782,61 @@ TEST(getpeerpidref) {
         ASSERT_TRUE(!pidref_equal(&pidref_self, &pidref_pid1));
         ASSERT_TRUE(!pidref_equal(&pidref1, &pidref_pid1));
         ASSERT_TRUE(!pidref_equal(&pidref0, &pidref_pid1));
+}
+
+TEST(pidref_set_msghdr) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(sizeof(int))) control;
+        char byte;
+        struct iovec iov = IOVEC_MAKE(&byte, sizeof(byte));
+        struct msghdr mh = {
+                .msg_iov = &iov,
+                .msg_iovlen = 1,
+                .msg_control = &control,
+                .msg_controllen = sizeof(control),
+        };
+        const struct ucred *ucred;
+        int r;
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair));
+        ASSERT_OK(setsockopt_int(pair[0], SOL_SOCKET, SO_PASSCRED, /* value= */ true));
+        r = setsockopt_int(pair[0], SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                ASSERT_OK(r);
+
+        ASSERT_OK_EQ_ERRNO(write(pair[1], "x", 1), 1);
+        ASSERT_OK_EQ(recvmsg_safe(pair[0], &mh, /* flags= */ 0), 1);
+        int *pidfd = CMSG_FIND_DATA(&mh, SOL_SOCKET, SCM_PIDFD, int);
+        int original = pidfd ? *pidfd : -EBADF;
+        ASSERT_OK(pidref_set_msghdr(&sender, &mh, &ucred));
+        cmsg_close_all(&mh);
+        ASSERT_EQ(ucred->pid, getpid_cached());
+        ASSERT_EQ(sender.pid, ucred->pid);
+        ASSERT_OK_POSITIVE(pidref_verify(&sender));
+        if (pidfd) {
+                ASSERT_EQ(sender.fd, original);
+                ASSERT_LT(*pidfd, 0);
+                pidref_done(&sender);
+
+                /* A stale sender's PID may now name a live process. Don't open a pidfd for it. */
+                *pidfd = -EINVAL;
+                ASSERT_OK(pidref_set_msghdr(&sender, &mh, /* ret_ucred= */ NULL));
+                ASSERT_EQ(sender.pid, ucred->pid);
+                ASSERT_LT(sender.fd, 0);
+                pidref_done(&sender);
+
+                /* Leave room for the credentials but not the pidfd. The sender is still alive, so
+                 * opening a new pidfd by PID would succeed. */
+                mh.msg_controllen = CMSG_SPACE(sizeof(struct ucred));
+                ASSERT_OK_EQ_ERRNO(write(pair[1], "x", 1), 1);
+                ASSERT_OK_EQ_ERRNO(recvmsg(pair[0], &mh, MSG_CMSG_CLOEXEC), 1);
+                ASSERT_TRUE(FLAGS_SET(mh.msg_flags, MSG_CTRUNC));
+                ASSERT_OK(pidref_set_msghdr(&sender, &mh, &ucred));
+                ASSERT_EQ(ucred->pid, getpid_cached());
+                ASSERT_EQ(sender.pid, ucred->pid);
+                ASSERT_LT(sender.fd, 0);
+        }
 }
 
 typedef struct SocketpairThread {
