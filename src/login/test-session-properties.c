@@ -238,6 +238,41 @@ TEST(take_device) {
         ASSERT_OK(bus_call_method(bus, &session, "ReleaseControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, /* types= */ NULL));
 }
 
+/* Tests org.freedesktop.logind.Session TakeControl with force=true: the new controller must be tracked,
+ * so that control is released again once it disconnects. */
+TEST(take_control_force) {
+        _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus_a = NULL, *bus_b = NULL, *bus_c = NULL;
+        usec_t deadline;
+        int r;
+
+        ASSERT_OK(sd_bus_open_system(&bus_a));
+        ASSERT_OK(bus_call_method(bus_a, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", true));
+
+        /* A second client may not take control without force ... */
+        ASSERT_OK(sd_bus_open_system(&bus_b));
+        ASSERT_ERROR(bus_call_method(bus_b, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", false), EBUSY);
+
+        /* ... but may with it */
+        ASSERT_OK(bus_call_method(bus_b, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", true));
+
+        /* Once the new controller disconnects, control must be released again */
+        bus_b = sd_bus_flush_close_unref(bus_b);
+
+        ASSERT_OK(sd_bus_open_system(&bus_c));
+        deadline = usec_add(now(CLOCK_MONOTONIC), 30 * USEC_PER_SEC);
+        for (;;) {
+                r = bus_call_method(bus_c, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", false);
+                if (r != -EBUSY)
+                        break;
+
+                ASSERT_LT(now(CLOCK_MONOTONIC), deadline);
+                (void) usleep_safe(100 * USEC_PER_MSEC);
+        }
+        ASSERT_OK(r);
+
+        ASSERT_OK(bus_call_method(bus_c, &session, "ReleaseControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, /* types= */ NULL));
+}
+
 static int intro(void) {
         if (saved_argc <= 1)
                 return EXIT_FAILURE;
