@@ -81,6 +81,7 @@ static SD_VARLINK_DEFINE_ERROR(TPMInDictionaryLockout);
 static SD_VARLINK_DEFINE_ERROR(UnexpectedPCRState);
 static SD_VARLINK_DEFINE_ERROR(PCRsKeptChanging);
 static SD_VARLINK_DEFINE_ERROR(NVIndexUnusable);
+static SD_VARLINK_DEFINE_ERROR(NoMatchingPCRSignature);
 
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Credentials,
@@ -117,4 +118,6 @@ SD_VARLINK_DEFINE_INTERFACE(
                 SD_VARLINK_SYMBOL_COMMENT("PCR values kept changing while unsealing the TPM2 secret, something on this system extends a PCR continuously."),
                 &vl_error_PCRsKeptChanging,
                 SD_VARLINK_SYMBOL_COMMENT("The NV index referenced by the key is missing, unwritten, or unusable, it could be for another system."),
-                &vl_error_NVIndexUnusable);
+                &vl_error_NVIndexUnusable,
+                SD_VARLINK_SYMBOL_COMMENT("No signature for current PCR policy in TPM2 signature JSON, credential does not apply to current boot state."),
+                &vl_error_NoMatchingPCRSignature);
