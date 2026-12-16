@@ -1015,6 +1015,95 @@ testcase_norbind() {
     rm -fr "$root" /tmp/binddir/
 }
 
+testcase_pivot_root() {
+    local root out
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.pivot-root.XXX)"
+    create_dummy_container "$root"
+    create_dummy_container "$root/sub"
+    touch "$root/outer-marker" "$root/sub/inner-marker"
+    mkdir -p "$root/sub/oldroot" "$root/sub/old"
+
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub:/oldroot \
+                   bash -xec 'test -e /inner-marker; test -e /oldroot/outer-marker'
+
+    # Symlinks in the paths must be resolved within the container tree, and never escape it
+    ln -s / "$root/escape"
+    ln -s / "$root/sub/oldlink"
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub:/oldlink/old \
+                   bash -xec 'test -e /inner-marker; test -e /old/outer-marker'
+
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/nonexistent true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/nonexistent" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/nonexistent true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to resolve '/nonexistent' below '/sub'" "$out"
+    # Both must be directories
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/outer-marker true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/outer-marker" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/inner-marker true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to resolve '/inner-marker' below '/sub'" "$out"
+    # The old root must not be the new root itself
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/ true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "resolves to the new root directory" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/oldlink true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "resolves to the new root directory" "$out"
+    # A failed pivot must not leave the temporary mount point behind
+    (! ls -d /tmp/nspawn-pivot-* 2>/dev/null)
+
+    # The /usr/ check in non-boot mode must look at the new root too
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub/oldroot true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Directory .*/sub/oldroot doesn't look like it has an OS tree" "$out"
+
+    # The OS tree check in --boot mode must look at the new root within the container tree too
+    mkdir -p "$root/noos/usr"
+    ln -s "$root/sub" "$root/hostlink"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/noos --boot 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "os-release file is missing" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/hostlink --boot 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/hostlink" "$out"
+
+    rm -fr "$root"
+}
+
 rootidmap_cleanup() {
     local dir="${1:?}"
 
