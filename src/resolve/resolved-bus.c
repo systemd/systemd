@@ -1937,7 +1937,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service port must not be zero.");
 
         s = hashmap_get(m->dnssd_registered_services, id);
-        if (s)
+        if (s && !dnssd_registered_service_is_mask(s))
                 return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", id);
 
         service->id = strdup(id);
@@ -2115,7 +2115,7 @@ static int call_dnssd_method(Manager *m, sd_bus_message *message, sd_bus_message
                 return r;
 
         s = hashmap_get(m->dnssd_registered_services, name);
-        if (!s)
+        if (!s || dnssd_registered_service_is_mask(s))
                 return sd_bus_error_setf(error, BUS_ERROR_NO_SUCH_DNSSD_SERVICE, "DNS-SD service '%s' not known", name);
 
         return handler(message, s, error);
