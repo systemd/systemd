@@ -456,8 +456,9 @@ node /org/freedesktop/resolve1 {
 
       <para>The lifetime of a service registered via this method is bound to the D-Bus connection of the
       client that registered it: when the client disconnects from the bus the service is automatically
-      unregistered and goodbye packets are sent out, as if <function>UnregisterService()</function> had been
-      called. Clients hence must keep their bus connection open for as long as the service shall remain
+      unregistered and goodbye packets are sent out. Unlike <function>UnregisterService()</function>, this
+      does not mask a service loaded from a <filename>*.dnssd</filename> file with the same identifier, see
+      below. Clients hence must keep their bus connection open for as long as the service shall remain
       registered. The registration also does not survive <filename>systemd-resolved</filename> losing its
       own bus connection, in which case tracking clients is not possible anymore and all services registered
       via this method are unregistered. To register a DNS-SD service independently of a client's lifetime,
@@ -474,6 +475,10 @@ node /org/freedesktop/resolve1 {
       the <literal>org.freedesktop.resolve1.register-service</literal> action. Note that prior to version
       264, any client running as the same user as the one that registered the service could unregister it
       without authentication.</para>
+
+      <para>A service loaded from a <filename>*.dnssd</filename> file may be unregistered too. It is then not
+      loaded again when the configuration is reloaded, but only when <filename>systemd-resolved</filename>
+      is restarted. Note that prior to version 264, it was loaded again on reload.</para>
 
       <para>The <function>GetDelegate()</function> method returns the D-Bus object path for the specified DNS
       delegate ID.</para>
