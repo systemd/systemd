@@ -6422,7 +6422,7 @@ static int run(int argc, char *argv[]) {
 
         if (!FLAGS_SET(arg_settings_mask, SETTING_RESTRICT_ADDRESS_FAMILIES) && !arg_restrict_address_families)
                 log_notice("Note: in a future version of systemd-nspawn the default set of permitted socket address"
-                           " families will be restricted to AF_INET, AF_INET6 and AF_UNIX."
+                           " families will be restricted to AF_INET, AF_INET6, AF_UNIX, AF_NETLINK, and AF_PACKET."
                            " Use --restrict-address-families= to configure the set of permitted socket address"
                            " families, or set RestrictAddressFamilies= in a .nspawn file.");
 
