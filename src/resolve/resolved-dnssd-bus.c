@@ -40,6 +40,21 @@ int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
 
+int bus_dnssd_send_conflicted(DnssdRegisteredService *s) {
+        Manager *m = ASSERT_PTR(ASSERT_PTR(s)->manager);
+        int r;
+
+        if (sd_bus_is_ready(m->bus) <= 0)
+                return 0;
+
+        _cleanup_free_ char *path = NULL;
+        r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
+        if (r < 0)
+                return r;
+
+        return sd_bus_emit_signal(m->bus, path, "org.freedesktop.resolve1.DnssdService", "Conflicted", /* types= */ NULL);
+}
+
 static int dnssd_object_find(sd_bus *bus, const char *path, const char *interface, void *userdata, void **found, sd_bus_error *error) {
         _cleanup_free_ char *name = NULL;
         Manager *m = ASSERT_PTR(userdata);
