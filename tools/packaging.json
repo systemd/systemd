@@ -1,32 +1,32 @@
 {
   "arch": {
-    "url": "https://gitlab.archlinux.org/archlinux/packaging/packages/systemd.git",
-    "branch": "main",
+    "repository": "https://gitlab.archlinux.org/archlinux/packaging/packages/systemd.git",
+    "ref": "main",
     "commit": "1a366822100fc46edec7308b8cb2424fde7f037f"
   },
   "debian": {
-    "url": "https://github.com/systemd/systemd-deb.git",
-    "branch": "deb/main",
+    "repository": "https://github.com/systemd/systemd-deb.git",
+    "ref": "deb/main",
     "commit": "23cf74c5cde1e6c8b17b2157c7660a6a97c7a092"
   },
   "fedora": {
-    "url": "https://src.fedoraproject.org/rpms/systemd.git",
-    "branch": "rawhide",
+    "repository": "https://src.fedoraproject.org/rpms/systemd.git",
+    "ref": "rawhide",
     "commit": "aade3c75e7bee53da9954ad78f5cdc9dd2159b45"
   },
   "hyperscale": {
-    "url": "https://gitlab.com/CentOS/Hyperscale/rpms/systemd.git",
-    "branch": "c10s-sig-hyperscale",
+    "repository": "https://gitlab.com/CentOS/Hyperscale/rpms/systemd.git",
+    "ref": "c10s-sig-hyperscale",
     "commit": "417b671b173ea6271c00a3c605215b5f68795a3a"
   },
   "nura": {
-    "url": "https://gitlab.nura.eco/nura/pmaports",
-    "branch": "main",
+    "repository": "https://gitlab.nura.eco/nura/pmaports",
+    "ref": "main",
     "commit": "9758632276a494f2d0fab5d49a8f2c8dd7351d0b"
   },
   "opensuse": {
-    "url": "https://github.com/bmwiedemann/openSUSE",
-    "branch": "master",
+    "repository": "https://github.com/bmwiedemann/openSUSE",
+    "ref": "master",
     "commit": "60fbc2d95581a933f9dcdfdb8d7e27d2a7d13e35"
   }
 }
