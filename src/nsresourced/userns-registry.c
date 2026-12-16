@@ -44,7 +44,7 @@ int userns_registry_open_fd(void) {
         return fd;
 }
 
-int userns_registry_lock(int dir_fd) {
+_no_context_analysis_ int userns_registry_lock(int dir_fd) {
         _cleanup_close_ int registry_fd = -EBADF, lock_fd = -EBADF;
 
         if (dir_fd < 0) {
@@ -60,6 +60,12 @@ int userns_registry_lock(int dir_fd) {
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
         return TAKE_FD(lock_fd);
+}
+
+_no_context_analysis_ void userns_registry_unlockp(int *lock_fd) {
+        assert(lock_fd);
+
+        *lock_fd = safe_close(*lock_fd);
 }
 
 void delegated_userns_info_done(DelegatedUserNamespaceInfo *info) {
