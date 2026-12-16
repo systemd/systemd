@@ -980,6 +980,71 @@ int getpeerpidref(int fd, PidRef *ret) {
         return pidref_set_pidfd_consume(ret, pidfd);
 }
 
+static PidRef pidref_from_ucred(const struct ucred *ucred, int pidfd) {
+        assert(ucred);
+        assert(pid_is_valid(ucred->pid));
+
+        /* Use the PID from the credentials: we can't retrieve it from the pidfd after the process
+         * has been reaped. Only open a pidfd ourselves if the socket didn't supply one. */
+        if (pidfd == -EBADF || ERRNO_IS_NEG_NOT_SUPPORTED(pidfd)) {
+                PidRef p;
+                int r = pidref_set_pid(&p, ucred->pid);
+                if (r >= 0)
+                        return p;
+
+                pidfd = r;
+        }
+
+        if (pidfd < 0) {
+                /* In particular, older kernels report -EINVAL instead of passing a stale pidfd.
+                 * Don't resolve the PID again: it may already have been recycled. */
+                log_debug_errno(pidfd, "No pidfd for PID " PID_FMT ", keeping only the credentials: %m", ucred->pid);
+                return PIDREF_MAKE_FROM_PID(ucred->pid);
+        }
+
+        return (PidRef) { .pid = ucred->pid, .fd = pidfd };
+}
+
+int getpeerpidref_full(int fd, PidRef *ret, struct ucred *ret_ucred) {
+        int r;
+
+        assert(fd >= 0);
+        assert(ret);
+
+        if (!ret_ucred)
+                return getpeerpidref(fd, ret);
+
+        r = getpeercred(fd, ret_ucred);
+        if (r < 0)
+                return r;
+
+        *ret = pidref_from_ucred(ret_ucred, getpeerpidfd(fd));
+        return 0;
+}
+
+int pidref_set_msghdr(PidRef *pidref, struct msghdr *mh, const struct ucred **ret_ucred) {
+        assert(pidref);
+        assert(mh);
+
+        const struct ucred *ucred = CMSG_FIND_DATA(mh, SOL_SOCKET, SCM_CREDENTIALS, struct ucred);
+        if (!ucred || !pid_is_valid(ucred->pid))
+                return -ENODATA;
+
+        int *pidfd = CMSG_FIND_DATA(mh, SOL_SOCKET, SCM_PIDFD, int);
+        if (FLAGS_SET(mh->msg_flags, MSG_CTRUNC)) {
+                /* SCM_PIDFD may have been truncated after SCM_RIGHTS. Don't open a new pidfd
+                 * by PID, as the sender's PID may already have been recycled. */
+                if (pidfd)
+                        safe_close(TAKE_FD(*pidfd));
+                *pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
+        } else
+                *pidref = pidref_from_ucred(ucred, pidfd ? TAKE_FD(*pidfd) : -EBADF);
+
+        if (ret_ucred)
+                *ret_ucred = ucred;
+        return 0;
+}
+
 ssize_t send_one_fd_iov_sa(
                 int transport_fd,
                 int fd,
