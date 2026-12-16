@@ -217,6 +217,18 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>_PIDFDID=</varname></term>
+        <listitem>
+          <para>The 64-bit inode ID of the PID file descriptor of the process the journal entry originates
+          from, formatted as a decimal number. Unlike <varname>_PID=</varname>, this identifies the process
+          uniquely within the current boot, even if its PID is reused. Only included when available. See
+          <citerefentry><refentrytitle>sd_pidfd_get_inode_id</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>_COMM=</varname></term>
         <term><varname>_EXE=</varname></term>
         <term><varname>_CMDLINE=</varname></term>
@@ -582,6 +594,16 @@
           <para>PID of the program that this message pertains to.</para>
 
           <xi:include href="version-info.xml" xpointer="v205"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>OBJECT_PIDFDID=</varname></term>
+        <listitem>
+          <para>Like <varname>_PIDFDID=</varname>, but for the process identified by
+          <varname>OBJECT_PID=</varname> rather than the process which logged the message.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
       </varlistentry>
 
