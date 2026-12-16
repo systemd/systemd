@@ -2044,21 +2044,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r < 0)
                 return r;
 
-        if (!service->txt_data_items) {
-                _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
-
-                txt_data = new0(DnssdTxtData, 1);
-                if (!txt_data)
-                        return log_oom();
-
-                r = dns_txt_item_new_empty(&txt_data->txts);
-                if (r < 0)
-                        return r;
-
-                LIST_PREPEND(items, service->txt_data_items, txt_data);
-                txt_data = NULL;
-        }
-
         r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", service->id, &path);
         if (r < 0)
                 return r;
@@ -2074,23 +2059,19 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r == 0)
                 return 1; /* Polkit will call us back */
 
-        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+        /* Attach the service to the manager. This also creates the resource records, to refuse e.g. an
+         * instance name that becomes too long when rendered. */
+        r = dnssd_registered_service_add(m, service);
+        if (r == -EEXIST)
+                return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", service->id);
+        if (r == -E2BIG)
                 return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
                                          "Too many DNS-SD services (maximum is %u).", dnssd_services_max());
-
-        service->manager = m;
-
-        /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
-         * rendered. */
-        r = dnssd_update_rrs(service);
+        if (r == -ENOMEM)
+                return r;
         if (r < 0)
                 return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
                                                service->id);
-
-        /* Then, attach the service to the manager. */
-        r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
-        if (r < 0)
-                return r;
 
         /* Then, attach the bus track to the service. As dnssd_registered_service_on_bus_track() requires
          * service->manager is set, this must be done after attaching to the manager in the above. */
