@@ -1084,6 +1084,11 @@ static void manager_write_to_journal(
                 iovec[n++] = IOVEC_MAKE_STRING(k);                      \
         }
 
+static bool pidfd_id_is_valid(uint64_t id) {
+        /* client_context_get_internal() acquires the inode ID before looking up the context. */
+        return id > 0;
+}
+
 static void manager_dispatch_message_real(
                 Manager *m,
                 struct iovec *iovec, size_t n, size_t mm,
@@ -1115,6 +1120,7 @@ static void manager_dispatch_message_real(
 
         if (c) {
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->pidref.pid, pid_t, pid_is_valid, PID_FMT, "_PID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->pidref.fd_id, uint64_t, pidfd_id_is_valid, "%" PRIu64, "_PIDFDID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->uid, uid_t, uid_is_valid, UID_FMT, "_UID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, c->gid, gid_t, gid_is_valid, GID_FMT, "_GID");
 
@@ -1151,6 +1157,7 @@ static void manager_dispatch_message_real(
 
         if (object) {
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->pidref.pid, pid_t, pid_is_valid, PID_FMT, "OBJECT_PID");
+                IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->pidref.fd_id, uint64_t, pidfd_id_is_valid, "%" PRIu64, "OBJECT_PIDFDID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->uid, uid_t, uid_is_valid, UID_FMT, "OBJECT_UID");
                 IOVEC_ADD_NUMERIC_FIELD(iovec, n, object->gid, gid_t, gid_is_valid, GID_FMT, "OBJECT_GID");
 
