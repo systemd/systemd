@@ -28,11 +28,14 @@ DIR="/run/systemd/journal.$NS"
 WRITER=(socat "UNIX-CONNECT:$DIR/socket,socktype=2!!UNIX-CONNECT:$DIR/dev-log,socktype=2"
               "EXEC:bash -eu -s $NS,nofork,fdin=3,fdout=4")
 "${ENTER[@]}" systemd-cat --namespace="$NS" "${WRITER[@]}" <<'BASH'
+socket="UNIX-SENDTO:/run/systemd/journal.$1/socket"
+journal=(journalctl --namespace="$1" -q -o cat --output-fields=_PIDFDID _PID=1234)
 for name in old-writer new-writer; do
     echo 1233 >/proc/sys/kernel/ns_last_pid
     (
         [[ $BASHPID == 1234 ]]
         printf '%s' "$name" >/proc/self/comm
+        id=
         if [[ $name == old-writer ]]; then
             # Pin this writer's context and leave an unfinished line on the shared stream.
             printf 'first\npartial'
@@ -43,7 +46,26 @@ for name in old-writer new-writer; do
             printf '<14>pid-reuse: syslog' >&4
             journalctl --namespace="$1" --sync
             printf 'second\n'
+
+            id=$("${journal[@]}" MESSAGE=native)
+            if [[ -n $id ]]; then
+                # Neither the previous owner's ID nor a malformed ID may select the new owner.
+                old=$("${journal[@]}" MESSAGE=first)
+                for wrong in "$old" invalid; do
+                    socat -u - "$socket" <<EOF
+OBJECT_PIDFDID=$wrong
+OBJECT_PID=1234
+MESSAGE=wrong-object
+EOF
+                done
+            fi
         fi
+
+        # Log about the first writer by PID alone, and the second with its pidfd ID if available.
+        socat -u - "$socket" <<EOF
+OBJECT_PID=1234
+${id:+OBJECT_PIDFDID=$id}
+EOF
 
         # Keep the writer alive until journald has read its comm. Don't let bash exec journalctl.
         journalctl --namespace="$1" --sync
@@ -82,3 +104,23 @@ $QUEUED_PID - syslog queued-syslog -
 1234 new-writer stdout second -
 1234 new-writer syslog syslog -
 EOF
+
+# The service manager sets LISTEN_PIDFDID for a process receiving fds if the kernel supports pidfd IDs.
+# shellcheck disable=SC2016
+PROBE=$(systemd-run -qP -p OpenFile=/dev/null --expand-environment=no bash -c 'echo "${LISTEN_PIDFDID:-}"')
+JOURNAL=("${ENTER[@]}" journalctl --namespace="$NS" -q)
+OLD_ID=$("${JOURNAL[@]}" -o cat --output-fields=OBJECT_PIDFDID OBJECT_COMM=old-writer)
+NEW_ID=$("${JOURNAL[@]}" -o cat --output-fields=OBJECT_PIDFDID OBJECT_COMM=new-writer)
+if [[ -n $PROBE ]]; then
+    [[ $OLD_ID =~ ^[1-9][0-9]*$ && $NEW_ID =~ ^[1-9][0-9]*$ && $OLD_ID != "$NEW_ID" ]]
+    "${JOURNAL[@]}" -o json _PID=1234 _COMM=old-writer _COMM=new-writer |
+        jq -es --arg old "$OLD_ID" --arg new "$NEW_ID" '
+            length == 5 and all(.[]; ._PIDFDID == (if ._COMM == "old-writer" then $old else $new end))'
+    "${JOURNAL[@]}" -o json MESSAGE=wrong-object |
+        jq -es --arg old "$OLD_ID" '
+            (map(.OBJECT_PIDFDID) | sort) == [$old, "invalid"] and
+            all(.[]; .OBJECT_PID == "1234" and .OBJECT_COMM == null and .OBJECT_UID == null)'
+else
+    [[ -z $OLD_ID && -z $NEW_ID ]]
+    [[ -z $("${JOURNAL[@]}" -o cat --output-fields=_PIDFDID _PID=1234) ]]
+fi

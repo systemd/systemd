@@ -152,10 +152,10 @@ typedef struct Manager {
 #define MANAGER_MACHINE_ID(s) ((s)->machine_id_field + STRLEN("_MACHINE_ID="))
 
 /* Extra fields for any log messages */
-#define N_IOVEC_META_FIELDS 24
+#define N_IOVEC_META_FIELDS 25
 
 /* Extra fields for log messages that contain OBJECT_PID= (i.e. log about another process) */
-#define N_IOVEC_OBJECT_FIELDS 18
+#define N_IOVEC_OBJECT_FIELDS 19
 
 /* Maximum number of fields we'll add in for driver (i.e. internal) messages */
 #define N_IOVEC_PAYLOAD_FIELDS 16
