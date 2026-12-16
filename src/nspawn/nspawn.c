@@ -259,6 +259,7 @@ static char **arg_bind_user_groups = NULL;
 static bool arg_suppress_sync = false;
 static Set *arg_restrict_address_families = NULL;
 static bool arg_restrict_address_families_is_allowlist = false;
+static bool arg_restrict_address_families_set = false;
 static char *arg_settings_filename = NULL;
 static Architecture arg_architecture = _ARCHITECTURE_INVALID;
 static ImagePolicy *arg_image_policy = NULL;
@@ -1143,6 +1144,7 @@ static int parse_argv(int argc, char *argv[]) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --restrict-address-families= argument: %s", opts.arg);
 
+                        arg_restrict_address_families_set = true;
                         arg_settings_mask |= SETTING_RESTRICT_ADDRESS_FAMILIES;
                         break;
 
@@ -5222,9 +5224,10 @@ static int merge_settings(Settings *settings, const char *path) {
                 arg_suppress_sync = settings->suppress_sync;
 
         if (!FLAGS_SET(arg_settings_mask, SETTING_RESTRICT_ADDRESS_FAMILIES) &&
-            (settings->restrict_address_families || settings->restrict_address_families_is_allowlist)) {
+            settings->restrict_address_families_set) {
                 set_free_and_replace(arg_restrict_address_families, settings->restrict_address_families);
                 arg_restrict_address_families_is_allowlist = settings->restrict_address_families_is_allowlist;
+                arg_restrict_address_families_set = true;
         }
 
         /* The following properties can only be set through the OCI settings logic, not from the command line, hence we
@@ -6333,7 +6336,7 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 goto finish;
 
-        if (!FLAGS_SET(arg_settings_mask, SETTING_RESTRICT_ADDRESS_FAMILIES) && !arg_restrict_address_families)
+        if (!arg_restrict_address_families_set)
                 log_notice("Note: in a future version of systemd-nspawn the default set of permitted socket address"
                            " families will be restricted to AF_INET, AF_INET6, AF_UNIX, AF_NETLINK, and AF_PACKET."
                            " Use --restrict-address-families= to configure the set of permitted socket address"
