@@ -391,6 +391,12 @@ CHANGES WITH 263 in spe:
           returns NXDOMAIN for names below a machine name (e.g. "bar.foo" for
           a machine "foo"); these are now resolved via regular DNS.
 
+        * In the release notes for systemd v262, we warned that the experimental
+          "systemd-sysupdated" D-Bus API will be removed in v263. However, the
+          replacement Varlink API was not finished in time for this release, so
+          the removal was postponed. The API remains in v263, but will still be
+          removed in some future release, possibly without further warning.
+
         Changes in the system and service manager:
 
         * The [Unit] section gained Tags=, a space-separated list of labels
