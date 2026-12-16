@@ -15,6 +15,7 @@
 #include "chase.h"
 #include "device-util.h"
 #include "devnum-util.h"
+#include "efivars.h"
 #include "env-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
@@ -562,6 +563,31 @@ int find_esp_and_warn_full(
         return 0;
 }
 
+static void xbootldr_warn_fstype(const char *node, const char *fstype) {
+        _cleanup_free_ char *info = NULL;
+
+        assert(node);
+
+        /* The Boot Loader Specification says that XBOOTLDR must use the same file system type as the ESP,
+         * i.e. VFAT. Thus systemd-boot effectively only supports VFAT, so it makes sense to emit a warning.
+         * But other file system types are commonly used with other boot loaders, so emit a notice. We want
+         * people to use bootctl everywhere where the BLS is followed more or less fully, so emit the message
+         * and continue. */
+
+        if (!fstype)
+                return (void) log_debug("%s: Unable to determine file system type of XBOOTLDR partition, ignoring.", node);
+        if (streq(fstype, "vfat"))
+                return;
+
+        (void) efi_get_variable_string(EFI_LOADER_VARIABLE_STR("LoaderInfo"), &info);
+        bool sd_boot = info && first_word(info, "systemd-boot");
+
+        log_full(sd_boot ? LOG_WARNING : LOG_NOTICE,
+                 "%s: XBOOTLDR partition is formatted as %s, but the Boot Loader Specification requires the same file system type as the ESP (vfat).%s",
+                 node, fstype,
+                 sd_boot ? " sd-boot will likely not be able to read it." : "");
+}
+
 static int verify_xbootldr_blkid(
                 dev_t devid,
                 VerifyESPFlags flags,
@@ -590,6 +616,8 @@ static int verify_xbootldr_blkid(
         if (!b)
                 return log_error_errno(errno_or_else(ENOMEM), "%s: Failed to create blkid probe: %m", node);
 
+        sym_blkid_probe_enable_superblocks(b, 1);
+        sym_blkid_probe_set_superblocks_flags(b, BLKID_SUBLKS_TYPE);
         sym_blkid_probe_enable_partitions(b, 1);
         sym_blkid_probe_set_partitions_flags(b, BLKID_PARTS_ENTRY_DETAILS);
 
@@ -623,6 +651,10 @@ static int verify_xbootldr_blkid(
                 r = blkid_probe_lookup_value_id128(b, "PART_ENTRY_UUID", &uuid);
                 if (r < 0)
                         return log_error_errno(r, "%s: Failed to probe PART_ENTRY_UUID: %m", node);
+
+                v = NULL;
+                (void) sym_blkid_probe_lookup_value(b, "TYPE", &v, /* len= */ NULL);
+                xbootldr_warn_fstype(node, v);
 
         } else if (streq(type, "dos")) {
 
@@ -695,6 +727,10 @@ static int verify_xbootldr_udev(
                 r = sd_id128_from_string(v, &uuid);
                 if (r < 0)
                         return log_device_error_errno(d, r, "Partition has invalid UUID ID_PART_ENTRY_TYPE=%s: %m", v);
+
+                v = NULL;
+                (void) sd_device_get_property_value(d, "ID_FS_TYPE", &v);
+                xbootldr_warn_fstype(node, v);
 
         } else if (streq(type, "dos")) {
 
