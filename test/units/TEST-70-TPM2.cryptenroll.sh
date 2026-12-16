@@ -17,7 +17,13 @@ at_exit() {
         losetup --detach "$VAR_LOOP" || :
     fi
 
-    rm -f "${IMAGE:-}" "${VL_IMAGE:-}" "${VAR_IMAGE:-}" /tmp/cryptenroll.out /tmp/password /etc/polkit-1/rules.d/cryptenroll-unpriv.rules
+    if [[ -e /etc/systemd/tpm2-pcr-public-key.pem.bak || -L /etc/systemd/tpm2-pcr-public-key.pem.bak ]]; then
+        mv -f /etc/systemd/tpm2-pcr-public-key.pem.bak /etc/systemd/tpm2-pcr-public-key.pem
+    elif [[ "${CREATED_TEST_PCR_PUBKEY:-0}" == "1" ]]; then
+        rm -f /etc/systemd/tpm2-pcr-public-key.pem
+    fi
+
+    rm -f "${IMAGE:-}" "${VL_IMAGE:-}" "${VAR_IMAGE:-}" /tmp/cryptenroll.out /tmp/password /tmp/test-pcr-priv.pem /etc/polkit-1/rules.d/cryptenroll-unpriv.rules
 
     # Ignore if polkit doesn't exist
     systemctl try-reload-or-restart polkit.service || :
@@ -93,6 +99,29 @@ PASSWORD=foo systemd-cryptenroll --tpm2-device=auto --tpm2-public-key= --tpm2-pu
 cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey_ref") | not)'
 systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
 
+# An empty --tpm2-public-key-pcrs= must disable auto-discovery of the PCR public key rather than sealing
+# against it with an empty PCR mask, and must not collide with an existing signed PCR 11 slot.
+if [[ -e /etc/systemd/tpm2-pcr-public-key.pem || -L /etc/systemd/tpm2-pcr-public-key.pem ]]; then
+    mv /etc/systemd/tpm2-pcr-public-key.pem /etc/systemd/tpm2-pcr-public-key.pem.bak
+fi
+CREATED_TEST_PCR_PUBKEY=1
+openssl genpkey -algorithm RSA -out /tmp/test-pcr-priv.pem -pkeyopt rsa_keygen_bits:2048
+openssl pkey -in /tmp/test-pcr-priv.pem -pubout -out /etc/systemd/tpm2-pcr-public-key.pem
+PASSWORD=foo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= "$IMAGE"
+cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
+    '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") and .tpm2_pubkey_pcrs == [11])'
+PASSWORD=foo cryptenroll_wipe_and_check --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= --tpm2-public-key-pcrs= "$IMAGE"
+cryptsetup luksDump --dump-json-metadata "$IMAGE" | jq -e \
+    '[.tokens[] | select(.type == "systemd-tpm2")] | length == 1 and (.[0] | has("tpm2_pubkey") | not) and (.[0] | has("tpm2_pubkey_pcrs") | not)'
+systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
+rm -f /tmp/test-pcr-priv.pem
+if [[ -e /etc/systemd/tpm2-pcr-public-key.pem.bak || -L /etc/systemd/tpm2-pcr-public-key.pem.bak ]]; then
+    mv -f /etc/systemd/tpm2-pcr-public-key.pem.bak /etc/systemd/tpm2-pcr-public-key.pem
+else
+    rm -f /etc/systemd/tpm2-pcr-public-key.pem
+fi
+CREATED_TEST_PCR_PUBKEY=0
+
 (! systemd-cryptenroll --fido2-with-client-pin=false)
 (! systemd-cryptenroll --fido2-with-user-presence=f "$IMAGE" /tmp/foo)
 (! systemd-cryptenroll --fido2-with-client-pin=1234 "$IMAGE")
@@ -108,6 +137,12 @@ systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
 (! systemd-cryptenroll --unlock-fido2-device=auto --unlock-key-file=/tmp/unlock "$IMAGE")
 (! systemd-cryptenroll --fido2-credential-algorithm=es512 "$IMAGE")
 (! systemd-cryptenroll --tpm2-public-key-pcrs=key "$IMAGE")
+(! systemd-cryptenroll --tpm2-device=auto --tpm2-public-key=/tmp/nonexistent.pem --tpm2-public-key-pcrs= "$IMAGE" 2>&1) |
+    grep "cannot be combined with an empty --tpm2-public-key-pcrs=" >/dev/null
+(! systemd-cryptenroll --tpm2-device=auto --tpm2-signature=/tmp/nonexistent.json --tpm2-public-key-pcrs= "$IMAGE" 2>&1) |
+    grep "cannot be combined with an empty --tpm2-public-key-pcrs=" >/dev/null
+(! systemd-cryptenroll --tpm2-device=auto --tpm2-public-key= --tpm2-signature=/tmp/nonexistent.json "$IMAGE" 2>&1) |
+    grep "cannot be combined with an empty --tpm2-public-key=" >/dev/null
 (! systemd-cryptenroll --tpm2-pcrs=key "$IMAGE")
 (! systemd-cryptenroll --tpm2-pcrs=44+8 "$IMAGE")
 (! systemd-cryptenroll --tpm2-pcrs=hello "$IMAGE")
