@@ -1229,9 +1229,9 @@ static int manager_setup_handoff_timestamp_fd(Manager *m) {
                 /* Make sure children never have to block */
                 (void) fd_increase_rxbuf(m->handoff_timestamp_fds[0], MANAGER_SOCKET_RCVBUF_SIZE);
 
-                r = setsockopt_int(m->handoff_timestamp_fds[0], SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+                r = socket_enable_passcred_passpidfd(m->handoff_timestamp_fds[0]);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to enable SO_PASSCRED on handoff timestamp socket: %m");
+                        return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on handoff timestamp socket: %m");
 
                 r = setsockopt_int(m->handoff_timestamp_fds[0], SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
                 if (r < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
@@ -5251,7 +5251,7 @@ static int manager_dispatch_user_lookup_fd(sd_event_source *source, int fd, uint
 static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd, uint32_t revents, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
         usec_t ts[2] = {};
-        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred))) control;
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(sizeof(int))) control;
         struct msghdr msghdr = {
                 .msg_iov = &IOVEC_MAKE(ts, sizeof(ts)),
                 .msg_iovlen = 1,
@@ -5259,6 +5259,7 @@ static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd
                 .msg_controllen = sizeof(control),
         };
         ssize_t n;
+        int r;
 
         assert(source);
 
@@ -5276,6 +5277,12 @@ static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd
         if (n < 0)
                 return log_error_errno(n, "Failed to receive handoff timestamp message: %m");
 
+        /* On success this takes the pidfd out of the message (if there is one), hence do this before
+         * cmsg_close_all(), which then closes any remaining fds (we turned off SO_PASSRIGHTS, but that's
+         * not supported on older kernels). */
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        r = cmsg_get_pidref(&msghdr, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL);
+
         cmsg_close_all(&msghdr);
 
         if (n != sizeof(ts)) {
@@ -5283,22 +5290,26 @@ static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd
                 return 0;
         }
 
-        struct ucred *ucred = CMSG_FIND_DATA(&msghdr, SOL_SOCKET, SCM_CREDENTIALS, struct ucred);
-        if (!ucred || !pid_is_valid(ucred->pid)) {
-                log_warning("Received handoff timestamp message without valid credentials. Ignoring.");
+        if (r == -ENODATA) {
+                log_warning_errno(r, "Received handoff timestamp message without valid credentials. Ignoring.");
+                return 0;
+        }
+        if (r < 0) {
+                log_full_errno(r == -ESRCH ? LOG_DEBUG : LOG_WARNING, r,
+                               "Failed to acquire pidfd of handoff timestamp sender, ignoring message: %m");
                 return 0;
         }
 
-        log_debug("Got handoff timestamp event for PID " PID_FMT ".", ucred->pid);
+        log_debug("Got handoff timestamp event for PID " PID_FMT ".", pidref.pid);
 
         _cleanup_free_ Unit **units = NULL;
-        int n_units = manager_get_units_for_pidref(m, &PIDREF_MAKE_FROM_PID(ucred->pid), &units);
+        int n_units = manager_get_units_for_pidref(m, &pidref, &units);
         if (n_units < 0) {
-                log_warning_errno(n_units, "Unable to determine units for PID " PID_FMT ", ignoring: %m", ucred->pid);
+                log_warning_errno(n_units, "Unable to determine units for PID " PID_FMT ", ignoring: %m", pidref.pid);
                 return 0;
         }
         if (n_units == 0) {
-                log_debug("Got handoff timestamp for process " PID_FMT " we are not interested in, ignoring.", ucred->pid);
+                log_debug("Got handoff timestamp for process " PID_FMT " we are not interested in, ignoring.", pidref.pid);
                 return 0;
         }
 
@@ -5311,7 +5322,7 @@ static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd
                 if (!UNIT_VTABLE(*u)->notify_handoff_timestamp)
                         continue;
 
-                UNIT_VTABLE(*u)->notify_handoff_timestamp(*u, ucred, &dt);
+                UNIT_VTABLE(*u)->notify_handoff_timestamp(*u, &pidref, &dt);
         }
 
         return 0;
