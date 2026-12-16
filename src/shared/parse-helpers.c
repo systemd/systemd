@@ -88,7 +88,8 @@ int path_simplify_and_warn(
 }
 
 int parse_address_families(const char *rvalue, Set **families, bool *is_allowlist) {
-        bool invert = false;
+        _cleanup_set_free_ Set *s = NULL;
+        bool allowlist, invert = false;
         int r;
 
         assert(rvalue);
@@ -112,20 +113,23 @@ int parse_address_families(const char *rvalue, Set **families, bool *is_allowlis
                 rvalue++;
         }
 
-        if (!*families) {
-                *families = set_new(/* hash_ops= */ NULL);
-                if (!*families)
-                        return -ENOMEM;
-
-                *is_allowlist = !invert;
+        /* Work on a copy, so that the passed set is left untouched on failure. */
+        if (*families) {
+                s = set_copy(*families);
+                allowlist = *is_allowlist;
+        } else {
+                s = set_new(/* hash_ops= */ NULL);
+                allowlist = !invert;
         }
+        if (!s)
+                return -ENOMEM;
 
         for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL;
 
                 r = extract_first_word(&p, &word, /* separators= */ WHITESPACE ",", EXTRACT_UNQUOTE);
                 if (r == 0)
-                        return 0;
+                        break;
                 if (r < 0)
                         return r;
 
@@ -135,13 +139,17 @@ int parse_address_families(const char *rvalue, Set **families, bool *is_allowlis
 
                 /* If we previously wanted to forbid an address family and now we want to allow it, then
                  * just remove it from the list. */
-                if (invert != *is_allowlist) {
-                        r = set_put(*families, INT_TO_PTR(af));
+                if (invert != allowlist) {
+                        r = set_put(s, INT_TO_PTR(af));
                         if (r < 0)
                                 return r;
                 } else
-                        set_remove(*families, INT_TO_PTR(af));
+                        set_remove(s, INT_TO_PTR(af));
         }
+
+        set_free_and_replace(*families, s);
+        *is_allowlist = allowlist;
+        return 0;
 }
 
 static int parse_af_token(

@@ -3641,12 +3641,10 @@ int config_parse_address_families(
         assert(rvalue);
 
         r = parse_address_families(rvalue, &c->address_families, &is_allowlist);
-        /* Copy back unconditionally: parse_address_families() may have partially populated
-         * c->address_families before failing, so keep is_allowlist in sync with that state. */
-        c->address_families_allow_list = is_allowlist;
         if (r < 0)
                 return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
 
+        c->address_families_allow_list = is_allowlist;
         return 0;
 }
 #endif
