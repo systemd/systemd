@@ -1843,6 +1843,8 @@ int boot_config_augment_from_loader(
         /* Let's add the entries discovered by the boot loader to the end of our list, unless they are
          * already included there. */
 
+        config->loader_entries_reported = true;
+
         STRV_FOREACH(i, found_by_loader) {
                 BootEntry *existing;
                 _cleanup_free_ char *c = NULL, *t = NULL, *p = NULL;
@@ -2319,7 +2321,7 @@ int show_boot_entries(const BootConfig *config, sd_json_format_flags_t json_form
                                         config->entries + n,
                                         /* show_as_default= */  n == (size_t) config->default_entry,
                                         /* show_as_selected= */ n == (size_t) config->selected_entry,
-                                        /* show_reported= */  true);
+                                        /* show_reported= */ config->loader_entries_reported);
                         if (r < 0)
                                 return r;
 
