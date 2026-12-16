@@ -196,6 +196,7 @@ typedef struct Settings {
         int suppress_sync;
         Set *restrict_address_families;
         bool restrict_address_families_is_allowlist;
+        bool restrict_address_families_set;
         MachineCredentialContext credentials;
         char **load_credentials; /* pairs of credential ID and source */
 

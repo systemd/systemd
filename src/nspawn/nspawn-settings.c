@@ -1071,6 +1071,7 @@ int config_parse_restrict_address_families(
         if (r < 0)
                 return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
 
+        settings->restrict_address_families_set = true;
         return 0;
 }
 
