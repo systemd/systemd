@@ -102,6 +102,7 @@ jobs:
             llvm: 1
           - distro: fedora
             release: rawhide
+            vm: 1
             rust: 1
           - distro: opensuse
             release: tumbleweed
