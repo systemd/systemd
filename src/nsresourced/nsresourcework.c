@@ -750,10 +750,9 @@ static int allocate_now(
                 int userns_fd,
                 int parent_userns_fd,
                 struct userns_restrict_bpf *bpf,
-                UserNamespaceInfo *info,
-                int *ret_lock_fd) {
+                UIDRange *candidates,
+                UserNamespaceInfo *info) {
 
-        _cleanup_(uid_range_freep) UIDRange *candidates = NULL;
         uid_t candidate;
         int r;
 
@@ -766,22 +765,8 @@ static int allocate_now(
 
         assert(registry_dir_fd >= 0);
         assert(userns_fd >= 0);
+        assert(candidates);
         assert(info);
-
-        r = uid_range_load_userns_by_fd(parent_userns_fd, UID_RANGE_USERNS_INSIDE, &candidates);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to read userns UID range: %m");
-
-        log_debug("Parent user namespace exposes %zu UID range(s) inside:", uid_range_entries(candidates));
-        if (DEBUG_LOGGING)
-                FOREACH_ARRAY(e, candidates->entries, candidates->n_entries)
-                        log_debug("  " UID_FMT "…" UID_FMT " (size " UID_FMT ")",
-                                  e->start, e->start + e->nr - 1, e->nr);
-
-        _cleanup_close_ int lock_fd = -EBADF;
-        lock_fd = userns_registry_lock(registry_dir_fd);
-        if (lock_fd < 0)
-                return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
         /* Enforce limit on user namespaces per UID */
         r = userns_registry_per_uid(registry_dir_fd, info->owner);
@@ -840,9 +825,6 @@ static int allocate_now(
                         delegate->start_gid = (gid_t) candidate;
                 }
         }
-
-        if (ret_lock_fd)
-                *ret_lock_fd = TAKE_FD(lock_fd);
 
         return 0;
 }
@@ -1333,6 +1315,96 @@ static int validate_userns_is_empty(sd_varlink *link, int userns_fd) {
         return 0;
 }
 
+static int allocate_and_register(
+                sd_varlink *link,
+                Context *c,
+                int registry_dir_fd,
+                int userns_fd,
+                int parent_userns_fd,
+                UserNamespaceInfo *userns_info,
+                bool map_foreign) {
+
+        _cleanup_(uid_range_freep) UIDRange *candidates = NULL;
+        int r;
+
+        assert(link);
+        assert(c);
+        assert(userns_info);
+
+        r = uid_range_load_userns_by_fd(parent_userns_fd, UID_RANGE_USERNS_INSIDE, &candidates);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read userns UID range: %m");
+
+        log_debug("Parent user namespace exposes %zu UID range(s) inside:", uid_range_entries(candidates));
+        if (DEBUG_LOGGING)
+                FOREACH_ARRAY(e, candidates->entries, candidates->n_entries)
+                        log_debug("  " UID_FMT "…" UID_FMT " (size " UID_FMT ")",
+                                  e->start, e->start + e->nr - 1, e->nr);
+
+        _cleanup_close_ int lock_fd = userns_registry_lock(registry_dir_fd);
+        if (lock_fd < 0)
+                return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
+
+        r = allocate_now(registry_dir_fd, userns_fd, parent_userns_fd, c->bpf, candidates, userns_info);
+        if (r == -EHOSTDOWN) /* The needed UID range is not delegated to us */
+                return sd_varlink_error(link, "io.systemd.NamespaceResource.DynamicRangeUnavailable", /* parameters= */ NULL);
+        if (r == -EBUSY)     /* All used up */
+                return sd_varlink_error(link, "io.systemd.NamespaceResource.NoDynamicRange", /* parameters= */ NULL);
+        if (r == -EDEADLK)
+                return sd_varlink_error(link, "io.systemd.NamespaceResource.UserNamespaceExists", /* parameters= */ NULL);
+        if (r == -EEXIST)
+                return sd_varlink_error(link, "io.systemd.NamespaceResource.NameExists", /* parameters= */ NULL);
+        if (r < 0)
+                return r;
+
+        r = userns_registry_store(registry_dir_fd, userns_info);
+        if (r < 0)
+                return r;
+
+        /* Subject the userns to the BPF-LSM policy that keeps its transient range off persistent file systems */
+        r = userns_restrict_register_by_fd(c->bpf, userns_fd);
+        if (r < 0)
+                goto fail;
+
+        if (userns_info->setgroups_deny > 0) {
+                /* For "self" allocations we deny setgroups() via the BPF LSM. We can't use
+                 * /proc/self/setgroups for this as that is transitive and also applies to child user
+                 * namespaces. The BPF LSM hook only applies to the specific user namespace. */
+                r = userns_restrict_setgroups_deny_by_fd(c->bpf, userns_fd);
+                if (r < 0)
+                        goto fail;
+        }
+
+        r = write_userns(userns_fd, parent_userns_fd, userns_info, map_foreign);
+        if (r < 0) {
+                /* The kernel keeps a uid_map that was written before the gid_map write failed. If the
+                 * registration of a user namespace that has a map were removed, the next client could
+                 * allocate the range that this user namespace still maps. The manager removes the
+                 * registration when the kernel frees the user namespace. The user namespace fd is not sent
+                 * to the fd store here, because an fd in the fd store prevents the kernel from freeing the
+                 * user namespace after the client closed its own fd. */
+                int q = userns_is_empty(userns_fd);
+                if (q > 0)
+                        goto fail;
+                if (q < 0)
+                        log_warning_errno(q, "Failed to check if user namespace '%s' has mappings, keeping its registration: %m",
+                                          userns_info->name);
+                else
+                        log_warning("User namespace '%s' has mappings after a failed allocation, keeping its registration.",
+                                    userns_info->name);
+
+                return r;
+        }
+
+        return 0;
+
+fail:
+        /* Note: we don't have to clean-up the BPF maps in the error path: the bpf map type used will
+         * automatically do that once the userns inode goes away */
+        userns_registry_remove(registry_dir_fd, userns_info);
+        return r;
+}
+
 typedef struct AllocateParameters {
         const char *name;
         AllocateUserRangeType type;
@@ -1358,7 +1430,7 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
                 {}
         };
 
-        _cleanup_close_ int userns_fd = -EBADF, registry_dir_fd = -EBADF, lock_fd = -EBADF;
+        _cleanup_close_ int userns_fd = -EBADF, registry_dir_fd = -EBADF;
         _cleanup_free_ char *userns_name = NULL;
         Context *c = ASSERT_PTR(userdata);
         uid_t peer_uid;
@@ -1524,58 +1596,9 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
                 userns_info->n_delegates = p.delegate_container_ranges;
         }
 
-        r = allocate_now(registry_dir_fd, userns_fd, parent_userns_fd, c->bpf, userns_info, &lock_fd);
-        if (r == -EHOSTDOWN) /* The needed UID range is not delegated to us */
-                return sd_varlink_error(link, "io.systemd.NamespaceResource.DynamicRangeUnavailable", /* parameters= */ NULL);
-        if (r == -EBUSY)     /* All used up */
-                return sd_varlink_error(link, "io.systemd.NamespaceResource.NoDynamicRange", /* parameters= */ NULL);
-        if (r == -EDEADLK)
-                return sd_varlink_error(link, "io.systemd.NamespaceResource.UserNamespaceExists", /* parameters= */ NULL);
-        if (r == -EEXIST)
-                return sd_varlink_error(link, "io.systemd.NamespaceResource.NameExists", /* parameters= */ NULL);
+        r = allocate_and_register(link, c, registry_dir_fd, userns_fd, parent_userns_fd, userns_info, p.map_foreign);
         if (r < 0)
                 return r;
-
-        r = userns_registry_store(registry_dir_fd, userns_info);
-        if (r < 0)
-                return r;
-
-        /* Subject the userns to the BPF-LSM policy that keeps its transient range off persistent file systems */
-        r = userns_restrict_register_by_fd(c->bpf, userns_fd);
-        if (r < 0)
-                goto fail;
-
-        if (userns_info->setgroups_deny > 0) {
-                /* For "self" allocations we deny setgroups() via the BPF LSM. We can't use
-                 * /proc/self/setgroups for this as that is transitive and also applies to child user
-                 * namespaces. The BPF LSM hook only applies to the specific user namespace. */
-                r = userns_restrict_setgroups_deny_by_fd(c->bpf, userns_fd);
-                if (r < 0)
-                        goto fail;
-        }
-
-        r = write_userns(userns_fd, parent_userns_fd, userns_info, p.map_foreign);
-        if (r < 0) {
-                /* The kernel keeps a uid_map that was written before the gid_map write failed. If the
-                 * registration of a user namespace that has a map were removed, the next client could
-                 * allocate the range that this user namespace still maps. The manager removes the
-                 * registration when the kernel frees the user namespace. The user namespace fd is not sent
-                 * to the fd store here, because an fd in the fd store prevents the kernel from freeing the
-                 * user namespace after the client closed its own fd. */
-                int q = userns_is_empty(userns_fd);
-                if (q > 0)
-                        goto fail;
-                if (q < 0)
-                        log_warning_errno(q, "Failed to check if user namespace '%s' has mappings, keeping its registration: %m",
-                                          userns_info->name);
-                else
-                        log_warning("User namespace '%s' has mappings after a failed allocation, keeping its registration.",
-                                    userns_info->name);
-
-                return r;
-        }
-
-        lock_fd = safe_close(lock_fd);
 
         /* Send user namespace and process fd to our manager process, which will watch the process and user namespace */
         r = sd_pid_notifyf_with_fds(
@@ -1592,12 +1615,6 @@ static int vl_method_allocate_user_range(sd_varlink *link, sd_json_variant *para
          * user namespace as us. If they want to know the ranges they should read them off the userns fd, so
          * that they are translated into their PoV */
         return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_STRING("name", userns_info->name));
-
-fail:
-        /* Note: we don't have to clean-up the BPF maps in the error path: the bpf map type used will
-         * automatically do that once the userns inode goes away */
-        userns_registry_remove(registry_dir_fd, userns_info);
-        return r;
 }
 
 static int validate_userns_is_safe(sd_varlink *link, int userns_fd) {
