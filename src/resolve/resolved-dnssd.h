@@ -66,7 +66,7 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdTxtData*, dnssd_txtdata_free);
 DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *service);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_free);
 
-int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service);
+int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bool replace);
 void dnssd_registered_service_unregister(DnssdRegisteredService *service);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
