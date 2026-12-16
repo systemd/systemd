@@ -3526,10 +3526,7 @@ int config_parse_address_families(
         assert(lvalue);
         assert(rvalue);
 
-        r = parse_address_families(rvalue, &c->address_families, &is_allowlist);
-        /* Copy back unconditionally: parse_address_families() may have partially populated
-         * c->address_families before failing, so keep is_allowlist in sync with that state. */
-        c->address_families_allow_list = is_allowlist;
+        r = parse_address_families_full(rvalue, &c->address_families, &is_allowlist, unit, filename, line);
         if (r == -ENOMEM)
                 return log_oom();
         if (r < 0) {
@@ -3538,6 +3535,7 @@ int config_parse_address_families(
                 return 0;
         }
 
+        c->address_families_allow_list = is_allowlist;
         return 0;
 }
 #endif
