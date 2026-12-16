@@ -853,6 +853,38 @@ TEST(dnssd_signal_conflict) {
         env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
 }
 
+/* Replacing a service sends no goodbye for a unique record whose name and type stay, e.g. the SRV record
+ * with a changed port: the goodbye would carry the cache-flush bit, and peers would also flush the new
+ * record. The announcement of the new record flushes the old one instead. */
+TEST(dnssd_replace_goodbye_leaves_out_unique_records_that_stay) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+
+        env.manager.llmnr_hostname = (char*) "myhost";
+        env.manager.mdns_hostname = (char*) "myhost.local";
+        env.link.mdns_ipv4_scope = &env.scope;
+        ASSERT_OK(hashmap_ensure_put(&env.manager.links, /* hash_ops= */ NULL, INT_TO_PTR(env.link.ifindex), &env.link));
+
+        DnssdRegisteredService *s = dnssd_service_new(&env, "printer");
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *srv = dns_resource_record_ref(s->srv_rr);
+        zone_put_service_in_state(&env, s, DNS_ZONE_ITEM_ESTABLISHED);
+
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *n =
+                ASSERT_NOT_NULL(new0(DnssdRegisteredService, 1));
+        n->id = ASSERT_NOT_NULL(strdup("printer"));
+        n->name_template = ASSERT_NOT_NULL(strdup("printer"));
+        n->type = ASSERT_NOT_NULL(strdup("_http._tcp"));
+        n->port = 8080;
+        ASSERT_OK(dnssd_registered_service_add(&env.manager, n, /* replace= */ true));
+
+        assert_no_packet(&env);
+        ASSERT_NULL(dns_zone_get(&env.scope.zone, srv));
+
+        n = dnssd_registered_service_free(n);
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.links = hashmap_free(env.manager.links);
+}
+
 /* The shutdown goodbye does not wait for a probe still under way, e.g. of a service registered a moment ago:
  * it carries only records that passed probing, and holding it back would leave them in peer caches for their
  * full TTL. Nor does it add the type enumeration PTRs that an announcement adds, which carry a positive
