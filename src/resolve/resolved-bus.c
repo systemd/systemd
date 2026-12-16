@@ -1963,7 +1963,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         size_t n_txt = 0;
         while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "{say}")) > 0) {
                 _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
-                DnsTxtItem *last = NULL;
 
                 if (++n_txt > dnssd_txt_records_max())
                         return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
@@ -1973,12 +1972,10 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 if (!txt_data)
                         return log_oom();
 
-                size_t txt_size = 0;
                 while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_DICT_ENTRY, "say")) > 0) {
                         const char *key;
                         const void *value;
                         size_t size;
-                        DnsTxtItem *i;
 
                         r = sd_bus_message_read(message, "s", &key);
                         if (r < 0)
@@ -2007,28 +2004,21 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         } else if (size == 0)
                                 value = NULL;
 
-                        if (!dnssd_txt_key_is_valid(key))
+                        r = dnssd_txt_data_add_item(txt_data, key, value, size);
+                        if (r == -EINVAL)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' is invalid.", key);
-
-                        /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
-                        if (dnssd_txt_items_contain_key(txt_data->txts, key))
+                        if (r == -EEXIST)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Duplicate TXT key '%s'.", key);
-
-                        r = dnssd_txt_item_new_from_data(key, value, size, &i);
-                        if (r < 0)
-                                return r;
-
-                        LIST_INSERT_AFTER(items, txt_data->txts, last, i);
-                        last = i;
-
-                        /* Refuse a too large record as soon as possible, so that the duplicate key check above
-                         * does not take quadratic time on a huge number of keys. */
-                        assert(i->length <= DNS_CHARACTER_STRING_MAX);
-                        txt_size += 1 + i->length; /* length octet and data */
-                        if (txt_size > DNSSD_TXT_SIZE_MAX)
+                        if (r == -E2BIG)
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "TXT item for key '%s' is too long (maximum is %i bytes).",
+                                                         key, DNS_CHARACTER_STRING_MAX);
+                        if (r == -EMSGSIZE)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
                                                          "TXT record is too large (maximum is %u bytes).",
                                                          DNSSD_TXT_SIZE_MAX);
+                        if (r < 0)
+                                return r;
 
                         r = sd_bus_message_exit_container(message);
                         if (r < 0)
