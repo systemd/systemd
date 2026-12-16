@@ -1015,6 +1015,56 @@ testcase_norbind() {
     rm -fr "$root" /tmp/binddir/
 }
 
+testcase_pivot_root() {
+    local root out
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.pivot-root.XXX)"
+    create_dummy_container "$root"
+    create_dummy_container "$root/sub"
+    touch "$root/outer-marker" "$root/sub/inner-marker"
+    mkdir -p "$root/sub/oldroot" "$root/sub/old"
+
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub:/oldroot \
+                   bash -xec 'test -e /inner-marker; test -e /oldroot/outer-marker'
+
+    # Symlinks in the paths must be resolved within the container tree, and never escape it
+    ln -s / "$root/escape"
+    ln -s / "$root/sub/oldlink"
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub:/oldlink/old \
+                   bash -xec 'test -e /inner-marker; test -e /old/outer-marker'
+
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/nonexistent true)
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/nonexistent true)
+    # Both must be directories
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/outer-marker true)
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/inner-marker true)
+    # The old root must not be the new root itself
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/ true)
+    (! systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/oldlink true)
+
+    # The OS tree check in --boot mode must look at the new root within the container tree too
+    mkdir -p "$root/noos/usr"
+    ln -s "$root/sub" "$root/hostlink"
+    out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/noos --boot 2>&1)" && exit 1
+    grep "os-release file is missing" <<<"$out" >/dev/null
+    out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/hostlink --boot 2>&1)" && exit 1
+    grep "Failed to open directory .*/hostlink" <<<"$out" >/dev/null
+
+    rm -fr "$root"
+}
+
 rootidmap_cleanup() {
     local dir="${1:?}"
 
