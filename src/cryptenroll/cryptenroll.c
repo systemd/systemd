@@ -868,9 +868,22 @@ static int parse_argv(int argc, char *argv[]) {
                                 log_info("Automatically using pcrlock policy '%s'.", arg_tpm2_pcrlock);
                 }
 
-                if (auto_public_key_pcr_mask) {
+                if (!arg_tpm2_load_public_key) {
+                        if (arg_tpm2_signature)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                       "--tpm2-signature= cannot be combined with an empty --tpm2-public-key=, refusing.");
+
+                        arg_tpm2_public_key_pcr_mask = 0;
+                } else if (auto_public_key_pcr_mask) {
                         assert(arg_tpm2_public_key_pcr_mask == 0);
                         arg_tpm2_public_key_pcr_mask = INDEX_TO_MASK(uint32_t, TPM2_PCR_KERNEL_BOOT);
+                } else if (arg_tpm2_public_key_pcr_mask == 0) {
+                        if (arg_tpm2_public_key)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                       "--tpm2-public-key= cannot be combined with an empty --tpm2-public-key-pcrs=, refusing.");
+                        if (arg_tpm2_signature)
+                                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                       "--tpm2-signature= cannot be combined with an empty --tpm2-public-key-pcrs=, refusing.");
                 }
 
                 if (arg_tpm2_n_hash_pcr_values == 0 &&
