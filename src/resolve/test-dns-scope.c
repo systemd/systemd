@@ -882,6 +882,7 @@ TEST(dnssd_replace_goodbye_leaves_out_unique_records_that_stay) {
 
         n = dnssd_registered_service_free(n);
         env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.dnssd_overridden_services = hashmap_free(env.manager.dnssd_overridden_services);
         env.manager.links = hashmap_free(env.manager.links);
 }
 
