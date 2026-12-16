@@ -249,8 +249,10 @@
         <term><command>list-registry</command></term>
 
         <listitem><para>Shows a list of Varlink services currently registered in the service registry, plus
-        their entrypoint sockets. (Currently, this simply enumerates the sockets and symlinked sockets in
-        <filename>/run/varlink/registry/</filename>, see below.)</para>
+        their entrypoint sockets. For an interface that has several providers, each provider is shown.
+        (Currently, this simply enumerates the sockets and symlinked sockets in
+        <filename>/run/varlink/registry/</filename> and in the interface directories in it, see
+        below.)</para>
 
         <xi:include href="version-info.xml" xpointer="v260"/></listitem>
       </varlistentry>
@@ -515,12 +517,18 @@
           them) of well-known, public Varlink interfaces on the local system. They are named after the
           Varlink interface they implement.</para>
 
+          <para>An interface whose providers are meant to be enumerated may be represented by a directory
+          named after the interface instead. It contains one socket inode (or symlink to one) for each
+          provider, named after the provider. The directory itself may not be a symlink. The name of a
+          provider has to be printable UTF-8 and may not contain control characters. For example, the storage
+          providers are linked as <filename>io.systemd.StorageProvider/fs</filename> and
+          <filename>io.systemd.StorageProvider/block</filename>.</para>
+
           <para>Use <command>varlinkctl list-registry</command> to show the contents of this
           directory.</para>
 
-          <para>(Inodes that neither qualify as socket inodes nor as symlinks to them shall be ignored. A
-          future extension might introduce regular files and directories to enhance the registry
-          functionality.)</para>
+          <para>(Any other inodes shall be ignored. A future extension might introduce regular files to
+          enhance the registry functionality.)</para>
 
           <xi:include href="version-info.xml" xpointer="v260"/>
         </listitem>

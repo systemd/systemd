@@ -44,6 +44,26 @@ varlinkctl list-registry
 varlinkctl list-registry -j | jq .
 varlinkctl list-registry | grep io.systemd.Manager
 
+# An interface that has several providers is a directory in the registry
+mkdir /run/varlink/registry/io.systemd.test.Providers
+ln -s /run/systemd/io.systemd.Manager /run/varlink/registry/io.systemd.test.Providers/foo
+ln /run/systemd/io.systemd.Manager /run/varlink/registry/io.systemd.test.Providers/bar
+touch /run/varlink/registry/io.systemd.test.Providers/no-socket
+varlinkctl list-registry -j |
+    jq -e '[.[] | select(.interface == "io.systemd.test.Providers") | [.provider, .entrypoint]] ==
+           [["bar", "unix:/run/varlink/registry/io.systemd.test.Providers/bar"],
+            ["foo", "unix:/run/systemd/io.systemd.Manager"]]'
+varlinkctl list-registry -j | jq -e 'any(.[]; .interface == "io.systemd.Manager" and .provider == null)'
+varlinkctl info /run/varlink/registry/io.systemd.test.Providers/foo
+varlinkctl info /run/varlink/registry/io.systemd.test.Providers/bar
+rm -r /run/varlink/registry/io.systemd.test.Providers
+
+if systemctl is-active --quiet systemd-storage-fs.socket; then
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.StorageProvider" and .provider == "fs")'
+    varlinkctl info /run/varlink/registry/io.systemd.StorageProvider/fs
+fi
+
 if command -v userdbctl >/dev/null; then
     systemctl start systemd-userdbd
     varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
