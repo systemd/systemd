@@ -287,6 +287,15 @@ int socket_get_cookie(int fd, uint64_t *ret);
 
 void cmsg_close_all(struct msghdr *mh);
 
+typedef enum CmsgPidRefFlags {
+        /* If no pidfd could be allocated for the sender (e.g. because it has been reaped already), return a
+         * PID-only PidRef (i.e. referring to a PID that might have been recycled already) instead of
+         * failing */
+        CMSG_PIDREF_ALLOW_PID_ONLY = 1 << 0,
+} CmsgPidRefFlags;
+
+int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref, struct ucred *ret_ucred);
+
 int tos_to_priority(uint8_t tos);
 
 int socket_xattr_supported(void);
