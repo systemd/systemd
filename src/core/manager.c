@@ -1127,14 +1127,10 @@ static int manager_setup_notify(Manager *m) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to bind notify fd to '%s': %m", m->notify_socket);
 
-                r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to enable SO_PASSCRED for notify socket: %m");
-
                 // TODO: enforce SO_PASSPIDFD when our baseline of the kernel version is bumped to >= 6.5.
-                r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-                if (r < 0 && r != -ENOPROTOOPT)
-                        log_warning_errno(r, "Failed to enable SO_PASSPIDFD for notify socket, ignoring: %m");
+                r = socket_enable_passcred_passpidfd(fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD for notify socket: %m");
 
                 m->notify_fd = TAKE_FD(fd);
 
@@ -1280,15 +1276,11 @@ static int manager_setup_pidref_transport_fd(Manager *m) {
                 /* Make sure children never have to block */
                 (void) fd_increase_rxbuf(m->pidref_transport_fds[0], MANAGER_SOCKET_RCVBUF_SIZE);
 
-                r = setsockopt_int(m->pidref_transport_fds[0], SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+                r = socket_enable_passcred_passpidfd(m->pidref_transport_fds[0]);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to enable SO_PASSCRED for pidref socket: %m");
-
-                r = setsockopt_int(m->pidref_transport_fds[0], SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-                if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
-                        log_debug_errno(r, "SO_PASSPIDFD is not supported for pidref socket, ignoring.");
-                else if (r < 0)
-                        log_warning_errno(r, "Failed to enable SO_PASSPIDFD for pidref socket, ignoring: %m");
+                        return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD for pidref socket: %m");
+                if (r == 0)
+                        log_debug("SO_PASSPIDFD is not supported for pidref socket, ignoring.");
 
                 /* Mark the receiving socket as O_NONBLOCK (but leave sending side as-is) */
                 r = fd_nonblock(m->pidref_transport_fds[0], /* nonblock= */ true);
