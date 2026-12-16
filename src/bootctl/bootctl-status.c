@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
+#include "sd-id128.h"
 #include "sd-varlink.h"
 
 #include "alloc-util.h"
@@ -17,11 +20,13 @@
 #include "efivars.h"
 #include "errno-util.h"
 #include "fd-util.h"
+#include "filesystems.h"
 #include "fs-util.h"
 #include "locale-setup.h"
 #include "log.h"
 #include "pager.h"
 #include "pretty-print.h"
+#include "stat-util.h"
 #include "string-util.h"
 #include "tpm2-util.h"
 
@@ -329,6 +334,41 @@ static void print_yes_no_line(bool first, bool good, const char *name) {
                name);
 }
 
+static void warn_xbootldr_fstype(sd_id128_t uuid) {
+        _cleanup_free_ char *info = NULL;
+        struct statfs sfs;
+
+        /* The Boot Loader Specification says that XBOOTLDR must use the same file system type as the ESP,
+         * i.e. VFAT. Thus systemd-boot effectively only supports VFAT, so it makes sense to emit a warning.
+         * But other file system types are commonly used with other boot loaders, so emit a notice. We want
+         * people to use bootctl everywhere where the BLS is followed more or less fully, so emit the message
+         * and continue. */
+
+        if (!arg_xbootldr_path)
+                return;
+
+        /* The partition UUID is only known for GPT partitions that were verified. There's no ESP on MBR
+         * disks, hence nothing to compare with there. */
+        if (sd_id128_is_null(uuid))
+                return;
+
+        if (statfs(arg_xbootldr_path, &sfs) < 0)
+                return (void) log_debug_errno(errno, "%s: Failed to determine file system type of XBOOTLDR partition, ignoring: %m", arg_xbootldr_path);
+        if (is_fs_type(&sfs, MSDOS_SUPER_MAGIC))
+                return;
+
+        /* The boot loader of the host tells us nothing about the one used for the specified root directory
+         * or image. */
+        if (!arg_root)
+                (void) efi_get_variable_string(EFI_LOADER_VARIABLE_STR("LoaderInfo"), &info);
+        bool sd_boot = info && first_word(info, "systemd-boot");
+
+        log_full(sd_boot ? LOG_WARNING : LOG_NOTICE,
+                 "%s: XBOOTLDR partition is formatted as %s, but the Boot Loader Specification requires the same file system type as the ESP (vfat).%s",
+                 arg_xbootldr_path, FORMAT_FS_TYPE(sfs.f_type),
+                 sd_boot ? " sd-boot will likely not be able to read it." : "");
+}
+
 int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
         sd_id128_t esp_uuid = SD_ID128_NULL, xbootldr_uuid = SD_ID128_NULL;
         dev_t esp_devid = 0, xbootldr_devid = 0;
@@ -373,6 +413,9 @@ int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 puts(path);
                 return 0;
         }
+
+        if (r >= 0)
+                warn_xbootldr_fstype(xbootldr_uuid);
 
         r = 0; /* If we couldn't determine the path, then don't consider that a problem from here on, just
                 * show what we can show */
@@ -666,6 +709,7 @@ int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
 
 int verb_list(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(boot_config_free) BootConfig config = BOOT_CONFIG_NULL;
+        sd_id128_t xbootldr_uuid = SD_ID128_NULL;
         dev_t esp_devid = 0, xbootldr_devid = 0;
         int r;
 
@@ -692,12 +736,14 @@ int verb_list(int argc, char *argv[], uintptr_t _data, void *userdata) {
         r = acquire_xbootldr(
                         /* unprivileged_mode= */ -1,
                         /* ret_fd= */ NULL,
-                        /* ret_uuid= */ NULL,
+                        &xbootldr_uuid,
                         &xbootldr_devid);
         if (r == -EACCES)
                 return log_error_errno(r, "Failed to determine XBOOTLDR partition: %m");
         if (r < 0)
                 return r;
+
+        warn_xbootldr_fstype(xbootldr_uuid);
 
         r = boot_config_load_and_select(&config, arg_root, arg_esp_path, esp_devid, arg_xbootldr_path, xbootldr_devid);
         if (r < 0)
@@ -707,6 +753,13 @@ int verb_list(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 log_info("No boot loader entries found.");
                 return 0;
         }
+
+        /* If the boot loader didn't tell us which entries it found, we cannot say which entries are new
+         * or gone, hence say so, instead of marking all of them as not reported. (Other errors were
+         * already logged about by boot_config_load_and_select().) */
+        if (config.loader_entries_state == -ENOENT)
+                log_warning("Boot loader did not report the entries it found (EFI variable LoaderEntries is not set), "
+                            "not showing which entries are new.");
 
         pager_open(arg_pager_flags);
         return show_boot_entries(&config, arg_json_format_flags);
