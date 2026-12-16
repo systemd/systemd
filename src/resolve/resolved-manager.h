@@ -93,6 +93,7 @@ typedef struct Manager {
 
         /* DNS-SD */
         Hashmap *dnssd_registered_services;
+        Hashmap *dnssd_overridden_services;
 
         /* dbus */
         sd_bus *bus;
