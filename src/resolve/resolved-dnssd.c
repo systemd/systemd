@@ -424,21 +424,24 @@ int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bo
          * manager_refresh_rrs(). If a service with the same ID exists already, it is replaced if replace is
          * true, and -EEXIST is returned otherwise. Returns -E2BIG if there are too many services. */
 
+        /* A mask is replaced by any registration. */
         DnssdRegisteredService *old = hashmap_get(m->dnssd_registered_services, service->id);
-        if (old && !replace)
+        if (old && !replace && !dnssd_registered_service_is_mask(old))
                 return -EEXIST;
 
         if (!old && hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
                 return -E2BIG;
 
-        r = dnssd_registered_service_ensure_txt(service);
-        if (r < 0)
-                return r;
+        if (!dnssd_registered_service_is_mask(service)) {
+                r = dnssd_registered_service_ensure_txt(service);
+                if (r < 0)
+                        return r;
+        }
 
         /* If the service replaces one renamed on conflict, and the name is unchanged, keep the new name.
          * Otherwise, the service would probe the name it lost again, and would be renamed to yet another
          * name. */
-        if (old && old->name_suffix > 0 && streq(old->name_template, service->name_template))
+        if (old && old->name_suffix > 0 && streq_ptr(old->name_template, service->name_template))
                 service->name_suffix = old->name_suffix;
 
         service->manager = m;
@@ -467,6 +470,39 @@ int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bo
         }
 
         return 0;
+}
+
+int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source) {
+        Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
+        int r;
+
+        /* Unregisters the service. If the service is loaded from a .dnssd file or overrides one, it is
+         * replaced with a mask, so that the service loaded from the file is not published, even on reload,
+         * until the mask is unregistered. Returns 1 if masked, 0 if simply unregistered. On success, the
+         * passed object is freed, or kept to be restored later if it is loaded from a .dnssd file. */
+
+        if (service->config_source != RESOLVE_CONFIG_SOURCE_FILE &&
+            !hashmap_contains(m->dnssd_overridden_services, service->id)) {
+                dnssd_registered_service_unregister(service);
+                return 0;
+        }
+
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *mask = new0(DnssdRegisteredService, 1);
+        if (!mask)
+                return -ENOMEM;
+
+        mask->config_source = source;
+        mask->id = strdup(service->id);
+        if (!mask->id)
+                return -ENOMEM;
+
+        r = dnssd_registered_service_add(m, mask, /* replace= */ true);
+        if (r < 0)
+                return r;
+
+        TAKE_PTR(mask);
+        manager_refresh_rrs(m);
+        return 1;
 }
 
 static int dnssd_registered_service_load(Manager *manager, const char *path) {
@@ -517,10 +553,11 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                 return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
                                          "%s: Service port is not specified, ignoring file.", path);
 
-        /* Services registered at runtime take precedence over .dnssd files. */
+        /* Services registered or masked at runtime take precedence over .dnssd files. */
         DnssdRegisteredService *existing = hashmap_get(manager->dnssd_registered_services, service->id);
         if (existing && existing->config_source != RESOLVE_CONFIG_SOURCE_FILE) {
-                log_debug("DNS-SD service '%s' is registered at runtime, not publishing %s.", service->id, path);
+                log_debug("DNS-SD service '%s' is %s at runtime, not publishing %s.",
+                          service->id, dnssd_registered_service_is_mask(existing) ? "masked" : "registered", path);
                 dnssd_overridden_service_put(manager, TAKE_PTR(service));
                 return 0;
         }
@@ -758,8 +795,12 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         int r;
 
         assert(s);
-        assert(s->txt_data_items);
         assert(s->manager);
+
+        if (dnssd_registered_service_is_mask(s))
+                return 0;
+
+        assert(s->txt_data_items);
 
         dnssd_registered_service_unref_rrs(s);
 
