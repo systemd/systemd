@@ -1547,6 +1547,10 @@ evdev:input:b0005v046DpB317*
 evdev:input:b0005v046DpB388*
  KEYBOARD_KEY_100e1=micmute                             # Mic-mute key emits BTN_0
 
+# Logitech MX Keys S
+evdev:input:b0005v046DpB378*
+ KEYBOARD_KEY_100e1=micmute                             # Mic-mute key emits BTN_MISC
+
 # iTouch
 evdev:input:b0003v046DpC308*
  KEYBOARD_KEY_90001=shop                                # Shopping
