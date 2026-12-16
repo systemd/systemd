@@ -1376,7 +1376,8 @@ After=sys-subsystem-net-devices-ens1.device</programlisting>
 
         <para>Note that currently this option defaults to no restrictions, i.e. all address families are
         accessible. In a future version of systemd, the default will be changed to restrict address families to
-        <constant>AF_INET</constant>, <constant>AF_INET6</constant> and <constant>AF_UNIX</constant>. Use
+        <constant>AF_INET</constant>, <constant>AF_INET6</constant>, <constant>AF_UNIX</constant>,
+        <constant>AF_NETLINK</constant>, and <constant>AF_PACKET</constant>. Use
         <option>--restrict-address-families=</option> (with an empty argument) or set
         <varname>RestrictAddressFamilies=</varname> in a <filename>.nspawn</filename> file to opt out of
         filtering explicitly.</para>
