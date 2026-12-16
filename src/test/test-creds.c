@@ -520,6 +520,7 @@ TEST(credentials_varlink_error) {
                 "io.systemd.Credentials.UnexpectedPCRState",
                 "io.systemd.Credentials.PCRsKeptChanging",
                 "io.systemd.Credentials.NVIndexUnusable",
+                "io.systemd.Credentials.NoMatchingPCRSignature",
         };
 
         FOREACH_ELEMENT(id, ids) {
@@ -530,11 +531,13 @@ TEST(credentials_varlink_error) {
                 ASSERT_PTR_EQ(credentials_varlink_error_by_errno(-e->errnum), e);
         }
 
-        /* The two errnos the PCR diagnosis hangs on */
+        /* The errnos the PCR diagnosis hangs on */
         ASSERT_STREQ(ASSERT_PTR(credentials_varlink_error_by_errno(EPERM))->id,
                      "io.systemd.Credentials.UnexpectedPCRState");
         ASSERT_STREQ(ASSERT_PTR(credentials_varlink_error_by_errno(EUCLEAN))->id,
                      "io.systemd.Credentials.PCRsKeptChanging");
+        ASSERT_STREQ(ASSERT_PTR(credentials_varlink_error_by_errno(ENOSTR))->id,
+                     "io.systemd.Credentials.NoMatchingPCRSignature");
 
         ASSERT_NULL(credentials_varlink_error_by_id("io.systemd.Credentials.NoSuchError"));
         ASSERT_NULL(credentials_varlink_error_by_errno(EDOM));
