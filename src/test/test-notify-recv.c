@@ -33,7 +33,7 @@ static int on_recv(sd_event_source *s, int fd, uint32_t revents, void *userdata)
         _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
         _cleanup_strv_free_ char **l = NULL;
         struct ucred ucred;
-        ASSERT_OK(notify_recv_with_fds_strv(fd, &l, &ucred, &sender, &fds));
+        ASSERT_OK(notify_recv_with_fds_strv(fd, /* flags= */ 0, &l, &ucred, &sender, &fds));
 
         ASSERT_TRUE(pidref_equal(&c->pidref, &sender));
 

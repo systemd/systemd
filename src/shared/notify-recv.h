@@ -2,6 +2,7 @@
 #pragma once
 
 #include "forward.h"
+#include "socket-util.h"
 
 int notify_socket_prepare_full(
                 sd_event *event,
@@ -24,22 +25,24 @@ static inline int notify_socket_prepare(
 
 int notify_recv_with_fds(
                 int fd,
+                CmsgPidRefFlags flags,
                 char **ret_text,
                 struct ucred *ret_ucred,
                 PidRef *ret_pidref,
                 FDSet **ret_fds);
 
 static inline int notify_recv(int fd, char **ret_text, struct ucred *ret_ucred, PidRef *ret_pidref) {
-        return notify_recv_with_fds(fd, ret_text, ret_ucred, ret_pidref, /* ret_fds= */ NULL);
+        return notify_recv_with_fds(fd, /* flags= */ 0, ret_text, ret_ucred, ret_pidref, /* ret_fds= */ NULL);
 }
 
 int notify_recv_with_fds_strv(
                 int fd,
+                CmsgPidRefFlags flags,
                 char ***ret_list,
                 struct ucred *ret_ucred,
                 PidRef *ret_pidref,
                 FDSet **ret_fds);
 
 static inline int notify_recv_strv(int fd, char ***ret_list, struct ucred *ret_ucred, PidRef *ret_pidref) {
-        return notify_recv_with_fds_strv(fd, ret_list, ret_ucred, ret_pidref, /* ret_fds= */ NULL);
+        return notify_recv_with_fds_strv(fd, /* flags= */ 0, ret_list, ret_ucred, ret_pidref, /* ret_fds= */ NULL);
 }
