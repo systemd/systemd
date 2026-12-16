@@ -2,6 +2,7 @@
 
 #include "filesystems-gperf.h"
 #include "stat-util.h"
+#include "stdio-util.h"
 #include "string-util.h"
 
 int fs_type_from_string(const char *name, const statfs_f_type_t **ret) {
@@ -16,6 +17,17 @@ int fs_type_from_string(const char *name, const statfs_f_type_t **ret) {
 
         *ret = filesystem_magics + fs_magic->magic_index;
         return 0;
+}
+
+const char* format_fs_type(char (*buf)[FS_TYPE_STRING_MAX], statfs_f_type_t magic) {
+        assert(buf);
+
+        const char *s = fs_type_to_string(magic);
+        if (s)
+                return s;
+
+        xsprintf(*buf, "0x%" PRIx64, (uint64_t) magic);
+        return *buf;
 }
 
 const FilesystemSet* filesystem_set_find(const char *name) {
