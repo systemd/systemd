@@ -365,7 +365,7 @@ static int dnssd_registered_service_ensure_txt(DnssdRegisteredService *service) 
         return 0;
 }
 
-int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service) {
+int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bool replace) {
         int r;
 
         assert(m);
@@ -374,27 +374,45 @@ int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service) {
         assert(!service->manager);
 
         /* Attaches the service to the manager, and creates its RRs. They are published on the next
-         * manager_refresh_rrs(). Returns -EEXIST if a service with the same ID exists already, and -E2BIG if
-         * there are too many services. */
+         * manager_refresh_rrs(). If a service with the same ID exists already, it is replaced if replace is
+         * true, and -EEXIST is returned otherwise. Returns -E2BIG if there are too many services. */
 
-        if (hashmap_contains(m->dnssd_registered_services, service->id))
+        DnssdRegisteredService *old = hashmap_get(m->dnssd_registered_services, service->id);
+        if (old && !replace)
                 return -EEXIST;
 
-        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+        if (!old && hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
                 return -E2BIG;
 
         r = dnssd_registered_service_ensure_txt(service);
         if (r < 0)
                 return r;
 
+        /* If the service replaces one renamed on conflict, and the name is unchanged, keep the new name.
+         * Otherwise, the service would probe the name it lost again, and would be renamed to yet another
+         * name. */
+        if (old && old->name_suffix > 0 && streq(old->name_template, service->name_template))
+                service->name_suffix = old->name_suffix;
+
         service->manager = m;
 
         r = dnssd_update_rrs(service);
-        if (r >= 0)
-                r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
+        if (r >= 0) {
+                if (old)
+                        r = hashmap_replace(m->dnssd_registered_services, service->id, service);
+                else
+                        r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
+        }
         if (r < 0) {
                 service->manager = NULL;
                 return r;
+        }
+
+        if (old) {
+                /* Send goodbye messages for the RRs of the old service not provided by the new one. */
+                old->manager = NULL;
+                dnssd_registered_service_withdraw(m, old);
+                dnssd_registered_service_free(old);
         }
 
         return 0;
@@ -448,7 +466,7 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                 return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
                                          "%s: Service port is not specified, ignoring file.", path);
 
-        r = dnssd_registered_service_add(manager, service);
+        r = dnssd_registered_service_add(manager, service, /* replace= */ false);
         if (r == -ENOMEM)
                 return log_oom();
         if (r == -E2BIG)
