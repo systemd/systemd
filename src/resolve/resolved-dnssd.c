@@ -342,9 +342,65 @@ unsigned dnssd_services_max(void) {
         return cached;
 }
 
+static int dnssd_registered_service_ensure_txt(DnssdRegisteredService *service) {
+        int r;
+
+        assert(service);
+
+        /* A service without TXT records still has an empty one (RFC 6763 section 6.1). */
+
+        if (service->txt_data_items)
+                return 0;
+
+        _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = new0(DnssdTxtData, 1);
+        if (!txt_data)
+                return -ENOMEM;
+
+        r = dns_txt_item_new_empty(&txt_data->txts);
+        if (r < 0)
+                return r;
+
+        LIST_PREPEND(items, service->txt_data_items, TAKE_PTR(txt_data));
+        return 0;
+}
+
+int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service) {
+        int r;
+
+        assert(m);
+        assert(service);
+        assert(service->id);
+        assert(!service->manager);
+
+        /* Attaches the service to the manager, and creates its RRs. They are published on the next
+         * manager_refresh_rrs(). Returns -EEXIST if a service with the same ID exists already, and -E2BIG if
+         * there are too many services. */
+
+        if (hashmap_contains(m->dnssd_registered_services, service->id))
+                return -EEXIST;
+
+        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+                return -E2BIG;
+
+        r = dnssd_registered_service_ensure_txt(service);
+        if (r < 0)
+                return r;
+
+        service->manager = m;
+
+        r = dnssd_update_rrs(service);
+        if (r >= 0)
+                r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
+        if (r < 0) {
+                service->manager = NULL;
+                return r;
+        }
+
+        return 0;
+}
+
 static int dnssd_registered_service_load(Manager *manager, const char *path) {
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
-        _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
         _cleanup_free_ char *dropin_dirname = NULL;
         int r;
 
@@ -391,33 +447,14 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
                 return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
                                          "%s: Service port is not specified, ignoring file.", path);
 
-        if (!service->txt_data_items) {
-                txt_data = new0(DnssdTxtData, 1);
-                if (!txt_data)
-                        return log_oom();
-
-                r = dns_txt_item_new_empty(&txt_data->txts);
-                if (r < 0)
-                        return log_oom();
-
-                LIST_PREPEND(items, service->txt_data_items, txt_data);
-                TAKE_PTR(txt_data);
-        }
-
-        if (hashmap_size(manager->dnssd_registered_services) >= dnssd_services_max())
-                return log_warning_errno(SYNTHETIC_ERRNO(E2BIG),
-                                         "%s: Too many DNS-SD services (maximum is %u), ignoring file.",
+        r = dnssd_registered_service_add(manager, service);
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r == -E2BIG)
+                return log_warning_errno(r, "%s: Too many DNS-SD services (maximum is %u), ignoring file.",
                                          path, dnssd_services_max());
-
-        r = hashmap_ensure_put(&manager->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
         if (r < 0)
                 return log_warning_errno(r, "Failed to add DNS-SD service '%s', ignoring: %m", service->id);
-
-        service->manager = manager;
-
-        r = dnssd_update_rrs(service);
-        if (r < 0)
-                return log_warning_errno(r, "Failed to create resource records for DNS-SD service '%s', ignoring: %m", service->id);
 
         TAKE_PTR(service);
 
