@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/magic.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 
+#include "sd-id128.h"
 #include "sd-json.h"
 #include "sd-varlink.h"
 
@@ -28,6 +31,7 @@
 #include "efivars.h"
 #include "escape.h"
 #include "fd-util.h"
+#include "filesystems.h"
 #include "find-esp.h"
 #include "image-policy.h"
 #include "log.h"
@@ -38,6 +42,7 @@
 #include "parse-argument.h"
 #include "parse-util.h"
 #include "path-util.h"
+#include "stat-util.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -161,6 +166,47 @@ int acquire_esp(int unprivileged_mode,
         return 1; /* for symmetry with acquire_xbootldr() below: found */
 }
 
+static void warn_xbootldr_fstype(int fd, const char *path, sd_id128_t uuid) {
+        static bool warned = false;
+        _cleanup_free_ char *info = NULL;
+        struct statfs sfs;
+
+        assert(fd >= 0);
+        assert(path);
+
+        /* The Boot Loader Specification says that XBOOTLDR must use the same file system type as the ESP,
+         * i.e. VFAT. Thus systemd-boot effectively only supports VFAT, so it makes sense to emit a warning.
+         * But other file system types are commonly used with other boot loaders, so emit a notice. We want
+         * people to use bootctl everywhere where the BLS is followed more or less fully, so emit the message
+         * and continue. */
+
+        if (warned)
+                return;
+
+        /* The partition UUID is only known for GPT partitions that were verified. There's no ESP on MBR
+         * disks, hence nothing to compare with there. */
+        if (sd_id128_is_null(uuid))
+                return;
+
+        if (fstatfs(fd, &sfs) < 0)
+                return (void) log_debug_errno(errno, "%s: Failed to determine file system type of XBOOTLDR partition, ignoring: %m", path);
+        if (is_fs_type(&sfs, MSDOS_SUPER_MAGIC))
+                return;
+
+        /* The boot loader of the host tells us nothing about the one used for the specified root directory
+         * or image. */
+        if (!arg_root)
+                (void) efi_get_variable_string(EFI_LOADER_VARIABLE_STR("LoaderInfo"), &info);
+        bool sd_boot = info && first_word(info, "systemd-boot");
+
+        log_full(sd_boot ? LOG_WARNING : LOG_NOTICE,
+                 "%s: XBOOTLDR partition is formatted as %s, but the Boot Loader Specification requires the same file system type as the ESP (vfat).%s",
+                 path, strna(fs_type_to_string(sfs.f_type)),
+                 sd_boot ? " sd-boot will likely not be able to read it." : "");
+
+        warned = true;
+}
+
 int acquire_xbootldr(
                 int unprivileged_mode,
                 int *ret_fd,
@@ -171,13 +217,14 @@ int acquire_xbootldr(
 
         _cleanup_free_ char *np = NULL;
         _cleanup_close_ int fd = -EBADF;
+        sd_id128_t uuid;
         r = find_xbootldr_and_warn_full(
                         arg_root,
                         arg_xbootldr_path,
                         unprivileged_mode,
                         &np,
-                        ret_fd ? &fd : NULL,
-                        ret_uuid,
+                        &fd,
+                        &uuid,
                         ret_devid);
         if (r == -ENOKEY || (r >= 0 && arg_esp_path && path_equal(np, arg_esp_path))) {
 
@@ -203,8 +250,12 @@ int acquire_xbootldr(
         free_and_replace(arg_xbootldr_path, np);
         log_debug("Using XBOOTLDR partition at %s as $BOOT.", arg_xbootldr_path);
 
+        warn_xbootldr_fstype(fd, arg_xbootldr_path, uuid);
+
         if (ret_fd)
                 *ret_fd = TAKE_FD(fd);
+        if (ret_uuid)
+                *ret_uuid = uuid;
 
         return 1; /* found */
 }
