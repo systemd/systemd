@@ -583,9 +583,6 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
 
         assert(manager);
 
-        if (sd_bus_is_ready(manager->bus) <= 0)
-                return 0;
-
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
                 /* Already awaiting a new name, or without records after a failed render. */
                 if (s->withdrawn || !s->srv_rr)
@@ -594,7 +591,11 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                 if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
                         _cleanup_free_ char *path = NULL;
 
+                        /* Mark the service even if the bus is not ready, so that it is renamed. */
                         s->withdrawn = true;
+
+                        if (sd_bus_is_ready(manager->bus) <= 0)
+                                break;
 
                         r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
                         if (r < 0)
