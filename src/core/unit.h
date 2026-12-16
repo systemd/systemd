@@ -459,6 +459,8 @@ typedef struct Unit {
         bool in_release_resources_queue:1;
         bool in_stop_notify_queue:1;
 
+        bool cgroup_members_need_check:1;
+
         bool sent_dbus_new_signal:1;
 
         bool job_running_timeout_set:1;
