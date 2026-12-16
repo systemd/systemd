@@ -286,6 +286,13 @@ int netlink_socket_get_multicast_groups(int fd, size_t *ret_len, uint32_t **ret_
 int socket_get_cookie(int fd, uint64_t *ret);
 
 void cmsg_close_all(struct msghdr *mh);
+typedef enum CmsgPidRefFlags {
+        /* If the sender has been reaped already, return a PID-only PidRef (i.e. referring to a PID that
+         * might have been recycled already) instead of failing with -ESRCH */
+        CMSG_PIDREF_ALLOW_STALE = 1 << 0,
+} CmsgPidRefFlags;
+
+int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref, struct ucred *ret_ucred);
 
 int tos_to_priority(uint8_t tos);
 
