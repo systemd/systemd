@@ -1442,9 +1442,8 @@ int pivot_root_parse(char **pivot_root_new, char **pivot_root_old, const char *s
 }
 
 int setup_pivot_root(const char *directory, const char *pivot_root_new, const char *pivot_root_old) {
-        _cleanup_free_ char *directory_pivot_root_new = NULL;
-        _cleanup_free_ char *pivot_tmp_pivot_root_old = NULL;
-        _cleanup_(rmdir_and_freep) char *pivot_tmp = NULL;
+        _cleanup_(umount_and_rmdir_and_freep) char *pivot_tmp = NULL;
+        _cleanup_close_ int new_fd = -EBADF, tree_fd = -EBADF;
         int r;
 
         assert(directory);
@@ -1470,46 +1469,63 @@ int setup_pivot_root(const char *directory, const char *pivot_root_new, const ch
          *  - directory = /tmp/nspawn-root-123456
          *  - pivot_root_new = /ostree/deploy/os/deploy/123abc
          *  - pivot_root_old = /sysroot
-         *  - directory_pivot_root_new =
-         *       /tmp/nspawn-root-123456/ostree/deploy/os/deploy/123abc
          *  - pivot_tmp = /tmp/nspawn-pivot-123456
-         *  - pivot_tmp_pivot_root_old = /tmp/nspawn-pivot-123456/sysroot
+         *
+         * Both pivot_root_new and pivot_root_old are resolved within the container tree (the former
+         * relative to directory, the latter relative to the new root), so that symlinks in the image
+         * cannot redirect them to anywhere outside of it.
          *
          * Requires all file systems at directory and below to be mounted
          * MS_PRIVATE or MS_SLAVE so they can be moved.
          */
-        directory_pivot_root_new = path_join(directory, pivot_root_new);
-        if (!directory_pivot_root_new)
-                return log_oom();
 
-        /* Remount directory_pivot_root_new to make it movable. */
-        r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, directory_pivot_root_new, NULL, MS_BIND, NULL);
+        r = chase(pivot_root_new, directory, CHASE_PREFIX_ROOT|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &new_fd);
         if (r < 0)
-                return r;
+                return log_error_errno(r, "Failed to resolve '%s' below '%s': %m", pivot_root_new, directory);
+
+        /* Clone the new root into a detached mount, so that we can move it around. */
+        tree_fd = open_tree(new_fd, "", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC|AT_EMPTY_PATH);
+        if (tree_fd < 0)
+                return log_error_errno(errno, "Failed to clone '%s' below '%s': %m", pivot_root_new, directory);
+
+        new_fd = safe_close(new_fd);
 
         if (pivot_root_old) {
+                _cleanup_close_ int old_fd = -EBADF;
+
+                /* Resolve the old root within the detached clone before attaching it anywhere, so that
+                 * nothing is left mounted if this fails. */
+                r = chaseat(tree_fd, pivot_root_old, CHASE_AT_RESOLVE_IN_ROOT|CHASE_MUST_BE_DIRECTORY,
+                            /* ret_path= */ NULL, &old_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to resolve '%s' below '%s': %m", pivot_root_old, pivot_root_new);
+
+                r = fd_inode_same(old_fd, tree_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to compare '%s' with '%s': %m", pivot_root_old, pivot_root_new);
+                if (r > 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "Old root directory '%s' resolves to the new root directory '%s', refusing.",
+                                               pivot_root_old, pivot_root_new);
+
                 r = mkdtemp_malloc("/tmp/nspawn-pivot-XXXXXX", &pivot_tmp);
                 if (r < 0)
                         return log_error_errno(r, "Failed to create temporary directory: %m");
 
-                pivot_tmp_pivot_root_old = path_join(pivot_tmp, pivot_root_old);
-                if (!pivot_tmp_pivot_root_old)
-                        return log_oom();
+                if (move_mount(tree_fd, "", AT_FDCWD, pivot_tmp, MOVE_MOUNT_F_EMPTY_PATH) < 0)
+                        return log_error_errno(errno, "Failed to mount '%s' to '%s': %m", pivot_root_new, pivot_tmp);
 
-                r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, pivot_tmp, NULL, MS_MOVE, NULL);
+                tree_fd = safe_close(tree_fd);
+
+                if (move_mount(AT_FDCWD, directory, old_fd, "", MOVE_MOUNT_T_EMPTY_PATH) < 0)
+                        return log_error_errno(errno, "Failed to move '%s' to '%s' below '%s': %m",
+                                               directory, pivot_root_old, pivot_root_new);
+
+                r = mount_nofollow_verbose(LOG_ERR, pivot_tmp, directory, /* fstype= */ NULL, MS_MOVE, /* options= */ NULL);
                 if (r < 0)
                         return r;
-
-                r = mount_nofollow_verbose(LOG_ERR, directory, pivot_tmp_pivot_root_old, NULL, MS_MOVE, NULL);
-                if (r < 0)
-                        return r;
-
-                r = mount_nofollow_verbose(LOG_ERR, pivot_tmp, directory, NULL, MS_MOVE, NULL);
-        } else
-                r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, directory, NULL, MS_MOVE, NULL);
-
-        if (r < 0)
-                return r;
+        } else if (move_mount(tree_fd, "", AT_FDCWD, directory, MOVE_MOUNT_F_EMPTY_PATH) < 0)
+                return log_error_errno(errno, "Failed to mount '%s' to '%s': %m", pivot_root_new, directory);
 
         return 0;
 }
