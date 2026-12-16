@@ -725,7 +725,7 @@ fail:
         return r;
 }
 
-bool dnssd_txt_key_is_valid(const char *key) {
+static bool dnssd_txt_key_is_valid(const char *key) {
         /* RFC 6763 section 6.4: the key must be at least one character long, and consist of printable
          * US-ASCII characters (0x20-0x7E) except for '='. */
 
@@ -739,7 +739,7 @@ bool dnssd_txt_key_is_valid(const char *key) {
         return true;
 }
 
-bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
+static bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key) {
         assert(key);
 
         /* Keys are case-insensitive (RFC 6763 section 6.4). */
@@ -800,11 +800,7 @@ unsigned dnssd_subtypes_max(void) {
         return cached;
 }
 
-static int dnssd_txt_item_new_from_string(const char *key, const char *value, DnsTxtItem **ret_item) {
-        return dnssd_txt_item_new_from_data(key, value, strlen_ptr(value), ret_item);
-}
-
-int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t size, DnsTxtItem **ret_item) {
+static int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t size, DnsTxtItem **ret_item) {
         size_t length;
         DnsTxtItem *i;
 
@@ -819,7 +815,7 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
                 length += size + 1; /* size of data plus '=' */
 
         if (length > DNS_CHARACTER_STRING_MAX)
-                return -EINVAL;
+                return -E2BIG;
 
         i = malloc0(offsetof(DnsTxtItem, data) + length + 1); /* for safety reasons we add an extra NUL byte */
         if (!i)
@@ -834,6 +830,42 @@ int dnssd_txt_item_new_from_data(const char *key, const void *data, const size_t
 
         *ret_item = TAKE_PTR(i);
 
+        return 0;
+}
+
+int dnssd_txt_data_add_item(DnssdTxtData *txt_data, const char *key, const void *data, size_t size) {
+        int r;
+
+        assert(txt_data);
+        assert(key);
+        assert(data || size == 0);
+
+        /* Appends an item to the TXT record. NULL data means the key has no value. Returns -EINVAL if the
+         * key is invalid, -EEXIST if the key is already in the record, -E2BIG if the item is too long, and
+         * -EMSGSIZE if the record would become too large. */
+
+        if (!dnssd_txt_key_is_valid(key))
+                return -EINVAL;
+
+        /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
+        if (dnssd_txt_items_contain_key(txt_data->txts, key))
+                return -EEXIST;
+
+        _cleanup_free_ DnsTxtItem *i = NULL;
+        r = dnssd_txt_item_new_from_data(key, data, size, &i);
+        if (r < 0)
+                return r;
+
+        size_t txt_size = 1 + i->length; /* length octet and data */
+        DnsTxtItem *last = NULL;
+        LIST_FOREACH(items, j, txt_data->txts) {
+                txt_size += 1 + j->length;
+                last = j;
+        }
+        if (txt_size > DNSSD_TXT_SIZE_MAX)
+                return -EMSGSIZE;
+
+        LIST_INSERT_AFTER(items, txt_data->txts, last, TAKE_PTR(i));
         return 0;
 }
 
@@ -1050,7 +1082,6 @@ int config_parse_dnssd_txt(
 
         _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
         DnssdRegisteredService *s = ASSERT_PTR(userdata);
-        DnsTxtItem *last = NULL;
 
         assert(filename);
         assert(lvalue);
@@ -1076,12 +1107,10 @@ int config_parse_dnssd_txt(
         if (!txt_data)
                 return log_oom();
 
-        size_t txt_size = 0;
         for (const char *p = rvalue;;) {
                 _cleanup_free_ char *word = NULL, *key = NULL, *value = NULL;
                 _cleanup_free_ void *decoded = NULL;
                 size_t length = 0;
-                DnsTxtItem *i;
                 int r;
 
                 r = extract_first_word(&p, &word, /* separators= */ NULL,
@@ -1102,17 +1131,6 @@ int config_parse_dnssd_txt(
                 if (r == -EINVAL)
                         key = TAKE_PTR(word);
 
-                if (!dnssd_txt_key_is_valid(key)) {
-                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Invalid key, ignoring: %s", key);
-                        continue;
-                }
-
-                /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
-                if (dnssd_txt_items_contain_key(txt_data->txts, key)) {
-                        log_syntax(unit, LOG_WARNING, filename, line, 0, "Duplicate key, ignoring: %s", key);
-                        continue;
-                }
-
                 switch (ltype) {
 
                 case DNS_TXT_ITEM_DATA:
@@ -1127,36 +1145,40 @@ int config_parse_dnssd_txt(
                                 }
                         }
 
-                        r = dnssd_txt_item_new_from_data(key, decoded, length, &i);
+                        r = dnssd_txt_data_add_item(txt_data, key, decoded, length);
                         break;
 
                 case DNS_TXT_ITEM_TEXT:
-                        r = dnssd_txt_item_new_from_string(key, value, &i);
+                        r = dnssd_txt_data_add_item(txt_data, key, value, strlen_ptr(value));
                         break;
 
                 default:
                         assert_not_reached();
                 }
-                if (r == -ENOMEM)
+                switch (r) {
+                case 0:
+                        break;
+                case -ENOMEM:
                         return log_oom();
-                if (r < 0) {
+                case -EINVAL:
+                        log_syntax(unit, LOG_WARNING, filename, line, r, "Invalid key, ignoring: %s", key);
+                        break;
+                case -EEXIST:
+                        log_syntax(unit, LOG_WARNING, filename, line, r, "Duplicate key, ignoring: %s", key);
+                        break;
+                case -E2BIG:
                         log_syntax(unit, LOG_WARNING, filename, line, r,
-                                   "Failed to create TXT item for key '%s', ignoring: %m", key);
-                        continue;
-                }
-
-                LIST_INSERT_AFTER(items, txt_data->txts, last, i);
-                last = i;
-
-                /* Refuse a too large record as soon as possible, so that the duplicate key check above does
-                 * not take quadratic time on a huge number of keys. */
-                assert(i->length <= DNS_CHARACTER_STRING_MAX);
-                txt_size += 1 + i->length; /* length octet and data */
-                if (txt_size > DNSSD_TXT_SIZE_MAX) {
-                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "TXT item for key '%s' is too long (maximum is %i bytes), ignoring.",
+                                   key, DNS_CHARACTER_STRING_MAX);
+                        break;
+                case -EMSGSIZE:
+                        log_syntax(unit, LOG_WARNING, filename, line, r,
                                    "TXT record is too large (maximum is %u bytes), ignoring assignment.",
                                    DNSSD_TXT_SIZE_MAX);
                         return 0;
+                default:
+                        log_syntax(unit, LOG_WARNING, filename, line, r,
+                                   "Failed to create TXT item for key '%s', ignoring: %m", key);
                 }
         }
 
