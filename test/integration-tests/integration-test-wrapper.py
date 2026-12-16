@@ -76,19 +76,22 @@ class Summary:
     architecture: str
     builddir: Path
     buildsubdir: Path
+    output_dir: Path
     environment: dict[str, str]
 
     @classmethod
-    def get(cls, args: argparse.Namespace) -> 'Summary':
+    def get(cls, args: argparse.Namespace, mkosi_args: list[str]) -> 'Summary':
         j = json.loads(
             subprocess.run(
                 [
                     args.mkosi,
                     '--directory', os.fspath(args.mkosi_dir),
+                    *mkosi_args,
                     '--json',
                     'summary',
                 ],
                 stdout=subprocess.PIPE,
+                check=True,
                 text=True,
             ).stdout
         )  # fmt: skip
@@ -99,6 +102,7 @@ class Summary:
             architecture=j['Images'][-1]['Architecture'],
             builddir=Path(j['Images'][-1]['BuildDirectory']),
             buildsubdir=Path(j['Images'][-1]['BuildSubdirectory']),
+            output_dir=Path(j['Images'][-1]['OutputDirectory']),
             environment=j['Images'][-1]['Environment'],
         )
 
@@ -591,7 +595,20 @@ def main() -> None:
 
     keep_journal = os.getenv('TEST_SAVE_JOURNAL', 'fail')
     shell = bool(int(os.getenv('TEST_SHELL', '0')))
-    summary = Summary.get(args)
+    # Extra mkosi options for this invocation only. Each has to use the '--option=value' syntax.
+    test_mkosi_args = shlex.split(os.getenv('TEST_MKOSI_ARGS', ''))
+    for arg in test_mkosi_args:
+        if not re.fullmatch('--[^=]+=.*', arg):
+            sys.exit(f"TEST_MKOSI_ARGS must contain only '--option=value' mkosi options, got: {arg}")
+
+    summary = Summary.get(args, [*args.mkosi_args, *test_mkosi_args])
+    # Meson does not know mkosi's output directory when constructing QEMU arguments.
+    mkosi_args = [
+        arg.replace('@MKOSI_OUTPUT_DIR@', os.fspath(summary.output_dir))
+        if arg.startswith('--qemu-args=')
+        else arg
+        for arg in args.mkosi_args
+    ]
 
     # Whether a human is interactively running this test, e.g. via 'meson test --interactive'.
     # Both stdin and stdout must be connected to a terminal: meson always captures test stdout
@@ -747,7 +764,9 @@ def main() -> None:
     vm_images_mkosi_args: list[str] = []
     vm_images_nspawn_args: list[str] = []
     if args.vm_images:
-        output_dir = args.meson_build_dir / 'mkosi.output'
+        # TEST_MKOSI_ARGS may select a directory image only for launching this test.
+        # Nested VMs still need the separately built disk images.
+        output_dir = (Summary.get(args, args.mkosi_args) if test_mkosi_args else summary).output_dir
         if not output_dir.exists():
             print(
                 f'--vm-images requested but {output_dir} does not exist (images not built?); '
@@ -802,12 +821,6 @@ def main() -> None:
             '''
         )
 
-    # Extra mkosi options for this invocation only. Each has to use the '--option=value' syntax.
-    test_mkosi_args = shlex.split(os.getenv('TEST_MKOSI_ARGS', ''))
-    for arg in test_mkosi_args:
-        if not re.fullmatch('--[^=]+=.*', arg):
-            sys.exit(f"TEST_MKOSI_ARGS must contain only '--option=value' mkosi options, got: {arg}")
-
     cmd = [
         args.mkosi,
         '--directory', os.fspath(args.mkosi_dir),
@@ -826,7 +839,7 @@ def main() -> None:
         '--runtime-network=none',
         *([f'--qemu-args=-rtc base={rtc}'] if rtc else []),
         *([f'--qemu-args={qemu_hide_hypervisor_args}'] if qemu_hide_hypervisor_args else []),
-        *args.mkosi_args,
+        *mkosi_args,
         '--firmware', firmware,
         *(['--kvm', 'no'] if int(os.getenv('TEST_NO_KVM', '0')) else []),
         '--tpm', 'yes' if args.tpm else 'no',
