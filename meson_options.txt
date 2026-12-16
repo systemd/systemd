@@ -279,6 +279,8 @@ option('tpm', type : 'boolean',
        description : 'TPM should be used to log events and extend the registers')
 option('tmpfiles', type : 'boolean',
        description : 'support for tmpfiles.d')
+option('update-helper', type : 'boolean',
+       description : 'install the systemd-update-helper tool')
 option('userdb', type : 'boolean',
        description : 'install the systemd-userdbd stack')
 option('ukify', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },

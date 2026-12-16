@@ -3,10 +3,15 @@
 set -eux
 set -o pipefail
 
+HELPER=/usr/lib/systemd/systemd-update-helper
+if [[ ! -x "$HELPER" ]]; then
+    echo "systemd-update-helper is not installed, skipping test."
+    exit 77
+fi
+
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-HELPER=/usr/lib/systemd/systemd-update-helper
 PRIVATE=/run/user/4711/systemd/private
 
 at_exit() {
