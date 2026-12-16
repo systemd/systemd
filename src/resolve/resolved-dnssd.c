@@ -22,6 +22,7 @@
 #include "resolved-dns-scope.h"
 #include "resolved-dns-zone.h"
 #include "resolved-dnssd.h"
+#include "resolved-dnssd-bus.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
 #include "set.h"
@@ -894,29 +895,17 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
                 if (s->withdrawn || !s->srv_rr)
                         continue;
 
-                if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) > 0) {
-                        _cleanup_free_ char *path = NULL;
+                if (dns_name_equal(dns_resource_key_name(s->srv_rr->key), name) <= 0)
+                        continue;
 
-                        /* Mark the service even if the bus is not ready, so that it is renamed. */
-                        s->withdrawn = true;
+                /* Mark the service even if the bus is not ready, so that it is renamed. */
+                s->withdrawn = true;
 
-                        if (sd_bus_is_ready(manager->bus) <= 0)
-                                break;
+                r = bus_dnssd_send_conflicted(s);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to send Conflicted signal for DNS-SD service '%s': %m", s->id);
 
-                        r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", s->id, &path);
-                        if (r < 0)
-                                return log_error_errno(r, "Can't get D-BUS object path: %m");
-
-                        r = sd_bus_emit_signal(manager->bus,
-                                               path,
-                                               "org.freedesktop.resolve1.DnssdService",
-                                               "Conflicted",
-                                               /* types= */ NULL);
-                        if (r < 0)
-                                return log_error_errno(r, "Cannot emit signal: %m");
-
-                        break;
-                }
+                break;
         }
 
         return 0;
