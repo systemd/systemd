@@ -97,6 +97,10 @@ CHANGES WITH 264 in spe:
           that peers drop them within a second instead of when the record TTL
           runs out.
 
+        * A DNS-SD service loaded from a *.dnssd file and unregistered via
+          systemd-resolved's D-Bus API is no longer loaded again on reload.
+          It stays unregistered until systemd-resolved is restarted.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
