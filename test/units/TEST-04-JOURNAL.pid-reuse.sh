@@ -45,6 +45,9 @@ for name in old-writer new-writer; do
             printf 'second\n'
         fi
 
+        # Have a different process log about this writer while it still owns PID 1234.
+        socat -u - "UNIX-SENDTO:/run/systemd/journal.$1/socket" <<<"OBJECT_PID=1234"
+
         # Keep the writer alive until journald has read its comm. Don't let bash exec journalctl.
         journalctl --namespace="$1" --sync
         exit
@@ -78,3 +81,19 @@ diff -u - <(printf '%s\n' "$ENTRIES") <<'EOF'
 1234 new-writer stdout second -
 1234 new-writer syslog syslog -
 EOF
+
+# The service manager sets LISTEN_PIDFDID for a process receiving fds if the kernel supports pidfd IDs.
+# shellcheck disable=SC2016
+PROBE=$(systemd-run -qP -p OpenFile=/dev/null --expand-environment=no bash -c 'echo "${LISTEN_PIDFDID:-}"')
+JOURNAL=("${ENTER[@]}" journalctl --namespace="$NS" -q)
+OLD_ID=$("${JOURNAL[@]}" -o cat --output-fields=OBJECT_PIDFDID OBJECT_COMM=old-writer)
+NEW_ID=$("${JOURNAL[@]}" -o cat --output-fields=OBJECT_PIDFDID OBJECT_COMM=new-writer)
+if [[ -n $PROBE ]]; then
+    [[ $OLD_ID =~ ^[1-9][0-9]*$ && $NEW_ID =~ ^[1-9][0-9]*$ && $OLD_ID != "$NEW_ID" ]]
+    "${JOURNAL[@]}" -o json _PID=1234 _COMM=old-writer _COMM=new-writer |
+        jq -es --arg old "$OLD_ID" --arg new "$NEW_ID" '
+            length == 5 and all(.[]; ._PIDFDID == (if ._COMM == "old-writer" then $old else $new end))'
+else
+    [[ -z $OLD_ID && -z $NEW_ID ]]
+    [[ -z $("${JOURNAL[@]}" -o cat --output-fields=_PIDFDID _PID=1234) ]]
+fi
