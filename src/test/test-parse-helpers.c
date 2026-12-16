@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 
 #include "parse-helpers.h"
+#include "set.h"
 #include "tests.h"
 
 static void test_valid_item(
@@ -123,6 +124,50 @@ TEST(path_simplify_and_warn) {
         assert_se(test_path_simplify_and_warn_one("/aaaa", "/aaaa", 0) == 0);
         assert_se(test_path_simplify_and_warn_one("/aaaa", "/aaaa", PATH_CHECK_ABSOLUTE) == 0);
         assert_se(test_path_simplify_and_warn_one("/aaaa", "/aaaa", PATH_CHECK_RELATIVE) == -EINVAL);
+}
+
+TEST(parse_address_families) {
+        _cleanup_set_free_ Set *s = NULL;
+        bool allowlist = false;
+
+        /* Unknown names are ignored, and quoting does not turn a list into one name. */
+        ASSERT_OK(parse_address_families("AF_UNIX AF_INET", &s, &allowlist));
+        ASSERT_OK(parse_address_families("AF_HUDDLDUDDL", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_EQ(set_size(s), 2U);
+        ASSERT_OK(parse_address_families("AF_INET6 huddlduddl", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_EQ(set_size(s), 3U);
+        ASSERT_TRUE(set_contains(s, INT_TO_PTR(AF_INET6)));
+        ASSERT_OK(parse_address_families("~huddlduddl AF_INET6", &s, &allowlist));
+        ASSERT_OK(parse_address_families("\"AF_PACKET AF_NETLINK\"", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_EQ(set_size(s), 2U);
+        ASSERT_TRUE(set_contains(s, INT_TO_PTR(AF_UNIX)));
+        ASSERT_TRUE(set_contains(s, INT_TO_PTR(AF_INET)));
+        s = set_free(s);
+
+        /* A list consisting only of unknown names still starts a new list. */
+        ASSERT_OK(parse_address_families("huddlduddl", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_NOT_NULL(s);
+        ASSERT_TRUE(set_isempty(s));
+        s = set_free(s);
+
+        /* On failure, the previous configuration is left untouched. */
+        ASSERT_ERROR(parse_address_families("~AF_UNIX 'AF_INET", &s, &allowlist), EINVAL);
+        ASSERT_NULL(s);
+        ASSERT_TRUE(allowlist);
+
+        ASSERT_OK(parse_address_families("AF_UNIX", &s, &allowlist));
+        ASSERT_ERROR(parse_address_families("AF_INET 'AF_INET6", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_EQ(set_size(s), 1U);
+        ASSERT_TRUE(set_contains(s, INT_TO_PTR(AF_UNIX)));
+        ASSERT_ERROR(parse_address_families("~AF_UNIX 'AF_INET6", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_EQ(set_size(s), 1U);
+        ASSERT_TRUE(set_contains(s, INT_TO_PTR(AF_UNIX)));
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
