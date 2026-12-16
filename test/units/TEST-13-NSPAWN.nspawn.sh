@@ -428,6 +428,29 @@ EOF
     (! systemd-nspawn --rlimit==)
 }
 
+testcase_restrict_address_families() {
+    local root
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.restrict-af.XXX)"
+    create_dummy_container "$root"
+
+    # ip(8) needs an AF_NETLINK socket.
+    (! systemd-nspawn --register=no --directory="$root" --restrict-address-families='AF_UNIX AF_INET' ip link show lo)
+
+    # An empty RestrictAddressFamilies= in a .nspawn file overrides the command line with --settings=override.
+    mkdir -p /run/systemd/nspawn/
+    echo -ne "[Exec]\nRestrictAddressFamilies=\n" >/run/systemd/nspawn/restrict-af.nspawn
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --machine=restrict-af \
+                   --settings=override \
+                   --restrict-address-families='AF_UNIX AF_INET' \
+                   ip link show lo
+    rm -f /run/systemd/nspawn/restrict-af.nspawn
+
+    rm -fr "$root"
+}
+
 testcase_check_default_inaccessible_paths() {
     local root container inaccessible_paths path exp
 
