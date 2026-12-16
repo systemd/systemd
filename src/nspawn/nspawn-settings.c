@@ -1097,5 +1097,6 @@ int config_parse_restrict_address_families(
                 return 0;
         }
 
+        settings->restrict_address_families_set = true;
         return 0;
 }
