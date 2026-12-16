@@ -20,7 +20,17 @@ int path_simplify_and_warn(
                 unsigned line,
                 const char *lvalue);
 
-int parse_address_families(const char *rvalue, Set **families, bool *is_allowlist);
+int parse_address_families_full(
+                const char *rvalue,
+                Set **families,
+                bool *is_allowlist,
+                const char *unit,
+                const char *filename,
+                unsigned line);
+static inline int parse_address_families(const char *rvalue, Set **families, bool *is_allowlist) {
+        return parse_address_families_full(rvalue, families, is_allowlist,
+                                           /* unit= */ NULL, /* filename= */ NULL, /* line= */ 0);
+}
 
 int parse_socket_bind_item(
                 const char *str,

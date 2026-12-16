@@ -205,11 +205,40 @@ TEST(parse_address_families) {
         ASSERT_TRUE(allowlist);
         ASSERT_FAMILIES(s, AF_UNIX, AF_INET);
 
-        /* Unknown names are rejected, and quoting does not turn a list into one name. */
-        ASSERT_ERROR(parse_address_families("AF_HUDDLDUDDL", &s, &allowlist), EINVAL);
-        ASSERT_ERROR(parse_address_families("unix huddlduddl", &s, &allowlist), EINVAL);
-        ASSERT_ERROR(parse_address_families("~unix,huddlduddl", &s, &allowlist), EINVAL);
-        ASSERT_ERROR(parse_address_families("\"AF_UNIX AF_INET\"", &s, &allowlist), EINVAL);
+        /* Unknown names are ignored, and quoting does not turn a list into one name. */
+        ASSERT_OK(parse_address_families("AF_HUDDLDUDDL", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX, AF_INET);
+        ASSERT_OK(parse_address_families("inet6 huddlduddl", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX, AF_INET, AF_INET6);
+        ASSERT_OK(parse_address_families("~huddlduddl,inet6", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX, AF_INET);
+        ASSERT_OK(parse_address_families("\"AF_PACKET AF_NETLINK\"", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX, AF_INET);
+        s = set_free(s);
+
+        /* A list consisting only of unknown names still starts a new list. */
+        ASSERT_OK(parse_address_families("huddlduddl", &s, &allowlist));
+        ASSERT_TRUE(allowlist);
+        ASSERT_NOT_NULL(s);
+        ASSERT_TRUE(set_isempty(s));
+        s = set_free(s);
+
+        /* On failure, the previous configuration is left untouched. */
+        ASSERT_ERROR(parse_address_families("~unix 'inet", &s, &allowlist), EINVAL);
+        ASSERT_NULL(s);
+        ASSERT_TRUE(allowlist);
+
+        ASSERT_OK(parse_address_families("unix", &s, &allowlist));
+        ASSERT_ERROR(parse_address_families("inet 'inet6", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX);
+        ASSERT_ERROR(parse_address_families("~unix 'inet6", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

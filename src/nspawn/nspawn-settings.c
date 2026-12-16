@@ -1067,7 +1067,13 @@ int config_parse_restrict_address_families(
 
         assert(rvalue);
 
-        r = parse_address_families(rvalue, &settings->restrict_address_families, &settings->restrict_address_families_is_allowlist);
+        r = parse_address_families_full(
+                        rvalue,
+                        &settings->restrict_address_families,
+                        &settings->restrict_address_families_is_allowlist,
+                        unit,
+                        filename,
+                        line);
         if (r < 0)
                 return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
 
