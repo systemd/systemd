@@ -225,6 +225,7 @@ static inline ssize_t recvmsg_safe(int sockfd, struct msghdr *msg, int flags) {
 int socket_get_family(int fd);
 int socket_set_recvpktinfo(int fd, int af, bool b);
 int socket_set_unicast_if(int fd, int af, int ifi);
+int socket_enable_passcred_passpidfd(int fd);
 
 int socket_set_option(int fd, int af, int opt_ipv4, int opt_ipv6, int val);
 static inline int socket_set_recverr(int fd, int af, bool b) {

@@ -1614,6 +1614,28 @@ int socket_set_recvpktinfo(int fd, int af, bool b) {
         }
 }
 
+int socket_enable_passcred_passpidfd(int fd) {
+        int r;
+
+        assert(fd >= 0);
+
+        /* Enables both SO_PASSCRED and SO_PASSPIDFD on the specified socket. SO_PASSPIDFD is only supported
+         * since kernel v6.5, hence if it is not available we return 0 instead of failing. Returns > 0 if
+         * both options could be enabled. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        if (r < 0)
+                return r;
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                return 0;
+        if (r < 0)
+                return r;
+
+        return 1;
+}
+
 int socket_set_unicast_if(int fd, int af, int ifi) {
         be32_t ifindex_be = htobe32(ifi);
 

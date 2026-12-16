@@ -879,4 +879,26 @@ TEST(socket_xattr_supported) {
         ASSERT_EQ(socket_xattr_supported(), r);
 }
 
+TEST(socket_enable_passcred_passpidfd) {
+        _cleanup_close_pair_ int fd[2] = EBADF_PAIR;
+        int r, v;
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, fd));
+
+        ASSERT_OK(r = socket_enable_passcred_passpidfd(fd[0]));
+        log_info("SO_PASSPIDFD supported: %s", yes_no(r > 0));
+
+        ASSERT_OK(getsockopt_int(fd[0], SOL_SOCKET, SO_PASSCRED, &v));
+        ASSERT_TRUE(v);
+
+        if (r > 0) {
+                ASSERT_OK(getsockopt_int(fd[0], SOL_SOCKET, SO_PASSPIDFD, &v));
+                ASSERT_TRUE(v);
+        }
+
+        /* The helper must not touch the other end of the socket pair */
+        ASSERT_OK(getsockopt_int(fd[1], SOL_SOCKET, SO_PASSCRED, &v));
+        ASSERT_FALSE(v);
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
