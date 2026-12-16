@@ -73,6 +73,17 @@ if [[ -z "${COVERAGE_BUILD_DIR:-}" ]]; then
     rm -f "$MARK"
 fi
 
+# ProtectKernelTunables= shall make /sys/ read-only, also when the existing mount is used as is
+for extra in "" "-p PrivateMounts=yes" "-p PrivateNetwork=yes"; do
+    # shellcheck disable=SC2086
+    systemd-run --wait --pipe -p ProtectKernelTunables=yes $extra \
+        bash -xec '[[ "$$(findmnt --mountpoint /sys --noheadings -o VFS-OPTIONS)" =~ (^|,)ro(,|$) ]];
+                   [[ "$$(findmnt --mountpoint /proc/sys --noheadings -o VFS-OPTIONS)" =~ (^|,)ro(,|$) ]];
+                   (! findmnt -R /sys -rno TARGET,VFS-OPTIONS |
+                       grep -v -e "^/sys/fs/cgroup" -e "^/sys/fs/selinux" |
+                       grep -E " rw(,|\$)" >/dev/null)'
+done
+
 systemd-run --wait --pipe -p PrivateMounts=true -p MountAPIVFS=yes \
     bash -xec '[[ "$(findmnt --mountpoint /proc --noheadings -o FSTYPE)" == proc ]];
                [[ "$$(findmnt --mountpoint /dev --noheadings -o FSTYPE)" =~ (devtmpfs|tmpfs) ]];
