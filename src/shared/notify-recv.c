@@ -41,14 +41,9 @@ int notify_socket_prepare_full(
         if (r < 0)
                 return log_debug_errno(r, "Failed to bind notification socket: %m");
 
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = socket_enable_passcred_passpidfd(fd);
         if (r < 0)
-                return log_debug_errno(r, "Failed to enable SO_PASSCRED on notification socket: %m");
-
-        /* SO_PASSPIDFD is supported since kernel v6.5. */
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-        if (r < 0)
-                log_debug_errno(r, "Failed to enable SO_PASSPIDFD on notification socket, ignoring: %m");
+                return log_debug_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on notification socket: %m");
 
         if (!accept_fds) {
                 /* since kernel v6.16 */

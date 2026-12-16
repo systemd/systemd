@@ -3766,13 +3766,9 @@ static int setup_notify_child(const void *directory) {
         if (r < 0)
                 return log_error_errno(r, "Failed to chown " NSPAWN_NOTIFY_SOCKET_PATH ": %m");
 
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = socket_enable_passcred_passpidfd(fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
-
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-        if (r < 0)
-                log_debug_errno(r, "Failed to enable SO_PASSPIDFD, ignoring: %m");
+                return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD: %m");
 
         /* Only allow the container payload to pass file descriptors to us if we ourselves are
          * supervised by a service manager that enabled the FD store. */
