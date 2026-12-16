@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LGPL-2.1-or-later
+set -eux
+set -o pipefail
+
+if [[ ! -w /proc/sys/kernel/ns_last_pid ]]; then
+    echo "Cannot set ns_last_pid, skipping PID reuse test"
+    exit 77
+fi
+
+# Put journald and both writers in the same private PID namespace so that forcing PID reuse neither
+# affects nor races with unrelated processes. Keep the journal files private to this instance too.
+NS="pid-reuse-$(systemd-id128 new)"
+UNIT="$NS.service"
+systemd-run --unit="$UNIT" --collect --service-type=notify \
+            -p PrivatePIDs=yes -p "RuntimeDirectory=systemd/journal.$NS" \
+            -p TemporaryFileSystem=/var/log/journal -p TemporaryFileSystem=/run/log/journal \
+            /usr/lib/systemd/systemd-journald "$NS"
+trap 'systemctl stop "$UNIT"' EXIT
+
+PID="$(systemctl show -P MainPID "$UNIT")"
+[[ ! /proc/"$PID"/ns/pid -ef /proc/self/ns/pid ]]
+ENTER=(nsenter --target "$PID" --mount --pid)
+
+# Have socat pass both connected datagram sockets to bash. The writer must send the datagrams
+# itself, otherwise journald would see socat's PID rather than the reused PID.
+DIR="/run/systemd/journal.$NS"
+"${ENTER[@]}" systemd-cat --namespace="$NS" \
+    socat "UNIX-CONNECT:$DIR/socket,socktype=2!!UNIX-CONNECT:$DIR/dev-log,socktype=2" \
+          "EXEC:bash -eu -s $NS,nofork,fdin=3,fdout=4" <<'BASH'
+for name in old-writer new-writer; do
+    echo 1233 >/proc/sys/kernel/ns_last_pid
+    (
+        [[ $BASHPID == 1234 ]]
+        printf '%s' "$name" >/proc/self/comm
+        if [[ $name == old-writer ]]; then
+            # Pin this writer's context and leave an unfinished line on the shared stream.
+            printf 'first\npartial'
+        else
+            # Both datagrams must get the new writer's metadata while the old context is still pinned.
+            # Keep the native entry to a single line: bash can flush at each newline.
+            printf 'MESSAGE=native\n' >&3
+            printf '<14>pid-reuse: syslog' >&4
+            journalctl --namespace="$1" --sync
+            printf 'second\n'
+        fi
+
+        # Keep the writer alive until journald has read its comm. Don't let bash exec journalctl.
+        journalctl --namespace="$1" --sync
+        exit
+    )
+done
+BASH
+
+# The two datagram sockets can be drained in either order.
+ENTRIES=$("${ENTER[@]}" journalctl --namespace="$NS" -q -o json _PID=1234 |
+          jq -rs 'sort_by(.MESSAGE)[] | [._PID, ._COMM, ._TRANSPORT, .MESSAGE, (._LINE_BREAK // "-")] | join(" ")')
+diff -u - <(printf '%s\n' "$ENTRIES") <<'EOF'
+1234 old-writer stdout first -
+1234 new-writer journal native -
+1234 old-writer stdout partial pid-change
+1234 new-writer stdout second -
+1234 new-writer syslog syslog -
+EOF

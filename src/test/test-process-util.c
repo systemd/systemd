@@ -122,6 +122,29 @@ TEST(pid_get_comm) {
         }
 }
 
+TEST(pidref_get_exe) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL, other = PIDREF_NULL;
+        _cleanup_free_ char *expected = NULL, *exe = NULL;
+
+        ASSERT_OK(pidref_set_self(&self));
+        ASSERT_OK(get_process_exe(/* pid= */ 0, &expected));
+        ASSERT_OK(pidref_get_exe(&self, &exe));
+        ASSERT_STREQ(exe, expected);
+        ASSERT_OK(pidref_get_exe(&self, /* ret= */ NULL));
+        ASSERT_ERROR(pidref_get_exe(&PIDREF_NULL, /* ret= */ NULL), ESRCH);
+        ASSERT_ERROR(pidref_get_exe(&(PidRef) { .pid = self.pid, .fd = -EREMOTE }, /* ret= */ NULL), EREMOTE);
+
+        /* Simulate PID reuse: /proc/PID/exe is readable, but the pidfd belongs to a different process. */
+        ASSERT_OK(pidref_set_parent(&other));
+        if (other.fd < 0 || other.pid == self.pid)
+                return (void) log_tests_skipped("No parent pidfd available");
+
+        other.pid = self.pid;
+        char *saved = exe;
+        ASSERT_ERROR(pidref_get_exe(&other, &exe), ESRCH);
+        ASSERT_TRUE(exe == saved);
+}
+
 static void test_pid_get_cmdline_one(pid_t pid) {
         _cleanup_free_ char *c = NULL, *d = NULL, *e = NULL, *f = NULL, *g = NULL, *h = NULL, *joined = NULL;
         _cleanup_strv_free_ char **strv_a = NULL, **strv_b = NULL;

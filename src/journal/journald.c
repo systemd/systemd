@@ -95,7 +95,7 @@ static int run(int argc, char *argv[]) {
         else
                 log_debug("systemd-journald running as PID "PID_FMT" for the system.", getpid_cached());
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_START_STR),
                                LOG_MESSAGE("Journal started"));
 
@@ -150,7 +150,7 @@ static int run(int argc, char *argv[]) {
         else
                 log_debug("systemd-journald stopped as PID "PID_FMT" for the system.", getpid_cached());
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_STOP_STR),
                                LOG_MESSAGE("Journal stopped"));
 
