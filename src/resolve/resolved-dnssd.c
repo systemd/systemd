@@ -282,16 +282,63 @@ static void dnssd_registered_service_withdraw(Manager *m, DnssdRegisteredService
         dnssd_registered_service_withdraw_full(m, service, provided_rrs);
 }
 
+static void dnssd_overridden_service_put(Manager *m, DnssdRegisteredService *service) {
+        int r;
+
+        assert(m);
+        assert(service);
+        assert(!service->manager);
+
+        /* Keeps a service loaded from a .dnssd file and overridden by a service registered at runtime with
+         * the same ID, to restore it when the latter is unregistered. This takes the ownership of the
+         * passed object. */
+
+        service->withdrawn = false;
+
+        dnssd_registered_service_free(hashmap_remove(m->dnssd_overridden_services, service->id));
+
+        r = hashmap_ensure_put(&m->dnssd_overridden_services, &dnssd_registered_service_hash_ops, service->id, service);
+        if (r < 0) {
+                log_warning_errno(r, "Failed to keep overridden DNS-SD service '%s', ignoring: %m", service->id);
+                dnssd_registered_service_free(service);
+        }
+}
+
+static bool dnssd_overridden_service_restore(Manager *m, const char *id) {
+        int r;
+
+        assert(m);
+        assert(id);
+
+        DnssdRegisteredService *service = hashmap_remove(m->dnssd_overridden_services, id);
+        if (!service)
+                return false;
+
+        r = dnssd_registered_service_add(m, service, /* replace= */ false);
+        if (r < 0) {
+                log_warning_errno(r, "Failed to restore DNS-SD service '%s', ignoring: %m", id);
+                dnssd_registered_service_free(service);
+                return false;
+        }
+
+        return true;
+}
+
 void dnssd_registered_service_unregister(DnssdRegisteredService *service) {
         Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
 
         /* Takes the service out of service: sends goodbye messages for it, removes its RRs from all mDNS
-         * zones, and drops it from the manager. Note that this also frees the passed object. */
+         * zones, and drops it from the manager. If the service overrides a service loaded from a .dnssd
+         * file, the latter is restored. Note that this also frees the passed object. */
 
         /* Drop the service from the manager first, hence its RRs are not considered to be still provided,
          * and the subsequent refresh will not simply add its RRs back. */
         hashmap_remove_value(m->dnssd_registered_services, service->id, service);
         service->manager = NULL;
+
+        /* Restore the overridden service before withdrawing this one, so that goodbye messages are sent
+         * only for the RRs not provided by the restored service. */
+        (void) dnssd_overridden_service_restore(m, service->id);
 
         dnssd_registered_service_withdraw(m, service);
         dnssd_registered_service_free(service);
@@ -412,7 +459,11 @@ int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bo
                 /* Send goodbye messages for the RRs of the old service not provided by the new one. */
                 old->manager = NULL;
                 dnssd_registered_service_withdraw(m, old);
-                dnssd_registered_service_free(old);
+
+                if (old->config_source == RESOLVE_CONFIG_SOURCE_FILE)
+                        dnssd_overridden_service_put(m, old);
+                else
+                        dnssd_registered_service_free(old);
         }
 
         return 0;
@@ -465,6 +516,14 @@ static int dnssd_registered_service_load(Manager *manager, const char *path) {
         if (service->port == 0)
                 return log_warning_errno(SYNTHETIC_ERRNO(EINVAL),
                                          "%s: Service port is not specified, ignoring file.", path);
+
+        /* Services registered at runtime take precedence over .dnssd files. */
+        DnssdRegisteredService *existing = hashmap_get(manager->dnssd_registered_services, service->id);
+        if (existing && existing->config_source != RESOLVE_CONFIG_SOURCE_FILE) {
+                log_debug("DNS-SD service '%s' is registered at runtime, not publishing %s.", service->id, path);
+                dnssd_overridden_service_put(manager, TAKE_PTR(service));
+                return 0;
+        }
 
         r = dnssd_registered_service_add(manager, service, /* replace= */ false);
         if (r == -ENOMEM)
@@ -632,6 +691,9 @@ int dnssd_reload(Manager *m) {
                 s->manager = NULL;
                 old[n_old++] = s;
         }
+
+        /* The overridden services are loaded again too. They are not published, hence simply drop them. */
+        m->dnssd_overridden_services = hashmap_free(m->dnssd_overridden_services);
 
         (void) dnssd_load(m);
 
