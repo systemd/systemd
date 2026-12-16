@@ -14,7 +14,8 @@ void manager_forward_wall(
                 int priority,
                 const char *identifier,
                 const char *message,
-                const struct ucred *ucred) {
+                const struct ucred *ucred,
+                const PidRef *pidref) {
 
         _cleanup_free_ char *ident_buf = NULL, *l_buf = NULL;
         const char *l;
@@ -27,10 +28,8 @@ void manager_forward_wall(
                 return;
 
         if (ucred) {
-                if (!identifier) {
-                        (void) pid_get_comm(ucred->pid, &ident_buf);
+                if (!identifier && pidref_get_comm(pidref, &ident_buf) >= 0)
                         identifier = ident_buf;
-                }
 
                 if (asprintf(&l_buf, "%s["PID_FMT"]: %s", strempty(identifier), ucred->pid, message) < 0)
                         return (void) log_oom();
