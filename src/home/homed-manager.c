@@ -1136,7 +1136,7 @@ static int on_notify_socket(sd_event_source *s, int fd, uint32_t revents, void *
         _cleanup_(fdset_free_asyncp) FDSet *passed_fds = NULL;
         _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
         _cleanup_strv_free_ char **l = NULL;
-        r = notify_recv_with_fds_strv(fd, &l, /* ret_ucred= */ NULL, &sender, &passed_fds);
+        r = notify_recv_with_fds_strv(fd, /* flags= */ 0, &l, /* ret_ucred= */ NULL, &sender, &passed_fds);
         if (r == -EAGAIN)
                 return 0;
         if (r < 0)
