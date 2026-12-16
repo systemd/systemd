@@ -58,6 +58,12 @@ typedef struct DnssdRegisteredService {
         bool withdrawn:1;
 } DnssdRegisteredService;
 
+/* A mask is an empty service registered at runtime, so that the service loaded from the .dnssd file with
+ * the same ID is not published. */
+static inline bool dnssd_registered_service_is_mask(const DnssdRegisteredService *s) {
+        return !ASSERT_PTR(s)->type;
+}
+
 extern const struct hash_ops dnssd_registered_service_hash_ops;
 
 DnssdTxtData* dnssd_txtdata_free(DnssdTxtData *txt_data);
@@ -68,6 +74,7 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_fr
 
 int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bool replace);
 void dnssd_registered_service_unregister(DnssdRegisteredService *service);
+int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
 void dnssd_registered_service_next_name(DnssdRegisteredService *s);

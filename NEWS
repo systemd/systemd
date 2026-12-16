@@ -72,6 +72,10 @@ CHANGES WITH 264 in spe:
           single subtype was supported, and a later assignment overrode earlier
           ones. Subtypes containing spaces now need to be quoted.
 
+        * A DNS-SD service loaded from a *.dnssd file and unregistered via
+          systemd-resolved's D-Bus API is no longer loaded again on reload.
+          It stays unregistered until systemd-resolved is restarted.
+
         Changes in systemd-resolved and resolvectl:
 
         * As before v256, systemd-resolved sends mDNS goodbye announcements
