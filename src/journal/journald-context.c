@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/pidfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -8,6 +9,7 @@
 #include "cgroup-util.h"
 #include "constants.h"
 #include "env-util.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
@@ -16,6 +18,8 @@
 #include "journald-client.h"
 #include "journald-context.h"
 #include "journald-manager.h"
+#include "journald-stream.h"
+#include "list.h"
 #include "log.h"
 #include "log-ratelimit.h"
 #include "parse-util.h"
@@ -33,16 +37,14 @@
 #include "unaligned.h"
 #include "user-util.h"
 
-/* This implements a metadata cache for clients, which are identified by their PID. Requesting metadata through /proc
+/* This implements a metadata cache for clients, which are identified by their pidfd. Requesting metadata through /proc
  * is expensive, hence let's cache the data if we can. Note that this means the metadata might be out-of-date when we
  * store it, but it might already be anyway, as we request the data asynchronously from /proc at a different time the
  * log entry was originally created. We hence just increase the "window of inaccuracy" a bit.
  *
- * The cache is indexed by the PID. Entries may be "pinned" in the cache, in which case the entries are not removed
- * until they are unpinned. Unpinned entries are kept around until cache pressure is seen. Cache entries older than 5s
- * are never used (a sad attempt to deal with the UNIX weakness of PIDs reuse), cache entries older than 1s are
- * refreshed in an incremental way (meaning: data is reread from /proc, but any old data we can't refresh is not
- * flushed out). Data newer than 1s is used immediately without refresh.
+ * The cache is indexed by PID and pidfd inode number. Entries may be pinned by streams or while processing
+ * a native datagram. Unpinned entries are kept around until cache pressure is seen. We discard unpinned metadata
+ * older than 5s and refresh entries older than 1s incrementally (keeping any data we can't refresh).
  *
  * Log stream clients (i.e. all clients using the AF_UNIX/SOCK_STREAM stdout/stderr transport) will pin a cache entry
  * as long as their socket is connected. Note that cache entries are shared between different transports. That means a
@@ -108,15 +110,28 @@ static int client_context_compare(const void *a, const void *b) {
         if (r != 0)
                 return r;
 
-        return CMP(x->pid, y->pid);
+        return pidref_compare_func(&x->pidref, &y->pidref);
 }
 
-static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
+const PidRef* client_context_get_pidref(const ClientContext *c) {
+        if (!c)
+                return NULL;
+
+        /* The sender may have been reaped before we could open a pidfd, or we may be out of fds.
+         * Don't look up metadata by a potentially recycled PID. PID 1 and our own PID can't be reused. */
+        if (c->pidref.fd < 0 && c->pidref.pid != 1 && c->pidref.pid != getpid_cached())
+                return NULL;
+
+        return &c->pidref;
+}
+
+/* Takes ownership of pidref on success. */
+static int client_context_new(Manager *m, PidRef *pidref, bool cache, bool add_ref, ClientContext **ret) {
         _cleanup_free_ ClientContext *c = NULL;
         int r;
 
         assert(m);
-        assert(pid_is_valid(pid));
+        assert(pidref_is_set(pidref));
         assert(ret);
 
         r = prioq_ensure_allocated(&m->client_contexts_lru, client_context_compare);
@@ -128,7 +143,7 @@ static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
                 return -ENOMEM;
 
         *c = (ClientContext) {
-                .pid = pid,
+                .pidref = *pidref,
                 .uid = UID_INVALID,
                 .gid = GID_INVALID,
                 .auditid = AUDIT_SESSION_INVALID,
@@ -143,10 +158,23 @@ static int client_context_new(Manager *m, pid_t pid, ClientContext **ret) {
                 .capability_quintet = CAPABILITY_QUINTET_NULL,
         };
 
-        r = hashmap_ensure_put(&m->client_contexts, /* hash_ops= */ NULL, PID_TO_PTR(pid), c);
-        if (r < 0)
-                return r;
+        if (cache) {
+                r = hashmap_ensure_put(&m->client_contexts, &pidref_hash_ops, &c->pidref, c);
+                if (r < 0)
+                        return r;
 
+                if (!add_ref) {
+                        r = prioq_put(m->client_contexts_lru, c, &c->lru_index);
+                        if (r < 0) {
+                                assert_se(hashmap_remove(m->client_contexts, &c->pidref) == c);
+                                return r;
+                        }
+                }
+
+                c->in_cache = true;
+        }
+
+        *pidref = PIDREF_NULL;
         *ret = TAKE_PTR(c);
         return 0;
 }
@@ -203,48 +231,53 @@ static ClientContext* client_context_free(Manager *m, ClientContext *c) {
         if (!c)
                 return NULL;
 
-        assert_se(hashmap_remove(m->client_contexts, PID_TO_PTR(c->pid)) == c);
+        if (c->in_cache)
+                assert_se(hashmap_remove(m->client_contexts, &c->pidref) == c);
 
-        if (c->in_lru)
-                assert_se(prioq_remove(m->client_contexts_lru, c, &c->lru_index) >= 0);
+        if (c->lru_index != PRIOQ_IDX_NULL)
+                assert_se(prioq_remove(m->client_contexts_lru, c, &c->lru_index) > 0);
 
         client_context_reset(m, c);
+        pidref_done(&c->pidref);
 
         return mfree(c);
 }
 
 static void client_context_read_uid_gid(ClientContext *c, const struct ucred *ucred) {
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         /* The ucred data passed in is always the most current and accurate, if we have any. Use it. */
+        struct pidfd_info info;
+        if ((!ucred || !uid_is_valid(ucred->uid) || !gid_is_valid(ucred->gid)) &&
+            pidref_get_credentials(client_context_get_pidref(c), &info) >= 0) {
+                c->uid = info.ruid;
+                c->gid = info.rgid;
+        }
+
         if (ucred && uid_is_valid(ucred->uid))
                 c->uid = ucred->uid;
-        else
-                (void) pid_get_uid(c->pid, &c->uid);
 
         if (ucred && gid_is_valid(ucred->gid))
                 c->gid = ucred->gid;
-        else
-                (void) get_process_gid(c->pid, &c->gid);
 }
 
 static void client_context_read_basic(ClientContext *c) {
         char *t;
 
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
-        if (pid_get_comm(c->pid, &t) >= 0)
+        if (pidref_get_comm(&c->pidref, &t) >= 0)
                 free_and_replace(c->comm, t);
 
-        if (get_process_exe(c->pid, &t) >= 0)
+        if (pidref_get_exe(&c->pidref, &t) >= 0)
                 free_and_replace(c->exe, t);
 
-        if (pid_get_cmdline(c->pid, SIZE_MAX, PROCESS_CMDLINE_QUOTE, &t) >= 0)
+        if (pidref_get_cmdline(&c->pidref, SIZE_MAX, PROCESS_CMDLINE_QUOTE, &t) >= 0)
                 free_and_replace(c->cmdline, t);
 
-        (void) pidref_get_capability(&PIDREF_MAKE_FROM_PID(c->pid), &c->capability_quintet);
+        (void) pidref_get_capability(&c->pidref, &c->capability_quintet);
 }
 
 static int client_context_read_label(
@@ -254,7 +287,7 @@ static int client_context_read_label(
         int r;
 
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         if (!mac_selinux_use())
                 return 0;
@@ -264,17 +297,12 @@ static int client_context_read_label(
                 r = free_and_strdup(&c->label, label);
                 if (r < 0)
                         return -ENOMEM;
-        }
-#if HAVE_SELINUX
-        else {
+        } else {
                 char *con;
 
-                /* If we got no SELinux label passed in, let's try to acquire one */
-
-                if (sym_getpidcon_raw(c->pid, &con) >= 0 && con)
+                if (pidref_getcon_raw(client_context_get_pidref(c), &con) >= 0)
                         free_and_replace(c->label, con);
         }
-#endif
 
         return 0;
 }
@@ -286,9 +314,9 @@ static int client_context_read_cgroup(Manager *m, ClientContext *c, const char *
         assert(c);
 
         /* Try to acquire the current cgroup path */
-        r = cg_pid_get_path_shifted(c->pid, m->cgroup_root, &t);
+        r = cg_pidref_get_path_shifted(client_context_get_pidref(c), m->cgroup_root, &t);
         if (r < 0 || empty_or_root(t)) {
-                /* We use the unit ID passed in as fallback if cg_pid_get_path_shifted() failed (e.g. because
+                /* We use the unit ID passed in as fallback if cg_pidref_get_path_shifted() failed (e.g. because
                  * the process already exited by the time we process the stdout stream it connected to us) or
                  * the process is running in a root cgroup. Zombie processes are automatically migrated to root
                  * cgroup on cgroup v1 and we want to be able to map log messages from them too. */
@@ -530,7 +558,7 @@ static void client_context_really_refresh(
 
         assert(m);
         assert(c);
-        assert(pid_is_valid(c->pid));
+        assert(pidref_is_set(&c->pidref));
 
         if (timestamp == USEC_INFINITY)
                 timestamp = now(CLOCK_MONOTONIC);
@@ -548,12 +576,14 @@ static void client_context_really_refresh(
         if (unit_id && streq_ptr(c->unit, SPECIAL_INIT_SCOPE) && !streq(unit_id, SPECIAL_INIT_SCOPE))
                 client_context_reset(m, c);
 
+        const PidRef *pidref = client_context_get_pidref(c);
         client_context_read_uid_gid(c, ucred);
-        client_context_read_basic(c);
+        if (pidref)
+                client_context_read_basic(c);
         (void) client_context_read_label(c, label);
 
-        (void) audit_session_from_pid(&PIDREF_MAKE_FROM_PID(c->pid), &c->auditid);
-        (void) audit_loginuid_from_pid(&PIDREF_MAKE_FROM_PID(c->pid), &c->loginuid);
+        (void) audit_session_from_pid(pidref, &c->auditid);
+        (void) audit_loginuid_from_pid(pidref, &c->loginuid);
 
         (void) client_context_read_cgroup(m, c, unit_id);
         (void) client_context_read_invocation_id(m, c);
@@ -564,7 +594,7 @@ static void client_context_really_refresh(
 
         c->timestamp = timestamp;
 
-        if (c->in_lru) {
+        if (c->lru_index != PRIOQ_IDX_NULL) {
                 assert(c->n_ref == 0);
                 prioq_reshuffle(m->client_contexts_lru, c, &c->lru_index);
         }
@@ -588,8 +618,7 @@ void client_context_maybe_refresh(
         if (c->timestamp == USEC_INFINITY)
                 goto refresh;
 
-        /* If the data isn't pinned and if the cashed data is older than the upper limit, we flush it out
-         * entirely. This follows the logic that as long as an entry is pinned the PID reuse is unlikely. */
+        /* Flush out old, unpinned metadata entirely. */
         if (c->n_ref == 0 && c->timestamp + MAX_USEC < timestamp) {
                 client_context_reset(m, c);
                 goto refresh;
@@ -648,6 +677,11 @@ void manager_refresh_client_contexts_on_reload(Manager *m, usec_t old_interval, 
         ClientContext *c;
         HASHMAP_FOREACH(c, m->client_contexts)
                 client_context_refresh_on_reload(m, c);
+
+        /* Streams may pin an uncached context, or one detached from the cache on PID reuse. */
+        LIST_FOREACH(stdout_stream, s, m->stdout_streams)
+                if (s->context && !s->context->in_cache)
+                        client_context_refresh_on_reload(m, s->context);
 }
 
 static void client_context_try_shrink_to(Manager *m, size_t limit) {
@@ -670,7 +704,7 @@ static void client_context_try_shrink_to(Manager *m, size_t limit) {
 
                         assert(c->n_ref == 0);
 
-                        if (pid_is_unwaited(c->pid) == 0)
+                        if (pidref_is_unwaited(&c->pidref) == 0)
                                 client_context_free(m, c);
                         else
                                 idx++;
@@ -688,11 +722,7 @@ static void client_context_try_shrink_to(Manager *m, size_t limit) {
                 if (!c)
                         break; /* All remaining entries are pinned, give up */
 
-                assert(c->in_lru);
                 assert(c->n_ref == 0);
-
-                c->in_lru = false;
-
                 client_context_free(m, c);
         }
 }
@@ -720,87 +750,97 @@ void client_context_flush_all(Manager *m) {
 
 static int client_context_get_internal(
                 Manager *m,
-                pid_t pid,
+                const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 bool add_ref,
                 ClientContext **ret) {
 
-        ClientContext *c;
         int r;
 
         assert(m);
         assert(ret);
 
-        if (!pid_is_valid(pid))
+        if (!pidref_is_set(pidref))
                 return -EINVAL;
 
-        c = hashmap_get(m->client_contexts, PID_TO_PTR(pid));
-        if (c) {
+        /* pidref_hash_ops only compares inode numbers when both keys have one. Acquire the ID before
+         * lookup as well as insertion. Without pidfs (before Linux 6.9) only match two live pidfds. */
+        PidRef key = *pidref;
+        r = pidref_acquire_pidfd_id(&key);
+        if (r < 0 && r != -ENOMEDIUM && !ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                return r;
 
-                if (add_ref) {
-                        if (c->in_lru) {
-                                /* The entry wasn't pinned so far, let's remove it from the LRU list then */
-                                assert(c->n_ref == 0);
-                                assert_se(prioq_remove(m->client_contexts_lru, c, &c->lru_index) >= 0);
-                                c->in_lru = false;
-                        }
-
-                        ref_counter_inc(&c->n_ref);
-                }
-
-                client_context_maybe_refresh(m, c, ucred, label, unit_id, USEC_INFINITY);
-
-                *ret = c;
-                return 0;
+        bool cache = key.fd >= 0 && (r >= 0 || pidref_verify(&key) > 0);
+        ClientContext *c = cache ? hashmap_get(m->client_contexts, &key) : NULL;
+        if (c && &c->pidref != pidref &&
+            (c->pidref.fd_id == 0 || key.fd_id == 0) && pidref_verify(&c->pidref) < 0) {
+                /* A stream may still pin the previous owner of this PID. */
+                assert_se(hashmap_remove(m->client_contexts, &c->pidref) == c);
+                c->in_cache = false;
+                if (c->n_ref == 0)
+                        client_context_free(m, c);
+                c = NULL;
         }
 
-        client_context_try_shrink_to(m, cache_max()-1);
+        if (!c) {
+                if (cache)
+                        client_context_try_shrink_to(m, cache_max()-1);
 
-        r = client_context_new(m, pid, &c);
-        if (r < 0)
-                return r;
+                _cleanup_(pidref_done) PidRef copy = PIDREF_NULL;
+                r = pidref_copy(&key, &copy);
+                if (r < 0)
+                        return r;
+
+                r = client_context_new(m, &copy, cache && copy.fd >= 0, add_ref, &c);
+                if (r < 0)
+                        return r;
+        } else if (add_ref && c->lru_index != PRIOQ_IDX_NULL) {
+                assert(c->n_ref == 0);
+                assert_se(prioq_remove(m->client_contexts_lru, c, &c->lru_index) > 0);
+        }
 
         if (add_ref)
                 ref_counter_inc(&c->n_ref);
-        else {
-                r = prioq_put(m->client_contexts_lru, c, &c->lru_index);
-                if (r < 0) {
-                        client_context_free(m, c);
-                        return r;
-                }
 
-                c->in_lru = true;
-        }
-
-        client_context_really_refresh(m, c, ucred, label, unit_id, USEC_INFINITY);
-
+        client_context_maybe_refresh(m, c, ucred, label, unit_id, USEC_INFINITY);
         *ret = c;
         return 0;
 }
 
 int client_context_get(
                 Manager *m,
-                pid_t pid,
+                const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret) {
 
-        return client_context_get_internal(m, pid, ucred, label, unit_id, /* add_ref= */ false, ret);
+        return client_context_get_internal(m, pidref, ucred, label, unit_id, /* add_ref= */ false, ret);
+}
+
+void client_context_put(Manager *m, ClientContext *c) {
+        assert(m);
+
+        if (!c || c->in_cache)
+                return;
+
+        /* The sender may have been reaped before we could get a pidfd or its inode number. */
+        assert(c->n_ref == 0);
+        client_context_free(m, c);
 }
 
 int client_context_acquire(
                 Manager *m,
-                pid_t pid,
+                const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret) {
 
-        return client_context_get_internal(m, pid, ucred, label, unit_id, /* add_ref= */ true, ret);
-};
+        return client_context_get_internal(m, pidref, ucred, label, unit_id, /* add_ref= */ true, ret);
+}
 
 ClientContext *client_context_release(Manager *m, ClientContext *c) {
         assert(m);
@@ -808,7 +848,7 @@ ClientContext *client_context_release(Manager *m, ClientContext *c) {
         if (!c)
                 return NULL;
 
-        assert(!c->in_lru);
+        assert(c->lru_index == PRIOQ_IDX_NULL);
 
         if (ref_counter_dec(&c->n_ref) > 0)
                 return NULL;
@@ -816,10 +856,8 @@ ClientContext *client_context_release(Manager *m, ClientContext *c) {
         /* The entry is not pinned anymore, let's add it to the LRU prioq if we can. If we can't we'll drop it
          * right-away */
 
-        if (prioq_put(m->client_contexts_lru, c, &c->lru_index) < 0)
+        if (!c->in_cache || prioq_put(m->client_contexts_lru, c, &c->lru_index) < 0)
                 client_context_free(m, c);
-        else
-                c->in_lru = true;
 
         return NULL;
 }
@@ -839,7 +877,10 @@ void client_context_acquire_default(Manager *m) {
                         .gid = getgid(),
                 };
 
-                r = client_context_acquire(m, ucred.pid, &ucred, /* label= */ NULL, /* unit_id= */ NULL, &m->my_context);
+                _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+                r = pidref_set_self(&self);
+                if (r >= 0)
+                        r = client_context_acquire(m, &self, &ucred, /* label= */ NULL, /* unit_id= */ NULL, &m->my_context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to acquire our own context, ignoring: %m");
@@ -849,7 +890,10 @@ void client_context_acquire_default(Manager *m) {
                 /* Acquire PID1's context, but only if we are in non-namespaced mode, since PID 1 is only
                  * going to log to the non-namespaced journal instance. */
 
-                r = client_context_acquire(m, 1, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &m->pid1_context);
+                _cleanup_(pidref_done) PidRef pid1 = PIDREF_NULL;
+                r = pidref_set_pid(&pid1, 1);
+                if (r >= 0)
+                        r = client_context_acquire(m, &pid1, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, &m->pid1_context);
                 if (r < 0)
                         log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
                                                     "Failed to acquire PID1's context, ignoring: %m");

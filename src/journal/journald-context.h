@@ -7,14 +7,15 @@
 
 #include "capability-util.h"
 #include "journald-forward.h"
+#include "pidref.h"
 
 typedef struct ClientContext {
         unsigned n_ref;
         unsigned lru_index;
         usec_t timestamp;
-        bool in_lru;
+        bool in_cache;
 
-        pid_t pid;
+        PidRef pidref;
         uid_t uid;
         gid_t gid;
 
@@ -56,17 +57,22 @@ typedef struct ClientContext {
         Set *log_filter_denied_patterns;
 } ClientContext;
 
+const PidRef* client_context_get_pidref(const ClientContext *c);
+
+/* Put an unpinned context before the next cache lookup. Use acquire/release to pin it across lookups. */
 int client_context_get(
                 Manager *m,
-                pid_t pid,
+                const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,
                 ClientContext **ret);
 
+void client_context_put(Manager *m, ClientContext *c);
+
 int client_context_acquire(
                 Manager *m,
-                pid_t pid,
+                const PidRef *pidref,
                 const struct ucred *ucred,
                 const char *label,
                 const char *unit_id,

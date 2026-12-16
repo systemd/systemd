@@ -470,6 +470,29 @@ int get_process_exe(pid_t pid, char **ret) {
         return 0;
 }
 
+int pidref_get_exe(const PidRef *pid, char **ret) {
+        _cleanup_free_ char *exe = NULL;
+        int r;
+
+        if (!pidref_is_set(pid))
+                return -ESRCH;
+
+        if (pidref_is_remote(pid))
+                return -EREMOTE;
+
+        r = get_process_exe(pid->pid, &exe);
+        if (r < 0)
+                return r;
+
+        r = pidref_verify(pid);
+        if (r < 0)
+                return r;
+
+        if (ret)
+                *ret = TAKE_PTR(exe);
+        return 0;
+}
+
 int pid_get_uid(pid_t pid, uid_t *ret) {
         int r;
 
