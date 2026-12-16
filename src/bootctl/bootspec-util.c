@@ -41,6 +41,9 @@ int boot_config_load_and_select(
                         log_warning_errno(r, "Failed to determine entries reported by boot loader, ignoring: %m");
                 else
                         (void) boot_config_augment_from_loader(config, efi_entries, /* auto_only= */ false);
+
+                if (r < 0)
+                        config->loader_entries_state = r;
         }
 
         return boot_config_select_special_entries(config, /* skip_efivars= */ !!root);
