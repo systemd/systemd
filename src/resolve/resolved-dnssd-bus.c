@@ -35,7 +35,11 @@ int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_
                         return 1; /* Polkit will call us back */
         }
 
-        dnssd_registered_service_unregister(s);
+        /* Mask the service loaded from the .dnssd file with the same ID, if any, so that it is not published
+         * again on reload. */
+        r = dnssd_registered_service_mask(s, RESOLVE_CONFIG_SOURCE_DBUS);
+        if (r < 0)
+                return r;
 
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
@@ -71,7 +75,7 @@ static int dnssd_object_find(sd_bus *bus, const char *path, const char *interfac
                 return 0;
 
         service = hashmap_get(m->dnssd_registered_services, name);
-        if (!service)
+        if (!service || dnssd_registered_service_is_mask(service))
                 return 0;
 
         *found = service;
@@ -95,6 +99,9 @@ static int dnssd_node_enumerator(sd_bus *bus, const char *path, void *userdata, 
 
         HASHMAP_FOREACH(service, m->dnssd_registered_services) {
                 char *p;
+
+                if (dnssd_registered_service_is_mask(service))
+                        continue;
 
                 r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", service->id, &p);
                 if (r < 0)
