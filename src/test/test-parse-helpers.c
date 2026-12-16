@@ -210,6 +210,19 @@ TEST(parse_address_families) {
         ASSERT_ERROR(parse_address_families("unix huddlduddl", &s, &allowlist), EINVAL);
         ASSERT_ERROR(parse_address_families("~unix,huddlduddl", &s, &allowlist), EINVAL);
         ASSERT_ERROR(parse_address_families("\"AF_UNIX AF_INET\"", &s, &allowlist), EINVAL);
+        s = set_free(s);
+
+        /* On failure, the previous configuration is left untouched. */
+        ASSERT_ERROR(parse_address_families("unix huddlduddl", &s, &allowlist), EINVAL);
+        ASSERT_NULL(s);
+
+        ASSERT_OK(parse_address_families("unix", &s, &allowlist));
+        ASSERT_ERROR(parse_address_families("inet huddlduddl", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX);
+        ASSERT_ERROR(parse_address_families("~unix huddlduddl", &s, &allowlist), EINVAL);
+        ASSERT_TRUE(allowlist);
+        ASSERT_FAMILIES(s, AF_UNIX);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
