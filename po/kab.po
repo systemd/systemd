@@ -10,7 +10,7 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-13 09:39+0000\n"
+"PO-Revision-Date: 2026-12-16 20:18+0000\n"
 "Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
@@ -650,16 +650,19 @@ msgid ""
 "Authentication is required to reboot the system while other users are logged "
 "in."
 msgstr ""
+"Asesteb yettwasuter akken ad talseḍ asenker n unagraw ma ldin yiseqdacen-"
+"nniḍen tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:224
 msgid "Reboot the system while an application is inhibiting this"
-msgstr ""
+msgstr "Ales asenker n unagraw ma yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:225
 msgid ""
 "Authentication is required to reboot the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettwasuter akken ad talseḍ asenker n unagraw ma yesseḥbas-it usnas."
 
 #: src/login/org.freedesktop.login1.policy:235
 msgid "Halt the system"
@@ -667,7 +670,7 @@ msgstr "Seḥbes anagraw"
 
 #: src/login/org.freedesktop.login1.policy:236
 msgid "Authentication is required to halt the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tḥebseḍ anagraw."
 
 #: src/login/org.freedesktop.login1.policy:246
 msgid "Halt the system while other users are logged in"
@@ -678,80 +681,92 @@ msgid ""
 "Authentication is required to halt the system while other users are logged "
 "in."
 msgstr ""
+"Asesteb yettwasuter akken ad tḥebseḍ anagraw ma llan yiseqdacen-nniḍen ldin "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:257
 msgid "Halt the system while an application is inhibiting this"
-msgstr ""
+msgstr "Ḥbes anagraw deg wakud anda yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:258
 msgid ""
 "Authentication is required to halt the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettwasuter akken ad tḥebseḍ anagraw deg wakud ideg yesseḥbas-it "
+"usnas."
 
 #: src/login/org.freedesktop.login1.policy:268
 msgid "Suspend the system"
-msgstr ""
+msgstr "Sgen anagraw"
 
 #: src/login/org.freedesktop.login1.policy:269
 msgid "Authentication is required to suspend the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesgneḍ anagraw."
 
 #: src/login/org.freedesktop.login1.policy:278
 msgid "Suspend the system while other users are logged in"
-msgstr ""
+msgstr "Sgen anagraw ma ldin yiseqdacen-nniḍen tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:279
 msgid ""
 "Authentication is required to suspend the system while other users are "
 "logged in."
 msgstr ""
+"Asesteb yettwasuter akken ad tesgneḍ anagraw ma ldin yiseqdacen-nniḍen "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:289
 msgid "Suspend the system while an application is inhibiting this"
-msgstr ""
+msgstr "Sgen anagraw deg wakud ideg yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:290
 msgid ""
 "Authentication is required to suspend the system while an application is "
 "inhibiting this."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesgneḍ anagraw ma yesseḥbas-it usnas."
 
 #: src/login/org.freedesktop.login1.policy:300
 msgid "Hibernate the system"
-msgstr ""
+msgstr "Asgen alqayan n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:301
 msgid "Authentication is required to hibernate the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad terreḍ anagraw deg usgen alqayan."
 
 #: src/login/org.freedesktop.login1.policy:310
 msgid "Hibernate the system while other users are logged in"
-msgstr ""
+msgstr "Asgen alqayan n unagraw ma ldin yiseqdacen-nniḍen tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:311
 msgid ""
 "Authentication is required to hibernate the system while other users are "
 "logged in."
 msgstr ""
+"Asesteb yettwasuter i usgen alqayan n unagraw ma ldin yiseqdacen-nniḍen "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:321
 msgid "Hibernate the system while an application is inhibiting this"
-msgstr ""
+msgstr "Asgen alqayan n unagraw deg wakud ideg yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:322
 msgid ""
 "Authentication is required to hibernate the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettusuter i usgen alqayan n unagraw deg wakud ideg yesseḥbas-it "
+"usnas."
 
 #: src/login/org.freedesktop.login1.policy:332
 msgid "Manage active sessions, users and seats"
-msgstr ""
+msgstr "Sefrek tiɣimiyin turmidin, iseqdacen d tiɣsar"
 
 #: src/login/org.freedesktop.login1.policy:333
 msgid "Authentication is required to manage active sessions, users and seats."
 msgstr ""
+"Asesteb yettwasuter akken ad tsefrekeḍ tiɣimiyin turmidin, iseqdacen d "
+"tiɣsar."
 
 #: src/login/org.freedesktop.login1.policy:342
 msgid "Lock or unlock active sessions"
