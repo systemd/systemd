@@ -1969,8 +1969,7 @@
           <term><varname>ConditionControlGroupController=</varname></term>
 
           <listitem><para>Check whether given cgroup controllers (e.g. <literal>cpu</literal>) are available
-          for use on the system or whether the legacy v1 cgroup or the modern v2 cgroup hierarchy is used.
-          </para>
+          for use on the system.</para>
 
           <para>Multiple controllers may be passed with a space separating them; in this case, the condition
           will only pass if all listed controllers are available for use. Controllers unknown to systemd are
@@ -1980,9 +1979,9 @@
           <varname>cgroup_disable=controller</varname>.</para>
 
           <para>Alternatively, two special strings <literal>v1</literal> and <literal>v2</literal> may be
-          specified (without any controller names). <literal>v2</literal> will pass if the unified v2 cgroup
-          hierarchy is used, and <literal>v1</literal> will pass if the legacy v1 hierarchy or the hybrid
-          hierarchy are used. Note that legacy or hybrid hierarchies have been deprecated. See
+          specified (without any controller names). Since support for the legacy v1 and the hybrid cgroup
+          hierarchies was removed and only the unified v2 cgroup hierarchy is supported,
+          <literal>v2</literal> always passes and <literal>v1</literal> never passes. See
           <citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry> for
           more information.</para>
 

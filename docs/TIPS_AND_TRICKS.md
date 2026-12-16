@@ -34,7 +34,7 @@ udisks2.service - Storage Daemon
             Loaded: loaded (/usr/lib/systemd/system/udisks2.service; static)
             Active: active (running) since Wed, 27 Jun 2012 20:49:25 +0200; 1 day and 1h ago
         Main PID: 615 (udisksd)
-            CGroup: name=systemd:/system/udisks2.service
+            CGroup: /system.slice/udisks2.service
                     └ 615 /usr/lib/udisks2/udisksd --no-debug
 
 Jun 27 20:49:25 epsilon udisksd[615]: udisks daemon version 1.94.0 starting

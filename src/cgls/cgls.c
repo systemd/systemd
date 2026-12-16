@@ -229,8 +229,8 @@ static int run(int argc, char *argv[]) {
                                         goto failed;
                                 }
 
-                                if (c && !streq(c, SYSTEMD_CGROUP_CONTROLLER))
-                                        log_warning("Legacy cgroup v1 controller '%s' was specified, ignoring.", c);
+                                if (c)
+                                        log_warning("Control group controller '%s' was specified, ignoring.", c);
 
                                 if (p) {
                                         j = path_join(root, p);

@@ -153,7 +153,7 @@ REQUIREMENTS:
           CONFIG_NET_SCHED
           CONFIG_NET_SCH_FQ_CODEL
 
-        Required for CPUShares= in resource control unit settings:
+        Required for CPUWeight= in resource control unit settings:
           CONFIG_CGROUP_SCHED
           CONFIG_FAIR_GROUP_SCHED
 
@@ -479,13 +479,11 @@ WARNINGS and TAINT FLAGS:
         requires that /var/run is a symlink to /run. Taint flag 'var-run-bad'
         will be set when this condition is detected.
 
-        Systemd will also warn when the cgroup support is unavailable in the
-        kernel (taint flag 'cgroups-missing'), the system is using the old
-        cgroup hierarchy (taint flag 'cgroupsv1'), the hardware clock is
-        running in non-UTC mode (taint flag 'local-hwclock'), the kernel
-        overflow UID or GID are not 65534 (taint flags 'overflowuid-not-65534'
-        and 'overflowgid-not-65534'), the UID or GID range assigned to the
-        running systemd instance covers less than 0…65534 (taint flags
+        Systemd will also warn when the hardware clock is running in non-UTC
+        mode (taint flag 'local-hwclock'), the kernel overflow UID or GID are
+        not 65534 (taint flags 'overflowuid-not-65534' and
+        'overflowgid-not-65534'), the UID or GID range assigned to the running
+        systemd instance covers less than 0…65534 (taint flags
         'short-uid-range' and 'short-gid-range').
 
         Taint conditions are logged during boot, but may also be checked at any

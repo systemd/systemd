@@ -89,41 +89,36 @@ If you care about boot performance, either recompile these kernels with debuggin
 It's a drastic difference. That also means that if you publish boot performance data of a Fedora pre-release distribution you are doing something wrong. ;-) So much about the basics of how to get a quick boot.
 Now, here's an incomprehensive list of things we'd like to see improved in systemd (and elsewhere) over short or long and need a bit of hacking (sometimes more, and sometimes less):
 
-18. Get rid of systemd-cgroups-agent.
-Currently, whenever a systemd cgroup runs empty a tool "systemd-cgroups-agent" is invoked by the kernel which then notifies systemd about it.
-The need for this tool should really go away, which will save a number of forked processes at boot, and should make things faster (especially shutdown).
-This requires introduction of a new kernel interface to get notifications for cgroups running empty, for example via fanotify() on cgroupfs.
-
-19. Make use of EXT4_IOC_MOVE_EXT in systemd's readahead implementation.
+18. Make use of EXT4_IOC_MOVE_EXT in systemd's readahead implementation.
 This allows reordering/defragmentation of the files needed for boot.
 According to the data from [https://e4rat.sourceforge.net/](https://e4rat.sourceforge.net/) this might shorten the boot time to 40%.
 Implementation is not trivial, but given that we already support btrfs defragmentation and example code for this exists (e4rat as linked) should be fairly straightforward.
 
-20. Compress readahead pack files with XZ or so.Since boot these days tends to be clearly IO bound (and not CPU bound) it might make sense to reduce the IO load for the pack file by compressing it. Since we already have a dependency on XZ we'd recommend using XZ for this.
+19. Compress readahead pack files with XZ or so.Since boot these days tends to be clearly IO bound (and not CPU bound) it might make sense to reduce the IO load for the pack file by compressing it. Since we already have a dependency on XZ we'd recommend using XZ for this.
 
-21. Update the readahead logic to also precache directories (in addition to files).
+20. Update the readahead logic to also precache directories (in addition to files).
 
-22. Improve a couple of algorithms in the unit dependency graph calculation logic, as well as unit file loading.
+21. Improve a couple of algorithms in the unit dependency graph calculation logic, as well as unit file loading.
 For example, right now when loading units we match them up with a subset of the other loaded units in order to add automatic dependencies between them where appropriate.
 Usually the set of units matched up is small, but the complexity is currently O(n^2), and this could be optimized. Since unit file loading and calculations in the dependency graphs is the only major, synchronous, computation-intensive bit of PID 1, and is executed before any services are started this should bring relevant improvements, especially on systems with big dependency graphs.
 
-23. Add socket activation to X. Due to the special socket allocation semantics of X this is useful only for display :0. This should allow parallelization of X startup with its clients.
+22. Add socket activation to X. Due to the special socket allocation semantics of X this is useful only for display :0. This should allow parallelization of X startup with its clients.
 
-24. The usual housekeeping: get rid of shell-based services (i.e. SysV init scripts), replace them with unit files.
+23. The usual housekeeping: get rid of shell-based services (i.e. SysV init scripts), replace them with unit files.
 Don't make use of Type=forking and ordering dependencies if possible, use socket activation with Type=simple instead.
 This allows drastically better parallelized start-up for your services. Also, if you cannot use socket activation, at least consider patching your services to support Type=notify in place of Type=forking. Consider making seldom used services activated on-demand (for example, printer services), and start frequently used services already at boot instead of delaying them until they are used.
 
-25. Consider making use of systemd for the session as well, the way Tizen is doing this.
+24. Consider making use of systemd for the session as well, the way Tizen is doing this.
 This still needs some love in systemd upstream to be a smooth ride, but we definitely would like to go this way sooner or later, even for the normal desktops.
 
-26. Add an option for service units to temporarily bump the CPU and IO priority of the startup code of important services.
+25. Add an option for service units to temporarily bump the CPU and IO priority of the startup code of important services.
 Note however, that we assume that this will not bring much and hence recommend looking into this only very late.
 Since boot-up tends to be IO bound, solutions such as readahead are probably more interesting than prioritizing service startup IO. Also, this would probably always require a certain amount of manual configuration since determining automatically which services are important is hard (if not impossible), because we cannot track properly which services other services wait for.
 
-27. Same as the previous item, but temporarily lower the CPU/IO priority of the startups part of unimportant leaf services.
+26. Same as the previous item, but temporarily lower the CPU/IO priority of the startups part of unimportant leaf services.
 This is probably more useful than 11 as it is easier to determine which processes don't matter.
 
-28. Add a kernel sockopt for AF_UNIX to increase the maximum datagram queue length for SOCK_DGRAM sockets.
+27. Add a kernel sockopt for AF_UNIX to increase the maximum datagram queue length for SOCK_DGRAM sockets.
 This would allow us to queue substantially more logging datagrams in the syslog and journal sockets, and thus move the point where syslog/journal clients have to block before their message writes finish much later in the boot process.
 The current kernel default is rather low with 10. (As a temporary hack it is possible to increase /proc/sys/net/unix/max_dgram_qlen globally, but this has implications beyond systemd, and should probably be avoided.) The kernel patch to make this work is most likely trivial.
 In general, this should allow us to improve the level of parallelization between clients and servers for AF_UNIX sockets of type SOCK_DGRAM or SOCK_SEQPACKET. Again: the list above contains things we'd like to see in systemd anyway.

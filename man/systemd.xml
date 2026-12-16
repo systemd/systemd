@@ -1587,8 +1587,15 @@
           <term>systemd 252</term>
 
           <listitem><para>Kernel command-line arguments <varname>systemd.unified_cgroup_hierarchy</varname>
-          and <varname>systemd.legacy_systemd_cgroup_controller</varname> were deprecated. Please switch to
-          the unified cgroup hierarchy.</para></listitem>
+          and <varname>systemd.legacy_systemd_cgroup_controller</varname> were deprecated.</para></listitem>
+        </varlistentry>
+
+        <varlistentry>
+          <term>systemd 258</term>
+
+          <listitem><para>Support for the legacy and hybrid cgroup hierarchies was removed, only the unified
+          cgroup hierarchy is supported. The kernel command-line arguments listed above are not recognized
+          anymore.</para></listitem>
         </varlistentry>
       </variablelist>
   </refsect1>

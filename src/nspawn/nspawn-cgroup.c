@@ -61,9 +61,8 @@ int create_subcgroup(
         assert(pid->pid > 1);
         assert((userns_fd >= 0) == (userns_mode == USER_NAMESPACE_MANAGED));
 
-        /* In the unified hierarchy inner nodes may only contain subgroups, but not processes. Hence, if we running in
-         * the unified hierarchy and the container does the same, and we did not create a scope unit for the container
-         * move us and the container into two separate subcgroups.
+        /* Inner nodes of the cgroup hierarchy may only contain subgroups, but not processes. Hence, if we did not
+         * create a scope unit for the container move us and the container into two separate subcgroups.
          *
          * Moreover, container payloads such as systemd try to manage the cgroup they run in full (i.e. including
          * its attributes), while the host systemd will only delegate cgroups for children of the cgroup created for a

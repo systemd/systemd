@@ -224,7 +224,7 @@ foo.service - mmm service
 Loaded: loaded (/etc/systemd/system/foo.service; static)
 Active: failed (Result: exit-code) since Fri, 11 May 2012 20:26:23 +0200; 4s ago
 Process: 1329 ExecStart=/usr/local/bin/foo (code=exited, status=1/FAILURE)
-CGroup: name=systemd:/system/foo.service
+CGroup: /system.slice/foo.service
 
 May 11 20:26:23 scratch foo[1329]: Failed to parse config
 ```

@@ -930,8 +930,7 @@
         <varlistentry>
           <term>systemd 252</term>
 
-          <listitem><para>Option <varname>DefaultBlockIOAccounting=</varname> was deprecated. Please switch
-          to the unified cgroup hierarchy.</para></listitem>
+          <listitem><para>Option <varname>DefaultBlockIOAccounting=</varname> was deprecated.</para></listitem>
         </varlistentry>
       </variablelist>
 
@@ -940,7 +939,7 @@
           <term>systemd 258</term>
 
           <listitem><para><varname>DefaultCPUAccounting=</varname> setting is deprecated, because CPU accounting
-          is always available on the unified cgroup hierarchy and such setting has no effect.</para></listitem>
+          is always available and such setting has no effect.</para></listitem>
         </varlistentry>
       </variablelist>
   </refsect1>

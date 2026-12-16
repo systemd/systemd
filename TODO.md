@@ -124,10 +124,8 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - Remove any support for booting without /usr pre-mounted in the initrd entirely.
   Update INITRD_INTERFACE.md accordingly.
 
-- remove cgroups v1 support (overdue since EOY 2023). As per
-  https://lists.freedesktop.org/archives/systemd-devel/2022-July/048120.html
-  and then rework cgroupsv2 support around fds, i.e. keep one fd per active
-  unit around, and always operate on that, instead of cgroup fs paths.
+- rework cgroupsv2 support around fds, i.e. keep one fd per active unit
+  around, and always operate on that, instead of cgroup fs paths.
 
 - drop support for LOOP_CONFIGURE-less loopback block devices, once kernel
   baseline is 5.8.
@@ -1863,8 +1861,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   - when main nspawn supervisor process gets suspended due to SIGSTOP/SIGTTOU
     or so, freeze the payload too.
   - support time namespaces
-  - on cgroupsv1 issue cgroup empty handler process based on host events, so
-    that we make cgroup agent logic safe
   - add API to invoke binary in container, then use that as fallback in
     "machinectl shell"
   - make nspawn suitable for shell pipelines: instead of triggering a hangup

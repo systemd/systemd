@@ -108,7 +108,7 @@ int cg_trim(const char *path, bool delete_root) {
         return r;
 }
 
-/* Create a cgroup in the hierarchy of controller.
+/* Create a cgroup.
  * Returns 0 if the group already existed, 1 on success, negative otherwise.
  */
 int cg_create(const char *path) {

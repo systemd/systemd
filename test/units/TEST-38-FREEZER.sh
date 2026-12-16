@@ -377,9 +377,7 @@ testcase_watchdog() {
     systemctl stop "$unit"
 }
 
-if [[ -e /sys/fs/cgroup/system.slice/cgroup.freeze ]]; then
-    start_test_service
-    run_testcases
-fi
+start_test_service
+run_testcases
 
 touch /testok
