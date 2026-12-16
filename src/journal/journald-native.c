@@ -44,12 +44,17 @@ static void manager_process_entry_meta(
                 char **identifier,
                 char **message,
                 size_t *message_size,
-                pid_t *object_pid) {
+                pid_t *object_pid,
+                uint64_t *object_pidfd_id) {
+
+        const char *v;
 
         assert(priority);
         assert(identifier);
         assert(message);
         assert(message_size);
+        assert(object_pid);
+        assert(object_pidfd_id);
 
         /* We need to determine the priority of this entry for the rate limiting logic */
 
@@ -87,14 +92,27 @@ static void manager_process_entry_meta(
                         *message_size = l - 8;
                 }
 
-        } else if (l > STRLEN("OBJECT_PID=") &&
-                   l < STRLEN("OBJECT_PID=")  + DECIMAL_STR_MAX(pid_t) &&
-                   startswith(p, "OBJECT_PID=") &&
-                   allow_object_pid(ucred)) {
+        } else if (*object_pid >= 0 && allow_object_pid(ucred) &&
+                   l > STRLEN("OBJECT_PID=") &&
+                   l < STRLEN("OBJECT_PID=") + DECIMAL_STR_MAX(pid_t) &&
+                   (v = memory_startswith(p, l, "OBJECT_PID="))) {
                 char buf[DECIMAL_STR_MAX(pid_t)];
-                memcpy_suffix0(buf, p + STRLEN("OBJECT_PID="), l - STRLEN("OBJECT_PID="));
+                memcpy_suffix0(buf, v, l - STRLEN("OBJECT_PID="));
 
                 (void) parse_pid(buf, object_pid);
+
+        } else if (allow_object_pid(ucred) && (v = memory_startswith(p, l, "OBJECT_PIDFDID="))) {
+                size_t n = l - STRLEN("OBJECT_PIDFDID=");
+                const char *s = n < DECIMAL_STR_MAX(uint64_t) ? memdupa_suffix0(v, n) : NULL;
+                uint64_t id;
+
+                if (!s || strlen(s) != n || safe_atou64_full(s, 10, &id) < 0 || id == 0 ||
+                    (*object_pidfd_id > 0 && *object_pidfd_id != id)) {
+                        /* Never fall back to the PID alone, even if OBJECT_PID= comes later. */
+                        log_debug("Invalid or conflicting OBJECT_PIDFDID=, ignoring object metadata.");
+                        *object_pid = -1;
+                } else
+                        *object_pidfd_id = id;
         }
 }
 
@@ -117,6 +135,7 @@ static int manager_process_entry(
         int priority = LOG_INFO;
         _cleanup_(pidref_done) PidRef object_pidref = PIDREF_NULL;
         pid_t object_pid = 0;
+        uint64_t object_pidfd_id = 0;
         const char *p;
         int r = 1, r_pid;
 
@@ -190,7 +209,8 @@ static int manager_process_entry(
                                                           &identifier,
                                                           &message,
                                                           &message_size,
-                                                          &object_pid);
+                                                          &object_pid,
+                                                          &object_pidfd_id);
                         }
 
                         *remaining -= (e - p) + 1;
@@ -244,7 +264,8 @@ static int manager_process_entry(
                                                           &identifier,
                                                           &message,
                                                           &message_size,
-                                                          &object_pid);
+                                                          &object_pid,
+                                                          &object_pidfd_id);
                         } else
                                 free(k);
 
@@ -293,7 +314,7 @@ static int manager_process_entry(
         }
 
         if (pid_is_valid(object_pid)) {
-                r_pid = pidref_set_pid(&object_pidref, object_pid);
+                r_pid = pidref_set_pid_and_pidfd_id(&object_pidref, object_pid, object_pidfd_id);
                 if (r_pid < 0)
                         log_ratelimit_full_errno(r_pid == -ESRCH ? LOG_DEBUG : LOG_WARNING, r_pid, JOURNAL_LOG_RATELIMIT,
                                                  "Failed to acquire reference for object PID " PID_FMT ", ignoring: %m", object_pid);
