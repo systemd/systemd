@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #pragma once
 
+#include "context-analysis.h"
 #include "forward.h"
 
 struct userns_restrict_bpf;
@@ -62,8 +63,12 @@ int userns_info_remove_netifs(UserNamespaceInfo *userns);
 
 bool userns_name_is_valid(const char *name);
 
+/* The lock file of the registry. Changing the registry requires holding it. */
+DECLARE_CONTEXT_LOCK_TOKEN(USERNS_REGISTRY);
+
 int userns_registry_open_fd(void);
-int userns_registry_lock(int dir_fd);
+int userns_registry_lock(int dir_fd) _acquires_(USERNS_REGISTRY);
+void userns_registry_unlockp(int *lock_fd) _releases_(USERNS_REGISTRY);
 
 int userns_registry_load_by_start_uid(int dir_fd, uid_t start, UserNamespaceInfo **ret);
 int userns_registry_load_by_start_gid(int dir_fd, gid_t start, UserNamespaceInfo **ret);
@@ -74,11 +79,10 @@ int userns_info_verify_fd(int userns_fd, const UserNamespaceInfo *info);
 
 /* Releases all resources tied to a user namespace: removes BPF allowlist entries (if a bpf handle is
  * given), drops the corresponding fd from systemd's fdstore, removes cgroups and netifs recorded for
- * it, and unlinks the registry entry. The caller must already hold the registry lock (e.g. via
- * userns_registry_lock()). The _by_inode variant loads the registry entry; prefer the _by_info
- * variant where the caller already has it. */
-void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info);
-void userns_registry_release_by_userns_inode(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode);
+ * it, and unlinks the registry entry. The _by_inode variant loads the registry entry; prefer the
+ * _by_info variant where the caller already has it. */
+void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY);
+void userns_registry_release_by_userns_inode(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode) _must_hold_(USERNS_REGISTRY);
 
 typedef enum UserNamespaceReapStatus {
         USERNS_REAP_RELEASED,      /* Confirmed dead via its kernel id — registry entry released. */
@@ -96,14 +100,13 @@ typedef enum UserNamespaceReapStatus {
 /* Probes the registered user namespace with the given inode for liveness via its recorded kernel
  * namespace id and, if it is authoritatively dead, releases its registry entry (restoring any ranges
  * it received via delegation to their ancestors). Returns a non-negative UserNamespaceReapStatus
- * describing what happened, or a negative errno on genuine failure. The caller must hold the registry
- * lock (or otherwise be free of concurrent writers). If ret_info is passed it receives the entry this
- * had to load anyway, so that callers that go on to work on the entry need not parse it a second time.
- * It is set to NULL whenever no entry survives the call. */
-int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, UserNamespaceInfo **ret_info);
+ * describing what happened, or a negative errno on genuine failure. If ret_info is passed it receives
+ * the entry this had to load anyway, so that callers that go on to work on the entry need not parse it
+ * a second time. It is set to NULL whenever no entry survives the call. */
+int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, UserNamespaceInfo **ret_info) _must_hold_(USERNS_REGISTRY);
 
-int userns_registry_store(int dir_fd, UserNamespaceInfo *info);
-int userns_registry_remove(int dir_fd, UserNamespaceInfo *info);
+int userns_registry_store(int dir_fd, UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY);
+int userns_registry_remove(int dir_fd, UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY);
 
 int userns_registry_name_exists(int dir_fd, const char *name);
 int userns_registry_uid_exists(int dir_fd, uid_t start);

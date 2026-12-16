@@ -342,9 +342,8 @@ static struct userns_restrict_bpf *manager_bpf(Manager *m) {
 #endif
 }
 
-/* Releases the resources tied to a user namespace described by info. The caller must hold the
- * registry lock. */
-static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) {
+/* Releases the resources tied to a user namespace described by info. */
+static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY) {
         assert(m);
         assert(info);
         assert(info->userns_inode != 0);
@@ -370,7 +369,7 @@ static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) 
         userns_registry_release_by_info(manager_bpf(m), m->registry_fd, info);
 }
 
-static void manager_release_userns_by_inode(Manager *m, uint64_t inode) {
+static void manager_release_userns_by_inode(Manager *m, uint64_t inode) _must_hold_(USERNS_REGISTRY) {
         _cleanup_(userns_info_freep) UserNamespaceInfo *userns_info = NULL;
         int r;
 
@@ -597,7 +596,7 @@ static int ringbuf_event(void *userdata, void *data, size_t size) {
 
         /* Workers are active alongside us once we're processing BPF events, so we have to serialize
          * registry mutations against them. */
-        _cleanup_close_ int lock_fd = userns_registry_lock(m->registry_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(m->registry_fd);
         if (lock_fd < 0)
                 return log_error_errno(lock_fd, "Failed to lock registry: %m");
 
@@ -702,7 +701,7 @@ static int manager_sweep_registry(Manager *m, Set *fdstore_inodes) {
         assert(m);
 
         /* No worker runs yet so nothing contends for the lock, but changing the registry requires it. */
-        _cleanup_close_ int lock_fd = userns_registry_lock(m->registry_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(m->registry_fd);
         if (lock_fd < 0)
                 return log_error_errno(lock_fd, "Failed to lock registry: %m");
 

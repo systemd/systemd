@@ -389,7 +389,7 @@ static int registry_range_is_available(
                 struct userns_restrict_bpf *bpf,
                 int registry_dir_fd,
                 uid_t candidate,
-                bool gid) {
+                bool gid) _must_hold_(USERNS_REGISTRY) {
 
         _cleanup_(userns_info_freep) UserNamespaceInfo *owner = NULL;
         int r;
@@ -434,7 +434,7 @@ static int delegation_range_is_available(
                 int registry_dir_fd,
                 uid_t candidate,
                 uint64_t parent_userns_inode,
-                bool gid) {
+                bool gid) _must_hold_(USERNS_REGISTRY) {
 
         int r;
 
@@ -496,7 +496,7 @@ static int uid_is_available(
                 struct userns_restrict_bpf *bpf,
                 int registry_dir_fd,
                 uid_t candidate,
-                int parent_userns_fd) {
+                int parent_userns_fd) _must_hold_(USERNS_REGISTRY) {
 
         int r;
 
@@ -575,7 +575,7 @@ static int uid_is_available(
 
 static int name_is_available(
                 int registry_dir_fd,
-                const char *name) {
+                const char *name) _must_hold_(USERNS_REGISTRY) {
 
         _cleanup_free_ char *user_name = NULL;
         int r;
@@ -614,7 +614,7 @@ static int inode_slot_is_available(
                 int registry_dir_fd,
                 int userns_fd,
                 struct userns_restrict_bpf *bpf,
-                uint64_t inode) {
+                uint64_t inode) _must_hold_(USERNS_REGISTRY) {
 
         _cleanup_(userns_info_freep) UserNamespaceInfo *existing = NULL;
         int r;
@@ -652,7 +652,7 @@ static int allocate_one(
                 uint32_t size,
                 int parent_userns_fd,
                 UIDRange *candidates,
-                uid_t *ret_candidate) {
+                uid_t *ret_candidate) _must_hold_(USERNS_REGISTRY) {
 
         static const uint8_t hash_key[16] = {
                 0xd4, 0xd7, 0x33, 0xa7, 0x4d, 0xd3, 0x42, 0xcd,
@@ -751,7 +751,7 @@ static int allocate_now(
                 int parent_userns_fd,
                 struct userns_restrict_bpf *bpf,
                 UIDRange *candidates,
-                UserNamespaceInfo *info) {
+                UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY) {
 
         uid_t candidate;
         int r;
@@ -1341,7 +1341,7 @@ static int allocate_and_register(
                         log_debug("  " UID_FMT "…" UID_FMT " (size " UID_FMT ")",
                                   e->start, e->start + e->nr - 1, e->nr);
 
-        _cleanup_close_ int lock_fd = userns_registry_lock(registry_dir_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(registry_dir_fd);
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
@@ -1763,8 +1763,7 @@ static int vl_method_register_user_namespace(sd_varlink *link, sd_json_variant *
         if (registry_dir_fd < 0)
                 return registry_dir_fd;
 
-        _cleanup_close_ int lock_fd = -EBADF;
-        lock_fd = userns_registry_lock(registry_dir_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(registry_dir_fd);
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
@@ -1926,8 +1925,7 @@ static int vl_method_add_mount_to_user_namespace(sd_varlink *link, sd_json_varia
         if (registry_dir_fd < 0)
                 return registry_dir_fd;
 
-        _cleanup_close_ int lock_fd = -EBADF;
-        lock_fd = userns_registry_lock(registry_dir_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(registry_dir_fd);
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
@@ -2085,8 +2083,7 @@ static int vl_method_add_cgroup_to_user_namespace(sd_varlink *link, sd_json_vari
         if (registry_dir_fd < 0)
                 return registry_dir_fd;
 
-        _cleanup_close_ int lock_fd = -EBADF;
-        lock_fd = userns_registry_lock(registry_dir_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(registry_dir_fd);
         if (lock_fd < 0)
                 return lock_fd;
 
@@ -2509,7 +2506,7 @@ static int vl_method_add_netif_to_user_namespace(sd_varlink *link, sd_json_varia
         if (registry_dir_fd < 0)
                 return registry_dir_fd;
 
-        _cleanup_close_ int lock_fd = userns_registry_lock(registry_dir_fd);
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(registry_dir_fd);
         if (lock_fd < 0)
                 return log_debug_errno(lock_fd, "Failed to open nsresource registry lock file: %m");
 
