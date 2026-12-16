@@ -162,6 +162,32 @@ TEST(get_ctty) {
                 log_notice("Not invoked with stdin == ctty, cutting get_ctty() test short");
 }
 
+TEST(pidref_get_ctty) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+        _cleanup_free_ char *ctty = NULL, *pidref_ctty = NULL;
+        dev_t devnr, pidref_devnr;
+        int r;
+
+        ASSERT_ERROR(pidref_get_ctty(/* pidref= */ NULL, /* ret_devnr= */ NULL, /* ret= */ NULL), ESRCH);
+        ASSERT_ERROR(pidref_get_ctty_devnr(&PIDREF_NULL, /* ret= */ NULL), ESRCH);
+
+        ASSERT_OK(pidref_set_self(&self));
+
+        r = get_ctty(/* pid= */ 0, &devnr, &ctty);
+        if (r < 0) {
+                ASSERT_ERROR(pidref_get_ctty(&self, /* ret_devnr= */ NULL, /* ret= */ NULL), -r);
+                return (void) log_notice_errno(r, "Apparently called without a controlling TTY, cutting pidref_get_ctty() test short: %m");
+        }
+
+        ASSERT_OK(pidref_get_ctty(&self, &pidref_devnr, &pidref_ctty));
+        ASSERT_EQ(pidref_devnr, devnr);
+        ASSERT_STREQ(pidref_ctty, ctty);
+
+        pidref_devnr = 0;
+        ASSERT_OK(pidref_get_ctty_devnr(&self, &pidref_devnr));
+        ASSERT_EQ(pidref_devnr, devnr);
+}
+
 TEST(get_default_background_color) {
         double red, green, blue;
         int r;

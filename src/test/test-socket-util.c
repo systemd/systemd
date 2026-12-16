@@ -879,4 +879,201 @@ TEST(socket_xattr_supported) {
         ASSERT_EQ(socket_xattr_supported(), r);
 }
 
+TEST(socket_enable_passcred_passpidfd) {
+        _cleanup_close_pair_ int fd[2] = EBADF_PAIR;
+        int r, v;
+
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, fd));
+
+        ASSERT_OK(r = socket_enable_passcred_passpidfd(fd[0]));
+        log_info("SO_PASSPIDFD supported: %s", yes_no(r > 0));
+
+        ASSERT_OK(getsockopt_int(fd[0], SOL_SOCKET, SO_PASSCRED, &v));
+        ASSERT_TRUE(v);
+
+        if (r > 0) {
+                ASSERT_OK(getsockopt_int(fd[0], SOL_SOCKET, SO_PASSPIDFD, &v));
+                ASSERT_TRUE(v);
+        }
+
+        /* The helper must not touch the other end of the socket pair */
+        ASSERT_OK(getsockopt_int(fd[1], SOL_SOCKET, SO_PASSCRED, &v));
+        ASSERT_FALSE(v);
+}
+
+typedef struct CmsgTestMessage {
+        char c;
+        struct iovec iov;
+        struct msghdr mh;
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(sizeof(int))) control;
+} CmsgTestMessage;
+
+static void cmsg_test_message_init(CmsgTestMessage *m) {
+        *m = (CmsgTestMessage) {};
+        m->iov = IOVEC_MAKE(&m->c, sizeof(m->c));
+        m->mh = (struct msghdr) {
+                .msg_iov = &m->iov,
+                .msg_iovlen = 1,
+                .msg_control = &m->control,
+                .msg_controllen = sizeof(m->control),
+        };
+}
+
+static void send_and_recv_one_byte(int fd[2], CmsgTestMessage *m) {
+        cmsg_test_message_init(m);
+
+        ASSERT_OK_EQ_ERRNO(send(fd[1], "x", 1, 0), 1);
+        ASSERT_OK_EQ(recvmsg_safe(fd[0], &m->mh, MSG_DONTWAIT), 1);
+}
+
+TEST(cmsg_get_pidref) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+        _cleanup_close_pair_ int fd[2] = EBADF_PAIR;
+        CmsgTestMessage m;
+        int r, *p;
+
+        ASSERT_OK(pidref_set_self(&self));
+        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, fd));
+
+        /* Without SO_PASSCRED there are no credentials attached. Enable SO_PASSPIDFD though (if supported),
+         * so that we can check the pidfd is left untouched in the message on failure. */
+        bool passpidfd = setsockopt_int(fd[0], SOL_SOCKET, SO_PASSPIDFD, /* value= */ true) >= 0;
+
+        send_and_recv_one_byte(fd, &m);
+        {
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+                ASSERT_ERROR(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL), ENODATA);
+                ASSERT_FALSE(pidref_is_set(&pidref));
+        }
+        p = CMSG_FIND_DATA(&m.mh, SOL_SOCKET, SCM_PIDFD, int);
+        if (passpidfd) {
+                /* On failure the pidfd must remain in the message */
+                ASSERT_NOT_NULL(p);
+                ASSERT_OK(*p);
+        } else
+                ASSERT_NULL(p);
+        cmsg_close_all(&m.mh);
+
+        ASSERT_OK(r = socket_enable_passcred_passpidfd(fd[0]));
+        ASSERT_EQ(r > 0, passpidfd);
+
+        /* Request a PidRef */
+        send_and_recv_one_byte(fd, &m);
+        {
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL, again = PIDREF_NULL;
+                struct ucred ucred = UCRED_INVALID;
+                ASSERT_OK_EQ(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, &ucred), passpidfd);
+
+                ASSERT_EQ(pidref.pid, getpid_cached());
+                ASSERT_EQ(ucred.pid, getpid_cached());
+                ASSERT_EQ(ucred.uid, getuid());
+                ASSERT_EQ(ucred.gid, getgid());
+                ASSERT_TRUE(pidref_equal(&pidref, &self));
+
+                if (passpidfd) {
+                        ASSERT_OK(pidref.fd);
+
+                        /* The pidfd must have been taken out of the message… */
+                        p = CMSG_FIND_DATA(&m.mh, SOL_SOCKET, SCM_PIDFD, int);
+                        ASSERT_NOT_NULL(p);
+                        ASSERT_EQ(*p, -EBADF);
+
+                        /* … and hence a second call must not find it anymore */
+                        ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, /* flags= */ 0, &again, /* ret_ucred= */ NULL));
+                        ASSERT_EQ(again.pid, getpid_cached());
+                        ASSERT_LT(again.fd, 0);
+                } else
+                        ASSERT_LT(pidref.fd, 0);
+        }
+        cmsg_close_all(&m.mh);
+
+        /* Don't request a PidRef: the pidfd must be closed and taken out of the message nonetheless */
+        send_and_recv_one_byte(fd, &m);
+        {
+                struct ucred ucred = UCRED_INVALID;
+                ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, /* flags= */ 0, /* ret_pidref= */ NULL, &ucred));
+                ASSERT_EQ(ucred.pid, getpid_cached());
+
+                p = CMSG_FIND_DATA(&m.mh, SOL_SOCKET, SCM_PIDFD, int);
+                if (passpidfd) {
+                        ASSERT_NOT_NULL(p);
+                        ASSERT_EQ(*p, -EBADF);
+                } else
+                        ASSERT_NULL(p);
+        }
+
+        /* Turn off SO_PASSPIDFD again, to exercise the PID-only path also on kernels supporting it */
+        if (passpidfd) {
+                ASSERT_OK(setsockopt_int(fd[0], SOL_SOCKET, SO_PASSPIDFD, /* value= */ false));
+
+                send_and_recv_one_byte(fd, &m);
+
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+                ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL));
+                ASSERT_EQ(pidref.pid, getpid_cached());
+                ASSERT_LT(pidref.fd, 0);
+                ASSERT_NULL(CMSG_FIND_DATA(&m.mh, SOL_SOCKET, SCM_PIDFD, int));
+        }
+
+        /* Finally, synthesize a message where the kernel couldn't allocate a pidfd for the sender, and
+         * hence passed an error in SCM_PIDFD instead */
+        cmsg_test_message_init(&m);
+
+        struct cmsghdr *cmsg = ASSERT_PTR(CMSG_FIRSTHDR(&m.mh));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_CREDENTIALS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(struct ucred));
+        *CMSG_TYPED_DATA(cmsg, struct ucred) = (struct ucred) {
+                .pid = getpid_cached(),
+                .uid = getuid(),
+                .gid = getgid(),
+        };
+
+        cmsg = ASSERT_PTR(CMSG_NXTHDR(&m.mh, cmsg));
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_PIDFD;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        *CMSG_TYPED_DATA(cmsg, int) = -ESRCH;
+
+        {
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+                ASSERT_ERROR(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL), ESRCH);
+                ASSERT_FALSE(pidref_is_set(&pidref));
+                ASSERT_EQ(*CMSG_TYPED_DATA(cmsg, int), -ESRCH);
+
+                /* If no PidRef is requested the error doesn't matter */
+                struct ucred ucred = UCRED_INVALID;
+                ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, /* flags= */ 0, /* ret_pidref= */ NULL, &ucred));
+                ASSERT_EQ(ucred.pid, getpid_cached());
+                ASSERT_EQ(*CMSG_TYPED_DATA(cmsg, int), -ESRCH);
+
+                /* Older kernels report a reaped sender as -EINVAL, which must be normalized to -ESRCH */
+                *CMSG_TYPED_DATA(cmsg, int) = -EINVAL;
+                ASSERT_ERROR(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL), ESRCH);
+                ASSERT_EQ(*CMSG_TYPED_DATA(cmsg, int), -EINVAL);
+
+                /* Other errors are propagated as they are */
+                *CMSG_TYPED_DATA(cmsg, int) = -EMFILE;
+                ASSERT_ERROR(cmsg_get_pidref(&m.mh, /* flags= */ 0, &pidref, /* ret_ucred= */ NULL), EMFILE);
+                ASSERT_FALSE(pidref_is_set(&pidref));
+
+                /* With CMSG_PIDREF_ALLOW_STALE a reaped sender results in a PID-only PidRef… */
+                int error;
+                FOREACH_ARGUMENT(error, -ESRCH, -EINVAL) {
+                        _cleanup_(pidref_done) PidRef stale = PIDREF_NULL;
+
+                        *CMSG_TYPED_DATA(cmsg, int) = error;
+                        ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, CMSG_PIDREF_ALLOW_STALE, &stale, /* ret_ucred= */ NULL));
+                        ASSERT_EQ(stale.pid, getpid_cached());
+                        ASSERT_LT(stale.fd, 0);
+                        ASSERT_EQ(*CMSG_TYPED_DATA(cmsg, int), error);
+                }
+
+                /* … but other errors are still propagated */
+                *CMSG_TYPED_DATA(cmsg, int) = -EMFILE;
+                ASSERT_ERROR(cmsg_get_pidref(&m.mh, CMSG_PIDREF_ALLOW_STALE, &pidref, /* ret_ucred= */ NULL), EMFILE);
+                ASSERT_FALSE(pidref_is_set(&pidref));
+        }
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);

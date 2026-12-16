@@ -1563,16 +1563,35 @@ int get_ctty_devnr(pid_t pid, dev_t *ret) {
         return 0;
 }
 
-int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
-        char pty[STRLEN("/dev/pts/") + DECIMAL_STR_MAX(dev_t) + 1];
-        _cleanup_free_ char *buf = NULL;
-        const char *fn = NULL, *w;
+int pidref_get_ctty_devnr(const PidRef *pidref, dev_t *ret) {
         dev_t devnr;
         int r;
 
-        r = get_ctty_devnr(pid, &devnr);
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        r = get_ctty_devnr(pidref->pid, &devnr);
         if (r < 0)
                 return r;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        if (ret)
+                *ret = devnr;
+
+        return 0;
+}
+
+static int ctty_name_from_devnr(dev_t devnr, char **ret) {
+        char pty[STRLEN("/dev/pts/") + DECIMAL_STR_MAX(dev_t) + 1];
+        _cleanup_free_ char *buf = NULL;
+        const char *fn = NULL, *w;
+        int r;
 
         r = device_path_make_canonical(S_IFCHR, devnr, &buf);
         if (r < 0) {
@@ -1617,6 +1636,42 @@ int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
                 if (r < 0)
                         return r;
         }
+
+        return 0;
+}
+
+int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
+        dev_t devnr;
+        int r;
+
+        r = get_ctty_devnr(pid, &devnr);
+        if (r < 0)
+                return r;
+
+        r = ctty_name_from_devnr(devnr, ret);
+        if (r < 0)
+                return r;
+
+        if (ret_devnr)
+                *ret_devnr = devnr;
+
+        return 0;
+}
+
+int pidref_get_ctty(const PidRef *pidref, dev_t *ret_devnr, char **ret) {
+        dev_t devnr;
+        int r;
+
+        /* pidref_get_ctty_devnr() already validates the PidRef after reading /proc/, the translation into
+         * a device node name below only depends on the device number, not on the process anymore. */
+
+        r = pidref_get_ctty_devnr(pidref, &devnr);
+        if (r < 0)
+                return r;
+
+        r = ctty_name_from_devnr(devnr, ret);
+        if (r < 0)
+                return r;
 
         if (ret_devnr)
                 *ret_devnr = devnr;

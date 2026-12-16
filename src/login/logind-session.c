@@ -1147,14 +1147,14 @@ static int get_tty_atime(const char *tty, usec_t *atime) {
         return 0;
 }
 
-static int get_process_ctty_atime(pid_t pid, usec_t *atime) {
+static int get_process_ctty_atime(const PidRef *pidref, usec_t *atime) {
         _cleanup_free_ char *p = NULL;
         int r;
 
-        assert(pid > 0);
+        assert(pidref_is_set(pidref));
         assert(atime);
 
-        r = get_ctty(pid, /* ret_devnr= */ NULL, &p);
+        r = pidref_get_ctty(pidref, /* ret_devnr= */ NULL, &p);
         if (r < 0)
                 return r;
 
@@ -1193,7 +1193,7 @@ bool session_get_idle_hint(Session *s, dual_timestamp *ret_timestamp) {
                 /* For sessions with a leader but no explicitly configured tty, let's check the controlling tty of
                  * the leader */
                 if (pidref_is_set(&s->leader)) {
-                        r = get_process_ctty_atime(s->leader.pid, &atime);
+                        r = get_process_ctty_atime(&s->leader, &atime);
                         if (r >= 0)
                                 goto found_atime;
                 }

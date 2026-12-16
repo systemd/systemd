@@ -1614,6 +1614,28 @@ int socket_set_recvpktinfo(int fd, int af, bool b) {
         }
 }
 
+int socket_enable_passcred_passpidfd(int fd) {
+        int r;
+
+        assert(fd >= 0);
+
+        /* Enables both SO_PASSCRED and SO_PASSPIDFD on the specified socket. SO_PASSPIDFD is only supported
+         * since kernel v6.5, hence if it is not available we return 0 instead of failing. Returns > 0 if
+         * both options could be enabled. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        if (r < 0)
+                return r;
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                return 0;
+        if (r < 0)
+                return r;
+
+        return 1;
+}
+
 int socket_set_unicast_if(int fd, int af, int ifi) {
         be32_t ifindex_be = htobe32(ifi);
 
@@ -2006,6 +2028,91 @@ void cmsg_close_all(struct msghdr *mh) {
                         safe_close(*CMSG_TYPED_DATA(cmsg, int));
                 }
         }
+}
+
+int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref, struct ucred *ret_ucred) {
+        assert(mh);
+
+        /* Combines the SCM_CREDENTIALS and SCM_PIDFD control messages of a received message into a
+         * PidRef. SCM_CREDENTIALS is required, SCM_PIDFD is optional (it requires SO_PASSPIDFD, which is
+         * supported since kernel v6.5 only). Since the kernel generates both for the same sender we can
+         * combine them without further validation.
+         *
+         * IMPORTANT: on failure the message is left entirely untouched, i.e. the caller remains
+         * responsible for closing any pidfd in it (e.g. via cmsg_close_all()). Only on success the pidfd
+         * is taken out of the message (and replaced by -EBADF there): it is then either returned as part
+         * of the PidRef or closed. This means a later cmsg_close_all() won't touch it anymore.
+         *
+         * If a PidRef is requested and the kernel attached an SCM_PIDFD control message carrying an error
+         * instead of a pidfd (which happens if it could not allocate a pidfd for the sender, e.g. because it
+         * died already, or because we ran out of fds), we fail with that error, instead of silently
+         * falling back to a PID-only PidRef, which might refer to a recycled PID. If
+         * CMSG_PIDREF_ALLOW_STALE is specified and the sender has been reaped already, a PID-only PidRef is
+         * returned nonetheless: this is useful for callers that only use it to match the sender against
+         * PIDs they track (and need to do so even if the sender has been reaped already).
+         *
+         * Returns > 0 if the PidRef is backed by a pidfd, 0 if it is not (because the kernel does not
+         * support SO_PASSPIDFD, or because no PidRef was requested), -ENODATA if no valid credentials are
+         * attached to the message, -ESRCH if a PidRef was requested, the sender has been reaped already
+         * and CMSG_PIDREF_ALLOW_STALE is not set, and any other error passed in SCM_PIDFD if a PidRef was
+         * requested and no pidfd could be allocated for the sender. */
+
+        const struct ucred *ucred = NULL;
+        int *pidfd = NULL;
+
+        struct cmsghdr *cmsg;
+        CMSG_FOREACH(cmsg, mh) {
+                if (cmsg->cmsg_level != SOL_SOCKET)
+                        continue;
+
+                if (cmsg->cmsg_type == SCM_PIDFD && cmsg->cmsg_len == CMSG_LEN(sizeof(int))) {
+                        assert(!pidfd);
+                        pidfd = CMSG_TYPED_DATA(cmsg, int);
+
+                } else if (cmsg->cmsg_type == SCM_CREDENTIALS && cmsg->cmsg_len == CMSG_LEN(sizeof(struct ucred))) {
+                        assert(!ucred);
+                        ucred = CMSG_TYPED_DATA(cmsg, struct ucred);
+                }
+        }
+
+        if (!ucred || !pid_is_valid(ucred->pid))
+                return -ENODATA;
+
+        /* The kernel passes a negative errno in SCM_PIDFD if it couldn't allocate a pidfd. Note that we
+         * replace the fd by -EBADF ourselves below once we took it, which the kernel never passes, hence
+         * treat that as "no pidfd". */
+        if (ret_pidref && pidfd && *pidfd < 0 && *pidfd != -EBADF) {
+                /* Kernels before v6.16 report a sender that has been reaped already with -EINVAL, later
+                 * ones with -ESRCH (v6.16) or not at all (v6.17+ pass a stale pidfd). Normalize to -ESRCH,
+                 * so that callers can recognize this case. */
+                int error = *pidfd == -EINVAL ? -ESRCH : *pidfd;
+
+                if (error != -ESRCH || !FLAGS_SET(flags, CMSG_PIDREF_ALLOW_STALE))
+                        return error;
+
+                /* Sender has been reaped already, but the caller is fine with a PID-only PidRef, which
+                 * we'll return below, since there's no valid pidfd. */
+        }
+
+        /* From here on we cannot fail anymore, hence it's now safe to modify the message */
+
+        bool have_pidfd = pidfd && *pidfd >= 0;
+
+        if (ret_pidref) {
+                if (have_pidfd)
+                        *ret_pidref = (PidRef) {
+                                .pid = ucred->pid,
+                                .fd = TAKE_FD(*pidfd),
+                        };
+                else
+                        *ret_pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
+        } else if (have_pidfd)
+                *pidfd = safe_close(*pidfd);
+
+        if (ret_ucred)
+                *ret_ucred = *ucred;
+
+        return ret_pidref && have_pidfd;
 }
 
 int tos_to_priority(uint8_t tos) {

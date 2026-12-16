@@ -1136,7 +1136,7 @@ int bus_creds_add_more(sd_bus_creds *c, uint64_t mask, PidRef *pidref, pid_t tid
         }
 
         if (missing & SD_BUS_CREDS_TTY) {
-                r = get_ctty(pidref->pid, /* ret_devnr= */ NULL, &c->tty);
+                r = pidref_get_ctty(pidref, /* ret_devnr= */ NULL, &c->tty);
                 if (r == -ENXIO) {
                         /* ENXIO means: process has no controlling TTY */
                         c->tty = NULL;
