@@ -57,6 +57,7 @@ CHANGES WITH 261:
           This is currently opt-in. In a future version, the default will be
           changed to restrict socket address families to AF_INET, AF_INET6 and
           AF_UNIX.
+          (Update: AF_NETLINK and AF_PACKET will be permitted by default too.)
 
         * A new service unit "systemd-pcrosseparator.service" will now measure
           a new separator measurement during early userspace into PCRs 0-7, 9,
