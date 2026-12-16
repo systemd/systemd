@@ -3111,7 +3111,18 @@ static int manager_dispatch_notify_fd(sd_event_source *source, int fd, uint32_t 
         }
 
         _cleanup_strv_free_ char **tags = NULL;
-        r = notify_recv_with_fds_strv(m->notify_fd, &tags, &ucred, &pidref, &fds);
+        /* A sender might have been reaped already by the time we process its message, if it is not our
+         * child (e.g. a main process announced via MAINPID= and reaped by its own parent), or the kernel
+         * might not have been able to allocate a pidfd for it (e.g. because we ran out of fds): accept a
+         * PID-only PidRef in that case, so that we can still match it against the PIDs we watch, and don't
+         * lose READY=1/STOPPING=1 and similar messages. */
+        r = notify_recv_with_fds_strv(
+                        m->notify_fd,
+                        CMSG_PIDREF_ALLOW_PID_ONLY,
+                        &tags,
+                        &ucred,
+                        &pidref,
+                        &fds);
         if (r == -EAGAIN)
                 return 0;
         if (r < 0)
@@ -5309,8 +5320,7 @@ static int manager_dispatch_handoff_timestamp_fd(sd_event_source *source, int fd
 static int manager_dispatch_pidref_transport_fd(sd_event_source *source, int fd, uint32_t revents, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
         _cleanup_(pidref_done) PidRef child_pidref = PIDREF_NULL, parent_pidref = PIDREF_NULL;
-        _cleanup_close_ int child_pidfd = -EBADF, parent_pidfd = -EBADF;
-        struct ucred *ucred = NULL;
+        _cleanup_close_ int child_pidfd = -EBADF;
         CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) + CMSG_SPACE(sizeof(int)) * 2) control;
         pid_t child_pid = 0; /* silence false-positive warning by coverity */
         struct msghdr msghdr = {
@@ -5353,48 +5363,46 @@ static int manager_dispatch_pidref_transport_fd(sd_event_source *source, int fd,
                 return 0;
         }
 
+        /* Verify and set parent pidref. On success this takes the SCM_PIDFD fd out of the message. */
+        r = cmsg_get_pidref(&msghdr, /* flags= */ 0, &parent_pidref, /* ret_ucred= */ NULL);
+
         CMSG_FOREACH(cmsg, &msghdr) {
                 if (cmsg->cmsg_level != SOL_SOCKET)
                         continue;
 
-                if (cmsg->cmsg_type == SCM_CREDENTIALS && cmsg->cmsg_len == CMSG_LEN(sizeof(struct ucred))) {
-                        assert(!ucred);
-                        ucred = CMSG_TYPED_DATA(cmsg, struct ucred);
-                } else if (cmsg->cmsg_type == SCM_PIDFD) {
-                        assert(parent_pidfd < 0);
-                        parent_pidfd = *CMSG_TYPED_DATA(cmsg, int);
-                } else if (cmsg->cmsg_type == SCM_RIGHTS) {
+                if (cmsg->cmsg_type == SCM_RIGHTS) {
                         assert(child_pidfd < 0);
                         child_pidfd = *CMSG_TYPED_DATA(cmsg, int);
-                }
+                } else if (cmsg->cmsg_type == SCM_PIDFD)
+                        /* cmsg_get_pidref() leaves the pidfd in place on failure */
+                        safe_close(*CMSG_TYPED_DATA(cmsg, int));
         }
 
         /* From this point on, the fds are owned by our local variables. Call cmsg_close_all no more. */
 
-        /* Verify and set parent pidref. */
-        if (!ucred || !pid_is_valid(ucred->pid)) {
-                log_warning("Received pidref message without valid credentials. Ignoring.");
+        if (r == -ENODATA) {
+                log_warning_errno(r, "Received pidref message without valid credentials. Ignoring.");
                 return 0;
         }
-
-        /* Need to handle kernels without SO_PASSPIDFD where SCM_PIDFD will not be set. */
-        if (parent_pidfd >= 0)
-                r = pidref_set_pidfd_consume(&parent_pidref, TAKE_FD(parent_pidfd));
-        else
-                r = pidref_set_pid(&parent_pidref, ucred->pid);
         if (r < 0) {
-                if (r == -ESRCH)
-                        log_debug_errno(r, "PidRef child process died before message is processed. Ignoring.");
-                else
-                        log_warning_errno(r, "Failed to pin pidref child process, ignoring message: %m");
+                log_full_errno(r == -ESRCH ? LOG_DEBUG : LOG_WARNING, r,
+                               "Failed to acquire pidfd of pidref parent process, ignoring message: %m");
                 return 0;
         }
+        if (r == 0) {
+                /* No SO_PASSPIDFD support in the kernel, hence no SCM_PIDFD. Pin the parent by its PID,
+                 * and accept some raciness. */
+                pid_t parent_pid = parent_pidref.pid;
 
-        if (parent_pidref.pid != ucred->pid) {
-                assert(parent_pidref.fd >= 0);
-                log_warning("Got SCM_PIDFD for parent process " PID_FMT " but got SCM_CREDENTIALS for parent process " PID_FMT ". Ignoring.",
-                            parent_pidref.pid, ucred->pid);
-                return 0;
+                pidref_done(&parent_pidref);
+                r = pidref_set_pid(&parent_pidref, parent_pid);
+                if (r < 0) {
+                        if (r == -ESRCH)
+                                log_debug_errno(r, "PidRef parent process died before message is processed. Ignoring.");
+                        else
+                                log_warning_errno(r, "Failed to pin pidref parent process, ignoring message: %m");
+                        return 0;
+                }
         }
 
         /* Verify and set child pidref. */
