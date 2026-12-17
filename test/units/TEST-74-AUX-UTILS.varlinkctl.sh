@@ -67,6 +67,16 @@ fi
 
 if command -v userdbctl >/dev/null; then
     systemctl start systemd-userdbd
+    # The userdb services are linked into the registry, named after the service name to pass in the call.
+    # Not every service knows the user, but none may refuse the call with BadService.
+    for service in io.systemd.Multiplexer io.systemd.NameServiceSwitch io.systemd.DropIn io.systemd.DynamicUser; do
+        varlinkctl list-registry -j |
+            jq -e --arg s "$service" 'any(.[]; .interface == "io.systemd.UserDatabase" and .provider == $s)'
+        varlinkctl call --graceful=io.systemd.UserDatabase.NoRecordFound \
+            "/run/varlink/registry/io.systemd.UserDatabase/$service" \
+            io.systemd.UserDatabase.GetUserRecord "{ \"userName\" : \"testuser\", \"service\" : \"$service\" }"
+    done
+    varlinkctl call /run/varlink/registry/io.systemd.UserDatabase/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call -q /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call -j /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }' | jq .
