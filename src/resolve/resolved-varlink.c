@@ -180,6 +180,8 @@ static void vl_on_disconnect(sd_varlink_server *s, sd_varlink *link, void *userd
         DnsServiceBrowser *sb = hashmap_get(m->dns_service_browsers, link);
         if (sb)
                 dns_service_browser_detach(sb);
+
+        dnssd_varlink_disconnect(m, link);
 }
 
 static void vl_on_notification_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata) {
@@ -2055,6 +2057,8 @@ static int varlink_main_server_init(Manager *m) {
                         "io.systemd.service.GetEnvironment",                     varlink_method_get_environment,
                         "io.systemd.Resolve.BrowseServices",                     vl_method_browse_services,
                         "io.systemd.Resolve.DumpDNSConfiguration",               vl_method_dump_dns_configuration,
+                        "io.systemd.Resolve.RegisterService",                    vl_method_register_dnssd_service,
+                        "io.systemd.Resolve.UnregisterService",                  vl_method_unregister_dnssd_service,
                         "io.systemd.Resolve.ListServices",                       vl_method_list_dnssd_services,
                         "io.systemd.Resolve.Link.SetDNS",                        vl_method_link_set_dns,
                         "io.systemd.Resolve.Link.SetDomains",                    vl_method_link_set_domains,
