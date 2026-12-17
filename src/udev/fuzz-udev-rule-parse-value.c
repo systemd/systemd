@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <string.h>
-
 #include "alloc-util.h"
 #include "fuzz.h"
 #include "tests.h"
@@ -16,9 +14,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
         fuzz_setup_logging();
 
-        str = ASSERT_NOT_NULL(malloc(size + 1));
-        memcpy(str, data, size);
-        str[size] = '\0';
+        str = ASSERT_NOT_NULL(memdup_suffix0(data, size));
 
         r = udev_rule_parse_value(str, &value, &endpos, &is_case_sensitive);
         if (r < 0) {

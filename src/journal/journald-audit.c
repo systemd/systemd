@@ -94,7 +94,7 @@ static int map_string_field_internal(
                 if (!c)
                         return -ENOMEM;
 
-                *mempcpy_typesafe(stpcpy(c, field), s, e - s) = 0;
+                memcpy_suffix0(stpcpy(c, field), s, e - s);
 
                 e += 1;
 

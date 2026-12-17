@@ -38,8 +38,7 @@ static uint32_t cpuid_leaf(uint32_t eax, char ret_sig[static 13], bool swapped) 
                 cpuid(&eax, &sig[0], &sig[2], &sig[1]);
         else
                 cpuid(&eax, &sig[0], &sig[1], &sig[2]);
-        memcpy(ret_sig, sig, sizeof(sig));
-        ret_sig[12] = 0; /* \0-terminate the string to make string comparison possible */
+        memcpy_suffix0(ret_sig, sig, sizeof(sig)); /* \0-terminate the string to make string comparison possible */
 
         /* In some CI tests ret_sig doesn't contain valid UTF8 and prints garbage to the console */
         log_debug("CPUID sig '%s'", strna(utf8_is_valid(ret_sig)));

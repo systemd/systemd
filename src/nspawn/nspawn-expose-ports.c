@@ -35,10 +35,9 @@ int expose_port_parse(ExposePort **l, const char *s) {
 
         split = strchr(e, ':');
         if (split) {
-                char v[split - e + 1];
-
-                memcpy(v, e, split - e);
-                v[split - e] = 0;
+                _cleanup_free_ char *v = strndup(e, split - e);
+                if (!v)
+                        return -ENOMEM;
 
                 r = parse_ip_port(v, &host_port);
                 if (r < 0)

@@ -6,6 +6,7 @@
 #include "sd-journal.h"
 
 #include "af-list.h"
+#include "alloc-util.h"
 #include "bus-error.h"
 #include "bus-map-properties.h"
 #include "bus-print-properties.h"
@@ -1853,12 +1854,9 @@ static int print_property(
                                 if (!journal_field_valid(p, eq - (const char*) p, /* allow_protected= */ false))
                                         continue;
 
-                                str = malloc(sz + 1);
+                                str = memdup_suffix0(p, sz);
                                 if (!str)
                                         return log_oom();
-
-                                memcpy(str, p, sz);
-                                str[sz] = '\0';
 
                                 if (!utf8_is_valid(str))
                                         continue;

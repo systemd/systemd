@@ -1630,8 +1630,7 @@ static int message_append_cmdline(sd_bus_message *m, const char *signature, FDSe
 
                         {
                                 char s[k + 1];
-                                memcpy(s, signature, k);
-                                s[k] = 0;
+                                memcpy_suffix0(s, signature, k);
 
                                 r = sd_bus_message_open_container(m, SD_BUS_TYPE_ARRAY, s);
                                 if (r < 0)
@@ -1678,8 +1677,7 @@ static int message_append_cmdline(sd_bus_message *m, const char *signature, FDSe
 
                         {
                                 char s[k-1];
-                                memcpy(s, signature + 1, k - 2);
-                                s[k - 2] = 0;
+                                memcpy_suffix0(s, signature + 1, k - 2);
 
                                 const char ctype = t == SD_BUS_TYPE_STRUCT_BEGIN ?
                                         SD_BUS_TYPE_STRUCT : SD_BUS_TYPE_DICT_ENTRY;

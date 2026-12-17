@@ -316,7 +316,7 @@ static int pull_job_write_uncompressed(const void *p, size_t sz, void *userdata)
                 if (!GREEDY_REALLOC(a, j->payload.iov_len + sz + 1))
                         return log_oom();
 
-                *((uint8_t*) mempcpy(a + j->payload.iov_len, p, sz)) = 0;
+                memcpy_suffix0(a + j->payload.iov_len, p, sz);
                 j->payload.iov_base = a;
                 j->payload.iov_len += sz;
         }
