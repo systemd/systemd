@@ -477,7 +477,9 @@ node /org/freedesktop/resolve1 {
 
       <para>A service loaded from a <filename>*.dnssd</filename> file may be unregistered too. It is then not
       loaded again when the configuration is reloaded, but only when <filename>systemd-resolved</filename>
-      is restarted. Note that prior to version 264, it was loaded again on reload.</para>
+      is restarted, or the DNS-SD services are reverted via the
+      <function>io.systemd.Resolve.RevertServices()</function> Varlink method. Note that prior to version
+      264, it was loaded again on reload.</para>
 
       <para>The <function>GetDelegate()</function> method returns the D-Bus object path for the specified DNS
       delegate ID.</para>

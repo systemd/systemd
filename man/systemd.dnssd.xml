@@ -36,6 +36,16 @@
     <para>The main network service file must have the extension <filename>.dnssd</filename>; other
     extensions are ignored.</para>
 
+    <para>DNS-SD services may also be registered and unregistered at runtime, via the
+    <literal>io.systemd.Resolve</literal> Varlink interface, see
+    <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+    or via the D-Bus API, see
+    <citerefentry><refentrytitle>org.freedesktop.resolve1</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+    Such a service is identified by a string in the same format as the name of a <filename>.dnssd</filename>
+    file without the extension, and takes precedence over the file with the same name until it is
+    unregistered. A service configured in a file and unregistered at runtime is not published, even when
+    the configuration is reloaded.</para>
+
     <para>The <filename>.dnssd</filename> files are read from the files located in the system network
     directories <filename>/usr/lib/systemd/dnssd</filename> and
     <filename>/usr/local/lib/systemd/dnssd</filename>, the volatile runtime network directory
