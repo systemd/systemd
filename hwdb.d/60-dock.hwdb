@@ -13,6 +13,22 @@
 # Lenovo
 #########################################
 
+# ThinkPad USB-C Dock (40A9)
+usb:v17EFp3060:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Hybrid USB-C with USB-A Dock (40AF)
+usb:v17EFpA354:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad USB-C Dock Gen 2 (40AS)
+usb:v17EFpA38F:*
+ ID_TAG_DOCKED=1
+
 # ThinkPad Universal USB-C Dock (40AY)
 usb:v17EFp30A9:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Universal USB-C Smart Dock (40B2)
+usb:v17EFp30CA:*
  ID_TAG_DOCKED=1
