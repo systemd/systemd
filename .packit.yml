@@ -63,5 +63,7 @@ jobs:
   tf_extra_params:
     environments:
       - hardware:
+          # Parallel tests forward their journals to /tmp, where mkosi keeps 1 GiB free.
+          memory: ">= 8 GiB"
           virtualization:
             is-supported: false
