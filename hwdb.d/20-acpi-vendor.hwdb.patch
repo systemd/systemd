@@ -1,5 +1,5 @@
---- 20-acpi-vendor.hwdb.base	2026-12-14 10:50:22.404417548 +0100
-+++ 20-acpi-vendor.hwdb	2026-12-14 10:50:22.420801492 +0100
+--- 20-acpi-vendor.hwdb.base	2026-12-17 09:51:28.822425817 +0000
++++ 20-acpi-vendor.hwdb	2026-12-17 09:51:28.827593009 +0000
 @@ -3,10 +3,15 @@
  # Data imported from:
  #     https://uefi.org/uefi-pnp-export
@@ -26,15 +26,6 @@
  acpi:ABS*:
   ID_VENDOR_FROM_DATABASE=Abaco Systems, Inc.
  
-@@ -79,7 +87,7 @@
- acpi:ACO*:
-  ID_VENDOR_FROM_DATABASE=Allion Computer Inc.
- 
--acpi:ACP*:
-+acpi:ACP[0-9A-F]*:
-  ID_VENDOR_FROM_DATABASE=Aspen Tech Inc
- 
- acpi:ACR*:
 @@ -358,6 +366,9 @@
  acpi:AMT*:
   ID_VENDOR_FROM_DATABASE=AMT International Industry
@@ -75,17 +66,7 @@
  acpi:AUR*:
   ID_VENDOR_FROM_DATABASE=Aureal Semiconductor
  
-@@ -673,6 +693,9 @@
- acpi:AXE*:
-  ID_VENDOR_FROM_DATABASE=Axell Corporation
- 
-+acpi:AXE*:
-+ ID_VENDOR_FROM_DATABASE=D-Link Systems Inc
-+
- acpi:AXI*:
-  ID_VENDOR_FROM_DATABASE=American Magnetics
- 
-@@ -832,6 +855,9 @@
+@@ -832,6 +852,9 @@
  acpi:BML*:
   ID_VENDOR_FROM_DATABASE=BIOMED Lab
  
@@ -95,7 +76,7 @@
  acpi:BMS*:
   ID_VENDOR_FROM_DATABASE=BIOMEDISYS
  
-@@ -844,6 +870,9 @@
+@@ -844,6 +867,9 @@
  acpi:BNO*:
   ID_VENDOR_FROM_DATABASE=Bang & Olufsen
  
@@ -105,7 +86,7 @@
  acpi:BNS*:
   ID_VENDOR_FROM_DATABASE=Boulder Nonlinear Systems
  
-@@ -1090,6 +1119,9 @@
+@@ -1090,6 +1116,9 @@
  acpi:CHA*:
   ID_VENDOR_FROM_DATABASE=Chase Research PLC
  
@@ -115,7 +96,7 @@
  acpi:CHD*:
   ID_VENDOR_FROM_DATABASE=ChangHong Electric Co.,Ltd
  
-@@ -1255,6 +1287,9 @@
+@@ -1255,6 +1284,9 @@
  acpi:COD*:
   ID_VENDOR_FROM_DATABASE=CODAN Pty. Ltd.
  
@@ -125,7 +106,7 @@
  acpi:COI*:
   ID_VENDOR_FROM_DATABASE=Codec Inc.
  
-@@ -1673,7 +1708,7 @@
+@@ -1673,7 +1705,7 @@
   ID_VENDOR_FROM_DATABASE=Dragon Information Technology
  
  acpi:DJE*:
@@ -134,7 +115,7 @@
  
  acpi:DJP*:
   ID_VENDOR_FROM_DATABASE=Maygay Machines, Ltd
-@@ -2026,6 +2061,9 @@
+@@ -2026,6 +2058,9 @@
  acpi:EIN*:
   ID_VENDOR_FROM_DATABASE=Elegant Invention
  
@@ -144,7 +125,7 @@
  acpi:EKA*:
   ID_VENDOR_FROM_DATABASE=MagTek Inc.
  
-@@ -2296,6 +2334,9 @@
+@@ -2296,6 +2331,9 @@
  acpi:FCG*:
   ID_VENDOR_FROM_DATABASE=First International Computer Ltd
  
@@ -154,7 +135,16 @@
  acpi:FCS*:
   ID_VENDOR_FROM_DATABASE=Focus Enhancements, Inc.
  
-@@ -2672,7 +2713,7 @@
+@@ -2411,7 +2449,7 @@
+  ID_VENDOR_FROM_DATABASE=FOVE INC
+ 
+ acpi:FOX*:
+- ID_VENDOR_FROM_DATABASE=HON HAI PRECISON IND.CO.,LTD.
++ ID_VENDOR_FROM_DATABASE=HON HAI PRECISION IND.CO.,LTD.
+ 
+ acpi:FPC*:
+  ID_VENDOR_FROM_DATABASE=Fingerprint Cards AB
+@@ -2672,7 +2710,7 @@
   ID_VENDOR_FROM_DATABASE=General Standards Corporation
  
  acpi:GSM*:
@@ -163,7 +153,7 @@
  
  acpi:GSN*:
   ID_VENDOR_FROM_DATABASE=Grandstream Networks, Inc.
-@@ -2782,6 +2823,9 @@
+@@ -2782,6 +2820,9 @@
  acpi:HEC*:
   ID_VENDOR_FROM_DATABASE=Hisense Electric Co., Ltd.
  
@@ -173,7 +163,7 @@
  acpi:HEL*:
   ID_VENDOR_FROM_DATABASE=Hitachi Micro Systems Europe Ltd
  
-@@ -2917,6 +2961,9 @@
+@@ -2917,6 +2958,9 @@
  acpi:HSD*:
   ID_VENDOR_FROM_DATABASE=HannStar Display Corp
  
@@ -183,7 +173,7 @@
  acpi:HSM*:
   ID_VENDOR_FROM_DATABASE=AT&T Microelectronics
  
-@@ -3043,6 +3090,9 @@
+@@ -3043,6 +3087,9 @@
  acpi:ICI*:
   ID_VENDOR_FROM_DATABASE=Infotek Communication Inc
  
@@ -193,7 +183,7 @@
  acpi:ICM*:
   ID_VENDOR_FROM_DATABASE=Intracom SA
  
-@@ -3139,6 +3189,9 @@
+@@ -3139,6 +3186,9 @@
  acpi:IKE*:
   ID_VENDOR_FROM_DATABASE=Ikegami Tsushinki Co. Ltd.
  
@@ -203,7 +193,7 @@
  acpi:IKS*:
   ID_VENDOR_FROM_DATABASE=Ikos Systems Inc
  
-@@ -3187,6 +3240,9 @@
+@@ -3187,6 +3237,9 @@
  acpi:IMX*:
   ID_VENDOR_FROM_DATABASE=arpara Technology Co., Ltd.
  
@@ -213,7 +203,7 @@
  acpi:INA*:
   ID_VENDOR_FROM_DATABASE=Inventec Corporation
  
-@@ -3715,6 +3771,9 @@
+@@ -3715,6 +3768,9 @@
  acpi:LAN*:
   ID_VENDOR_FROM_DATABASE=Sodeman Lancom Inc
  
@@ -223,27 +213,7 @@
  acpi:LAS*:
   ID_VENDOR_FROM_DATABASE=LASAT Comm. A/S
  
-@@ -3766,6 +3825,9 @@
- acpi:LED*:
-  ID_VENDOR_FROM_DATABASE=Long Engineering Design Inc
- 
-+acpi:LED*:
-+ ID_VENDOR_FROM_DATABASE=LeafNet
-+
- acpi:LEG*:
-  ID_VENDOR_FROM_DATABASE=Legerity, Inc
- 
-@@ -3784,6 +3846,9 @@
- acpi:LGD*:
-  ID_VENDOR_FROM_DATABASE=LG Display
- 
-+acpi:LGD*:
-+ ID_VENDOR_FROM_DATABASE=LG Display
-+
- acpi:LGI*:
-  ID_VENDOR_FROM_DATABASE=Logitech Inc
- 
-@@ -3850,6 +3915,9 @@
+@@ -3850,6 +3906,9 @@
  acpi:LND*:
   ID_VENDOR_FROM_DATABASE=Land Computer Company Ltd
  
@@ -253,7 +223,7 @@
  acpi:LNK*:
   ID_VENDOR_FROM_DATABASE=Link Tech Inc
  
-@@ -3883,6 +3951,9 @@
+@@ -3883,6 +3942,9 @@
  acpi:LPI*:
   ID_VENDOR_FROM_DATABASE=Design Technology
  
@@ -263,7 +233,7 @@
  acpi:LSC*:
   ID_VENDOR_FROM_DATABASE=LifeSize Communications
  
-@@ -4057,6 +4128,9 @@
+@@ -4057,6 +4119,9 @@
  acpi:MCX*:
   ID_VENDOR_FROM_DATABASE=Millson Custom Solutions Inc.
  
@@ -273,7 +243,7 @@
  acpi:MDA*:
   ID_VENDOR_FROM_DATABASE=Media4 Inc
  
-@@ -4303,6 +4377,9 @@
+@@ -4303,6 +4368,9 @@
  acpi:MOM*:
   ID_VENDOR_FROM_DATABASE=Momentum Data Systems
  
@@ -283,7 +253,7 @@
  acpi:MOS*:
   ID_VENDOR_FROM_DATABASE=Moses Corporation
  
-@@ -4543,6 +4620,9 @@
+@@ -4543,6 +4611,9 @@
  acpi:NAL*:
   ID_VENDOR_FROM_DATABASE=Network Alchemy
  
@@ -293,7 +263,7 @@
  acpi:NAT*:
   ID_VENDOR_FROM_DATABASE=NaturalPoint Inc.
  
-@@ -5083,6 +5163,9 @@
+@@ -5083,6 +5154,9 @@
  acpi:PCX*:
   ID_VENDOR_FROM_DATABASE=PC Xperten
  
@@ -303,7 +273,7 @@
  acpi:PDM*:
   ID_VENDOR_FROM_DATABASE=Psion Dacom Plc.
  
-@@ -5236,9 +5319,6 @@
+@@ -5236,9 +5310,6 @@
  acpi:PNL*:
   ID_VENDOR_FROM_DATABASE=Panelview, Inc.
  
@@ -313,7 +283,7 @@
  acpi:PNR*:
   ID_VENDOR_FROM_DATABASE=Planar Systems, Inc.
  
-@@ -6367,6 +6447,9 @@
+@@ -6367,6 +6438,9 @@
  acpi:SVD*:
   ID_VENDOR_FROM_DATABASE=SVD Computer
  
@@ -323,7 +293,7 @@
  acpi:SVI*:
   ID_VENDOR_FROM_DATABASE=Sun Microsystems
  
-@@ -6451,6 +6534,9 @@
+@@ -6451,6 +6525,9 @@
  acpi:SZM*:
   ID_VENDOR_FROM_DATABASE=Shenzhen MTC Co., Ltd
  
@@ -333,7 +303,7 @@
  acpi:TAA*:
   ID_VENDOR_FROM_DATABASE=Tandberg
  
-@@ -6541,6 +6627,9 @@
+@@ -6541,6 +6618,9 @@
  acpi:TDG*:
   ID_VENDOR_FROM_DATABASE=Six15 Technologies
  
@@ -343,7 +313,7 @@
  acpi:TDM*:
   ID_VENDOR_FROM_DATABASE=Tandem Computer Europe Inc
  
-@@ -6583,6 +6672,9 @@
+@@ -6583,6 +6663,9 @@
  acpi:TEV*:
   ID_VENDOR_FROM_DATABASE=Televés, S.A.
  
@@ -353,23 +323,23 @@
  acpi:TEZ*:
   ID_VENDOR_FROM_DATABASE=Tech Source Inc.
  
-@@ -7024,6 +7116,15 @@
+@@ -7024,6 +7107,15 @@
  acpi:UNC*:
   ID_VENDOR_FROM_DATABASE=Unisys Corporation
  
-+acpi:UND*
++acpi:UND*:
 + ID_VENDOR_FROM_DATABASE=Unisys Corporation
 +
-+acpi:UNE*
++acpi:UNE*:
 + ID_VENDOR_FROM_DATABASE=Unisys Corporation
 +
-+acpi:UNF*
++acpi:UNF*:
 + ID_VENDOR_FROM_DATABASE=Unisys Corporation
 +
  acpi:UNI*:
   ID_VENDOR_FROM_DATABASE=Uniform Industry Corp.
  
-@@ -7057,6 +7158,9 @@
+@@ -7057,6 +7149,9 @@
  acpi:USA*:
   ID_VENDOR_FROM_DATABASE=Utimaco Safeware AG
  
@@ -379,7 +349,7 @@
  acpi:USD*:
   ID_VENDOR_FROM_DATABASE=U.S. Digital Corporation
  
-@@ -7445,7 +7549,7 @@
+@@ -7445,7 +7540,7 @@
   ID_VENDOR_FROM_DATABASE=WyreStorm Technologies LLC
  
  acpi:WYS*:
@@ -388,7 +358,7 @@
  
  acpi:WYT*:
   ID_VENDOR_FROM_DATABASE=Wooyoung Image & Information Co.,Ltd.
-@@ -7558,6 +7662,9 @@
+@@ -7558,6 +7653,9 @@
  acpi:ZBX*:
   ID_VENDOR_FROM_DATABASE=Zebax Technologies
  

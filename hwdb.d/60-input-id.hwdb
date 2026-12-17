@@ -72,6 +72,11 @@ id-input:modalias:input:b0003v2516p01C9*
  ID_INPUT=0
  ID_INPUT_MOUSE=0
 
+# Focus Lab CTRL87 keyboard (wired) and its 2.4 GHz dongle
+id-input:modalias:input:b0003v36B0p2002*
+id-input:modalias:input:b0003v36B0p2009*
+ ID_INPUT_JOYSTICK=0
+
 # GOLD WARRIOR SIM PhoenixRC 10411R
 id-input:modalias:input:b0003v1781p0898*
  ID_INPUT_ACCELEROMETER=
@@ -99,6 +104,8 @@ id-input:modalias:input:b0003v04B3p301Ee0100-e0,1,2,4*
  ID_INPUT_POINTINGSTICK=1
 
 # Logitech gaming mice (wired); the macro/G-key interface is not a keyboard
+# G Pro Wireless
+id-input:modalias:input:b0003v046DpC088e0111-e0,1,2,3,*
 # G502 X Lightspeed
 id-input:modalias:input:b0003v046DpC098e0111-e0,1,2,3,*
 # PRO X3 SUPERSTRIKE
@@ -162,3 +169,8 @@ id-input:usb:v1915p1025:name:*Consumer Control*:*
 id-input:modalias:input:b0018v0CF2p9028e0100-e0,1,2,3,4*
  ID_INPUT_TABLET=
  ID_INPUT_TABLET_PAD=
+
+# Samsung Galaxy Book4 Edge 14 internal keyboard
+id-input:i2c:v0cf2p9050:name:hid-over-i2c 0CF2:9050 Keyboard:*
+ ID_INPUT_TABLET=0
+ ID_INPUT_TABLET_PAD=0

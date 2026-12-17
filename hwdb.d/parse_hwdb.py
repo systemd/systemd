@@ -116,6 +116,7 @@ TYPES = {
 # Patterns that are used to set general properties on a device
 GENERAL_MATCHES = {
     'acpi',
+    'block',
     'bluetooth',
     'dmi',
     'ieee1394',
@@ -124,12 +125,17 @@ GENERAL_MATCHES = {
     'sdio',
     'tpm2',
     'usb',
+    'usb-interface',
     'vmbus',
 }
 
 
 def upperhex_word(length):
     return Word(nums + 'ABCDEF', exact=length)
+
+
+def lowerhex_word(length):
+    return Word(nums + 'abcdef', exact=length)
 
 
 @lru_cache
@@ -178,6 +184,16 @@ def property_grammar():
     xkb_setting = Optional(Word(alphanums + '+-/@._'))
     id_input_setting = Optional(Or((Literal('0'), Literal('1'))))
     zero_one = Or((Literal('0'), Literal('1')))
+    tpm2_ek_template = Or(
+        (
+            Literal('rsa-2048-legacy'),
+            Literal('ecc-nist-p256-legacy'),
+            Literal('rsa-2048'),
+            Literal('ecc-nist-p256'),
+            Literal('ecc-nist-p384'),
+            Literal('rsa-3072'),
+        )
+    )
 
     # Although this set doesn't cover all of characters in database entries, it's enough for test targets.
     name_literal = Word(printables + ' ')
@@ -193,6 +209,10 @@ def property_grammar():
         ('ID_AUTOSUSPEND_DELAY_MS', INTEGER),
         ('ID_AV_PRODUCTION_CONTROLLER', zero_one),
         ('ID_AV_LIGHTS', zero_one),
+        (
+            'ID_BLOCK_IO_TIMEOUT_MS',
+            Or((INTEGER.copy().addCondition(lambda t: 0 < int(t[0]) < 2**32), Literal('max'))),
+        ),
         ('ID_DEBUG_APPLIANCE', name_literal),
         ('ID_PERSIST', zero_one),
         ('ID_PDA', zero_one),
@@ -215,6 +235,12 @@ def property_grammar():
         ('ID_SOFTWARE_RADIO', zero_one),
         ('ID_MM_DEVICE_IGNORE', zero_one),
         ('ID_NET_AUTO_LINK_LOCAL_ONLY', zero_one),
+        ('ID_LINK_DIR', Word(alphanums + '-_')),
+        ('ID_USB3_VISION', zero_one),
+        ('ID_PRINTER', zero_one),
+        ('ID_SMARTCARD_READER', zero_one),
+        ('ID_PTP_MTP', zero_one),
+        ('ID_VIDEO', zero_one),
         ('POINTINGSTICK_SENSITIVITY', INTEGER),
         ('ID_INTEGRATION', Or(('internal', 'external'))),
         ('ID_INPUT_TOUCHPAD_INTEGRATION', Or(('internal', 'external'))),
@@ -253,6 +279,8 @@ def property_grammar():
         ('ID_PRODUCT_NAME_IS_RUBBISH', zero_one),
         ('ID_PRODUCT_VERSION_IS_RUBBISH', zero_one),
         ('ID_BOARD_VERSION_IS_RUBBISH', zero_one),
+        ('ID_PRODUCT_SERIAL_IS_RUBBISH', zero_one),
+        ('ID_BOARD_SERIAL_IS_RUBBISH', zero_one),
         ('ID_PRODUCT_SKU_IS_RUBBISH', zero_one),
         ('ID_CHASSIS_ASSET_TAG_IS_RUBBISH', zero_one),
         ('ID_CHASSIS', name_literal),
@@ -260,6 +288,7 @@ def property_grammar():
         ('ID_NET_NAME_FROM_DATABASE', name_literal),
         ('ID_NET_NAME_INCLUDE_DOMAIN', zero_one),
         ('TPM2_BROKEN_NVPCR', zero_one),
+        ('TPM2_EK_TEMPLATES', Group(OneOrMore(tpm2_ek_template))),
         ('IMDS_VENDOR', name_literal),
         ('IMDS_TOKEN_URL', name_literal),
         ('IMDS_REFRESH_HEADER_NAME', name_literal),
@@ -322,10 +351,12 @@ def check_matches(groups):
     matches = sum((group[0] for group in groups), [])
 
     # This is a partial check. The other cases could be also done, but those
-    # three are the most commonly wrong.
+    # are the most commonly wrong.
+    usb_id = lowerhex_word(4) | '*'
     grammars = {
         'bluetooth': 'v' + upperhex_word(4) + Optional('p' + upperhex_word(4) + Optional(':')) + '*',
         'usb': 'v' + upperhex_word(4) + Optional('p' + upperhex_word(4) + Optional(':')) + '*',
+        'usb-interface': 'v' + usb_id + 'p' + usb_id + ':' + Word(nums + 'abcdef:*?') + stringEnd,
         'pci': 'v' + upperhex_word(8) + Optional('d' + upperhex_word(8) + Optional(':')) + '*',
     }
 
