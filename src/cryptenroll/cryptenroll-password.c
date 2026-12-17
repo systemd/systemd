@@ -11,6 +11,7 @@
 #include "iovec-util.h"
 #include "log.h"
 #include "password-quality-util.h"
+#include "recovery-key.h"
 #include "string-util.h"
 #include "strv.h"
 
@@ -76,6 +77,49 @@ int load_volume_key_keyfile(
         return r;
 }
 
+static int volume_key_get_by_password(struct crypt_device *cd, const char *password, struct iovec *ret_vk) {
+        _cleanup_(erase_and_freep) char *mangled = NULL;
+        int r;
+
+        assert(cd);
+        assert(password);
+        assert(ret_vk);
+
+        /* A recovery key is enrolled in its formatted form, but may be typed without dashes or in upper
+         * case. If one is enrolled, try the formatted form first, as every failed attempt runs the full
+         * PBKDF of each passphrase keyslot. */
+        r = cryptsetup_has_token_type(cd, "systemd-recovery");
+        if (r == -ENOMEM)
+                return r;
+        if (r < 0)
+                log_debug_errno(r, "Failed to look for a recovery key token, ignoring: %m");
+        if (r > 0) {
+                /* -EINVAL: not a recovery key, probably a regular password */
+                r = normalize_recovery_key(password, &mangled);
+                if (r == -ENOMEM)
+                        return r;
+        }
+        if (mangled && !streq(password, mangled)) {
+                r = sym_crypt_volume_key_get(
+                                cd,
+                                CRYPT_ANY_SLOT,
+                                ret_vk->iov_base,
+                                &ret_vk->iov_len,
+                                mangled,
+                                strlen(mangled));
+                if (r != -EPERM)
+                        return r;
+        }
+
+        return sym_crypt_volume_key_get(
+                        cd,
+                        CRYPT_ANY_SLOT,
+                        ret_vk->iov_base,
+                        &ret_vk->iov_len,
+                        password,
+                        strlen(password));
+}
+
 int load_volume_key_password(
                 const EnrollContext *c,
                 struct crypt_device *cd,
@@ -90,13 +134,7 @@ int load_volume_key_password(
         assert_se(ret_vk);
 
         if (c->unlock_password) {
-                r = sym_crypt_volume_key_get(
-                                cd,
-                                CRYPT_ANY_SLOT,
-                                ret_vk->iov_base,
-                                &ret_vk->iov_len,
-                                c->unlock_password,
-                                strlen(c->unlock_password));
+                r = volume_key_get_by_password(cd, c->unlock_password, ret_vk);
                 if (r < 0)
                         return log_error_errno(r, "Provided unlock password did not work: %m");
 
@@ -107,13 +145,7 @@ int load_volume_key_password(
         if (r < 0)
                 return log_error_errno(r, "Failed to acquire password from environment: %m");
         if (r > 0) {
-                r = sym_crypt_volume_key_get(
-                                cd,
-                                CRYPT_ANY_SLOT,
-                                ret_vk->iov_base,
-                                &ret_vk->iov_len,
-                                envpw,
-                                strlen(envpw));
+                r = volume_key_get_by_password(cd, envpw, ret_vk);
                 if (r < 0)
                         return log_error_errno(r, "Password from environment variable $PASSWORD did not work: %m");
         } else {
@@ -162,16 +194,12 @@ int load_volume_key_password(
 
                         r = -EPERM;
                         STRV_FOREACH(p, passwords) {
-                                r = sym_crypt_volume_key_get(
-                                                cd,
-                                                CRYPT_ANY_SLOT,
-                                                ret_vk->iov_base,
-                                                &ret_vk->iov_len,
-                                                *p,
-                                                strlen(*p));
-                                if (r >= 0)
+                                r = volume_key_get_by_password(cd, *p, ret_vk);
+                                if (r >= 0 || r == -ENOMEM)
                                         break;
                         }
+                        if (r == -ENOMEM)
+                                return log_error_errno(r, "Failed to unlock volume: %m");
                         if (r >= 0)
                                 break;
 

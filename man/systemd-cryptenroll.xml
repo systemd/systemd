@@ -357,6 +357,10 @@
         key uses a character set that is easy to type in, and may be scanned off screen via a QR code.
         </para>
 
+        <para>On a LUKS2 volume with a recovery key enrolled, <command>systemd-cryptenroll</command> and
+        <citerefentry><refentrytitle>systemd-cryptsetup</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        also accept the recovery key typed without its dashes or in upper case.</para>
+
         <xi:include href="version-info.xml" xpointer="v248"/></listitem>
       </varlistentry>
     </variablelist>

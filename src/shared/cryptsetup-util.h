@@ -95,6 +95,7 @@ int cryptsetup_get_token_as_json(struct crypt_device *cd, int idx, const char *v
 /* Errors cryptsetup_get_token_as_json() returns for a token that is absent, of a different type, or
  * unparseable, and callers should keep iterating other tokens. */
 #define ERRNO_IS_NEG_CRYPTSETUP_TOKEN_SKIP(r) IN_SET(r, -ENOENT, -EINVAL, -EMEDIUMTYPE, -EUCLEAN)
+int cryptsetup_has_token_type(struct crypt_device *cd, const char *type);
 int cryptsetup_add_token_json(struct crypt_device *cd, sd_json_variant *v);
 int cryptsetup_get_volume_key_prefix(struct crypt_device *cd, const char *volume_name, char **ret);
 int cryptsetup_get_volume_key_id(struct crypt_device *cd, const char *volume_name, const void *volume_key,
