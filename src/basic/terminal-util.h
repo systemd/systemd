@@ -142,7 +142,9 @@ bool terminal_is_dumb(void);
 bool dev_console_colors_enabled(void);
 
 int get_ctty_devnr(pid_t pid, dev_t *ret);
+int pidref_get_ctty_devnr(const PidRef *pidref, dev_t *ret);
 int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret);
+int pidref_get_ctty(const PidRef *pidref, dev_t *ret_devnr, char **ret);
 
 int getttyname_malloc(int fd, char **ret);
 int getttyname_harder(int fd, char **ret);

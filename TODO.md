@@ -2024,7 +2024,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - **PidRef conversion work:**
   - cg_pid_get_xyz()
   - pid_from_same_root_fs()
-  - get_ctty_devnr()
   - actually wait for POLLIN on pidref's pidfd in service logic
   - openpt_allocate_in_namespace()
   - unit_attach_pid_to_cgroup_via_bus()

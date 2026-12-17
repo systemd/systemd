@@ -282,7 +282,7 @@ static int killall(int sig, Set *pids, bool send_sighup) {
                          * don't want to trigger reloads of daemon processes. Also we make sure to only send
                          * this after SIGTERM so that SIGTERM is always first in the queue. */
 
-                        if (get_ctty_devnr(pidref.pid, /* ret= */ NULL) >= 0)
+                        if (pidref_get_ctty_devnr(&pidref, /* ret= */ NULL) >= 0)
                                 /* it's OK if the process is gone, just ignore the result */
                                 (void) pidref_kill(&pidref, SIGHUP);
                 }
