@@ -1108,23 +1108,16 @@ ssize_t next_datagram_size_fd(int fd) {
          * the wrong size. */
 
         l = recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC);
-        if (l < 0) {
-                if (IN_SET(errno, EOPNOTSUPP, EFAULT))
-                        goto fallback;
-
+        if (l < 0)
                 return -errno;
-        }
-        if (l == 0)
-                goto fallback;
+        if (l > 0)
+                return l;
 
-        return l;
+        /* Some sockets do not report the real size with MSG_TRUNC, and return 0 instead, e.g. stream sockets
+         * (AF_UNIX/SOCK_STREAM, TCP), as well as ICMP ping sockets. Let's fall back to FIONREAD for them.
+         * For a zero-length datagram FIONREAD returns 0 too. */
 
-fallback:
         k = 0;
-
-        /* Some sockets (AF_PACKET) do not support null-sized recv() with MSG_TRUNC set, let's fall back to FIONREAD
-         * for them. Checksums don't matter for raw sockets anyway, hence this should be fine. */
-
         if (ioctl(fd, FIONREAD, &k) < 0)
                 return -errno;
 
