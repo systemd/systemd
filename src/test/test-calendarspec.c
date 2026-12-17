@@ -126,6 +126,9 @@ TEST(calendar_spec_one) {
         test_one("Wednesday,", "Wed *-*-* 00:00:00");
         test_one("Wed-Sat,Tue 12-10-15 1:2:3", "Tue..Sat 2012-10-15 01:02:03");
         test_one("Wed..Sat,Tue 12-10-15 1:2:3", "Tue..Sat 2012-10-15 01:02:03");
+        test_one("* *-*-* 10:30:00", "*-*-* 10:30:00");
+        test_one("Sun..Sat *-*-* 10:30:00", "*-*-* 10:30:00");
+        test_one("Fri..Mon *-*-* 10:30:00", "Mon,Fri..Sun *-*-* 10:30:00");
         test_one("*-*-7 0:0:0", "*-*-07 00:00:00");
         test_one("10-15", "*-10-15 00:00:00");
         test_one("monday *-12-* 17:00", "Mon *-12-* 17:00:00");
