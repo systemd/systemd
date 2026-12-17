@@ -41,7 +41,29 @@ typedef enum ImportFlags {
 } ImportFlags;
 
 int import_fork_tar_c(int tree_fd, int userns_fd, PidRef *ret_pid);
-int import_fork_tar_x(int tree_fd, int userns_fd, PidRef *ret_pid);
+/* Forks off a child that unpacks the tar stream written into the returned pipe into tree_fd. The tree is
+ * not made accessible to others before import_tar_x_commit() is called, see tar_x_full() for details:
+ * tree_fd should refer to a directory with access mode 0700, and root_mode should be the access mode to
+ * apply to it if the archive carries none, or MODE_INVALID to keep the current one. Use import_make_tree()
+ * to create such a directory. implicit_dir_mode is the access mode for intermediary directories the archive
+ * carries no entry for. */
+int import_fork_tar_x(
+                int tree_fd,
+                int userns_fd,
+                mode_t root_mode,
+                mode_t implicit_dir_mode,
+                PidRef *ret_pid,
+                int *ret_commit_fd);
+int import_tar_x_commit(PidRef *pid, int *commit_fd);
+/* Creates the directory to unpack into with access mode 0700, see import_fork_tar_x(). quota_parent is the
+ * btrfs subvolume to set up quota for as parent of the new one, if any. */
+int import_make_tree(
+                const char *path,
+                const char *quota_parent,
+                ImportFlags flags,
+                int *userns_fd,
+                int *ret_tree_fd,
+                mode_t *ret_root_mode);
 
 int import_mangle_os_tree_fd(int tree_fd, int userns_fd, ImportFlags flags);
 int import_mangle_os_tree(const char *path, int userns_fd, ImportFlags flags);
