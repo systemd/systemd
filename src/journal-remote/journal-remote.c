@@ -1,17 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <fcntl.h>
-
 #include "sd-event.h"
 
 #include "af-list.h"
 #include "alloc-util.h"
 #include "errno-util.h"
-#include "escape.h"
 #include "fd-util.h"
 #include "hash-funcs.h"
 #include "hashmap.h"
-#include "journal-file-util.h"
 #include "journal-remote.h"
 #include "journal-remote-write.h"
 #include "log.h"
@@ -19,63 +15,6 @@
 #include "stdio-util.h"
 
 #define REMOTE_JOURNAL_PATH "/var/log/journal/remote"
-
-#define filename_escape(s) xescape((s), "/ ")
-
-static int open_output(RemoteServer *s, Writer *w, const char *host) {
-        _cleanup_free_ char *_filename = NULL;
-        const char *filename;
-        int r;
-
-        assert(s);
-        assert(w);
-
-        switch (s->split_mode) {
-        case JOURNAL_WRITE_SPLIT_NONE:
-                filename = s->output;
-                break;
-
-        case JOURNAL_WRITE_SPLIT_HOST: {
-                _cleanup_free_ char *name = NULL;
-
-                assert(host);
-
-                name = filename_escape(host);
-                if (!name)
-                        return log_oom();
-
-                r = asprintf(&_filename, "%s/remote-%s.journal", s->output, name);
-                if (r < 0)
-                        return log_oom();
-
-                filename = _filename;
-                break;
-        }
-
-        default:
-                assert_not_reached();
-        }
-
-        r = journal_file_open_reliably(
-                        filename,
-                        O_RDWR|O_CREAT,
-                        s->file_flags,
-                        0640,
-                        UINT64_MAX,
-                        &w->metrics,
-                        w->mmap,
-                        /* seqnum_id= */ NULL,
-                        &w->journal);
-        if (r < 0)
-                return log_error_errno(r, "Failed to open output journal %s: %m", filename);
-
-        log_debug("Opened output file %s", w->journal->path);
-        return 0;
-}
-
-/**********************************************************************
- **********************************************************************
- **********************************************************************/
 
 static int init_writer_hashmap(RemoteServer *s) {
         static const struct hash_ops* const hash_ops[] = {
@@ -129,7 +68,7 @@ int journal_remote_get_writer(RemoteServer *s, const char *host, Writer **writer
                                 return -ENOMEM;
                 }
 
-                r = open_output(s, w, host);
+                r = writer_open_journal(w);
                 if (r < 0)
                         return r;
 
@@ -383,7 +322,7 @@ int journal_remote_handle_raw_source(
         source = s->sources[fd];
         assert(source->importer.fd == fd);
 
-        r = process_source(source, s->file_flags);
+        r = process_source(source);
         if (journal_importer_eof(&source->importer)) {
                 size_t remaining;
 

@@ -322,7 +322,7 @@ static int process_http_upload(
                 finished = true;
 
         for (;;) {
-                r = process_source(source, journal_remote_server_global->file_flags);
+                r = process_source(source);
                 if (r == -EAGAIN)
                         break;
                 if (r < 0) {
