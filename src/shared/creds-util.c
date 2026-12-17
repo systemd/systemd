@@ -1665,10 +1665,7 @@ int decrypt_credential_and_warn(
 
                 if (validate_name && !streq(embedded_name, validate_name)) {
 
-                        r = secure_getenv_bool("SYSTEMD_CREDENTIAL_VALIDATE_NAME");
-                        if (r < 0 && r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_CREDENTIAL_VALIDATE_NAME: %m");
-                        if (r != 0)
+                        if (secure_getenv_bool_default("SYSTEMD_CREDENTIAL_VALIDATE_NAME", /* default_value= */ true))
                                 return log_error_errno(SYNTHETIC_ERRNO(EDESTADDRREQ), "Embedded credential name '%s' does not match filename '%s', refusing.", embedded_name, validate_name);
 
                         log_debug("Embedded credential name '%s' does not match expected name '%s', but configured to use credential anyway.", embedded_name, validate_name);
@@ -1681,10 +1678,7 @@ int decrypt_credential_and_warn(
 
                 if (le64toh(m->not_after) != USEC_INFINITY && le64toh(m->not_after) < validate_timestamp) {
 
-                        r = secure_getenv_bool("SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER");
-                        if (r < 0 && r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER: %m");
-                        if (r != 0)
+                        if (secure_getenv_bool_default("SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER", /* default_value= */ true))
                                 return log_error_errno(SYNTHETIC_ERRNO(ESTALE), "Credential's time passed, refusing to use.");
 
                         log_debug("Credential not-after timestamp has passed, but configured to use credential anyway.");

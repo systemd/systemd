@@ -454,7 +454,7 @@ static int parse_capability_spec(const char *spec, uint64_t *ret_mask) {
 static int parse_share_ns_env(const char *name, unsigned long ns_flag) {
         int r;
 
-        r = getenv_bool(name);
+        r = secure_getenv_bool(name);
         if (r == -ENXIO)
                 return 0;
         if (r < 0)
@@ -469,7 +469,7 @@ static int parse_mount_settings_env(void) {
         const char *e;
         int r;
 
-        r = getenv_bool("SYSTEMD_NSPAWN_TMPFS_TMP");
+        r = secure_getenv_bool("SYSTEMD_NSPAWN_TMPFS_TMP");
         if (r < 0 && r != -ENXIO)
                 return log_error_errno(r, "Failed to parse $SYSTEMD_NSPAWN_TMPFS_TMP: %m");
         if (r >= 0)
@@ -516,7 +516,7 @@ static int parse_environment(void) {
         if (!namespace_type_supported(NAMESPACE_CGROUP))
                 arg_use_cgns = false;
         else {
-                r = getenv_bool("SYSTEMD_NSPAWN_USE_CGNS");
+                r = secure_getenv_bool("SYSTEMD_NSPAWN_USE_CGNS");
                 if (r < 0) {
                         if (r != -ENXIO)
                                 return log_error_errno(r, "Failed to parse $SYSTEMD_NSPAWN_USE_CGNS: %m");
@@ -539,11 +539,7 @@ static int parse_environment(void) {
                         return log_error_errno(r, "Failed to parse provided MAC address via environment variable");
         }
 
-        r = getenv_bool("SYSTEMD_SUPPRESS_SYNC");
-        if (r >= 0)
-                arg_suppress_sync = r;
-        else if (r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_SUPPRESS_SYNC, ignoring: %m");
+        arg_suppress_sync = secure_getenv_bool_default("SYSTEMD_SUPPRESS_SYNC", arg_suppress_sync);
 
         return 0;
 }
@@ -3931,7 +3927,7 @@ static int verify_directory_os_tree(const char *root) {
         if (arg_start_mode == START_BOOT) {
                 int check_os_release;
 
-                check_os_release = getenv_bool("SYSTEMD_NSPAWN_CHECK_OS_RELEASE");
+                check_os_release = secure_getenv_bool("SYSTEMD_NSPAWN_CHECK_OS_RELEASE");
                 if (check_os_release < 0 && check_os_release != -ENXIO)
                         return log_error_errno(check_os_release, "Failed to parse $SYSTEMD_NSPAWN_CHECK_OS_RELEASE: %m");
 

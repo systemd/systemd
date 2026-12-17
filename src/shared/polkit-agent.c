@@ -43,10 +43,7 @@ int polkit_agent_open(void) {
         if (r < 0)
                 return log_error_errno(r, "Failed to determine whether pkttyagent binary exists: %m");
 
-        r = secure_getenv_bool("SYSTEMD_POLKIT_AGENT_FALLBACK");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_POLKIT_AGENT_FALLBACK, ignoring: %m");
-        bool fallback = r != 0;
+        bool fallback = secure_getenv_bool_default("SYSTEMD_POLKIT_AGENT_FALLBACK", /* default_value= */ true);
 
         if (pipe2(pipe_fd, O_CLOEXEC) < 0)
                 return -errno;

@@ -2215,7 +2215,7 @@ static int verb_with_home(int argc, char *argv[], uintptr_t _data, void *userdat
                 if (r < 0)
                         return bus_log_create_error(r);
 
-                r = sd_bus_message_append(m, "b", /* please_suspend= */ getenv_bool("SYSTEMD_PLEASE_SUSPEND_HOME") > 0);
+                r = sd_bus_message_append(m, "b", /* please_suspend= */ secure_getenv_bool("SYSTEMD_PLEASE_SUSPEND_HOME") > 0);
                 if (r < 0)
                         return bus_log_create_error(r);
 
@@ -3182,7 +3182,7 @@ static int verb_firstboot(int argc, char *argv[], uintptr_t _data, void *userdat
         RET_GATHER(ret, r);
         bool existing_users = r > 0;
 
-        r = getenv_bool("SYSTEMD_HOME_FIRSTBOOT_OVERRIDE");
+        r = secure_getenv_bool("SYSTEMD_HOME_FIRSTBOOT_OVERRIDE");
         if (r == 0)
                 return 0;
         if (r < 0) {
@@ -4060,11 +4060,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
 
         /* Eventually we should probably turn this into a proper --dry-run option, but as long as it is not
          * hooked up everywhere let's make it an environment variable only. */
-        r = getenv_bool("SYSTEMD_HOME_DRY_RUN");
-        if (r >= 0)
-                arg_dry_run = r;
-        else if (r != -ENXIO)
-                log_debug_errno(r, "Unable to parse $SYSTEMD_HOME_DRY_RUN, ignoring: %m");
+        arg_dry_run = secure_getenv_bool_default("SYSTEMD_HOME_DRY_RUN", arg_dry_run);
 
         OptionParser opts = { argc, argv };
 
@@ -5085,7 +5081,11 @@ static int fallback_shell(int argc, char *argv[]) {
                 hr = user_record_unref(hr);
         }
 
-        incomplete = getenv_bool("XDG_SESSION_INCOMPLETE"); /* pam_systemd_home reports this state via an environment variable to us. */
+        /* pam_systemd_home reports this state via an environment variable to us. Note that we use getenv()
+         * rather than secure_getenv() here: this is not a debugging knob but state handed over from the PAM
+         * stack to the session's shell, which must be honoured even if the exec transitioned into a secure
+         * execution mode (e.g. due to an LSM domain transition). */
+        incomplete = getenv_bool("XDG_SESSION_INCOMPLETE");
         if (incomplete < 0 && incomplete != -ENXIO)
                 return log_error_errno(incomplete, "Failed to parse $XDG_SESSION_INCOMPLETE environment variable: %m");
         if (incomplete > 0) {
