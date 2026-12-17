@@ -1970,9 +1970,8 @@ DnsResourceRecord *dns_resource_record_copy(DnsResourceRecord *rr) {
         return t;
 }
 
-int dns_resource_record_clamp_ttl(DnsResourceRecord **rr, uint32_t max_ttl) {
+int dns_resource_record_patch_ttl(DnsResourceRecord **rr, uint32_t ttl) {
         DnsResourceRecord *old_rr, *new_rr;
-        uint32_t new_ttl;
 
         assert(rr);
         old_rr = *rr;
@@ -1980,13 +1979,13 @@ int dns_resource_record_clamp_ttl(DnsResourceRecord **rr, uint32_t max_ttl) {
         if (old_rr->key->type == DNS_TYPE_OPT)
                 return -EINVAL;
 
-        new_ttl = MIN(old_rr->ttl, max_ttl);
-        if (new_ttl == old_rr->ttl)
+        if (old_rr->ttl == ttl)
                 return 0;
 
+        /* RRs must not change while others reference them: patch in place only while we hold the sole
+         * reference, and replace the RR with a copy otherwise. */
         if (old_rr->n_ref == 1) {
-                /* Patch in place */
-                old_rr->ttl = new_ttl;
+                old_rr->ttl = ttl;
                 dns_resource_record_clear_wire_format(old_rr);
                 return 1;
         }
@@ -1995,10 +1994,17 @@ int dns_resource_record_clamp_ttl(DnsResourceRecord **rr, uint32_t max_ttl) {
         if (!new_rr)
                 return -ENOMEM;
 
-        new_rr->ttl = new_ttl;
+        new_rr->ttl = ttl;
 
         DNS_RR_REPLACE(*rr, new_rr);
         return 1;
+}
+
+int dns_resource_record_clamp_ttl(DnsResourceRecord **rr, uint32_t max_ttl) {
+        assert(rr);
+        assert(*rr);
+
+        return dns_resource_record_patch_ttl(rr, MIN((*rr)->ttl, max_ttl));
 }
 
 bool dns_resource_record_is_link_local_address(DnsResourceRecord *rr) {
