@@ -461,8 +461,11 @@ TEST(dns_stream_accept_batch) {
          * and dropped, at most DNS_STREAM_LISTEN_ACCEPT_MAX per call, and the queue must keep draining. */
         manager.n_dns_streams[DNS_STREAM_STUB] = 1000;
 
-        FOREACH_ELEMENT(fd, dropped_fds)
+        FOREACH_ELEMENT(fd, dropped_fds) {
                 *fd = connect_to_listener(&sa);
+                ASSERT_OK_ERRNO(setsockopt(*fd, SOL_SOCKET, SO_RCVTIMEO,
+                                           TIMEVAL_STORE(EVENT_TIMEOUT_USEC), sizeof(struct timeval)));
+        }
 
         dns_stream_accept_batch(&manager, listen_fd, DNS_STREAM_STUB, /* stub_listener_extra= */ NULL,
                                 on_stream_packet, on_stream_complete_do_nothing,
@@ -471,10 +474,11 @@ TEST(dns_stream_accept_batch) {
         ASSERT_NULL(manager.dns_streams);
         ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], 1000U);
 
-        /* Connections are accepted in order: the first batch has been closed, the rest is still queued */
+        /* Connections are accepted in order. Wait for EOF on the first batch, as even on loopback the
+         * TCP FIN may still be in flight. The remaining connections should still be queued. */
         for (size_t i = 0; i < ELEMENTSOF(dropped_fds); i++)
                 if (i < DNS_STREAM_LISTEN_ACCEPT_MAX)
-                        ASSERT_OK_ZERO_ERRNO(recv(dropped_fds[i], &c, sizeof(c), MSG_DONTWAIT));
+                        ASSERT_OK_ZERO_ERRNO(recv(dropped_fds[i], &c, sizeof(c), 0));
                 else
                         ASSERT_ERROR_ERRNO(recv(dropped_fds[i], &c, sizeof(c), MSG_DONTWAIT), EAGAIN);
 
