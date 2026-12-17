@@ -21,8 +21,16 @@ usb:v17EFp3060:*
 usb:v17EFpA354:*
  ID_TAG_DOCKED=1
 
+# ThinkPad Thunderbolt 3 Dock Gen 2 / Workstation Dock (40AN)
+usb:v2109p8887:*40AN*
+ ID_TAG_DOCKED=1
+
 # ThinkPad USB-C Dock Gen 2 (40AS)
 usb:v17EFpA38F:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Thunderbolt 3 Essential Dock (40AV)
+usb:v17EFp308D:*
  ID_TAG_DOCKED=1
 
 # ThinkPad Universal USB-C Dock (40AY)
