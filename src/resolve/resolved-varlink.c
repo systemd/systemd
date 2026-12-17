@@ -26,6 +26,7 @@
 #include "resolved-dns-server.h"
 #include "resolved-dns-synthesize.h"
 #include "resolved-dns-transaction.h"
+#include "resolved-dnssd-varlink.h"
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
@@ -2054,6 +2055,7 @@ static int varlink_main_server_init(Manager *m) {
                         "io.systemd.service.GetEnvironment",                     varlink_method_get_environment,
                         "io.systemd.Resolve.BrowseServices",                     vl_method_browse_services,
                         "io.systemd.Resolve.DumpDNSConfiguration",               vl_method_dump_dns_configuration,
+                        "io.systemd.Resolve.ListServices",                       vl_method_list_dnssd_services,
                         "io.systemd.Resolve.Link.SetDNS",                        vl_method_link_set_dns,
                         "io.systemd.Resolve.Link.SetDomains",                    vl_method_link_set_domains,
                         "io.systemd.Resolve.Link.SetDNSSECNegativeTrustAnchors", vl_method_link_set_dnssec_negative_trust_anchors,
