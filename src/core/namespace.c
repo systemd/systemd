@@ -90,6 +90,7 @@ typedef enum MountMode {
 typedef enum MountEntryState {
         MOUNT_PENDING,
         MOUNT_APPLIED,
+        MOUNT_EXISTING,            /* Nothing was mounted, a mount that was already there is used as is */
         MOUNT_SKIPPED,
         _MOUNT_ENTRY_STATE_MAX,
         _MOUNT_ENTRY_STATE_INVALID = -EINVAL,
@@ -355,10 +356,17 @@ static bool mount_entry_read_only(const MountEntry *p) {
         return p->read_only || IN_SET(p->mode, MOUNT_READ_ONLY, MOUNT_INACCESSIBLE);
 }
 
+static bool mount_mode_implies_noexec(MountMode mode) {
+        /* The API VFS mounts are noexec without this being requested explicitly. */
+        return IN_SET(mode, MOUNT_PRIVATE_SYSFS, MOUNT_BIND_SYSFS, MOUNT_PROCFS, MOUNT_PRIVATE_CGROUP2FS);
+}
+
 static bool mount_entry_noexec(const MountEntry *p) {
         assert(p);
 
-        return p->noexec || IN_SET(p->mode, MOUNT_NOEXEC, MOUNT_INACCESSIBLE, MOUNT_PRIVATE_SYSFS, MOUNT_BIND_SYSFS, MOUNT_PROCFS, MOUNT_PRIVATE_CGROUP2FS);
+        return p->noexec ||
+                IN_SET(p->mode, MOUNT_NOEXEC, MOUNT_INACCESSIBLE) ||
+                mount_mode_implies_noexec(p->mode);
 }
 
 static bool mount_entry_exec(const MountEntry *p) {
@@ -1015,7 +1023,13 @@ static void drop_duplicates(MountList *ml) {
                         log_debug("%s (%s) is duplicate.", mount_entry_path(f), mount_mode_to_string(f->mode));
                         /* Propagate the flags to the remaining entry */
                         previous->read_only = previous->read_only || mount_entry_read_only(f);
-                        previous->noexec = previous->noexec || mount_entry_noexec(f);
+                        /* If noexec is implied by the mode of both entries there is nothing to propagate.
+                         * This way ->noexec of an API VFS entry is only set if noexec was requested
+                         * explicitly, which make_noexec() relies on. */
+                        if (f->noexec ||
+                            !mount_mode_implies_noexec(f->mode) ||
+                            !mount_mode_implies_noexec(previous->mode))
+                                previous->noexec = previous->noexec || mount_entry_noexec(f);
                         previous->exec = previous->exec || mount_entry_exec(f);
                         mount_entry_done(f);
                         continue;
@@ -1346,7 +1360,7 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
                 return r;
         dev = rmdir_and_free(dev); /* Mount is successfully moved, do not umount() */
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_bind_dev(const MountEntry *m) {
@@ -1362,14 +1376,14 @@ static int mount_bind_dev(const MountEntry *m) {
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
                 return log_debug_errno(r, "Unable to determine whether /dev is already mounted: %m");
-        if (r > 0) /* make this a NOP if /dev is already a mount point */
-                return 0;
+        if (r > 0) /* Mount nothing if /dev is already a mount point, but still apply requested flags to it */
+                return MOUNT_EXISTING;
 
         r = mount_nofollow_verbose(LOG_DEBUG, "/dev", mount_entry_path(m), /* fstype= */ NULL, MS_BIND|MS_REC, /* options= */ NULL);
         if (r < 0)
                 return r;
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_bind_sysfs(const MountEntry *m) {
@@ -1382,15 +1396,16 @@ static int mount_bind_sysfs(const MountEntry *m) {
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
                 return log_debug_errno(r, "Unable to determine whether /sys is already mounted: %m");
-        if (r > 0) /* make this a NOP if /sys is already a mount point */
-                return 0;
+        if (r > 0) /* Mount nothing if /sys is already a mount point, but still apply requested flags to it,
+                    * e.g. the read-only flag of ProtectKernelTunables= that drop_duplicates() merged in. */
+                return MOUNT_EXISTING;
 
         /* Bind mount the host's version so that we get all child mounts of it, too. */
         r = mount_nofollow_verbose(LOG_DEBUG, "/sys", mount_entry_path(m), /* fstype= */ NULL, MS_BIND|MS_REC, /* options= */ NULL);
         if (r < 0)
                 return r;
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_private_apivfs(
@@ -1452,8 +1467,8 @@ static int mount_private_apivfs(
                 r = path_is_mount_point(entry_path);
                 if (r < 0)
                         return log_debug_errno(r, "Unable to determine whether '%s' is already mounted: %m", entry_path);
-                if (r > 0)
-                        return 0; /* Use the current mount as is. */
+                if (r > 0) /* Use the current mount as is, but still apply requested flags to it. */
+                        return MOUNT_EXISTING;
 
                 /* We lack permissions to mount a new instance, and it is not already mounted. But we can
                  * access the host's, so as a final fallback bind-mount it to the destination, as most likely
@@ -1462,7 +1477,7 @@ static int mount_private_apivfs(
                 if (r < 0)
                         return r;
 
-                return 1;
+                return MOUNT_APPLIED;
         }
 
         /* OK. We have a new mount instance. Let's clear an existing mount and its submounts. */
@@ -1485,7 +1500,7 @@ static int mount_private_apivfs(
         /* We mounted a new instance now. Let's bind mount the children over now. This matters for nspawn
          * where a bunch of files are overmounted, in particular the boot id. */
         (void) bind_mount_submounts(bind_source, entry_path);
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_private_sysfs(const MountEntry *m, const NamespaceParameters *p) {
@@ -1552,7 +1567,7 @@ static int mount_tmpfs(const MountEntry *m) {
         if (r < 0)
                 return log_debug_errno(r, "Failed to fix label of '%s' as '%s': %m", entry_path, inner_path);
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_mqueuefs(const MountEntry *m) {
@@ -1568,11 +1583,11 @@ static int mount_mqueuefs(const MountEntry *m) {
 
         r = mount_nofollow_verbose(LOG_DEBUG, "mqueue", entry_path, "mqueue", m->flags, mount_entry_options(m));
         if (r == -ENODEV) /* POSIX message queues may be disabled in the kernel. */
-                return 0;
+                return MOUNT_SKIPPED;
         if (r < 0)
                 return r;
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_image(
@@ -1619,7 +1634,7 @@ static int mount_image(
                         runtime_scope,
                         /* ret_image= */ NULL);
         if (r == -ENOENT && m->ignore)
-                return 0;
+                return MOUNT_SKIPPED;
         if (r == -ESTALE && rdata.os_release_id)
                 return log_error_errno(r, // FIXME: this should not be logged ad LOG_ERR, as it will result in duplicate logging.
                                        "Failed to mount image %s, extension-release metadata does not match the lower layer's: ID=%s ID_LIKE='%s'%s%s%s%s%s%s%s%s%s%s",
@@ -1638,12 +1653,12 @@ static int mount_image(
                                        strempty(rdata.os_release_confext_level));
         if (r == -ENOCSI) {
                 log_debug("Image %s does not match the expected class, ignoring", mount_entry_source(m));
-                return 0; /* Nothing to do, wrong class */
+                return MOUNT_SKIPPED; /* Nothing to do, wrong class */
         }
         if (r < 0)
                 return log_debug_errno(r, "Failed to mount image %s on %s: %m", mount_entry_source(m), mount_entry_path(m));
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_overlay(const MountEntry *m) {
@@ -1681,7 +1696,7 @@ static int mount_overlay(const MountEntry *m) {
         if (!layers) {
                 log_debug("None of the overlays specified in '%s' exist at the source, skipping.",
                           mount_entry_options(m));
-                return 0; /* Only the root is set? Then there's nothing to overlay */
+                return MOUNT_SKIPPED; /* Only the root is set? Then there's nothing to overlay */
         }
 
         options = strjoin("lowerdir=", layers, ":", mount_entry_path(m)); /* The root goes in last */
@@ -1692,11 +1707,11 @@ static int mount_overlay(const MountEntry *m) {
 
         r = mount_nofollow_verbose(LOG_DEBUG, "systemd-extensions", mount_entry_path(m), "overlay", MS_RDONLY, options);
         if (r == -ENOENT && m->ignore)
-                return 0;
+                return MOUNT_SKIPPED;
         if (r < 0)
                 return r;
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int mount_bpffs(const MountEntry *m, PidRef *pidref, int socket_fd, int errno_pipe) {
@@ -1739,7 +1754,7 @@ static int mount_bpffs(const MountEntry *m, PidRef *pidref, int socket_fd, int e
         if (r < 0)
                 return log_debug_errno(errno, "Failed to move bpffs mount to %s: %m", mount_entry_path(m));
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static int follow_symlink(
@@ -1835,9 +1850,12 @@ static int apply_one_mount(
         const char *what;
         int r;
 
-        /* Return 1 when the mount should be post-processed (remounted r/o, etc.), 0 otherwise. In most
-         * cases post-processing is the right thing, the typical exception is when the mount is gracefully
-         * skipped. */
+        /* On success, returns the new MountEntryState of the entry: MOUNT_APPLIED when the mount should be
+         * post-processed (remounted r/o, etc.), MOUNT_SKIPPED when it should not. In most cases
+         * post-processing is the right thing, the typical exception is when the mount is gracefully
+         * skipped. MOUNT_EXISTING is returned when nothing was mounted because a mount that is used as is
+         * was already there: then only the flags that were explicitly requested for the entry are applied,
+         * but not the ones that are merely implied by its mode. */
 
         assert(m);
         assert(p);
@@ -1853,7 +1871,7 @@ static int apply_one_mount(
 
                 if (m->ignore) {
                         log_debug_errno(r, "Failed to mount new bpffs instance, ignoring: %m");
-                        return 0;
+                        return MOUNT_SKIPPED;
                 }
 
                 log_debug_errno(r, "Failed to mount new bpffs instance at %s, will make read-only, ignoring: %m", mount_entry_path(m));
@@ -1874,7 +1892,7 @@ static int apply_one_mount(
 
                 if (lstat(mount_entry_path(m), &target) < 0) {
                         if (errno == ENOENT && m->ignore)
-                                return 0;
+                                return MOUNT_SKIPPED;
 
                         return log_debug_errno(errno, "Failed to lstat() %s to determine what to mount over it: %m",
                                                mount_entry_path(m));
@@ -1904,13 +1922,13 @@ static int apply_one_mount(
         case MOUNT_NOEXEC:
                 r = path_is_mount_point_full(mount_entry_path(m), root_directory, /* flags= */ 0);
                 if (r == -ENOENT && m->ignore)
-                        return 0;
+                        return MOUNT_SKIPPED;
                 if (r < 0)
                         return log_debug_errno(r, "Failed to determine whether %s is already a mount point: %m",
                                                mount_entry_path(m));
                 if (r > 0) /* Nothing to do here, it is already a mount. We just later toggle the MS_RDONLY
                             * and MS_NOEXEC bits for the mount point if needed. */
-                        return 1;
+                        return MOUNT_APPLIED;
                 /* This isn't a mount point yet, let's make it one. */
                 what = mount_entry_path(m);
                 break;
@@ -1935,7 +1953,7 @@ static int apply_one_mount(
                                 &extension_release);
                 if (r == -ENOENT) {
                         if (m->filter_class >= 0)
-                                return 0; /* Nothing to do, wrong class */
+                                return MOUNT_SKIPPED; /* Nothing to do, wrong class */
 
                         r = load_extension_release_pairs(
                                         mount_entry_source(m),
@@ -1947,7 +1965,7 @@ static int apply_one_mount(
                                 class = IMAGE_CONFEXT;
                 }
                 if (r == -ENOENT && m->ignore)
-                        return 0;
+                        return MOUNT_SKIPPED;
                 if (r < 0)
                         return log_debug_errno(r, "Failed to acquire 'extension-release' data of extension tree %s: %m", mount_entry_source(m));
 
@@ -2012,11 +2030,11 @@ static int apply_one_mount(
                         if (m->ignore) {
                                 if (r == -ENOENT) {
                                         log_debug_errno(r, "Path '%s' does not exist, ignoring.", mount_entry_source(m));
-                                        return 0;
+                                        return MOUNT_SKIPPED;
                                 }
                                 if (ERRNO_IS_NEG_PRIVILEGE(r)) {
                                         log_debug_errno(r, "Path '%s' is not accessible, ignoring: %m", mount_entry_source(m));
-                                        return 0;
+                                        return MOUNT_SKIPPED;
                                 }
                         }
 
@@ -2121,7 +2139,7 @@ static int apply_one_mount(
                 log_debug("ID-mapped mount created successfully for %s from " UID_FMT " to " UID_FMT "", mount_entry_path(m), UID_NOBODY, m->idmap_uid);
         }
 
-        return 1;
+        return MOUNT_APPLIED;
 }
 
 static bool should_propagate_to_submounts(const MountEntry *m) {
@@ -2137,7 +2155,7 @@ static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self
         assert(m);
         assert(proc_self_mountinfo);
 
-        if (m->state != MOUNT_APPLIED)
+        if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
         if (mount_entry_read_only(m) || m->mode == MOUNT_PRIVATE_DEV) {
@@ -2183,10 +2201,15 @@ static int make_noexec(const MountEntry *m, char **deny_list, FILE *proc_self_mo
         assert(m);
         assert(proc_self_mountinfo);
 
-        if (m->state != MOUNT_APPLIED)
+        if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
         if (mount_entry_noexec(m)) {
+                /* If we use a mount that was already there as is, apply the flag only if it was explicitly
+                 * requested, and leave the mount alone if it is merely implied by the mode of the entry. */
+                if (m->state == MOUNT_EXISTING && !m->noexec)
+                        return 0;
+
                 new_flags |= MS_NOEXEC;
                 flags_mask |= MS_NOEXEC;
         } else if (mount_entry_exec(m)) {
@@ -2218,7 +2241,7 @@ static int make_nosuid(const MountEntry *m, FILE *proc_self_mountinfo) {
         assert(m);
         assert(proc_self_mountinfo);
 
-        if (m->state != MOUNT_APPLIED)
+        if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
         submounts = should_propagate_to_submounts(m);
@@ -2390,7 +2413,8 @@ static int apply_mounts(
                                 break;
                         }
 
-                        /* Returns 1 if the mount should be post-processed, 0 otherwise */
+                        /* On success, returns the new state of the entry, which tells us whether and how
+                         * to post-process it below. */
                         r = apply_one_mount(root, m, p);
                         if (r < 0) {
                                 /* For these modes ENOENT means that the source is missing, so report
@@ -2410,7 +2434,8 @@ static int apply_mounts(
                                         mount_entry_path_debug_string(root, m, reterr_path);
                                 return r;
                         }
-                        m->state = r == 0 ? MOUNT_SKIPPED : MOUNT_APPLIED;
+                        assert(IN_SET(r, MOUNT_APPLIED, MOUNT_EXISTING, MOUNT_SKIPPED));
+                        m->state = r;
                 }
 
                 if (!again)
@@ -3870,7 +3895,7 @@ static int refresh_apply_and_prune(const NamespaceParameters *p, MountList *ml) 
                         if (r < 0)
                                 return r;
                         /* Nothing happened? Then it is not a confext, prune it from the lists */
-                        if (r == 0) {
+                        if (r == MOUNT_SKIPPED) {
                                 for (MountEntry *m = f; m < ml->mounts + ml->n_mounts; m++) {
                                         if (m->mode != MOUNT_OVERLAY)
                                                 continue;
