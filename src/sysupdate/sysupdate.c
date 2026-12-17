@@ -2934,7 +2934,7 @@ static int vl_method_list_features(sd_varlink *link, sd_json_variant *parameters
 
         /* Listing features doesn’t require a polkit check */
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* ListFeatures is always offline */
@@ -3050,7 +3050,7 @@ static int vl_method_check_new(sd_varlink *link, sd_json_variant *parameters, sd
         if (r <= 0)
                 return r;
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* CheckNew is always online */
@@ -3137,13 +3137,9 @@ static int context_update(
                 /* context_install() returns > 0 (and emits a notification) only if it actually applied an update. If
                  * nothing was applied but SYSTEMD_SYSUPDATE_FORCE_NOTIFY=1 is set, still notify subscribers (without a
                  * resource list), so e.g. a kernel/policy refresh can be triggered unconditionally. */
-                if (FLAGS_SET(action_flags, UPDATE_ACTION_INSTALL) && !updated) {
-                        int f = secure_getenv_bool("SYSTEMD_SYSUPDATE_FORCE_NOTIFY");
-                        if (f < 0 && f != -ENXIO)
-                                log_debug_errno(f, "Failed to parse $SYSTEMD_SYSUPDATE_FORCE_NOTIFY, ignoring: %m");
-                        if (f > 0)
-                                (void) context_notify_subscribers(c, /* us= */ NULL);
-                }
+                if (FLAGS_SET(action_flags, UPDATE_ACTION_INSTALL) && !updated &&
+                    secure_getenv_bool_default("SYSTEMD_SYSUPDATE_FORCE_NOTIFY", /* default_value= */ false))
+                        (void) context_notify_subscribers(c, /* us= */ NULL);
         }
 
         if (c->cleanup > 0)
@@ -3830,7 +3826,7 @@ static int vl_method_list_targets(sd_varlink *link, sd_json_variant *parameters,
 
         /* Listing targets doesn’t require a polkit check */
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 context.verify = 0;
 
         /* ListTargets is always offline */

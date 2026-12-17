@@ -11,6 +11,7 @@
 #include "device-private.h"
 #include "device-util.h"
 #include "dirent-util.h"
+#include "env-util.h"
 #include "errno-util.h"
 #include "fanotify-util.h"
 #include "fd-util.h"
@@ -192,10 +193,7 @@ int manager_init_fanotify(Manager *manager, int fd) {
 
         /* This takes passed file descriptor on success. */
 
-        r = secure_getenv_bool("SYSTEMD_UDEV_USE_INOTIFY");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_UDEV_USE_INOTIFY, ignoring: %m");
-        if (r > 0)
+        if (secure_getenv_bool_default("SYSTEMD_UDEV_USE_INOTIFY", /* default_value= */ false))
                 return log_debug_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                        "Using inotify for device watch (as requested by $SYSTEMD_UDEV_USE_INOTIFY).");
 

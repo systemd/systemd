@@ -83,7 +83,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                            * slow with ~100k entries is not particularly interesting. Let's just refuse such
                            * long command lines. */
 
-        if (getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0) {
+        if (secure_getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0) {
                 orig_stdout_fd = fcntl(fileno(stdout), F_DUPFD_CLOEXEC, 3);
                 if (orig_stdout_fd < 0)
                         log_warning_errno(errno, "Failed to duplicate fd 1, ignoring: %m");

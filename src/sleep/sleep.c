@@ -641,7 +641,7 @@ static int verb_operate(int argc, char *argv[], uintptr_t data, void *userdata) 
                                        sleep_operation_to_string(operation));
 
         /* Freeze the user sessions */
-        r = getenv_bool("SYSTEMD_SLEEP_FREEZE_USER_SESSIONS");
+        r = secure_getenv_bool("SYSTEMD_SLEEP_FREEZE_USER_SESSIONS");
         if (r < 0 && r != -ENXIO)
                 log_warning_errno(r, "Cannot parse value of $SYSTEMD_SLEEP_FREEZE_USER_SESSIONS, ignoring: %m");
         if (r != 0) {

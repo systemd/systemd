@@ -533,9 +533,11 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to bind methods: %m");
 
+        /* This is state passed to us by our manager rather than a debugging knob, hence use getenv() rather
+         * than secure_getenv() here. */
         r = getenv_bool("USERDB_FIXED_WORKER");
         if (r < 0)
-                return log_error_errno(r, "Failed to parse USERDB_FIXED_WORKER: %m");
+                return log_error_errno(r, "Failed to parse $USERDB_FIXED_WORKER: %m");
         listen_idle_usec = r ? USEC_INFINITY : LISTEN_IDLE_USEC;
 
         r = userdb_block_nss_systemd(true);

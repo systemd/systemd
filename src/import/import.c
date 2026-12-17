@@ -450,19 +450,19 @@ static void parse_env(void) {
         /* Let's make these relatively low-level settings also controllable via env vars. User can then set
          * them to systemd-import if they like to tweak behaviour */
 
-        r = getenv_bool("SYSTEMD_IMPORT_BTRFS_SUBVOL");
+        r = secure_getenv_bool("SYSTEMD_IMPORT_BTRFS_SUBVOL");
         if (r >= 0)
                 SET_FLAG(arg_import_flags, IMPORT_BTRFS_SUBVOL, r);
         else if (r != -ENXIO)
                 log_warning_errno(r, "Failed to parse $SYSTEMD_IMPORT_BTRFS_SUBVOL: %m");
 
-        r = getenv_bool("SYSTEMD_IMPORT_BTRFS_QUOTA");
+        r = secure_getenv_bool("SYSTEMD_IMPORT_BTRFS_QUOTA");
         if (r >= 0)
                 SET_FLAG(arg_import_flags, IMPORT_BTRFS_QUOTA, r);
         else if (r != -ENXIO)
                 log_warning_errno(r, "Failed to parse $SYSTEMD_IMPORT_BTRFS_QUOTA: %m");
 
-        r = getenv_bool("SYSTEMD_IMPORT_SYNC");
+        r = secure_getenv_bool("SYSTEMD_IMPORT_SYNC");
         if (r >= 0)
                 SET_FLAG(arg_import_flags, IMPORT_SYNC, r);
         else if (r != -ENXIO)

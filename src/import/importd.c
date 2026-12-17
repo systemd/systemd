@@ -2176,13 +2176,13 @@ static void manager_parse_env(Manager *m) {
          * Let's make these relatively low-level settings also controllable via env vars. User can then set
          * them for systemd-importd.service if they like to tweak behaviour */
 
-        r = getenv_bool("SYSTEMD_IMPORT_BTRFS_SUBVOL");
+        r = secure_getenv_bool("SYSTEMD_IMPORT_BTRFS_SUBVOL");
         if (r >= 0)
                 m->use_btrfs_subvol = r;
         else if (r != -ENXIO)
                 log_warning_errno(r, "Failed to parse $SYSTEMD_IMPORT_BTRFS_SUBVOL: %m");
 
-        r = getenv_bool("SYSTEMD_IMPORT_BTRFS_QUOTA");
+        r = secure_getenv_bool("SYSTEMD_IMPORT_BTRFS_QUOTA");
         if (r >= 0)
                 m->use_btrfs_quota = r;
         else if (r != -ENXIO)
