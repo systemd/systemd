@@ -60,6 +60,7 @@ libcore_sources = files(
         'execute.c',
         'execute-serialize.c',
         'generator-setup.c',
+        'health-check.c',
         'job.c',
         'kill.c',
         'load-dropin.c',

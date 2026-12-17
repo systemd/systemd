@@ -1,0 +1,136 @@
+<?xml version='1.0'?> <!--*-nxml-*-->
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd">
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="systemd-health-check-exec"
+          xmlns:xi="http://www.w3.org/2001/XInclude">
+
+  <refentryinfo>
+    <title>systemd-health-check-exec</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>systemd-health-check-exec</refentrytitle>
+    <manvolnum>8</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>systemd-health-check-exec</refname>
+    <refpurpose>Health check backend that runs a command</refpurpose>
+  </refnamediv>
+
+  <refsynopsisdiv>
+    <cmdsynopsis>
+      <command>/usr/lib/systemd/systemd-health-check-exec</command>
+      <arg choice="plain"><replaceable>COMMAND</replaceable></arg>
+      <arg choice="opt" rep="repeat"><replaceable>ARGUMENT</replaceable></arg>
+    </cmdsynopsis>
+  </refsynopsisdiv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><command>systemd-health-check-exec</command> is a backend for the health checks of units that the
+    service manager does, see <varname>HealthCheckSec=</varname> in
+    <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry> and
+    the <command>health-check</command> command of
+    <citerefentry><refentrytitle>systemctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>. It
+    implements the <constant>io.systemd.HealthCheck</constant> Varlink interface. For each health check it
+    runs <replaceable>COMMAND</replaceable> with the specified arguments and reports the result:</para>
+
+    <itemizedlist>
+      <listitem><para>If the command exits with status 0, the result is
+      <literal>good</literal>.</para></listitem>
+
+      <listitem><para>If the command exits with another status, is terminated by a signal, or does not
+      finish within 5s, the result is <literal>bad</literal>. A command that did not finish is killed,
+      together with the processes of its process group.</para></listitem>
+
+      <listitem><para>If the command cannot be executed, for example because it is not installed, a
+      Varlink error is returned, which the service manager counts as
+      <literal>dont-know</literal>.</para></listitem>
+    </itemizedlist>
+
+    <para>The time limit also applies if the command is slow because the system is overloaded. A single
+    <literal>bad</literal> result may hence be wrong. If the checked service uses
+    <varname>HealthCheckPolicy=fail</varname>, it is recommended to set
+    <varname>HealthCheckFailureThreshold=</varname> to a value above 1.</para>
+
+    <para>The name of the checked unit is passed to the command in the
+    <varname>$HEALTH_CHECK_UNIT</varname> environment variable. The command is searched in
+    <varname>$PATH</varname> if it is not an absolute path. Its standard output and standard error are
+    inherited from <command>systemd-health-check-exec</command>.</para>
+
+    <para><command>systemd-health-check-exec</command> can only be started via socket activation. The
+    socket unit has to listen on a socket in the health check directory of the checked unit,
+    <filename>/run/systemd/health/<replaceable>UNIT</replaceable>/</filename>, and has to set
+    <varname>FileDescriptorName=varlink</varname> and <varname>Accept=yes</varname>, so that one instance
+    of the service is started for each health check. To check several units with the same command, list
+    one socket per unit with <varname>ListenStream=</varname>, or use <varname>Symlinks=</varname>.</para>
+
+    <para>Only root and the user that <command>systemd-health-check-exec</command> runs as may request a
+    health check; the connections of other clients are refused. The socket unit should nevertheless set
+    <varname>SocketMode=0600</varname>, because the default of <varname>SocketMode=</varname> allows every
+    local user to connect, and the service manager starts an instance of the service for each
+    connection.</para>
+
+    <para>The command runs with the privileges and the sandboxing of the service that runs
+    <command>systemd-health-check-exec</command>, not with those of the checked unit.</para>
+
+  </refsect1>
+
+  <xi:include href="experimental.xml" xpointer="component" />
+
+  <refsect1>
+    <title>Options</title>
+
+    <para>The following options are understood. Options are only recognized before
+    <replaceable>COMMAND</replaceable>.</para>
+
+    <variablelist>
+      <xi:include href="standard-options.xml" xpointer="help" />
+      <xi:include href="standard-options.xml" xpointer="version" />
+    </variablelist>
+  </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <example>
+      <title>HTTP health check for a service</title>
+
+      <para>The following units check <filename>foo.service</filename> with an HTTP request.
+      <filename>foo.service</filename> itself sets <varname>HealthCheckSec=</varname> to enable periodic
+      checks.</para>
+
+      <programlisting># /etc/systemd/system/foo-health.socket
+[Socket]
+ListenStream=/run/systemd/health/foo.service/http
+FileDescriptorName=varlink
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target</programlisting>
+
+      <programlisting># /etc/systemd/system/foo-health@.service
+[Service]
+DynamicUser=yes
+ExecStart=/usr/lib/systemd/systemd-health-check-exec curl -fsS -o /dev/null http://localhost:8080/healthz</programlisting>
+    </example>
+  </refsect1>
+
+  <refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.socket</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+
+</refentry>

@@ -87,10 +87,19 @@ typedef enum ServiceResult {
         SERVICE_FAILURE_WATCHDOG,
         SERVICE_FAILURE_START_LIMIT_HIT,
         SERVICE_FAILURE_OOM_KILL, /* OOM Kill by the Kernel or systemd-oomd */
+        SERVICE_FAILURE_HEALTH_CHECK,
         SERVICE_SKIP_CONDITION,
         _SERVICE_RESULT_MAX,
         _SERVICE_RESULT_INVALID = -EINVAL,
 } ServiceResult;
+
+typedef enum HealthCheckPolicy {
+        HEALTH_CHECK_OFF,
+        HEALTH_CHECK_LOG,
+        HEALTH_CHECK_FAIL,
+        _HEALTH_CHECK_POLICY_MAX,
+        _HEALTH_CHECK_POLICY_INVALID = -EINVAL,
+} HealthCheckPolicy;
 
 typedef enum ServiceTimeoutFailureMode {
         SERVICE_TIMEOUT_TERMINATE,
@@ -173,6 +182,13 @@ typedef struct Service {
         usec_t watchdog_override_usec;   /* the watchdog timeout requested by the service itself through sd_notify() */
         bool watchdog_override_enable;
         sd_event_source *watchdog_event_source;
+
+        usec_t health_check_usec;
+        HealthCheckPolicy health_check_policy;
+        unsigned health_check_failure_threshold;
+        unsigned n_health_check_failures; /* The number of consecutive periodic health checks with the result "bad" */
+        sd_event_source *health_check_event_source;
+        bool health_check_pending; /* A periodic health check is due, but waits for a running health check to finish */
 
         ExecContext exec_context;
         KillContext kill_context;
@@ -334,6 +350,7 @@ DECLARE_STRING_TABLE_LOOKUP(notify_state, NotifyState);
 DECLARE_STRING_TABLE_LOOKUP(service_result, ServiceResult);
 
 DECLARE_STRING_TABLE_LOOKUP(service_timeout_failure_mode, ServiceTimeoutFailureMode);
+DECLARE_STRING_TABLE_LOOKUP(health_check_policy, HealthCheckPolicy);
 
 ServiceRefreshOnReload service_refresh_on_reload_flag_from_string(const char *s) _pure_;
 int service_refresh_on_reload_from_string_many(const char *s, ServiceRefreshOnReload *ret);

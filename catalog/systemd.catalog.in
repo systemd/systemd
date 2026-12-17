@@ -536,6 +536,17 @@ Support: %SUPPORT_URL%
 Automatic restarting of the unit @UNIT@ has been scheduled, as the result for
 the configured Restart= setting for the unit.
 
+-- f9dd1bfacd654eb2b3d32dc3cf6d580a
+Subject: A health check of unit @UNIT@ reported bad health
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+At least one health check backend of the unit @UNIT@ reported that the unit
+does not work as expected. This is the consecutive bad result number
+@N_HEALTH_CHECK_FAILURES@. If HealthCheckPolicy=fail is configured for the
+unit, the unit is stopped and enters the failed state once
+@HEALTH_CHECK_FAILURE_THRESHOLD@ consecutive bad results were seen.
+
 -- ae8f7b866b0347b9af31fe1c80b127c0
 Subject: Resources consumed by unit runtime
 Defined-By: systemd

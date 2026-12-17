@@ -45,6 +45,7 @@ static BUS_DEFINE_PROPERTY_GET(property_get_restart_usec_next, "t", Service, ser
 static BUS_DEFINE_PROPERTY_GET(property_get_timeout_abort_usec, "t", Service, service_timeout_abort_usec);
 static BUS_DEFINE_PROPERTY_GET(property_get_watchdog_usec, "t", Service, service_get_watchdog_usec);
 static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_timeout_failure_mode, service_timeout_failure_mode, ServiceTimeoutFailureMode);
+static BUS_DEFINE_PROPERTY_GET_ENUM(property_get_health_check_policy, health_check_policy, HealthCheckPolicy);
 
 static int property_get_open_files(
                 sd_bus *bus,
@@ -397,6 +398,9 @@ const sd_bus_vtable bus_service_vtable[] = {
         SD_BUS_PROPERTY("GID", "u", bus_property_get_gid, offsetof(Unit, ref_gid), SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("NRestarts", "u", bus_property_get_unsigned, offsetof(Service, n_restarts), SD_BUS_VTABLE_PROPERTY_EMITS_CHANGE),
         SD_BUS_PROPERTY("OOMPolicy", "s", bus_property_get_oom_policy, offsetof(Service, oom_policy), SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("HealthCheckUSec", "t", bus_property_get_usec, offsetof(Service, health_check_usec), SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("HealthCheckPolicy", "s", property_get_health_check_policy, offsetof(Service, health_check_policy), SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("HealthCheckFailureThreshold", "u", bus_property_get_unsigned, offsetof(Service, health_check_failure_threshold), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("OpenFile", "a(sst)", property_get_open_files, offsetof(Service, open_files), SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("ExtraFileDescriptorNames", "as", property_get_extra_file_descriptors, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("ReloadSignal", "i", bus_property_get_int, offsetof(Service, reload_signal), SD_BUS_VTABLE_PROPERTY_CONST),
@@ -561,6 +565,7 @@ static BUS_DEFINE_SET_TRANSIENT_PARSE(service_exit_type, ServiceExitType, servic
 static BUS_DEFINE_SET_TRANSIENT_PARSE(service_restart, ServiceRestart, service_restart_from_string);
 static BUS_DEFINE_SET_TRANSIENT_PARSE(service_restart_mode, ServiceRestartMode, service_restart_mode_from_string);
 static BUS_DEFINE_SET_TRANSIENT_PARSE(oom_policy, OOMPolicy, oom_policy_from_string);
+static BUS_DEFINE_SET_TRANSIENT_PARSE(health_check_policy, HealthCheckPolicy, health_check_policy_from_string);
 static BUS_DEFINE_SET_TRANSIENT_STRING_WITH_CHECK(bus_name, sd_bus_service_name_is_valid);
 static BUS_DEFINE_SET_TRANSIENT_PARSE(timeout_failure_mode, ServiceTimeoutFailureMode, service_timeout_failure_mode_from_string);
 static BUS_DEFINE_SET_TRANSIENT_TO_STRING(reload_signal, "i", int32_t, int, "%" PRIi32, signal_to_string_with_check);
@@ -638,6 +643,15 @@ static int bus_service_set_transient_property(
 
         if (streq(name, "TimeoutStopFailureMode"))
                 return bus_set_transient_timeout_failure_mode(u, name, &s->timeout_stop_failure_mode, message, flags, reterr_error);
+
+        if (streq(name, "HealthCheckUSec"))
+                return bus_set_transient_usec(u, name, &s->health_check_usec, message, flags, reterr_error);
+
+        if (streq(name, "HealthCheckPolicy"))
+                return bus_set_transient_health_check_policy(u, name, &s->health_check_policy, message, flags, reterr_error);
+
+        if (streq(name, "HealthCheckFailureThreshold"))
+                return bus_set_transient_unsigned(u, name, &s->health_check_failure_threshold, message, flags, reterr_error);
 
         if (streq(name, "RuntimeMaxUSec"))
                 return bus_set_transient_usec(u, name, &s->runtime_max_usec, message, flags, reterr_error);

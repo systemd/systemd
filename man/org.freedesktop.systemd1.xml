@@ -127,6 +127,8 @@ node /org/freedesktop/systemd1 {
                       in  i value);
       CleanUnit(in  s name,
                 in  as mask);
+      CheckUnitHealth(in  s name,
+                      out s health);
       FreezeUnit(in  s name);
       ThawUnit(in  s name);
       ResetFailedUnit(in  s name);
@@ -911,6 +913,8 @@ node /org/freedesktop/systemd1 {
     <variablelist class="dbus-method" generated="True" extra-ref="QueueSignalUnit()"/>
 
     <variablelist class="dbus-method" generated="True" extra-ref="CleanUnit()"/>
+
+    <variablelist class="dbus-method" generated="True" extra-ref="CheckUnitHealth()"/>
 
     <variablelist class="dbus-method" generated="True" extra-ref="FreezeUnit()"/>
 
@@ -1756,6 +1760,22 @@ node /org/freedesktop/systemd1 {
       <literal>fdstore</literal>, and <literal>all</literal>. Clearing the file descriptor store also removes
       copies of its file descriptors propagated to enclosing service managers.</para>
 
+      <para><function>CheckUnitHealth()</function> requests a health check of the specified unit and returns
+      once all health check backends of the unit replied or timed out. The unit is loaded if necessary. The
+      service manager calls <function>io.systemd.HealthCheck.CheckHealth()</function> on every Varlink
+      socket in <filename>/run/systemd/health/<replaceable>UNIT</replaceable>/</filename>, see
+      <varname>HealthCheckSec=</varname> in
+      <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+      for details. The returned string is one of <literal>good</literal>, <literal>bad</literal> or
+      <literal>dont-know</literal>. The result is also stored in the <varname>HealthState</varname>
+      property of the unit. It does not count towards <varname>HealthCheckFailureThreshold=</varname> and
+      never stops the unit. If a health check of the unit is already running, the call waits for the result
+      of that check. If the service manager is reloaded or reexecuted before the check finished, the call
+      fails and can be repeated. The same applies if the unit is started again before the check finished,
+      because the result would describe the previous invocation of the unit. The number of health checks
+      that unprivileged clients can start is limited to 100 per 10s for all units together. The call fails
+      if the limit is exceeded.</para>
+
       <para><function>RemoveSubgroupFromUnit()</function> removes a subcgroup belonging to a unit's
       cgroup. Takes three arguments: the unit name (if empty defaults to the caller's unit), a cgroup path
       (which must start start with a slash <literal>/</literal>), which is taken relative to the unit's
@@ -2162,6 +2182,7 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       Ref();
       Unref();
       Clean(in  as mask);
+      CheckHealth(out s health);
       Freeze();
       Thaw();
     properties:
@@ -2243,6 +2264,11 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       readonly s LoadState = '...';
       readonly s ActiveState = '...';
       readonly s FreezerState = '...';
+      readonly s HealthState = '...';
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
+      readonly t HealthStateTimestamp = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
+      readonly t HealthStateTimestampMonotonic = ...;
       readonly s SubState = '...';
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly s FragmentPath = '...';
@@ -2492,6 +2518,8 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <variablelist class="dbus-method" generated="True" extra-ref="Clean()"/>
 
+    <variablelist class="dbus-method" generated="True" extra-ref="CheckHealth()"/>
+
     <variablelist class="dbus-method" generated="True" extra-ref="Freeze()"/>
 
     <variablelist class="dbus-method" generated="True" extra-ref="Thaw()"/>
@@ -2575,6 +2603,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
     <variablelist class="dbus-property" generated="True" extra-ref="ActiveState"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="FreezerState"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthState"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthStateTimestamp"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthStateTimestampMonotonic"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="SubState"/>
 
@@ -2717,6 +2751,10 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       parameter. Invoking the methods directly on the Manager object has the advantage of not requiring a
       <function>GetUnit()</function> call to get the unit object for a specific unit name. Calling the
       methods on the Manager object is hence a round trip optimization.</para>
+
+      <para><function>CheckHealth()</function> implements the same operation as
+      <function>CheckUnitHealth()</function> on the <interfacename>Manager</interfacename> object (see
+      above).</para>
     </refsect2>
 
     <refsect2>
@@ -2839,6 +2877,16 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       this unit is loaded from (i.e. <varname>FragmentPath</varname> or <varname>SourcePath</varname>) has
       changed since the configuration was read and hence whether a configuration reload is recommended.
       </para>
+
+      <para><varname>HealthState</varname> contains the result of the most recent health check of the unit:
+      one of <literal>good</literal>, <literal>bad</literal> or <literal>dont-know</literal>, or the empty
+      string if the health of the unit was never checked. Both periodic health checks (see
+      <varname>HealthCheckSec=</varname> in
+      <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
+      and checks requested with <function>CheckHealth()</function> update the property.
+      <varname>HealthStateTimestamp</varname> and <varname>HealthStateTimestampMonotonic</varname> contain
+      the <constant>CLOCK_REALTIME</constant> and <constant>CLOCK_MONOTONIC</constant> timestamps of the
+      end of that check, in microseconds, or 0 if the health of the unit was never checked.</para>
 
       <para><varname>Markers</varname> is an array of string flags that can be set using
       <function>SetUnitProperties()</function> to indicate that the service should be reloaded or restarted.
@@ -3049,6 +3097,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       readonly u NRestarts = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly s OOMPolicy = '...';
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly t HealthCheckUSec = ...;
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly s HealthCheckPolicy = '...';
+      @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
+      readonly u HealthCheckFailureThreshold = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly a(sst) OpenFile = [...];
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
@@ -4438,6 +4492,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <variablelist class="dbus-property" generated="True" extra-ref="OOMPolicy"/>
 
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckUSec"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckPolicy"/>
+
+    <variablelist class="dbus-property" generated="True" extra-ref="HealthCheckFailureThreshold"/>
+
     <variablelist class="dbus-property" generated="True" extra-ref="OpenFile"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="ExtraFileDescriptorNames"/>
@@ -5129,6 +5189,12 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       high-level (string-based) concepts and thus support more user friendly time specifications which
       default to second time units but allow other units too, if specified.</para>
 
+      <para><varname>HealthCheckUSec</varname>, <varname>HealthCheckPolicy</varname> and
+      <varname>HealthCheckFailureThreshold</varname> contain the values of the unit file settings
+      <varname>HealthCheckSec=</varname>, <varname>HealthCheckPolicy=</varname> and
+      <varname>HealthCheckFailureThreshold=</varname>. <varname>HealthCheckUSec</varname> is in
+      microseconds.</para>
+
       <para><varname>WatchdogTimestamp</varname> and <varname>WatchdogTimestampMonotonic</varname> contain
       <constant>CLOCK_REALTIME</constant>/<constant>CLOCK_MONOTONIC</constant> microsecond timestamps of the
       last watchdog ping received from the service, or 0 if none was ever received.</para>
@@ -5201,7 +5267,9 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       often enough. <literal>start-limit-hit</literal> indicates that a service has been started too
       frequently in a specific time frame (as configured in <varname>StartLimitInterval</varname>,
       <varname>StartLimitBurst</varname>). <literal>oom-kill</literal> indicates that a service was
-      terminated due to an out-of-memory (OOM) situation.</para>
+      terminated due to an out-of-memory (OOM) situation. <literal>health-check</literal> indicates that
+      a service was stopped because its health checks reported bad health (see
+      <varname>HealthCheckPolicy</varname>).</para>
 
       <para><varname>ControlGroup</varname> indicates the control group path the processes of this service
       unit are placed in.</para>
@@ -12992,6 +13060,7 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <varname>PreviousShutdownLateStartTimestampMonotonic</varname>,
       <varname>PreviousShutdownLateFinishTimestamp</varname>, and
       <varname>PreviousShutdownLateFinishTimestampMonotonic</varname> were added in version 262.</para>
+      <para><function>CheckUnitHealth()</function> was added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Unit Objects</title>
@@ -13005,6 +13074,10 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <para><varname>DebugInvocation</varname>, and
       <varname>CanLiveMount</varname> were added in version 257.</para>
       <para><varname>Tags</varname> was added in version 263.</para>
+      <para><function>CheckHealth()</function>,
+      <varname>HealthState</varname>,
+      <varname>HealthStateTimestamp</varname>, and
+      <varname>HealthStateTimestampMonotonic</varname> were added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Service Unit Objects</title>
@@ -13094,6 +13167,9 @@ $ gdbus introspect --system --dest org.freedesktop.systemd1 \
       <para><varname>RestartRandomizedDelayUSec</varname> was added in version 262.</para>
       <para><varname>ConfigurationDirectorySymlink</varname> was added in version 263.</para>
       <para><varname>IOUringFilter</varname> was added in version 263.</para>
+      <para><varname>HealthCheckUSec</varname>,
+      <varname>HealthCheckPolicy</varname>, and
+      <varname>HealthCheckFailureThreshold</varname> were added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Socket Unit Objects</title>

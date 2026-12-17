@@ -493,6 +493,9 @@ Service.Sockets,                              config_parse_service_sockets,     
 Service.BusPolicy,                            config_parse_warn_compat,                           DISABLED_LEGACY,                    0
 Service.USBFunctionDescriptors,               config_parse_unit_path_printf,                      0,                                  offsetof(Service, usb_function_descriptors)
 Service.USBFunctionStrings,                   config_parse_unit_path_printf,                      0,                                  offsetof(Service, usb_function_strings)
+Service.HealthCheckSec,                       config_parse_sec,                                   0,                                  offsetof(Service, health_check_usec)
+Service.HealthCheckPolicy,                    config_parse_health_check_policy,                   0,                                  offsetof(Service, health_check_policy)
+Service.HealthCheckFailureThreshold,          config_parse_unsigned,                              0,                                  offsetof(Service, health_check_failure_threshold)
 Service.OOMPolicy,                            config_parse_oom_policy,                            0,                                  offsetof(Service, oom_policy)
 Service.OpenFile,                             config_parse_open_file,                             0,                                  offsetof(Service, open_files)
 Service.ReloadSignal,                         config_parse_signal,                                0,                                  offsetof(Service, reload_signal)

@@ -957,6 +957,8 @@ VERB_SCOPE(, verb_is_active,         "is-active",        "PATTERN…\0",   2,   
            "Check whether units are active");
 VERB_SCOPE(, verb_is_failed,         "is-failed",        "[PATTERN…]\0", VERB_ANY, VERB_ANY, VERB_ONLINE_ONLY,
            "Check whether units are failed or system is in degraded state");
+VERB_SCOPE(, verb_health_check,      "health-check",     "UNIT…\0",      2,        VERB_ANY, VERB_ONLINE_ONLY,
+           "Check the health of units");
 VERB_SCOPE(, verb_show,              "status",           "[PATTERN…|PID…]\0", VERB_ANY, VERB_ANY, VERB_ONLINE_ONLY,
            "Show runtime status of one or more units");
 VERB_SCOPE(, verb_show,              "show",             "[PATTERN…|JOB…]\0", VERB_ANY, VERB_ANY, VERB_ONLINE_ONLY,

@@ -59,6 +59,14 @@ typedef enum FreezerState {
         _FREEZER_STATE_INVALID = -EINVAL,
 } FreezerState;
 
+typedef enum HealthState {
+        HEALTH_GOOD,
+        HEALTH_BAD,
+        HEALTH_DONT_KNOW,
+        _HEALTH_STATE_MAX,
+        _HEALTH_STATE_INVALID = -EINVAL,
+} HealthState;
+
 typedef enum UnitMarker {
         UNIT_MARKER_NEEDS_RELOAD,
         UNIT_MARKER_NEEDS_RESTART,
@@ -327,6 +335,8 @@ const char* unit_type_to_capitalized_string(UnitType t);
 DECLARE_STRING_TABLE_LOOKUP(freezer_state, FreezerState);
 FreezerState freezer_state_finish(FreezerState state) _const_;
 FreezerState freezer_state_objective(FreezerState state) _const_;
+
+DECLARE_STRING_TABLE_LOOKUP(health_state, HealthState);
 
 DECLARE_STRING_TABLE_LOOKUP(unit_dependency, UnitDependency);
 bool unit_dependency_can_be_transient(UnitDependency d) _const_;

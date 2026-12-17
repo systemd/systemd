@@ -34,6 +34,7 @@
 #include "fileio.h"
 #include "format-util.h"
 #include "fs-util.h"
+#include "health-check.h"
 #include "id128-util.h"
 #include "install.h"
 #include "iovec-util.h"
@@ -111,6 +112,8 @@ Unit* unit_new(Manager *m, size_t size) {
         u->default_dependencies = true;
         u->unit_file_state = _UNIT_FILE_STATE_INVALID;
         u->unit_file_preset = _PRESET_ACTION_INVALID;
+        u->health_state = _HEALTH_STATE_INVALID;
+        u->health_check_result = _HEALTH_STATE_INVALID;
         u->on_failure_job_mode = JOB_REPLACE;
         u->on_success_job_mode = JOB_FAIL;
         u->job_timeout = USEC_INFINITY;
@@ -123,6 +126,11 @@ Unit* unit_new(Manager *m, size_t size) {
         u->last_section_private = -1;
 
         u->start_ratelimit = m->defaults.start_limit;
+
+        u->health_check_log_ratelimit = (const RateLimit) {
+                .interval = 10 * USEC_PER_MINUTE,
+                .burst = 10,
+        };
 
         u->auto_start_stop_ratelimit = (const RateLimit) {
                 .interval = 10 * USEC_PER_SEC,
@@ -476,6 +484,10 @@ bool unit_may_gc(Unit *u) {
 
         /* Make sure to send out D-Bus events before we unload the unit */
         if (u->in_dbus_queue)
+                return false;
+
+        /* A client waits for the result of the running health check. */
+        if (unit_health_check_is_running(u))
                 return false;
 
         if (sd_bus_track_count(u->bus_track) > 0 || !strv_isempty(u->deserialized_refs))
@@ -834,6 +846,7 @@ Unit* unit_free(Unit *u) {
         u->bus_track = sd_bus_track_unref(u->bus_track);
         u->deserialized_refs = strv_free(u->deserialized_refs);
         u->pending_freezer_invocation = sd_bus_message_unref(u->pending_freezer_invocation);
+        unit_health_check_done(u);
 
         unit_free_mounts_for(u);
 

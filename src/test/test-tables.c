@@ -65,6 +65,8 @@ int main(int argc, char **argv) {
         test_table(ExecPreserveMode, exec_preserve_mode, EXEC_PRESERVE_MODE);
         test_table(ExecUtmpMode, exec_utmp_mode, EXEC_UTMP_MODE);
         test_table(FirstBootMode, firstboot_mode, FIRSTBOOT_MODE);
+        test_table(HealthCheckPolicy, health_check_policy, HEALTH_CHECK_POLICY);
+        test_table(HealthState, health_state, HEALTH_STATE);
         test_table(ImageType, image_type, IMAGE_TYPE);
         test_table(ImportVerify, import_verify, IMPORT_VERIFY);
         test_table(JobMode, job_mode, JOB_MODE);
