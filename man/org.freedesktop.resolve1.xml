@@ -468,7 +468,18 @@ node /org/freedesktop/resolve1 {
 
       <para>The <function>UnregisterService()</function> method undoes the effect of
       <function>RegisterService()</function> and deletes a DNS-SD service previously created via IPC
-      again.</para>
+      again. The client that registered the service may unregister it via the same bus connection without
+      authentication. Otherwise, the caller needs to be authorized for the
+      <literal>org.freedesktop.resolve1.unregister-service</literal> polkit action, which is implied by
+      the <literal>org.freedesktop.resolve1.register-service</literal> action. Note that prior to version
+      264, any client running as the same user as the one that registered the service could unregister it
+      without authentication.</para>
+
+      <para>A service loaded from a <filename>*.dnssd</filename> file may be unregistered too. It is then not
+      loaded again when the configuration is reloaded, but only when <filename>systemd-resolved</filename>
+      is restarted, or the DNS-SD services are reverted via the
+      <function>io.systemd.Resolve.RevertServices()</function> Varlink method. Note that prior to version
+      264, it was loaded again on reload.</para>
 
       <para>The <function>GetDelegate()</function> method returns the D-Bus object path for the specified DNS
       delegate ID.</para>

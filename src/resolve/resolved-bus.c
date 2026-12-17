@@ -1901,14 +1901,12 @@ static int dnssd_registered_service_on_bus_track(sd_bus_track *t, void *userdata
 }
 
 static int bus_method_register_service(sd_bus_message *message, void *userdata, sd_bus_error *error) {
-        _cleanup_(sd_bus_creds_unrefp) sd_bus_creds *creds = NULL;
         _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = NULL;
         _cleanup_(sd_bus_track_unrefp) sd_bus_track *bus_track = NULL;
         const char *id, *name_template, *type;
         _cleanup_free_ char *path = NULL;
         DnssdRegisteredService *s = NULL;
         Manager *m = ASSERT_PTR(userdata);
-        uid_t euid;
         int r;
 
         assert(message);
@@ -1920,14 +1918,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (!service)
                 return log_oom();
 
-        r = sd_bus_query_sender_creds(message, SD_BUS_CREDS_EUID, &creds);
-        if (r < 0)
-                return r;
-
-        r = sd_bus_creds_get_euid(creds, &euid);
-        if (r < 0)
-                return r;
-        service->originator = euid;
         service->config_source = RESOLVE_CONFIG_SOURCE_DBUS;
 
         r = sd_bus_message_read(message, "sssqqq", &id, &name_template, &type,
@@ -1947,7 +1937,7 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 return sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "DNS-SD service port must not be zero.");
 
         s = hashmap_get(m->dnssd_registered_services, id);
-        if (s)
+        if (s && !dnssd_registered_service_is_mask(s))
                 return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", id);
 
         service->id = strdup(id);
@@ -1973,7 +1963,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         size_t n_txt = 0;
         while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_ARRAY, "{say}")) > 0) {
                 _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
-                DnsTxtItem *last = NULL;
 
                 if (++n_txt > dnssd_txt_records_max())
                         return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
@@ -1983,12 +1972,10 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                 if (!txt_data)
                         return log_oom();
 
-                size_t txt_size = 0;
                 while ((r = sd_bus_message_enter_container(message, SD_BUS_TYPE_DICT_ENTRY, "say")) > 0) {
                         const char *key;
                         const void *value;
                         size_t size;
-                        DnsTxtItem *i;
 
                         r = sd_bus_message_read(message, "s", &key);
                         if (r < 0)
@@ -2017,28 +2004,21 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
                         } else if (size == 0)
                                 value = NULL;
 
-                        if (!dnssd_txt_key_is_valid(key))
+                        r = dnssd_txt_data_add_item(txt_data, key, value, size);
+                        if (r == -EINVAL)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "TXT key '%s' is invalid.", key);
-
-                        /* RFC 6763 section 6.4 says a key should not appear more than once in a TXT record. */
-                        if (dnssd_txt_items_contain_key(txt_data->txts, key))
+                        if (r == -EEXIST)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Duplicate TXT key '%s'.", key);
-
-                        r = dnssd_txt_item_new_from_data(key, value, size, &i);
-                        if (r < 0)
-                                return r;
-
-                        LIST_INSERT_AFTER(items, txt_data->txts, last, i);
-                        last = i;
-
-                        /* Refuse a too large record as soon as possible, so that the duplicate key check above
-                         * does not take quadratic time on a huge number of keys. */
-                        assert(i->length <= DNS_CHARACTER_STRING_MAX);
-                        txt_size += 1 + i->length; /* length octet and data */
-                        if (txt_size > DNSSD_TXT_SIZE_MAX)
+                        if (r == -E2BIG)
+                                return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
+                                                         "TXT item for key '%s' is too long (maximum is %i bytes).",
+                                                         key, DNS_CHARACTER_STRING_MAX);
+                        if (r == -EMSGSIZE)
                                 return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
                                                          "TXT record is too large (maximum is %u bytes).",
                                                          DNSSD_TXT_SIZE_MAX);
+                        if (r < 0)
+                                return r;
 
                         r = sd_bus_message_exit_container(message);
                         if (r < 0)
@@ -2064,21 +2044,6 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r < 0)
                 return r;
 
-        if (!service->txt_data_items) {
-                _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = NULL;
-
-                txt_data = new0(DnssdTxtData, 1);
-                if (!txt_data)
-                        return log_oom();
-
-                r = dns_txt_item_new_empty(&txt_data->txts);
-                if (r < 0)
-                        return r;
-
-                LIST_PREPEND(items, service->txt_data_items, txt_data);
-                txt_data = NULL;
-        }
-
         r = sd_bus_path_encode("/org/freedesktop/resolve1/dnssd", service->id, &path);
         if (r < 0)
                 return r;
@@ -2094,23 +2059,19 @@ static int bus_method_register_service(sd_bus_message *message, void *userdata, 
         if (r == 0)
                 return 1; /* Polkit will call us back */
 
-        if (hashmap_size(m->dnssd_registered_services) >= dnssd_services_max())
+        /* Attach the service to the manager. This also creates the resource records, to refuse e.g. an
+         * instance name that becomes too long when rendered. */
+        r = dnssd_registered_service_add(m, service, /* replace= */ false);
+        if (r == -EEXIST)
+                return sd_bus_error_setf(error, BUS_ERROR_DNSSD_SERVICE_EXISTS, "DNS-SD service '%s' exists already", service->id);
+        if (r == -E2BIG)
                 return sd_bus_error_setf(error, SD_BUS_ERROR_LIMITS_EXCEEDED,
                                          "Too many DNS-SD services (maximum is %u).", dnssd_services_max());
-
-        service->manager = m;
-
-        /* Create the resource records now, to refuse e.g. an instance name that becomes too long when
-         * rendered. */
-        r = dnssd_update_rrs(service);
+        if (r == -ENOMEM)
+                return r;
         if (r < 0)
                 return sd_bus_error_set_errnof(error, r, "Failed to create resource records for DNS-SD service '%s': %m",
                                                service->id);
-
-        /* Then, attach the service to the manager. */
-        r = hashmap_ensure_put(&m->dnssd_registered_services, &dnssd_registered_service_hash_ops, service->id, service);
-        if (r < 0)
-                return r;
 
         /* Then, attach the bus track to the service. As dnssd_registered_service_on_bus_track() requires
          * service->manager is set, this must be done after attaching to the manager in the above. */
@@ -2154,7 +2115,7 @@ static int call_dnssd_method(Manager *m, sd_bus_message *message, sd_bus_message
                 return r;
 
         s = hashmap_get(m->dnssd_registered_services, name);
-        if (!s)
+        if (!s || dnssd_registered_service_is_mask(s))
                 return sd_bus_error_setf(error, BUS_ERROR_NO_SUCH_DNSSD_SERVICE, "DNS-SD service '%s' not known", name);
 
         return handler(message, s, error);

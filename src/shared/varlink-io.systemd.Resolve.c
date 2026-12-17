@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "bus-polkit.h"
 #include "resolve-util.h"
 #include "varlink-io.systemd.Resolve.h"
 
@@ -318,6 +319,85 @@ static SD_VARLINK_DEFINE_METHOD(
                 SD_VARLINK_FIELD_COMMENT("The current global and per-interface DNS configurations"),
                 SD_VARLINK_DEFINE_OUTPUT_BY_TYPE(configuration, DNSConfiguration, SD_VARLINK_ARRAY));
 
+static SD_VARLINK_DEFINE_STRUCT_TYPE_FULL(
+                DNSSDTXTItem,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The key. It must consist of printable US-ASCII characters except '=', and must not be empty (RFC 6763 section 6.4)."),
+                SD_VARLINK_DEFINE_FIELD(key, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The Base64 encoded value. If null, the key is a boolean attribute without a value. If an empty string, the key has an empty value (RFC 6763 section 6.4). The key, '=', and the value must not exceed 255 bytes in total (RFC 6763 section 6.1)."),
+                SD_VARLINK_DEFINE_FIELD(data, SD_VARLINK_STRING, SD_VARLINK_NULLABLE));
+
+static SD_VARLINK_DEFINE_STRUCT_TYPE_FULL(
+                DNSSDTXTRecord,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The items of the TXT record. Each key must appear at most once. If null or empty, the record consists of a single empty string (RFC 6763 section 6.1). The record must not exceed 1300 bytes (RFC 6763 section 6.2)."),
+                SD_VARLINK_DEFINE_FIELD_BY_TYPE(items, DNSSDTXTItem, SD_VARLINK_ARRAY|SD_VARLINK_NULLABLE));
+
+static SD_VARLINK_DEFINE_STRUCT_TYPE_FULL(
+                DNSSDServiceContext,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The template of the instance name, which may contain specifiers. See Name= in systemd.dnssd(5)."),
+                SD_VARLINK_DEFINE_FIELD(name, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The service type, e.g. '_http._tcp'. See Type= in systemd.dnssd(5)."),
+                SD_VARLINK_DEFINE_FIELD(type, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The subtypes of the service. See SubType= in systemd.dnssd(5)."),
+                SD_VARLINK_DEFINE_FIELD(subtypes, SD_VARLINK_STRING, SD_VARLINK_ARRAY|SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("The port of the service, which must not be zero."),
+                SD_VARLINK_DEFINE_FIELD(port, SD_VARLINK_INT, 0),
+                SD_VARLINK_FIELD_COMMENT("The priority of the SRV record. Defaults to 0."),
+                SD_VARLINK_DEFINE_FIELD(priority, SD_VARLINK_INT, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("The weight of the SRV record. Defaults to 0."),
+                SD_VARLINK_DEFINE_FIELD(weight, SD_VARLINK_INT, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("The TXT records of the service. If null or empty, a single empty TXT record is published (RFC 6763 section 6.1)."),
+                SD_VARLINK_DEFINE_FIELD_BY_TYPE(txt, DNSSDTXTRecord, SD_VARLINK_ARRAY|SD_VARLINK_NULLABLE));
+
+static SD_VARLINK_DEFINE_STRUCT_TYPE_FULL(
+                DNSSDServiceRuntime,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("Where the service is configured: 'file' for a .dnssd file, 'dbus' for the D-Bus API, or 'varlink' for this interface."),
+                SD_VARLINK_DEFINE_FIELD(source, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The instance name with the specifiers expanded, which may differ from the configured one after a name conflict. Null if it cannot be rendered."),
+                SD_VARLINK_DEFINE_FIELD(instanceName, SD_VARLINK_STRING, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Whether the service lost its name in a conflict and waits to be renamed."),
+                SD_VARLINK_DEFINE_FIELD(withdrawn, SD_VARLINK_BOOL, 0));
+
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                RegisterService,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The identifier of the service, which takes the same format as the name of a .dnssd file without the suffix."),
+                SD_VARLINK_DEFINE_INPUT(id, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The configuration of the service."),
+                SD_VARLINK_DEFINE_INPUT_BY_TYPE(context, DNSSDServiceContext, 0),
+                SD_VARLINK_FIELD_COMMENT("If true or null, the service is unregistered when the connection is closed. If false, the service stays registered until it is unregistered, the services are reverted, or systemd-resolved is stopped."),
+                SD_VARLINK_DEFINE_INPUT(bindToConnection, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                VARLINK_DEFINE_POLKIT_INPUT);
+
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                UnregisterService,
+                SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The identifier of the service."),
+                SD_VARLINK_DEFINE_INPUT(id, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("If true or null, the service configured in a .dnssd file with the same identifier, if any, is published again when the connection is closed. If false, it is not published until the services are reverted or systemd-resolved is restarted."),
+                SD_VARLINK_DEFINE_INPUT(bindToConnection, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                VARLINK_DEFINE_POLKIT_INPUT);
+
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                RevertServices,
+                SD_VARLINK_EXPERIMENTAL,
+                VARLINK_DEFINE_POLKIT_INPUT);
+
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                ListServices,
+                SD_VARLINK_SUPPORTS_MORE|SD_VARLINK_EXPERIMENTAL,
+                SD_VARLINK_FIELD_COMMENT("The identifier of the service to list. If null, all services are listed, which requires the 'more' flag."),
+                SD_VARLINK_DEFINE_INPUT(id, SD_VARLINK_STRING, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("The identifier of the service."),
+                SD_VARLINK_DEFINE_OUTPUT(id, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("The configuration of the service."),
+                SD_VARLINK_DEFINE_OUTPUT_BY_TYPE(context, DNSSDServiceContext, 0),
+                SD_VARLINK_FIELD_COMMENT("The runtime state of the service."),
+                SD_VARLINK_DEFINE_OUTPUT_BY_TYPE(runtime, DNSSDServiceRuntime, 0));
+
 static SD_VARLINK_DEFINE_ERROR(NoNameServers);
 static SD_VARLINK_DEFINE_ERROR(NoSuchResourceRecord);
 static SD_VARLINK_DEFINE_ERROR(QueryTimedOut);
@@ -348,6 +428,9 @@ static SD_VARLINK_DEFINE_ERROR(ZoneTransfersNotPermitted);
 static SD_VARLINK_DEFINE_ERROR(ResourceRecordTypeObsolete);
 static SD_VARLINK_DEFINE_ERROR(InconsistentServiceRecords);
 static SD_VARLINK_DEFINE_ERROR(ServiceNotProvided);
+static SD_VARLINK_DEFINE_ERROR_FULL(NoSuchDNSSDService, SD_VARLINK_EXPERIMENTAL);
+static SD_VARLINK_DEFINE_ERROR_FULL(TooManyDNSSDServices, SD_VARLINK_EXPERIMENTAL);
+static SD_VARLINK_DEFINE_ERROR_FULL(MulticastDNSDisabled, SD_VARLINK_EXPERIMENTAL);
 
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Resolve,
@@ -364,6 +447,14 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_method_BrowseServices,
                 SD_VARLINK_SYMBOL_COMMENT("Current global and per-link DNS configurations."),
                 &vl_method_DumpDNSConfiguration,
+                SD_VARLINK_SYMBOL_COMMENT("Registers a DNS-SD service to be published via Multicast DNS. If a service with the same identifier exists, it is replaced. A service configured in a .dnssd file is published again when the service replacing it is unregistered."),
+                &vl_method_RegisterService,
+                SD_VARLINK_SYMBOL_COMMENT("Unregisters a DNS-SD service. If the service is configured in a .dnssd file, or replaces such a service, the service configured in the file is not published, even when the configuration is reloaded."),
+                &vl_method_UnregisterService,
+                SD_VARLINK_SYMBOL_COMMENT("Drops all DNS-SD services registered at runtime, via this interface or the D-Bus API, and publishes the services configured in .dnssd files, including the ones unregistered at runtime."),
+                &vl_method_RevertServices,
+                SD_VARLINK_SYMBOL_COMMENT("Lists the DNS-SD services registered on this host, i.e. the ones configured in .dnssd files or registered at runtime. To discover services on the network, use BrowseServices()."),
+                &vl_method_ListServices,
                 SD_VARLINK_SYMBOL_COMMENT("The type of protocol."),
                 &vl_type_DNSProtocol,
                 SD_VARLINK_SYMBOL_COMMENT("The mode of DNSOverTLS."),
@@ -398,6 +489,14 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_type_DNSConfiguration,
                 SD_VARLINK_SYMBOL_COMMENT("Encapsulates a DNS scope specification."),
                 &vl_type_DNSScope,
+                SD_VARLINK_SYMBOL_COMMENT("An item of a DNS-SD TXT record."),
+                &vl_type_DNSSDTXTItem,
+                SD_VARLINK_SYMBOL_COMMENT("A DNS-SD TXT record."),
+                &vl_type_DNSSDTXTRecord,
+                SD_VARLINK_SYMBOL_COMMENT("The configuration of a DNS-SD service, as in a .dnssd file. See systemd.dnssd(5)."),
+                &vl_type_DNSSDServiceContext,
+                SD_VARLINK_SYMBOL_COMMENT("The runtime state of a DNS-SD service."),
+                &vl_type_DNSSDServiceRuntime,
                 &vl_error_NoNameServers,
                 &vl_error_NoSuchResourceRecord,
                 &vl_error_QueryTimedOut,
@@ -420,4 +519,10 @@ SD_VARLINK_DEFINE_INTERFACE(
                 SD_VARLINK_SYMBOL_COMMENT("The DNS resource records of the specified service are not consistent (e.g. lacks a DNS-SD service type when resolved)."),
                 &vl_error_InconsistentServiceRecords,
                 SD_VARLINK_SYMBOL_COMMENT("The service is explicitly not provided on the queried domain (RFC 2782 root domain SRV record)."),
-                &vl_error_ServiceNotProvided);
+                &vl_error_ServiceNotProvided,
+                SD_VARLINK_SYMBOL_COMMENT("The specified DNS-SD service is not registered."),
+                &vl_error_NoSuchDNSSDService,
+                SD_VARLINK_SYMBOL_COMMENT("Too many DNS-SD services are registered."),
+                &vl_error_TooManyDNSSDServices,
+                SD_VARLINK_SYMBOL_COMMENT("Multicast DNS support is disabled."),
+                &vl_error_MulticastDNSDisabled);

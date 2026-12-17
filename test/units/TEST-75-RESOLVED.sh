@@ -2296,6 +2296,184 @@ testcase_16_varlink_link_methods() {
     do_test_varlink_link_error "lo" "/run/systemd/netif/io.systemd.Network" "io.systemd.Resolve.Link.IsLoopback"
 }
 
+# Test for the Varlink RegisterService()/UnregisterService()/RevertServices()/ListServices() API
+testcase_17_varlink_dnssd_services() {
+    local cursor_file="" invocation_id output context long_data long_name parameters
+    local socket=/run/systemd/resolve/io.systemd.Resolve
+
+    # Cleanup
+    # shellcheck disable=SC2317,SC2329
+    cleanup() (
+        set +e
+        varlinkctl call -q "$socket" io.systemd.Resolve.RevertServices '{}'
+        rm -f /run/systemd/dnssd/vlfile.dnssd /run/systemd/resolved.conf.d/90-mdns-dnssd.conf "$cursor_file"
+        systemctl reload systemd-resolved.service
+    )
+    trap cleanup RETURN ERR
+
+    dnssd_call() {
+        varlinkctl call --json=short "$socket" "io.systemd.Resolve.$1" "$2"
+    }
+
+    dnssd_call_error() {
+        assert_in "returned expected error: $1" \
+                  "$(varlinkctl call --graceful="$1" "$socket" "io.systemd.Resolve.$2" "$3" 2>&1)"
+    }
+
+    dnssd_source() {
+        dnssd_call ListServices "{\"id\":\"$1\"}" | jq -r .runtime.source
+    }
+
+    dnssd_reset_cursor() {
+        rm -f "$cursor_file"
+        journalctl -n 0 --cursor-file="$cursor_file"
+    }
+
+    # Wait for the disconnect handler as proof that the entry was bound to the varlinkctl connection.
+    dnssd_wait_vanished() {
+        timeout 30 bash -c "until journalctl --after-cursor=\"\$(cat \"$cursor_file\")\" SYSLOG_IDENTIFIER=systemd-resolved --grep \"Varlink client of DNS-SD service '$1' vanished, unregistering.\" >/dev/null 2>&1; do sleep .5; done"
+    }
+
+    mkdir -p /run/systemd/resolved.conf.d /run/systemd/dnssd
+    {
+        echo "[Resolve]"
+        echo "MulticastDNS=yes"
+    } >/run/systemd/resolved.conf.d/90-mdns-dnssd.conf
+    systemctl reload systemd-resolved.service
+    resolvectl log-level debug
+
+    # resolved is restarted automatically if it crashes, so remember the invocation and verify it stayed the
+    # same at the end.
+    invocation_id=$(systemctl show -P InvocationID systemd-resolved.service)
+    cursor_file=$(mktemp)
+
+    # Listing all services requires the 'more' flag.
+    dnssd_call_error org.varlink.service.ExpectedMore ListServices '{}'
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vltest"}'
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService UnregisterService '{"id":"vltest"}'
+
+    # Register a service not bound to the connection, and check that the context is listed as specified.
+    context='{"name":"Test %H","type":"_vltest._tcp","subtypes":["_printer","_scanner"],"port":1234,"priority":1,"weight":2,"txt":[{"items":[{"key":"bool"},{"key":"empty","data":""},{"key":"path","data":"L3Rlc3Q="}]},{}]}'
+    dnssd_call RegisterService "{\"id\":\"vltest\",\"context\":$context,\"bindToConnection\":false}"
+    output="$(dnssd_call ListServices '{"id":"vltest"}')"
+    assert_eq "$(jq -c .context <<<"$output")" "$context"
+    assert_eq "$(jq -r .runtime.source <<<"$output")" varlink
+    assert_eq "$(jq -r .runtime.withdrawn <<<"$output")" false
+    assert_in "Test " "$(jq -r .runtime.instanceName <<<"$output")"
+
+    # Defaults are not listed, except for the priority and the weight.
+    dnssd_call RegisterService '{"id":"vltest2","context":{"name":"Test2","type":"_vltest._tcp","port":1},"bindToConnection":false}'
+    assert_eq "$(dnssd_call ListServices '{"id":"vltest2"}' | jq -c .context)" \
+              '{"name":"Test2","type":"_vltest._tcp","port":1,"priority":0,"weight":0}'
+
+    # The listed context can be used to register a service.
+    dnssd_call RegisterService "{\"id\":\"vltest2\",\"context\":$context,\"bindToConnection\":false}"
+    assert_eq "$(dnssd_call ListServices '{"id":"vltest2"}' | jq -c .context)" "$context"
+
+    output="$(varlinkctl call --more --json=short "$socket" io.systemd.Resolve.ListServices '{}' | jq --seq -r .id)"
+    assert_in vltest "$output"
+    assert_in vltest2 "$output"
+
+    # An existing service is replaced.
+    dnssd_call RegisterService '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":5678},"bindToConnection":false}'
+    assert_eq "$(dnssd_call ListServices '{"id":"vltest"}' | jq -r .context.port)" 5678
+
+    # Invalid parameters.
+    long_data="$(head -c 300 /dev/zero | base64 -w0)"
+    long_name="$(printf 'a%.0s' {1..64})"
+    for parameters in \
+            '{"id":"a/b","context":{"name":"Test","type":"_vltest._tcp","port":1}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"vltest","port":1}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":0}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":65536}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","subtypes":["_a","_A"],"port":1}}' \
+            '{"id":"vltest","context":{"name":"Test %y","type":"_vltest._tcp","port":1}}' \
+            "{\"id\":\"vltest\",\"context\":{\"name\":\"$long_name\",\"type\":\"_vltest._tcp\",\"port\":1}}" \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":1,"txt":[{"items":[{"key":"a=b"}]}]}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":1,"txt":[{"items":[{"key":""}]}]}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":1,"txt":[{"items":[{"key":"a"},{"key":"A"}]}]}}' \
+            '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":1,"txt":[{"items":[{"key":"a","data":"!!!"}]}]}}' \
+            "{\"id\":\"vltest\",\"context\":{\"name\":\"Test\",\"type\":\"_vltest._tcp\",\"port\":1,\"txt\":[{\"items\":[{\"key\":\"a\",\"data\":\"$long_data\"}]}]}}"; do
+        dnssd_call_error org.varlink.service.InvalidParameter RegisterService "$parameters"
+    done
+    # The service is unchanged.
+    assert_eq "$(dnssd_call ListServices '{"id":"vltest"}' | jq -r .context.port)" 5678
+
+    # A service bound to the connection is unregistered when the client disconnects.
+    dnssd_reset_cursor
+    dnssd_call RegisterService '{"id":"vlbound","context":{"name":"Bound","type":"_vltest._tcp","port":1}}'
+    dnssd_wait_vanished vlbound
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlbound"}'
+
+    # A service configured in a .dnssd file.
+    cat >/run/systemd/dnssd/vlfile.dnssd <<EOF
+[Service]
+Name=File
+Type=_vlfile._tcp
+Port=4321
+EOF
+    systemctl reload systemd-resolved.service
+    assert_eq "$(dnssd_source vlfile)" file
+
+    # A service replacing it and bound to the connection is replaced by the file again on disconnect.
+    dnssd_reset_cursor
+    dnssd_call RegisterService '{"id":"vlfile","context":{"name":"Runtime","type":"_vlfile._tcp","port":1}}'
+    dnssd_wait_vanished vlfile
+    assert_eq "$(dnssd_source vlfile)" file
+
+    # A service registered at runtime takes precedence over the file, even on reload.
+    dnssd_call RegisterService '{"id":"vlfile","context":{"name":"Runtime","type":"_vlfile._tcp","port":1},"bindToConnection":false}'
+    assert_eq "$(dnssd_source vlfile)" varlink
+    systemctl reload systemd-resolved.service
+    assert_eq "$(dnssd_source vlfile)" varlink
+
+    # Unregistering it masks the file, even on reload.
+    dnssd_call UnregisterService '{"id":"vlfile","bindToConnection":false}'
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlfile"}'
+    systemctl reload systemd-resolved.service
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlfile"}'
+
+    # A registration supersedes the mask, and unregistering it masks the file again.
+    dnssd_call RegisterService '{"id":"vlfile","context":{"name":"Runtime","type":"_vlfile._tcp","port":1},"bindToConnection":false}'
+    assert_eq "$(dnssd_source vlfile)" varlink
+    dnssd_call UnregisterService '{"id":"vlfile","bindToConnection":false}'
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlfile"}'
+
+    # Reverting drops all services and masks registered at runtime.
+    dnssd_call RevertServices '{}'
+    assert_eq "$(dnssd_source vlfile)" file
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vltest"}'
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vltest2"}'
+
+    # A mask bound to the connection is dropped when the client disconnects.
+    dnssd_reset_cursor
+    dnssd_call UnregisterService '{"id":"vlfile"}'
+    dnssd_wait_vanished vlfile
+    assert_eq "$(dnssd_source vlfile)" file
+
+    # Unregistering via D-Bus masks the file until reverted.
+    busctl call org.freedesktop.resolve1 /org/freedesktop/resolve1 org.freedesktop.resolve1.Manager \
+           UnregisterService 'o' /org/freedesktop/resolve1/dnssd/vlfile
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlfile"}'
+    systemctl reload systemd-resolved.service
+    dnssd_call_error io.systemd.Resolve.NoSuchDNSSDService ListServices '{"id":"vlfile"}'
+    dnssd_call RevertServices '{}'
+    assert_eq "$(dnssd_source vlfile)" file
+
+    # Registration is refused when mDNS is disabled.
+    {
+        echo "[Resolve]"
+        echo "MulticastDNS=no"
+    } >/run/systemd/resolved.conf.d/90-mdns-dnssd.conf
+    systemctl reload systemd-resolved.service
+    dnssd_call_error io.systemd.Resolve.MulticastDNSDisabled RegisterService \
+                     '{"id":"vltest","context":{"name":"Test","type":"_vltest._tcp","port":1}}'
+
+    # resolved must not have crashed and gotten restarted along the way.
+    assert_eq "$(systemctl show -P InvocationID systemd-resolved.service)" "$invocation_id"
+    systemctl is-active systemd-resolved.service
+}
+
 # PRE-SETUP
 systemctl unmask systemd-resolved.service
 systemctl enable --now systemd-resolved.service
