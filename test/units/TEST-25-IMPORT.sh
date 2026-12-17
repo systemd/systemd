@@ -609,7 +609,7 @@ rm -rf "$COMPDIR/tardir"
 # manifests are not tried at all), or if there are, but there's no manifest. (The checksum in the latter case
 # also implies the signature job is only started once the checksum file is acquired.)
 HAVE_GPG=0
-if command -v gpg >/dev/null; then
+if command -v gpg >/dev/null && command -v gpg-agent >/dev/null; then
     # verify_gpg() relies on the import semantics of gpg 2.4
     GPG_VERSION="$(gpg --version | sed -n '1p' | awk '{print $NF}')"
     GPG_REST="${GPG_VERSION#*.}"

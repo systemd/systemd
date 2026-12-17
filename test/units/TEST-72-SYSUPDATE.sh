@@ -2489,7 +2489,7 @@ gpg_has_working_merge_only() {
 }
 
 test_signature_verification() {
-    if ! command -v gpg >/dev/null; then
+    if ! command -v gpg >/dev/null || ! command -v gpg-agent >/dev/null; then
         echo "gpg not available, skipping signature verification test"
         return 0
     fi
@@ -2605,7 +2605,7 @@ restore_import_keyring() {
 }
 
 test_signature_keyring_overlay() (
-    if ! command -v gpg >/dev/null; then
+    if ! command -v gpg >/dev/null || ! command -v gpg-agent >/dev/null; then
         echo "gpg not available, skipping signature overlay test"
         exit 0
     fi
@@ -3827,7 +3827,7 @@ fi
 
 # With Verify=yes (the default) the provider must also serve the detached signature of the manifest.
 provider_resources_signed() {
-    if ! command -v gpg >/dev/null; then
+    if ! command -v gpg >/dev/null || ! command -v gpg-agent >/dev/null; then
         echo "gpg not available, skipping signed resource provider test"
         return 0
     fi
