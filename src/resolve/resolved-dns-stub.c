@@ -89,6 +89,7 @@ int dns_stub_listener_extra_new(
 
         *l = (DnsStubListenerExtra) {
                 .manager = m,
+                .ifindex = 0,
         };
 
         *ret = TAKE_PTR(l);
@@ -1333,6 +1334,17 @@ static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int ty
         if (fd < 0) {
                 r = -errno;
                 goto fail;
+        }
+
+        /* Set interface to bind on if specified. This serves also as IPv6 scope ID,
+           but is effective for IPv4 as well. */
+
+        if (l->ifindex != 0) {
+                r = setsockopt_int(fd, SOL_SOCKET, SO_BINDTOIFINDEX, l->ifindex);
+                if (r < 0) {
+                        r = -errno;
+                        goto fail;
+                }
         }
 
         r = set_dns_stub_common_socket_options(fd, l->family);
