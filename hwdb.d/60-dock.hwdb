@@ -21,6 +21,10 @@ usb:v17EFp3060:*
 usb:v17EFpA354:*
  ID_TAG_DOCKED=1
 
+# ThinkPad Basic, Pro and Ultra Docking Stations (40AG, 40AH, 40AJ)
+usb:v17EFp306F:*
+ ID_TAG_DOCKED=1
+
 # ThinkPad Thunderbolt 3 Dock Gen 2 / Workstation Dock (40AN)
 usb:v2109p8887:*40AN*
  ID_TAG_DOCKED=1
