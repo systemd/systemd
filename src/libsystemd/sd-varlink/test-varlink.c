@@ -1077,7 +1077,7 @@ TEST(client_timeout_not_extended_by_replies) {
         _cleanup_(sd_varlink_close_unrefp) sd_varlink *c = NULL;
         ASSERT_OK(sd_varlink_connect_fd(&c, connfd[1]));
         ASSERT_OK(sd_varlink_set_relative_timeout(c, NOTIFY_FOREVER_TIMEOUT_USEC));
-        ASSERT_OK(sd_varlink_attach_event(c, e, /* priority= */ 0));
+        ASSERT_OK(sd_varlink_attach_event(c, e, SD_EVENT_PRIORITY_IMPORTANT));
         sd_varlink_set_userdata(c, &t);
         ASSERT_OK(sd_varlink_bind_reply(c, reply_notify_forever));
 
