@@ -254,7 +254,7 @@ int bus_set_transient_tristate(Unit *u, const char *name, int *p, sd_bus_message
 int bus_set_transient_usec(Unit *u, const char *name, usec_t *p, sd_bus_message *message, UnitWriteFlags flags, sd_bus_error *reterr_error);
 int bus_set_transient_usec_fix_0(Unit *u, const char *name, usec_t *p, sd_bus_message *message, UnitWriteFlags flags, sd_bus_error *reterr_error);
 int bus_verify_manage_units_async(Manager *manager, sd_bus_message *call, const UnitPolkitDetails *details, sd_bus_error *reterr_error);
-int bus_verify_manage_unit_files_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error);
+int bus_verify_manage_unit_files_async(Manager *m, sd_bus_message *call, const char *verb, char * const *units, sd_bus_error *reterr_error);
 int bus_verify_reload_daemon_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error);
 int bus_verify_set_environment_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error);
 int bus_verify_bypass_dump_ratelimit_async(Manager *m, sd_bus_message *call, sd_bus_error *reterr_error);
