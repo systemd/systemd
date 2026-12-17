@@ -9471,18 +9471,19 @@ static int json_dispatch_tpm2_algorithm(const char *name, sd_json_variant *varia
 }
 
 static const char* tpm2_userspace_event_type_table[_TPM2_USERSPACE_EVENT_TYPE_MAX] = {
-        [TPM2_EVENT_PHASE]           = "phase",
-        [TPM2_EVENT_FILESYSTEM]      = "filesystem",
-        [TPM2_EVENT_VOLUME_KEY]      = "volume-key",
-        [TPM2_EVENT_MACHINE_ID]      = "machine-id",
-        [TPM2_EVENT_PRODUCT_ID]      = "product-id",
-        [TPM2_EVENT_KEYSLOT]         = "keyslot",
-        [TPM2_EVENT_NVPCR_INIT]      = "nvpcr-init",
-        [TPM2_EVENT_NVPCR_SEPARATOR] = "nvpcr-separator",
-        [TPM2_EVENT_DM_VERITY]       = "dm-verity",
-        [TPM2_EVENT_IMDS_USERDATA]   = "imds-userdata",
-        [TPM2_EVENT_OS_SEPARATOR]    = "os-separator",
-        [TPM2_EVENT_LOGIN]           = "login",
+        [TPM2_EVENT_PHASE]            = "phase",
+        [TPM2_EVENT_FILESYSTEM]       = "filesystem",
+        [TPM2_EVENT_VOLUME_KEY]       = "volume-key",
+        [TPM2_EVENT_MACHINE_ID]       = "machine-id",
+        [TPM2_EVENT_PRODUCT_ID]       = "product-id",
+        [TPM2_EVENT_KEYSLOT]          = "keyslot",
+        [TPM2_EVENT_NVPCR_INIT]       = "nvpcr-init",
+        [TPM2_EVENT_NVPCR_SEPARATOR]  = "nvpcr-separator",
+        [TPM2_EVENT_DM_VERITY]        = "dm-verity",
+        [TPM2_EVENT_IMDS_USERDATA]    = "imds-userdata",
+        [TPM2_EVENT_OS_SEPARATOR]     = "os-separator",
+        [TPM2_EVENT_INITRD_SEPARATOR] = "os-initrd-separator",
+        [TPM2_EVENT_LOGIN]            = "login",
 };
 
 DEFINE_STRING_TABLE_LOOKUP(tpm2_userspace_event_type, Tpm2UserspaceEventType);
