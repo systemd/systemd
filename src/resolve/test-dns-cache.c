@@ -1107,34 +1107,41 @@ TEST(dns_cache_prune) {
         _cleanup_(dns_cache_unrefp) DnsCache cache = new_cache();
         _cleanup_(put_args_unrefp) PutArgs put_args = mk_put_args();
         DnsResourceKey *key = NULL;
+        DnsResourceRecord *rr;
 
         key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "ns1.example.com");
         ASSERT_NOT_NULL(key);
-        answer_add_a(&put_args, key, 0xc0a8017f, 1, DNS_ANSWER_CACHEABLE);
+        answer_add_a(&put_args, key, 0xc0a8017f, 3600, DNS_ANSWER_CACHEABLE);
         dns_resource_key_unref(key);
 
         key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "ns2.example.com");
         ASSERT_NOT_NULL(key);
-        answer_add_a(&put_args, key, 0x7f01a8cc, 3, DNS_ANSWER_CACHEABLE);
+        answer_add_a(&put_args, key, 0x7f01a8cc, 3600, DNS_ANSWER_CACHEABLE);
         dns_resource_key_unref(key);
 
-        cache_put(&cache, &put_args);
-
+        ASSERT_OK(cache_put(&cache, &put_args));
         dns_cache_prune(&cache);
         ASSERT_EQ(dns_cache_size(&cache), 2u);
-        ASSERT_TRUE(dns_cache_expiry_in_one_second(&cache, now(CLOCK_BOOTTIME)));
-
-        sleep(2);
-
-        dns_cache_prune(&cache);
-        ASSERT_EQ(dns_cache_size(&cache), 1u);
-        ASSERT_TRUE(dns_cache_expiry_in_one_second(&cache, now(CLOCK_BOOTTIME)));
-
-        sleep(2);
-
-        dns_cache_prune(&cache);
-        ASSERT_TRUE(dns_cache_is_empty(&cache));
         ASSERT_FALSE(dns_cache_expiry_in_one_second(&cache, now(CLOCK_BOOTTIME)));
+        ASSERT_TRUE(dns_cache_expiry_in_one_second(&cache, usec_add(now(CLOCK_BOOTTIME), USEC_PER_HOUR - USEC_PER_SEC)));
+
+        /* An expired RRSIG makes a record eligible for pruning immediately, whereas a zero TTL would
+         * bypass the cache. Reinsert the answer with one, then both records expired so we don't have to
+         * wake up between two short TTLs. */
+        unsigned remaining = 2;
+        DNS_ANSWER_FOREACH(rr, put_args.answer) {
+                rr->expiry = 0;
+                ASSERT_OK(cache_put(&cache, &put_args));
+                ASSERT_EQ(dns_cache_size(&cache), 2u);
+                ASSERT_TRUE(dns_cache_expiry_in_one_second(&cache, now(CLOCK_BOOTTIME)));
+
+                dns_cache_prune(&cache);
+                remaining--;
+                ASSERT_EQ(dns_cache_size(&cache), remaining);
+                ASSERT_FALSE(dns_cache_expiry_in_one_second(&cache, now(CLOCK_BOOTTIME)));
+        }
+
+        ASSERT_TRUE(dns_cache_is_empty(&cache));
 }
 
 /* The tests below pin where an entry's expiry lands by probing dns_cache_expiry_in_one_second() with
