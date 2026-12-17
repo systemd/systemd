@@ -471,9 +471,15 @@ L     /tmp/foobar -    -    -     -   /dev/null</programlisting>
           <term><varname>a+</varname></term>
           <listitem><para>Set POSIX ACLs (access control lists), see
           <citerefentry project='man-pages'><refentrytitle>acl</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
-          Additionally, if 'X' is used, the execute bit is set only if the file is a directory or already has
-          execute permission for some user, as mentioned in
-          <citerefentry project='man-pages'><refentrytitle>setfacl</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
+          Additionally, if 'X' is used in an access ACL entry, the execute bit is set if the file is a directory,
+          or if any applicable ACL entry grants effective execute permission. An execute permission in another
+          access ACL entry on the same line also enables 'X', subject to the ACL mask. A mask specified on the line
+          takes precedence. Without an explicit mask, appending to an existing ACL uses the existing mask.
+          When replacing an ACL, existing named user and group entries are not considered, and missing base
+          entries retain their effective permissions. Unlike the behavior mentioned in
+          <citerefentry project='man-pages'><refentrytitle>setfacl</refentrytitle><manvolnum>1</manvolnum></citerefentry>,
+          <command>systemd-tmpfiles</command> processes the ACL mask as well to determine whether a user has
+          effective execute permissions. In default ACL entries, 'X' is treated as 'x'.
           If suffixed with <varname>+</varname>, the specified entries will be added to the existing set.
           <citerefentry><refentrytitle>systemd-tmpfiles</refentrytitle><manvolnum>8</manvolnum></citerefentry>
           will automatically add the required base entries for user and group based on the access mode of the
