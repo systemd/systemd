@@ -94,11 +94,17 @@ int writer_write(Writer *w,
         assert(w);
         assert(!iovw_isempty(iovw));
 
-        if (journal_file_rotate_suggested(w->journal, /* max_file_usec= */ 0, LOG_DEBUG)) {
-                log_info("%s: Journal header limits reached or header out-of-date, rotating",
-                         w->journal->path);
+        if (!w->journal || journal_file_rotate_suggested(w->journal, /* max_file_usec= */ 0, LOG_DEBUG)) {
+                /* A writer can outlive the connection that triggered rotation. If journal_file_rotate()
+                 * archived the old file but failed to create its replacement, retry opening it now. */
+                if (!w->journal)
+                        r = journal_remote_open_output(w);
+                else {
+                        log_info("%s: Journal header limits reached or header out-of-date, rotating",
+                                 w->journal->path);
 
-                r = do_rotate(&w->journal, w->mmap, file_flags);
+                        r = do_rotate(&w->journal, w->mmap, file_flags);
+                }
                 if (r < 0)
                         return r;
 
