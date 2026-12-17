@@ -13,6 +13,7 @@
 #include "install.h"
 #include "job.h"
 #include "json-util.h"
+#include "kill.h"
 #include "locale-util.h"
 #include "manager.h"
 #include "object-tags.h"
@@ -1698,6 +1699,92 @@ int vl_method_set_unit_properties(sd_varlink *link, sd_json_variant *parameters,
 
                 unit->markers = unit_normalize_markers((unit->markers & ~p.markers_mask), p.markers);
         }
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
+static JSON_DISPATCH_ENUM_DEFINE(dispatch_kill_whom, KillWhom, kill_whom_from_string);
+
+typedef struct UnitKillParameters {
+        const char *name;
+        KillWhom whom;
+        int signo;
+        const char *subgroup;
+        bool value_set;
+        int value;
+} UnitKillParameters;
+
+static DEFINE_VARLINK_DISPATCH_SETTABLE(value, UnitKillParameters, sd_json_dispatch_int);
+
+int vl_method_kill_unit(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "name",     SD_JSON_VARIANT_STRING,        json_dispatch_const_unit_name,  offsetof(UnitKillParameters, name),     SD_JSON_MANDATORY },
+                { "whom",     SD_JSON_VARIANT_STRING,        dispatch_kill_whom,             offsetof(UnitKillParameters, whom),     SD_JSON_NULLABLE  },
+                { "signal",   SD_JSON_VARIANT_INTEGER,       sd_json_dispatch_signal,        offsetof(UnitKillParameters, signo),    SD_JSON_MANDATORY },
+                { "subgroup", SD_JSON_VARIANT_STRING,        sd_json_dispatch_const_string,  offsetof(UnitKillParameters, subgroup), SD_JSON_NULLABLE  },
+                { "value",    _SD_JSON_VARIANT_TYPE_INVALID, varlink_dispatch_settable_value, 0,                                     SD_JSON_NULLABLE  },
+                {}
+        };
+
+        _cleanup_(sd_bus_error_free) sd_bus_error bus_error = SD_BUS_ERROR_NULL;
+        UnitKillParameters p = {
+                .whom = _KILL_WHOM_INVALID,
+        };
+        Manager *manager = ASSERT_PTR(userdata);
+        Unit *unit;
+        int code = SI_USER, r;
+
+        assert(link);
+        assert(parameters);
+
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, &p);
+        if (r != 0)
+                return r;
+
+        if (p.whom < 0)
+                p.whom = p.subgroup ? KILL_CGROUP : KILL_ALL;
+
+        if (p.subgroup) {
+                if (!path_is_normalized(p.subgroup))
+                        return sd_varlink_error_invalid_parameter_name(link, "subgroup");
+                if (!IN_SET(p.whom, KILL_CGROUP, KILL_CGROUP_FAIL))
+                        return sd_varlink_error_invalid_parameter_name(link, "subgroup");
+        }
+
+        if (p.value_set) {
+                /* Queued signals are never sent via the cgroup, see unit_kill() */
+                if (IN_SET(p.whom, KILL_CGROUP, KILL_CGROUP_FAIL))
+                        return sd_varlink_error_invalid_parameter_name(link, "value");
+                if (p.signo < SIGRTMIN || p.signo > SIGRTMAX)
+                        return sd_varlink_error_invalid_parameter_name(link, "value");
+
+                code = SI_QUEUE;
+        }
+
+        /* Like KillUnit() on D-Bus, don't load the unit or insist on it being loaded: processes of a unit
+         * can be killed even if its unit file is gone. */
+        unit = manager_get_unit(manager, p.name);
+        if (!unit)
+                return sd_varlink_error(link, VARLINK_ERROR_UNIT_NO_SUCH_UNIT, /* parameters= */ NULL);
+
+        r = mac_selinux_unit_access_check_varlink(unit, link, "stop");
+        if (r < 0)
+                return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+
+        const UnitPolkitDetails details = {
+                .unit = unit,
+                .verb = p.subgroup ? "kill-subgroup" : "kill",
+                .message = p.subgroup ?
+                        N_("Authentication is required to send a UNIX signal to the processes of subgroup of '$(unit)'.") :
+                        N_("Authentication is required to send a UNIX signal to the processes of '$(unit)'."),
+        };
+        r = varlink_verify_manage_units_async(link, manager, &details);
+        if (r <= 0)
+                return r;
+
+        r = unit_kill(unit, p.whom, p.subgroup, p.signo, code, p.value, &bus_error);
+        if (r < 0)
+                return varlink_reply_bus_error(link, r, &bus_error);
 
         return sd_varlink_reply(link, /* parameters= */ NULL);
 }

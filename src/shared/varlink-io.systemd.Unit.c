@@ -2019,6 +2019,7 @@ static SD_VARLINK_DEFINE_ERROR(UnitTypeNotSupported);
 static SD_VARLINK_DEFINE_ERROR(BadUnitSetting);
 static SD_VARLINK_DEFINE_ERROR(AlreadyBeingWatched);
 static SD_VARLINK_DEFINE_ERROR(ProcessIdUnknown);
+static SD_VARLINK_DEFINE_ERROR(NoSuchProcess);
 
 static SD_VARLINK_DEFINE_METHOD_FULL(
                 StartTransient,
@@ -2047,6 +2048,40 @@ static SD_VARLINK_DEFINE_METHOD(
                 SD_VARLINK_FIELD_COMMENT("The runtime properties to set."),
                 SD_VARLINK_DEFINE_INPUT_BY_TYPE(properties, UnitProperties, 0));
 
+/* Keep in sync with kill_whom_table[] in src/core/kill.c. This is static, since io.systemd.Machine
+ * exports a different KillWhom type. */
+static SD_VARLINK_DEFINE_ENUM_TYPE(
+                KillWhom,
+                SD_VARLINK_FIELD_COMMENT("The main process of the unit"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(main),
+                SD_VARLINK_FIELD_COMMENT("The control process of the unit"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(control),
+                SD_VARLINK_FIELD_COMMENT("All processes of the unit"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(all),
+                SD_VARLINK_FIELD_COMMENT("Like 'main', but fail if no process was signalled"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(main_fail),
+                SD_VARLINK_FIELD_COMMENT("Like 'control', but fail if no process was signalled"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(control_fail),
+                SD_VARLINK_FIELD_COMMENT("Like 'all', but fail if no process was signalled"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(all_fail),
+                SD_VARLINK_FIELD_COMMENT("All processes in the unit's cgroup, or in the cgroup given by 'subgroup'"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(cgroup),
+                SD_VARLINK_FIELD_COMMENT("Like 'cgroup', but fail if no process was signalled"),
+                SD_VARLINK_DEFINE_ENUM_VALUE(cgroup_fail));
+
+static SD_VARLINK_DEFINE_METHOD(
+                Kill,
+                SD_VARLINK_FIELD_COMMENT("The name of the unit to operate on."),
+                SD_VARLINK_DEFINE_INPUT(name, SD_VARLINK_STRING, 0),
+                SD_VARLINK_FIELD_COMMENT("Which processes to signal. Defaults to 'all', or to 'cgroup' if 'subgroup' is set."),
+                SD_VARLINK_DEFINE_INPUT_BY_TYPE(whom, KillWhom, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Numeric UNIX signal integer."),
+                SD_VARLINK_DEFINE_INPUT(signal, SD_VARLINK_INT, 0),
+                SD_VARLINK_FIELD_COMMENT("A cgroup sub-path below the unit's cgroup to signal instead. Only allowed with 'cgroup' or 'cgroup_fail'."),
+                SD_VARLINK_DEFINE_INPUT(subgroup, SD_VARLINK_STRING, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("If set, queue the signal with this value (see sigqueue(3)). Only allowed with realtime signals, and not with 'cgroup' or 'cgroup_fail', since queued signals are only sent to the main and control processes."),
+                SD_VARLINK_DEFINE_INPUT(value, SD_VARLINK_INT, SD_VARLINK_NULLABLE));
+
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Unit,
                 "io.systemd.Unit",
@@ -2058,6 +2093,10 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_method_SetProperties,
                 SD_VARLINK_SYMBOL_COMMENT("Create a transient unit and start it"),
                 &vl_method_StartTransient,
+                SD_VARLINK_SYMBOL_COMMENT("Send a UNIX signal to the processes of a unit"),
+                &vl_method_Kill,
+                SD_VARLINK_SYMBOL_COMMENT("Which processes of a unit to signal"),
+                &vl_type_KillWhom,
                 &vl_type_RateLimit,
                 SD_VARLINK_SYMBOL_COMMENT("An object to represent a unit's conditions"),
                 &vl_type_Condition,
@@ -2231,4 +2270,6 @@ SD_VARLINK_DEFINE_INTERFACE(
                 SD_VARLINK_SYMBOL_COMMENT("The job or unit is already being watched by another streaming connection"),
                 &vl_error_AlreadyBeingWatched,
                 SD_VARLINK_SYMBOL_COMMENT("The specified process could not be found"),
-                &vl_error_ProcessIdUnknown);
+                &vl_error_ProcessIdUnknown,
+                SD_VARLINK_SYMBOL_COMMENT("The unit has no process matching the request to signal"),
+                &vl_error_NoSuchProcess);
