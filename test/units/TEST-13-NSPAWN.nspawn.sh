@@ -453,6 +453,17 @@ testcase_restrict_address_families() {
                    --restrict-address-families=netlink \
                    ip link show lo
 
+    # An empty RestrictAddressFamilies= in a .nspawn file overrides the command line with --settings=override.
+    mkdir -p /run/systemd/nspawn/
+    echo -ne "[Exec]\nRestrictAddressFamilies=\n" >/run/systemd/nspawn/restrict-af.nspawn
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --machine=restrict-af \
+                   --settings=override \
+                   --restrict-address-families=unix,inet \
+                   ip link show lo
+    rm -f /run/systemd/nspawn/restrict-af.nspawn
+
     rm -fr "$root"
 }
 
