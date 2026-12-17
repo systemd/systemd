@@ -2059,6 +2059,7 @@ static int varlink_main_server_init(Manager *m) {
                         "io.systemd.Resolve.DumpDNSConfiguration",               vl_method_dump_dns_configuration,
                         "io.systemd.Resolve.RegisterService",                    vl_method_register_dnssd_service,
                         "io.systemd.Resolve.UnregisterService",                  vl_method_unregister_dnssd_service,
+                        "io.systemd.Resolve.RevertServices",                     vl_method_revert_dnssd_services,
                         "io.systemd.Resolve.ListServices",                       vl_method_list_dnssd_services,
                         "io.systemd.Resolve.Link.SetDNS",                        vl_method_link_set_dns,
                         "io.systemd.Resolve.Link.SetDomains",                    vl_method_link_set_domains,

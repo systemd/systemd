@@ -775,6 +775,52 @@ int dnssd_reload(Manager *m) {
         return 0;
 }
 
+int dnssd_revert(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Drops the services and masks registered at runtime, and restores the services loaded from .dnssd
+         * files they override. */
+
+        /* Allocate the array in advance, so that no service is lost on allocation failure after it is taken
+         * out of the hashmap. */
+        _cleanup_free_ DnssdRegisteredService **old =
+                new0(DnssdRegisteredService*, hashmap_size(m->dnssd_registered_services));
+        if (!old)
+                return -ENOMEM;
+
+        size_t n_old = 0;
+        DnssdRegisteredService *s;
+        HASHMAP_FOREACH(s, m->dnssd_registered_services) {
+                if (s->config_source == RESOLVE_CONFIG_SOURCE_FILE)
+                        continue;
+
+                hashmap_remove_value(m->dnssd_registered_services, s->id, s);
+                s->manager = NULL;
+                old[n_old++] = s;
+        }
+
+        /* Restore the overridden services before withdrawing the old ones, so that goodbye messages are sent
+         * only for the RRs not provided by the restored services. */
+        FOREACH_ARRAY(i, old, n_old)
+                (void) dnssd_overridden_service_restore(m, (*i)->id);
+
+        _cleanup_set_free_ Set *provided_rrs = NULL;
+        r = dnssd_registered_services_collect_rrs(m, &provided_rrs);
+        if (r < 0)
+                log_warning_errno(r, "Failed to collect resource records of DNS-SD services, ignoring: %m");
+
+        FOREACH_ARRAY(i, old, n_old) {
+                dnssd_registered_service_withdraw_full(m, *i, provided_rrs);
+                dnssd_registered_service_free(*i);
+        }
+
+        manager_refresh_rrs(m);
+
+        return 0;
+}
+
 static int dnssd_make_ptr_rr(const char *name, const char *target, DnsResourceRecord **ret) {
         assert(name);
         assert(target);
