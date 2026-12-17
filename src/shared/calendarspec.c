@@ -400,6 +400,14 @@ static int parse_weekdays(const char **p, CalendarSpec *c) {
         assert(*p);
         assert(c);
 
+        /* Allow "*" as an explicit wildcard matching all weekdays, e.g. "* *-*-* 10:30:00".
+         * Note that a date wildcard ("*-*-*") is not matched here, as it is followed by '-'. */
+        if ((*p)[0] == '*' && IN_SET((*p)[1], 0, ' ')) {
+                c->weekdays_bits = BITS_WEEKDAYS;
+                *p += 1 + strspn(*p + 1, " ");
+                return 0;
+        }
+
         for (;;) {
                 size_t i;
 
@@ -416,11 +424,10 @@ static int parse_weekdays(const char **p, CalendarSpec *c) {
 
                         c->weekdays_bits |= 1 << day_nr[i].nr;
 
-                        if (l >= 0) {
-                                if (l > day_nr[i].nr)
-                                        return -EINVAL;
-
-                                for (int j = l + 1; j < day_nr[i].nr; j++)
+                        if (l >= 0 && l != day_nr[i].nr) {
+                                /* Ranges may wrap around the end of the week, e.g. "Sun..Sat"
+                                 * covers all weekdays and "Fri..Mon" covers Fri, Sat, Sun, Mon. */
+                                for (int j = (l + 1) % _WEEKDAY_MAX; j != day_nr[i].nr; j = (j + 1) % _WEEKDAY_MAX)
                                         c->weekdays_bits |= 1 << j;
                         }
 
