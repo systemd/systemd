@@ -63,12 +63,21 @@ int mac_selinux_setup(bool *loaded_policy) {
                         log_open();
                         log_warning_errno(r, "Failed to compute init label, ignoring: %m");
                 } else {
-                        r = RET_NERRNO(sym_setcon_raw(label));
-                        log_open();
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to transition into init label '%s', ignoring: %m", label);
-                        else
-                                log_debug("Successfully switched to calculated init label '%s'.", label);
+                        /* With the userspace_initial_context policy capability the kernel may already have
+                         * moved us into the init label when the policy was loaded. Don't attempt a no-op
+                         * setcon() then, policies usually don't permit a self dynamic transition. */
+                        _cleanup_freecon_ char *current = NULL;
+                        if (sym_getcon_raw(&current) >= 0 && streq_ptr(current, label)) {
+                                log_open();
+                                log_debug("Already running in init label '%s'.", label);
+                        } else {
+                                r = RET_NERRNO(sym_setcon_raw(label));
+                                log_open();
+                                if (r < 0)
+                                        log_warning_errno(r, "Failed to transition into init label '%s', ignoring: %m", label);
+                                else
+                                        log_debug("Successfully switched to calculated init label '%s'.", label);
+                        }
                 }
 
                 usec_t after_load = now(CLOCK_MONOTONIC);
