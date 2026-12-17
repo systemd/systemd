@@ -398,18 +398,21 @@ extension_verify_status_json() (
     local root=${1:-}
     local hierarchy=${2:?}
     local expected_extensions=${3:?}
-    local status_json since_filter
+    local status_json since_filter mtime
 
     # Whether a hierarchy is merged is told by "since", not by "extensions": an empty array is also
-    # reported for a hierarchy merged in mutable mode without any extensions.
+    # reported for a hierarchy merged in mutable mode without any extensions. If merged, "since" must be
+    # the modification time of the hierarchy below the root directory (in µs, we compare seconds only).
     if [[ "$expected_extensions" == "[]" ]]; then
         since_filter='.since == null'
+        mtime=0
     else
-        since_filter='.since != null'
+        mtime="$(stat -c %Y "$root$hierarchy")"
+        since_filter=".since != null and ((.since / 1000000) | floor) == \$m"
     fi
 
     status_json=$(run_systemd_sysext "$root" status --json=pretty)
-    jq -e --arg h "$hierarchy" --argjson e "$expected_extensions" \
+    jq -e --arg h "$hierarchy" --argjson e "$expected_extensions" --argjson m "$mtime" \
        "any(.[]; .hierarchy == \$h and .extensions == \$e and $since_filter)" >/dev/null <<<"$status_json"
 )
 

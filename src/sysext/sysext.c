@@ -2793,8 +2793,8 @@ static int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 if (!l)
                         return log_oom();
 
-                if (stat(*p, &st) < 0)
-                        return log_error_errno(errno, "Failed to stat() '%s': %m", *p);
+                if (stat(resolved, &st) < 0)
+                        return log_error_errno(errno, "Failed to stat() '%s': %m", resolved);
 
                 r = table_add_many(
                                 t,
