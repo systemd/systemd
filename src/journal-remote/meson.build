@@ -66,6 +66,11 @@ executables += [
                 'conditions' : ['ENABLE_REMOTE', 'HAVE_LIBCURL'],
                 'import' : ['systemd-journal-remote', 'systemd-journal-upload'],
         },
+        test_template + {
+                'sources' : files('test-journal-remote.c'),
+                'conditions' : ['ENABLE_REMOTE'],
+                'import' : ['systemd-journal-remote'],
+        },
         fuzz_template + {
                 'sources' : files('fuzz-journal-remote.c'),
                 'import' : ['systemd-journal-remote'],

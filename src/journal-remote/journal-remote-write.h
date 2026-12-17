@@ -24,11 +24,11 @@ DECLARE_TRIVIAL_REF_UNREF_FUNC(Writer, writer);
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Writer*, writer_unref);
 
+int writer_open_journal(Writer *w);
 int writer_write(Writer *w,
                  const struct iovec_wrapper *iovw,
                  const dual_timestamp *ts,
-                 const sd_id128_t *boot_id,
-                 JournalFileFlags file_flags);
+                 const sd_id128_t *boot_id);
 
 typedef enum JournalWriteSplitMode {
         JOURNAL_WRITE_SPLIT_NONE,

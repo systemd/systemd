@@ -1,29 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+
 #include "alloc-util.h"
+#include "escape.h"
 #include "hashmap.h"
 #include "journal-file-util.h"
 #include "journal-remote.h"
+#include "journal-remote-write.h"
 #include "journal-vacuum.h"
 #include "log.h"
 #include "path-util.h"
 #include "stat-util.h"
-
-static int do_rotate(JournalFile **f, MMapCache *m, JournalFileFlags file_flags) {
-        int r;
-
-        assert(f);
-
-        r = journal_file_rotate(f, m, file_flags, UINT64_MAX, /* seqnum_id= */ NULL, /* deferred_closes= */ NULL);
-        if (r < 0) {
-                if (*f)
-                        log_error_errno(r, "Failed to rotate %s: %m", (*f)->path);
-                else
-                        log_error_errno(r, "Failed to create rotated journal: %m");
-        }
-
-        return r;
-}
 
 int writer_new(RemoteServer *server, Writer **ret) {
         _cleanup_(writer_unrefp) Writer *w = NULL;
@@ -84,21 +72,94 @@ static Writer* writer_free(Writer *w) {
 
 DEFINE_TRIVIAL_REF_UNREF_FUNC(Writer, writer, writer_free);
 
+int writer_open_journal(Writer *w) {
+        _cleanup_free_ char *_filename = NULL;
+        const char *filename;
+        int r;
+
+        assert(w);
+        assert(!w->journal);
+
+        RemoteServer *s = ASSERT_PTR(w->server);
+
+        switch (s->split_mode) {
+        case JOURNAL_WRITE_SPLIT_NONE:
+                filename = s->output;
+                break;
+
+        case JOURNAL_WRITE_SPLIT_HOST: {
+                _cleanup_free_ char *name = xescape(ASSERT_PTR(w->hashmap_key), "/ ");
+                if (!name)
+                        return log_oom();
+
+                r = asprintf(&_filename, "%s/remote-%s.journal", s->output, name);
+                if (r < 0)
+                        return log_oom();
+
+                filename = _filename;
+                break;
+        }
+
+        default:
+                assert_not_reached();
+        }
+
+        r = journal_file_open_reliably(
+                        filename,
+                        O_RDWR|O_CREAT,
+                        s->file_flags,
+                        0640,
+                        UINT64_MAX,
+                        &w->metrics,
+                        w->mmap,
+                        /* seqnum_id= */ NULL,
+                        &w->journal);
+        if (r < 0)
+                return log_error_errno(r, "Failed to open output journal %s: %m", filename);
+
+        log_debug("Opened output file %s", w->journal->path);
+        return 0;
+}
+
+static int writer_rotate(Writer *w) {
+        int r;
+
+        assert(w);
+        assert(w->server);
+
+        r = journal_file_rotate(
+                        &w->journal, w->mmap, w->server->file_flags, UINT64_MAX,
+                        /* seqnum_id= */ NULL, /* deferred_closes= */ NULL);
+        if (r < 0) {
+                if (w->journal)
+                        log_error_errno(r, "Failed to rotate %s: %m", w->journal->path);
+                else
+                        log_error_errno(r, "Failed to create rotated journal: %m");
+        }
+
+        return r;
+}
+
 int writer_write(Writer *w,
                  const struct iovec_wrapper *iovw,
                  const dual_timestamp *ts,
-                 const sd_id128_t *boot_id,
-                 JournalFileFlags file_flags) {
+                 const sd_id128_t *boot_id) {
         int r;
 
         assert(w);
         assert(!iovw_isempty(iovw));
 
-        if (journal_file_rotate_suggested(w->journal, /* max_file_usec= */ 0, LOG_DEBUG)) {
-                log_info("%s: Journal header limits reached or header out-of-date, rotating",
-                         w->journal->path);
+        if (!w->journal || journal_file_rotate_suggested(w->journal, /* max_file_usec= */ 0, LOG_DEBUG)) {
+                /* A writer can outlive the connection that triggered rotation. If journal_file_rotate()
+                 * archived the old file but failed to create its replacement, retry opening it now. */
+                if (!w->journal)
+                        r = writer_open_journal(w);
+                else {
+                        log_info("%s: Journal header limits reached or header out-of-date, rotating",
+                                 w->journal->path);
 
-                r = do_rotate(&w->journal, w->mmap, file_flags);
+                        r = writer_rotate(w);
+                }
                 if (r < 0)
                         return r;
 
@@ -126,7 +187,7 @@ int writer_write(Writer *w,
                 return r;
 
         log_debug_errno(r, "%s: Write failed, rotating: %m", w->journal->path);
-        r = do_rotate(&w->journal, w->mmap, file_flags);
+        r = writer_rotate(w);
         if (r < 0)
                 return r;
 
