@@ -63,10 +63,10 @@ _run0() {
             return 0
             ;;
         --property)
-            local comps='CPUAccounting= MemoryAccounting= BlockIOAccounting= SendSIGHUP=
-                         SendSIGKILL= MemoryLimit= CPUShares= BlockIOWeight= User= Group=
-                         DevicePolicy= KillMode= ExitType= DeviceAllow= BlockIOReadBandwidth=
-                         BlockIOWriteBandwidth= BlockIODeviceWeight= Nice= Environment=
+            local comps='MemoryAccounting= IOAccounting= SendSIGHUP=
+                         SendSIGKILL= MemoryMax= CPUWeight= IOWeight= User= Group=
+                         DevicePolicy= KillMode= ExitType= DeviceAllow= IOReadBandwidthMax=
+                         IOWriteBandwidthMax= IODeviceWeight= Nice= Environment=
                          KillSignal= RestartKillSignal= FinalKillSignal= LimitCPU= LimitFSIZE= LimitDATA=
                          LimitSTACK= LimitCORE= LimitRSS= LimitNOFILE= LimitAS= LimitNPROC=
                          LimitMEMLOCK= LimitLOCKS= LimitSIGPENDING= LimitMSGQUEUE=

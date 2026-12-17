@@ -4,17 +4,10 @@
 set -eux
 set -o pipefail
 
-# Test cgroup delegation in the unified hierarchy
-
 # shellcheck source=test/units/test-control.sh
 . "$(dirname "$0")"/test-control.sh
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
-
-if [[ "$(get_cgroup_hierarchy)" != unified ]]; then
-    echo "Skipping $0 as we're not running with the unified cgroup hierarchy"
-    exit 77
-fi
 
 testcase_controllers() {
     systemd-run --wait \
@@ -56,6 +49,26 @@ testcase_controllers() {
 
     # And now check again, "io" should have vanished
     grep -qv io /sys/fs/cgroup/system.slice/cgroup.controllers
+}
+
+testcase_v1_controllers() {
+    # A list of only cgroup v1 controllers must not be mistaken for the empty list, which resets the setting
+
+    systemd-run --unit=test-v1-0.service --property="Delegate=cpuacct blkio devices" sleep infinity
+    assert_eq "$(systemctl show -P Delegate test-v1-0.service)" "yes"
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-0.service)" ""
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P Delegate test-v1-0.service)" "yes"
+    systemctl stop test-v1-0.service
+
+    systemd-run --unit=test-v1-1.service \
+                --property="Delegate=memory devices" \
+                --property="Delegate=blkio" \
+                sleep infinity
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-1.service)" "memory"
+    systemctl daemon-reload
+    assert_eq "$(systemctl show -P DelegateControllers test-v1-1.service)" "memory"
+    systemctl stop test-v1-1.service
 }
 
 testcase_attributes() {
