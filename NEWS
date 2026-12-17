@@ -21,7 +21,9 @@ CHANGES WITH 264 in spe:
 
         * A DNS-SD service loaded from a *.dnssd file and unregistered via
           systemd-resolved's D-Bus API is no longer loaded again on reload.
-          It stays unregistered until systemd-resolved is restarted.
+          It stays unregistered until systemd-resolved is restarted, or the
+          DNS-SD services are reverted via the new Varlink method
+          io.systemd.Resolve.RevertServices().
 
         Changes in systemd-resolved and resolvectl:
 
@@ -29,6 +31,13 @@ CHANGES WITH 264 in spe:
           (RFC 6762 section 10.1) for its DNS-SD services when it stops, so
           that peers drop them within a second instead of when the record TTL
           runs out.
+
+        * systemd-resolved gained experimental Varlink methods
+          io.systemd.Resolve.RegisterService(), UnregisterService(),
+          RevertServices(), and ListServices() to manage DNS-SD services at
+          runtime. Unlike via the D-Bus API, a service may be registered
+          beyond the lifetime of the client connection, and may replace a
+          service configured in a *.dnssd file.
 
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
