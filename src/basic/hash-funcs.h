@@ -102,11 +102,11 @@ extern const struct hash_ops uint64_hash_ops_value_free;
 
 /* On some archs dev_t is 32-bit, and on others 64-bit. And sometimes it's 64-bit on 32-bit archs, and sometimes 32-bit on
  * 64-bit archs. Yuck! */
-#if SIZEOF_DEV_T != 8
-void devt_hash_func(const dev_t *p, struct siphash *state);
-#else
-#define devt_hash_func uint64_hash_func
-#endif
+void devt_hash_func_fallback(const dev_t *p, struct siphash *state);
+#define devt_hash_func                                    \
+        _Generic((dev_t) 0,                               \
+                 uint64_t: uint64_hash_func,              \
+                 default: devt_hash_func_fallback)
 
 int devt_compare_func(const dev_t *a, const dev_t *b) _pure_;
 extern const struct hash_ops devt_hash_ops;
