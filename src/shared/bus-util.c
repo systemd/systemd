@@ -108,18 +108,7 @@ int bus_async_unregister_and_exit(sd_event *e, sd_bus *bus, const char *name) {
         return 0;
 }
 
-static bool idle_allowed(void) {
-        static int allowed = -1;
-
-        if (allowed >= 0)
-                return allowed;
-
-        allowed = secure_getenv_bool("SYSTEMD_EXIT_ON_IDLE");
-        if (allowed < 0 && allowed != -ENXIO)
-                log_debug_errno(allowed, "Failed to parse $SYSTEMD_EXIT_ON_IDLE, ignoring: %m");
-
-        return allowed != 0;
-}
+DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(idle_allowed, "SYSTEMD_EXIT_ON_IDLE", true);
 
 int bus_event_loop_with_idle(
                 sd_event *e,
