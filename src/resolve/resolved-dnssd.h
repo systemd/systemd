@@ -52,6 +52,10 @@ typedef struct DnssdRegisteredService {
          * client disconnects from the bus. Only set for services registered via D-Bus. */
         sd_bus_track *bus_track;
 
+        /* The Varlink connection of the client that registered the service, if the service is bound to it.
+         * The service is unregistered when the client disconnects. */
+        sd_varlink *varlink;
+
         /* Services registered via D-Bus are not removed on reload */
         ResolveConfigSource config_source;
 
@@ -74,7 +78,7 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_fr
 
 int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bool replace);
 void dnssd_registered_service_unregister(DnssdRegisteredService *service);
-int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source);
+int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source, sd_varlink *link);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
 void dnssd_registered_service_next_name(DnssdRegisteredService *s);

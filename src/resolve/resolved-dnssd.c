@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "sd-bus.h"
+#include "sd-varlink.h"
 
 #include "alloc-util.h"
 #include "conf-files.h"
@@ -78,6 +79,7 @@ DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *se
                 hashmap_remove_value(service->manager->dnssd_registered_services, service->id, service);
 
         sd_bus_track_unref(service->bus_track);
+        sd_varlink_unref(service->varlink);
 
         dnssd_registered_service_unref_rrs(service);
         dnssd_txtdata_free_all(service->txt_data_items);
@@ -472,14 +474,15 @@ int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bo
         return 0;
 }
 
-int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source) {
+int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source, sd_varlink *link) {
         Manager *m = ASSERT_PTR(ASSERT_PTR(service)->manager);
         int r;
 
         /* Unregisters the service. If the service is loaded from a .dnssd file or overrides one, it is
          * replaced with a mask, so that the service loaded from the file is not published, even on reload,
-         * until the mask is unregistered. Returns 1 if masked, 0 if simply unregistered. On success, the
-         * passed object is freed, or kept to be restored later if it is loaded from a .dnssd file. */
+         * until the mask is unregistered. If link is non-NULL, the mask is bound to it, and unregistered when
+         * the client disconnects. Returns 1 if masked, 0 if simply unregistered. On success, the passed
+         * object is freed, or kept to be restored later if it is loaded from a .dnssd file. */
 
         if (service->config_source != RESOLVE_CONFIG_SOURCE_FILE &&
             !hashmap_contains(m->dnssd_overridden_services, service->id)) {
@@ -492,6 +495,7 @@ int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfig
                 return -ENOMEM;
 
         mask->config_source = source;
+        mask->varlink = sd_varlink_ref(link);
         mask->id = strdup(service->id);
         if (!mask->id)
                 return -ENOMEM;
