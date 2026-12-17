@@ -21,4 +21,4 @@ typedef struct RemoteSource {
 RemoteSource* source_new(int fd, bool passive_fd, char *name, Writer *writer);
 RemoteSource* source_free(RemoteSource *source);
 DEFINE_TRIVIAL_CLEANUP_FUNC(RemoteSource*, source_free);
-int process_source(RemoteSource *source, JournalFileFlags file_flags);
+int process_source(RemoteSource *source);

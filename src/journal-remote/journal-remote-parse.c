@@ -55,7 +55,7 @@ RemoteSource* source_new(int fd, bool passive_fd, char *name, Writer *writer) {
         return source;
 }
 
-int process_source(RemoteSource *source, JournalFileFlags file_flags) {
+int process_source(RemoteSource *source) {
         int r;
 
         assert(source);
@@ -108,8 +108,7 @@ int process_source(RemoteSource *source, JournalFileFlags file_flags) {
         r = writer_write(source->writer,
                          &source->importer.iovw,
                          &source->importer.ts,
-                         &source->importer.boot_id,
-                         file_flags);
+                         &source->importer.boot_id);
         if (IN_SET(r, -EBADMSG, -EADDRNOTAVAIL)) {
                 log_warning_errno(r, "Entry is invalid, ignoring.");
                 r = 0;
