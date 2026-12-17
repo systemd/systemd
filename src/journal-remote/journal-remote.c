@@ -22,13 +22,15 @@
 
 #define filename_escape(s) xescape((s), "/ ")
 
-static int open_output(RemoteServer *s, Writer *w, const char *host) {
+int journal_remote_open_output(Writer *w) {
         _cleanup_free_ char *_filename = NULL;
         const char *filename;
         int r;
 
-        assert(s);
         assert(w);
+        assert(!w->journal);
+
+        RemoteServer *s = ASSERT_PTR(w->server);
 
         switch (s->split_mode) {
         case JOURNAL_WRITE_SPLIT_NONE:
@@ -38,9 +40,7 @@ static int open_output(RemoteServer *s, Writer *w, const char *host) {
         case JOURNAL_WRITE_SPLIT_HOST: {
                 _cleanup_free_ char *name = NULL;
 
-                assert(host);
-
-                name = filename_escape(host);
+                name = filename_escape(ASSERT_PTR(w->hashmap_key));
                 if (!name)
                         return log_oom();
 
@@ -129,7 +129,7 @@ int journal_remote_get_writer(RemoteServer *s, const char *host, Writer **writer
                                 return -ENOMEM;
                 }
 
-                r = open_output(s, w, host);
+                r = journal_remote_open_output(w);
                 if (r < 0)
                         return r;
 

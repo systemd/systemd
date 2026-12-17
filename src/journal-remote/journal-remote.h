@@ -38,6 +38,7 @@ int journal_remote_server_init(
                 JournalWriteSplitMode split_mode,
                 JournalFileFlags file_flags);
 
+int journal_remote_open_output(Writer *w);
 int journal_remote_get_writer(RemoteServer *s, const char *host, Writer **writer);
 
 int journal_remote_add_source(RemoteServer *s, int fd, char *name, bool own_name);
