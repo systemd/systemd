@@ -15,6 +15,7 @@ Documentation=man:systemd-logind.service(8)
 ListenStream=/run/systemd/report/io.systemd.Login
 FileDescriptorName=varlink-metrics
 SocketMode=0666
+AcceptFileDescriptors=no
 Service=systemd-logind.service
 XAttrEntryPoint=user.varlink=entrypoint
 XAttrListen=user.varlink=listen

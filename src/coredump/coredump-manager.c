@@ -421,9 +421,9 @@ static int manager_open_coredump_socket(Manager *manager) {
         assert(manager);
         assert(manager->coredump_socket < 0);
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to create AF_UNIX socket: %m");
+                return log_error_errno(fd, "Failed to create AF_UNIX socket: %m");
 
         union sockaddr_union sa;
         r = sockaddr_un_set_path(&sa.un, COREDUMP_SOCKET_PATH);

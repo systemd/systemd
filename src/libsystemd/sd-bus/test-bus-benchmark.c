@@ -12,6 +12,7 @@
 #include "alloc-util.h"
 #include "bus-internal.h"
 #include "fd-util.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -239,7 +240,8 @@ int main(int argc, char *argv[]) {
         ASSERT_OK(sd_bus_new(&b));
 
         if (type == TYPE_DIRECT) {
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+                ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0,
+                                           XSOCKET_ACCEPT_FD, pair));
 
                 ASSERT_OK(sd_bus_set_fd(b, pair[0], pair[0]));
 

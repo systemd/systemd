@@ -16,6 +16,7 @@ ListenStream=/run/systemd/io.systemd.VarlinkMonitor
 Symlinks=/run/varlink/registry/io.systemd.VarlinkMonitor
 FileDescriptorName=varlink
 SocketMode=0666
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 XAttrEntryPoint=user.varlink=entrypoint

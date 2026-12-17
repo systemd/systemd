@@ -91,13 +91,13 @@ bool use_audit(void) {
         if (dlopen_libaudit(LOG_DEBUG) < 0)
                 return (cached_use = false);
 
-        _cleanup_close_ int fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_AUDIT);
+        _cleanup_close_ int fd = xsocket(AF_NETLINK, SOCK_RAW|SOCK_NONBLOCK, NETLINK_AUDIT);
         if (fd < 0) {
-                cached_use = !ERRNO_IS_PRIVILEGE(errno) && !ERRNO_IS_NOT_SUPPORTED(errno);
+                cached_use = !ERRNO_IS_NEG_PRIVILEGE(fd) && !ERRNO_IS_NEG_NOT_SUPPORTED(fd);
                 if (cached_use)
-                        log_debug_errno(errno, "Unexpected error while creating audit socket, proceeding with its use: %m");
+                        log_debug_errno(fd, "Unexpected error while creating audit socket, proceeding with its use: %m");
                 else
-                        log_debug_errno(errno, "Won't talk to audit, because feature or privilege absent: %m");
+                        log_debug_errno(fd, "Won't talk to audit, because feature or privilege absent: %m");
         } else {
                 /* If we try and use the audit fd but get -ECONNREFUSED, it is because we are not in the
                  * initial user namespace, and the kernel does not have support for audit outside of the

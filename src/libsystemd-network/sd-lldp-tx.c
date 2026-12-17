@@ -505,9 +505,9 @@ static int lldp_tx_send_packet(sd_lldp_tx *lldp_tx, size_t packet_size, const ui
         };
         memcpy(sa.ll.sll_addr, lldp_multicast_addr + lldp_tx->mode, ETH_ALEN);
 
-        fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_RAW);
+        fd = xsocket(AF_PACKET, SOCK_RAW, IPPROTO_RAW);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         l = sendto(fd, packet, packet_size, MSG_NOSIGNAL, &sa.sa, sizeof(sa.ll));
         if (l < 0)

@@ -15,6 +15,7 @@
 #include "network-util.h"
 #include "pretty-print.h"
 #include "resolve-util.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "test-varlink-idl-util.h"
 #include "varlink-idl-util.h"
@@ -931,7 +932,7 @@ TEST(validate_method_call) {
         _cleanup_(sd_varlink_unrefp) sd_varlink *v = NULL;
         pthread_t t;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0, fd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fd));
         ASSERT_EQ(pthread_create(&t, NULL, server_thread, FD_TO_PTR(TAKE_FD(fd[1]))), 0);
         ASSERT_OK(sd_varlink_connect_fd(&v, TAKE_FD(fd[0])));
 

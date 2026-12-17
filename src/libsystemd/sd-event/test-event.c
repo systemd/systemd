@@ -27,6 +27,7 @@
 #include "random-util.h"
 #include "rm-rf.h"
 #include "signal-util.h"
+#include "socket-util.h"
 #include "stdio-util.h"
 #include "string-util.h"
 #include "tests.h"
@@ -1344,7 +1345,7 @@ TEST(io_uring_available_with_source) {
         ASSERT_OK(sd_event_new(&e));
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         _cleanup_(sd_event_source_unrefp) sd_event_source *s = NULL;
         unsigned fired = 0;
@@ -1453,7 +1454,7 @@ TEST(io_uring_future128_cancel) {
                 return;
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         union io_uring_sqe128 sqe = {};
@@ -1525,7 +1526,7 @@ TEST(io_uring_future_cancel) {
                 return;
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -1548,7 +1549,7 @@ TEST(io_uring_future_cancel_after_fork) {
                 return;
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -1609,7 +1610,7 @@ TEST(io_uring_exit_on_idle_with_inflight_sqe) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -1635,7 +1636,7 @@ TEST(io_uring_wait_fd_during_exit) {
                 return;
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -1672,7 +1673,7 @@ TEST(io_uring_exit_between_wait_and_dispatch) {
                 return;
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -1699,7 +1700,7 @@ TEST(io_uring_completes_while_waiting) {
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
         int r;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         /* The kernel also runs task work in a thread when a ring that the thread used is freed, and that
          * task work interrupts epoll_wait() too. Run the event loop in a new process, which never used the
@@ -1763,7 +1764,7 @@ TEST(io_uring_drain_on_exit_skips_ratelimit_expiry) {
         ASSERT_OK(sd_event_source_set_ratelimit_expire_callback(s, ratelimit_expired_flag));
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         char buf[1];
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;

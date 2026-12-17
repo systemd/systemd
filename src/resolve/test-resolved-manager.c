@@ -11,6 +11,7 @@
 #include "resolved-dns-server.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 #include "tests.h"
 
 /* ================ config_parse_dns_servers() ================ */
@@ -55,8 +56,7 @@ TEST(manager_recv_nothing_to_read) {
          * the event loop, which then turns the listening socket's event source off. An empty non-blocking
          * socket puts us in exactly that situation. */
 
-        fd = socket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
-        ASSERT_OK_ERRNO(fd);
+        fd = ASSERT_OK(xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0));
 
         ASSERT_OK_ZERO(manager_recv(&manager, fd, DNS_PROTOCOL_DNS, &p));
         ASSERT_NULL(p);

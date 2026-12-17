@@ -925,6 +925,13 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   calling `open()`, `openat()` or `creat()` directly. This also applies to
   tests. clang-tidy reports direct calls.
 
+- Create sockets with `xsocket()` or `xsocketpair()` instead of calling
+  `socket()` or `socketpair()` directly. They set `SOCK_CLOEXEC` on their own,
+  and `AF_UNIX` sockets created by them refuse file descriptors passed via
+  `SCM_RIGHTS`. Use `xsocket_full()` or `xsocketpair_full()` with
+  `XSOCKET_ACCEPT_FD` only if the socket needs to receive file descriptors.
+  This also applies to tests. clang-tidy reports direct calls.
+
 - It's a good idea to use `O_NONBLOCK` when opening 'foreign' regular files,
   i.e.  file system objects that are supposed to be regular files whose paths
   were specified by the user and hence might actually refer to other types of

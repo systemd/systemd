@@ -48,9 +48,9 @@ retry:
         if (fd_plus_one > 0)
                 return fd_plus_one - 1;
 
-        fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         fd_inc_sndbuf(fd, SNDBUF_SIZE);
 
@@ -402,9 +402,9 @@ _public_ int sd_journal_stream_fd_with_namespace(
         if (!path)
                 return -EINVAL;
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         r = connect_unix_path(fd, AT_FDCWD, path);
         if (r < 0)

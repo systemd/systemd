@@ -330,7 +330,7 @@ int fork_journal_remote(
         if (r < 0)
                 return log_error_errno(r, "Failed to find systemd-journal-remote binary: %m");
 
-        _cleanup_close_ int listen_fd = make_socket_fd(LOG_DEBUG, listen_address, SOCK_STREAM, SOCK_CLOEXEC);
+        _cleanup_close_ int listen_fd = make_socket_fd(LOG_DEBUG, listen_address, SOCK_STREAM);
         if (listen_fd < 0)
                 return listen_fd;
 

@@ -6,6 +6,7 @@
 #include "fd-util.h"
 #include "icmp6-test-util.h"
 #include "icmp6-util.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -22,8 +23,11 @@ struct in6_addr test_sender_address = {
 int icmp6_bind(int ifindex, bool is_router) {
         test_ifindex = ifindex;
 
-        if (!is_router && socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd) < 0)
-                return -errno;
+        if (!is_router) {
+                int r = xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd);
+                if (r < 0)
+                        return r;
+        }
 
         return test_fd[is_router];
 }

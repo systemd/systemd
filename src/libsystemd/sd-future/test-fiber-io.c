@@ -263,7 +263,7 @@ TEST(fiber_io_cancel_after_data) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
 
         CancelledRead c = { .fd = sockfd[0] };
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -304,7 +304,7 @@ TEST(fiber_io_after_exit) {
         ASSERT_OK(sd_event_new(&e));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
 
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
         ASSERT_OK(sd_fiber_new(e, "send-after-exit", send_after_exit_fiber, INT_TO_PTR(sockfd[1]), &f));
@@ -350,7 +350,7 @@ TEST(fiber_io_exit_order) {
         ASSERT_OK(sd_event_new(&e));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
 
         ExitOrder o = { .fd = sockfd[0] };
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
@@ -642,7 +642,7 @@ TEST(fiber_io_send_closed) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
         sockfd[1] = safe_close(sockfd[1]);
 
         struct sigaction sa = { .sa_handler = SIG_DFL }, old_sa;
@@ -662,7 +662,7 @@ TEST(fiber_io_recv_send) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, sockfd));
 
         SocketIOContext ctx = { .sockfd = sockfd };
 
@@ -711,7 +711,7 @@ TEST(fiber_io_recv_peek) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, sockfd));
 
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
         ASSERT_OK(sd_fiber_new(e, "socket-recv-peek", socket_recv_peek_fiber, INT_TO_PTR(sockfd[1]), &f));
@@ -744,7 +744,7 @@ TEST(fiber_io_recv_dontwait) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
 
         /* The recv fiber has the higher priority, so it suspends in sd_fiber_recv() before the send fiber
          * runs. */
@@ -771,9 +771,9 @@ static int socket_connect_fiber(void *userdata) {
         union sockaddr_union *addr = userdata;
         _cleanup_close_ int sockfd = -EBADF;
 
-        sockfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        sockfd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0);
         if (sockfd < 0)
-                return -errno;
+                return sockfd;
 
         return sd_fiber_connect(sockfd, &addr->sa, sockaddr_un_len(&addr->un));
 }
@@ -784,7 +784,7 @@ TEST(fiber_io_connect) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         /* Create listening socket with abstract namespace */
-        _cleanup_close_ int listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        _cleanup_close_ int listen_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0);
         ASSERT_OK(listen_fd);
 
         union sockaddr_union addr;
@@ -842,7 +842,7 @@ TEST(fiber_io_recvmsg_sendmsg) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, sockfd));
 
         _cleanup_(sd_future_unrefp) sd_future *fs = NULL, *fr = NULL;
         ASSERT_OK(sd_fiber_new(e, "socket-recvmsg", socket_recvmsg_fiber, INT_TO_PTR(sockfd[1]), &fr));
@@ -887,7 +887,7 @@ TEST(fiber_io_recvfrom_sendto) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, sockfd));
 
         _cleanup_(sd_future_unrefp) sd_future *fs = NULL, *fr = NULL;
         ASSERT_OK(sd_fiber_new(e, "socket-recvfrom", socket_recvfrom_fiber, INT_TO_PTR(sockfd[1]), &fr));
@@ -970,7 +970,8 @@ TEST(fiber_io_sendmsg_recvmsg_fd) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0,
+                                   XSOCKET_ACCEPT_FD1, sockfd));
 
         /* Create a test file descriptor to send */
         _cleanup_close_ int test_fd = xopenat(AT_FDCWD, "/dev/null", O_RDONLY);
@@ -993,7 +994,7 @@ TEST(fiber_io_socket_fallback) {
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
         char buf[STRLEN("fallback")] = {};
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sockfd));
 
         /* Test send/recv without fiber context */
         ASSERT_OK_EQ(sd_fiber_send(sockfd[0], "fallback", sizeof(buf), /* flags= */ 0), (ssize_t) sizeof(buf));
@@ -1017,7 +1018,7 @@ TEST(fiber_io_socket_cancel) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         _cleanup_close_pair_ int sockfd[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockfd));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, sockfd));
 
         _cleanup_(sd_future_unrefp) sd_future *f = NULL;
         ASSERT_OK(sd_fiber_new(e, "blocking-recv", blocking_recv_fiber, INT_TO_PTR(sockfd[0]), &f));
@@ -1057,7 +1058,7 @@ TEST(fiber_io_accept_basic) {
 
         /* Create listening socket with abstract namespace */
         _cleanup_close_ int listen_fd = -EBADF;
-        ASSERT_OK_ERRNO(listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        ASSERT_OK(listen_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0));
 
         union sockaddr_union addr;
         socklen_t addr_len = make_abstract_address("test-fiber-accept", &addr);
@@ -1071,7 +1072,7 @@ TEST(fiber_io_accept_basic) {
 
         /* Connect from outside fiber context */
         _cleanup_close_ int connect_fd = -EBADF;
-        ASSERT_OK(connect_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        ASSERT_OK(connect_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0));
         ASSERT_OK_ERRNO(connect(connect_fd, &addr.sa, addr_len));
 
         /* Run the event loop - accept should complete */
@@ -1107,7 +1108,7 @@ TEST(fiber_io_accept_multiple) {
 
         /* Create listening socket */
         _cleanup_close_ int listen_fd = -EBADF;
-        ASSERT_OK(listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        ASSERT_OK(listen_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0));
 
         union sockaddr_union addr;
         socklen_t addr_len = make_abstract_address("test-fiber-accept-multi", &addr);
@@ -1122,7 +1123,7 @@ TEST(fiber_io_accept_multiple) {
         /* Connect multiple times */
         int connect_fds[3] = { -EBADF, -EBADF, -EBADF };
         for (size_t i = 0; i < 3; i++) {
-                connect_fds[i] = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+                connect_fds[i] = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0);
                 ASSERT_OK(connect_fds[i]);
                 ASSERT_OK_ERRNO(connect(connect_fds[i], &addr.sa, addr_len));
         }
@@ -1164,7 +1165,7 @@ TEST(fiber_io_accept_and_read) {
 
         /* Create listening socket */
         _cleanup_close_ int listen_fd = -EBADF;
-        ASSERT_OK(listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        ASSERT_OK(listen_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0));
 
         union sockaddr_union addr;
         socklen_t addr_len = make_abstract_address("test-fiber-accept-read", &addr);
@@ -1178,7 +1179,7 @@ TEST(fiber_io_accept_and_read) {
 
         /* Connect and send data */
         _cleanup_close_ int connect_fd = -EBADF;
-        ASSERT_OK(connect_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        ASSERT_OK(connect_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0));
         ASSERT_OK_ERRNO(connect(connect_fd, &addr.sa, addr_len));
         ASSERT_OK_EQ_ERRNO(write(connect_fd, "hello", 5), 5);
 
@@ -1735,9 +1736,9 @@ static int socket_connect_blocking_fiber(void *userdata) {
         /* Use a blocking socket (no SOCK_NONBLOCK). Without io_uring, sd_fiber_connect() should
          * temporarily set it to nonblocking, handle the EINPROGRESS path with getsockopt(SO_ERROR), and
          * restore the blocking state. With io_uring, the fd stays blocking throughout. */
-        sockfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockfd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (sockfd < 0)
-                return -errno;
+                return sockfd;
 
         int r = sd_fiber_connect(sockfd, &addr->sa, sockaddr_un_len(&addr->un));
         if (r < 0)
@@ -1759,7 +1760,7 @@ TEST(fiber_io_connect_blocking) {
         ASSERT_OK(sd_event_set_exit_on_idle(e, true));
 
         /* Create listening socket */
-        _cleanup_close_ int listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        _cleanup_close_ int listen_fd = xsocket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0);
         ASSERT_OK(listen_fd);
 
         union sockaddr_union addr;
@@ -1826,7 +1827,8 @@ TEST(fiber_io_shutdown_during_work) {
         size_t bytes_transferred = 0;
 
         for (size_t i = 0; i < ELEMENTSOF(readers); i++) {
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, ctxs[i].sockfd));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0,
+                                      ctxs[i].sockfd));
                 ctxs[i].bytes_transferred = &bytes_transferred;
                 ASSERT_OK(sd_fiber_new(e, "shutdown-reader", shutdown_reader_fiber, &ctxs[i], &readers[i]));
                 ASSERT_OK(sd_fiber_new(e, "shutdown-writer", shutdown_writer_fiber, &ctxs[i], &writers[i]));

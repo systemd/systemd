@@ -108,7 +108,7 @@ static void server_handle(int fd) {
 static void *tcp_dns_server(void *p) {
         _cleanup_close_ int bindfd = -EBADF, acceptfd = -EBADF;
 
-        bindfd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        bindfd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK(setsockopt_int(bindfd, SOL_SOCKET, SO_REUSEADDR, /* value= */ true));
         ASSERT_OK_ERRNO(bind(bindfd, &server_address.sa, sockaddr_len(&server_address)));
         ASSERT_OK_ERRNO(listen(bindfd, 1));
@@ -140,7 +140,7 @@ static void *tls_dns_server(void *p) {
          * from the other end's file descriptor like an usual TCP server */
         {
                 int fd[2];
-                ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, fd));
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fd));
                 fd_server = fd[0];
                 fd_tls = fd[1];
         }
@@ -221,7 +221,7 @@ static int connect_to_server(void) {
         int r = -1;
 
         /* The server may not be up immediately, so try to connect a few times before failing */
-        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM, /* protocol= */ 0));
 
         for (int i = 0; i < 100; i++) {
                 r = connect(fd, &server_address.sa, sockaddr_len(&server_address));
@@ -430,7 +430,7 @@ TEST(dns_stream_with_tls) {
 static int connect_to_listener(const union sockaddr_union *sa) {
         _cleanup_close_ int fd = -EBADF;
 
-        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK_ERRNO(connect(fd, &sa->sa, sockaddr_len(sa)));
 
         return TAKE_FD(fd);
@@ -452,7 +452,7 @@ TEST(dns_stream_accept_batch) {
         ASSERT_OK(sd_event_new(&event));
         manager.event = event;
 
-        listen_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        listen_fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0));
         ASSERT_OK_ERRNO(bind(listen_fd, &sa.sa, salen));
         ASSERT_OK_ERRNO(listen(listen_fd, SOMAXCONN));
         ASSERT_OK_ERRNO(getsockname(listen_fd, &sa.sa, &salen));
@@ -554,7 +554,7 @@ TEST(dns_stream_accept_batch_error) {
 
         /* accept() on a socket that is not listening fails with EINVAL, i.e. with an error that is not
          * transient. It must be logged and ignored, without creating a stream. */
-        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0));
         ASSERT_OK_ERRNO(bind(fd, &sa.sa, sizeof(sa.in)));
         ASSERT_ERROR_ERRNO(accept4(fd, NULL, NULL, SOCK_CLOEXEC), EINVAL);
 
@@ -601,7 +601,7 @@ static int try_isolate_network(void) {
 
         /* Bring up the loopback interface on the newly created network namespace */
         struct ifreq req = { .ifr_ifindex = 1 };
-        socket_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        socket_fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM, /* protocol= */ 0));
         ASSERT_OK_ERRNO(ioctl(socket_fd, SIOCGIFNAME, &req));
         ASSERT_OK_ERRNO(ioctl(socket_fd, SIOCGIFFLAGS, &req));
         ASSERT_TRUE(FLAGS_SET(req.ifr_flags, IFF_LOOPBACK));

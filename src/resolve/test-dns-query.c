@@ -21,6 +21,7 @@
 #include "resolved-manager.h"
 #include "resolved-socket-graveyard.h"
 #include "set.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static char* checked_strdup(const char *str) {
@@ -247,7 +248,7 @@ TEST(dns_query_free_request_stream) {
         ASSERT_OK(sd_event_new(&event));
         manager.event = event;
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pair));
         ASSERT_OK(dns_stream_new(&manager, &stream, DNS_STREAM_STUB, DNS_PROTOCOL_DNS, pair[0],
                                  /* tfo_address= */ NULL, on_stream_packet, /* complete= */ NULL,
                                  DNS_STREAM_STUB_TIMEOUT_USEC));
