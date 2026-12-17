@@ -1888,6 +1888,7 @@ int boot_config_augment_from_loader(
                 };
         }
 
+        config->loader_entries_state = 1;
         return 0;
 }
 
@@ -2258,7 +2259,7 @@ int boot_entry_to_json(const BootConfig *c, size_t i, sd_json_variant **ret) {
                         &v,
                         SD_JSON_BUILD_PAIR_CONDITION(!!e->device_tree, "devicetree", SD_JSON_BUILD_STRING(e->device_tree)),
                         SD_JSON_BUILD_PAIR_CONDITION(!strv_isempty(e->device_tree_overlay), "devicetreeOverlay", SD_JSON_BUILD_STRV(e->device_tree_overlay)),
-                        SD_JSON_BUILD_PAIR_BOOLEAN("isReported", e->reported_by_loader),
+                        SD_JSON_BUILD_PAIR_CONDITION(c->loader_entries_state > 0, "isReported", SD_JSON_BUILD_BOOLEAN(e->reported_by_loader)),
                         SD_JSON_BUILD_PAIR_CONDITION(e->tries_left != UINT_MAX, "triesLeft", SD_JSON_BUILD_UNSIGNED(e->tries_left)),
                         SD_JSON_BUILD_PAIR_CONDITION(e->tries_done != UINT_MAX, "triesDone", SD_JSON_BUILD_UNSIGNED(e->tries_done)),
                         SD_JSON_BUILD_PAIR_CONDITION(c->default_entry >= 0, "isDefault", SD_JSON_BUILD_BOOLEAN(i == (size_t) c->default_entry)),
@@ -2319,7 +2320,7 @@ int show_boot_entries(const BootConfig *config, sd_json_format_flags_t json_form
                                         config->entries + n,
                                         /* show_as_default= */  n == (size_t) config->default_entry,
                                         /* show_as_selected= */ n == (size_t) config->selected_entry,
-                                        /* show_reported= */  true);
+                                        /* show_reported= */ config->loader_entries_state > 0);
                         if (r < 0)
                                 return r;
 
