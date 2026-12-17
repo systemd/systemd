@@ -21,19 +21,22 @@ assert_cc(sizeof(unsigned) == sizeof(uint32_t));
 
 /* On 64-bit machines we can use the default serializer for size_t and
  * friends, otherwise we need to cast this manually */
-#if __SIZEOF_SIZE_T__ == 8
-#define bus_property_get_size ((sd_bus_property_get_t) NULL)
-#else
-int bus_property_get_size(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
-#endif
+int bus_property_get_size_as_uint64(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
+int bus_property_get_long_as_int64(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
+int bus_property_get_ulong_as_uint64(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
 
-#if __SIZEOF_LONG__ == 8
-#define bus_property_get_long ((sd_bus_property_get_t) NULL)
-#define bus_property_get_ulong ((sd_bus_property_get_t) NULL)
-#else
-int bus_property_get_long(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
-int bus_property_get_ulong(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error);
-#endif
+#define bus_property_get_size                                           \
+        _Generic((size_t) 0,                                            \
+                 uint64_t: (sd_bus_property_get_t) NULL,                \
+                 default: bus_property_get_size_as_uint64)
+#define bus_property_get_long                                           \
+        _Generic((long) 0,                                              \
+                 int64_t: (sd_bus_property_get_t) NULL,                 \
+                 default: bus_property_get_long_as_int64)
+#define bus_property_get_ulong                                          \
+        _Generic((unsigned long) 0,                                     \
+                 uint64_t: (sd_bus_property_get_t) NULL,                \
+                 default: bus_property_get_ulong_as_uint64)
 
 /* uid_t and friends on Linux 32 bit. This means we can just use the
  * default serializer for 32-bit unsigned, for serializing it, and map
