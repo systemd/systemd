@@ -28,6 +28,7 @@ systemd_resolved_export_sources = files(
         'resolved-dns-trust-anchor.c',
         'resolved-dns-zone.c',
         'resolved-dnssd-bus.c',
+        'resolved-dnssd-varlink.c',
         'resolved-dnssd.c',
         'resolved-etc-hosts.c',
         'resolved-hook.c',
