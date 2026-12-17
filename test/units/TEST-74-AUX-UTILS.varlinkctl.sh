@@ -44,8 +44,39 @@ varlinkctl list-registry
 varlinkctl list-registry -j | jq .
 varlinkctl list-registry | grep io.systemd.Manager
 
+# An interface that has several providers is a directory in the registry
+mkdir /run/varlink/registry/io.systemd.test.Providers
+ln -s /run/systemd/io.systemd.Manager /run/varlink/registry/io.systemd.test.Providers/foo
+ln /run/systemd/io.systemd.Manager /run/varlink/registry/io.systemd.test.Providers/bar
+touch /run/varlink/registry/io.systemd.test.Providers/no-socket
+ln -s /run/systemd/io.systemd.Manager $'/run/varlink/registry/io.systemd.test.Providers/bad\xc2\x9bname'
+varlinkctl list-registry -j |
+    jq -e '[.[] | select(.interface == "io.systemd.test.Providers") | [.provider, .entrypoint]] ==
+           [["bar", "unix:/run/varlink/registry/io.systemd.test.Providers/bar"],
+            ["foo", "unix:/run/systemd/io.systemd.Manager"]]'
+varlinkctl list-registry -j | jq -e 'any(.[]; .interface == "io.systemd.Manager" and .provider == null)'
+varlinkctl info /run/varlink/registry/io.systemd.test.Providers/foo
+varlinkctl info /run/varlink/registry/io.systemd.test.Providers/bar
+rm -r /run/varlink/registry/io.systemd.test.Providers
+
+if systemctl is-active --quiet systemd-storage-fs.socket; then
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.StorageProvider" and .provider == "fs")'
+    varlinkctl info /run/varlink/registry/io.systemd.StorageProvider/fs
+fi
+
 if command -v userdbctl >/dev/null; then
     systemctl start systemd-userdbd
+    # The userdb services are linked into the registry, named after the service name to pass in the call.
+    # Not every service knows the user, but none may refuse the call with BadService.
+    for service in io.systemd.Multiplexer io.systemd.NameServiceSwitch io.systemd.DropIn io.systemd.DynamicUser; do
+        varlinkctl list-registry -j |
+            jq -e --arg s "$service" 'any(.[]; .interface == "io.systemd.UserDatabase" and .provider == $s)'
+        varlinkctl call --graceful=io.systemd.UserDatabase.NoRecordFound \
+            "/run/varlink/registry/io.systemd.UserDatabase/$service" \
+            io.systemd.UserDatabase.GetUserRecord "{ \"userName\" : \"testuser\", \"service\" : \"$service\" }"
+    done
+    varlinkctl call /run/varlink/registry/io.systemd.UserDatabase/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call -q /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }'
     varlinkctl call -j /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord '{ "userName" : "testuser", "service" : "io.systemd.Multiplexer" }' | jq .
