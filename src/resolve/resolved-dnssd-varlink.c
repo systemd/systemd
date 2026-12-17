@@ -436,6 +436,36 @@ int vl_method_unregister_dnssd_service(sd_varlink *link, sd_json_variant *parame
         return sd_varlink_reply(link, /* parameters= */ NULL);
 }
 
+int vl_method_revert_dnssd_services(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
+        static const sd_json_dispatch_field dispatch_table[] = {
+                VARLINK_DISPATCH_POLKIT_FIELD,
+                {}
+        };
+        int r;
+
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, /* userdata= */ NULL);
+        if (r != 0)
+                return r;
+
+        r = varlink_verify_polkit_async(
+                        link,
+                        m->bus,
+                        "org.freedesktop.resolve1.revert-services",
+                        /* details= */ NULL,
+                        &m->polkit_registry);
+        if (r <= 0)
+                return r;
+
+        r = dnssd_revert(m);
+        if (r < 0)
+                return r;
+
+        log_info("Varlink client reverted DNS-SD services.");
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
 void dnssd_varlink_disconnect(Manager *m, sd_varlink *link) {
         assert(m);
         assert(link);
