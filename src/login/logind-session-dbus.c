@@ -439,6 +439,7 @@ static int method_release_control(sd_bus_message *message, void *userdata, sd_bu
                 return sd_bus_error_set(error, BUS_ERROR_NOT_IN_CONTROL, "You are not in control of this session");
 
         session_drop_controller(s);
+        session_elect_display_again(s);
 
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
@@ -467,6 +468,7 @@ static int method_set_type(sd_bus_message *message, void *userdata, sd_bus_error
                 return sd_bus_error_set(error, BUS_ERROR_NOT_IN_CONTROL, "You must be in control of this session to set type");
 
         session_set_type(s, type);
+        session_elect_display_again(s);
 
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
@@ -517,6 +519,7 @@ static int method_set_class(sd_bus_message *message, void *userdata, sd_bus_erro
                 return sd_bus_error_set(error, SD_BUS_ERROR_ACCESS_DENIED, "Only owner of session may change its class");
 
         session_set_class(s, class);
+        session_elect_display_again(s);
 
         s->upgrade_message = sd_bus_message_ref(message);
 
