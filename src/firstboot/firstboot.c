@@ -1696,9 +1696,10 @@ static int write_addon(void) {
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No settings specified, refusing to write an empty addon.");
 
         /* The credentials are subject to the same limit at boot, hence refuse what would be dropped there */
-        uint64_t total = 0;
-        FOREACH_ARRAY(k, creds.credentials, creds.n_credentials)
-                total += k->size;
+        uint64_t total;
+        r = machine_credential_context_total_size(&creds, &total);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine total size of credentials: %m");
         if (total > CREDENTIALS_TOTAL_SIZE_MAX)
                 return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "Credentials are %s in total, which exceeds the limit of %s.",
                                        FORMAT_BYTES(total), FORMAT_BYTES(CREDENTIALS_TOTAL_SIZE_MAX));
