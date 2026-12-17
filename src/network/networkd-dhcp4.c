@@ -1840,8 +1840,15 @@ int dhcp4_start_full(Link *link, bool set_ipv6_connectivity) {
         if (!link_has_carrier(link))
                 return 0;
 
-        if (sd_dhcp_client_is_running(link->dhcp_client) > 0)
+        if (sd_dhcp_client_is_running(link->dhcp_client) > 0) {
+                /* The client may be already bound, but the address and routes of the lease may not be
+                 * configured, e.g. when link_reconfigure_impl() dropped the pending requests but kept
+                 * the client. Request them again. */
+                if (link->dhcp_lease && sd_dhcp_client_get_lease(link->dhcp_client, /* ret= */ NULL) >= 0)
+                        return dhcp4_request_address_and_routes(link, /* announce= */ false);
+
                 return 0;
+        }
 
         r = sd_dhcp_client_start(link->dhcp_client);
         if (r < 0)
