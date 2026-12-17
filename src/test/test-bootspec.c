@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "sd-json.h"
+
 #include "bootspec.h"
 #include "fileio.h"
 #include "path-util.h"
 #include "rm-rf.h"
+#include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 
@@ -206,6 +210,55 @@ TEST_RET(bootspec_boot_config_find_entry) {
         ASSERT_STREQ(entry->id, "a-10.conf");
 
         return 0;
+}
+
+static void check_is_reported(const BootConfig *config, const char *id, int expected) {
+        for (size_t i = 0; i < config->n_entries; i++) {
+                if (!streq_ptr(config->entries[i].id, id))
+                        continue;
+
+                _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+                ASSERT_OK(boot_entry_to_json(config, i, &v));
+
+                sd_json_variant *w = sd_json_variant_by_key(v, "isReported");
+                if (expected < 0)
+                        ASSERT_NULL(w);
+                else {
+                        ASSERT_NOT_NULL(w);
+                        ASSERT_TRUE(sd_json_variant_is_boolean(w));
+                        ASSERT_EQ(sd_json_variant_boolean(w), expected > 0);
+                }
+                return;
+        }
+
+        assert_not_reached();
+}
+
+TEST(boot_entry_is_reported) {
+        _cleanup_(rm_rf_physical_and_freep) char *d = NULL;
+        _cleanup_(boot_config_free) BootConfig config = BOOT_CONFIG_NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/bootspec-testXXXXXX", &d));
+
+        FOREACH_STRING(fname, "a.conf", "b.conf") {
+                _cleanup_free_ char *j = ASSERT_NOT_NULL(path_join(d, "/loader/entries/", fname));
+
+                ASSERT_OK(write_string_file(j, "title X\n", WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+        }
+
+        ASSERT_OK(boot_config_load(&config, d, /* xbootldr_path= */ NULL));
+        ASSERT_EQ(config.n_entries, 2U);
+
+        /* As long as we don't know what the boot loader reported, the field must not be there */
+        check_is_reported(&config, "a.conf", /* expected= */ -1);
+        check_is_reported(&config, "b.conf", /* expected= */ -1);
+
+        ASSERT_OK(boot_config_augment_from_loader(&config, STRV_MAKE("a.conf", "auto-reboot"), /* auto_only= */ false));
+        ASSERT_EQ(config.n_entries, 3U);
+
+        check_is_reported(&config, "a.conf", /* expected= */ true);
+        check_is_reported(&config, "b.conf", /* expected= */ false);
+        check_is_reported(&config, "auto-reboot", /* expected= */ true);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
