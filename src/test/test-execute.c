@@ -32,6 +32,7 @@
 #include "seccomp-util.h"
 #include "service.h"
 #include "signal-util.h"
+#include "socket-util.h"
 #include "stat-util.h"
 #include "static-destruct.h"
 #include "strv.h"
@@ -373,10 +374,52 @@ static void test_exec_cpuaffinity(Manager *m) {
         test(m, "exec-cpuaffinity3.service", 0, CLD_EXITED);
 }
 
+_noreturn_
+static void credential_server(int listener) {
+        for (;;) {
+                _cleanup_close_ int fd = -EBADF;
+                union sockaddr_union peer = {};
+                socklen_t peerlen = sizeof(peer);
+                const char *peer_name, *credential_id;
+
+                ASSERT_OK(fd = accept4(listener, &peer.sa, &peerlen, SOCK_CLOEXEC));
+
+                ASSERT_GT(peerlen, offsetof(struct sockaddr_un, sun_path) + 1);
+                ASSERT_EQ(peer.un.sun_path[0], 0);
+                peer_name = strndupa_safe(peer.un.sun_path + 1, peerlen - offsetof(struct sockaddr_un, sun_path) - 1);
+                credential_id = ASSERT_PTR(strrchr(peer_name, '/')) + 1;
+
+                if (streq(credential_id, "test-execute.seqpacket-credential"))
+                        ASSERT_OK_EQ_ERRNO(send(fd, "foo", STRLEN("foo"), MSG_NOSIGNAL), (ssize_t) STRLEN("foo"));
+                else
+                        fd = safe_close(fd);
+        }
+}
+
 static void test_exec_credentials(Manager *m) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef server = PIDREF_NULL;
+        _cleanup_close_ int listener = -EBADF;
+        union sockaddr_union sa;
+        int r;
+
         test(m, "exec-set-credential.service", 0, CLD_EXITED);
         test(m, "exec-load-credential.service", 0, CLD_EXITED);
         test(m, "exec-credentials-dir-specifier.service", 0, CLD_EXITED);
+
+        ASSERT_OK(listener = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0));
+        ASSERT_OK(r = sockaddr_un_set_path(&sa.un, "/tmp/test-exec-load-credential.sock"));
+        ASSERT_OK_ERRNO(bind(listener, &sa.sa, r));
+        ASSERT_OK_ERRNO(listen(listener, SOMAXCONN_DELUXE));
+
+        r = ASSERT_OK(pidref_safe_fork("(credential-server)", FORK_DEATHSIG_SIGKILL|FORK_LOG, &server));
+        if (r == 0)
+                credential_server(listener);
+
+        test(m, "exec-load-credential-seqpacket.service", 0, CLD_EXITED);
+        test(m, "exec-load-credential-seqpacket-missing.service", EXIT_CREDENTIALS, CLD_EXITED);
+        test(m, "exec-load-credential-seqpacket-fallback.service", 0, CLD_EXITED);
+
+        (void) unlink("/tmp/test-exec-load-credential.sock");
 }
 
 static void test_exec_workingdirectory(Manager *m) {
