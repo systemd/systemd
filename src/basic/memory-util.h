@@ -24,6 +24,26 @@ static inline void* memcpy_safe(void *dst, const void *src, size_t n) {
         return memcpy(dst, src, n);
 }
 
+/* Like memcpy_safe(), but also appends a NUL byte after the copied data.
+ *
+ * IMPORTANT: the target buffer must be (at least) one byte LONGER than the specified length n, i.e. it must
+ * have room for n+1 bytes, so that the trailing NUL byte fits in!
+ *
+ * Note that unlike mempcpy_typesafe() the length n is counted in bytes, not elements, and a single NUL byte
+ * is appended, regardless of the type dst points to. Hence, use this only for byte buffers (i.e. char,
+ * uint8_t, void, …).
+ *
+ * Returns dst, as pointer of the same type as dst. */
+static inline void* memcpy_suffix0_internal(void *dst, const void *src, size_t n) {
+        assert(dst);
+        memcpy_safe(dst, src, n);
+        ((uint8_t*) dst)[n] = 0;
+        return dst;
+}
+
+#define memcpy_suffix0(dst, src, n)                                     \
+        ((typeof(&*(dst))) memcpy_suffix0_internal((dst), (src), (n)))
+
 /* Normal mempcpy() requires src to be nonnull. We do nothing if n is 0. */
 static inline void* mempcpy_safe(void *dst, const void *src, size_t n) {
         if (n == 0)

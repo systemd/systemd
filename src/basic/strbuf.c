@@ -150,9 +150,8 @@ ssize_t strbuf_add_string_full(struct strbuf *str, const char *s, size_t len) {
         if (!GREEDY_REALLOC(str->buf, str->len + len + 1))
                 return -ENOMEM;
         off = str->len;
-        memcpy(str->buf + off, s, len);
-        str->len += len;
-        str->buf[str->len++] = '\0';
+        memcpy_suffix0(str->buf + off, s, len);
+        str->len += len + 1;
 
         /* new node */
         _cleanup_free_ struct strbuf_node *node_child = NULL;

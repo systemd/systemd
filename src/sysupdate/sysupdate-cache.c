@@ -64,7 +64,7 @@ int web_cache_add_item(
         };
 
         /* Just to be extra paranoid, let's NUL terminate the downloaded buffer */
-        *mempcpy_typesafe(item->data, data, size) = 0;
+        memcpy_suffix0(item->data, data, size);
 
         web_cache_item_free(hashmap_remove(*web_cache, url));
 

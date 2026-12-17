@@ -56,8 +56,7 @@ void* memdup_suffix0(const void *p, size_t l); /* We can't use _alloc_() here, s
                 void *_q_;                      \
                 size_t _l_ = l;                 \
                 _q_ = alloca_safe(_l_ + 1);     \
-                ((uint8_t*) _q_)[_l_] = 0;      \
-                memcpy_safe(_q_, p, _l_);       \
+                memcpy_suffix0(_q_, p, _l_);    \
         })
 
 static inline void unsetp(void *p) {

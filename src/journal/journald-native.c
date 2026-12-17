@@ -92,9 +92,7 @@ static void manager_process_entry_meta(
                    startswith(p, "OBJECT_PID=") &&
                    allow_object_pid(ucred)) {
                 char buf[DECIMAL_STR_MAX(pid_t)];
-                memcpy(buf, p + STRLEN("OBJECT_PID="),
-                       l - STRLEN("OBJECT_PID="));
-                buf[l-STRLEN("OBJECT_PID=")] = '\0';
+                memcpy_suffix0(buf, p + STRLEN("OBJECT_PID="), l - STRLEN("OBJECT_PID="));
 
                 (void) parse_pid(buf, object_pid);
         }
