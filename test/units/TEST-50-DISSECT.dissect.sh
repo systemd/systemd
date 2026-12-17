@@ -1454,6 +1454,8 @@ EOF
     systemd-confext merge
     echo "MARKER_CONFEXT_MUTABLE" >"$mutable_marker"
     systemctl start systemd-sysupdate-notify-sysext.socket
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.SysUpdate.Notify" and .provider == "io.systemd.sysext")'
     varlinkctl call /run/systemd/sysupdate/notify/io.systemd.sysext io.systemd.SysUpdate.Notify.OnCompletedUpdate '{}'
     grep -F "MARKER_CONFEXT_MUTABLE" "$mutable_marker" >/dev/null
     trap - RETURN ERR

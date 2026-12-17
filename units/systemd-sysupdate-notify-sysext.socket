@@ -18,6 +18,7 @@ ConditionCapability=CAP_SYS_ADMIN
 [Socket]
 ListenStream=/run/systemd/sysupdate/notify/io.systemd.sysext
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.SysUpdate.Notify/io.systemd.sysext
 SocketMode=0644
 Accept=yes
 MaxConnectionsPerSource=16
