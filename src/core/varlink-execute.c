@@ -1046,6 +1046,7 @@ struct TransientExecContextParameters {
         const char *group;
         char **supplementary_groups;
         char **log_extra_fields;
+        char **read_write_paths;
         bool io_uring_filter_set;
         bool io_uring_filter_allow_list;
         char **io_uring_filter;
@@ -1126,6 +1127,7 @@ TransientExecContextParameters* transient_exec_context_parameters_free(Transient
         strv_free(p->environment);
         strv_free(p->supplementary_groups);
         strv_free(p->log_extra_fields);
+        strv_free(p->read_write_paths);
         strv_free(p->io_uring_filter);
         transient_set_credential_array_free(p->set_credentials, p->n_set_credentials);
         transient_set_credential_array_free(p->set_credentials_encrypted, p->n_set_credentials_encrypted);
@@ -1372,6 +1374,15 @@ static int apply_exec_log_extra_fields(Unit *u, ExecContext *c, TransientExecCon
         }
 
         return 0;
+}
+
+static int apply_exec_read_write_paths(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
+        assert(p);
+
+        if (!p->read_write_paths)
+                return 0;
+
+        return exec_context_apply_namespace_paths(u, c, "ReadWritePaths", p->read_write_paths, UNIT_RUNTIME|UNIT_PRIVATE);
 }
 
 static int apply_exec_nice(Unit *u, ExecContext *c, TransientExecContextParameters *p) {
@@ -1687,6 +1698,7 @@ static const TransientExecProperty exec_properties[] = {
         EXEC_PROPERTY_SETTABLE     ("Nice",                   nice,                      SD_JSON_VARIANT_INTEGER),
         EXEC_PROPERTY_ENUM         ("ProtectSystem",          protect_system, dispatch_protect_system),
         EXEC_PROPERTY_ENUM         ("ProtectHome",            protect_home,   dispatch_protect_home),
+        EXEC_PROPERTY_STRV         ("ReadWritePaths",         read_write_paths),
         EXEC_PROPERTY_ENUM         ("PrivateTmp",             private_tmp,    dispatch_private_tmp),
         EXEC_PROPERTY_YES_NO_STRING("PrivateNetwork",         private_network),
         EXEC_PROPERTY_STRING       ("NetworkNamespacePath",   network_namespace_path),

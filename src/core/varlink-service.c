@@ -210,6 +210,8 @@ struct TransientServiceParameters {
         TransientExecCommandItem *exec_commands[_SERVICE_EXEC_COMMAND_MAX];
         size_t n_exec_commands[_SERVICE_EXEC_COMMAND_MAX];
         int remain_after_exit;
+        bool timeout_start_usec_set;
+        usec_t timeout_start_usec;
         /* Indices of stdio fds attached to the method call (SCM_RIGHTS), UINT_MAX if unset. Resolved into
          * the owned fds below by transient_service_resolve_stdio_fds(). */
         unsigned stdin_fd_index;
@@ -229,6 +231,7 @@ static void transient_exec_command_item_done(TransientExecCommandItem *i) {
 
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_service_type, ServiceType, service_type_from_string);
 static DEFINE_VARLINK_APPLY_ENUM(service_type, ServiceType, service_type_to_string);
+static DEFINE_VARLINK_DISPATCH_SETTABLE(timeout_start_usec, TransientServiceParameters, sd_json_dispatch_uint64);
 
 TransientServiceParameters* transient_service_parameters_free(TransientServiceParameters *p) {
         if (!p)
@@ -315,6 +318,7 @@ int transient_service_dispatch(
                 { "ExecStop",                     SD_JSON_VARIANT_ARRAY,         dispatch_transient_exec_command, 0,                                                       SD_JSON_NULLABLE  },
                 { "ExecStopPost",                 SD_JSON_VARIANT_ARRAY,         dispatch_transient_exec_command, 0,                                                       SD_JSON_NULLABLE  },
                 { "RemainAfterExit",              SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate,       offsetof(TransientServiceParameters, remain_after_exit), SD_JSON_NULLABLE  },
+                { "TimeoutStartUSec",             _SD_JSON_VARIANT_TYPE_INVALID, varlink_dispatch_settable_timeout_start_usec, 0,                                          SD_JSON_NULLABLE  },
                 { "StandardInputFileDescriptor",  _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,           offsetof(TransientServiceParameters, stdin_fd_index),    SD_JSON_NULLABLE  },
                 { "StandardOutputFileDescriptor", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,           offsetof(TransientServiceParameters, stdout_fd_index),   SD_JSON_NULLABLE  },
                 { "StandardErrorFileDescriptor",  _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint,           offsetof(TransientServiceParameters, stderr_fd_index),   SD_JSON_NULLABLE  },
@@ -442,6 +446,13 @@ int transient_service_apply_properties(Service *s, TransientServiceParameters *s
 
         varlink_apply_tristate_bool(u, "RemainAfterExit", &s->remain_after_exit, sp->remain_after_exit,
                                    UNIT_RUNTIME|UNIT_PRIVATE);
+
+        if (sp->timeout_start_usec_set) {
+                /* As in unit files, 0 disables the timeout, which is also how the setting is read back. */
+                varlink_apply_usec_per_msec(u, "TimeoutStartSec", &s->timeout_start_usec,
+                                            sp->timeout_start_usec ?: USEC_INFINITY, UNIT_RUNTIME|UNIT_PRIVATE);
+                s->start_timeout_defined = true;
+        }
 
         for (ServiceExecCommand cmd = 0; cmd < _SERVICE_EXEC_COMMAND_MAX; cmd++) {
                 const char *name = service_exec_command_to_string(cmd);
