@@ -4,15 +4,21 @@
 #include "sd-varlink.h"
 
 #include "alloc-util.h"
+#include "bus-polkit.h"
+#include "dns-domain.h"
 #include "dns-rr.h"
 #include "hashmap.h"
 #include "json-util.h"
 #include "list.h"
+#include "log.h"
+#include "path-util.h"
+#include "resolve-util.h"
 #include "resolved-conf.h"
 #include "resolved-dnssd.h"
 #include "resolved-dnssd-varlink.h"
 #include "resolved-manager.h"
 #include "string-table.h"
+#include "strv.h"
 
 static const char* const resolve_config_source_table[_RESOLVE_CONFIG_SOURCE_MAX] = {
         [RESOLVE_CONFIG_SOURCE_FILE]     = "file",
@@ -171,4 +177,280 @@ int vl_method_list_dnssd_services(sd_varlink *link, sd_json_variant *parameters,
         }
 
         return 0;
+}
+
+static int json_dispatch_dnssd_txt_item(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        DnssdTxtData *txt_data = ASSERT_PTR(userdata);
+        struct {
+                const char *key;
+                sd_json_variant *data;
+        } p = {};
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "key",  SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string,  voffsetof(p, key),  SD_JSON_MANDATORY },
+                { "data", SD_JSON_VARIANT_STRING, sd_json_dispatch_variant_noref, voffsetof(p, data), SD_JSON_NULLABLE  },
+                {}
+        };
+        int r;
+
+        r = sd_json_dispatch(variant, dispatch_table, flags, &p);
+        if (r < 0)
+                return r;
+
+        /* A null value makes the key a boolean attribute, an empty one makes it a key with an empty value. */
+        _cleanup_free_ void *data = NULL;
+        size_t size = 0;
+        bool has_value = p.data && !sd_json_variant_is_null(p.data);
+        if (has_value) {
+                r = sd_json_variant_unbase64(p.data, &data, &size);
+                if (r < 0)
+                        return json_log(p.data, flags, r, "Invalid Base64 data for TXT key '%s'.", p.key);
+        }
+
+        r = dnssd_txt_data_add_item(txt_data, p.key, has_value ? (data ?: "") : NULL, size);
+        if (r == -EINVAL)
+                return json_log(variant, flags, r, "TXT key '%s' is invalid.", p.key);
+        if (r == -EEXIST)
+                return json_log(variant, flags, r, "Duplicate TXT key '%s'.", p.key);
+        if (r == -E2BIG)
+                return json_log(variant, flags, r, "TXT item for key '%s' is too long (maximum is %i bytes).",
+                                p.key, DNS_CHARACTER_STRING_MAX);
+        if (r == -EMSGSIZE)
+                return json_log(variant, flags, r, "TXT record is too large (maximum is %u bytes).", DNSSD_TXT_SIZE_MAX);
+        if (r < 0)
+                return json_log_oom(variant, flags);
+
+        return 0;
+}
+
+static int json_dispatch_dnssd_txt_record(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        DnssdRegisteredService *service = ASSERT_PTR(userdata);
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "items", SD_JSON_VARIANT_ARRAY, sd_json_dispatch_variant_noref, 0, SD_JSON_NULLABLE },
+                {}
+        };
+        int r;
+
+        sd_json_variant *array = NULL;
+        r = sd_json_dispatch(variant, dispatch_table, flags, &array);
+        if (r < 0)
+                return r;
+
+        _cleanup_(dnssd_txtdata_freep) DnssdTxtData *txt_data = new0(DnssdTxtData, 1);
+        if (!txt_data)
+                return json_log_oom(variant, flags);
+
+        sd_json_variant *i;
+        JSON_VARIANT_ARRAY_FOREACH(i, array) {
+                r = json_dispatch_dnssd_txt_item(name, i, flags, txt_data);
+                if (r < 0)
+                        return r;
+        }
+
+        /* A record without items consists of a single empty string (RFC 6763 section 6.1). */
+        if (!txt_data->txts) {
+                r = dns_txt_item_new_empty(&txt_data->txts);
+                if (r < 0)
+                        return json_log_oom(variant, flags);
+        }
+
+        LIST_APPEND(items, service->txt_data_items, TAKE_PTR(txt_data));
+        return 0;
+}
+
+static int json_dispatch_dnssd_txt(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        DnssdRegisteredService *service = ASSERT_PTR(userdata);
+        int r;
+
+        if (sd_json_variant_is_null(variant))
+                return 0;
+
+        if (sd_json_variant_elements(variant) > dnssd_txt_records_max())
+                return json_log(variant, flags, SYNTHETIC_ERRNO(E2BIG),
+                                "Too many TXT records (maximum is %u).", dnssd_txt_records_max());
+
+        sd_json_variant *i;
+        JSON_VARIANT_ARRAY_FOREACH(i, variant) {
+                r = json_dispatch_dnssd_txt_record(name, i, flags, service);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+static int json_dispatch_dnssd_service_context(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        DnssdRegisteredService *service = *ASSERT_PTR((DnssdRegisteredService**) userdata);
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "name",     SD_JSON_VARIANT_STRING,   sd_json_dispatch_string, offsetof(DnssdRegisteredService, name_template), SD_JSON_MANDATORY                     },
+                { "type",     SD_JSON_VARIANT_STRING,   sd_json_dispatch_string, offsetof(DnssdRegisteredService, type),          SD_JSON_MANDATORY                     },
+                { "subtypes", SD_JSON_VARIANT_ARRAY,    sd_json_dispatch_strv,   offsetof(DnssdRegisteredService, subtypes),      SD_JSON_NULLABLE                      },
+                { "port",     SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint16, offsetof(DnssdRegisteredService, port),          SD_JSON_MANDATORY                     },
+                { "priority", SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint16, offsetof(DnssdRegisteredService, priority),      SD_JSON_NULLABLE|SD_JSON_NULL_TO_ZERO },
+                { "weight",   SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint16, offsetof(DnssdRegisteredService, weight),        SD_JSON_NULLABLE|SD_JSON_NULL_TO_ZERO },
+                { "txt",      SD_JSON_VARIANT_ARRAY,    json_dispatch_dnssd_txt, 0,                                               SD_JSON_NULLABLE                      },
+                {}
+        };
+        int r;
+
+        assert(service);
+
+        r = sd_json_dispatch(variant, dispatch_table, flags, service);
+        if (r < 0)
+                return r;
+
+        if (!dnssd_srv_type_is_valid_full(service->type, /* strict= */ true))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "DNS-SD service type '%s' is invalid.", service->type);
+
+        STRV_FOREACH(subtype, service->subtypes) {
+                if (!dns_subtype_name_is_valid(*subtype))
+                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "DNS-SD service subtype '%s' is invalid.", *subtype);
+
+                if (strv_contains_case(subtype + 1, *subtype))
+                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Duplicate DNS-SD service subtype '%s'.", *subtype);
+        }
+
+        /* Port 0 is used only by placeholder SRV records (RFC 6763 section 8). */
+        if (service->port == 0)
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "DNS-SD service port must not be zero.");
+
+        return 0;
+}
+
+int vl_method_register_dnssd_service(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
+        int r;
+
+        if (m->mdns_support != RESOLVE_SUPPORT_YES)
+                return sd_varlink_error(link, "io.systemd.Resolve.MulticastDNSDisabled", /* parameters= */ NULL);
+
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService *service = new0(DnssdRegisteredService, 1);
+        if (!service)
+                return -ENOMEM;
+
+        struct {
+                const char *id;
+                DnssdRegisteredService *service;
+                int bind_to_connection;
+        } p = {
+                .service = service,
+                .bind_to_connection = -1,
+        };
+        static const sd_json_dispatch_field dispatch_table[] = {
+                VARLINK_DISPATCH_POLKIT_FIELD,
+                { "id",               SD_JSON_VARIANT_STRING,  sd_json_dispatch_const_string,       voffsetof(p, id),                 SD_JSON_MANDATORY },
+                { "context",          SD_JSON_VARIANT_OBJECT,  json_dispatch_dnssd_service_context, voffsetof(p, service),            SD_JSON_MANDATORY },
+                { "bindToConnection", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate,           voffsetof(p, bind_to_connection), SD_JSON_NULLABLE  },
+                {}
+        };
+
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, &p);
+        if (r != 0)
+                return r;
+
+        if (!filename_part_is_valid(p.id))
+                return sd_varlink_error_invalid_parameter_name(link, "id");
+
+        /* The instance name template may contain invalid specifiers, or may be too long when rendered. */
+        r = dnssd_render_instance_name(m, service, /* ret= */ NULL);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to render instance name of DNS-SD service '%s': %m", p.id);
+                return sd_varlink_error_invalid_parameter_name(link, "context");
+        }
+
+        r = varlink_verify_polkit_async(
+                        link,
+                        m->bus,
+                        "org.freedesktop.resolve1.register-service",
+                        /* details= */ NULL,
+                        &m->polkit_registry);
+        if (r <= 0)
+                return r;
+
+        service->id = strdup(p.id);
+        if (!service->id)
+                return -ENOMEM;
+
+        service->config_source = RESOLVE_CONFIG_SOURCE_VARLINK;
+        if (p.bind_to_connection != 0)
+                service->varlink = sd_varlink_ref(link);
+
+        r = dnssd_registered_service_add(m, service, /* replace= */ true);
+        if (r == -E2BIG)
+                return sd_varlink_error(link, "io.systemd.Resolve.TooManyDNSSDServices", /* parameters= */ NULL);
+        if (r < 0)
+                return r;
+
+        TAKE_PTR(service);
+
+        manager_refresh_rrs(m);
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
+int vl_method_unregister_dnssd_service(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
+        struct {
+                const char *id;
+                int bind_to_connection;
+        } p = {
+                .bind_to_connection = -1,
+        };
+        static const sd_json_dispatch_field dispatch_table[] = {
+                VARLINK_DISPATCH_POLKIT_FIELD,
+                { "id",               SD_JSON_VARIANT_STRING,  sd_json_dispatch_const_string, voffsetof(p, id),                 SD_JSON_MANDATORY },
+                { "bindToConnection", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate,     voffsetof(p, bind_to_connection), SD_JSON_NULLABLE  },
+                {}
+        };
+        int r;
+
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, &p);
+        if (r != 0)
+                return r;
+
+        DnssdRegisteredService *s = hashmap_get(m->dnssd_registered_services, p.id);
+        if (!s || dnssd_registered_service_is_mask(s))
+                return sd_varlink_error(link, "io.systemd.Resolve.NoSuchDNSSDService", /* parameters= */ NULL);
+
+        /* The client that registered the service may unregister it via the same connection without
+         * authentication. */
+        if (s->varlink != link) {
+                r = varlink_verify_polkit_async(
+                                link,
+                                m->bus,
+                                "org.freedesktop.resolve1.unregister-service",
+                                /* details= */ NULL,
+                                &m->polkit_registry);
+                if (r <= 0)
+                        return r;
+        }
+
+        r = dnssd_registered_service_mask(s, RESOLVE_CONFIG_SOURCE_VARLINK, p.bind_to_connection != 0 ? link : NULL);
+        if (r < 0)
+                return r;
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
+
+void dnssd_varlink_disconnect(Manager *m, sd_varlink *link) {
+        assert(m);
+        assert(link);
+
+        /* Unregisters the services and masks bound to the connection. Unregistering a service may restore
+         * another one, hence look up the next one from the beginning each time. */
+
+        for (;;) {
+                DnssdRegisteredService *s, *found = NULL;
+
+                HASHMAP_FOREACH(s, m->dnssd_registered_services)
+                        if (s->varlink == link) {
+                                found = s;
+                                break;
+                        }
+
+                if (!found)
+                        return;
+
+                log_debug("Varlink client of DNS-SD service '%s' vanished, unregistering.", found->id);
+                dnssd_registered_service_unregister(found);
+        }
 }
