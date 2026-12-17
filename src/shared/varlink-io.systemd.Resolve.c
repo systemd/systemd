@@ -368,7 +368,7 @@ static SD_VARLINK_DEFINE_METHOD_FULL(
                 SD_VARLINK_DEFINE_INPUT(id, SD_VARLINK_STRING, 0),
                 SD_VARLINK_FIELD_COMMENT("The configuration of the service."),
                 SD_VARLINK_DEFINE_INPUT_BY_TYPE(context, DNSSDServiceContext, 0),
-                SD_VARLINK_FIELD_COMMENT("If true or null, the service is unregistered when the connection is closed. If false, the service stays registered until it is unregistered or systemd-resolved is stopped."),
+                SD_VARLINK_FIELD_COMMENT("If true or null, the service is unregistered when the connection is closed. If false, the service stays registered until it is unregistered, the services are reverted, or systemd-resolved is stopped."),
                 SD_VARLINK_DEFINE_INPUT(bindToConnection, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
                 VARLINK_DEFINE_POLKIT_INPUT);
 
@@ -377,8 +377,13 @@ static SD_VARLINK_DEFINE_METHOD_FULL(
                 SD_VARLINK_EXPERIMENTAL,
                 SD_VARLINK_FIELD_COMMENT("The identifier of the service."),
                 SD_VARLINK_DEFINE_INPUT(id, SD_VARLINK_STRING, 0),
-                SD_VARLINK_FIELD_COMMENT("If true or null, the service configured in a .dnssd file with the same identifier, if any, is published again when the connection is closed. If false, it is not published until systemd-resolved is restarted."),
+                SD_VARLINK_FIELD_COMMENT("If true or null, the service configured in a .dnssd file with the same identifier, if any, is published again when the connection is closed. If false, it is not published until the services are reverted or systemd-resolved is restarted."),
                 SD_VARLINK_DEFINE_INPUT(bindToConnection, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                VARLINK_DEFINE_POLKIT_INPUT);
+
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                RevertServices,
+                SD_VARLINK_EXPERIMENTAL,
                 VARLINK_DEFINE_POLKIT_INPUT);
 
 static SD_VARLINK_DEFINE_METHOD_FULL(
@@ -446,6 +451,8 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_method_RegisterService,
                 SD_VARLINK_SYMBOL_COMMENT("Unregisters a DNS-SD service. If the service is configured in a .dnssd file, or replaces such a service, the service configured in the file is not published either, even when the configuration is reloaded, for as long as specified by bindToConnection."),
                 &vl_method_UnregisterService,
+                SD_VARLINK_SYMBOL_COMMENT("Drops all DNS-SD services registered at runtime, via this interface or the D-Bus API, and publishes the services configured in .dnssd files, including the ones unregistered at runtime."),
+                &vl_method_RevertServices,
                 SD_VARLINK_SYMBOL_COMMENT("Lists the DNS-SD services registered on this host, i.e. the ones configured in .dnssd files or registered at runtime. To discover services on the network, use BrowseServices()."),
                 &vl_method_ListServices,
                 SD_VARLINK_SYMBOL_COMMENT("The type of protocol."),
