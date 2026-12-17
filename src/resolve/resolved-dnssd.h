@@ -85,6 +85,7 @@ void dnssd_registered_service_next_name(DnssdRegisteredService *s);
 unsigned dnssd_services_max(void);
 int dnssd_load(Manager *manager);
 int dnssd_reload(Manager *m);
+int dnssd_revert(Manager *m);
 unsigned dnssd_txt_records_max(void);
 int dnssd_txt_data_add_item(DnssdTxtData *txt_data, const char *key, const void *data, size_t size);
 int dnssd_update_rrs(DnssdRegisteredService *s);
