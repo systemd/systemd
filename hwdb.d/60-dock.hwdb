@@ -13,6 +13,14 @@
 # Lenovo
 #########################################
 
+# ThinkPad Pro Dock (40A1)
+usb:v17EFp1012:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Ultra Dock (40A2)
+usb:v17EFp1010:*
+ ID_TAG_DOCKED=1
+
 # ThinkPad USB-C Dock (40A9)
 usb:v17EFp3060:*
  ID_TAG_DOCKED=1
