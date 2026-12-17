@@ -37,7 +37,7 @@ int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_
 
         /* Mask the service loaded from the .dnssd file with the same ID, if any, so that it is not published
          * again on reload. */
-        r = dnssd_registered_service_mask(s, RESOLVE_CONFIG_SOURCE_DBUS);
+        r = dnssd_registered_service_mask(s, RESOLVE_CONFIG_SOURCE_DBUS, /* link= */ NULL);
         if (r < 0)
                 return r;
 
