@@ -57,14 +57,23 @@ int mac_selinux_setup(bool *loaded_policy) {
                 mac_selinux_retest();
 
                 /* Transition to the new context */
-                _cleanup_freecon_ char *label = NULL;
+                _cleanup_freecon_ char *label = NULL, *current = NULL;
+                int q = 0;
                 r = mac_selinux_get_create_label_from_exe(SYSTEMD_BINARY_PATH, &label);
                 if (r < 0) {
                         log_open();
                         log_warning_errno(r, "Failed to compute init label, ignoring: %m");
+                } else if ((q = RET_NERRNO(sym_getcon_raw(&current))) >= 0 && streq_ptr(current, label)) {
+                        /* With the userspace_initial_context policy capability the kernel may already have
+                         * moved us into the init label when the policy was loaded. Don't attempt a no-op
+                         * setcon() then; policies usually don't permit a self dynamic transition. */
+                        log_open();
+                        log_debug("Already running in init label '%s'.", label);
                 } else {
                         r = RET_NERRNO(sym_setcon_raw(label));
                         log_open();
+                        if (q < 0)
+                                log_debug_errno(q, "Failed to get current SELinux context, ignoring: %m");
                         if (r < 0)
                                 log_warning_errno(r, "Failed to transition into init label '%s', ignoring: %m", label);
                         else
