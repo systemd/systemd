@@ -29,7 +29,9 @@ typedef struct Manager {
         sd_device_monitor *device_monitor;
         sd_device_monitor *device_vcsa_monitor;
         sd_device_monitor *device_button_monitor;
+        sd_device_monitor *device_dock_monitor;
         sd_device_monitor *device_uaccess_monitor;
+        bool has_dock_device;
 
         char **device_trigger_args;
 
@@ -169,6 +171,7 @@ bool drm_connector_is_external(const char *sysname);
 bool drm_connector_is_active(const char *status, const char *enabled);
 
 bool manager_is_lid_closed(Manager *m);
+bool manager_has_docking_station(Manager *m);
 bool manager_is_docked(Manager *m);
 bool manager_is_on_external_power(void);
 bool manager_all_buttons_ignored(Manager *m);
