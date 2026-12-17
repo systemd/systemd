@@ -17,6 +17,7 @@ Conflicts=shutdown.target
 [Socket]
 ListenStream=/run/systemd/report/io.systemd.NetworkStatistics
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Metrics/io.systemd.NetworkStatistics
 SocketMode=0666
 Accept=yes
 MaxConnectionsPerSource=16

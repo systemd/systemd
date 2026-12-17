@@ -18,6 +18,7 @@ ConditionSecurity=cvm
 [Socket]
 ListenStream=/run/systemd/report.sign/tsm
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Report.Signer/tsm
 SocketMode=0644
 Accept=yes
 MaxConnectionsPerSource=16
