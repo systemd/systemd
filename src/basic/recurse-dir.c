@@ -62,10 +62,11 @@ static bool ignore_dirent(const struct dirent *de, RecurseDirFlags flags) {
                 dot_or_dot_dot(de->d_name);
 }
 
-int readdir_all(int dir_fd, RecurseDirFlags flags, DirectoryEntries **ret) {
+int readdir_all_full(int dir_fd, RecurseDirFlags flags, size_t n_entries_max, DirectoryEntries **ret) {
         _cleanup_free_ DirectoryEntries *de = NULL;
         _cleanup_close_ int reopened_fd = -EBADF;
         DirectoryEntries *nde;
+        size_t n_read = 0;
         int r;
 
         assert(dir_fd >= 0 || (dir_fd == AT_FDCWD && FLAGS_SET(flags, RECURSE_DIR_REOPEN)));
@@ -97,6 +98,7 @@ int readdir_all(int dir_fd, RecurseDirFlags flags, DirectoryEntries **ret) {
 
         de->buffer_size = 0;
         for (;;) {
+                struct dirent *p;
                 size_t bs;
                 ssize_t n;
 
@@ -105,13 +107,25 @@ int readdir_all(int dir_fd, RecurseDirFlags flags, DirectoryEntries **ret) {
                 bs = MIN(MALLOC_SIZEOF_SAFE(de) - offsetof(DirectoryEntries, buffer), (size_t) SSIZE_MAX);
                 assert(bs > de->buffer_size);
 
-                n = getdents64(dir_fd, (struct dirent*) ((uint8_t*) de->buffer + de->buffer_size), bs - de->buffer_size);
+                p = (struct dirent*) ((uint8_t*) de->buffer + de->buffer_size);
+                n = getdents64(dir_fd, p, bs - de->buffer_size);
                 if (n < 0)
                         return -errno;
                 if (n == 0)
                         break;
 
-                msan_unpoison((uint8_t*) de->buffer + de->buffer_size, n);
+                msan_unpoison(p, n);
+
+                /* If requested, bound the resources we use: refuse once more than the specified number of
+                 * entries have been read. Note that this counts entries before they are filtered (except for
+                 * "." and ".."), since that's what determines our memory usage. */
+                if (n_entries_max != SIZE_MAX) {
+                        struct dirent *e;
+
+                        FOREACH_DIRENT_IN_BUFFER(e, p, n)
+                                if (!dot_or_dot_dot(e->d_name) && ++n_read > n_entries_max)
+                                        return -E2BIG;
+                }
 
                 de->buffer_size += n;
 
