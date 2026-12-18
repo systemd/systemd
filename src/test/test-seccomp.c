@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/personality.h>
+#include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
@@ -639,7 +640,7 @@ TEST(memory_deny_write_execute_mmap) {
                 ASSERT_TRUE(p != MAP_FAILED);
                 munmap_safe(p, page_size());
 
-                ASSERT_OK(seccomp_memory_deny_write_execute());
+                ASSERT_OK(seccomp_memory_deny_write_execute(/* shmat_only= */ false));
 
                 p = mmap(NULL, page_size(), PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
 #if defined(__x86_64__) || defined(__i386__) || defined(__powerpc64__) || defined(__arm__) || defined(__aarch64__) || defined(__loongarch_lp64)
@@ -662,7 +663,7 @@ TEST(memory_deny_write_execute_mmap) {
         }
 }
 
-TEST(memory_deny_write_execute_shmat) {
+static void run_memory_deny_write_execute_shmat_test(bool shmat_only, bool use_mdwe) {
         uint32_t arch;
         int r, shmid;
 
@@ -674,7 +675,8 @@ TEST(memory_deny_write_execute_shmat) {
                 log_debug("arch %s: SCMP_SYS(shmdt) = %d", seccomp_arch_to_string(arch), SCMP_SYS(shmdt));
         }
 
-        CHECK_SECCOMP(/* skip_container= */ false);
+        if (!is_seccomp_available())
+                return (void) log_tests_skipped("Seccomp not available");
 
 #if HAVE_VALGRIND_VALGRIND_H
         if (RUNNING_ON_VALGRIND)
@@ -685,11 +687,13 @@ TEST(memory_deny_write_execute_shmat) {
         return;
 #endif
 
-        shmid = ASSERT_OK_ERRNO(shmget(IPC_PRIVATE, page_size(), 0));
+        shmid = ASSERT_OK_ERRNO(shmget(IPC_PRIVATE, page_size(), 0700));
 
         r = ASSERT_OK(pidref_safe_fork("(memory-deny-write-execute)", FORK_LOG|FORK_WAIT, /* ret= */ NULL));
         if (r == 0) {
                 void *p;
+
+                ASSERT_OK_ZERO_ERRNO(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
 
                 p = shmat(shmid, NULL, 0);
                 if (p == MAP_FAILED) {
@@ -702,7 +706,26 @@ TEST(memory_deny_write_execute_shmat) {
                 ASSERT_TRUE(p != MAP_FAILED);
                 ASSERT_OK_ZERO_ERRNO(shmdt(p));
 
-                ASSERT_OK(seccomp_memory_deny_write_execute());
+                p = shmat(shmid, NULL, SHM_RDONLY|SHM_EXEC);
+                ASSERT_TRUE(p != MAP_FAILED);
+                ASSERT_OK_ZERO_ERRNO(shmdt(p));
+
+                if (use_mdwe) {
+                        int mdwe = prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0);
+                        if (mdwe < 0 && errno == EINVAL) {
+                                log_tests_skipped("PR_SET_MDWE not supported");
+                                _exit(EXIT_SUCCESS);
+                        }
+                        ASSERT_OK_ZERO_ERRNO(mdwe);
+                }
+
+                ASSERT_OK(seccomp_memory_deny_write_execute(shmat_only));
+
+                if (shmat_only && !use_mdwe) {
+                        p = mmap(NULL, page_size(), PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+                        ASSERT_TRUE(p != MAP_FAILED);
+                        munmap_safe(p, page_size());
+                }
 
                 p = shmat(shmid, NULL, SHM_EXEC);
                 log_debug_errno(p == MAP_FAILED ? errno : 0, "shmat(SHM_EXEC): %m");
@@ -715,6 +738,15 @@ TEST(memory_deny_write_execute_shmat) {
                 if (p != MAP_FAILED)
                         ASSERT_OK_ZERO_ERRNO(shmdt(p));
 
+                p = shmat(shmid, NULL, SHM_RDONLY|SHM_EXEC);
+                log_debug_errno(p == MAP_FAILED ? errno : 0, "shmat(SHM_RDONLY|SHM_EXEC): %m");
+#if defined(__x86_64__) || defined(__arm__) || defined(__aarch64__) || defined(__loongarch_lp64)
+                ASSERT_PTR_EQ(p, MAP_FAILED);
+                ASSERT_EQ(errno, EPERM);
+#endif
+                if (p != MAP_FAILED)
+                        ASSERT_OK_ZERO_ERRNO(shmdt(p));
+
                 p = shmat(shmid, NULL, 0);
                 log_debug_errno(p == MAP_FAILED ? errno : 0, "shmat(0): %m");
                 ASSERT_TRUE(p != MAP_FAILED);
@@ -722,6 +754,14 @@ TEST(memory_deny_write_execute_shmat) {
 
                 _exit(EXIT_SUCCESS);
         }
+
+        ASSERT_OK_ZERO_ERRNO(shmctl(shmid, IPC_RMID, NULL));
+}
+
+TEST(memory_deny_write_execute_shmat) {
+        run_memory_deny_write_execute_shmat_test(/* shmat_only= */ false, /* use_mdwe= */ false);
+        run_memory_deny_write_execute_shmat_test(/* shmat_only= */ true, /* use_mdwe= */ false);
+        run_memory_deny_write_execute_shmat_test(/* shmat_only= */ true, /* use_mdwe= */ true);
 }
 
 TEST(restrict_ptrace) {
