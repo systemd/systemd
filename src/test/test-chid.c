@@ -77,6 +77,76 @@ TEST(chid) {
                 ASSERT_EQ_EFI_GUID(&chids[i], &actual_chids[i]);
 }
 
+TEST(chid_processor_and_edid) {
+        static const char16_t *const glymur_fields[_CHID_SMBIOS_FIELDS_MAX] = {
+                [CHID_SMBIOS_MANUFACTURER]           = u"HP",
+                [CHID_SMBIOS_FAMILY]                 = u"103C_5336AN HP EliteBook",
+                [CHID_SMBIOS_PRODUCT_NAME]           = u"HP EliteBook X G2q 14 inch Notebook Next Gen AI PC",
+                [CHID_SMBIOS_PRODUCT_SKU]            = u"1234567#ABA",
+                [CHID_SMBIOS_BASEBOARD_MANUFACTURER] = u"HP",
+                [CHID_SMBIOS_BASEBOARD_PRODUCT]      = u"8E91",
+                [CHID_SMBIOS_PROCESSOR_PART_NUMBER]  = u"46E",
+                [CHID_EDID_PANEL]                    = u"LGD07d2",
+        };
+        static const char16_t *const kalambo_fields[_CHID_SMBIOS_FIELDS_MAX] = {
+                [CHID_SMBIOS_MANUFACTURER]           = u"HP",
+                [CHID_SMBIOS_FAMILY]                 = u"103C_5336AN HP EliteBook",
+                [CHID_SMBIOS_PRODUCT_NAME]           = u"HP EliteBook X G2q 14 inch Notebook Next Gen AI PC",
+                [CHID_SMBIOS_PRODUCT_SKU]            = u"1234567#ABA",
+                [CHID_SMBIOS_BASEBOARD_MANUFACTURER] = u"HP",
+                [CHID_SMBIOS_BASEBOARD_PRODUCT]      = u"8E91",
+                [CHID_SMBIOS_PROCESSOR_PART_NUMBER]  = u"47A",
+                [CHID_EDID_PANEL]                    = u"AUO9db9",
+        };
+        static const EFI_GUID expected_glymur_ext[] = {
+                {0x5ce6d34d, 0x2de2, 0x5128, {0x8e, 0xad, 0xc4, 0x69, 0x04, 0xca, 0x37, 0xaa}}, /* ext0 */
+                {0x4972c5ee, 0xa499, 0x5605, {0x83, 0x23, 0xee, 0xf0, 0x33, 0xe2, 0xb3, 0x43}}, /* ext1 */
+                {0xd988d261, 0xd18d, 0x54dc, {0xb1, 0x32, 0xcd, 0x67, 0x4b, 0x61, 0xeb, 0xd3}}, /* ext2 */
+                {0x33628d33, 0x7620, 0x5dd3, {0x97, 0xa1, 0xf8, 0x77, 0x10, 0x4e, 0x91, 0x3e}}, /* ext3 */
+                {0x959eba8b, 0xd887, 0x5a1d, {0xac, 0x1e, 0xbe, 0xf8, 0xcd, 0x1c, 0x4d, 0xc1}}, /* ext4 */
+                {0x92ed0124, 0x01d0, 0x5384, {0x8e, 0x29, 0x74, 0x8f, 0x7c, 0x30, 0x41, 0xd9}}, /* ext5 */
+                {0xf5be8ea8, 0x6eb8, 0x5016, {0x91, 0xed, 0x62, 0xe0, 0xad, 0xa4, 0xbe, 0x7e}}, /* ext6 */
+                {0x90b453ee, 0xc4e6, 0x5669, {0xa5, 0x03, 0x5c, 0xab, 0x7d, 0xbc, 0xf7, 0x3e}}, /* ext7 */
+        };
+        static const EFI_GUID expected_kalambo_ext[] = {
+                {0xae9ede4a, 0x6f09, 0x5da5, {0xaf, 0x26, 0xf8, 0xd7, 0x02, 0x9d, 0x13, 0x0f}}, /* ext0 */
+                {0x38de2df7, 0x847d, 0x5db4, {0x9e, 0x36, 0xd1, 0x7b, 0x05, 0x2a, 0x8a, 0x29}}, /* ext1 */
+                {0x0c505c21, 0x5c47, 0x50e9, {0xb2, 0xe9, 0x16, 0xfd, 0x7a, 0xb3, 0x82, 0x0f}}, /* ext2 */
+                {0x33a0db56, 0x5437, 0x5c26, {0x8b, 0x76, 0x55, 0x31, 0xf8, 0xcb, 0x57, 0xf9}}, /* ext3 */
+                {0xb04ae4ce, 0x1ee6, 0x548f, {0xb0, 0x13, 0x99, 0x34, 0xb8, 0xcc, 0x9f, 0x7c}}, /* ext4 */
+                {0xbba233eb, 0xc887, 0x5630, {0x94, 0xe5, 0x8b, 0xb1, 0xd5, 0xb9, 0x24, 0x88}}, /* ext5 */
+                {0x2d4aeaee, 0xc5f8, 0x54ae, {0xb6, 0x68, 0xb1, 0x67, 0xe1, 0xf8, 0xfc, 0x73}}, /* ext6 */
+                {0xdb135e19, 0xc96b, 0x5d46, {0xbd, 0xa7, 0x9b, 0xa3, 0x69, 0x9a, 0xac, 0xb0}}, /* ext7 */
+        };
+        static const EFI_GUID zero_guid = {};
+
+        EFI_GUID glymur_chids[CHID_TYPES_MAX], kalambo_chids[CHID_TYPES_MAX];
+        chid_calculate(glymur_fields, glymur_chids);
+        chid_calculate(kalambo_fields, kalambo_chids);
+
+        /* Standard SMBIOS Type 1/2 CHIDs collide across both SoC variants. */
+        for (size_t i = 0; i < EXTRA_CHID_BASE; i++)
+                ASSERT_EQ_EFI_GUID(&glymur_chids[i], &kalambo_chids[i]);
+
+        assert_cc(ELEMENTSOF(expected_glymur_ext) == CHID_TYPES_MAX - EXTRA_CHID_BASE);
+        for (size_t i = 0; i < ELEMENTSOF(expected_glymur_ext); i++) {
+                ASSERT_EQ_EFI_GUID(&glymur_chids[EXTRA_CHID_BASE + i], &expected_glymur_ext[i]);
+                ASSERT_EQ_EFI_GUID(&kalambo_chids[EXTRA_CHID_BASE + i], &expected_kalambo_ext[i]);
+        }
+
+        /* Without EDID, processor-only ext5..ext7 are still computed while ext0..ext4 are empty. */
+        const char16_t *headless_fields[_CHID_SMBIOS_FIELDS_MAX];
+        memcpy(headless_fields, glymur_fields, sizeof(headless_fields));
+        headless_fields[CHID_EDID_PANEL] = NULL;
+
+        EFI_GUID headless_chids[CHID_TYPES_MAX];
+        chid_calculate(headless_fields, headless_chids);
+        for (size_t i = 0; i < 5; i++)
+                ASSERT_EQ_EFI_GUID(&headless_chids[EXTRA_CHID_BASE + i], &zero_guid);
+        for (size_t i = 5; i < ELEMENTSOF(expected_glymur_ext); i++)
+                ASSERT_EQ_EFI_GUID(&headless_chids[EXTRA_CHID_BASE + i], &expected_glymur_ext[i]);
+}
+
 static int intro(void) {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
         return EXIT_SUCCESS;

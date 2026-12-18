@@ -64,6 +64,7 @@ static const char *const chid_smbios_friendly[_CHID_SMBIOS_FIELDS_MAX] = {
         [CHID_SMBIOS_BIOS_MAJOR]             = "bios-major",
         [CHID_SMBIOS_BIOS_MINOR]             = "bios-minor",
         [CHID_SMBIOS_ENCLOSURE_TYPE]         = "enclosure-type",
+        [CHID_SMBIOS_PROCESSOR_PART_NUMBER]  = "processor-part-number",
         [CHID_EDID_PANEL]                    = "edid-panel",
 };
 
@@ -79,6 +80,7 @@ static const char chid_smbios_fields_char[_CHID_SMBIOS_FIELDS_MAX] = {
         [CHID_SMBIOS_BIOS_MAJOR]             = 'R',
         [CHID_SMBIOS_BIOS_MINOR]             = 'r',
         [CHID_SMBIOS_ENCLOSURE_TYPE]         = 'e',
+        [CHID_SMBIOS_PROCESSOR_PART_NUMBER]  = 'C',
         [CHID_EDID_PANEL]                    = 'E',
 };
 
@@ -252,6 +254,90 @@ static int smbios_fields_acquire(char16_t *fields[static _CHID_SMBIOS_FIELDS_MAX
         return 0;
 }
 
+static int smbios_processor_part_number_acquire(char16_t **ret_part_number) {
+        static const char dmi_type4_path[] = "/sys/firmware/dmi/entries/4-0/raw";
+        _cleanup_free_ char *buf = NULL;
+        size_t size;
+        int r;
+
+        assert(ret_part_number);
+
+        r = read_full_virtual_file(dmi_type4_path, &buf, &size);
+        if (r == -ENOENT) {
+                log_debug_errno(r, "SMBIOS Type 4 entry not found, skipping processor CHID extensions: %m");
+                goto nope;
+        }
+        if (ERRNO_IS_NEG_PRIVILEGE(r)) {
+                log_notice("No permission to read %s, skipping processor CHID extensions.", dmi_type4_path);
+                goto nope;
+        }
+        if (r < 0)
+                return log_error_errno(r, "Failed to read %s: %m", dmi_type4_path);
+
+        if (size < 4) {
+                log_debug("SMBIOS Type 4 entry too short (%zu bytes), skipping processor CHID extensions.", size);
+                goto nope;
+        }
+
+        uint8_t type = (uint8_t) buf[0];
+        uint8_t header_length = (uint8_t) buf[1];
+        if (type != 4 || header_length < 4 || size < header_length) {
+                log_debug("Malformed SMBIOS Type 4 entry (type=%u, length=%u, size=%zu), skipping processor CHID extensions.",
+                          type, header_length, size);
+                goto nope;
+        }
+
+        /* Part Number (offset 0x22) was introduced in SMBIOS 2.3. */
+        if (header_length <= 0x22) {
+                log_debug("SMBIOS Type 4 entry lacks Part Number field (length=%u), skipping processor CHID extensions.",
+                          header_length);
+                goto nope;
+        }
+
+        uint8_t nr = (uint8_t) buf[0x22];
+        if (nr == 0) {
+                log_debug("SMBIOS Type 4 Part Number is not set, skipping processor CHID extensions.");
+                goto nope;
+        }
+
+        const char *p = buf + header_length, *limit = buf + size;
+        for (size_t index = 1; index <= nr && p < limit; index++) {
+                const char *e = memchr(p, 0, limit - p);
+                if (!e || e == p) /* Double NUL byte terminates the string table. */
+                        break;
+
+                if (index == nr) {
+                        /* Strip leading/trailing spaces and leading zeroes to match firmware CHID hashing. */
+                        while (p < e && *p == ' ')
+                                p++;
+                        while (p < e && *p == '0')
+                                p++;
+                        while (e > p && e[-1] == ' ')
+                                e--;
+
+                        if (p == e) {
+                                log_debug("SMBIOS Type 4 Part Number is empty, skipping processor CHID extensions.");
+                                goto nope;
+                        }
+
+                        char16_t *u = utf8_to_utf16(p, e - p);
+                        if (!u)
+                                return log_oom();
+
+                        *ret_part_number = u;
+                        return 1;
+                }
+
+                p = e + 1;
+        }
+
+        log_debug("SMBIOS Type 4 Part Number string index %u out of range, skipping processor CHID extensions.", nr);
+
+nope:
+        *ret_part_number = NULL;
+        return 0;
+}
+
 static int edid_parse(sd_device *drm_dev, char16_t **ret_panel) {
         const char *edid_content;
         size_t edid_size;
@@ -356,6 +442,10 @@ int verb_chid(int argc, char *argv[], uintptr_t _data, void *userdata) {
 
         _cleanup_(smbios_fields_free) char16_t* smbios_fields[_CHID_SMBIOS_FIELDS_MAX] = {};
         r = smbios_fields_acquire(smbios_fields);
+        if (r < 0)
+                return r;
+
+        r = smbios_processor_part_number_acquire(&smbios_fields[CHID_SMBIOS_PROCESSOR_PART_NUMBER]);
         if (r < 0)
                 return r;
 

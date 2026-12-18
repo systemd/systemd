@@ -75,6 +75,12 @@ static void smbios_info_populate(SmbiosInfo *ret_info) {
         ret_info->smbios_fields[CHID_SMBIOS_BASEBOARD_PRODUCT] = smbios_to_hashable_string(raw.baseboard_product);
         ret_info->smbios_fields[CHID_SMBIOS_BASEBOARD_MANUFACTURER] = smbios_to_hashable_string(raw.baseboard_manufacturer);
 
+        if (raw.processor_part_number) {
+                _cleanup_free_ char16_t *p = smbios_to_hashable_string(raw.processor_part_number);
+                if (p && *p != 0)
+                        ret_info->smbios_fields[CHID_SMBIOS_PROCESSOR_PART_NUMBER] = TAKE_PTR(p);
+        }
+
         edid_get_discovered_panel_id(&ret_info->smbios_fields[CHID_EDID_PANEL]);
 }
 
@@ -106,8 +112,12 @@ EFI_STATUS chid_match(const void *hwid_buffer, size_t hwid_length, uint32_t matc
         const Device *devices = ASSERT_PTR(hwid_buffer);
 
         EFI_GUID chids[CHID_TYPES_MAX] = {};
-        static const size_t priority[] = { EXTRA_CHID_BASE + 2, EXTRA_CHID_BASE + 1, EXTRA_CHID_BASE + 0,
-                                           3, 6, 8, 10, 4, 5, 7, 9, 11 }; /* From most to least specific. */
+        static const size_t priority[] = {
+                EXTRA_CHID_BASE + 4, EXTRA_CHID_BASE + 3,                      /* Processor + EDID */
+                EXTRA_CHID_BASE + 6, EXTRA_CHID_BASE + 5, EXTRA_CHID_BASE + 7, /* Processor */
+                EXTRA_CHID_BASE + 2, EXTRA_CHID_BASE + 1, EXTRA_CHID_BASE + 0, /* EDID */
+                3, 6, 8, 10, 4, 5, 7, 9, 11,                                   /* Standard SMBIOS */
+        }; /* From most to least specific. */
 
         status = populate_board_chids(chids);
         if (EFI_STATUS_IS_ERROR(status))
