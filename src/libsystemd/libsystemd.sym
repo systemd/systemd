@@ -1139,3 +1139,8 @@ global:
         sd_varlink_server_set_idle_timeout;
         sd_varlink_server_set_read_timeout;
 } LIBSYSTEMD_262;
+
+LIBSYSTEMD_264 {
+global:
+        sd_journal_get_boottime_usec;
+} LIBSYSTEMD_263;
