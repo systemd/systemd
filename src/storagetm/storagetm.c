@@ -8,32 +8,35 @@
 #include "sd-json.h"
 #include "sd-netlink.h"
 
-#include "af-list.h"
 #include "alloc-util.h"
 #include "blockdev-list.h"
 #include "blockdev-util.h"
 #include "build.h"
+#include "creds-util.h"
 #include "daemon-util.h"
 #include "device-private.h"
 #include "device-util.h"
+#include "dlopen-note.h"
 #include "fd-util.h"
-#include "fileio.h"
 #include "fs-util.h"
-#include "glyph-util.h"
 #include "hashmap.h"
-#include "id128-util.h"
 #include "local-addresses.h"
 #include "lock-util.h"
 #include "main-func.h"
 #include "mountpoint-util.h"
-#include "os-util.h"
+#include "parse-util.h"
 #include "path-util.h"
 #include "plymouth-util.h"
-#include "random-util.h"
-#include "recurse-dir.h"
+#include "proc-cmdline.h"
 #include "siphash24.h"
 #include "socket-util.h"
 #include "stat-util.h"
+#include "storagetm.h"
+#include "storagetm-http.h"
+#include "storagetm-nvme.h"
+#include "storagetm-nvme-tls.h"
+#include "storagetm-pin.h"
+#include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
@@ -41,22 +44,62 @@
 #include "udev-util.h"
 #include "verbs.h"
 
+static const char* const nvme_mode_table[_NVME_MODE_MAX] = {
+        [NVME_NO]       = "no",
+        [NVME_YES]      = "yes",
+        [NVME_INSECURE] = "insecure",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING_WITH_BOOLEAN(nvme_mode, NvmeMode, NVME_YES);
+
+static const char* const http_mode_table[_HTTP_MODE_MAX] = {
+        [HTTP_NO]       = "no",
+        [HTTP_YES]      = "yes",
+        [HTTP_INSECURE] = "insecure",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING_WITH_BOOLEAN(http_mode, HttpMode, HTTP_YES);
+
 static char **arg_devices = NULL;
 static char *arg_nqn = NULL;
 static int arg_all = 0;
+static HttpMode arg_http = HTTP_YES;
+static uint16_t arg_http_port = 0; /* 0 → default port of the mode */
+static NvmeMode arg_nvme = NVME_YES;
 
 STATIC_DESTRUCTOR_REGISTER(arg_devices, strv_freep);
 STATIC_DESTRUCTOR_REGISTER(arg_nqn, freep);
 
 COMMAND(
         "systemd-storagetm\0",
-        "Expose a block device or regular file as NVMe-TCP volume.",
+        "Expose a block device or regular file as NVMe-TCP volume and via HTTPS.",
         .argspec =
                 "DEVICE…\0"
                 "--all\0"
                 "--list-devices\0",
         .man_page = "systemd-storagetm(8)",
 );
+
+static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
+        assert(key);
+
+        if (proc_cmdline_key_streq(key, "systemd.storagetm.http")) {
+                HttpMode m = value ? http_mode_from_string(value) : HTTP_YES;
+                if (m < 0)
+                        log_warning_errno(m, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
+                else
+                        arg_http = m;
+
+        } else if (proc_cmdline_key_streq(key, "systemd.storagetm.nvme")) {
+                NvmeMode m = value ? nvme_mode_from_string(value) : NVME_YES;
+                if (m < 0)
+                        log_warning_errno(m, "Failed to parse %s= kernel command line argument, ignoring: %s", key, value);
+                else
+                        arg_nvme = m;
+        }
+
+        return 0;
+}
 
 static int parse_argv(int argc, char *argv[]) {
         assert(argc >= 0);
@@ -86,6 +129,27 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION('a', "all", NULL, "Expose all devices"):
                         arg_all++;
+                        break;
+
+                OPTION_LONG("http", "BOOL|insecure",
+                            "Expose devices read-only via HTTPS (default), or unencrypted HTTP"):
+                        arg_http = http_mode_from_string(opts.arg);
+                        if (arg_http < 0)
+                                return log_error_errno(arg_http, "Failed to parse --http= argument: %s", opts.arg);
+                        break;
+
+                OPTION_LONG("http-port", "PORT",
+                            "Select TCP port for HTTP(S) (default: 443, or 80 if insecure)"):
+                        r = parse_ip_port(opts.arg, &arg_http_port);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse --http-port= argument: %s", opts.arg);
+                        break;
+
+                OPTION_LONG("nvme", "BOOL|insecure",
+                            "Expose devices via NVMe-TCP with TLS (default), or unencrypted NVMe-TCP"):
+                        arg_nvme = nvme_mode_from_string(opts.arg);
+                        if (arg_nvme < 0)
+                                return log_error_errno(arg_nvme, "Failed to parse --nvme= argument: %s", opts.arg);
                         break;
 
                 OPTION_LONG("list-devices", NULL,
@@ -118,6 +182,15 @@ static int parse_argv(int argc, char *argv[]) {
                         return log_oom();
         }
 
+        if (arg_http_port != 0 && arg_http == HTTP_NO)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "--http-port= specified, but HTTP is not enabled, refusing.");
+
+        if (arg_http_port == 0)
+                arg_http_port = http_mode_default_port(arg_http);
+
+        if (arg_nvme == NVME_NO && arg_http == HTTP_NO)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Neither NVMe-TCP nor HTTP enabled, refusing.");
+
         if (!arg_nqn) {
                 sd_id128_t id;
 
@@ -133,242 +206,41 @@ static int parse_argv(int argc, char *argv[]) {
         return 1;
 }
 
-typedef struct NvmeSubsystem {
-        char *name;
-        struct stat device_stat;
-        int device_fd;
-        int nvme_all_subsystems_fd; /* The /sys/kernel/config/nvmet/subsystems/ dir, that contains all subsystems */
-        int nvme_our_subsystem_fd;  /* Our private subsystem dir below it. */
-        char *device;
-} NvmeSubsystem;
-
-static NvmeSubsystem* nvme_subsystem_free(NvmeSubsystem *s) {
-        if (!s)
+static ExposedDevice* exposed_device_destroy(ExposedDevice *d) {
+        if (!d)
                 return NULL;
 
-        free(s->name);
-        safe_close(s->nvme_all_subsystems_fd);
-        safe_close(s->nvme_our_subsystem_fd);
-        safe_close(s->device_fd);
-        free(s->device);
+        /* Remove the NVMe subsystem first, as it references the device fd */
+        nvme_subsystem_done(d);
+        http_device_done(d);
 
-        return mfree(s);
+        safe_close(d->device_fd);
+        free(d->device);
+
+        return mfree(d);
 }
 
-static int nvme_subsystem_unlink(NvmeSubsystem *s) {
-        int r;
+DEFINE_TRIVIAL_CLEANUP_FUNC(ExposedDevice*, exposed_device_destroy);
 
-        assert(s);
+static int context_open_flags(Context *c) {
+        assert(c);
 
-        if (s->nvme_our_subsystem_fd >= 0) {
-                _cleanup_close_ int namespaces_fd = -EBADF;
-
-                namespaces_fd = xopenat(s->nvme_our_subsystem_fd, "namespaces", O_DIRECTORY|O_RDONLY);
-                if (namespaces_fd < 0)
-                        log_warning_errno(namespaces_fd, "Failed to open 'namespaces' directory of subsystem '%s': %m", s->name);
-                else {
-                        _cleanup_free_ DirectoryEntries *de = NULL;
-
-                        r = readdir_all(namespaces_fd, RECURSE_DIR_SORT|RECURSE_DIR_IGNORE_DOT, &de);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to read 'namespaces' dir of subsystem '%s', ignoring: %m", s->name);
-                        else {
-                                FOREACH_ARRAY(ee, de->entries, de->n_entries) {
-                                        _cleanup_free_ char *enable_fn = NULL;
-                                        const struct dirent *e = *ee;
-
-                                        enable_fn = path_join(e->d_name, "enable");
-                                        if (!enable_fn)
-                                                return log_oom();
-
-                                        r = write_string_file_at(namespaces_fd, enable_fn, "0", WRITE_STRING_FILE_DISABLE_BUFFER);
-                                        if (r < 0)
-                                                log_warning_errno(r, "Failed to disable namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, s->name);
-
-                                        if (unlinkat(namespaces_fd, e->d_name, AT_REMOVEDIR) < 0 && errno != ENOENT)
-                                                log_warning_errno(errno, "Failed to remove namespace '%s' of NVME subsystem '%s', ignoring: %m", e->d_name, s->name);
-                                }
-                        }
-                }
-
-                s->nvme_our_subsystem_fd = safe_close(s->nvme_our_subsystem_fd);
-        }
-
-        if (s->nvme_all_subsystems_fd >= 0 && s->name) {
-                if (unlinkat(s->nvme_all_subsystems_fd, s->name, AT_REMOVEDIR) < 0 && errno != ENOENT)
-                        log_warning_errno(errno, "Failed to remove NVME subsystem '%s', ignoring: %m", s->name);
-
-                s->nvme_all_subsystems_fd = safe_close(s->nvme_all_subsystems_fd); /* Invalidate the subsystems/ dir fd, to remember we unlinked the thing already */
-
-                log_info("NVME subsystem '%s' removed.", s->name);
-        }
-
-        return 0;
+        /* Only NVMe-TCP permits writing, HTTP access is read-only. Hence open the devices read-only if
+         * NVMe-TCP is off, so that write-protected media can be exposed too. */
+        return (c->nvme == NVME_NO ? O_RDONLY : O_RDWR)|O_NONBLOCK;
 }
 
-static NvmeSubsystem *nvme_subsystem_destroy(NvmeSubsystem *s) {
-        if (!s)
-                return NULL;
-
-        (void) nvme_subsystem_unlink(s);
-
-        return nvme_subsystem_free(s);
-}
-
-DEFINE_TRIVIAL_CLEANUP_FUNC(NvmeSubsystem*, nvme_subsystem_destroy);
-
-static int nvme_subsystem_write_metadata(int subsystem_fd, sd_device *device) {
-        _cleanup_free_ char *image_id = NULL, *image_version = NULL, *os_id = NULL, *os_version = NULL, *combined_model = NULL, *synthetic_serial = NULL;
-        const char *hwmodel = NULL, *hwserial = NULL, *w;
-        int r;
-
-        assert(subsystem_fd >= 0);
-
-        (void) parse_os_release(
-                        /* root= */ NULL,
-                        "IMAGE_ID", &image_id,
-                        "IMAGE_VERSION", &image_version,
-                        "ID", &os_id,
-                        "VERSION_ID", &os_version);
-
-        if (device) {
-                (void) device_get_model_string(device, &hwmodel);
-                (void) sd_device_get_property_value(device, "ID_SERIAL_SHORT", &hwserial);
-        }
-
-        w = secure_getenv("SYSTEMD_NVME_MODEL");
-        if (!w) {
-                if (hwmodel && (image_id || os_id)) {
-                        if (asprintf(&combined_model, "%s (%s)", hwmodel, image_id ?: os_id) < 0)
-                                return log_oom();
-                        w = combined_model;
-                } else
-                        w = hwmodel ?: image_id ?: os_id;
-        }
-        if (w) {
-                _cleanup_free_ char *truncated = strndup(w, 40); /* kernel refuses more than 40 chars (as per nvme spec) */
-                if (!truncated)
-                        return log_oom();
-
-                /* The default string stored in 'attr_model' is "Linux" btw. */
-                r = write_string_file_at(subsystem_fd, "attr_model", truncated, WRITE_STRING_FILE_DISABLE_BUFFER);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to set model of subsystem to '%s', ignoring: %m", w);
-        }
-
-        w = secure_getenv("SYSTEMD_NVME_FIRMWARE");
-        if (!w)
-                w = image_version ?: os_version;
-        if (w) {
-                _cleanup_free_ char *truncated = strndup(w, 8); /* kernel refuses more than 8 chars (as per nvme spec) */
-                if (!truncated)
-                        return log_oom();
-
-                 /* The default string stored in 'attr_firmware' is `uname -r` btw, but truncated to 8 chars. */
-                r = write_string_file_at(subsystem_fd, "attr_firmware", truncated, WRITE_STRING_FILE_DISABLE_BUFFER);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to set firmware of subsystem to '%s', ignoring: %m", truncated);
-        }
-
-        w = secure_getenv("SYSTEMD_NVME_SERIAL");
-        if (!w) {
-                if (hwserial)
-                        w = hwserial;
-                else {
-                        sd_id128_t mid;
-
-                        r = sd_id128_get_machine_app_specific(SD_ID128_MAKE(39,7f,4d,bf,1e,bf,46,6d,b3,cb,45,b8,0d,49,5b,c1), &mid);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to get machine ID, ignoring: %m");
-                        else {
-                                if (asprintf(&synthetic_serial, SD_ID128_FORMAT_STR, SD_ID128_FORMAT_VAL(mid)) < 0)
-                                        return log_oom();
-                                w = synthetic_serial;
-                        }
-                }
-        }
-        if (w) {
-                _cleanup_free_ char *truncated = strndup(w, 20); /* kernel refuses more than 20 chars (as per nvme spec) */
-                if (!truncated)
-                        return log_oom();
-
-                r = write_string_file_at(subsystem_fd, "attr_serial", truncated, WRITE_STRING_FILE_DISABLE_BUFFER);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to set serial of subsystem to '%s', ignoring: %m", truncated);
-        }
-
-        return 0;
-}
-
-static int nvme_namespace_write_metadata(int namespace_fd, sd_device *device, const char *node) {
-        sd_id128_t id = SD_ID128_NULL;
-        const char *e;
-        int r;
-
-        assert(namespace_fd >= 0);
-
-        e = secure_getenv("SYSTEMD_NVME_UUID");
-        if (e) {
-                r = sd_id128_from_string(e, &id);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to parse $SYSTEMD_NVME_UUID, ignoring: %s", e);
-        }
-
-        if (sd_id128_is_null(id)) {
-                const char *serial = NULL;
-                sd_id128_t mid = SD_ID128_NULL;
-
-                /* We combine machine ID and ID_SERIAL and hash a UUID from it */
-
-                if (device) {
-                        (void) sd_device_get_property_value(device, "ID_SERIAL", &serial);
-                        if (!serial)
-                                (void) sd_device_get_devname(device, &serial);
-                }
-                if (!serial)
-                        serial = node;
-
-                r = sd_id128_get_machine(&mid);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to get machine ID, ignoring: %m");
-
-                size_t l = sizeof(mid) + strlen_ptr(serial);
-                _cleanup_free_ void *j = malloc(l + 1);
-                if (!j)
-                        return log_oom();
-
-                strcpy(mempcpy(j, &mid, sizeof(mid)), strempty(serial));
-
-                id = id128_digest(j, l);
-        }
-
-        r = write_string_file_at(namespace_fd, "device_uuid", SD_ID128_TO_UUID_STRING(id), WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                log_warning_errno(r, "Failed to set uuid of namespace to '%s', ignoring: %m", SD_ID128_TO_UUID_STRING(id));
-
-        return 0;
-}
-
-static int nvme_subsystem_add(const char *node, int consumed_fd, sd_device *device, NvmeSubsystem **ret) {
+static int exposed_device_add(Context *c, const char *node, int consumed_fd, sd_device *device, ExposedDevice **ret) {
         _cleanup_(sd_device_unrefp) sd_device *allocated_device = NULL;
         _cleanup_close_ int fd = consumed_fd; /* always take possession of the fd */
         int r;
 
+        assert(c);
         assert(node);
         assert(ret);
 
-        _cleanup_free_ char *fname = NULL;
-        r = path_extract_filename(node, &fname);
-        if (r < 0)
-                return log_error_errno(r, "Failed to extract file name from path: %s", node);
-
-        _cleanup_free_ char *j = NULL;
-        j = strjoin(arg_nqn, ".", fname);
-        if (!j)
-                return log_oom();
-
         if (fd < 0) {
-                fd = xopenat(AT_FDCWD, node, O_RDWR|O_NONBLOCK);
+                fd = xopenat(AT_FDCWD, node, context_open_flags(c));
                 if (fd < 0)
                         return log_error_errno(fd, "Failed to open '%s': %m", node);
         }
@@ -395,372 +267,39 @@ static int nvme_subsystem_add(const char *node, int consumed_fd, sd_device *devi
         if (r < 0)
                 return log_error_errno(r, "Failed to lock block device: %m");
 
-        _cleanup_close_ int subsystems_fd = -EBADF;
-        subsystems_fd = xopenat(AT_FDCWD, "/sys/kernel/config/nvmet/subsystems", O_DIRECTORY|O_RDONLY);
-        if (subsystems_fd < 0)
-                return log_error_errno(subsystems_fd, "Failed to open %s: %m", "/sys/kernel/config/nvmet/subsystems");
-
-        _cleanup_close_ int subsystem_fd = -EBADF;
-        subsystem_fd = open_mkdir_at(subsystems_fd, j, O_EXCL|O_RDONLY, 0777);
-        if (subsystem_fd < 0)
-                return log_error_errno(subsystem_fd, "Failed to create NVME subsystem '%s': %m", j);
-
-        r = write_string_file_at(subsystem_fd, "attr_allow_any_host", "1", WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to set 'attr_allow_any_host' flag: %m");
-
-        (void) nvme_subsystem_write_metadata(subsystem_fd, device);
-
-        _cleanup_close_ int namespace_fd = -EBADF;
-        namespace_fd = open_mkdir_at(subsystem_fd, "namespaces/1", O_EXCL|O_RDONLY, 0777);
-        if (namespace_fd < 0)
-                return log_error_errno(namespace_fd, "Failed to create NVME namespace '1': %m");
-
-        (void) nvme_namespace_write_metadata(namespace_fd, device, node);
-
-        /* We use /proc/$PID/fd/$FD rather than /proc/self/fd/$FD, because this string is visible to others
-         * via configfs, and by including the PID it's clear to who the stuff belongs. */
-        r = write_string_file_at(namespace_fd, "device_path", FORMAT_PROC_PID_FD_PATH(0, fd), WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to write 'device_path' attribute: %m");
-
-        r = write_string_file_at(namespace_fd, "enable", "1", WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to write 'enable' attribute: %m");
-
-        _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *subsys = NULL;
-
-        subsys = new(NvmeSubsystem, 1);
-        if (!subsys)
+        _cleanup_(exposed_device_destroyp) ExposedDevice *d = new(ExposedDevice, 1);
+        if (!d)
                 return log_oom();
 
-        *subsys = (NvmeSubsystem) {
-                .name = TAKE_PTR(j),
+        *d = (ExposedDevice) {
+                .context = c,
                 .device_fd = TAKE_FD(fd),
-                .nvme_all_subsystems_fd = TAKE_FD(subsystems_fd),
-                .nvme_our_subsystem_fd = TAKE_FD(subsystem_fd),
                 .device_stat = st,
+                .nvme_all_subsystems_fd = -EBADF,
+                .nvme_our_subsystem_fd = -EBADF,
+                .nvme_tls_key = -1,
         };
 
-        subsys->device = strdup(node);
-        if (!subsys->device)
+        d->device = strdup(node);
+        if (!d->device)
                 return log_oom();
 
-        *ret = TAKE_PTR(subsys);
-        return 0;
-}
-
-typedef struct NvmePort {
-        uint16_t portnr; /* used for both the IP and the NVME port number */
-
-        int nvme_port_fd;
-        int nvme_ports_fd;
-
-        int ip_family;
-} NvmePort;
-
-static NvmePort *nvme_port_free(NvmePort *p) {
-        if (!p)
-                return NULL;
-
-        safe_close(p->nvme_port_fd);
-        safe_close(p->nvme_ports_fd);
-
-        return mfree(p);
-}
-
-static int nvme_port_unlink(NvmePort *p) {
-        int r, ret = 0;
-
-        assert(p);
-
-        if (p->nvme_port_fd >= 0) {
-                _cleanup_close_ int subsystems_dir_fd = -EBADF;
-
-                subsystems_dir_fd = xopenat(p->nvme_port_fd, "subsystems", O_DIRECTORY|O_RDONLY);
-                if (subsystems_dir_fd < 0)
-                        log_warning_errno(subsystems_dir_fd, "Failed to open 'subsystems' dir of port %" PRIu16 ", ignoring: %m", p->portnr);
-                else {
-                        _cleanup_free_ DirectoryEntries *de = NULL;
-
-                        r = readdir_all(subsystems_dir_fd, RECURSE_DIR_SORT|RECURSE_DIR_IGNORE_DOT, &de);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to read 'subsystems' dir of port %" PRIu16 ", ignoring: %m", p->portnr);
-                        else
-                                FOREACH_ARRAY(ee, de->entries, de->n_entries) {
-                                        const struct dirent *e = *ee;
-
-                                        if (unlinkat(subsystems_dir_fd, e->d_name, 0) < 0 && errno != ENOENT)
-                                                log_warning_errno(errno, "Failed to remove 'subsystems' symlink '%s' of port %" PRIu16 ", ignoring: %m", e->d_name, p->portnr);
-                                }
-                }
-
-                p->nvme_port_fd = safe_close(p->nvme_port_fd);
-        }
-
-        if (p->nvme_ports_fd >= 0) {
-                _cleanup_free_ char *fn = NULL;
-                if (asprintf(&fn, "%" PRIu16, p->portnr) < 0)
-                        return log_oom();
-
-                if (unlinkat(p->nvme_ports_fd, fn, AT_REMOVEDIR) < 0) {
-                        if (errno == ENOENT)
-                                ret = 0;
-                        else
-                                ret = log_warning_errno(errno, "Failed to remove port '%" PRIu16 ", ignoring: %m", p->portnr);
-                } else
-                        ret = 1;
-
-                p->nvme_ports_fd = safe_close(p->nvme_ports_fd);
-        }
-
-        return ret;
-}
-
-static NvmePort *nvme_port_destroy(NvmePort *p) {
-        if (!p)
-                return NULL;
-
-        (void) nvme_port_unlink(p);
-
-        return nvme_port_free(p);
-}
-
-DEFINE_TRIVIAL_CLEANUP_FUNC(NvmePort*, nvme_port_destroy);
-
-static int nvme_port_add_portnr(
-                int ports_fd,
-                uint16_t portnr,
-                int ip_family,
-                int *ret_fd) {
-
-        int r;
-
-        assert(ports_fd >= 0);
-        assert(IN_SET(ip_family, AF_INET, AF_INET6));
-        assert(ret_fd);
-
-        _cleanup_free_ char *fname = NULL;
-        if (asprintf(&fname, "%" PRIu16, portnr) < 0)
-                return log_oom();
-
-        _cleanup_close_ int port_fd = -EBADF;
-        port_fd = open_mkdir_at(ports_fd, fname, O_EXCL|O_RDONLY, 0777);
-        if (port_fd < 0) {
-                if (port_fd != -EEXIST)
-                        return log_error_errno(port_fd, "Failed to create port %" PRIu16 ": %m", portnr);
-
-                *ret_fd = -EBADF;
-                return 0;
-        }
-
-        r = write_string_file_at(port_fd, "addr_adrfam", af_to_ipv4_ipv6(ip_family), WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to set address family on NVME port %" PRIu16 ": %m", portnr);
-
-        r = write_string_file_at(port_fd, "addr_trtype", "tcp", WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to set transport type on NVME port %" PRIu16 ": %m", portnr);
-
-        r = write_string_file_at(port_fd, "addr_trsvcid", fname, WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to set IP port on NVME port %" PRIu16 ": %m", portnr);
-
-        r = write_string_file_at(port_fd, "addr_traddr", ip_family == AF_INET6 ? "::" : "0.0.0.0", WRITE_STRING_FILE_DISABLE_BUFFER);
-        if (r < 0)
-                return log_error_errno(r, "Failed to set IP address on NVME port %" PRIu16 ": %m", portnr);
-
-        *ret_fd = TAKE_FD(port_fd);
-        return 1;
-}
-
-static uint16_t calculate_start_port(const char *name, int ip_family) {
-        struct siphash state;
-        uint16_t nr;
-
-        assert(name);
-        assert(IN_SET(ip_family, AF_INET, AF_INET6));
-
-        /* Use some fixed key Lennart pulled from /dev/urandom, so that we are deterministic */
-        siphash24_init(&state, SD_ID128_MAKE(d1,0b,67,b5,e2,b7,4a,91,8d,6b,27,b6,35,c1,9f,d9).bytes);
-        siphash24_compress_string(name, &state);
-        siphash24_compress_typesafe(ip_family, &state);
-
-        nr = 1024U + siphash24_finalize(&state) % (0xFFFFU - 1024U);
-        SET_FLAG(nr, 1, ip_family == AF_INET6); /* Lowest bit reflects family */
-
-        return nr;
-}
-
-static uint16_t calculate_next_port(int ip_family) {
-        uint16_t nr;
-
-        assert(IN_SET(ip_family, AF_INET, AF_INET6));
-
-        nr = 1024U + random_u64_range(0xFFFFU - 1024U);
-        SET_FLAG(nr, 1, ip_family == AF_INET6); /* Lowest bit reflects family */
-
-        return nr;
-}
-
-static int nvme_port_add(const char *name, int ip_family, NvmePort **ret) {
-        int r;
-
-        assert(name);
-        assert(IN_SET(ip_family, AF_INET, AF_INET6));
-        assert(ret);
-
-        _cleanup_close_ int ports_fd = -EBADF;
-        ports_fd = xopenat(AT_FDCWD, "/sys/kernel/config/nvmet/ports", O_DIRECTORY|O_RDONLY);
-        if (ports_fd < 0)
-                return log_error_errno(ports_fd, "Failed to open %s: %m", "/sys/kernel/config/nvmet/ports");
-
-        _cleanup_close_ int port_fd = -EBADF;
-        uint16_t portnr = calculate_start_port(name, ip_family);
-        for (unsigned attempt = 0;; attempt++) {
-                r = nvme_port_add_portnr(ports_fd, portnr, ip_family, &port_fd);
+        if (c->nvme != NVME_NO) {
+                r = nvme_subsystem_add(d, arg_nqn, device, c->nvme_tls_hostnqn ? c->access_pin : NULL, c->nvme_tls_hostnqn);
                 if (r < 0)
                         return r;
-                if (r > 0)
-                        break;
-
-                if (attempt > 16)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBUSY), "Can't find free NVME port after %u attempts.", attempt);
-
-                log_debug("NVME port %" PRIu16 " exists already, randomizing port.", portnr);
-
-                portnr = calculate_next_port(ip_family);
         }
 
-        _cleanup_(nvme_port_destroyp) NvmePort *p = new(NvmePort, 1);
-        if (!p)
-                return log_oom();
-
-        *p = (NvmePort) {
-                .portnr = portnr,
-                .nvme_ports_fd = TAKE_FD(ports_fd),
-                .nvme_port_fd = TAKE_FD(port_fd),
-                .ip_family = ip_family,
-        };
-
-        *ret = TAKE_PTR(p);
+        *ret = TAKE_PTR(d);
         return 0;
 }
 
-static int nvme_port_link_subsystem(NvmePort *port, NvmeSubsystem *subsys) {
-        assert(port);
-        assert(subsys);
+static void exposed_device_report(ExposedDevice *d, NvmePort *ipv4, NvmePort *ipv6) {
+        assert(d);
 
-        _cleanup_free_ char *target = NULL, *linkname = NULL;
-        target = path_join("/sys/kernel/config/nvmet/subsystems", subsys->name);
-        if (!target)
-                return log_oom();
-
-        linkname = path_join("subsystems", subsys->name);
-        if (!linkname)
-                return log_oom();
-
-        if (symlinkat(target, port->nvme_port_fd, linkname) < 0)
-                return log_error_errno(errno, "Failed to link subsystem '%s' to port %" PRIu16 ": %m", subsys->name, port->portnr);
-
-        return 0;
+        (void) nvme_subsystem_report(d, ipv4, ipv6);
+        (void) http_device_report(d);
 }
-
-static int nvme_port_unlink_subsystem(NvmePort *port, NvmeSubsystem *subsys) {
-        assert(port);
-        assert(subsys);
-
-        _cleanup_free_ char *linkname = NULL;
-        linkname = path_join("subsystems", subsys->name);
-        if (!linkname)
-                return log_oom();
-
-        if (unlinkat(port->nvme_port_fd, linkname, 0) < 0 && errno != ENOENT)
-                return log_error_errno(errno, "Failed to unlink subsystem '%s' to port %" PRIu16 ": %m", subsys->name, port->portnr);
-
-        return 0;
-}
-
-static int nvme_subsystem_report(NvmeSubsystem *subsystem, NvmePort *ipv4, NvmePort *ipv6) {
-        assert(subsystem);
-
-        _cleanup_free_ struct local_address *addresses = NULL;
-        int n_addresses;
-        n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_UNSPEC, &addresses);
-        if (n_addresses < 0)
-                return log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
-
-        log_notice("NVMe-TCP: %s %s%s%s (%s)",
-                   glyph(GLYPH_ARROW_RIGHT),
-                   emoji_enabled() ? glyph(GLYPH_COMPUTER_DISK) : "", emoji_enabled() ? " " : "",
-                   subsystem->name, subsystem->device);
-
-        FOREACH_ARRAY(a, addresses, n_addresses) {
-                NvmePort *port = a->family == AF_INET ? ipv4 : ipv6;
-
-                if (!port)
-                        continue;
-
-                log_info("          %s Try for specific device: nvme connect -t tcp -n '%s' -a %s -s %" PRIu16,
-                         glyph(a >= addresses + (n_addresses - 1) ? GLYPH_TREE_RIGHT : GLYPH_TREE_BRANCH),
-                         subsystem->name,
-                         IN_ADDR_TO_STRING(a->family, &a->address),
-                         port->portnr);
-        }
-
-        return 0;
-}
-
-static int plymouth_notify_port(NvmePort *port, struct local_address *a) {
-        _cleanup_free_ char *m = NULL;
-
-        if (!port || !a)
-                return 0;
-
-        if (asprintf(&m, "nvme connect-all -t tcp -a %s -s %" PRIu16, IN_ADDR_TO_STRING(a->family, &a->address), port->portnr) < 0)
-                return log_oom();
-
-        return plymouth_send_msg(m, /* pause_spinner= */ true);
-}
-
-static int nvme_port_report(NvmePort *port, bool *plymouth_done) {
-        POINTER_MAY_BE_NULL(plymouth_done);
-
-        if (!port)
-                return 0;
-
-        _cleanup_free_ struct local_address *addresses = NULL;
-        int n_addresses;
-        n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, port->ip_family, &addresses);
-        if (n_addresses < 0)
-                return log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
-
-        log_notice("NVMe-TCP: %s %s%sListening on %s (port %" PRIu16 ")",
-                   glyph(GLYPH_ARROW_RIGHT),
-                   emoji_enabled() ? glyph(GLYPH_WORLD) : "", emoji_enabled() ? " " : "",
-                   af_to_ipv4_ipv6(port->ip_family),
-                   port->portnr);
-
-        FOREACH_ARRAY(a, addresses, n_addresses)
-                log_info("          %s Try for all devices: nvme connect-all -t tcp -a %s -s %" PRIu16,
-                         glyph(a >= addresses + (n_addresses - 1) ? GLYPH_TREE_RIGHT : GLYPH_TREE_BRANCH),
-                         IN_ADDR_TO_STRING(a->family, &a->address),
-                         port->portnr);
-
-        if (plymouth_done && !*plymouth_done) {
-                (void) plymouth_notify_port(port, n_addresses > 0 ? addresses : NULL);
-                *plymouth_done = n_addresses > 0;
-        }
-
-        return 0;
-}
-
-typedef struct Context {
-        Hashmap *subsystems;
-        NvmePort *ipv4_port, *ipv6_port;
-
-        bool display_refresh_scheduled;
-} Context;
 
 static void device_hash_func(const struct stat *q, struct siphash *state) {
         assert(q);
@@ -802,12 +341,12 @@ static int device_compare_func(const struct stat *a, const struct stat *b) {
 }
 
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
-                nvme_subsystem_hash_ops,
+                exposed_device_hash_ops,
                 struct stat,
                 device_hash_func,
                 device_compare_func,
-                NvmeSubsystem,
-                nvme_subsystem_destroy);
+                ExposedDevice,
+                exposed_device_destroy);
 
 static void context_done(Context *c) {
         assert(c);
@@ -815,7 +354,127 @@ static void context_done(Context *c) {
         c->ipv4_port = nvme_port_destroy(c->ipv4_port);
         c->ipv6_port = nvme_port_destroy(c->ipv6_port);
 
-        c->subsystems = hashmap_free(c->subsystems);
+        c->exposed_devices = hashmap_free(c->exposed_devices);
+
+        /* Free this after the exposed devices, as they are registered with it */
+        http_server_done(c);
+
+        nvme_tls_psk_removep(&c->nvme_tls_discovery_key);
+        c->nvme_tls_hostnqn = mfree(c->nvme_tls_hostnqn);
+        c->access_pin = erase_and_free(c->access_pin);
+}
+
+static int context_expose_http(Context *c, ExposedDevice *d) {
+        assert(c);
+        assert(d);
+
+        if (!c->http_daemon)
+                return 0;
+
+        return http_server_add_device(c, d);
+}
+
+static void context_unlink_nvme_ports(Context *c, ExposedDevice *d) {
+        assert(c);
+        assert(d);
+
+        if (c->ipv4_port)
+                (void) nvme_port_unlink_subsystem(c->ipv4_port, d);
+        if (c->ipv6_port)
+                (void) nvme_port_unlink_subsystem(c->ipv6_port, d);
+}
+
+static int context_link_nvme_ports(Context *c, ExposedDevice *d) {
+        int r;
+
+        assert(c);
+        assert(d);
+
+        /* Links the NVMe subsystem of the device to the ports, either to all of them or to none */
+
+        if (c->ipv4_port) {
+                r = nvme_port_link_subsystem(c->ipv4_port, d);
+                if (r < 0)
+                        return r;
+        }
+
+        if (c->ipv6_port) {
+                r = nvme_port_link_subsystem(c->ipv6_port, d);
+                if (r < 0) {
+                        context_unlink_nvme_ports(c, d);
+                        return r;
+                }
+        }
+
+        return 0;
+}
+
+static int context_plymouth_report(Context *c) {
+        int r;
+
+        assert(c);
+
+        /* Plymouth doesn't have much space, and shows only a single message at a time, hence show how to
+         * connect via a single address only. Prefer IPv4, since it is shorter (and easy to type off
+         * screen). */
+
+        _cleanup_free_ struct local_address *addresses = NULL;
+        int n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_INET, &addresses);
+        if (n_addresses == 0 && socket_ipv6_is_enabled()) {
+                addresses = mfree(addresses);
+                n_addresses = local_addresses(/* context= */ NULL, /* ifindex= */ 0, AF_INET6, &addresses);
+        }
+        if (n_addresses < 0)
+                return log_error_errno(n_addresses, "Failed to determine local IP addresses: %m");
+        if (n_addresses == 0)
+                return plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
+
+        const struct local_address *a = addresses;
+
+        _cleanup_free_ char *nvme = NULL;
+        NvmePort *port = a->family == AF_INET ? c->ipv4_port : c->ipv6_port;
+        if (port) {
+                r = nvme_cli_connect_command(
+                                /* subnqn= */ NULL,
+                                a->family,
+                                &a->address,
+                                port->portnr,
+                                port->tls_pin,
+                                port->tls_hostnqn,
+                                &nvme);
+                if (r < 0)
+                        return log_oom();
+        }
+
+        _cleanup_free_ char *http = NULL;
+        if (c->http_daemon) {
+                r = http_server_format_url(c, a, &http);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0)
+                        log_debug_errno(r, "Failed to format HTTP URL for Plymouth, ignoring: %m");
+                else if (c->http_mode == HTTP_YES && !(port && port->tls_pin)) {
+                        /* Show the PIN needed for HTTP basic authentication, unless already shown above */
+                        if (!strextend(&http, " (PIN: ", c->access_pin, ")"))
+                                return log_oom();
+                }
+        }
+
+        _cleanup_free_ char *both = NULL;
+        if (nvme && http) {
+                both = strjoin(nvme, " | ", http);
+                if (!both)
+                        return log_oom();
+        }
+
+        /* Plymouth messages are limited in size, hence fall back to less information if they are too long */
+        const char *candidates[] = { both, nvme, http };
+        FOREACH_ELEMENT(m, candidates)
+                if (*m && strlen(*m) < UCHAR_MAX)
+                        return plymouth_send_msg(*m, /* pause_spinner= */ true);
+
+        log_debug("Connection information too long for Plymouth, not showing it there.");
+        return 0;
 }
 
 static void device_track_back(sd_device *d, sd_device **ret) {
@@ -936,7 +595,7 @@ static int device_added(Context *c, sd_device *device) {
                 return log_device_error_errno(device, r, "Failed to get major/minor from device: %m");
         lookup_key.st_rdev = devnum;
 
-        if (hashmap_contains(c->subsystems, &lookup_key)) {
+        if (hashmap_contains(c->exposed_devices, &lookup_key)) {
                 log_debug("Device '%s' already seen.", devname);
                 return 0;
         }
@@ -946,36 +605,36 @@ static int device_added(Context *c, sd_device *device) {
                 return 0;
         }
 
-        int fd = device_open(device, O_RDWR|O_NONBLOCK);
+        int fd = device_open(device, context_open_flags(c));
         if (fd < 0) {
                 log_device_warning_errno(device, fd, "Failed to open newly acquired device '%s', ignoring device: %m", devname);
                 return 0;
         }
 
-        _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *s = NULL;
-        r = nvme_subsystem_add(devname, TAKE_FD(fd), device, &s);
+        _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
+        r = exposed_device_add(c, devname, TAKE_FD(fd), device, &d);
         if (r < 0)
                 return r;
 
-        if (c->ipv4_port) {
-                r = nvme_port_link_subsystem(c->ipv4_port, s);
-                if (r < 0)
-                        return r;
-        }
-
-        if (c->ipv6_port) {
-                r = nvme_port_link_subsystem(c->ipv6_port, s);
-                if (r < 0)
-                        return r;
-        }
-
-        r = hashmap_ensure_put(&c->subsystems, &nvme_subsystem_hash_ops, &s->device_stat, s);
+        r = context_expose_http(c, d);
         if (r < 0)
-                return log_error_errno(r, "Failed to add subsystem to hash table: %m");
+                return r;
 
-        (void) nvme_subsystem_report(s, c->ipv4_port, c->ipv6_port);
+        /* Link the subsystem to the ports last, as it is visible to clients then, and has to be unlinked
+         * again explicitly if anything fails after that */
+        r = context_link_nvme_ports(c, d);
+        if (r < 0)
+                return r;
 
-        TAKE_PTR(s);
+        r = hashmap_ensure_put(&c->exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
+        if (r < 0) {
+                context_unlink_nvme_ports(c, d);
+                return log_error_errno(r, "Failed to add exposed device to hash table: %m");
+        }
+
+        exposed_device_report(d, c->ipv4_port, c->ipv6_port);
+
+        TAKE_PTR(d);
         return 1;
 }
 
@@ -997,18 +656,15 @@ static int device_removed(Context *c, sd_device *device) {
                 return log_device_error_errno(device, r, "Failed to get major/minor from device: %m");
         lookup_key.st_rdev = devnum;
 
-        NvmeSubsystem *s = hashmap_remove(c->subsystems, &lookup_key);
-        if (!s)
+        ExposedDevice *d = hashmap_remove(c->exposed_devices, &lookup_key);
+        if (!d)
                 return 0;
 
-        log_device_debug(device, "removed block device '%s'", s->name);
+        log_device_debug(device, "removed block device '%s'", d->device);
 
-        if (c->ipv4_port)
-                (void) nvme_port_unlink_subsystem(c->ipv4_port, s);
-        if (c->ipv6_port)
-                (void) nvme_port_unlink_subsystem(c->ipv6_port, s);
+        context_unlink_nvme_ports(c, d);
 
-        s = nvme_subsystem_destroy(s);
+        d = exposed_device_destroy(d);
         return 1;
 }
 
@@ -1033,19 +689,14 @@ static int on_display_refresh(sd_event_source *s, uint64_t usec, void *userdata)
         if (isatty_safe(STDERR_FILENO))
                 fputs(ANSI_HOME_CLEAR, stderr);
 
-        /* If we have both IPv4 and IPv6, we display IPv4 info via Plymouth, since it doesn't have much
-         * space, and IPv4 is simply shorter (and easy to type off screen) */
+        (void) nvme_port_report(c->ipv4_port);
+        (void) nvme_port_report(c->ipv6_port);
+        (void) http_server_report(c);
+        (void) context_plymouth_report(c);
 
-        bool plymouth_done = false;
-        (void) nvme_port_report(c->ipv4_port, &plymouth_done);
-        (void) nvme_port_report(c->ipv6_port, &plymouth_done);
-
-        if (!plymouth_done)
-                (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
-
-        NvmeSubsystem *i;
-        HASHMAP_FOREACH(i, c->subsystems)
-                (void) nvme_subsystem_report(i, c->ipv4_port, c->ipv6_port);
+        ExposedDevice *i;
+        HASHMAP_FOREACH(i, c->exposed_devices)
+                exposed_device_report(i, c->ipv4_port, c->ipv6_port);
 
         return 0;
 }
@@ -1081,25 +732,135 @@ static int on_address_change(sd_netlink *rtnl, sd_netlink_message *mm, void *use
         return 0;
 }
 
+static int context_setup_access_pin(Context *c) {
+        int r;
+
+        assert(c);
+        assert(!c->access_pin);
+
+        _cleanup_(erase_and_freep) char *pin = NULL;
+        /* Without a size return parameter, embedded NUL bytes are refused */
+        r = read_credential("storagetm.pin", (void**) &pin, /* ret_size= */ NULL);
+        if (r >= 0) {
+                /* Be nice to credentials written with "echo" */
+                delete_trailing_chars(pin, NEWLINE);
+
+                if (!access_pin_is_valid(pin))
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "PIN passed via credential 'storagetm.pin' is not valid (it must consist of %u…%u ASCII letters and digits), refusing.",
+                                               ACCESS_PIN_MIN, ACCESS_PIN_MAX);
+
+                log_debug("Using PIN passed via credential.");
+        } else {
+                if (!IN_SET(r, -ENXIO, -ENOENT))
+                        return log_error_errno(r, "Failed to read credential 'storagetm.pin': %m");
+
+                r = access_pin_generate(&pin);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to generate PIN: %m");
+        }
+
+        c->access_pin = TAKE_PTR(pin);
+        return 0;
+}
+
+static int context_turn_off_nvme(Context *c, int error, bool http_available) {
+        assert(c);
+        assert(error < 0);
+
+        if (!http_available)
+                return log_error_errno(error, "TLS support for NVMe-TCP not available, and HTTP not available either, refusing.");
+
+        /* Never fall back to unencrypted NVMe-TCP, but turn it off */
+        log_notice_errno(error, "TLS support for NVMe-TCP not available (the kernel lacks it, or tlshd from ktls-utils is not installed), not exposing devices via NVMe-TCP: %m");
+
+        c->ipv4_port = nvme_port_destroy(c->ipv4_port);
+        c->ipv6_port = nvme_port_destroy(c->ipv6_port);
+        nvme_tls_psk_removep(&c->nvme_tls_discovery_key);
+        c->nvme_tls_hostnqn = mfree(c->nvme_tls_hostnqn);
+
+        c->nvme = NVME_NO;
+        return 0;
+}
+
+static int context_add_nvme_ports(Context *c) {
+        int r;
+
+        assert(c);
+
+        if (c->nvme == NVME_NO)
+                return 0;
+
+        /* The ports are set up before any device is exposed, so that we can still turn off NVMe-TCP if the
+         * kernel turns out to lack TLS support for NVMe target mode (which nvme_port_add() reports as
+         * -EOPNOTSUPP) */
+        const char *tls_pin = c->nvme_tls_hostnqn ? c->access_pin : NULL;
+        r = nvme_port_add(arg_nqn, AF_INET, tls_pin, c->nvme_tls_hostnqn, &c->ipv4_port);
+        if (r >= 0 && socket_ipv6_is_enabled())
+                r = nvme_port_add(arg_nqn, AF_INET6, tls_pin, c->nvme_tls_hostnqn, &c->ipv6_port);
+        if (r == -EOPNOTSUPP)
+                return context_turn_off_nvme(c, r, /* http_available= */ !!c->http_daemon);
+        if (r < 0)
+                return r;
+
+        (void) nvme_port_report(c->ipv4_port);
+        (void) nvme_port_report(c->ipv6_port);
+
+        return 0;
+}
+
 static int run(int argc, char* argv[]) {
          _cleanup_(sd_device_monitor_unrefp) sd_device_monitor *monitor = NULL;
         _cleanup_(sd_event_unrefp) sd_event *event = NULL;
-        _cleanup_(context_done) Context context = {};
         int r;
 
+        LIBMICROHTTPD_NOTE(suggested);
+        LIBCRYPTO_NOTE(suggested);
+
         log_setup();
+
+        /* The kernel command line provides defaults, the command line overrides them */
+        r = proc_cmdline_parse(parse_proc_cmdline_item, /* userdata= */ NULL, PROC_CMDLINE_STRIP_RD_PREFIX);
+        if (r < 0)
+                log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
 
         r = parse_argv(argc, argv);
         if (r <= 0)
                 return r;
 
+        _cleanup_(context_done) Context context = {
+                .nvme = arg_nvme,
+                .nvme_tls_discovery_key = -1,
+                .http_mode = arg_http,
+                .http_port = arg_http_port,
+                .http_ip_family = AF_UNSPEC,
+        };
+
         /* If systemd-storagetm is invoked outside of it's unit /sys/kernel/config/ might not be mounted yet,
          * so let's check explicitly whether it is mounted or not. */
-        r = path_is_mount_point("/sys/kernel/config");
-        if (r < 0)
-                return log_error_errno(r, "Failed to check if the configfs filesystem is mounted at /sys/kernel/config/: %m");
-        if (r == 0)
-                return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to use systemd-storagetm");
+        if (context.nvme != NVME_NO) {
+                r = path_is_mount_point("/sys/kernel/config");
+                if (r < 0)
+                        return log_error_errno(r, "Failed to check if the configfs filesystem is mounted at /sys/kernel/config/: %m");
+                if (r == 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "The configfs filesystem must be mounted at /sys/kernel/config/ to be able to expose devices via NVMe-TCP.");
+        }
+
+        if (context.nvme == NVME_YES || context.http_mode == HTTP_YES) {
+                r = context_setup_access_pin(&context);
+                if (r < 0)
+                        return r;
+        }
+
+        if (context.nvme == NVME_YES) {
+                r = nvme_tls_setup(context.access_pin, &context.nvme_tls_hostnqn, &context.nvme_tls_discovery_key);
+                if (r == -EOPNOTSUPP) {
+                        r = context_turn_off_nvme(&context, r, /* http_available= */ context.http_mode != HTTP_NO);
+                        if (r < 0)
+                                return r;
+                } else if (r < 0)
+                        return r;
+        }
 
         r = sd_event_new(&event);
         if (r < 0)
@@ -1109,57 +870,57 @@ static int run(int argc, char* argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to install exit signal handlers: %m");
 
-        STRV_FOREACH(i, arg_devices) {
-                _cleanup_(nvme_subsystem_destroyp) NvmeSubsystem *subsys = NULL;
+        if (context.http_mode != HTTP_NO) {
+                r = http_server_setup(&context, event);
+                if (r == -EOPNOTSUPP) {
+                        http_server_done(&context);
+                        context.http_mode = HTTP_NO;
 
-                r = nvme_subsystem_add(*i, -EBADF, /* device= */ NULL, &subsys);
-                if (r < 0)
+                        if (context.nvme == NVME_NO)
+                                return log_error_errno(r, "HTTP support not available, and NVMe-TCP disabled, refusing.");
+
+                        log_notice_errno(r, "HTTP support not available, not exposing devices via HTTP: %m");
+                } else if (r < 0)
                         return r;
-
-                r = hashmap_ensure_put(&context.subsystems, &nvme_subsystem_hash_ops, &subsys->device_stat, subsys);
-                if (r == -EEXIST) {
-                        log_warning_errno(r, "Duplicate device '%s' specified, skipping: %m", *i);
-                        continue;
-                }
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add subsystem to hash table: %m");
-
-                TAKE_PTR(subsys);
         }
 
-        r = nvme_port_add(arg_nqn, AF_INET, &context.ipv4_port);
+        r = context_add_nvme_ports(&context);
         if (r < 0)
                 return r;
 
-        bool plymouth_done = false;
-        nvme_port_report(context.ipv4_port, &plymouth_done);
+        STRV_FOREACH(i, arg_devices) {
+                _cleanup_(exposed_device_destroyp) ExposedDevice *d = NULL;
 
-        if (socket_ipv6_is_enabled()) {
-                r = nvme_port_add(arg_nqn, AF_INET6, &context.ipv6_port);
+                r = exposed_device_add(&context, *i, -EBADF, /* device= */ NULL, &d);
                 if (r < 0)
                         return r;
 
-                nvme_port_report(context.ipv6_port, &plymouth_done);
+                if (hashmap_contains(context.exposed_devices, &d->device_stat)) {
+                        log_warning("Duplicate device '%s' specified, skipping.", *i);
+                        continue;
+                }
+
+                r = context_expose_http(&context, d);
+                if (r < 0)
+                        return r;
+
+                r = hashmap_ensure_put(&context.exposed_devices, &exposed_device_hash_ops, &d->device_stat, d);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to add exposed device to hash table: %m");
+
+                TAKE_PTR(d);
         }
 
-        if (!plymouth_done)
-                (void) plymouth_send_msg("Network disconnected.", /* pause_spinner= */ true);
+        (void) http_server_report(&context);
+        (void) context_plymouth_report(&context);
 
-        NvmeSubsystem *i;
-        HASHMAP_FOREACH(i, context.subsystems) {
-                if (context.ipv4_port) {
-                        r = nvme_port_link_subsystem(context.ipv4_port, i);
-                        if (r < 0)
-                                return r;
-                }
+        ExposedDevice *i;
+        HASHMAP_FOREACH(i, context.exposed_devices) {
+                r = context_link_nvme_ports(&context, i);
+                if (r < 0)
+                        return r;
 
-                if (context.ipv6_port) {
-                        r = nvme_port_link_subsystem(context.ipv6_port, i);
-                        if (r < 0)
-                                return r;
-                }
-
-                (void) nvme_subsystem_report(i, context.ipv4_port, context.ipv6_port);
+                exposed_device_report(i, context.ipv4_port, context.ipv6_port);
         }
 
         if (arg_all > 0) {

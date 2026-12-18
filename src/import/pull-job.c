@@ -18,6 +18,7 @@
 #include "hexdecoct.h"
 #include "import-common.h"
 #include "io-util.h"
+#include "iovec-util.h"
 #include "log.h"
 #include "parse-util.h"
 #include "pull-job.h"
@@ -538,10 +539,12 @@ static int pull_job_complete(PullJob *j, bool early) {
                                                 return pull_job_finish(j, log_error_errno(errno, "Failed to truncate file: %m"));
                                 }
 
-                                if (j->etag)
-                                        (void) fsetxattr(j->disk_fd, "user.source_etag", j->etag, strlen(j->etag), 0);
-                                if (j->url)
-                                        (void) fsetxattr(j->disk_fd, "user.source_url", j->url, strlen(j->url), 0);
+                                if (j->source_xattrs) {
+                                        if (j->etag)
+                                                (void) fsetxattr(j->disk_fd, "user.source_etag", j->etag, strlen(j->etag), 0);
+                                        if (j->url)
+                                                (void) fsetxattr(j->disk_fd, "user.source_url", j->url, strlen(j->url), 0);
+                                }
 
                                 if (j->mtime != 0) {
                                         struct timespec ut;
@@ -1059,6 +1062,7 @@ int pull_job_new(
                 .offset = UINT64_MAX,
                 .source_size = UINT64_MAX,
                 .sync = true,
+                .source_xattrs = true,
                 .expected_content_length = UINT64_MAX,
         };
 
@@ -1262,6 +1266,61 @@ static int pull_job_begin_provider(PullJob *j) {
         return 0;
 }
 
+static int pull_job_apply_pinned_public_key(const char *url, CURL *easy) {
+        int r;
+
+        assert(url);
+        assert(easy);
+
+        /* Allows authenticating servers by their public key instead of via the PKI, for example servers
+         * with ephemeral self-signed certificates such as systemd-storagetm's. For now this is only
+         * available via an environment variable, as it is not clear yet whether and how to support this
+         * officially. Takes one or more pins in curl's format, i.e. "sha256//" followed by the Base64
+         * encoded SHA256 digest of the DER encoded SubjectPublicKeyInfo, separated by ";". */
+
+        const char *pins = empty_to_null(secure_getenv("SYSTEMD_PULL_PINNED_PUBLIC_KEY"));
+        if (!pins)
+                return 0;
+
+        /* Only HTTPS can authenticate the server by its key, hence don't silently download from anything
+         * else without the authentication that was asked for. Note that this is checked for each request,
+         * i.e. also for the locations we are redirected to. */
+        if (!startswith_no_case(url, "https://"))
+                return log_error_errno(SYNTHETIC_ERRNO(EPROTONOSUPPORT),
+                                       "Pinned public key specified via $SYSTEMD_PULL_PINNED_PUBLIC_KEY, but URL '%s' is not HTTPS, refusing.", url);
+
+        /* curl also accepts paths to key files here, but we only accept digests */
+        _cleanup_strv_free_ char **l = strv_split(pins, ";");
+        if (!l)
+                return log_oom();
+
+        STRV_FOREACH(i, l) {
+                _cleanup_(iovec_done) struct iovec digest = {};
+
+                const char *b64 = startswith(*i, "sha256//");
+                if (!b64)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Pinned public key '%s' in $SYSTEMD_PULL_PINNED_PUBLIC_KEY lacks 'sha256//' prefix, refusing.", *i);
+
+                r = unbase64mem(b64, &digest.iov_base, &digest.iov_len);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0 || digest.iov_len != SHA256_DIGEST_SIZE)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Pinned public key '%s' in $SYSTEMD_PULL_PINNED_PUBLIC_KEY is not a valid SHA256 digest, refusing.", *i);
+        }
+
+        if (sym_curl_easy_setopt(easy, CURLOPT_PINNEDPUBLICKEY, pins) != CURLE_OK)
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Failed to set pinned public key, libcurl might lack support for it.");
+
+        /* The pinned key authenticates the server, not the PKI, hence don't validate the certificate chain
+         * nor the host name the certificate is for: such servers usually use self-signed certificates. */
+        if (sym_curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L) != CURLE_OK ||
+            sym_curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L) != CURLE_OK)
+                return -EIO;
+
+        log_debug("Authenticating server by pinned public key, not via PKI.");
+        return 0;
+}
+
 static int pull_job_append_http_headers(PullJob *j, const char *url, struct curl_slist **list) {
         int r;
 
@@ -1359,6 +1418,10 @@ int pull_job_begin(PullJob *j) {
          * for, see pull_job_append_http_headers(). */
         if (sym_curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK)
                 return -EIO;
+
+        r = pull_job_apply_pinned_public_key(url, easy);
+        if (r < 0)
+                return r;
 
         /* If we only need a range of the data, let's ask the server for just that. This is only possible if
          * the data is not encoded (as we cannot decode from the middle of a stream), and if we don't have to

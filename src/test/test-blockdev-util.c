@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "sd-daemon.h"
@@ -10,7 +11,9 @@
 #include "device-util.h"
 #include "errno-util.h"
 #include "fd-util.h"
+#include "fs-util.h"
 #include "io-util.h"
+#include "rm-rf.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 
@@ -127,6 +130,59 @@ static void verify_range(int fd, uint64_t offset, uint64_t size, uint8_t expecte
                 offset += n;
                 size -= n;
         }
+}
+
+TEST(get_inode_size) {
+        _cleanup_(unlink_tempfilep) char path[] = "/tmp/test-get-inode-size.XXXXXX";
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        _cleanup_close_ int fd = -EBADF, dir_fd = -EBADF, fifo_fd = -EBADF, link_fd = -EBADF;
+        uint64_t size = 4711;
+
+        ASSERT_OK(fd = mkostemp_safe(path));
+        ASSERT_OK(get_inode_size(fd, &size));
+        ASSERT_EQ(size, 0U);
+
+        ASSERT_OK(loop_write(fd, "foobar", 6));
+        ASSERT_OK(get_inode_size(fd, &size));
+        ASSERT_EQ(size, 6U);
+
+        /* The file offset is not changed */
+        ASSERT_OK_ERRNO(lseek(fd, 2, SEEK_SET));
+        ASSERT_OK(get_inode_size(fd, &size));
+        ASSERT_EQ(size, 6U);
+        ASSERT_EQ(lseek(fd, 0, SEEK_CUR), 2);
+
+        /* Other inode types are refused, and the return parameter left untouched */
+        ASSERT_OK(dir_fd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &dir));
+        size = 4711;
+        ASSERT_ERROR(get_inode_size(dir_fd, &size), ENOTTY);
+        ASSERT_EQ(size, 4711U);
+
+        ASSERT_OK_ERRNO(mkfifoat(dir_fd, "fifo", 0600));
+        ASSERT_OK(fifo_fd = xopenat(dir_fd, "fifo", O_PATH));
+        ASSERT_ERROR(get_inode_size(fifo_fd, &size), ENOTTY);
+        ASSERT_EQ(size, 4711U);
+
+        /* For symlinks the length of the target is returned */
+        ASSERT_OK_ERRNO(symlinkat("some/target", dir_fd, "symlink"));
+        ASSERT_OK(link_fd = xopenat(dir_fd, "symlink", O_PATH|O_NOFOLLOW));
+        ASSERT_OK(get_inode_size(link_fd, &size));
+        ASSERT_EQ(size, strlen("some/target"));
+
+        /* The variant taking a pre-filled struct stat behaves the same */
+        struct stat st;
+        ASSERT_OK_ERRNO(fstat(fd, &st));
+        ASSERT_OK(get_inode_size_stat(fd, &st, &size));
+        ASSERT_EQ(size, 6U);
+
+        ASSERT_OK_ERRNO(fstat(link_fd, &st));
+        ASSERT_OK(get_inode_size_stat(link_fd, &st, &size));
+        ASSERT_EQ(size, strlen("some/target"));
+
+        ASSERT_OK_ERRNO(fstat(dir_fd, &st));
+        size = 4711;
+        ASSERT_ERROR(get_inode_size_stat(dir_fd, &st, &size), ENOTTY);
+        ASSERT_EQ(size, 4711U);
 }
 
 TEST(blockdev_zero_out) {
