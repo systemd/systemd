@@ -219,6 +219,32 @@ test ! -e /tmp/C-copy-failure-dst/file
 chmod 755 /tmp/C-copy-failure-dst
 rm -rf /tmp/C-copy-failure-src /tmp/C-copy-failure-dst
 
+# Copying a read-only tree should work without CAP_DAC_OVERRIDE, and the copy should have the same
+# entries, modes, xattrs and hardlinks as the source. Use /var/tmp for the xattrs, as for XATTR_DIR.
+RO_DIR="$(mktemp -d -p /var/tmp)"
+chmod 755 "$RO_DIR"
+mkdir -p "$RO_DIR/src/subdir" "$RO_DIR/out"
+printf payload >"$RO_DIR/src/subdir/file"
+ln "$RO_DIR/src/subdir/file" "$RO_DIR/src/subdir/link"
+setfattr -n user.comment -v ro "$RO_DIR/src/subdir"
+setfattr -n user.comment -v ro-file "$RO_DIR/src/subdir/file"
+chown -R nobody: "$RO_DIR/src" "$RO_DIR/out"
+chmod 444 "$RO_DIR/src/subdir/file"
+chmod 555 "$RO_DIR/src/subdir" "$RO_DIR/src"
+
+runas nobody systemd-tmpfiles --create - <<EOF
+C     $RO_DIR/out/dst    - - - - $RO_DIR/src
+EOF
+test "$(ls -A "$RO_DIR/out/dst")" = "subdir"
+test "$(cat "$RO_DIR/out/dst/subdir/file")" = "payload"
+test "$RO_DIR/out/dst/subdir/file" -ef "$RO_DIR/out/dst/subdir/link"
+test "$(stat -c %a "$RO_DIR/out/dst")" = "555"
+test "$(stat -c %a "$RO_DIR/out/dst/subdir")" = "555"
+test "$(stat -c %a "$RO_DIR/out/dst/subdir/file")" = "444"
+test "$(getfattr --absolute-names --only-values --name=user.comment "$RO_DIR/out/dst/subdir")" = "ro"
+test "$(getfattr --absolute-names --only-values --name=user.comment "$RO_DIR/out/dst/subdir/file")" = "ro-file"
+rm -rf "$RO_DIR"
+
 rm -f /tmp/C-copy-link-src /tmp/C-copy-link-dst
 ln -s missing-target /tmp/C-copy-link-src
 systemd-tmpfiles --create - <<EOF
