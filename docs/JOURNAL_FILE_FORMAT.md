@@ -288,6 +288,7 @@ enum {
 enum {
         HEADER_COMPATIBLE_SEALED             = 1 << 0,
         HEADER_COMPATIBLE_TAIL_ENTRY_BOOT_ID = 1 << 1,
+        HEADER_COMPATIBLE_SEALED_CONTINUOUS  = 1 << 2,
 };
 ```
 
@@ -313,6 +314,14 @@ file and whenever an entry is updated (in which case the flag is set), or also
 when the file is archived (in which case it is unset). New files should always
 set this flag (and thus not update **tail_entry_boot_id** except when
 creating the file and when appending an entry to it.
+
+`HEADER_COMPATIBLE_SEALED_CONTINUOUS` indicates that the file is sealed
+continuously, i.e. that the epochs of consecutive TAG objects are strictly
+consecutive, without gaps. If set, a gap in the epoch sequence is considered
+an error during verification, as it indicates that the file was truncated and
+continued. If not set (on files sealed by older writers), only epochs going
+backwards are considered an error, and gaps cannot be detected. This flag is
+only set together with `HEADER_COMPATIBLE_SEALED`.
 
 ## Dirty Detection
 
