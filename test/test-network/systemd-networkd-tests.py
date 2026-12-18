@@ -10155,6 +10155,22 @@ class NetworkdDHCPClientTests(unittest.TestCase, Utilities):
         print(output)
         self.assertRegex(output, r'inet 192.168.5.[0-9]*/24 metric 1024 brd 192.168.5.255 scope global veth99\n *valid_lft forever preferred_lft forever')  # fmt: skip
 
+        # The DHCPv4 client is kept running on reconfiguration when the .network file is unchanged.
+        # Even in that case, the address and routes based on the lease should be requested again.
+        check_output('ip -4 address flush dev veth99 scope global')
+        self.wait_address_dropped('veth99', r'inet 192.168.5.[0-9]*/24', ipv='-4', timeout_sec=10)
+
+        networkctl_reconfigure('veth99')
+        # The lease time is 2 minutes, so the address must come back before the lease is renewed.
+        self.wait_address(
+            'veth99',
+            r'inet 192.168.5.[0-9]*/24 metric 1024 brd 192.168.5.255 scope global veth99',
+            ipv='-4',
+            timeout_sec=10,
+        )
+        self.wait_route('veth99', r'default via 192.168.5.1 proto dhcp src 192.168.5.[0-9]* metric 1024', ipv='-4', timeout_sec=10)  # fmt: skip
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
         # Stopping dnsmasq as networkd won't be allowed to renew the DHCP lease.
         stop_dnsmasq()
 
