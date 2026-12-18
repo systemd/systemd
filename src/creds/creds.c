@@ -21,7 +21,6 @@
 #include "fs-util.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
-#include "initrd-cpio.h"
 #include "io-util.h"
 #include "iovec-util.h"
 #include "json-util.h"
@@ -830,17 +829,12 @@ static int make_addon(const char *name, const struct iovec *data, const char *st
         if (r < 0)
                 return log_error_errno(r, "Failed to add credential '%s': %m", name);
 
-        _cleanup_(iovec_done_erase) struct iovec cpio = {};
-        r = initrd_cpio_credentials_to_memory(&creds, &cpio);
-        if (r < 0)
-                return r;
-
         /* The PE writer wants a regular file to write to, hence build the addon in a memfd first */
         _cleanup_close_ int fd = memfd_new("addon");
         if (fd < 0)
                 return log_error_errno(fd, "Failed to allocate memory file: %m");
 
-        r = pe_addon_make(stub, /* cmdline= */ NULL, &cpio, fd);
+        r = pe_addon_make_credentials(stub, /* cmdline= */ NULL, &creds, fd);
         if (r < 0)
                 return r;
 

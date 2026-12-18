@@ -17,3 +17,4 @@ static inline void cleanup_addon_media(EFI_HANDLE *handle) {
 
 const char16_t* addon_media_filename(const EFI_DEVICE_PATH *dp);
 EFI_STATUS addon_media_find(EFI_DEVICE_PATH ***ret_paths, size_t *ret_n_paths);
+EFI_STATUS addon_media_read(const EFI_DEVICE_PATH *dp, char **ret_buffer, size_t *ret_size);

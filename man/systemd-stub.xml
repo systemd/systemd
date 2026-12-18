@@ -497,6 +497,17 @@
     whose hash is in the written record are used, on the first and on subsequent boots, any other unsigned
     addon is ignored with an error message. Signed addons are unaffected.</para>
 
+    <para>Addons passed by the boot loader for the boot entry (e.g. via <literal>extra</literal> lines of
+    UAPI.1 Type #1 boot entries, see above) are covered too: they are recorded along with the addons found in
+    the addon directories. Note that only the addons passed for the boot entry that is booted first are
+    recorded. If multiple boot entries share the UKI (or other UKIs that set the same
+    <literal>TOFU=</literal> token), unsigned addons passed only by the other entries are never trusted. This
+    makes such addons suitable for settings that only matter on the first boot of a system, for example
+    credentials consumed by
+    <citerefentry><refentrytitle>systemd-firstboot</refentrytitle><manvolnum>1</manvolnum></citerefentry>:
+    that they are not used anymore once a different boot entry (e.g. one for an updated kernel) is booted
+    does no harm then.</para>
+
     <para>Unsigned addons that pass credentials to the system may be generated with
     <command>systemd-creds make-addon</command>, see
     <citerefentry><refentrytitle>systemd-creds</refentrytitle><manvolnum>1</manvolnum></citerefentry>.</para>
@@ -787,7 +798,8 @@
         next boot, and <literal>damaged</literal> if the record could not be read.
         In all but the first two cases no unsigned addon is trusted on this boot.
         <varname>StubTofuAddons</varname> lists the addons that were trusted on first use and used on this
-        boot, with their full path on the ESP, as a series of NUL-terminated UTF-16 strings, like
+        boot, with their full path on the ESP (or, for addons passed by the boot loader, the file name they
+        were passed under), as a series of NUL-terminated UTF-16 strings, like
         <varname>LoaderEntries</varname>. It is not set if no addon was trusted on first use.</para>
 
         <xi:include href="version-info.xml" xpointer="v263"/></listitem>
