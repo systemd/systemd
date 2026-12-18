@@ -2,6 +2,7 @@
 
 #include <linux/magic.h>
 #include <stdlib.h>
+#include <sys/mount.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -14,6 +15,7 @@
 #include "fs-util.h"
 #include "id128-util.h"
 #include "mkdir.h"
+#include "namespace-util.h"
 #include "path-util.h"
 #include "process-util.h"
 #include "random-util.h"
@@ -131,6 +133,134 @@ TEST(chase_and_unlink_root) {
         ASSERT_ERROR(chase_and_unlinkat(root_fd, sub_fd, "..", /* chase_flags= */ 0, AT_REMOVEDIR, /* ret_path= */ NULL), EINVAL);
         ASSERT_OK_ERRNO(fstatat(root_fd, name, &st, AT_SYMLINK_NOFOLLOW));
         ASSERT_TRUE(S_ISDIR(st.st_mode));
+}
+
+TEST(chase_resolved_path_shortcut) {
+        /* When the caller asks for the resolved path, chase() may let the kernel resolve the path in one go
+         * and read the result back from /proc/self/fd/. CHASE_NO_SYNC forces the regular component by
+         * component walk, hence both must agree. */
+
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        ASSERT_OK(mkdtemp_malloc(strjoina(arg_test_dir ?: "/tmp", "/test-chase-XXXXXX"), &t));
+
+        _cleanup_free_ char *d = ASSERT_NOT_NULL(path_join(t, "a/b/c"));
+        ASSERT_OK(mkdir_p(d, 0755));
+        _cleanup_free_ char *f = ASSERT_NOT_NULL(path_join(d, "file"));
+        ASSERT_OK(touch(f));
+        _cleanup_free_ char *l1 = ASSERT_NOT_NULL(path_join(t, "link-rel"));
+        ASSERT_OK_ERRNO(symlink("a/b/../b/c/file", l1));
+        _cleanup_free_ char *l2 = ASSERT_NOT_NULL(path_join(t, "a/link-abs"));
+        ASSERT_OK_ERRNO(symlink(d, l2));
+        _cleanup_free_ char *l3 = ASSERT_NOT_NULL(path_join(t, "dangling"));
+        ASSERT_OK_ERRNO(symlink("nowhere", l3));
+        _cleanup_free_ char *l4 = ASSERT_NOT_NULL(path_join(t, "loop"));
+        ASSERT_OK_ERRNO(symlink("loop", l4));
+
+        /* The kernel follows at most 40 symlinks, the regular loop up to CHASE_MAX steps. Use relative
+         * targets with a single component, as each component of a target counts as a step of the loop. */
+        _cleanup_free_ char *chain = NULL;
+        for (unsigned i = 0; i < 45; i++) {
+                _cleanup_free_ char *name = NULL, *target = NULL;
+
+                ASSERT_OK(asprintf(&name, "chain%u", i));
+                if (i == 0)
+                        target = ASSERT_NOT_NULL(strdup("a/b/c/file"));
+                else
+                        ASSERT_OK(asprintf(&target, "chain%u", i - 1));
+
+                free(chain);
+                chain = ASSERT_NOT_NULL(path_join(t, name));
+                ASSERT_OK_ERRNO(symlink(target, chain));
+        }
+
+        _cleanup_free_ char *dd = ASSERT_NOT_NULL(strjoin(t, "//a/./b/../b/c/"));
+        _cleanup_free_ char *via_l2 = ASSERT_NOT_NULL(strjoin(l2, "/file"));
+        _cleanup_free_ char *l2_slash = ASSERT_NOT_NULL(strjoin(l2, "/"));
+        _cleanup_free_ char *l2_dot = ASSERT_NOT_NULL(strjoin(l2, "/."));
+        _cleanup_free_ char *l3_slash = ASSERT_NOT_NULL(strjoin(l3, "/"));
+        _cleanup_free_ char *beyond = ASSERT_NOT_NULL(strjoin(t, "/../../../../.."));
+
+        const char *paths[] = {
+                f, l1, l2, l3, l4, chain, dd, via_l2, l2_slash, l2_dot, l3_slash, beyond,
+                "/", "/proc/self/exe", "/dev/null",
+        };
+        ChaseFlags flagset[] = {
+                0,
+                CHASE_NOFOLLOW,
+                CHASE_MUST_BE_DIRECTORY,
+                CHASE_MUST_BE_REGULAR,
+        };
+
+        FOREACH_ELEMENT(path, paths)
+                FOREACH_ELEMENT(flags, flagset)
+                        for (int want_fd = 0; want_fd <= 1; want_fd++) {
+                                _cleanup_free_ char *fast = NULL, *slow = NULL;
+                                _cleanup_close_ int fast_fd = -EBADF, slow_fd = -EBADF;
+
+                                int r1 = chase(*path, /* root= */ NULL, *flags, &fast, want_fd ? &fast_fd : NULL);
+                                int r2 = chase(*path, /* root= */ NULL, *flags|CHASE_NO_SYNC, &slow, want_fd ? &slow_fd : NULL);
+
+                                log_debug("%s flags=%u fd=%s: %i vs %i, '%s' vs '%s'", *path, (unsigned) *flags,
+                                          yes_no(want_fd), r1, r2, strna(fast), strna(slow));
+
+                                ASSERT_EQ(r1, r2);
+                                ASSERT_STREQ(fast, slow);
+                                ASSERT_EQ(fast_fd >= 0, slow_fd >= 0);
+                                if (fast_fd >= 0)
+                                        ASSERT_OK_POSITIVE(fd_inode_same(fast_fd, slow_fd));
+                        }
+}
+
+TEST(chase_resolved_path_unreachable) {
+        /* A directory on a lazily unmounted file system stays reachable through a magic link in
+         * /proc/self/fd/, but /proc/self/fd/ reports a path for it which names something else, if
+         * anything. chase() must not return that path together with an fd to the real inode. */
+
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        int r;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-chase.XXXXXX", &t));
+
+        r = ASSERT_OK(pidref_safe_fork("(chase-unreachable)", FORK_WAIT|FORK_LOG|FORK_DEATHSIG_SIGKILL,
+                                       /* ret= */ NULL));
+        if (r > 0)
+                return;
+
+        r = detach_mount_namespace_harder(getuid(), getgid());
+        if (r < 0) {
+                log_tests_skipped_errno(r, "Failed to get a private mount namespace");
+                _exit(EXIT_SUCCESS);
+        }
+
+        if (mount("tmpfs", t, "tmpfs", /* mountflags= */ 0, /* data= */ NULL) < 0) {
+                log_tests_skipped_errno(errno, "Failed to mount tmpfs");
+                _exit(EXIT_SUCCESS);
+        }
+
+        ASSERT_OK(mkdir_p(strjoina(t, "/sub"), 0755));
+        ASSERT_OK(touch(strjoina(t, "/sub/file")));
+        _cleanup_close_ int dfd = ASSERT_OK(xopenat(AT_FDCWD, strjoina(t, "/sub"), O_PATH|O_DIRECTORY));
+        ASSERT_OK_ERRNO(umount2(t, MNT_DETACH));
+
+        _cleanup_free_ char *p = NULL;
+        ASSERT_OK(asprintf(&p, "/proc/self/fd/%i/file", dfd));
+
+        bool want_fd;
+        FOREACH_ARGUMENT(want_fd, false, true) {
+                _cleanup_free_ char *fast = NULL, *slow = NULL;
+                _cleanup_close_ int fast_fd = -EBADF, slow_fd = -EBADF;
+
+                int r1 = chase(p, /* root= */ NULL, /* flags= */ 0, &fast, want_fd ? &fast_fd : NULL);
+                int r2 = chase(p, /* root= */ NULL, CHASE_NO_SYNC, &slow, want_fd ? &slow_fd : NULL);
+
+                log_debug("%s fd=%s: %i vs %i, '%s' vs '%s'",
+                          p, yes_no(want_fd), r1, r2, strna(fast), strna(slow));
+
+                ASSERT_EQ(r1, r2);
+                ASSERT_STREQ(fast, slow);
+        }
+
+        _exit(EXIT_SUCCESS);
 }
 
 TEST(chase) {

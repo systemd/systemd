@@ -78,6 +78,49 @@ static int chase_statx_is_root(const struct statx *stx, const struct statx *root
         return statx_mount_same(stx, root_stx);
 }
 
+static int chase_path_is_fd(int fd, const char *path, ChaseFlags chase_flags) {
+        /* Verify that the path reported by /proc/self/fd/ names the inode the fd refers to, so that
+         * returning both really gives the caller the same file. The kernel reports a path relative to
+         * the global root for files which are not reachable from our root (e.g. a detached mount or a
+         * directory outside of a chroot, reached through a magic link), and such a path may name a
+         * completely different file or nothing at all.
+         *
+         * Returns > 0 if the path is consistent, 0 if it is not, < 0 if the check cannot be performed
+         * (e.g. /proc is not available or the kernel does not report mount ids). */
+
+        struct statx stx_fd, stx_path;
+        int r;
+
+        r = xstatx_full(fd,
+                        /* path= */ NULL,
+                        AT_EMPTY_PATH,
+                        XSTATX_MNT_ID_BEST,
+                        STATX_TYPE|STATX_INO,
+                        /* optional_mask= */ 0,
+                        /* mandatory_attributes= */ 0,
+                        &stx_fd);
+        if (r < 0)
+                return r;
+
+        /* The O_PATH open did not trigger an automount on the final component, don't do it here either. */
+        r = xstatx_full(AT_FDCWD,
+                        path,
+                        AT_NO_AUTOMOUNT | (FLAGS_SET(chase_flags, CHASE_NOFOLLOW) ? AT_SYMLINK_NOFOLLOW : 0),
+                        XSTATX_MNT_ID_BEST,
+                        STATX_TYPE|STATX_INO,
+                        /* optional_mask= */ 0,
+                        /* mandatory_attributes= */ 0,
+                        &stx_path);
+        if (r < 0)
+                return r;
+
+        r = statx_mount_same(&stx_fd, &stx_path);
+        if (r <= 0)
+                return r;
+
+        return statx_inode_same(&stx_fd, &stx_path);
+}
+
 static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags chase_flags) {
         /* Open the target of a chase operation via openat2(), translating the relevant ChaseFlags into
          * RESOLVE_* and O_* flags and verifying MUST_BE_REGULAR/SOCKET via fstat after the open. Returns
@@ -482,6 +525,44 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                 }
                 if (r != -EOPNOTSUPP)
                         return r;
+        }
+
+        /* With a trailing "/" or "/.", the kernel follows a final symlink even with O_NOFOLLOW, while
+         * the loop below treats the symlink itself as the final component and refuses it. */
+        if (root_fd == XAT_FDROOT && dir_fd == XAT_FDROOT && ret_path && !isempty(path) &&
+            (flags & (CHASE_NO_SHORTCUT_MASK|CHASE_EXTRACT_FILENAME|CHASE_TRAIL_SLASH)) == 0 &&
+            !(FLAGS_SET(flags, CHASE_NOFOLLOW) && ENDSWITH_SET(path, "/", "/."))) {
+                _cleanup_free_ char *resolved = NULL;
+                _cleanup_close_ int pfd = -EBADF;
+
+                /* The caller wants the resolved path. Walking the path one component at a time costs an
+                 * openat(), a statx() and a close() per component, so let the kernel resolve it with a
+                 * single openat2()/open() and read the canonical absolute path back from
+                 * /proc/self/fd/. This is purely an optimization: whenever the result cannot be proven
+                 * to match what the loop below would return (no /proc, the kernel follows fewer symlinks
+                 * than CHASE_MAX, a file not reachable from our root, ...), fall back to the loop. */
+
+                pfd = chase_openat2(root_fd, dir_fd, path, flags);
+                if (pfd == -EOPNOTSUPP)
+                        pfd = chase_xopenat(dir_fd, path, flags, O_PATH, /* xopen_flags= */ 0);
+                if (pfd < 0) {
+                        /* The kernel stops after 40 symlinks, the loop below after CHASE_MAX. */
+                        if (pfd != -ELOOP)
+                                return pfd;
+                } else {
+                        r = fd_get_path(pfd, &resolved);
+                        if (r >= 0 &&
+                            path_is_absolute(resolved) &&
+                            !endswith(resolved, " (deleted)") &&
+                            chase_path_is_fd(pfd, resolved, flags) > 0) {
+
+                                *ret_path = TAKE_PTR(resolved);
+                                if (ret_fd)
+                                        *ret_fd = TAKE_FD(pfd);
+
+                                return 1;
+                        }
+                }
         }
 
         if (root_fd == XAT_FDROOT && !ret_path && !isempty(path) && (flags & CHASE_NO_SHORTCUT_MASK) == 0) {
