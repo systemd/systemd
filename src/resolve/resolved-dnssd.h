@@ -29,14 +29,17 @@ typedef struct DnssdRegisteredService {
         char *path;
         char *id;
         char *name_template;
+        /* Set on conflict. Replaces the trailing digits of the rendered template. 0 if not renamed. */
+        uint64_t name_suffix;
         char *type;
-        char *subtype;
+        char **subtypes;
         uint16_t port;
         uint16_t priority;
         uint16_t weight;
 
         DnsResourceRecord *ptr_rr;
-        DnsResourceRecord *sub_ptr_rr;
+        DnsResourceRecord **sub_ptr_rrs;
+        size_t n_sub_ptr_rrs;
         DnsResourceRecord *srv_rr;
 
         /* Section 6.8 of RFC 6763 allows having service
@@ -49,12 +52,21 @@ typedef struct DnssdRegisteredService {
          * client disconnects from the bus. Only set for services registered via D-Bus. */
         sd_bus_track *bus_track;
 
+        /* The Varlink connection of the client that registered the service, if the service is bound to it.
+         * The service is unregistered when the client disconnects. */
+        sd_varlink *varlink;
+
         /* Services registered via D-Bus are not removed on reload */
         ResolveConfigSource config_source;
 
         bool withdrawn:1;
-        uid_t originator;
 } DnssdRegisteredService;
+
+/* A mask is an empty service registered at runtime, so that the service loaded from the .dnssd file with
+ * the same ID is not published. */
+static inline bool dnssd_registered_service_is_mask(const DnssdRegisteredService *s) {
+        return !ASSERT_PTR(s)->type;
+}
 
 extern const struct hash_ops dnssd_registered_service_hash_ops;
 
@@ -64,16 +76,18 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdTxtData*, dnssd_txtdata_free);
 DnssdRegisteredService* dnssd_registered_service_free(DnssdRegisteredService *service);
 DEFINE_TRIVIAL_CLEANUP_FUNC(DnssdRegisteredService*, dnssd_registered_service_free);
 
+int dnssd_registered_service_add(Manager *m, DnssdRegisteredService *service, bool replace);
 void dnssd_registered_service_unregister(DnssdRegisteredService *service);
-void dnssd_registered_service_clear_on_reload(Hashmap *services);
+int dnssd_registered_service_mask(DnssdRegisteredService *service, ResolveConfigSource source, sd_varlink *link);
 
 int dnssd_render_instance_name(Manager *m, DnssdRegisteredService *s, char **ret);
+void dnssd_registered_service_next_name(DnssdRegisteredService *s);
 unsigned dnssd_services_max(void);
 int dnssd_load(Manager *manager);
-bool dnssd_txt_key_is_valid(const char *key);
-bool dnssd_txt_items_contain_key(DnsTxtItem *items, const char *key);
+int dnssd_reload(Manager *m);
+int dnssd_revert(Manager *m);
 unsigned dnssd_txt_records_max(void);
-int dnssd_txt_item_new_from_data(const char *key, const void *data, size_t size, DnsTxtItem **ret_item);
+int dnssd_txt_data_add_item(DnssdTxtData *txt_data, const char *key, const void *data, size_t size);
 int dnssd_update_rrs(DnssdRegisteredService *s);
 int dnssd_signal_conflict(Manager *manager, const char *name);
 
