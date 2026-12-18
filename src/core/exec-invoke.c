@@ -2155,6 +2155,7 @@ static int apply_address_families(const ExecContext *c, const ExecParameters *p)
 }
 
 static int apply_memory_deny_write_execute(const ExecContext *c, const ExecParameters *p) {
+        bool mdwe_applied = false;
         int r;
 
         assert(c);
@@ -2165,19 +2166,21 @@ static int apply_memory_deny_write_execute(const ExecContext *c, const ExecParam
 
         /* use prctl() if kernel supports it (6.3) */
         r = prctl_safe(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0);
-        if (r == 0) {
-                log_debug("Enabled MemoryDenyWriteExecute= with PR_SET_MDWE");
-                return 0;
-        }
         if (r < 0 && r != -EINVAL)
                 return log_debug_errno(r, "Failed to enable MemoryDenyWriteExecute= with PR_SET_MDWE: %m");
-        /* else use seccomp */
-        log_debug("Kernel doesn't support PR_SET_MDWE: falling back to seccomp");
+        if (r == 0) {
+                log_debug("Enabled MemoryDenyWriteExecute= with PR_SET_MDWE");
+                mdwe_applied = true;
+        } else
+                log_debug("Kernel doesn't support PR_SET_MDWE: falling back to seccomp");
 
-        if (skip_seccomp_unavailable("MemoryDenyWriteExecute="))
+        if (skip_seccomp_unavailable(
+                            mdwe_applied ? "shmat(SHM_EXEC) restriction for MemoryDenyWriteExecute=" :
+                                           "MemoryDenyWriteExecute="))
                 return 0;
 
-        return seccomp_memory_deny_write_execute();
+        /* PR_SET_MDWE allows a writable SysV segment to be reattached with SHM_RDONLY|SHM_EXEC. */
+        return seccomp_memory_deny_write_execute(/* shmat_only= */ mdwe_applied);
 }
 
 static int apply_restrict_realtime(const ExecContext *c, const ExecParameters *p) {
