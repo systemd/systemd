@@ -79,6 +79,7 @@
 #include "sha256.h"
 #include "sort-util.h"
 #include "specifier.h"
+#include "stat-util.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -622,6 +623,15 @@ struct FreeArea {
         uint64_t allocated;
 };
 
+/* A file we generated outside of the image, plus what is needed to undo that */
+typedef struct GeneratedFile {
+        char *path;            /* NULL if there's nothing to roll back */
+        int original_fd;       /* The regular file we replaced, if any */
+        char *original_target; /* The target of the symlink we replaced, if any */
+} GeneratedFile;
+
+#define GENERATED_FILE_NULL (GeneratedFile) { .original_fd = -EBADF }
+
 struct Context {
         char **definitions;
 
@@ -639,6 +649,10 @@ struct Context {
         sd_id128_t disk_uuid;
 
         char *manifest_gpt_path; /* Removed again on failure, unless disarmed */
+
+        /* Rolled back on failure, unless disarmed */
+        GeneratedFile generated_fstab;
+        GeneratedFile generated_crypttab;
 
         sd_id128_t seed;
 
@@ -1082,9 +1096,108 @@ static Context* context_new(
                 .dry_run = dry_run,
                 .backing_fd = -EBADF,
                 .fdisk_context_fd = -EBADF,
+                .generated_fstab = GENERATED_FILE_NULL,
+                .generated_crypttab = GENERATED_FILE_NULL,
         };
 
         return context;
+}
+
+static void generated_file_done(GeneratedFile *g) {
+        assert(g);
+
+        g->path = mfree(g->path);
+        g->original_fd = safe_close(g->original_fd);
+        g->original_target = mfree(g->original_target);
+}
+
+static int generated_file_save_original(GeneratedFile *g, const char *path) {
+        int r;
+
+        assert(g);
+        assert(path);
+
+        /* Pins the file that is about to be replaced. Note that we intentionally do not keep a backup copy
+         * in the file system, since CopyFiles= might pick it up. */
+
+        _cleanup_close_ int fd = open(path, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW|O_NONBLOCK);
+        if (fd < 0) {
+                if (errno == ENOENT)
+                        return 0;
+                if (errno != ELOOP)
+                        return log_error_errno(errno, "Failed to open %s: %m", path);
+
+                r = readlink_malloc(path, &g->original_target);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to read symlink %s: %m", path);
+
+                return 0;
+        }
+
+        r = fd_verify_regular(fd);
+        if (r < 0)
+                return log_error_errno(r, "%s is not a regular file, refusing to replace it: %m", path);
+
+        g->original_fd = TAKE_FD(fd);
+        return 0;
+}
+
+static int generated_file_restore_original(const GeneratedFile *g) {
+        _cleanup_(unlink_and_freep) char *t = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(g);
+        assert(g->path);
+
+        if (g->original_target)
+                return symlink_atomic(g->original_target, g->path);
+
+        assert(g->original_fd >= 0);
+
+        fd = open_tmpfile_linkable(g->path, O_WRONLY, &t);
+        if (fd < 0)
+                return fd;
+
+        r = copy_bytes(g->original_fd, fd, UINT64_MAX, /* copy_flags= */ 0);
+        if (r < 0)
+                return r;
+
+        r = copy_rights(g->original_fd, fd);
+        if (r < 0)
+                return r;
+
+        (void) copy_xattr(g->original_fd, /* from= */ NULL, fd, /* to= */ NULL, COPY_ALL_XATTRS);
+        (void) copy_times(g->original_fd, fd, /* flags= */ 0);
+
+        r = link_tmpfile(fd, t, g->path, LINK_TMPFILE_REPLACE);
+        if (r < 0)
+                return r;
+
+        t = mfree(t);
+        return 0;
+}
+
+static void generated_file_rollback(GeneratedFile *g) {
+        int r;
+
+        assert(g);
+
+        if (g->path) {
+                if (g->original_fd >= 0 || g->original_target) {
+                        r = generated_file_restore_original(g);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to restore original %s, ignoring: %m", g->path);
+                        else
+                                log_info("Restored original %s.", g->path);
+                } else if (unlink(g->path) < 0) {
+                        if (errno != ENOENT)
+                                log_warning_errno(errno, "Failed to remove %s, ignoring: %m", g->path);
+                } else
+                        log_info("Removed %s again.", g->path);
+        }
+
+        generated_file_done(g);
 }
 
 static void context_free_free_areas(Context *context) {
@@ -1102,6 +1215,9 @@ static Context* context_free(Context *context) {
                 return NULL;
 
         strv_free(context->definitions);
+
+        generated_file_rollback(&context->generated_fstab);
+        generated_file_rollback(&context->generated_crypttab);
 
         while (context->partitions)
                 partition_unlink_and_free(context, context->partitions);
@@ -1146,8 +1262,17 @@ static Context* context_free(Context *context) {
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Context*, context_free);
 
+static void context_disarm_generated_files(Context *context) {
+        assert(context);
+
+        generated_file_done(&context->generated_fstab);
+        generated_file_done(&context->generated_crypttab);
+}
+
 static void context_disarm_auto_removal(Context *context) {
         assert(context);
+
+        context_disarm_generated_files(context);
 
         /* Make sure automatic removal of half-written artifacts is disarmed */
         context->node = mfree(context->node);
@@ -10221,6 +10346,7 @@ static int context_write_partition_table(Context *context) {
 
         if (!context->from_scratch && !context_changed(context)) {
                 log_info("No changes.");
+                context_disarm_generated_files(context);
                 return 0;
         }
 
@@ -10299,6 +10425,11 @@ static int context_write_partition_table(Context *context) {
                 r = log_error_errno(r, "Failed to write partition table: %m");
                 goto error;
         }
+
+        /* The partitions exist now, hence keep the files describing them, even if we fail later on. Unless
+         * we'd remove the whole image in that case. */
+        if (!context->node_is_our_file)
+                context_disarm_generated_files(context);
 
         context_btrfs_replace_resize(context);
 
@@ -11210,13 +11341,23 @@ static int context_fstab(Context *context) {
         if (r < 0)
                 return log_error_errno(r, "Failed to adjust access mode of generated fstab file: %m");
 
-        r = flink_tmpfile(f, t, path, IN_SET(arg_append_fstab, APPEND_AUTO, APPEND_REPLACE) ? LINK_TMPFILE_REPLACE : 0);
+        bool replace = IN_SET(arg_append_fstab, APPEND_AUTO, APPEND_REPLACE);
+        if (replace) {
+                r = generated_file_save_original(&context->generated_fstab, path);
+                if (r < 0)
+                        return r;
+        }
+
+        r = flink_tmpfile(f, t, path, replace ? LINK_TMPFILE_REPLACE : 0);
         if (r < 0)
                 return log_error_errno(r, "Failed to link temporary file to %s: %m", path);
 
         t = mfree(t);
 
         log_info("%s written.", path);
+
+        /* Only now there is something to roll back */
+        context->generated_fstab.path = TAKE_PTR(path);
 
         return 0;
 }
@@ -11301,6 +11442,11 @@ static int context_crypttab(Context *context, bool late) {
         t = mfree(t);
 
         log_info("%s written.", path);
+
+        /* The late invocation only updates the file created by the early one, which didn't replace anything.
+         * Whether to roll it back has been decided already at that point. */
+        if (!late)
+                context->generated_crypttab.path = TAKE_PTR(path);
 
         return 0;
 }
@@ -13642,6 +13788,8 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return r;
 
+        /* Generate these before any partition is populated, so that CopyFiles= can pick them up. If we fail
+         * before the partitions are created this is rolled back when the context is freed. */
         r = context_fstab(context);
         if (r < 0)
                 return r;
@@ -13660,6 +13808,7 @@ static int run(int argc, char *argv[]) {
 
         if (arg_node_none) {
                 (void) determine_auto_size(context, LOG_INFO, /* ret_current_size= */ NULL, /* ret_foreign_size= */ NULL, /* ret_minimal_size= */ NULL);
+                context_disarm_generated_files(context);
                 return 0;
         }
 
