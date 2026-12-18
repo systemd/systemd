@@ -28,6 +28,7 @@ void bind_volumes_done(BindVolumes *bv);
 int vmspawn_bind_volume_prepare_boot(
                 RuntimeScope scope,
                 const BindVolumes *bv,
+                bool ephemeral,
                 DriveInfos *drives);
 
 /* Takes ownership of fd unconditionally. */

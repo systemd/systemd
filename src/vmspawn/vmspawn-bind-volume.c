@@ -166,6 +166,7 @@ void bind_volumes_done(BindVolumes *bv) {
 int vmspawn_bind_volume_prepare_boot(
                 RuntimeScope scope,
                 const BindVolumes *bv,
+                bool ephemeral,
                 DriveInfos *drives) {
 
         int r;
@@ -198,6 +199,11 @@ int vmspawn_bind_volume_prepare_boot(
                                                "Failed to acquire storage volume '%s:%s': %m",
                                                v->provider, v->volume);
                 }
+
+                if (ephemeral && !FLAGS_SET(d->flags, QMP_DRIVE_READ_ONLY))
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "--ephemeral only supports read-only --bind-volume=, not '%s:%s'.",
+                                               v->provider, v->volume);
 
                 drives->drives[drives->n_drives++] = TAKE_PTR(d);
         }
