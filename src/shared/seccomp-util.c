@@ -382,6 +382,7 @@ const SyscallFilterSet syscall_filter_sets[_SYSCALL_FILTER_SET_MAX] = {
                 "getuid32\0"
                 "lsm_get_self_attr\0"
                 "lsm_list_modules\0"
+                "map_shadow_stack\0"
                 "membarrier\0"
                 "mmap\0"
                 "mmap2\0"
