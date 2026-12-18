@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -91,6 +92,7 @@ struct PTYForward {
          * socket), hence we discard any input from now on, but continue reading the remaining output
          * from the master, until master_hangup is set. */
         bool master_write_hangup:1;
+        bool master_is_socket:1;
 
         bool read_from_master:1;
 
@@ -1237,7 +1239,10 @@ static int do_shovel(PTYForward *f) {
                         f->in_buffer_full = 0;
                 else if (f->master_writable && f->in_buffer_full > 0) {
 
-                        k = write(f->master, f->in_buffer, f->in_buffer_full);
+                        if (f->master_is_socket)
+                                k = send(f->master, f->in_buffer, f->in_buffer_full, MSG_NOSIGNAL);
+                        else
+                                k = write(f->master, f->in_buffer, f->in_buffer_full);
                         if (k < 0) {
 
                                 if (IN_SET(errno, EAGAIN, EIO))
@@ -1250,7 +1255,7 @@ static int do_shovel(PTYForward *f) {
                                         f->master_write_hangup = true;
                                         f->in_buffer_full = 0;
                                 } else
-                                        return log_error_errno(errno, "write(): %m");
+                                        return log_error_errno(errno, "Failed to write to pty master fd: %m");
                         } else {
                                 assert(f->in_buffer_full >= (size_t) k);
                                 memmove(f->in_buffer, f->in_buffer + k, f->in_buffer_full - k);
@@ -1581,6 +1586,13 @@ int pty_forward_new(
                 return r;
 
         f->master = master;
+
+        /* If the master is a socket (e.g. the monitor connection to ptybrokerd), we write to it with
+         * MSG_NOSIGNAL, so that we get EPIPE rather than SIGPIPE when the peer closed the connection. */
+        r = fd_verify_socket(master);
+        if (r < 0 && r != -ENOTSOCK)
+                return r;
+        f->master_is_socket = r >= 0;
 
         /* Disable color/window title setting unless we talk to a good TTY */
         if (!isatty_safe(f->output_fd) || get_color_mode() == COLOR_OFF)
