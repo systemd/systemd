@@ -36,6 +36,7 @@
 #include "process-util.h"
 #include "rm-rf.h"
 #include "selinux-util.h"
+#include "socket-util.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "tar-util.h"
@@ -155,8 +156,9 @@ int import_fork_tar_x(
         /* The parent uses this to tell the child that the archive has been verified, see
          * tar_x_wait_for_commit() */
         _cleanup_close_pair_ int commit_pair[2] = EBADF_PAIR;
-        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, commit_pair) < 0)
-                return log_error_errno(errno, "Failed to create commit socket pair for tar: %m");
+        r = xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, commit_pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create commit socket pair for tar: %m");
 
         r = pidref_safe_fork_full(
                         "tar-x",
