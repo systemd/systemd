@@ -602,6 +602,12 @@ static int manifest_object_handler(Uapi16Object *o, size_t index, void *userdata
                 return 0;
         }
 
+        /* Bound resource usage: refuse manifests with an excessive number of entries (regardless of
+         * whether we would ignore them or not, since even reading them costs) */
+        if (index > PICK_ENTRIES_MAX)
+                return log_debug_errno(SYNTHETIC_ERRNO(E2BIG),
+                                       "Manifest has more than %u entries, refusing.", PICK_ENTRIES_MAX);
+
         if (e->invalid)
                 return 0;
 
@@ -790,7 +796,11 @@ static int make_choice(
 
         /* inode_fd is an O_PATH fd, hence have it reopened */
         _cleanup_free_ DirectoryEntries *de = NULL;
-        r = readdir_all(inode_fd, RECURSE_DIR_REOPEN, &de);
+        r = readdir_all_full(inode_fd, RECURSE_DIR_REOPEN, PICK_ENTRIES_MAX, &de);
+        if (r == -E2BIG)
+                return log_debug_errno(r, "Directory '%s/%s' has more than %u entries, refusing.",
+                                       empty_or_root_to_empty(root_path), skip_leading_slash(inode_path),
+                                       PICK_ENTRIES_MAX);
         if (r < 0)
                 return log_debug_errno(r, "Failed to read directory '%s/%s': %m",
                                        empty_or_root_to_empty(root_path), skip_leading_slash(inode_path));
