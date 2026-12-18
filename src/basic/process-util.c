@@ -1608,8 +1608,12 @@ int pidref_safe_fork_full(
                 if (!r) {
                         /* Not a reaper process, hence do a double fork() so we are reparented to one */
 
-                        if (ret && socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pidref_transport_fds) < 0)
-                                return log_full_errno(prio, errno, "Failed to allocate pidref socket: %m");
+                        if (ret) {
+                                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0,
+                                                     XSOCKET_ACCEPT_FD0, pidref_transport_fds);
+                                if (r < 0)
+                                        return log_full_errno(prio, r, "Failed to allocate pidref socket: %m");
+                        }
 
                         pid = fork();
                         if (pid < 0)

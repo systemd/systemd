@@ -22,6 +22,7 @@
 #include "namespace.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -105,7 +106,7 @@ static void test_shareable_ns(unsigned long nsflag) {
         if (geteuid() > 0)
                 return (void) log_tests_skipped("not root");
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, s));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, s));
 
         r = ASSERT_OK(pidref_safe_fork("(share-ns-1)", FORK_LOG|FORK_DEATHSIG_SIGKILL, &pidref1));
 
@@ -232,11 +233,13 @@ TEST(protect_kernel_logs) {
 }
 
 TEST(idmapping_supported) {
-        ASSERT_OK(is_idmapping_supported("/run"));
-        ASSERT_OK(is_idmapping_supported("/var/lib"));
-        ASSERT_OK(is_idmapping_supported("/var/cache"));
-        ASSERT_OK(is_idmapping_supported("/var/log"));
-        ASSERT_OK(is_idmapping_supported("/etc"));
+        FOREACH_STRING(path, "/var/lib", "/var/cache", "/var/log", "/etc")
+                ASSERT_OK(is_idmapping_supported_at(AT_FDCWD, path));
+
+        _cleanup_close_ int fd = ASSERT_OK(xopenat(AT_FDCWD, "/run", O_PATH|O_DIRECTORY));
+        int r = ASSERT_OK(is_idmapping_supported_at(AT_FDCWD, "/run"));
+        ASSERT_EQ(is_idmapping_supported_at(fd, /* path= */ NULL), r);
+        ASSERT_EQ(is_idmapping_supported_at(fd, ""), r);
 }
 
 TEST(namespace_is_init) {

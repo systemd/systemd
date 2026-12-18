@@ -12,7 +12,6 @@
 #include "log.h"
 #include "notify-recv.h"
 #include "pidref.h"
-#include "process-util.h"
 #include "socket-util.h"
 #include "strv.h"
 
@@ -32,30 +31,19 @@ int notify_socket_prepare_full(
         /* This creates an autobind AF_UNIX socket and adds an IO event source for the socket, which helps
          * prepare the notification socket used to communicate with worker processes. */
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        _cleanup_close_ int fd = xsocket_full(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                                              accept_fds ? XSOCKET_ACCEPT_FD : 0);
         if (fd < 0)
-                return log_debug_errno(errno, "Failed to create notification socket: %m");
+                return log_debug_errno(fd, "Failed to create notification socket: %m");
 
         _cleanup_free_ char *path = NULL;
         r = socket_autobind(fd, &path);
         if (r < 0)
                 return log_debug_errno(r, "Failed to bind notification socket: %m");
 
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = socket_enable_passcred_passpidfd(fd);
         if (r < 0)
-                return log_debug_errno(r, "Failed to enable SO_PASSCRED on notification socket: %m");
-
-        /* SO_PASSPIDFD is supported since kernel v6.5. */
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-        if (r < 0)
-                log_debug_errno(r, "Failed to enable SO_PASSPIDFD on notification socket, ignoring: %m");
-
-        if (!accept_fds) {
-                /* since kernel v6.16 */
-                r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
-                if (r < 0)
-                        log_debug_errno(r, "Failed to disable SO_PASSRIGHTS on notification socket, ignoring: %m");
-        }
+                return log_debug_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on notification socket: %m");
 
         _cleanup_(sd_event_source_unrefp) sd_event_source *s = NULL;
         r = sd_event_add_io(event, &s, fd, EPOLLIN, handler, userdata);
@@ -89,6 +77,7 @@ int notify_socket_prepare_full(
 
 int notify_recv_with_fds(
                 int fd,
+                CmsgPidRefFlags flags,
                 char **ret_text,
                 struct ucred *ret_ucred,
                 PidRef *ret_pidref,
@@ -133,8 +122,10 @@ int notify_recv_with_fds(
         if (n < 0)
                 return log_error_errno(n, "Failed to receive notification message: %m");
 
-        const struct ucred *ucred = NULL;
-        _cleanup_close_ int pidfd = -EBADF;
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        struct ucred ucred = UCRED_INVALID;
+        int pidref_r = cmsg_get_pidref(&msghdr, flags, ret_pidref ? &pidref : NULL, &ucred);
+
         int *fd_array = NULL;
         size_t n_fds = 0;
 
@@ -143,29 +134,14 @@ int notify_recv_with_fds(
                 if (cmsg->cmsg_level != SOL_SOCKET)
                         continue;
 
-                switch (cmsg->cmsg_type) {
-
-                case SCM_RIGHTS:
+                if (cmsg->cmsg_type == SCM_RIGHTS) {
                         assert(!fd_array && n_fds == 0);
 
                         fd_array = CMSG_TYPED_DATA(cmsg, int);
                         n_fds = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-                        break;
-
-                case SCM_PIDFD:
-                        assert(cmsg->cmsg_len == CMSG_LEN(sizeof(int)));
-                        assert(pidfd < 0);
-
-                        pidfd = *CMSG_TYPED_DATA(cmsg, int);
-                        break;
-
-                case SCM_CREDENTIALS:
-                        assert(cmsg->cmsg_len == CMSG_LEN(sizeof(struct ucred)));
-                        assert(!ucred);
-
-                        ucred = CMSG_TYPED_DATA(cmsg, struct ucred);
-                        break;
-                }
+                } else if (cmsg->cmsg_type == SCM_PIDFD)
+                        /* cmsg_get_pidref() leaves the pidfd in place on failure */
+                        safe_close(*CMSG_TYPED_DATA(cmsg, int));
         }
 
         _cleanup_(fdset_free_asyncp) FDSet *fds = NULL;
@@ -185,9 +161,14 @@ int notify_recv_with_fds(
                 }
         }
 
-        if ((ret_ucred || ret_pidref) && (!ucred || !pid_is_valid(ucred->pid)))
+        if ((ret_ucred || ret_pidref) && pidref_r == -ENODATA)
                 return log_warning_errno(SYNTHETIC_ERRNO(EAGAIN),
                                          "Got notification datagram lacking valid credential information, ignoring.");
+        if (pidref_r < 0 && pidref_r != -ENODATA) {
+                log_full_errno(pidref_r == -ESRCH ? LOG_DEBUG : LOG_WARNING, pidref_r,
+                               "Failed to acquire pidfd of notification sender, ignoring: %m");
+                return -EAGAIN;
+        }
 
         /* As extra safety check, let's make sure the string we get doesn't contain embedded NUL bytes.
          * We permit one trailing NUL byte in the message, but don't expect it. */
@@ -205,17 +186,10 @@ int notify_recv_with_fds(
         }
 
         if (ret_ucred)
-                *ret_ucred = *ucred;
+                *ret_ucred = ucred;
 
-        if (ret_pidref) {
-                if (pidfd >= 0)
-                        *ret_pidref = (PidRef) {
-                                .pid = ucred->pid,
-                                .fd = TAKE_FD(pidfd),
-                        };
-                else
-                        *ret_pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
-        }
+        if (ret_pidref)
+                *ret_pidref = TAKE_PIDREF(pidref);
 
         if (ret_fds)
                 *ret_fds = TAKE_PTR(fds);
@@ -225,6 +199,7 @@ int notify_recv_with_fds(
 
 int notify_recv_with_fds_strv(
                 int fd,
+                CmsgPidRefFlags flags,
                 char ***ret_list,
                 struct ucred *ret_ucred,
                 PidRef *ret_pidref,
@@ -238,6 +213,7 @@ int notify_recv_with_fds_strv(
 
         r = notify_recv_with_fds(
                         fd,
+                        flags,
                         ret_list ? &text : NULL,
                         ret_ucred ? &ucred : NULL,
                         ret_pidref ? &pidref : NULL,

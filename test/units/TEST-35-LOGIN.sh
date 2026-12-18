@@ -1462,6 +1462,72 @@ testcase_restart() {
     done
 }
 
+testcase_display_set_class() {
+    local uid light incomplete path
+
+    uid=$(id -u logind-test-user)
+
+    trap 'systemctl stop user-display-light.service user-display-incomplete.service; cleanup_session' RETURN
+    cleanup_session
+
+    # Have logind start the user's service manager first: if SetClass started it, the session of the
+    # service manager would elect the display as well.
+    loginctl enable-linger logind-test-user
+    timeout 30 bash -c "until systemctl is-active --quiet user@$uid.service; do sleep 1; done"
+
+    # A "user-light" session may be the user's display, but a "user" session is preferred over it. A
+    # "user-incomplete" session is never the display, until it is upgraded to "user".
+    systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS=user-light -u logind-test-user \
+                --unit=user-display-light.service sleep infinity
+    systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS=user-incomplete -u logind-test-user \
+                --unit=user-display-incomplete.service sleep infinity
+
+    light=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "user-light" { print $1 }')
+    incomplete=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "user-incomplete" { print $1 }')
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$light"
+
+    path=$(busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+                  GetSession s "$incomplete" | jq -r '.data[0]')
+    busctl call org.freedesktop.login1 "$path" org.freedesktop.login1.Session SetClass s user
+
+    # The upgraded session is now the display, and the state files say so.
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$incomplete"
+    grep -x "DISPLAY=$incomplete" "/run/systemd/users/$uid" >/dev/null
+    grep -x "IS_DISPLAY=1" "/run/systemd/sessions/$incomplete" >/dev/null
+    grep -x "IS_DISPLAY=0" "/run/systemd/sessions/$light" >/dev/null
+}
+
+testcase_display_set_type() {
+    local tty_session other path display s
+
+    if [[ ! -c /dev/tty2 ]]; then
+        echo "/dev/tty2 does not exist, skipping test ${FUNCNAME[0]}."
+        return
+    fi
+
+    trap 'systemctl stop user-display-type.service; cleanup_session' RETURN
+    create_session
+    tty_session=$(loginctl --no-legend | grep -v manager | awk '$3 == "logind-test-user" { print $1 }')
+
+    # A second text session does not replace the first one as the user's display...
+    systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS=user --setenv XDG_SESSION_TYPE=tty \
+                -u logind-test-user --unit=user-display-type.service sleep infinity
+    other=$(loginctl list-sessions --no-legend | \
+            awk -v tty_session="$tty_session" '$3 == "logind-test-user" && $6 == "user" && $1 != tty_session { print $1 }')
+    assert_eq "$(loginctl show-user -P Display logind-test-user)" "$tty_session"
+
+    # ... until its controller makes it graphical (test set_type_display). The other tests change the type
+    # further, so which session is the display afterwards depends on them, but the state files must agree.
+    path=$(busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager \
+                  GetSession s "$other" | jq -r '.data[0]')
+    /usr/lib/systemd/tests/unit-tests/manual/test-session-properties "$path"
+    display=$(loginctl show-user -P Display logind-test-user)
+    grep -x "DISPLAY=$display" "/run/systemd/users/$(id -u logind-test-user)" >/dev/null
+    for s in "$tty_session" "$other"; do
+        grep -x "IS_DISPLAY=$([[ "$s" == "$display" ]] && echo 1 || echo 0)" "/run/systemd/sessions/$s" >/dev/null
+    done
+}
+
 testcase_inhibit_default() {
     local mode what inhibitor_out
     local -a args

@@ -44,9 +44,9 @@ int plymouth_connect(int flags) {
         };
         _cleanup_close_ int fd = -EBADF;
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|flags, 0);
+        fd = xsocket(AF_UNIX, SOCK_STREAM|flags, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         if (connect(fd, &sa.sa, sockaddr_un_len(&sa.un)) < 0)
                 return -errno;

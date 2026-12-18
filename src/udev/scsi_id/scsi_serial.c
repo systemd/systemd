@@ -756,10 +756,8 @@ static int do_scsi_page80_inquiry(struct scsi_id_device *dev_scsi, int fd,
                 for (size_t i = 4; i < page_len + 4; i++, ser_ind++)
                         serial[ser_ind] = buf[i];
         }
-        if (serial_short) {
-                memcpy(serial_short, buf + 4, page_len);
-                serial_short[page_len] = '\0';
-        }
+        if (serial_short)
+                memcpy_suffix0(serial_short, buf + 4, page_len);
         return 0;
 }
 
@@ -781,12 +779,9 @@ int scsi_std_inquiry(struct scsi_id_device *dev_scsi, const char *devname) {
         if (r < 0)
                 return r;
 
-        memcpy(dev_scsi->vendor, buf + 8, 8);
-        dev_scsi->vendor[8] = '\0';
-        memcpy(dev_scsi->model, buf + 16, 16);
-        dev_scsi->model[16] = '\0';
-        memcpy(dev_scsi->revision, buf + 32, 4);
-        dev_scsi->revision[4] = '\0';
+        memcpy_suffix0(dev_scsi->vendor, buf + 8, 8);
+        memcpy_suffix0(dev_scsi->model, buf + 16, 16);
+        memcpy_suffix0(dev_scsi->revision, buf + 32, 4);
         dev_scsi->type = buf[0] & 0x1f;
         return 0;
 }

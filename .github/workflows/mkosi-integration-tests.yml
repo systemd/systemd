@@ -185,6 +185,26 @@ jobs:
           sudo git -C pkg/* diff
           test -z "$(sudo git -C pkg/* status --porcelain)"
 
+      # Workaround for QEMU hanging due to iouring bug. TODO: drop once
+      # https://gitlab.com/qemu-project/qemu/-/issues/4581 is fixed and available
+      - name: Disable io_uring for QEMU
+        if: inputs.no_qemu != 1
+        run: |
+          sudo install -m755 /dev/stdin "build/qemu-system-$(uname -m)" <<'EOF'
+          #!/bin/bash
+          qemu=$(command -pv "${0##*/}" || echo /usr/libexec/qemu-kvm)
+          args=("$@")
+          if ! command -v enosys >/dev/null; then
+              exec "$qemu" "${args[@]}"
+          fi
+          # mkosi uses file.aio=io_uring in some args, so needs an override
+          for ((i = 1; i < $#; i++)); do
+              [[ ${args[i-1]} == -blockdev && ${args[i]} == driver=raw,*,file.aio=io_uring,* ]] || continue
+              args[i]+=,file.aio=threads
+          done
+          exec enosys -s io_uring_setup -- "$qemu" "${args[@]}"
+          EOF
+
       - name: Run integration tests
         run: |
           if [[ "$(sudo mkosi box -- meson test --help)" == *"--max-lines"* ]]; then

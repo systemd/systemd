@@ -162,6 +162,51 @@ TEST(get_ctty) {
                 log_notice("Not invoked with stdin == ctty, cutting get_ctty() test short");
 }
 
+TEST(pidref_get_ctty) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+        _cleanup_free_ char *ctty = NULL, *pidref_ctty = NULL;
+        dev_t devnr, pidref_devnr;
+        int r;
+
+        ASSERT_ERROR(pidref_get_ctty(/* pidref= */ NULL, /* ret_devnr= */ NULL, /* ret= */ NULL), ESRCH);
+        ASSERT_ERROR(pidref_get_ctty_devnr(&PIDREF_NULL, /* ret= */ NULL), ESRCH);
+
+        ASSERT_OK(pidref_set_self(&self));
+
+        r = get_ctty(/* pid= */ 0, &devnr, &ctty);
+        if (r < 0) {
+                ASSERT_ERROR(pidref_get_ctty(&self, /* ret_devnr= */ NULL, /* ret= */ NULL), -r);
+                return (void) log_notice_errno(r, "Apparently called without a controlling TTY, cutting pidref_get_ctty() test short: %m");
+        }
+
+        ASSERT_OK(pidref_get_ctty(&self, &pidref_devnr, &pidref_ctty));
+        ASSERT_EQ(pidref_devnr, devnr);
+        ASSERT_STREQ(pidref_ctty, ctty);
+
+        pidref_devnr = 0;
+        ASSERT_OK(pidref_get_ctty_devnr(&self, &pidref_devnr));
+        ASSERT_EQ(pidref_devnr, devnr);
+}
+
+TEST(pidref_get_ctty_dead) {
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        int r;
+
+        /* A process that is gone must be reported as -ESRCH */
+        r = ASSERT_OK(pidref_safe_fork("test-ctty-dead", FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref));
+        if (r == 0)
+                _exit(EXIT_SUCCESS);
+
+        ASSERT_OK(pidref_wait_for_terminate_and_check("test-ctty-dead", &pidref, WAIT_LOG));
+
+        ASSERT_ERROR(pidref_get_ctty_devnr(&pidref, /* ret= */ NULL), ESRCH);
+        ASSERT_ERROR(pidref_get_ctty(&pidref, /* ret_devnr= */ NULL, /* ret= */ NULL), ESRCH);
+
+        /* The above is caught by pidref_verify() already, if we have a pidfd. Hence, also check the PID
+         * based call directly: PIDs above PID_MAX_LIMIT never exist, hence /proc/$PID/ is missing. */
+        ASSERT_ERROR(get_ctty_devnr(INT_MAX, /* ret= */ NULL), ESRCH);
+}
+
 TEST(get_default_background_color) {
         double red, green, blue;
         int r;
@@ -548,11 +593,30 @@ TEST(terminal_new_session) {
                         /* ret= */ NULL);
         ASSERT_OK(r);
         if (r == 0) {
+                _cleanup_(pidref_done) PidRef self = PIDREF_NULL;
+                ASSERT_OK(pidref_set_self(&self));
+
                 ASSERT_OK(terminal_new_session());
                 ASSERT_OK(get_ctty_devnr(/* pid= */ 0, /* ret= */ NULL));
 
+                /* Check that the pidref versions agree with the PID-based ones while we have a ctty */
+                _cleanup_free_ char *ctty = NULL, *pidref_ctty = NULL;
+                dev_t devnr, pidref_devnr;
+                struct stat st;
+                ASSERT_OK(get_ctty(/* pid= */ 0, &devnr, &ctty));
+                ASSERT_OK_ERRNO(fstat(STDIN_FILENO, &st));
+                ASSERT_EQ(devnr, st.st_rdev);
+                ASSERT_OK(pidref_get_ctty_devnr(&self, &pidref_devnr));
+                ASSERT_EQ(pidref_devnr, devnr);
+                pidref_devnr = 0;
+                ASSERT_OK(pidref_get_ctty(&self, &pidref_devnr, &pidref_ctty));
+                ASSERT_EQ(pidref_devnr, devnr);
+                ASSERT_STREQ(pidref_ctty, ctty);
+
                 terminal_detach_session();
                 ASSERT_ERROR(get_ctty_devnr(/* pid= */ 0, /* ret= */ NULL), ENXIO);
+                ASSERT_ERROR(pidref_get_ctty_devnr(&self, /* ret= */ NULL), ENXIO);
+                ASSERT_ERROR(pidref_get_ctty(&self, /* ret_devnr= */ NULL, /* ret= */ NULL), ENXIO);
 
                 ASSERT_OK(terminal_new_session());
                 ASSERT_OK(get_ctty_devnr(/* pid= */ 0, /* ret= */ NULL));

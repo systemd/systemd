@@ -30,7 +30,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         ASSERT_OK(r);
         TAKE_PTR(buffer);
 
-        if (getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0)
+        if (secure_getenv_bool("SYSTEMD_FUZZ_OUTPUT") <= 0)
                 g = ASSERT_NOT_NULL(memstream_init(&ms));
 
         (void) sd_bus_message_dump(m, g, SD_BUS_MESSAGE_DUMP_WITH_HEADER);

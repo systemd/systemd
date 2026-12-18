@@ -257,6 +257,7 @@ def property_grammar():
         ('IEEE1394_UNIT_FUNCTION_VIDEO', zero_one),
         ('ID_VENDOR_FROM_DATABASE', name_literal),
         ('ID_MODEL_FROM_DATABASE', name_literal),
+        ('ID_TAG_DOCKED', zero_one),
         ('ID_TAG_MASTER_OF_SEAT', Literal('1')),
         ('ID_INFRARED_CAMERA', zero_one),
         ('ID_CAMERA_DIRECTION', Or(('front', 'rear'))),

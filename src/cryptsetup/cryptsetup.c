@@ -1147,11 +1147,6 @@ static int measured_crypt_activate_by_volume_key(
         if (r < 0)
                 return r;
 
-        if (arg_tpm2_measure_pcr == UINT_MAX) {
-                log_debug("Not measuring volume key, deactivated.");
-                return 0;
-        }
-
         if (volume_key_size > 0)
                 (void) measure_volume_key(cd, name, volume_key, volume_key_size); /* OK if fails */
         else
@@ -1453,23 +1448,19 @@ static bool use_token_plugins(void) {
                 return false;
         if (arg_tpm2_measure_keyslot_nvpcr)
                 return false;
+#endif
+
         /* Volume key is also needed if the expected key id is set */
         if (arg_fixate_volume_key)
                 return false;
-#endif
 
         /* Disable tokens if we're in FIDO2 mode with manual parameters. */
         if (arg_fido2_cid)
                 return false;
 
 #if HAVE_LIBCRYPTSETUP_PLUGINS
-        int r;
-
         /* Permit a way to disable libcryptsetup token module support, for debugging purposes. */
-        r = getenv_bool("SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE env var: %m");
-        if (r == 0)
+        if (!secure_getenv_bool_default("SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE", /* default_value= */ true))
                 return false;
 
         return sym_crypt_token_external_path();

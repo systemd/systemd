@@ -71,8 +71,8 @@ void manager_reset_config(Manager *m) {
         m->idle_action_usec = 30 * USEC_PER_MINUTE;
         m->idle_action = HANDLE_IGNORE;
 
-        m->runtime_dir_size = physical_memory_scale(10U, 100U); /* 10% */
-        m->runtime_dir_inodes = DIV_ROUND_UP(m->runtime_dir_size, 4096); /* 4k per inode */
+        m->runtime_dir_size = UINT64_MAX;
+        m->runtime_dir_inodes = UINT64_MAX;
         m->sessions_max = 8192;
         m->inhibitors_max = 8192;
 
@@ -86,15 +86,65 @@ void manager_reset_config(Manager *m) {
         m->maintenance_time = calendar_spec_free(m->maintenance_time);
 }
 
-int manager_parse_config_file(Manager *m) {
+int config_parse_runtime_dir_inodes(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        uint64_t *inodes = ASSERT_PTR(data);
+        uint64_t parsed_value;
+        int r;
+
+        assert(rvalue);
+
+        if (isempty(rvalue)) {
+                *inodes = UINT64_MAX;
+                return 1;
+        }
+
+        r = parse_size(rvalue, 1024, &parsed_value);
+        if (r < 0)
+                return log_syntax_parse_error(unit, filename, line, r, lvalue, rvalue);
+        if (parsed_value == UINT64_MAX)
+                return log_syntax_parse_error(unit, filename, line, -ERANGE, lvalue, rvalue);
+
+        *inodes = parsed_value;
+        return 1;
+}
+
+int manager_parse_config_file(Manager *m, const char *root) {
+        int r;
+
         assert(m);
 
-        return config_parse_standard_file_with_dropins(
+        r = config_parse_standard_file_with_dropins_full(
+                        root,
+                        /* root_fd= */ -EBADF,
                         "systemd/logind.conf",
                         "Login\0",
                         config_item_perf_lookup, logind_gperf_lookup,
                         CONFIG_PARSE_WARN,
-                        /* userdata= */ m);
+                        /* userdata= */ m,
+                        /* ret_stats_by_path= */ NULL,
+                        /* ret_dropin_files= */ NULL);
+
+        if (m->runtime_dir_size == UINT64_MAX)
+                m->runtime_dir_size = physical_memory_scale(10U, 100U);
+
+        /* A zero tmpfs size means unlimited. Use the default size for the inode limit. */
+        if (m->runtime_dir_inodes == UINT64_MAX)
+                m->runtime_dir_inodes = DIV_ROUND_UP(
+                                m->runtime_dir_size > 0 ? m->runtime_dir_size : physical_memory_scale(10U, 100U),
+                                4096);
+
+        return r;
 }
 
 int manager_add_device(Manager *m, const char *sysfs, bool master, Device **ret_device) {
@@ -608,12 +658,21 @@ bool manager_is_lid_closed(Manager *m) {
         return false;
 }
 
-static bool manager_dock_switch_engaged(Manager *m) {
+bool manager_has_docking_station(Manager *m) {
         Button *b;
 
+        assert(m);
+
+        if (m->has_dock_device) {
+                log_debug("Device with the 'docked' udev tag present.");
+                return true;
+        }
+
         HASHMAP_FOREACH(b, m->buttons)
-                if (b->docked)
+                if (b->docked) {
+                        log_debug("Dock switch engaged.");
                         return true;
+                }
 
         return false;
 }
@@ -754,10 +813,8 @@ bool manager_is_docked(Manager *m) {
 
         assert(m);
 
-        if (manager_dock_switch_engaged(m)) {
-                log_debug("System is docked.");
+        if (manager_has_docking_station(m))
                 return true;
-        }
 
         r = count_external_displays(&active, &attached);
         if (r < 0) {

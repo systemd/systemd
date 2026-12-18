@@ -165,5 +165,6 @@
 #define BUS_ERROR_UNRECOGNIZED_HOME_FORMAT     "org.freedesktop.home1.UnrecognizedHomeFormat"
 
 #define BUS_ERROR_NO_UPDATE_CANDIDATE          "org.freedesktop.sysupdate1.NoCandidate"
+#define BUS_ERROR_NO_TRANSFERS                 "org.freedesktop.sysupdate1.NoTransfers"
 
 BUS_ERROR_MAP_ELF_USE(bus_common_errors);

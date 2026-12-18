@@ -459,6 +459,8 @@ typedef struct Unit {
         bool in_release_resources_queue:1;
         bool in_stop_notify_queue:1;
 
+        bool cgroup_members_need_check:1;
+
         bool sent_dbus_new_signal:1;
 
         bool job_running_timeout_set:1;
@@ -665,7 +667,7 @@ typedef struct UnitVTable {
         void (*notify_message)(Unit *u, PidRef *pidref, const struct ucred *ucred, char * const *tags, FDSet *fds);
 
         /* Called whenever we learn a handoff timestamp */
-        void (*notify_handoff_timestamp)(Unit *u, const struct ucred *ucred, const dual_timestamp *ts);
+        void (*notify_handoff_timestamp)(Unit *u, PidRef *pidref, const dual_timestamp *ts);
 
         /* Called whenever we learn about a child process */
         void (*notify_pidref)(Unit *u, PidRef *parent_pidref, PidRef *child_pidref);

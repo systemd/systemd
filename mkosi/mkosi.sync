@@ -14,7 +14,7 @@ if [[ -z "${PKG_SUBDIR:-}" ]]; then
 fi
 
 read -r GIT_URL GIT_BRANCH GIT_COMMIT < <(
-    jq -r --arg distro "$PKG_SUBDIR" '.[$distro] // empty | [.url, .branch, .commit] | @tsv' tools/packaging.json
+    jq -r --arg distro "$PKG_SUBDIR" '.[$distro] // empty | [.repository, .ref, .commit] | @tsv' tools/packaging.json
 )
 
 if [[ -d "pkg/$PKG_SUBDIR/.git" ]]; then

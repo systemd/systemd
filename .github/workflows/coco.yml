@@ -1,14 +1,28 @@
 ---
 # vi: ts=2 sw=2 et:
 # SPDX-License-Identifier: LGPL-2.1-or-later
-# Runs the confidential computing integration tests. They need self-hosted runners on hosts with the
-# respective hardware, so they run on a schedule and on demand instead of for every pull request.
+# Runs the confidential computing integration tests. They need self-hosted runners
+# on hosts with the respective hardware.
 name: coco
 
 on:
   schedule:
     - cron: "30 3 * * *"
   workflow_dispatch:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "src/basic/confidential-virt.*"
+      - "src/fundamental/confidential-virt.h"
+      - "src/shared/tsm-report.*"
+      - "src/report/report-sign-tsm.c"
+      - "units/systemd-report-sign-tsm*"
+      - "src/boot/proto/cc-measurement.h"
+      - "test/integration-tests/TEST-94-COCO/**"
+      - "test/units/TEST-94-COCO*"
+      - "test/units/TEST-94-COCO/**"
+      - ".github/workflows/coco.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

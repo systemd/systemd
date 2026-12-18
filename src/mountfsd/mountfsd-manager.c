@@ -274,9 +274,9 @@ int manager_startup(Manager *m) {
                         .un.sun_path = "/run/systemd/io.systemd.MountFileSystem",
                 };
 
-                m->listen_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+                m->listen_fd = xsocket_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
                 if (m->listen_fd < 0)
-                        return log_error_errno(errno, "Failed to bind on socket: %m");
+                        return log_error_errno(m->listen_fd, "Failed to bind on socket: %m");
 
                 (void) sockaddr_un_unlink(&sockaddr.un);
 

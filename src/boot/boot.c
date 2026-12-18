@@ -346,6 +346,7 @@ static void print_status(Config *config, char16_t *loaded_image_path) {
         printf("                  shim: %ls\n", yes_no(shim_loaded()));
         printf("                   TPM: %ls\n", yes_no(tpm_present()));
         printf("              net boot: %ls\n", yes_no(config->netboot));
+        printf("       confidential VM: %ls\n", yes_no(is_confidential_vm()));
         printf("          console mode: %i/%" PRIi64 " (%zux%zu",
                ST->ConOut->Mode->Mode, ST->ConOut->Mode->MaxMode - INT64_C(1),
                x_max, y_max);
@@ -2479,6 +2480,9 @@ static void boot_entry_add_type2(
                                                 profile_hide = true;
                                 } else if (streq8(key, "CONDITION_NETBOOT")) {
                                         if (!profile_condition_test(key, value, config->netboot))
+                                                profile_hide = true;
+                                } else if (streq8(key, "CONDITION_COCO")) {
+                                        if (!profile_condition_test(key, value, is_confidential_vm()))
                                                 profile_hide = true;
                                 }
 

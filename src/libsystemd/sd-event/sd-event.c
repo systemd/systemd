@@ -2218,9 +2218,9 @@ static int event_add_pressure(
                 return -errno;
 
         if (S_ISSOCK(st.st_mode)) {
-                fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
                 if (fd < 0)
-                        return -errno;
+                        return fd;
 
                 r = connect_unix_path(fd, path_fd, /* path= */ NULL);
                 if (r < 0)

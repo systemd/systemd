@@ -59,6 +59,57 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   as input to `io.systemd.Unit.StartTransient`. The same principle applies to
   other interfaces that share structures between output and input.
 
+# Dispatching input
+
+- Prefer dispatching method parameters into a structure that holds parsed
+  values, not `sd_json_variant` objects that the method handler parses later.
+  Before writing a custom dispatch callback, check the generic
+  `sd_json_dispatch_*()` helpers and the internal ones in
+  `src/libsystemd/sd-json/json-util.h`, e.g. `json_dispatch_pidref()`,
+  `json_dispatch_const_unit_name()` or `JSON_DISPATCH_ENUM_DEFINE`. Keep a
+  variant only if the handler needs it, for example to report a
+  method-specific error: `io.systemd.VarlinkMonitor.Acquire` keeps `filters`
+  as a variant and parses it with access to the connection, so it can return
+  `BadFilter` saying whether the number of filters or a path exceeded its
+  limit. `sd_json_dispatch_variant()` stores the JSON `null` variant for an
+  explicit `null`, so such code must check `sd_json_variant_is_null()` to
+  handle `null` like an absent field.
+
+- To find out whether an optional field was set, prefer a sentinel value that
+  callers cannot send. The dispatchers store one for `null`: `NULL` for
+  strings, `UID_INVALID` for UIDs, and a negative value for
+  `sd_json_dispatch_tristate()` and for enums. Initializing the field to the
+  same value covers absent fields. A typed dispatch table entry only passes
+  `null` to the dispatcher if it sets `SD_JSON_NULLABLE`, so set it for every
+  optional field. For lists, `NULL` also stands for `[]`, but for an optional
+  list `[]` is not the same as `null`. In PID 1, use
+  `varlink_dispatch_strv_preserve_empty()` from `src/core/varlink-common.h` if
+  `[]` resets the setting.
+
+- The integer dispatchers store a sentinel for `null` too (`UINT64_MAX`,
+  `UINT32_MAX` or -1), but callers can send that value. For example,
+  `"UMask": 4294967295` would read as absent and be silently ignored instead of
+  refused. For integers, write a small dispatch callback for the field instead,
+  unless the sentinel sent by a caller may behave like an absent field. The
+  callback takes the whole parameter structure (offset 0 in the dispatch
+  table), and writes the parsed value along with a boolean that indicates that
+  it was set. An explicit `null` must leave that boolean unset, so that `null`
+  and an absent field behave the same. In PID 1,
+  `DEFINE_VARLINK_DISPATCH_SETTABLE` from `src/core/varlink-common.h` defines
+  such a callback for a field `foo` with a sibling `foo_set` member, as used
+  for `UMask`, and `DEFINE_VARLINK_APPLY_SETTABLE` applies the field only if
+  it was set.
+
+- If parsing a parameter opens file descriptors or allocates a lot of memory,
+  authorize the caller first, so that unprivileged callers cannot exhaust
+  resources. `io.systemd.Unit.StartTransient` first dispatches only
+  `context.ID` for the polkit check, and once authorized it dispatches the
+  remaining settings and resolves the stdio file descriptor indices. The early
+  steps pass `SD_JSON_ALLOW_EXTENSIONS` to skip the other fields. The last step
+  dispatches the whole object without it, so that unknown fields are still
+  refused, and uses a `NULL` callback for fields that were already parsed.
+  Each step still dispatches into parsed values.
+
 # Enums
 
 - Enum fields in the codebase must be exposed as string values in Varlink, not

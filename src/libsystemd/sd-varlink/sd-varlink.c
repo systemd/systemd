@@ -260,12 +260,18 @@ _public_ int sd_varlink_connect_address(sd_varlink **ret, const char *address) {
 }
 
 static int varlink_socketpair(int *ret_client_fd, int *ret_server_fd) {
+        int r;
+
         assert(ret_client_fd);
         assert(ret_server_fd);
 
         _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
-        if (socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0, pair) < 0)
-                return log_debug_errno(errno, "Failed to allocate AF_UNIX socket pair: %m");
+        /* Refuse fds on our end until sd_varlink_set_allow_fd_passing_input() is called. The server end is
+         * configured by the server. */
+        r = xsocketpair_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                             XSOCKET_ACCEPT_FD1, pair);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to allocate AF_UNIX socket pair: %m");
 
         (void) mark_varlink_socket(pair[0], /* path= */ NULL, "client");
         (void) mark_varlink_socket(pair[1], /* path= */ NULL, "server");
@@ -3985,9 +3991,9 @@ _public_ int sd_varlink_server_listen_address(sd_varlink_server *s, const char *
                 sockaddr_len = r;
         }
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         fd = fd_move_above_stdio(fd);
 

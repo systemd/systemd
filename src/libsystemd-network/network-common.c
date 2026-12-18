@@ -96,23 +96,7 @@ usec_t time_span_to_stamp(usec_t span, usec_t base) {
         return usec_add(base, span);
 }
 
-bool network_test_mode_enabled(void) {
-        static int test_mode = -1;
-        int r;
-
-        if (test_mode < 0) {
-                r = getenv_bool("SYSTEMD_NETWORK_TEST_MODE");
-                if (r < 0) {
-                        if (r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_NETWORK_TEST_MODE environment variable, ignoring: %m");
-
-                        test_mode = false;
-                } else
-                        test_mode = r;
-        }
-
-        return test_mode;
-}
+DEFINE_SECURE_GETENV_BOOL_CACHED(network_test_mode_enabled, "SYSTEMD_NETWORK_TEST_MODE", false);
 
 triple_timestamp* triple_timestamp_from_cmsg(triple_timestamp *t, struct msghdr *mh) {
         assert(t);

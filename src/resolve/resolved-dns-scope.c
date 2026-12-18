@@ -467,9 +467,9 @@ static int dns_scope_socket(
                 }
         }
 
-        fd = socket(sa.sa.sa_family, type|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket(sa.sa.sa_family, type|SOCK_NONBLOCK, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         if (type == SOCK_STREAM) {
                 r = setsockopt_int(fd, IPPROTO_TCP, TCP_NODELAY, /* value= */ true);
@@ -1750,6 +1750,11 @@ int dns_scope_add_dnssd_registered_services(DnsScope *scope) {
         scope->announced = false;
 
         HASHMAP_FOREACH(service, scope->manager->dnssd_registered_services) {
+                /* A service whose records failed to render, e.g. after a hostname change made its name
+                 * too long, has none to add. */
+                if (!service->ptr_rr || !service->srv_rr)
+                        continue;
+
                 service->withdrawn = false;
 
                 r = dns_zone_put(&scope->zone, scope, service->ptr_rr, /* probe= */ false);

@@ -1536,6 +1536,8 @@ int get_ctty_devnr(pid_t pid, dev_t *ret) {
 
         p = procfs_file_alloca(pid, "stat");
         r = read_one_line_file(p, &line);
+        if (r == -ENOENT) /* /proc/$PID/ is gone, i.e. the process is gone (unless /proc/ is not mounted) */
+                return proc_mounted() == 0 ? -ENOSYS : -ESRCH;
         if (r < 0)
                 return r;
 
@@ -1563,16 +1565,37 @@ int get_ctty_devnr(pid_t pid, dev_t *ret) {
         return 0;
 }
 
-int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
-        char pty[STRLEN("/dev/pts/") + DECIMAL_STR_MAX(dev_t) + 1];
-        _cleanup_free_ char *buf = NULL;
-        const char *fn = NULL, *w;
+int pidref_get_ctty_devnr(const PidRef *pidref, dev_t *ret) {
         dev_t devnr;
         int r;
 
-        r = get_ctty_devnr(pid, &devnr);
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        r = get_ctty_devnr(pidref->pid, &devnr);
+
+        /* Verify the process is still the one we are looking for also on failure, so that a process that
+         * is gone (and whose PID might have been recycled already) is reliably reported as -ESRCH. */
+        int k = pidref_verify(pidref);
+        if (k < 0)
+                return k;
         if (r < 0)
                 return r;
+
+        if (ret)
+                *ret = devnr;
+
+        return 0;
+}
+
+static int ctty_name_from_devnr(dev_t devnr, char **ret) {
+        char pty[STRLEN("/dev/pts/") + DECIMAL_STR_MAX(dev_t) + 1];
+        _cleanup_free_ char *buf = NULL;
+        const char *fn = NULL, *w;
+        int r;
 
         r = device_path_make_canonical(S_IFCHR, devnr, &buf);
         if (r < 0) {
@@ -1617,6 +1640,42 @@ int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
                 if (r < 0)
                         return r;
         }
+
+        return 0;
+}
+
+int get_ctty(pid_t pid, dev_t *ret_devnr, char **ret) {
+        dev_t devnr;
+        int r;
+
+        r = get_ctty_devnr(pid, &devnr);
+        if (r < 0)
+                return r;
+
+        r = ctty_name_from_devnr(devnr, ret);
+        if (r < 0)
+                return r;
+
+        if (ret_devnr)
+                *ret_devnr = devnr;
+
+        return 0;
+}
+
+int pidref_get_ctty(const PidRef *pidref, dev_t *ret_devnr, char **ret) {
+        dev_t devnr;
+        int r;
+
+        /* pidref_get_ctty_devnr() already validates the PidRef after reading /proc/, the translation into
+         * a device node name below only depends on the device number, not on the process anymore. */
+
+        r = pidref_get_ctty_devnr(pidref, &devnr);
+        if (r < 0)
+                return r;
+
+        r = ctty_name_from_devnr(devnr, ret);
+        if (r < 0)
+                return r;
 
         if (ret_devnr)
                 *ret_devnr = devnr;
@@ -1710,8 +1769,9 @@ int openpt_allocate_in_namespace(
         if (r < 0)
                 return log_debug_errno(r, "Failed to open namespaces of PID "PID_FMT": %m", pidref->pid);
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair) < 0)
-                return -errno;
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return r;
 
         r = namespace_fork(
                         "(sd-openptns)",

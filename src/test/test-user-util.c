@@ -74,6 +74,8 @@ TEST(parse_uid) {
         ASSERT_ERROR(parse_uid("+1234", &uid), EINVAL);
         ASSERT_ERROR(parse_uid("-1234", &uid), EINVAL);
         ASSERT_ERROR(parse_uid(" 1234", &uid), EINVAL);
+        ASSERT_ERROR(parse_uid("\v1234", &uid), EINVAL);
+        ASSERT_ERROR(parse_uid("\f1234", &uid), EINVAL);
         ASSERT_ERROR(parse_uid("01234", &uid), EINVAL);
         ASSERT_ERROR(parse_uid("001234", &uid), EINVAL);
         ASSERT_ERROR(parse_uid("0001234", &uid), EINVAL);

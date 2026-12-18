@@ -3762,8 +3762,7 @@ _public_ int sd_journal_enumerate_fields(sd_journal *j, const char **ret) {
                 if (!GREEDY_REALLOC(j->fields_buffer, sz + 1))
                         return -ENOMEM;
 
-                memcpy(j->fields_buffer, name, sz);
-                j->fields_buffer[sz] = 0;
+                memcpy_suffix0(j->fields_buffer, name, sz);
 
                 if (!field_is_valid(j->fields_buffer))
                         return -EBADMSG;

@@ -443,8 +443,7 @@ char* xescape_full(const char *s, const char *bad, size_t console_width, XEscape
                 off = len_body - c;
         assert(off <= (size_t) (t - ans));
 
-        memcpy(ans + off, "...", c);
-        ans[off + c] = '\0';
+        memcpy_suffix0(ans + off, "...", c);
         return ans;
 }
 

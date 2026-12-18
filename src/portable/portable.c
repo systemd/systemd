@@ -515,8 +515,10 @@ static int portable_extract_by_path(
                                 return r;
 
                         _cleanup_close_pair_ int seq[2] = EBADF_PAIR;
-                        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, seq) < 0)
-                                return log_debug_errno(errno, "Failed to allocated SOCK_SEQPACKET socket: %m");
+                        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                                             XSOCKET_ACCEPT_FD, seq);
+                        if (r < 0)
+                                return log_debug_errno(r, "Failed to allocated SOCK_SEQPACKET socket: %m");
 
                         _cleanup_close_pair_ int errno_pipe_fd[2] = EBADF_PAIR;
                         if (pipe2(errno_pipe_fd, O_CLOEXEC|O_NONBLOCK) < 0)
@@ -729,8 +731,9 @@ static int portable_extract_by_path(
                                 return r;
                 }
 
-                if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, seq) < 0)
-                        return log_debug_errno(errno, "Failed to allocated SOCK_SEQPACKET socket: %m");
+                r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, XSOCKET_ACCEPT_FD, seq);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to allocated SOCK_SEQPACKET socket: %m");
 
                 if (pipe2(errno_pipe_fd, O_CLOEXEC|O_NONBLOCK) < 0)
                         return log_debug_errno(errno, "Failed to create pipe: %m");

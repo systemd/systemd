@@ -92,9 +92,7 @@ static void manager_process_entry_meta(
                    startswith(p, "OBJECT_PID=") &&
                    allow_object_pid(ucred)) {
                 char buf[DECIMAL_STR_MAX(pid_t)];
-                memcpy(buf, p + STRLEN("OBJECT_PID="),
-                       l - STRLEN("OBJECT_PID="));
-                buf[l-STRLEN("OBJECT_PID=")] = '\0';
+                memcpy_suffix0(buf, p + STRLEN("OBJECT_PID="), l - STRLEN("OBJECT_PID="));
 
                 (void) parse_pid(buf, object_pid);
         }
@@ -537,9 +535,10 @@ int manager_open_native_socket(Manager *m, const char *native_socket) {
                         return log_error_errno(r, "Unable to use namespace path %s for AF_UNIX socket: %m", native_socket);
                 sa_len = r;
 
-                m->native_fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                m->native_fd = xsocket_full(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                                            XSOCKET_ACCEPT_FD);
                 if (m->native_fd < 0)
-                        return log_error_errno(errno, "socket() failed: %m");
+                        return log_error_errno(m->native_fd, "socket() failed: %m");
 
                 (void) sockaddr_un_unlink(&sa.un);
 

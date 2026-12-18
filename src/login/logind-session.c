@@ -1147,14 +1147,14 @@ static int get_tty_atime(const char *tty, usec_t *atime) {
         return 0;
 }
 
-static int get_process_ctty_atime(pid_t pid, usec_t *atime) {
+static int get_process_ctty_atime(const PidRef *pidref, usec_t *atime) {
         _cleanup_free_ char *p = NULL;
         int r;
 
-        assert(pid > 0);
+        assert(pidref_is_set(pidref));
         assert(atime);
 
-        r = get_ctty(pid, /* ret_devnr= */ NULL, &p);
+        r = pidref_get_ctty(pidref, /* ret_devnr= */ NULL, &p);
         if (r < 0)
                 return r;
 
@@ -1193,7 +1193,7 @@ bool session_get_idle_hint(Session *s, dual_timestamp *ret_timestamp) {
                 /* For sessions with a leader but no explicitly configured tty, let's check the controlling tty of
                  * the leader */
                 if (pidref_is_set(&s->leader)) {
-                        r = get_process_ctty_atime(s->leader.pid, &atime);
+                        r = get_process_ctty_atime(&s->leader, &atime);
                         if (r >= 0)
                                 goto found_atime;
                 }
@@ -1290,6 +1290,31 @@ void session_set_class(Session *s, SessionClass c) {
 
         /* This class change might mean we need the per-user session manager now. Try to start it. */
         (void) user_start_service_manager(s->user);
+}
+
+/* The session's type or class changed at runtime, so it may now be the better or the worse choice for the
+ * user's display: a compositor started from a text login made its session graphical with SetType(), or the
+ * compositor went away and the session is a text session again. Elect again and save what changed, as
+ * session_start() does: the state files record which session is the display. Not while sessions are freed
+ * (session_free() drops the controller, too), so that the state files are not changed during
+ * manager_free(). */
+void session_elect_display_again(Session *s) {
+        Session *previous;
+
+        assert(s);
+        assert(s->user);
+
+        previous = s->user->display;
+        user_elect_display(s->user);
+        if (s->user->display == previous)
+                return;
+
+        if (previous)
+                (void) session_save(previous);
+        if (s->user->display)
+                (void) session_save(s->user->display);
+        (void) user_save(s->user);
+        (void) user_send_changed(s->user, "Display");
 }
 
 int session_set_display(Session *s, const char *display) {
@@ -1580,7 +1605,6 @@ static void session_release_controller(Session *s, bool notify) {
                 session_device_free(sd);
 
         s->controller = NULL;
-        s->track = sd_bus_track_unref(s->track);
 }
 
 static int on_bus_track(sd_bus_track *track, void *userdata) {
@@ -1589,11 +1613,13 @@ static int on_bus_track(sd_bus_track *track, void *userdata) {
         assert(track);
 
         session_drop_controller(s);
+        session_elect_display_again(s);
 
         return 0;
 }
 
 int session_set_controller(Session *s, const char *sender, bool force, bool prepare) {
+        _cleanup_(sd_bus_track_unrefp) sd_bus_track *track = NULL;
         _cleanup_free_ char *name = NULL;
         int r;
 
@@ -1609,12 +1635,13 @@ int session_set_controller(Session *s, const char *sender, bool force, bool prep
         if (!name)
                 return -ENOMEM;
 
-        s->track = sd_bus_track_unref(s->track);
-        r = sd_bus_track_new(s->manager->bus, &s->track, on_bus_track, s);
+        /* Set up the new tracking object fully before installing it in the Session object, so that on
+         * failure we never leave a half-initialized one around. */
+        r = sd_bus_track_new(s->manager->bus, &track, on_bus_track, s);
         if (r < 0)
                 return r;
 
-        r = sd_bus_track_add_name(s->track, name);
+        r = sd_bus_track_add_name(track, name);
         if (r < 0)
                 return r;
 
@@ -1629,13 +1656,12 @@ int session_set_controller(Session *s, const char *sender, bool force, bool prep
          * VT state by now) or reset the VT in case it crashed/exited, too. */
         if (prepare) {
                 r = session_prepare_vt(s);
-                if (r < 0) {
-                        s->track = sd_bus_track_unref(s->track);
+                if (r < 0)
                         return r;
-                }
         }
 
         session_release_controller(s, /* notify= */ true);
+        free_and_replace_full(s->track, track, sd_bus_track_unref);
         s->controller = TAKE_PTR(name);
         (void) session_save(s);
 
@@ -1645,10 +1671,13 @@ int session_set_controller(Session *s, const char *sender, bool force, bool prep
 void session_drop_controller(Session *s) {
         assert(s);
 
+        /* Always release the tracking object, even if no controller is set, so that its handler can never
+         * be called with a reference to us anymore. */
+        s->track = sd_bus_track_unref(s->track);
+
         if (!s->controller)
                 return;
 
-        s->track = sd_bus_track_unref(s->track);
         session_set_type(s, s->original_type);
         session_release_controller(s, /* notify= */ false);
         (void) session_save(s);

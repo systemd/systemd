@@ -6,15 +6,16 @@
 #include "sd-event.h"
 
 #include "dns-packet.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "hashmap.h"
 #include "log.h"
 #include "resolved-dns-scope.h"
+#include "resolved-dns-stream.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "socket-util.h"
 
 void manager_llmnr_stop(Manager *m) {
         assert(m);
@@ -177,9 +178,9 @@ int manager_llmnr_ipv4_udp_fd(Manager *m) {
         if (m->llmnr_ipv4_udp_fd >= 0)
                 return m->llmnr_ipv4_udp_fd;
 
-        s = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv4(UDP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv4(UDP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET);
         if (r < 0)
@@ -247,9 +248,9 @@ int manager_llmnr_ipv6_udp_fd(Manager *m) {
         if (m->llmnr_ipv6_udp_fd >= 0)
                 return m->llmnr_ipv6_udp_fd;
 
-        s = socket(AF_INET6, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET6, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv6(UDP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv6(UDP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET6);
         if (r < 0)
@@ -325,26 +326,15 @@ static int on_llmnr_stream_packet(DnsStream *s, DnsPacket *p) {
 }
 
 static int on_llmnr_stream(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
-        DnsStream *stream;
-        Manager *m = userdata;
-        int cfd, r;
-
-        cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC);
-        if (cfd < 0) {
-                if (ERRNO_IS_ACCEPT_AGAIN(errno))
-                        return 0;
-
-                return -errno;
-        }
+        Manager *m = ASSERT_PTR(userdata);
 
         /* We don't configure a "complete" handler here, we rely on the default handler, thus freeing it */
-        r = dns_stream_new(m, &stream, DNS_STREAM_LLMNR_RECV, DNS_PROTOCOL_LLMNR, cfd, /* tfo_address= */ NULL,
-                           on_llmnr_stream_packet, /* complete= */ NULL, DNS_STREAM_DEFAULT_TIMEOUT_USEC);
-        if (r < 0) {
-                safe_close(cfd);
-                return r;
-        }
-
+        dns_stream_accept_batch(
+                        m, fd, DNS_STREAM_LLMNR_RECV,
+                        /* stub_listener_extra= */ NULL,
+                        on_llmnr_stream_packet,
+                        /* complete= */ NULL,
+                        DNS_STREAM_DEFAULT_TIMEOUT_USEC);
         return 0;
 }
 
@@ -373,6 +363,8 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
                 .in.sin_port = htobe16(LLMNR_PORT),
         };
         _cleanup_close_ int s = -EBADF;
+        /* Declared after s, so that it is freed before s is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         int r;
 
         assert(m);
@@ -380,9 +372,9 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
         if (m->llmnr_ipv4_tcp_fd >= 0)
                 return m->llmnr_ipv4_tcp_fd;
 
-        s = socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv4(TCP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv4(TCP): Failed to create socket: %m");
 
         r = set_llmnr_common_socket_options(s, AF_INET);
         if (r < 0)
@@ -424,12 +416,17 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
         if (r < 0)
                 return log_error_errno(errno, "LLMNR-IPv4(TCP): Failed to listen the stream: %m");
 
-        r = sd_event_add_io(m->event, &m->llmnr_ipv4_tcp_event_source, s, EPOLLIN, on_llmnr_stream, m);
+        r = sd_event_add_io(m->event, &source, s, EPOLLIN, on_llmnr_stream, m);
         if (r < 0)
                 return log_error_errno(r, "LLMNR-IPv4(TCP): Failed to create event source: %m");
 
-        (void) sd_event_source_set_description(m->llmnr_ipv4_tcp_event_source, "llmnr-ipv4-tcp");
+        r = dns_stream_listener_set_ratelimit(source);
+        if (r < 0)
+                return log_error_errno(r, "LLMNR-IPv4(TCP): Failed to set rate limit on event source: %m");
 
+        (void) sd_event_source_set_description(source, "llmnr-ipv4-tcp");
+
+        m->llmnr_ipv4_tcp_event_source = TAKE_PTR(source);
         return m->llmnr_ipv4_tcp_fd = TAKE_FD(s);
 }
 
@@ -439,6 +436,8 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
                 .in6.sin6_port = htobe16(LLMNR_PORT),
         };
         _cleanup_close_ int s = -EBADF;
+        /* Declared after s, so that it is freed before s is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         int r;
 
         assert(m);
@@ -446,9 +445,9 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
         if (m->llmnr_ipv6_tcp_fd >= 0)
                 return m->llmnr_ipv6_tcp_fd;
 
-        s = socket(AF_INET6, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        s = xsocket(AF_INET6, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (s < 0)
-                return log_error_errno(errno, "LLMNR-IPv6(TCP): Failed to create socket: %m");
+                return log_error_errno(s, "LLMNR-IPv6(TCP): Failed to create socket: %m");
 
         r = setsockopt_int(s, IPPROTO_IPV6, IPV6_V6ONLY, /* value= */ true);
         if (r < 0)
@@ -489,11 +488,16 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
         if (r < 0)
                 return log_error_errno(errno, "LLMNR-IPv6(TCP): Failed to listen the stream: %m");
 
-        r = sd_event_add_io(m->event, &m->llmnr_ipv6_tcp_event_source, s, EPOLLIN, on_llmnr_stream, m);
+        r = sd_event_add_io(m->event, &source, s, EPOLLIN, on_llmnr_stream, m);
         if (r < 0)
                 return log_error_errno(r, "LLMNR-IPv6(TCP): Failed to create event source: %m");
 
-        (void) sd_event_source_set_description(m->llmnr_ipv6_tcp_event_source, "llmnr-ipv6-tcp");
+        r = dns_stream_listener_set_ratelimit(source);
+        if (r < 0)
+                return log_error_errno(r, "LLMNR-IPv6(TCP): Failed to set rate limit on event source: %m");
 
+        (void) sd_event_source_set_description(source, "llmnr-ipv6-tcp");
+
+        m->llmnr_ipv6_tcp_event_source = TAKE_PTR(source);
         return m->llmnr_ipv6_tcp_fd = TAKE_FD(s);
 }

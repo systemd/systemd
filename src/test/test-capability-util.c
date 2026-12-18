@@ -16,6 +16,7 @@
 #include "fd-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "socket-util.h"
 #include "sysctl-util.h"
 #include "tests.h"
 
@@ -78,8 +79,8 @@ TEST(last_cap_probe) {
 static void test_drop_privileges_keep_net_raw(void) {
         int sock;
 
-        sock = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
-        ASSERT_OK_ERRNO(sock);
+        sock = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+        ASSERT_OK(sock);
         safe_close(sock);
 
         ASSERT_OK(drop_privileges(test_uid, test_gid, test_flags | (1ULL << CAP_NET_RAW)));
@@ -87,7 +88,7 @@ static void test_drop_privileges_keep_net_raw(void) {
         ASSERT_EQ(getgid(), test_gid);
         show_capabilities();
 
-        sock = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+        sock = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
         ASSERT_OK(sock);
         safe_close(sock);
 }
@@ -95,7 +96,7 @@ static void test_drop_privileges_keep_net_raw(void) {
 static void test_drop_privileges_dontkeep_net_raw(void) {
         int sock;
 
-        sock = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+        sock = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
         ASSERT_OK(sock);
         safe_close(sock);
 
@@ -104,7 +105,7 @@ static void test_drop_privileges_dontkeep_net_raw(void) {
         ASSERT_EQ(getgid(), test_gid);
         show_capabilities();
 
-        sock = socket(AF_INET, SOCK_RAW, IPPROTO_UDP);
+        sock = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
         ASSERT_LT(sock, 0);
 }
 
@@ -133,7 +134,7 @@ TEST(drop_privileges) {
 
         /* The remaining two tests only work if we can actually create raw sockets. Note that checking for
          * CAP_NET_RAW is not enough, as we may be running in a user namespace. */
-        int sock = RET_NERRNO(socket(AF_INET, SOCK_RAW, IPPROTO_UDP));
+        int sock = xsocket(AF_INET, SOCK_RAW, IPPROTO_UDP);
         if (ERRNO_IS_NEG_PRIVILEGE(sock))
                 return (void) log_tests_skipped_errno(sock, "Failed to create raw socket");
         sock = safe_close(ASSERT_OK(sock));

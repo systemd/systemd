@@ -1526,6 +1526,8 @@ int decrypt_credential_and_warn(
                         return log_error_errno(r, "NV index referenced by key is missing, unwritten, or unusable, it could be for another system.");
                 if (r == -EUCLEAN)
                         return log_error_errno(r, "PCR values kept changing while unsealing the TPM2 secret, giving up. Something on this system extends a PCR continuously.");
+                if (r == -ENOSTR)
+                        return log_error_errno(r, "No signature for current PCR policy in TPM2 signature JSON, credential does not apply to current boot state.");
                 if (ERRNO_IS_NEG_TPM2_UNSEAL_BAD_PCR(r))
                         return log_error_errno(r, "TPM policy does not match current system state. Either system has been tampered with or policy out-of-date: %m");
                 if (r < 0)
@@ -1663,10 +1665,7 @@ int decrypt_credential_and_warn(
 
                 if (validate_name && !streq(embedded_name, validate_name)) {
 
-                        r = secure_getenv_bool("SYSTEMD_CREDENTIAL_VALIDATE_NAME");
-                        if (r < 0 && r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_CREDENTIAL_VALIDATE_NAME: %m");
-                        if (r != 0)
+                        if (secure_getenv_bool_default("SYSTEMD_CREDENTIAL_VALIDATE_NAME", /* default_value= */ true))
                                 return log_error_errno(SYNTHETIC_ERRNO(EDESTADDRREQ), "Embedded credential name '%s' does not match filename '%s', refusing.", embedded_name, validate_name);
 
                         log_debug("Embedded credential name '%s' does not match expected name '%s', but configured to use credential anyway.", embedded_name, validate_name);
@@ -1679,10 +1678,7 @@ int decrypt_credential_and_warn(
 
                 if (le64toh(m->not_after) != USEC_INFINITY && le64toh(m->not_after) < validate_timestamp) {
 
-                        r = secure_getenv_bool("SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER");
-                        if (r < 0 && r != -ENXIO)
-                                log_debug_errno(r, "Failed to parse $SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER: %m");
-                        if (r != 0)
+                        if (secure_getenv_bool_default("SYSTEMD_CREDENTIAL_VALIDATE_NOT_AFTER", /* default_value= */ true))
                                 return log_error_errno(SYNTHETIC_ERRNO(ESTALE), "Credential's time passed, refusing to use.");
 
                         log_debug("Credential not-after timestamp has passed, but configured to use credential anyway.");
@@ -1980,6 +1976,7 @@ static const CredentialsVarlinkError credentials_varlink_error_table[] = {
         { "io.systemd.Credentials.UnexpectedPCRState",     EPERM,        "Unexpected TPM PCR state of the system." },
         { "io.systemd.Credentials.PCRsKeptChanging",       EUCLEAN,      "PCR values kept changing while unsealing the TPM2 secret, something on this system extends a PCR continuously." },
         { "io.systemd.Credentials.NVIndexUnusable",        EADDRNOTAVAIL, "The NV index referenced by the key is missing, unwritten, or unusable, it could be for another system." },
+        { "io.systemd.Credentials.NoMatchingPCRSignature", ENOSTR,       "No signature for current PCR policy in TPM2 signature JSON, credential does not apply to current boot state." },
 };
 
 const CredentialsVarlinkError* credentials_varlink_error_by_id(const char *id) {

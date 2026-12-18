@@ -264,9 +264,9 @@ static int fsck_progress_socket(void) {
         _cleanup_close_ int fd = -EBADF;
         int r;
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
-                return log_warning_errno(errno, "socket(): %m");
+                return log_warning_errno(fd, "socket(): %m");
 
         r = connect_unix_path(fd, AT_FDCWD, "/run/systemd/fsck.progress");
         if (r < 0)

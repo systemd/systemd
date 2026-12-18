@@ -124,6 +124,12 @@ All tools:
   this only controls use of Unicode emoji glyphs, and has no effect on other
   Unicode glyphs.
 
+* `$SYSTEMD_PROGRESS_BAR=0` — if set, tools such as `systemd-repart`,
+  `systemd-import` or `systemd-pull` will not draw progress bars on the
+  terminal. This is used by `systemd-sysupdate` when invoking `systemd-import`
+  and `systemd-pull`, as it draws its own progress bars based on the progress
+  information they report via `sd_notify()`.
+
 * `$RUNTIME_DIRECTORY` — various tools use this variable to locate the
   appropriate path under `/run/`. This variable is also set by the manager when
   `RuntimeDirectory=` is used, see systemd.exec(5).
@@ -461,6 +467,15 @@ All tools:
 * `$SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME` — if set to "0", `systemd-resolved`
   won't synthesize A/AAAA/PTR RRs for the system hostname on either regular nor
   reverse lookups.
+
+* `$SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX` — takes a positive integer. Defaults
+  to 1024. Limits the number of DNS-SD services that `systemd-resolved` may
+  register, including both the ones loaded from `*.dnssd` files and the ones
+  registered at runtime.
+
+* `$SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX` — takes a positive integer.
+  Defaults to 16. Limits the number of TXT records of a DNS-SD service, both
+  loaded from `*.dnssd` files and registered at runtime.
 
 `systemd-sysext`:
 

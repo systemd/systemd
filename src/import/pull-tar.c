@@ -2,7 +2,6 @@
 
 #include <unistd.h>
 
-#include "sd-daemon.h"
 #include "sd-event.h"
 #include "sd-varlink.h"
 
@@ -11,16 +10,15 @@
 #include "copy.h"
 #include "curl-util.h"
 #include "dissect-image.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "import-common.h"
 #include "install-file.h"
 #include "log.h"
 #include "mkdir.h"
 #include "path-util.h"
 #include "pidref.h"
 #include "pretty-print.h"
-#include "process-util.h"
 #include "pull-common.h"
 #include "pull-job.h"
 #include "pull-tar.h"
@@ -59,6 +57,7 @@ typedef struct TarPull {
         char *local;
 
         PidRef tar_pid;
+        int tar_commit_fd;
 
         char *final_path;
         char *temp_path;
@@ -71,12 +70,14 @@ typedef struct TarPull {
 
         unsigned last_percent;
         RateLimit progress_ratelimit;
+        ImportProgress progress;
 } TarPull;
 
 TarPull* tar_pull_unref(TarPull *p) {
         if (!p)
                 return NULL;
 
+        safe_close(p->tar_commit_fd);
         pidref_done_sigkill_wait(&p->tar_pid);
 
         pull_job_unref(p->tar_job);
@@ -141,6 +142,7 @@ int tar_pull_new(
                 .image_root = TAKE_PTR(root),
                 .event = TAKE_PTR(e),
                 .tar_pid = PIDREF_NULL,
+                .tar_commit_fd = -EBADF,
                 .tree_fd = -EBADF,
                 .userns_fd = -EBADF,
                 .last_percent = UINT_MAX,
@@ -152,6 +154,9 @@ int tar_pull_new(
         return 0;
 }
 
+/* The share of the progress percentage that is downloading, the rest is for the steps after that */
+#define TAR_PULL_PERCENT_DOWNLOAD 85U
+
 static void tar_pull_report_progress(TarPull *p, TarProgress progress) {
         unsigned percent;
 
@@ -160,7 +165,7 @@ static void tar_pull_report_progress(TarPull *p, TarProgress progress) {
         switch (progress) {
 
         case TAR_DOWNLOADING: {
-                unsigned remain = 85;
+                unsigned remain = TAR_PULL_PERCENT_DOWNLOAD;
 
                 percent = 0;
 
@@ -206,10 +211,24 @@ static void tar_pull_report_progress(TarPull *p, TarProgress progress) {
         if (!ratelimit_below(&p->progress_ratelimit))
                 return;
 
-        sd_notifyf(/* unset_environment= */ false, "X_IMPORT_PROGRESS=%u%%", percent);
+        /* Only estimate the time left while downloading, since that's where the time typically goes, and
+         * the steps after that progress at a rate unrelated to the download rate. Base the estimate on
+         * the download share only, so that it covers the download, not the steps after it. The bytes
+         * reported are those of the main download, since the auxiliary files are small, and their sizes
+         * are not all known from the beginning. */
+        import_progress_update(
+                        &p->progress,
+                        percent,
+                        percent,
+                        progress == TAR_DOWNLOADING ? TAR_PULL_PERCENT_DOWNLOAD : UINT64_MAX,
+                        p->tar_job ? p->tar_job->written_compressed : UINT64_MAX,
+                        p->tar_job ? pull_job_content_length_effective(p->tar_job) : UINT64_MAX);
+        import_progress_notify(&p->progress);
+
+        _cleanup_free_ char *suffix = import_progress_format(&p->progress);
 
         if (isatty_safe(STDERR_FILENO))
-                draw_progress_bar("Total:", percent);
+                (void) draw_progress_barf(percent, "Total%s:", strempty(suffix));
 
         log_debug("Combined progress %u%%", percent);
 
@@ -459,17 +478,6 @@ static void tar_pull_job_on_finished(PullJob *j) {
         pull_job_close_disk_fd(p->tar_job);
         pull_job_close_disk_fd(p->settings_job);
 
-        if (pidref_is_set(&p->tar_pid)) {
-                r = pidref_wait_for_terminate_and_check("tar", &p->tar_pid, WAIT_LOG);
-                if (r < 0)
-                        goto finish;
-                pidref_done(&p->tar_pid);
-                if (r != EXIT_SUCCESS) {
-                        r = -EIO;
-                        goto finish;
-                }
-        }
-
         if (!p->tar_job->etag_exists) {
                 /* This is a new download, verify it, and move it into place */
 
@@ -488,6 +496,12 @@ static void tar_pull_job_on_finished(PullJob *j) {
                 if (r < 0)
                         goto finish;
         }
+
+        /* Only now that the download has been verified, let tar finish unpacking, and thus make the tree
+         * accessible. */
+        r = import_tar_x_commit(&p->tar_pid, &p->tar_commit_fd);
+        if (r < 0)
+                goto finish;
 
         if (p->flags & IMPORT_DIRECT) {
                 assert(!p->settings_job);
@@ -584,6 +598,7 @@ finish:
 }
 
 static int tar_pull_job_on_open_disk_tar(PullJob *j) {
+        mode_t root_mode;
         const char *where;
         int r;
 
@@ -611,52 +626,17 @@ static int tar_pull_job_on_open_disk_tar(PullJob *j) {
         if (FLAGS_SET(p->flags, IMPORT_DIRECT|IMPORT_FORCE))
                 (void) rm_rf(where, REMOVE_ROOT|REMOVE_PHYSICAL|REMOVE_SUBVOLUME);
 
-        if (FLAGS_SET(p->flags, IMPORT_FOREIGN_UID)) {
-                r = import_make_foreign_userns(&p->userns_fd);
-                if (r < 0)
-                        return r;
+        r = import_make_tree(
+                        where,
+                        FLAGS_SET(p->flags, IMPORT_DIRECT) ? NULL : p->image_root,
+                        p->flags,
+                        &p->userns_fd,
+                        &p->tree_fd,
+                        &root_mode);
+        if (r < 0)
+                return r;
 
-                _cleanup_(sd_varlink_unrefp) sd_varlink *mountfsd_link = NULL;
-                r = mountfsd_connect(&mountfsd_link);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to connect to mountfsd: %m");
-
-                _cleanup_close_ int directory_fd = -EBADF;
-                r = mkdir_foreign(where, MODE_INVALID, &directory_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to make foreign UID range owned directory: %m");
-
-                r = mountfsd_mount_directory_fd(
-                                mountfsd_link,
-                                directory_fd,
-                                p->userns_fd,
-                                DISSECT_IMAGE_FOREIGN_UID,
-                                &p->tree_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to mount directory via mountfsd: %m");
-        } else {
-                if (p->flags & IMPORT_BTRFS_SUBVOL)
-                        r = btrfs_subvol_make_fallback(AT_FDCWD, where, 0755);
-                else
-                        r = RET_NERRNO(mkdir(where, 0755));
-                if (r == -EEXIST && (p->flags & IMPORT_DIRECT)) /* EEXIST is OK if in direct mode, but not otherwise,
-                                                                 * because in that case our temporary path collided */
-                        r = 0;
-                if (r < 0)
-                        return log_error_errno(r, "Failed to create directory/subvolume %s: %m", where);
-
-                if (r > 0 && (p->flags & IMPORT_BTRFS_QUOTA)) { /* actually btrfs subvol */
-                        if (!(p->flags & IMPORT_DIRECT))
-                                (void) import_assign_pool_quota_and_warn(p->image_root);
-                        (void) import_assign_pool_quota_and_warn(where);
-                }
-
-                p->tree_fd = xopenat(AT_FDCWD, where, O_DIRECTORY|O_NOFOLLOW);
-                if (p->tree_fd < 0)
-                        return log_error_errno(p->tree_fd, "Failed to open '%s': %m", where);
-        }
-
-        j->disk_fd = import_fork_tar_x(p->tree_fd, p->userns_fd, &p->tar_pid);
+        j->disk_fd = import_fork_tar_x(p->tree_fd, p->userns_fd, root_mode, /* implicit_dir_mode= */ 0755, &p->tar_pid, &p->tar_commit_fd);
         if (j->disk_fd < 0)
                 return j->disk_fd;
 

@@ -29,7 +29,9 @@ typedef struct Manager {
         sd_device_monitor *device_monitor;
         sd_device_monitor *device_vcsa_monitor;
         sd_device_monitor *device_button_monitor;
+        sd_device_monitor *device_dock_monitor;
         sd_device_monitor *device_uaccess_monitor;
+        bool has_dock_device;
 
         char **device_trigger_args;
 
@@ -141,7 +143,7 @@ typedef struct Manager {
 } Manager;
 
 void manager_reset_config(Manager *m);
-int manager_parse_config_file(Manager *m);
+int manager_parse_config_file(Manager *m, const char *root);
 
 int manager_add_device(Manager *m, const char *sysfs, bool master, Device **ret_device);
 int manager_add_button(Manager *m, const char *name, Button **ret_button);
@@ -169,6 +171,7 @@ bool drm_connector_is_external(const char *sysname);
 bool drm_connector_is_active(const char *status, const char *enabled);
 
 bool manager_is_lid_closed(Manager *m);
+bool manager_has_docking_station(Manager *m);
 bool manager_is_docked(Manager *m);
 bool manager_is_on_external_power(void);
 bool manager_all_buttons_ignored(Manager *m);
@@ -181,6 +184,7 @@ int manager_set_lid_switch_ignore(Manager *m, usec_t until);
 CONFIG_PARSER_PROTOTYPE(config_parse_n_autovts);
 CONFIG_PARSER_PROTOTYPE(config_parse_kill_exclude_users);
 CONFIG_PARSER_PROTOTYPE(config_parse_tmpfs_size);
+CONFIG_PARSER_PROTOTYPE(config_parse_runtime_dir_inodes);
 
 int manager_setup_wall_message_timer(Manager *m);
 bool logind_wall_tty_filter(const char *tty, bool is_local, void *userdata);

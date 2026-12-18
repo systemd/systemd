@@ -11,7 +11,7 @@ uk			gb	pc105		-		terminate:ctrl_alt_bksp				en-GB
 is-latin1		is	pc105		-		terminate:ctrl_alt_bksp				is-IS,is
 de			de	pc105		-		terminate:ctrl_alt_bksp				de-DE,de-AT,de
 la-latin1		latam	pc105		-		terminate:ctrl_alt_bksp				es-419,es-MX,es-AR,es-CO,es-CL,es-PE,es-VE
-us			us	pc105+inet	-		terminate:ctrl_alt_bksp				en-US,en
+us			us	pc105		-		terminate:ctrl_alt_bksp				en-US,en
 ko			kr	pc105		-		terminate:ctrl_alt_bksp				ko-KR,ko
 ro-std			ro	pc105		std		terminate:ctrl_alt_bksp				-
 de-latin1		de	pc105		-		terminate:ctrl_alt_bksp				-

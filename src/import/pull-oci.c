@@ -4,15 +4,12 @@
 
 #include "sd-event.h"
 #include "sd-json.h"
-#include "sd-varlink.h"
 
 #include "alloc-util.h"
 #include "architecture.h"
-#include "btrfs-util.h"
 #include "cleanup-util.h"
 #include "curl-util.h"
 #include "dissect-image.h"
-#include "errno-util.h"
 #include "escape.h"
 #include "extract-word.h"
 #include "fd-util.h"
@@ -26,7 +23,6 @@
 #include "ordered-set.h"
 #include "path-util.h"
 #include "pidref.h"
-#include "process-util.h"
 #include "pull-common.h"
 #include "pull-job.h"
 #include "pull-oci.h"
@@ -87,6 +83,7 @@ typedef struct OciLayerState {
         OciPull *pull;
 
         PidRef tar_pid;
+        int tar_commit_fd;
         char *temp_path;
         char *final_path;
 
@@ -102,6 +99,7 @@ static OciLayerState* oci_layer_state_free(OciLayerState *st) {
         if (!st)
                 return NULL;
 
+        safe_close(st->tar_commit_fd);
         pidref_done_sigkill_wait(&st->tar_pid);
 
         if (st->temp_path) {
@@ -445,6 +443,7 @@ static int oci_pull_process_index(OciPull *i, PullJob *j) {
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(pull_job_hash_ops, void, trivial_hash_func, trivial_compare_func, PullJob, pull_job_unref);
 
 static int oci_pull_job_on_open_disk(PullJob *j) {
+        mode_t root_mode;
         int r;
 
         assert(j);
@@ -460,48 +459,16 @@ static int oci_pull_job_on_open_disk(PullJob *j) {
 
         (void) mkdir_parents_label(st->temp_path, 0700);
 
-        if (FLAGS_SET(i->flags, IMPORT_FOREIGN_UID)) {
-                r = import_make_foreign_userns(&i->userns_fd);
-                if (r < 0)
-                        return r;
+        r = import_make_tree(st->temp_path, i->image_root, i->flags, &i->userns_fd, &st->tree_fd, &root_mode);
+        if (r < 0)
+                return r;
 
-                _cleanup_(sd_varlink_unrefp) sd_varlink *mountfsd_link = NULL;
-                r = mountfsd_connect(&mountfsd_link);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to connect to mountfsd: %m");
-
-                _cleanup_close_ int directory_fd = -EBADF;
-                r = mkdir_foreign(st->temp_path, MODE_INVALID, &directory_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to make foreign UID range owned directory: %m");
-
-                r = mountfsd_mount_directory_fd(
-                                mountfsd_link,
-                                directory_fd,
-                                i->userns_fd,
-                                DISSECT_IMAGE_FOREIGN_UID,
-                                &st->tree_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to mount directory via mountfsd: %m");
-        } else {
-                if (i->flags & IMPORT_BTRFS_SUBVOL)
-                        r = btrfs_subvol_make_fallback(AT_FDCWD, st->temp_path, 0755);
-                else
-                        r = RET_NERRNO(mkdir(st->temp_path, 0755));
-                if (r < 0)
-                        return log_error_errno(r, "Failed to create directory/subvolume %s: %m", st->temp_path);
-
-                if (r > 0 && (i->flags & IMPORT_BTRFS_QUOTA)) { /* actually btrfs subvol */
-                        (void) import_assign_pool_quota_and_warn(i->image_root);
-                        (void) import_assign_pool_quota_and_warn(st->temp_path);
-                }
-
-                st->tree_fd = xopenat(AT_FDCWD, st->temp_path, O_DIRECTORY|O_NOFOLLOW);
-                if (st->tree_fd < 0)
-                        return log_error_errno(st->tree_fd, "Failed to open '%s': %m", st->temp_path);
-        }
-
-        j->disk_fd = import_fork_tar_x(st->tree_fd, i->userns_fd, &st->tar_pid);
+        /* Layers are unpacked into separate trees, which are then stacked via overlayfs. There, the metadata
+         * of a directory in an upper layer hides the one of the same directory in lower layers. Hence, if a
+         * layer carries no entry for a directory it unpacks files into, we don't know its intended access
+         * mode, and must not expose it (and thus possibly the contents of a lower layer's private
+         * directory) to others. */
+        j->disk_fd = import_fork_tar_x(st->tree_fd, i->userns_fd, root_mode, /* implicit_dir_mode= */ 0700, &st->tar_pid, &st->tar_commit_fd);
         if (j->disk_fd < 0)
                 return j->disk_fd;
 
@@ -577,6 +544,7 @@ static int oci_pull_queue_layer(OciPull *i, OciManifestLayer *layer) {
         *st = (OciLayerState) {
                 .pull = i,
                 .tar_pid = PIDREF_NULL,
+                .tar_commit_fd = -EBADF,
                 .tree_fd = -EBADF,
                 .final_path = TAKE_PTR(final_path),
         };
@@ -1274,17 +1242,10 @@ static void oci_pull_job_on_finished_layer(PullJob *j) {
 
         pull_job_close_disk_fd(j);
 
-        if (pidref_is_set(&st->tar_pid)) {
-                r = pidref_wait_for_terminate_and_check("tar", &st->tar_pid, WAIT_LOG);
-                if (r < 0)
-                        goto finish;
-
-                pidref_done(&st->tar_pid);
-                if (r != EXIT_SUCCESS) {
-                        r = -EIO;
-                        goto finish;
-                }
-        }
+        /* The layer's digest has been verified by the pull job at this point, hence let tar finish */
+        r = import_tar_x_commit(&st->tar_pid, &st->tar_commit_fd);
+        if (r < 0)
+                goto finish;
 
         assert(st->temp_path);
         assert(st->final_path);

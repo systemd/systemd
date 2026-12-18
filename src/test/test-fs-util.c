@@ -900,7 +900,7 @@ TEST(xopenat_socket) {
         ASSERT_OK(tfd = mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &t));
 
         /* Create a Unix domain socket via bind(). */
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         ASSERT_OK(fd);
 
         const char *sockpath = strjoina(t, "/test.sock");

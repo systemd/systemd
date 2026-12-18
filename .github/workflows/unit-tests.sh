@@ -26,9 +26,7 @@ ADDITIONAL_TARGET_DEPS=(
     libfido2-dev
     libp11-kit-dev
     libpwquality-dev
-    libqrencode-dev
     libssl-dev
-    libtss2-dev
     libxkbcommon-dev
     libzstd-dev
 )
@@ -60,6 +58,15 @@ fi
 if [[ -n "$CROSS_ARCH" ]]; then
     ADDITIONAL_DEPS+=(crossbuild-essential-$CROSS_ARCH)
 fi
+
+# Ubuntu does not provide these for i386
+if [[ "$CROSS_ARCH" != i386 ]]; then
+    ADDITIONAL_TARGET_DEPS+=(
+        libqrencode-dev
+        libtss2-dev
+    )
+fi
+
 # Append :<arch> to the packages so they get installed for the target
 ADDITIONAL_DEPS+=("${ADDITIONAL_TARGET_DEPS[@]/%/${CROSS_ARCH:+:$CROSS_ARCH}}")
 

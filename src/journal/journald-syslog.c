@@ -383,12 +383,9 @@ void manager_process_syslog_message(
                 /* Nice! No need to strip anything on the end, let's optimize this a bit */
                 msg = buf + leading_ws;
         else {
-                msg = dummy = new(char, i - leading_ws + 1);
+                msg = dummy = memdup_suffix0(buf + leading_ws, i - leading_ws);
                 if (!dummy)
                         return (void) log_oom();
-
-                memcpy(dummy, buf + leading_ws, i - leading_ws);
-                dummy[i - leading_ws] = 0;
         }
 
         /* We will add the SYSLOG_RAW= field when we stripped anything
@@ -499,9 +496,9 @@ int manager_open_syslog_socket(Manager *m, const char *syslog_socket) {
                         return log_error_errno(r, "Unable to use namespace path %s for AF_UNIX socket: %m", syslog_socket);
                 sa_len = r;
 
-                m->syslog_fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                m->syslog_fd = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
                 if (m->syslog_fd < 0)
-                        return log_error_errno(errno, "socket() failed: %m");
+                        return log_error_errno(m->syslog_fd, "socket() failed: %m");
 
                 (void) sockaddr_un_unlink(&sa.un);
 

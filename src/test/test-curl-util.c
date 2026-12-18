@@ -46,8 +46,7 @@ static size_t write_callback(void *contents, size_t size, size_t nmemb, void *us
 
         if (!GREEDY_REALLOC(f->body, f->body_len + sz + 1))
                 return 0;
-        memcpy(f->body + f->body_len, contents, sz);
-        f->body[f->body_len + sz] = 0;
+        memcpy_suffix0(f->body + f->body_len, contents, sz);
         f->body_len += sz;
         return sz;
 }

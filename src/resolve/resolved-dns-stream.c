@@ -10,6 +10,7 @@
 #include "fd-util.h"
 #include "iovec-util.h"
 #include "log.h"
+#include "log-ratelimit.h"
 #include "missing-network.h"
 #include "ordered-set.h"
 #include "resolved-dns-server.h"
@@ -23,6 +24,13 @@
 #define DNS_STREAMS_MAX 128
 
 #define DNS_QUERIES_PER_STREAM 32
+
+/* Rate limit for log messages about incoming TCP connections we had to drop */
+#define DNS_STREAM_LOG_RATELIMIT ((const RateLimit) { .interval = 10 * USEC_PER_SEC, .burst = 5 })
+
+/* Rate limit for the event sources of listening TCP sockets, see dns_stream_listener_set_ratelimit() */
+#define DNS_STREAM_LISTEN_RATELIMIT_INTERVAL_USEC (2 * USEC_PER_SEC)
+#define DNS_STREAM_LISTEN_RATELIMIT_BURST 1000U
 
 static void dns_stream_stop(DnsStream *s) {
         assert(s);
@@ -505,6 +513,10 @@ static DnsStream *dns_stream_free(DnsStream *s) {
 
         ordered_set_free(s->write_queue);
 
+        /* Each query in the set holds a reference to the stream, hence it must be empty here. */
+        assert(set_isempty(s->queries));
+        set_free(s->queries);
+
         /* Last, as dropping the server reference might free the transport too */
         if (s->transport)
                 dns_server_unref(s->transport->server);
@@ -656,4 +668,89 @@ int dns_stream_disconnect_all(Manager *m) {
         } while (restart);
 
         return 0;
+}
+
+int dns_stream_listener_set_ratelimit(sd_event_source *s) {
+        assert(s);
+
+        /* Our accept handlers never return errors to sd-event, since that would disable the listener for
+         * good. But if accept() keeps failing (e.g. with EMFILE) the connection stays queued and the socket
+         * stays readable, hence we'd busy loop. Rate limit the event source to avoid that: once the limit
+         * is hit sd-event turns the source off temporarily, and turns it back on when the interval ends.
+         * Under heavy load the limit may still be hit if connections arrive one at a time, but then the
+         * pause only lets the backlog fill up, which dns_stream_accept_batch() then works off in batches. */
+        return sd_event_source_set_ratelimit(
+                        s,
+                        DNS_STREAM_LISTEN_RATELIMIT_INTERVAL_USEC,
+                        DNS_STREAM_LISTEN_RATELIMIT_BURST);
+}
+
+void dns_stream_accept_batch(
+                Manager *m,
+                int listen_fd,
+                DnsStreamType type,
+                DnsStubListenerExtra *stub_listener_extra,
+                int (on_packet)(DnsStream*, DnsPacket*),
+                int (complete)(DnsStream*, int),
+                usec_t timeout_usec) {
+
+        DnsProtocol protocol;
+        const char *what;
+        int r;
+
+        assert(m);
+        assert(listen_fd >= 0);
+        assert(IN_SET(type, DNS_STREAM_STUB, DNS_STREAM_LLMNR_RECV));
+        assert(on_packet);
+
+        if (type == DNS_STREAM_STUB) {
+                protocol = DNS_PROTOCOL_DNS;
+                what = "DNS stub";
+        } else {
+                protocol = DNS_PROTOCOL_LLMNR;
+                what = "LLMNR";
+        }
+
+        /* Accepts a batch of pending connections on a listening TCP socket, so that the event source's rate
+         * limit (see dns_stream_listener_set_ratelimit()) counts wakeups rather than connections. Errors
+         * are logged and otherwise ignored: if the caller propagated them to sd-event, it would disable the
+         * listening socket's event source, and we'd never accept any further connections. */
+
+        for (unsigned i = 0; i < DNS_STREAM_LISTEN_ACCEPT_MAX; i++) {
+                DnsStream *stream;
+                int cfd;
+
+                cfd = accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC);
+                if (cfd < 0) {
+                        if (errno == EAGAIN) /* No more pending connections */
+                                return;
+                        if (ERRNO_IS_ACCEPT_AGAIN(errno))
+                                continue;
+
+                        /* If this error persists (e.g. because we ran out of fds) the rate limit on the
+                         * event source makes sure we won't busy loop. */
+                        log_ratelimit_warning_errno(
+                                        errno, DNS_STREAM_LOG_RATELIMIT,
+                                        "Failed to accept %s TCP connection, ignoring: %m", what);
+                        return;
+                }
+
+                r = dns_stream_new(
+                                m, &stream, type, protocol, cfd, /* tfo_address= */ NULL,
+                                on_packet, complete, timeout_usec);
+                if (r < 0) {
+                        /* Just drop this one connection (e.g. because we reached the limit on concurrent
+                         * streams). */
+                        safe_close(cfd);
+                        log_ratelimit_warning_errno(
+                                        r, DNS_STREAM_LOG_RATELIMIT,
+                                        "Failed to create %s TCP stream, dropping connection: %m", what);
+                        continue;
+                }
+
+                stream->stub_listener_extra = stub_listener_extra;
+
+                /* We let the reference to the stream dangle here, it will be dropped later by the complete
+                 * callback (or the default one, if none is set). */
+        }
 }

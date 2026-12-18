@@ -1674,6 +1674,11 @@ CapabilityBoundingSet=~CAP_B CAP_C</programlisting>
         <varname>CacheDirectoryMode=</varname>, <varname>LogsDirectoryMode=</varname> and
         <varname>ConfigurationDirectoryMode=</varname>.</para>
 
+        <para>When a system unit specifies both a directory and one of its descendants, for example
+        <varname>StateDirectory=app app/data/db</varname>, the components below the outer directory
+        (<filename>data</filename> and <filename>db</filename> in this example) must be directories,
+        not symbolic links.</para>
+
         <para>These options imply <varname>BindPaths=</varname> for the specified paths. When combined with
         <varname>RootDirectory=</varname> or <varname>RootImage=</varname> these paths always reside on the host and
         are mounted from there into the unit's file system namespace.</para>
@@ -1945,9 +1950,10 @@ ExecPaths=/usr/sbin/my_daemon /usr/lib /usr/lib64
         This option may be specified more than once, in which case temporary file systems are mounted on all listed mount
         points. If the empty string is assigned to this option, the list is reset, and all prior assignments have no effect.
         Each mount point may optionally be suffixed with a colon (<literal>:</literal>) and mount options such as
-        <literal>size=10%</literal> or <literal>ro</literal>. By default, each temporary file system is mounted
-        with <literal>nodev,strictatime,mode=0755</literal>. These can be disabled by explicitly specifying the corresponding
-        mount options, e.g., <literal>dev</literal> or <literal>nostrictatime</literal>.</para>
+        <literal>size=20%</literal> or <literal>ro</literal>. By default, each temporary file system is mounted
+        with <literal>nodev,strictatime,mode=0755,size=10%,nr_inodes=400k</literal>. These can be disabled or
+        overridden by explicitly specifying the corresponding mount options, e.g., <literal>dev</literal>,
+        <literal>nostrictatime</literal>, or <literal>size=20%</literal>.</para>
 
         <para>This is useful to hide files or directories not relevant to the processes invoked by the unit, while necessary
         files or directories can be still accessed by combining with <varname>BindPaths=</varname> or
@@ -1991,8 +1997,9 @@ BindReadOnlyPaths=/var/lib/systemd</programlisting>
         is added.</para>
 
         <para>If <literal>disconnected</literal>, the directories will each be backed by a completely new
-        tmpfs instance, meaning that the storage is fully disconnected from the host namespace. The tmpfs
-        instances are not shared with other units even if the <varname>JoinsNamespaceOf=</varname>
+        tmpfs instance, meaning that the storage is fully disconnected from the host namespace. Each tmpfs
+        instance is mounted with <literal>nodev,strictatime,mode=1777,size=10%,nr_inodes=400k</literal>. The
+        tmpfs instances are not shared with other units even if the <varname>JoinsNamespaceOf=</varname>
         directive is used.
         If <varname>DefaultDependencies=no</varname> is specified,
         <varname>RequiresMountsFor=/WantsMountsFor=</varname> for <filename>/var/</filename> is not

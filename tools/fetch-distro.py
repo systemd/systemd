@@ -64,8 +64,8 @@ def commit_file(distro: str, files: list[Path], commit: str, changes: str):
 
 
 def checkout_distro(args, distro: str, config: dict):
-    url = config['url']
-    branch = config['branch']
+    url = config['repository']
+    branch = config['ref']
     subdir = config['subdir']
     pkg_subdir = config['pkg_subdir']
 
@@ -107,7 +107,7 @@ def checkout_distro(args, distro: str, config: dict):
 
 
 def update_distro(args, distro: str, config: dict):
-    branch = config['branch']
+    branch = config['ref']
     subdir = config['subdir']
     old_commit = config['commit']
     pkg_subdir = config['pkg_subdir']

@@ -10,7 +10,7 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-13 09:39+0000\n"
+"PO-Revision-Date: 2026-12-18 05:02+0000\n"
 "Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
@@ -650,16 +650,19 @@ msgid ""
 "Authentication is required to reboot the system while other users are logged "
 "in."
 msgstr ""
+"Asesteb yettwasuter akken ad talseḍ asenker n unagraw ma ldin yiseqdacen-"
+"nniḍen tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:224
 msgid "Reboot the system while an application is inhibiting this"
-msgstr ""
+msgstr "Ales asenker n unagraw ma yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:225
 msgid ""
 "Authentication is required to reboot the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettwasuter akken ad talseḍ asenker n unagraw ma yesseḥbas-it usnas."
 
 #: src/login/org.freedesktop.login1.policy:235
 msgid "Halt the system"
@@ -667,7 +670,7 @@ msgstr "Seḥbes anagraw"
 
 #: src/login/org.freedesktop.login1.policy:236
 msgid "Authentication is required to halt the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tḥebseḍ anagraw."
 
 #: src/login/org.freedesktop.login1.policy:246
 msgid "Halt the system while other users are logged in"
@@ -678,126 +681,146 @@ msgid ""
 "Authentication is required to halt the system while other users are logged "
 "in."
 msgstr ""
+"Asesteb yettwasuter akken ad tḥebseḍ anagraw ma llan yiseqdacen-nniḍen ldin "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:257
 msgid "Halt the system while an application is inhibiting this"
-msgstr ""
+msgstr "Ḥbes anagraw deg wakud anda yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:258
 msgid ""
 "Authentication is required to halt the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettwasuter akken ad tḥebseḍ anagraw deg wakud ideg yesseḥbas-it "
+"usnas."
 
 #: src/login/org.freedesktop.login1.policy:268
 msgid "Suspend the system"
-msgstr ""
+msgstr "Sgen anagraw"
 
 #: src/login/org.freedesktop.login1.policy:269
 msgid "Authentication is required to suspend the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesgneḍ anagraw."
 
 #: src/login/org.freedesktop.login1.policy:278
 msgid "Suspend the system while other users are logged in"
-msgstr ""
+msgstr "Sgen anagraw ma ldin yiseqdacen-nniḍen tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:279
 msgid ""
 "Authentication is required to suspend the system while other users are "
 "logged in."
 msgstr ""
+"Asesteb yettwasuter akken ad tesgneḍ anagraw ma ldin yiseqdacen-nniḍen "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:289
 msgid "Suspend the system while an application is inhibiting this"
-msgstr ""
+msgstr "Sgen anagraw deg wakud ideg yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:290
 msgid ""
 "Authentication is required to suspend the system while an application is "
 "inhibiting this."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesgneḍ anagraw ma yesseḥbas-it usnas."
 
 #: src/login/org.freedesktop.login1.policy:300
 msgid "Hibernate the system"
-msgstr ""
+msgstr "Asgen alqayan n unagraw"
 
 #: src/login/org.freedesktop.login1.policy:301
 msgid "Authentication is required to hibernate the system."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad terreḍ anagraw deg usgen alqayan."
 
 #: src/login/org.freedesktop.login1.policy:310
 msgid "Hibernate the system while other users are logged in"
-msgstr ""
+msgstr "Asgen alqayan n unagraw ma ldin yiseqdacen-nniḍen tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:311
 msgid ""
 "Authentication is required to hibernate the system while other users are "
 "logged in."
 msgstr ""
+"Asesteb yettwasuter i usgen alqayan n unagraw ma ldin yiseqdacen-nniḍen "
+"tiɣimit."
 
 #: src/login/org.freedesktop.login1.policy:321
 msgid "Hibernate the system while an application is inhibiting this"
-msgstr ""
+msgstr "Asgen alqayan n unagraw deg wakud ideg yesseḥbas-it usnas"
 
 #: src/login/org.freedesktop.login1.policy:322
 msgid ""
 "Authentication is required to hibernate the system while an application is "
 "inhibiting this."
 msgstr ""
+"Asesteb yettusuter i usgen alqayan n unagraw deg wakud ideg yesseḥbas-it "
+"usnas."
 
 #: src/login/org.freedesktop.login1.policy:332
 msgid "Manage active sessions, users and seats"
-msgstr ""
+msgstr "Sefrek tiɣimiyin turmidin, iseqdacen d tiɣsar"
 
 #: src/login/org.freedesktop.login1.policy:333
 msgid "Authentication is required to manage active sessions, users and seats."
 msgstr ""
+"Asesteb yettwasuter akken ad tsefrekeḍ tiɣimiyin turmidin, iseqdacen d "
+"tiɣsar."
 
 #: src/login/org.freedesktop.login1.policy:342
 msgid "Lock or unlock active sessions"
-msgstr ""
+msgstr "Sekkeṛ neɣ kkes asekkeṛ i tɣimiyin turmidin"
 
 #: src/login/org.freedesktop.login1.policy:343
 msgid "Authentication is required to lock or unlock active sessions."
 msgstr ""
+"Asesteb yettwasuter akken ad tsekkreḍ neɣ ad tekkseḍ asekkeṛ i tɣimiyin "
+"turmidin."
 
 #: src/login/org.freedesktop.login1.policy:352
 msgid "Set the reboot \"reason\" in the kernel"
-msgstr ""
+msgstr "Sbadu tamentilt n wallus n usenker deg yiɣes"
 
 #: src/login/org.freedesktop.login1.policy:353
 msgid "Authentication is required to set the reboot \"reason\" in the kernel."
 msgstr ""
+"Asesteb yettwasuter akken ad tesbaduḍ tamentilt n wallus n usenker deg yiɣes."
 
 #: src/login/org.freedesktop.login1.policy:363
 msgid "Indicate to the firmware to boot to setup interface"
-msgstr ""
+msgstr "Mel i ufreɣẓan ad yekker ɣer ugrudem n twila"
 
 #: src/login/org.freedesktop.login1.policy:364
 msgid ""
 "Authentication is required to indicate to the firmware to boot to setup "
 "interface."
 msgstr ""
+"Asesteb yettwasuter akken ad temleḍ i ufreɣẓan ad yekker ɣer ugrudem n twila."
 
 #: src/login/org.freedesktop.login1.policy:374
 msgid "Indicate to the boot loader to boot to the boot loader menu"
-msgstr ""
+msgstr "Mel i umsali n usenker ad yekker ɣer wumuɣ n ufran"
 
 #: src/login/org.freedesktop.login1.policy:375
 msgid ""
 "Authentication is required to indicate to the boot loader to boot to the "
 "boot loader menu."
 msgstr ""
+"Asesteb yettwasuter akken ad temleḍ i umsali n usenker ad yekker ɣer wumuɣ n "
+"ufran."
 
 #: src/login/org.freedesktop.login1.policy:385
 msgid "Indicate to the boot loader to boot a specific entry"
-msgstr ""
+msgstr "Mel i umsali n usenker ad yekker seg unekcum ulmis"
 
 #: src/login/org.freedesktop.login1.policy:386
 msgid ""
 "Authentication is required to indicate to the boot loader to boot into a "
 "specific boot loader entry."
 msgstr ""
+"Asesteb yettwasuter akken ad temleḍ i umsali n usenker ad yekker ɣer unekcum-"
+"is ulmis."
 
 #: src/login/org.freedesktop.login1.policy:396
 msgid "Set a wall message"
@@ -805,7 +828,7 @@ msgstr "Sbadu izen wall"
 
 #: src/login/org.freedesktop.login1.policy:397
 msgid "Authentication is required to set a wall message."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesbaduḍ izen « wall »."
 
 #: src/login/org.freedesktop.login1.policy:406
 msgid "Change Session"
@@ -813,23 +836,23 @@ msgstr "Beddel tiɣimit"
 
 #: src/login/org.freedesktop.login1.policy:407
 msgid "Authentication is required to change the virtual terminal."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tesnifleḍ ixf uhlis."
 
 #: src/machine/org.freedesktop.machine1.policy:22
 msgid "Log into a local container"
-msgstr ""
+msgstr "Kcem ɣer unagbar adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:23
 msgid "Authentication is required to log into a local container."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tkecmeḍ ɣer unagbar adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:32
 msgid "Log into the local host"
-msgstr ""
+msgstr "Kcem ɣer usenneftaɣ adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:33
 msgid "Authentication is required to log into the local host."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad tkecmeḍ ɣer usenneftaɣ adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:42
 msgid "Acquire a shell in a local container"

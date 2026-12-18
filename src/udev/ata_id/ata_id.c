@@ -459,8 +459,7 @@ static int run(int argc, char *argv[]) {
                         return log_debug_errno(errno, "%s: HDIO_GET_IDENTITY failed: %m", arg_device);
         }
 
-        memcpy(model, id.model, 40);
-        model[40] = '\0';
+        memcpy_suffix0(model, id.model, 40);
         encode_devnode_name(model, model_enc, sizeof(model_enc));
         udev_replace_whitespace((char *) id.model, model, 40);
         udev_replace_chars(model, /* allow= */ NULL);

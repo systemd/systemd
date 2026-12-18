@@ -71,7 +71,6 @@ simple_tests += files(
         'test-bitmap.c',
         'test-blockdev-util.c',
         'test-bmp.c',
-        'test-bootspec.c',
         'test-build-path.c',
         'test-bus-unit-util.c',
         'test-bus-util.c',
@@ -519,6 +518,10 @@ executables += [
                 'sources' : files('test-pe-writer.c'),
                 'import' : ['test-pe-binary'],
                 'dependencies' : libopenssl_cflags,
+        },
+        test_template + {
+                'sources' : files('test-bootspec.c'),
+                'import' : ['test-pe-binary'],
         },
         test_template + {
                 'sources' : files('test-pkcs11-util.c'),

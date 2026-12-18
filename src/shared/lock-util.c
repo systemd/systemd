@@ -26,8 +26,9 @@ static int lock_in_child(int fd, const char *path, LockType type, int operation,
         assert(fd >= 0);
         assert(event);
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, pair) < 0)
-                return log_debug_errno(errno, "Failed to create lock worker socket: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to create lock worker socket: %m");
 
         r = sd_event_add_io(event, &source, pair[0], EPOLLIN, /* callback= */ NULL, /* userdata= */ NULL);
         if (r < 0)

@@ -43,6 +43,7 @@
 #include "selinux-access.h"     /* IWYU pragma: keep */
 #include "serialize.h"
 #include "set.h"
+#include "socket-util.h"
 #include "special.h"
 #include "string-util.h"
 #include "strv.h"
@@ -1076,9 +1077,9 @@ int bus_init_private(Manager *m) {
 
         (void) sockaddr_un_unlink(&sa.un);
 
-        fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        fd = xsocket_full(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, XSOCKET_ACCEPT_FD);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate private socket: %m");
+                return log_error_errno(fd, "Failed to allocate private socket: %m");
 
         WITH_UMASK(0077)
                 r = bind(fd, &sa.sa, sa_len);

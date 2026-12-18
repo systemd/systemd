@@ -49,7 +49,8 @@ rules = [
         [files('70-memory.rules'),
          conf.get('HAVE_DMI') == 1],
 
-        [files('70-power-switch.rules'),
+        [files('70-docked.rules',
+               '70-power-switch.rules'),
          conf.get('ENABLE_LOGIND') == 1],
 
         [files('80-drivers.rules'),

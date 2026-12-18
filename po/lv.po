@@ -8,7 +8,7 @@ msgstr ""
 "Project-Id-Version: systemd\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-11 17:46+0000\n"
+"PO-Revision-Date: 2026-12-15 09:51+0000\n"
 "Last-Translator: Rihards Prieditis <rprieditis@gmail.com>\n"
 "Language-Team: Latvian <https://translate.fedoraproject.org/projects/systemd/"
 "main/lv/>\n"
@@ -18,7 +18,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=(n % 10 == 0 || n % 100 >= 11 && n % 100 <= "
 "19) ? 0 : ((n % 10 == 1 && n % 100 != 11) ? 1 : 2);\n"
-"X-Generator: Weblate 2026.12.1\n"
+"X-Generator: Weblate 2026.12.2\n"
 
 #: src/core/org.freedesktop.systemd1.policy.in:22
 msgid "Send passphrase back to system"
@@ -156,12 +156,12 @@ msgstr "Lai aktivizētu lietotāja mājas apgabalu, nepieciešama autentifikāci
 
 #: src/home/org.freedesktop.home1.policy:93
 msgid "Manage Home Directory Signing Keys"
-msgstr "Pārvaldīt mājas mapju parakstīšanas atslēgas"
+msgstr "Pārvaldīt mājas direktoriju parakstīšanas atslēgas"
 
 #: src/home/org.freedesktop.home1.policy:94
 msgid "Authentication is required to manage signing keys for home directories."
 msgstr ""
-"Lai pārvaldītu mājas mapju parakstīšanas atslēgas, nepieciešama "
+"Lai pārvaldītu mājas direktoriju parakstīšanas atslēgas, nepieciešama "
 "autentifikācija."
 
 #. ret_response=
@@ -442,14 +442,14 @@ msgstr "Lai lejupielādētu diska tēlu, nepieciešama autentifikācija."
 
 #: src/import/org.freedesktop.import1.policy:52
 msgid "Download a disk image to a custom directory"
-msgstr "Lejupielādēt diska tēlu pielāgotā mapē"
+msgstr "Lejupielādēt diska tēlu pielāgotā direktorijā"
 
 #: src/import/org.freedesktop.import1.policy:53
 msgid ""
 "Authentication is required to download a disk image to the directory $"
 "(image_root)."
 msgstr ""
-"Lai lejupielādētu diska tēlu mapē $(image_root), nepieciešama "
+"Lai lejupielādētu diska tēlu direktorijā $(image_root), nepieciešama "
 "autentifikācija."
 
 #: src/import/org.freedesktop.import1.policy:62
@@ -522,15 +522,15 @@ msgstr ""
 
 #: src/login/org.freedesktop.login1.policy:65
 msgid "Allow applications to inhibit automatic system suspend"
-msgstr "Atļaut lietotnēm novērst sistēmas automātisko iemidzināšanu"
+msgstr "Atļaut lietotnēm novērst sistēmas automātisko iesnaudināšanu"
 
 #: src/login/org.freedesktop.login1.policy:66
 msgid ""
 "Authentication is required for an application to inhibit automatic system "
 "suspend."
 msgstr ""
-"Lai lietotne varētu novērst sistēmas automātisko iemidzināšanu, nepieciešama "
-"autentifikācija."
+"Lai lietotne varētu novērst sistēmas automātisko iesnaudināšanu, "
+"nepieciešama autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:75
 msgid "Allow applications to inhibit system handling of the power key"
@@ -546,14 +546,14 @@ msgstr ""
 
 #: src/login/org.freedesktop.login1.policy:86
 msgid "Allow applications to inhibit system handling of the suspend key"
-msgstr "Atļaut lietotnēm novērst iemidzināšanas taustiņa apstrādi sistēmā"
+msgstr "Atļaut lietotnēm novērst iesnaudināšanas taustiņa apstrādi sistēmā"
 
 #: src/login/org.freedesktop.login1.policy:87
 msgid ""
 "Authentication is required for an application to inhibit system handling of "
 "the suspend key."
 msgstr ""
-"Lai lietotne varētu novērst iemidzināšanas taustiņa apstrādi sistēmā, "
+"Lai lietotne varētu novērst iesnaudināšanas taustiņa apstrādi sistēmā, "
 "nepieciešama autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:97
@@ -725,34 +725,34 @@ msgstr ""
 
 #: src/login/org.freedesktop.login1.policy:268
 msgid "Suspend the system"
-msgstr "Iemidzināt sistēmu"
+msgstr "Iesnaudināt sistēmu"
 
 #: src/login/org.freedesktop.login1.policy:269
 msgid "Authentication is required to suspend the system."
-msgstr "Lai iemidzinātu sistēmu, nepieciešama autentifikācija."
+msgstr "Lai iesnaudinātu sistēmu, nepieciešama autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:278
 msgid "Suspend the system while other users are logged in"
-msgstr "Iemidzināt sistēmu, kamēr citi lietotāji ir pieteikušies"
+msgstr "Iesnaudināt sistēmu, kamēr citi lietotāji ir pieteikušies"
 
 #: src/login/org.freedesktop.login1.policy:279
 msgid ""
 "Authentication is required to suspend the system while other users are "
 "logged in."
 msgstr ""
-"Lai iemidzinātu sistēmu, kamēr citi lietotāji ir pieteikušies, nepieciešama "
+"Lai iesnaudinātu sistēmu, kamēr citi lietotāji ir pieteikušies, nepieciešama "
 "autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:289
 msgid "Suspend the system while an application is inhibiting this"
-msgstr "Iemidzināt sistēmu, kamēr lietotne to neļauj"
+msgstr "Iesnaudināt sistēmu, kamēr lietotne to neļauj"
 
 #: src/login/org.freedesktop.login1.policy:290
 msgid ""
 "Authentication is required to suspend the system while an application is "
 "inhibiting this."
 msgstr ""
-"Lai iemidzinātu sistēmu, kamēr lietotne to neļauj, nepieciešama "
+"Lai iesnaudinātu sistēmu, kamēr lietotne to neļauj, nepieciešama "
 "autentifikācija."
 
 #: src/login/org.freedesktop.login1.policy:300
@@ -1437,7 +1437,7 @@ msgid ""
 "Authentication is required to delete files and directories associated with '$"
 "(unit)'."
 msgstr ""
-"Lai dzēstu ar '$(unit)' saistītās datnes un mapes, nepieciešama "
+"Lai dzēstu ar '$(unit)' saistītās datnes un direktorijas, nepieciešama "
 "autentifikācija."
 
 #: src/core/dbus-unit.c:839

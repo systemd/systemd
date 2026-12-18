@@ -3,21 +3,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "sd-daemon.h"
 #include "sd-event.h"
-#include "sd-varlink.h"
 
 #include "alloc-util.h"
-#include "btrfs-util.h"
 #include "compress.h"
-#include "dissect-image.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "format-util.h"
-#include "fs-util.h"
 #include "import-common.h"
 #include "import-tar.h"
-#include "import-util.h"
 #include "install-file.h"
 #include "io-util.h"
 #include "log.h"
@@ -68,9 +61,11 @@ typedef struct TarImport {
         struct stat input_stat;
 
         PidRef tar_pid;
+        int tar_commit_fd;
 
         unsigned last_percent;
         RateLimit progress_ratelimit;
+        ImportProgress progress;
 } TarImport;
 
 TarImport* tar_import_unref(TarImport *i) {
@@ -79,6 +74,7 @@ TarImport* tar_import_unref(TarImport *i) {
 
         sd_event_source_unref(i->input_event_source);
 
+        safe_close(i->tar_commit_fd);
         pidref_done_sigkill_wait(&i->tar_pid);
 
         if (i->temp_path) {
@@ -134,6 +130,7 @@ int tar_import_new(
                 .compression = _COMPRESSION_INVALID,
                 .progress_ratelimit = { 100 * USEC_PER_MSEC, 1 },
                 .tar_pid = PIDREF_NULL,
+                .tar_commit_fd = -EBADF,
         };
 
         if (event)
@@ -168,17 +165,21 @@ static void tar_import_report_progress(TarImport *i) {
         if (!ratelimit_below(&i->progress_ratelimit))
                 return;
 
-        sd_notifyf(/* unset_environment= */ false, "X_IMPORT_PROGRESS=%u%%", percent);
+        import_progress_update(&i->progress, percent, i->written_compressed, (uint64_t) i->input_stat.st_size, i->written_compressed, (uint64_t) i->input_stat.st_size);
+        import_progress_notify(&i->progress);
+
+        _cleanup_free_ char *suffix = import_progress_format(&i->progress);
 
         if (isatty_safe(STDERR_FILENO))
                 (void) draw_progress_barf(
                                 percent,
-                                "%s %s/%s",
+                                "%s %s/%s%s",
                                 glyph(GLYPH_ARROW_RIGHT),
                                 FORMAT_BYTES(i->written_compressed),
-                                FORMAT_BYTES(i->input_stat.st_size));
+                                FORMAT_BYTES(i->input_stat.st_size),
+                                strempty(suffix));
         else
-                log_info("Imported %u%%.", percent);
+                log_info("Imported %u%%%s.", percent, strempty(suffix));
 
         i->last_percent = percent;
 }
@@ -193,18 +194,13 @@ static int tar_import_finish(TarImport *i) {
 
         i->tar_fd = safe_close(i->tar_fd);
 
-        if (pidref_is_set(&i->tar_pid)) {
-                r = pidref_wait_for_terminate_and_check("tar", &i->tar_pid, WAIT_LOG);
-                if (r < 0)
-                        return r;
-
-                pidref_done(&i->tar_pid);
-
-                if (r != EXIT_SUCCESS)
-                        return -EPROTO;
-        }
-
         r = import_digest_verify(&i->decoded_digest);
+        if (r < 0)
+                return r;
+
+        /* Only now that the archive has been verified, let tar finish unpacking, and thus make the tree
+         * accessible. */
+        r = import_tar_x_commit(&i->tar_pid, &i->tar_commit_fd);
         if (r < 0)
                 return r;
 
@@ -229,6 +225,7 @@ static int tar_import_finish(TarImport *i) {
 }
 
 static int tar_import_fork_tar(TarImport *i) {
+        mode_t root_mode;
         const char *d, *root;
         int r;
 
@@ -262,51 +259,11 @@ static int tar_import_fork_tar(TarImport *i) {
         if (FLAGS_SET(i->flags, IMPORT_DIRECT|IMPORT_FORCE))
                 (void) rm_rf(d, REMOVE_ROOT|REMOVE_PHYSICAL|REMOVE_SUBVOLUME);
 
-        if (FLAGS_SET(i->flags, IMPORT_FOREIGN_UID)) {
-                r = import_make_foreign_userns(&i->userns_fd);
-                if (r < 0)
-                        return r;
+        r = import_make_tree(d, root, i->flags, &i->userns_fd, &i->tree_fd, &root_mode);
+        if (r < 0)
+                return r;
 
-                _cleanup_(sd_varlink_unrefp) sd_varlink *mountfsd_link = NULL;
-                r = mountfsd_connect(&mountfsd_link);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to connect to mountfsd: %m");
-
-                _cleanup_close_ int directory_fd = -EBADF;
-                r = mkdir_foreign(d, MODE_INVALID, &directory_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to make foreign UID range owned directory: %m");
-
-                r = mountfsd_mount_directory_fd(
-                                mountfsd_link,
-                                directory_fd,
-                                i->userns_fd,
-                                DISSECT_IMAGE_FOREIGN_UID,
-                                &i->tree_fd);
-                if (r < 0)
-                        return log_error_errno(r, "Failed mount directory via mountfsd: %m");
-        } else {
-                if (i->flags & IMPORT_BTRFS_SUBVOL)
-                        r = btrfs_subvol_make_fallback(AT_FDCWD, d, 0755);
-                else
-                        r = RET_NERRNO(mkdir(d, 0755));
-                if (r == -EEXIST && (i->flags & IMPORT_DIRECT)) /* EEXIST is OK if in direct mode, but not otherwise,
-                                                                 * because in that case our temporary path collided */
-                        r = 0;
-                if (r < 0)
-                        return log_error_errno(r, "Failed to create directory/subvolume %s: %m", d);
-                if (r > 0 && (i->flags & IMPORT_BTRFS_QUOTA)) { /* actually btrfs subvol */
-                        if (!(i->flags & IMPORT_DIRECT))
-                                (void) import_assign_pool_quota_and_warn(root);
-                        (void) import_assign_pool_quota_and_warn(d);
-                }
-
-                i->tree_fd = xopenat(AT_FDCWD, d, O_DIRECTORY|O_NOFOLLOW);
-                if (i->tree_fd < 0)
-                        return log_error_errno(i->tree_fd, "Failed to open '%s': %m", d);
-        }
-
-        i->tar_fd = import_fork_tar_x(i->tree_fd, i->userns_fd, &i->tar_pid);
+        i->tar_fd = import_fork_tar_x(i->tree_fd, i->userns_fd, root_mode, /* implicit_dir_mode= */ 0755, &i->tar_pid, &i->tar_commit_fd);
         if (i->tar_fd < 0)
                 return i->tar_fd;
 

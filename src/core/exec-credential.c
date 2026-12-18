@@ -592,7 +592,7 @@ static int load_credential_glob(
                 if (!j)
                         return -ENOMEM;
 
-                r = safe_glob(j, /* flags= */ 0, &paths);
+                r = safe_glob(j, GLOB_NOESCAPE, &paths);
                 if (r == -ENOENT)
                         continue;
                 if (r < 0)
@@ -609,8 +609,12 @@ static int load_credential_glob(
 
                         if (ic->rename) {
                                 _cleanup_free_ char *renamed = NULL;
+                                size_t skip;
 
-                                renamed = strjoin(ic->rename, fn + strlen(ic->glob) - !!endswith(ic->glob, "*"));
+                                skip = strlen(ic->glob) - !!endswith(ic->glob, "*");
+                                assert(strlen(fn) >= skip);
+
+                                renamed = strjoin(ic->rename, fn + skip);
                                 if (!renamed)
                                         return log_oom_debug();
 
@@ -1287,8 +1291,10 @@ int unit_refresh_credentials(Unit *u) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to check if main process resides in a separate mount namespace: %m");
                 if (r == 0) {
-                        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, tunnel_fds) < 0)
-                                return log_error_errno(errno, "Failed to allocate socket pair: %m");
+                        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                                             XSOCKET_ACCEPT_FD, tunnel_fds);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to allocate socket pair: %m");
 
                         /* User units with PrivateUsers=self only map the user manager's own identity. Keep it
                          * in that case, but still become root when a managed UID/GID range is mapped. */

@@ -293,7 +293,7 @@ int seccomp_init_for_arch(scmp_filter_ctx *ret, uint32_t arch, uint32_t default_
                 return r;
 
 #if SCMP_VER_MAJOR >= 3 || (SCMP_VER_MAJOR == 2 && SCMP_VER_MINOR >= 4)
-        if (getenv_bool("SYSTEMD_LOG_SECCOMP") > 0) {
+        if (secure_getenv_bool("SYSTEMD_LOG_SECCOMP") > 0) {
                 r = sym_seccomp_attr_set(seccomp, SCMP_FLTATR_CTL_LOG, 1);
                 if (r < 0)
                         log_debug_errno(r, "Failed to enable seccomp event logging: %m");
@@ -319,16 +319,10 @@ bool is_seccomp_available(void) {
                 if (dlopen_libseccomp(LOG_DEBUG) < 0)
                         return (cached_enabled = false);
 
-                int b = secure_getenv_bool("SYSTEMD_SECCOMP");
-                if (b != 0) {
-                        if (b < 0 && b != -ENXIO) /* ENXIO: env var unset */
-                                log_debug_errno(b, "Failed to parse $SYSTEMD_SECCOMP value, ignoring.");
-
-                        cached_enabled =
-                                is_basic_seccomp_available() &&
-                                is_seccomp_filter_available();
-                } else
-                        cached_enabled = false;
+                cached_enabled =
+                        secure_getenv_bool_default("SYSTEMD_SECCOMP", /* default_value= */ true) &&
+                        is_basic_seccomp_available() &&
+                        is_seccomp_filter_available();
         }
 
         return cached_enabled;
