@@ -39,6 +39,11 @@ else
     # to link against as few libraries as possible. The libraries we do end up linking against happen (by
     # chance) to be installed in the oss-fuzz execution environment.
     meson_args+=("-Doss-fuzz=true" "--auto-features=disabled" "-Dlibmount=enabled" "-Dnspawn=enabled" "-Dresolve=true")
+    # libblkid comes from the distro image and is not MSAN-instrumented, so any fuzz input reaching it
+    # trips use-of-uninitialized-value reports under MSAN. Only enable it for the other sanitizers.
+    if [[ "$SANITIZER" != "memory" ]]; then
+        meson_args+=("-Dblkid=enabled")
+    fi
 
     apt-get update
     apt-get install -y gperf m4 gettext python3-pip \
