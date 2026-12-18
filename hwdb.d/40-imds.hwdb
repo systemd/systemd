@@ -29,6 +29,7 @@
 
 # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-instance-metadata.html
 dmi:bvnAmazonEC2:*
+dmi:bvnXen:bvr*.amazon:*
  IMDS_VENDOR=amazon-ec2
  IMDS_TOKEN_URL=http://169.254.169.254/latest/api/token
  IMDS_REFRESH_HEADER_NAME=X-aws-ec2-metadata-token-ttl-seconds
