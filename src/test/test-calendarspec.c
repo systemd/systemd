@@ -252,6 +252,8 @@ TEST(calendar_spec_next) {
 TEST(calendar_spec_from_string) {
         CalendarSpec *c;
 
+        ASSERT_ERROR(calendar_spec_from_string("*", &c), EINVAL);
+        ASSERT_ERROR(calendar_spec_from_string("* UTC", &c), EINVAL);
         ASSERT_ERROR(calendar_spec_from_string("test", &c), EINVAL);
         ASSERT_ERROR(calendar_spec_from_string(" utc", &c), EINVAL);
         ASSERT_ERROR(calendar_spec_from_string("    ", &c), EINVAL);
