@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -18,6 +19,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "ptyfwd.h"
+#include "socket-util.h"
 #include "terminal-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -249,6 +251,61 @@ TEST(ptyfwd_answer_queries_interleaved) {
         peer = safe_close(peer);
         ASSERT_OK_ZERO(pidref_wait_for_terminate_and_check("(ptyfwd)", &pidref, WAIT_LOG));
         pidref_done(&pidref);
+}
+
+TEST(ptyfwd_socket_master_write_hangup) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_pair_ int socket_fds[2] = EBADF_PAIR, pipe_fds[2] = EBADF_PAIR;
+        int r;
+
+        /* The master is a socket whose peer doesn't take any input anymore, but still sends output. The
+         * forwarder's stdin is always readable. Writing the input to the master fails with EPIPE, after
+         * which the forwarder must discard the input without spinning, still forward the output, and exit
+         * once the peer closes the connection. */
+
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, socket_fds));
+        ASSERT_OK_ERRNO(shutdown(socket_fds[1], SHUT_RD));
+        ASSERT_OK(loop_write(socket_fds[1], "hello\n", SIZE_MAX));
+
+        ASSERT_OK_ERRNO(pipe2(pipe_fds, O_CLOEXEC));
+
+        _cleanup_close_ int random_fd = ASSERT_OK(xopenat(AT_FDCWD, "/dev/random", O_RDONLY|O_NOCTTY));
+
+        r = ASSERT_OK(pidref_safe_fork_full(
+                        "(ptyfwd)",
+                        (int[]) { random_fd, pipe_fds[1], STDERR_FILENO },
+                        /* except_fds= */ NULL, /* n_except_fds= */ 0,
+                        FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_REARRANGE_STDIO,
+                        &pidref));
+        if (r == 0) {
+                _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+                _cleanup_(pty_forward_freep) PTYForward *f = NULL;
+
+                safe_close(socket_fds[1]);
+
+                /* Random input may contain ^], hence disable escape handling */
+                ASSERT_OK(sd_event_new(&event));
+                ASSERT_OK(pty_forward_new(event, socket_fds[0], PTY_FORWARD_TRANSPARENT, &f));
+                ASSERT_OK_ZERO(sd_event_loop(event));
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        socket_fds[0] = safe_close(socket_fds[0]);
+        pipe_fds[1] = safe_close(pipe_fds[1]);
+
+        char buf[16];
+        read_reply(pipe_fds[0], '\n', buf, sizeof(buf));
+        ASSERT_STREQ(buf, "hello\n");
+
+        /* Once the peer closes the connection, the forwarder must notice that and exit */
+        socket_fds[1] = safe_close(socket_fds[1]);
+
+        siginfo_t si;
+        ASSERT_OK(pidref_wait_for_terminate_full(&pidref, 5 * USEC_PER_SEC, &si));
+        pidref_done(&pidref);
+        ASSERT_EQ(si.si_code, CLD_EXITED);
+        ASSERT_EQ(si.si_status, EXIT_SUCCESS);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
