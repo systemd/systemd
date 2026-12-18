@@ -85,6 +85,7 @@ struct PTYForward {
         bool master_readable:1;
         bool master_writable:1;
         bool master_hangup:1;
+        bool master_write_hangup:1;
 
         bool read_from_master:1;
 
@@ -1218,16 +1219,28 @@ static int do_shovel(PTYForward *f) {
                         did_something = true;
                 }
 
-                if (f->master_writable && f->in_buffer_full > 0) {
+                /* If writing to the master failed because the peer closed the connection, discard the
+                 * pending input, as it can never be delivered. We continue to read from stdin (and might
+                 * queue replies to queries) until we get EOF on the master, hence always keep the buffer
+                 * empty, so that we can keep reading from stdin. This is particularly important to notice
+                 * if ^] is pressed three times to disconnect. */
+                if (f->master_write_hangup)
+                        f->in_buffer_full = 0;
+                else if (f->master_writable && f->in_buffer_full > 0) {
 
                         k = write(f->master, f->in_buffer, f->in_buffer_full);
                         if (k < 0) {
 
                                 if (IN_SET(errno, EAGAIN, EIO))
                                         f->master_writable = false;
-                                else if (ERRNO_IS_DISCONNECT(errno))
-                                        pty_forward_master_hangup(f);
-                                else
+                                else if (ERRNO_IS_DISCONNECT(errno)) {
+                                        /* If the master is a socket, the peer might have sent us more output
+                                         * before closing the connection. Hence, only stop writing here, but
+                                         * keep reading until we get EOF. */
+                                        f->master_writable = false;
+                                        f->master_write_hangup = true;
+                                        f->in_buffer_full = 0;
+                                } else
                                         return log_error_errno(errno, "write(): %m");
                         } else {
                                 assert(f->in_buffer_full >= (size_t) k);
