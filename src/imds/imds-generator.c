@@ -139,6 +139,18 @@ static int smbios_query(void) {
         return false;
 }
 
+static int imds_autodetect(void) {
+        Virtualization v = detect_container();
+        if (v < 0)
+                return log_error_errno(v, "Container detection failed: %m");
+        if (v > 0) {
+                log_debug("Running in a container, disabling IMDS logic.");
+                return false;
+        }
+
+        return smbios_query();
+}
+
 static int add_dmi_id_dependency(const char *dest, const char *unit) {
         int r;
 
@@ -167,6 +179,16 @@ static int add_dmi_id_dependency(const char *dest, const char *unit) {
         return 0;
 }
 
+static int add_early_network(const char *dest) {
+        int r;
+
+        r = generator_add_symlink(dest, SPECIAL_SYSINIT_TARGET, "wants", SYSTEM_DATA_UNIT_DIR "/systemd-imds-early-network.service");
+        if (r < 0)
+                return log_error_errno(r, "Failed to hook in systemd-imds-early-network.service: %m");
+
+        return add_dmi_id_dependency(dest, "systemd-imds-early-network.service");
+}
+
 static int run(const char *dest, const char *dest_early, const char *dest_late) {
         int r;
 
@@ -175,18 +197,11 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
                 log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
 
         if (arg_enabled < 0) {
-                Virtualization v = detect_container();
-                if (v < 0)
-                        return log_error_errno(v, "Container detection failed: %m");
-                if (v > 0) {
-                        log_debug("Running in a container, disabling IMDS logic.");
-                        arg_enabled = false;
-                } else {
-                        r = smbios_query();
-                        if (r < 0)
-                                return r;
-                        arg_enabled = r > 0;
-                }
+                r = imds_autodetect();
+                if (r < 0)
+                        return r;
+
+                arg_enabled = r > 0;
         }
 
         assert(arg_enabled >= 0);
@@ -199,11 +214,7 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
 
         /* Enable IMDS early networking, so that we can actually reach the IMDS server. */
         if (arg_network_mode != IMDS_NETWORK_OFF) {
-                r = generator_add_symlink(dest_early, SPECIAL_SYSINIT_TARGET, "wants", SYSTEM_DATA_UNIT_DIR "/systemd-imds-early-network.service");
-                if (r < 0)
-                        return log_error_errno(r, "Failed to hook in systemd-imds-early-network.service: %m");
-
-                r = add_dmi_id_dependency(dest_early, "systemd-imds-early-network.service");
+                r = add_early_network(dest_early);
                 if (r < 0)
                         return r;
         }
