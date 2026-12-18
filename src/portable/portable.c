@@ -870,7 +870,7 @@ static int extract_image_and_extensions(
                               pick_filter_image_any,
                               ELEMENTSOF(pick_filter_image_any),
                               /* match_root= */ NULL,
-                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                               &result);
                 if (r < 0)
                         return r;
@@ -911,7 +911,7 @@ static int extract_image_and_extensions(
                                               pick_filter_image_any,
                                               ELEMENTSOF(pick_filter_image_any),
                                               /* match_root= */ NULL,
-                                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                                               &ext_result);
                                 if (r < 0)
                                         return r;
@@ -2298,7 +2298,7 @@ static int marker_matches_images(const char *marker, const char *name_or_path, c
                                       pick_filter_image_any,
                                       ELEMENTSOF(pick_filter_image_any),
                                       /* match_root= */ NULL,
-                                      PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                                      PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                                       &result);
                         if (r < 0 && r != -ENOENT)
                                 return r;
