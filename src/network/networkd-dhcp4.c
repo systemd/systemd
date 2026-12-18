@@ -1048,6 +1048,42 @@ static int dhcp4_request_address_and_routes(Link *link, bool announce) {
         return 0;
 }
 
+static void dhcp4_request_mtu(Link *link) {
+        uint16_t mtu;
+        int r;
+
+        assert(link);
+        assert(link->network);
+        assert(link->dhcp_lease);
+
+        if (!link->network->dhcp_use_mtu)
+                return;
+
+        if (sd_dhcp_lease_get_mtu(link->dhcp_lease, &mtu) < 0)
+                return;
+
+        r = link_request_to_set_mtu(link, mtu);
+        if (r < 0)
+                log_link_error_errno(link, r, "Failed to set MTU to %" PRIu16 ": %m", mtu);
+}
+
+static int dhcp4_request_6rd(Link *link) {
+        int r;
+
+        assert(link);
+        assert(link->network);
+        assert(link->dhcp_lease);
+
+        if (!link->network->dhcp_use_6rd || !sd_dhcp_lease_has_6rd(link->dhcp_lease))
+                return 0;
+
+        r = dhcp4_pd_prefix_acquired(link);
+        if (r < 0)
+                return log_link_warning_errno(link, r, "Failed to process 6rd option: %m");
+
+        return 0;
+}
+
 static int dhcp_lease_renew(sd_dhcp_client *client, Link *link) {
         _cleanup_(sd_dhcp_lease_unrefp) sd_dhcp_lease *old_lease = NULL;
         sd_dhcp_lease *lease;
@@ -1092,16 +1128,7 @@ static int dhcp_lease_acquired(sd_dhcp_client *client, Link *link) {
         link->dhcp_lease = sd_dhcp_lease_ref(lease);
         link_dirty(link);
 
-        if (link->network->dhcp_use_mtu) {
-                uint16_t mtu;
-
-                r = sd_dhcp_lease_get_mtu(lease, &mtu);
-                if (r >= 0) {
-                        r = link_request_to_set_mtu(link, mtu);
-                        if (r < 0)
-                                log_link_error_errno(link, r, "Failed to set MTU to %" PRIu16 ": %m", mtu);
-                }
-        }
+        dhcp4_request_mtu(link);
 
         if (link->network->dhcp_use_hostname) {
                 const char *dhcpname = NULL;
@@ -1139,12 +1166,9 @@ static int dhcp_lease_acquired(sd_dhcp_client *client, Link *link) {
                 }
         }
 
-        if (link->network->dhcp_use_6rd &&
-            sd_dhcp_lease_has_6rd(link->dhcp_lease)) {
-                r = dhcp4_pd_prefix_acquired(link);
-                if (r < 0)
-                        return log_link_warning_errno(link, r, "Failed to process 6rd option: %m");
-        }
+        r = dhcp4_request_6rd(link);
+        if (r < 0)
+                return r;
 
         return dhcp4_request_address_and_routes(link, /* announce= */ true);
 }
@@ -1840,8 +1864,24 @@ int dhcp4_start_full(Link *link, bool set_ipv6_connectivity) {
         if (!link_has_carrier(link))
                 return 0;
 
-        if (sd_dhcp_client_is_running(link->dhcp_client) > 0)
-                return 0;
+        if (sd_dhcp_client_is_running(link->dhcp_client) > 0) {
+                /* The client may be already bound, but the configurations based on the lease may not
+                 * be applied, e.g. when link_reconfigure_impl() dropped the pending requests but kept
+                 * the client. Request them again. The client also holds a lease while it is selecting
+                 * or requesting an offer, so check that the lease is the one we acquired. */
+                sd_dhcp_lease *lease;
+
+                if (sd_dhcp_client_get_lease(link->dhcp_client, &lease) < 0 || lease != link->dhcp_lease)
+                        return 0;
+
+                dhcp4_request_mtu(link);
+
+                r = dhcp4_request_6rd(link);
+                if (r < 0)
+                        return r;
+
+                return dhcp4_request_address_and_routes(link, /* announce= */ false);
+        }
 
         r = sd_dhcp_client_start(link->dhcp_client);
         if (r < 0)
