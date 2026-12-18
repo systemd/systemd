@@ -376,6 +376,7 @@ const SyscallFilterSet syscall_filter_sets[_SYSCALL_FILTER_SET_MAX] = {
                 "getuid32\0"
                 "lsm_get_self_attr\0"
                 "lsm_list_modules\0"
+                "map_shadow_stack\0"
                 "membarrier\0"
                 "mmap\0"
                 "mmap2\0"
@@ -1982,7 +1983,7 @@ assert_cc(SCMP_SYS(shmat) > 0);
 assert_cc(SCMP_SYS(shmdt) > 0);
 #endif
 
-int seccomp_memory_deny_write_execute(void) {
+int seccomp_memory_deny_write_execute(bool shmat_only) {
         uint32_t arch;
         unsigned loaded = 0;
         int r;
@@ -2047,37 +2048,39 @@ int seccomp_memory_deny_write_execute(void) {
 #endif
                 }
 
-                /* Can't filter mmap() on this arch, then skip it */
-                if (filter_syscall == 0)
+                /* With MDWE active, only shmat(SHM_EXEC) needs a separate filter. */
+                if (shmat_only ? shmat_syscall <= 0 : filter_syscall == 0)
                         continue;
 
                 r = seccomp_init_for_arch(&seccomp, arch, SCMP_ACT_ALLOW);
                 if (r < 0)
                         return r;
 
-                r = add_seccomp_syscall_filter(seccomp, arch, filter_syscall,
-                                               1,
-                                               SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC|PROT_WRITE, PROT_EXEC|PROT_WRITE));
-                if (r < 0)
-                        continue;
+                if (!shmat_only) {
+                        r = add_seccomp_syscall_filter(seccomp, arch, filter_syscall,
+                                                       1,
+                                                       SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC|PROT_WRITE, PROT_EXEC|PROT_WRITE));
+                        if (r < 0)
+                                continue;
 
-                if (block_syscall != 0) {
-                        r = add_seccomp_syscall_filter(seccomp, arch, block_syscall, /* arg_cnt= */ 0, (const struct scmp_arg_cmp){} );
+                        if (block_syscall != 0) {
+                                r = add_seccomp_syscall_filter(seccomp, arch, block_syscall, /* arg_cnt= */ 0, (const struct scmp_arg_cmp){} );
+                                if (r < 0)
+                                        continue;
+                        }
+
+                        r = add_seccomp_syscall_filter(seccomp, arch, SCMP_SYS(mprotect),
+                                                       1,
+                                                       SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, PROT_EXEC));
+                        if (r < 0)
+                                continue;
+
+                        r = add_seccomp_syscall_filter(seccomp, arch, SCMP_SYS(pkey_mprotect),
+                                                       1,
+                                                       SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, PROT_EXEC));
                         if (r < 0)
                                 continue;
                 }
-
-                r = add_seccomp_syscall_filter(seccomp, arch, SCMP_SYS(mprotect),
-                                               1,
-                                               SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, PROT_EXEC));
-                if (r < 0)
-                        continue;
-
-                r = add_seccomp_syscall_filter(seccomp, arch, SCMP_SYS(pkey_mprotect),
-                                               1,
-                                               SCMP_A2(SCMP_CMP_MASKED_EQ, PROT_EXEC, PROT_EXEC));
-                if (r < 0)
-                        continue;
 
                 if (shmat_syscall > 0) {
                         r = add_seccomp_syscall_filter(seccomp, arch, shmat_syscall,
@@ -2096,8 +2099,12 @@ int seccomp_memory_deny_write_execute(void) {
                 loaded++;
         }
 
-        if (loaded == 0)
-                log_debug("Failed to install any seccomp rules for MemoryDenyWriteExecute=.");
+        if (loaded == 0) {
+                if (shmat_only)
+                        log_debug("No seccomp rule for shmat(SHM_EXEC) was installed; PR_SET_MDWE remains active.");
+                else
+                        log_debug("Failed to install any seccomp rules for MemoryDenyWriteExecute=.");
+        }
 
         return loaded;
 }
