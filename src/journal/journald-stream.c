@@ -30,7 +30,7 @@
 #include "log-ratelimit.h"
 #include "mkdir.h"
 #include "parse-util.h"
-#include "process-util.h"
+#include "pidref.h"
 #include "selinux-util.h"
 #include "socket-util.h"
 #include "stdio-util.h"
@@ -81,6 +81,7 @@ StdoutStream* stdout_stream_free(StdoutStream *s) {
 
         sd_event_source_disable_unref(s->event_source);
         safe_close(s->fd);
+        pidref_done(&s->pidref);
         free(s->label);
         free(s->identifier);
         free(s->unit_id);
@@ -228,6 +229,24 @@ fail:
                                          "Failed to save stream data %s: %m", s->state_file);
 }
 
+static void stdout_stream_pin_context(StdoutStream *s) {
+        int r;
+
+        assert(s);
+
+        if (s->context || !pidref_is_set(&s->pidref))
+                return;
+
+        r = client_context_acquire_lazy(s->manager, &s->pidref, &s->context);
+        if (r < 0)
+                log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
+                                            "Failed to acquire client context, ignoring: %m");
+        else {
+                pidref_done(&s->pidref);
+                s->context_pending = true;
+        }
+}
+
 static int stdout_stream_log(
                 StdoutStream *s,
                 const char *p,
@@ -247,13 +266,13 @@ static int stdout_stream_log(
         assert(line_break >= 0);
         assert(line_break < _LINE_BREAK_MAX);
 
-        if (s->context)
-                client_context_maybe_refresh(s->manager, s->context, /* ucred= */ NULL, /* label= */ NULL, /* unit_id= */ NULL, USEC_INFINITY);
-        else if (pid_is_valid(s->ucred.pid)) {
-                r = client_context_acquire(s->manager, s->ucred.pid, &s->ucred, s->label, s->unit_id, &s->context);
-                if (r < 0)
-                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
-                                                    "Failed to acquire client context, ignoring: %m");
+        stdout_stream_pin_context(s);
+        if (s->context) {
+                /* Apply the stream's own metadata once, even if a datagram populated the context first. */
+                client_context_maybe_refresh(s->manager, s->context, &s->ucred,
+                                             s->context_pending ? s->label : NULL,
+                                             s->context_pending ? s->unit_id : NULL, USEC_INFINITY);
+                s->context_pending = false;
         }
 
         priority = s->priority;
@@ -274,17 +293,18 @@ static int stdout_stream_log(
         if (r <= 0)
                 return r;
 
+        const PidRef *pidref = s->pidref.fd >= 0 ? &s->pidref : client_context_get_pidref(s->context);
         if (s->forward_to_syslog || s->manager->config.forward_to_syslog)
-                manager_forward_syslog(s->manager, syslog_fixup_facility(priority), s->identifier, p, &s->ucred, /* tv= */ NULL);
+                manager_forward_syslog(s->manager, syslog_fixup_facility(priority), s->identifier, p, &s->ucred, pidref, /* tv= */ NULL);
 
         if (s->forward_to_kmsg || s->manager->config.forward_to_kmsg)
-                manager_forward_kmsg(s->manager, priority, s->identifier, p, &s->ucred);
+                manager_forward_kmsg(s->manager, priority, s->identifier, p, &s->ucred, pidref);
 
         if (s->forward_to_console || s->manager->config.forward_to_console)
-                manager_forward_console(s->manager, priority, s->identifier, p, &s->ucred);
+                manager_forward_console(s->manager, priority, s->identifier, p, &s->ucred, pidref);
 
         if (s->manager->config.forward_to_wall)
-                manager_forward_wall(s->manager, priority, s->identifier, p, &s->ucred);
+                manager_forward_wall(s->manager, priority, s->identifier, p, &s->ucred, pidref);
 
         m = N_IOVEC_META_FIELDS + 7 + client_context_extra_fields_n_iovec(s->context);
         iovec = newa(struct iovec, m);
@@ -325,7 +345,7 @@ static int stdout_stream_log(
         if (message)
                 iovec[n++] = IOVEC_MAKE_STRING(message);
 
-        manager_dispatch_message(s->manager, iovec, n, m, s->context, /* tv= */ NULL, priority, /* object_pid= */ 0);
+        manager_dispatch_message(s->manager, iovec, n, m, s->context, /* tv= */ NULL, priority, /* object_pidref= */ NULL);
         return 0;
 }
 
@@ -436,6 +456,11 @@ static int stdout_stream_line(StdoutStream *s, char *p, LineBreak line_break) {
                 s->forward_to_console = r;
                 s->state = STDOUT_STREAM_RUNNING;
 
+                /* Services may log exclusively via datagrams. Pin their context even if they never
+                 * write a line to the stream, but don't read the executor's metadata before execve(). */
+                if (s->unit_id)
+                        stdout_stream_pin_context(s);
+
                 /* Try to save the stream, so that journald can be restarted and we can recover */
                 (void) stdout_stream_save(s);
                 return 0;
@@ -545,11 +570,46 @@ static int stdout_stream_scan(
         return 0;
 }
 
+typedef enum WriterChange {
+        WRITER_UNCHANGED,
+        WRITER_CONTEXT_STALE,
+        WRITER_CHANGED,
+} WriterChange;
+
+static WriterChange stdout_stream_writer_change(StdoutStream *s, PidRef *sender, const struct ucred *ucred) {
+        PidRef *previous = s->context ? &s->context->pidref : &s->pidref;
+
+        if (!ucred)
+                return WRITER_UNCHANGED;
+
+        /* Never complete a buffered line under another writer's credentials. */
+        if (ucred->pid != s->ucred.pid || ucred->uid != s->ucred.uid || ucred->gid != s->ucred.gid)
+                return WRITER_CHANGED;
+
+        /* The writer may have been reaped while its data was queued. Keep the partial line, but
+         * drop process metadata if we can no longer verify the previous writer's identity. */
+        if (sender->fd < 0)
+                return previous->fd < 0 || pidref_verify(previous) > 0 ? WRITER_UNCHANGED : WRITER_CONTEXT_STALE;
+        if (previous->fd < 0)
+                return WRITER_CHANGED;
+
+        if (pidref_acquire_pidfd_id(previous) >= 0 && pidref_acquire_pidfd_id(sender) >= 0)
+                return previous->fd_id == sender->fd_id ? WRITER_UNCHANGED : WRITER_CHANGED;
+
+        /* Without pidfs a live writer cannot be the same as a reaped one. Don't split queued writes
+         * just because the writer exited before we read them. */
+        return pidref_verify(previous) >= 0 || pidref_verify(sender) < 0 ? WRITER_UNCHANGED : WRITER_CHANGED;
+}
+
 static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, void *userdata) {
-        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred))) control;
+        CMSG_BUFFER_TYPE(CMSG_SPACE(sizeof(struct ucred)) +
+                         CMSG_SPACE(sizeof(int)) + /* SCM_PIDFD */
+                         CMSG_SPACE(NAME_MAX) /* SCM_SECURITY */) control;
+        _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
         size_t limit, consumed, allocated;
         StdoutStream *s = ASSERT_PTR(userdata);
-        struct ucred *ucred;
+        struct ucred ucred_buf;
+        const struct ucred *ucred = &ucred_buf;
         struct iovec iovec;
         ssize_t l;
         char *p;
@@ -594,30 +654,51 @@ static int stdout_stream_process(sd_event_source *es, int fd, uint32_t revents, 
                 log_ratelimit_warning_errno(errno, JOURNAL_LOG_RATELIMIT, "Failed to read from stream: %m");
                 goto terminate;
         }
-        cmsg_close_all(&msghdr);
 
         if (l == 0) {
+                cmsg_close_all(&msghdr);
                 (void) stdout_stream_scan(s, s->buffer, s->length, /* force_flush= */ LINE_BREAK_EOF, /* ret_consumed= */ NULL);
+
+                /* EOF may be dispatched before the service's last queued datagrams. Don't overwrite
+                 * their credentials with s->ucred, which may still be the executor's. */
+                if (s->unit_id && s->context && s->context->timestamp != USEC_INFINITY)
+                        client_context_maybe_refresh(s->manager, s->context, /* ucred= */ NULL, /* label= */ NULL, s->unit_id, USEC_INFINITY);
                 goto terminate;
         }
 
-        /* Invalidate the context if the PID of the sender changed. This happens when a forked process
-         * inherits stdout/stderr from a parent. In this case getpeercred() returns the ucred of the parent,
-         * which can be invalid if the parent has exited in the meantime. */
-        ucred = CMSG_FIND_DATA(&msghdr, SOL_SOCKET, SCM_CREDENTIALS, struct ucred);
-        if (ucred && ucred->pid != s->ucred.pid) {
+        r = cmsg_get_pidref(&msghdr, CMSG_PIDREF_ALLOW_PID_ONLY, &sender, &ucred_buf);
+        cmsg_close_all(&msghdr);
+        if (r == -ENODATA)
+                /* The credentials may still be present with a PID outside our namespace. */
+                ucred = CMSG_FIND_DATA(&msghdr, SOL_SOCKET, SCM_CREDENTIALS, struct ucred);
+        else if (r < 0) {
+                log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT, "Failed to determine stream writer: %m");
+                goto terminate;
+        } else if (FLAGS_SET(msghdr.msg_flags, MSG_CTRUNC))
+                /* SCM_PIDFD may have been truncated after SCM_RIGHTS. Don't reopen a recycled PID. */
+                sender.fd = safe_close(sender.fd);
+        else if (r == 0 && !CMSG_FIND_DATA(&msghdr, SOL_SOCKET, SCM_PIDFD, int))
+                (void) pidref_set_pid(&sender, ucred->pid);
+
+        WriterChange change = stdout_stream_writer_change(s, &sender, ucred);
+        if (change == WRITER_CHANGED) {
                 /* Force out any previously half-written lines from a different process, before we switch to
                  * the new ucred structure for everything we just added */
                 r = stdout_stream_scan(s, s->buffer, s->length, /* force_flush= */ LINE_BREAK_PID_CHANGE, /* ret_consumed= */ NULL);
                 if (r < 0)
                         goto terminate;
 
-                s->context = client_context_release(s->manager, s->context);
-
                 p = s->buffer + s->length;
         } else {
                 p = s->buffer;
                 l += s->length;
+        }
+
+        if (change != WRITER_UNCHANGED) {
+                s->context = client_context_release(s->manager, s->context);
+                s->label = mfree(s->label); /* SO_PEERSEC only describes the original peer. */
+                pidref_done(&s->pidref);
+                s->pidref = TAKE_PIDREF(sender);
         }
 
         /* Always copy in the new credentials */
@@ -664,6 +745,7 @@ int stdout_stream_install(Manager *m, int fd, StdoutStream **ret) {
                 .fd = -EBADF,
                 .priority = LOG_INFO,
                 .ucred = UCRED_INVALID,
+                .pidref = PIDREF_NULL,
         };
 
         xsprintf(stream->id_field, "_STREAM_ID=" SD_ID128_FORMAT_STR, SD_ID128_FORMAT_VAL(id));
@@ -671,6 +753,21 @@ int stdout_stream_install(Manager *m, int fd, StdoutStream **ret) {
         r = getpeercred(fd, &stream->ucred);
         if (r < 0)
                 return log_ratelimit_error_errno(r, JOURNAL_LOG_RATELIMIT, "Failed to determine peer credentials: %m");
+
+        r = getpeerpidref(fd, &stream->pidref);
+        if (r < 0) {
+                stream->pidref = PIDREF_MAKE_FROM_PID(stream->ucred.pid);
+
+                /* Since Linux 6.17 SO_PEERPIDFD can return a stale pidfd. getpeerpidref() can't
+                 * recover the PID from it, but we have SO_PEERCRED. Get the pidfd back from the
+                 * socket so we can match queued SCM_PIDFDs and keep the peer's security label. */
+                if (r == -ESRCH)
+                        r = getpeerpidfd(fd);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to acquire peer pidfd, ignoring: %m");
+                else
+                        stream->pidref.fd = r;
+        }
 
         if (mac_selinux_use()) {
                 r = getpeersec(fd, &stream->label);
@@ -722,9 +819,11 @@ static int stdout_stream_new(sd_event_source *es, int listen_fd, uint32_t revent
         }
 
         if (m->n_stdout_streams >= STDOUT_STREAMS_MAX) {
-                struct ucred u = UCRED_INVALID;
+                _cleanup_(pidref_done) PidRef peer = PIDREF_NULL;
 
-                (void) getpeercred(fd, &u);
+                r = getpeerpidref(fd, &peer);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to determine peer PID, ignoring: %m");
 
                 /* By closing fd here we make sure that the client won't wait too long for journald to
                  * gather all the data it adds to the error message to find out that the connection has
@@ -732,7 +831,7 @@ static int stdout_stream_new(sd_event_source *es, int listen_fd, uint32_t revent
                  */
                 fd = safe_close(fd);
 
-                manager_driver_message(m, u.pid, LOG_MESSAGE("Too many stdout streams, refusing connection."));
+                manager_driver_message(m, &peer, LOG_MESSAGE("Too many stdout streams, refusing connection."));
 
                 manager_notify_stream(m, /* stream= */ NULL);
                 return 0;
@@ -839,6 +938,12 @@ static int stdout_stream_restore(Manager *m, const char *fname, int fd) {
                 return log_warning_errno(SYNTHETIC_ERRNO(ENOBUFS),
                                          "Too many stdout streams, refusing restoring of stream.");
 
+        /* Unlike new connections, streams restored from the fd store may predate SO_PASSPIDFD
+         * on the listening socket. */
+        r = socket_enable_passcred_passpidfd(fd);
+        if (r < 0)
+                return log_ratelimit_error_errno(r, JOURNAL_LOG_RATELIMIT, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on restored stream: %m");
+
         r = stdout_stream_install(m, fd, &stream);
         if (r < 0)
                 return r;
@@ -848,6 +953,8 @@ static int stdout_stream_restore(Manager *m, const char *fname, int fd) {
 
         /* Ignore all parsing errors */
         (void) stdout_stream_load(stream, fname);
+        if (stream->unit_id)
+                stdout_stream_pin_context(stream);
 
         return 0;
 }
@@ -951,7 +1058,8 @@ int manager_open_stdout_socket(Manager *m, const char *stdout_socket) {
         assert(m);
         assert(stdout_socket);
 
-        if (m->stdout_fd < 0) {
+        bool need_listen = m->stdout_fd < 0;
+        if (need_listen) {
                 union sockaddr_union sa;
                 socklen_t sa_len;
 
@@ -971,19 +1079,20 @@ int manager_open_stdout_socket(Manager *m, const char *stdout_socket) {
                         return log_error_errno(errno, "bind(%s) failed: %m", sa.un.sun_path);
 
                 (void) chmod(sa.un.sun_path, 0666);
-
-                if (listen(m->stdout_fd, SOMAXCONN_DELUXE) < 0)
-                        return log_error_errno(errno, "listen(%s) failed: %m", sa.un.sun_path);
         } else
                 (void) fd_nonblock(m->stdout_fd, /* nonblock= */ true);
 
-        r = setsockopt_int(m->stdout_fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        /* New connections inherit these options as soon as they are queued. */
+        r = socket_enable_passcred_passpidfd(m->stdout_fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
+                return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on stdout socket: %m");
 
         r = setsockopt_int(m->stdout_fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
         if (r < 0)
                 log_debug_errno(r, "Failed to turn off SO_PASSRIGHTS, ignoring: %m");
+
+        if (need_listen && listen(m->stdout_fd, SOMAXCONN_DELUXE) < 0)
+                return log_error_errno(errno, "listen(%s) failed: %m", stdout_socket);
 
         r = sd_event_add_io(m->event, &m->stdout_event_source, m->stdout_fd, EPOLLIN, stdout_stream_new, m);
         if (r < 0)

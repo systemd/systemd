@@ -21,6 +21,7 @@ IgnoreOnIsolate=yes
 [Socket]
 ListenDatagram=/run/systemd/journal/dev-log
 PassCredentials=yes
+PassPIDFD=yes
 PassSecurity=yes
 Service=systemd-journald.service
 SocketMode=0666
