@@ -342,10 +342,8 @@ static struct userns_restrict_bpf *manager_bpf(Manager *m) {
 #endif
 }
 
-/* Releases the resources tied to a user namespace described by info. The caller must hold the
- * registry lock if there is any chance of a concurrent writer (i.e. workers — true once the listen
- * socket is open; not true during manager_startup() before that point). */
-static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) {
+/* Releases the resources tied to a user namespace described by info. */
+static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) _must_hold_(USERNS_REGISTRY) {
         assert(m);
         assert(info);
         assert(info->userns_inode != 0);
@@ -371,7 +369,7 @@ static void manager_release_userns_by_info(Manager *m, UserNamespaceInfo *info) 
         userns_registry_release_by_info(manager_bpf(m), m->registry_fd, info);
 }
 
-static void manager_release_userns_by_inode(Manager *m, uint64_t inode) {
+static void manager_release_userns_by_inode(Manager *m, uint64_t inode) _must_hold_(USERNS_REGISTRY) {
         _cleanup_(userns_info_freep) UserNamespaceInfo *userns_info = NULL;
         int r;
 
@@ -597,9 +595,8 @@ static int ringbuf_event(void *userdata, void *data, size_t size) {
                 return -EIO;
 
         /* Workers are active alongside us once we're processing BPF events, so we have to serialize
-         * registry mutations against them. The startup-time release callers run before any worker
-         * exists and skip the lock. */
-        _cleanup_close_ int lock_fd = userns_registry_lock(m->registry_fd);
+         * registry mutations against them. */
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(m->registry_fd);
         if (lock_fd < 0)
                 return log_error_errno(lock_fd, "Failed to lock registry: %m");
 
@@ -696,26 +693,17 @@ static void manager_attach_bpf(Manager *m) {
 }
 #endif
 
-int manager_startup(Manager *m) {
-        _cleanup_set_free_ Set *fdstore_inodes = NULL, *registry_inodes = NULL;
+static int manager_sweep_registry(Manager *m, Set *fdstore_inodes) {
+        _cleanup_set_free_ Set *registry_inodes = NULL;
         void *p;
         int r;
 
         assert(m);
-        assert(m->registry_fd < 0);
-        assert(m->listen_fd < 0);
 
-        m->registry_fd = userns_registry_open_fd();
-        if (m->registry_fd < 0)
-                return log_error_errno(m->registry_fd, "Failed to open registry directory: %m");
-
-        r = manager_setup_bpf(m);
-        if (r < 0)
-                return r;
-
-        r = manager_scan_listen_fds(m, &fdstore_inodes);
-        if (r < 0)
-                return r;
+        /* No worker runs yet so nothing contends for the lock, but changing the registry requires it. */
+        _cleanup_(userns_registry_unlockp) int lock_fd = userns_registry_lock(m->registry_fd);
+        if (lock_fd < 0)
+                return log_error_errno(lock_fd, "Failed to lock registry: %m");
 
         r = manager_scan_registry(m, &registry_inodes);
         if (r < 0)
@@ -775,6 +763,33 @@ int manager_startup(Manager *m) {
                  * maps already carry it, essential after an upgrade replaced them with empty ones. */
                 manager_restore_userns_policy(m, inode, info);
         }
+
+        return 0;
+}
+
+int manager_startup(Manager *m) {
+        _cleanup_set_free_ Set *fdstore_inodes = NULL;
+        int r;
+
+        assert(m);
+        assert(m->registry_fd < 0);
+        assert(m->listen_fd < 0);
+
+        m->registry_fd = userns_registry_open_fd();
+        if (m->registry_fd < 0)
+                return log_error_errno(m->registry_fd, "Failed to open registry directory: %m");
+
+        r = manager_setup_bpf(m);
+        if (r < 0)
+                return r;
+
+        r = manager_scan_listen_fds(m, &fdstore_inodes);
+        if (r < 0)
+                return r;
+
+        r = manager_sweep_registry(m, fdstore_inodes);
+        if (r < 0)
+                return r;
 
         /* The maps now describe every namespace we are responsible for, so the policy can go into
          * effect. Until this point the previous version's programs, if any, were still attached and

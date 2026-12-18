@@ -97,31 +97,31 @@ typedef struct GetentData {
          * shares the reading position in the stream with all other threads', we need to protect the data in
          * UserDBIterator from multithreaded programs which may call setpwent(), getpwent_r(), or endpwent()
          * simultaneously. So, each function locks the data by using the mutex below. */
-        pthread_mutex_t mutex;
-        UserDBIterator *iterator;
+        Mutex mutex;
+        UserDBIterator *iterator _guarded_by_(&mutex);
 
         /* Applies to group iterations only: true while we iterate over groups defined through NSS, false
          * otherwise. */
-        bool by_membership;
+        bool by_membership _guarded_by_(&mutex);
 } GetentData;
 
 /* On current glibc PTHREAD_MUTEX_INITIALIZER is defined in a way incompatible with
  * -Wzero-as-null-pointer-constant, work around this for now. */
 DISABLE_WARNING_ZERO_AS_NULL_POINTER_CONSTANT;
 static GetentData getpwent_data = {
-        .mutex = PTHREAD_MUTEX_INITIALIZER,
+        .mutex = MUTEX_INITIALIZER,
 };
 
 static GetentData getgrent_data = {
-        .mutex = PTHREAD_MUTEX_INITIALIZER,
+        .mutex = MUTEX_INITIALIZER,
 };
 
 static GetentData getspent_data = {
-        .mutex = PTHREAD_MUTEX_INITIALIZER,
+        .mutex = MUTEX_INITIALIZER,
 };
 
 static GetentData getsgent_data = {
-        .mutex = PTHREAD_MUTEX_INITIALIZER,
+        .mutex = MUTEX_INITIALIZER,
 };
 REENABLE_WARNING;
 
@@ -582,7 +582,7 @@ static enum nss_status nss_systemd_endent(GetentData *p) {
 
         assert(p);
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&p->mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&p->mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         p->iterator = userdb_iterator_free(p->iterator);
@@ -616,7 +616,7 @@ enum nss_status _nss_systemd_setpwent(int stayopen) {
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getpwent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getpwent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         getpwent_data.iterator = userdb_iterator_free(getpwent_data.iterator);
@@ -640,7 +640,7 @@ enum nss_status _nss_systemd_setgrent(int stayopen) {
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getgrent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getgrent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         getgrent_data.iterator = userdb_iterator_free(getgrent_data.iterator);
@@ -660,7 +660,7 @@ enum nss_status _nss_systemd_setspent(int stayopen) {
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getspent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getspent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         getspent_data.iterator = userdb_iterator_free(getspent_data.iterator);
@@ -680,7 +680,7 @@ enum nss_status _nss_systemd_setsgent(int stayopen) {
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getsgent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getsgent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         getsgent_data.iterator = userdb_iterator_free(getsgent_data.iterator);
@@ -708,7 +708,7 @@ enum nss_status _nss_systemd_getpwent_r(
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getpwent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getpwent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         if (!getpwent_data.iterator) {
@@ -754,7 +754,7 @@ enum nss_status _nss_systemd_getgrent_r(
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getgrent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getgrent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         if (!getgrent_data.iterator) {
@@ -880,7 +880,7 @@ enum nss_status _nss_systemd_getspent_r(
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getspent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getspent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         if (!getspent_data.iterator) {
@@ -932,7 +932,7 @@ enum nss_status _nss_systemd_getsgent_r(
         if (_nss_systemd_is_blocked())
                 return NSS_STATUS_NOTFOUND;
 
-        _cleanup_(pthread_mutex_unlock_assertp) pthread_mutex_t *_l = pthread_mutex_lock_assert(&getsgent_data.mutex);
+        _cleanup_(mutex_unlock_assertp) Mutex *_l = mutex_lock_assert(&getsgent_data.mutex);
         (void) _l; /* make llvm shut up about _l not being used. */
 
         if (!getsgent_data.iterator) {
