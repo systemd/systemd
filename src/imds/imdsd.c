@@ -2948,8 +2948,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                         return 0;
 
                 ImdsNetworkMode m = imds_network_mode_from_string(value);
-                if (m < 0)
-                        return log_warning_errno(m, "Failed to parse systemd.imds.network= value: %m");
+                if (m < 0) {
+                        log_warning_errno(m, "Failed to parse systemd.imds.network= value, ignoring: %m");
+                        return 0;
+                }
 
                 arg_network_mode = m;
                 return 0;
@@ -3006,8 +3008,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 union in_addr_union u;
                 r = in_addr_from_string(AF_INET, value, &u);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to parse 'systemd.imds.address_ipv4=' parameter: %s", value);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to parse systemd.imds.address_ipv4= value '%s', ignoring: %m", value);
+                        return 0;
+                }
 
                 arg_address_ipv4 = u.in;
                 arg_endpoint_source = ENDPOINT_PROC_CMDLINE;
@@ -3020,8 +3024,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 union in_addr_union u;
                 r = in_addr_from_string(AF_INET6, value, &u);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to parse 'systemd.imds.address_ipv6=' parameter: %s", value);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to parse systemd.imds.address_ipv6= value '%s', ignoring: %m", value);
+                        return 0;
+                }
 
                 arg_address_ipv6 = u.in6;
                 arg_endpoint_source = ENDPOINT_PROC_CMDLINE;

@@ -40,7 +40,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 r = parse_tristate_full(value, "auto", &arg_enabled);
                 if (r < 0)
-                        return log_warning_errno(r, "Failed to parse systemd.imds= value: %m");
+                        log_warning_errno(r, "Failed to parse systemd.imds= value, ignoring: %m");
 
         } else if (proc_cmdline_key_streq(key, "systemd.imds.import")) {
                 if (proc_cmdline_value_missing(key, value))
@@ -48,18 +48,18 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 r = parse_boolean(value);
                 if (r < 0)
-                        return log_warning_errno(r, "Failed to parse systemd.imds.import= value: %m");
-
-                arg_import = r;
+                        log_warning_errno(r, "Failed to parse systemd.imds.import= value, ignoring: %m");
+                else
+                        arg_import = r;
         } else if (proc_cmdline_key_streq(key, "systemd.imds.network")) {
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
                 ImdsNetworkMode m = imds_network_mode_from_string(value);
                 if (m < 0)
-                        return log_warning_errno(m, "Failed to parse systemd.imds.network= value: %m");
-
-                arg_network_mode = m;
+                        log_warning_errno(m, "Failed to parse systemd.imds.network= value, ignoring: %m");
+                else
+                        arg_network_mode = m;
         }
 
         return 0;
