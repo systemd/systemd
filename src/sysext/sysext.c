@@ -25,6 +25,7 @@
 #include "conf-parser.h"
 #include "cryptsetup-util.h"
 #include "devnum-util.h"
+#include "directory-policy.h"
 #include "discover-image.h"
 #include "dissect-image.h"
 #include "dlopen-note.h"
@@ -120,6 +121,7 @@ static bool arg_image_policy_argv_set = false;
 static bool arg_varlink = false;
 static MutableMode arg_mutable = MUTABLE_NO;
 static bool arg_mutable_argv_set = false;
+static DirectoryPolicy arg_directory_policy = _DIRECTORY_POLICY_INVALID;
 
 /* Is set to IMAGE_CONFEXT when systemd is called with the confext functionality instead of the default */
 static ImageClass arg_image_class = IMAGE_SYSEXT;
@@ -161,6 +163,7 @@ static const struct {
         const char *name_env;
         const char *mode_env;
         const char *opts_env;
+        const char *directory_policy_env;
         const ImagePolicy *default_image_policy;
         unsigned long default_mount_flags;
 } image_class_info[_IMAGE_CLASS_MAX] = {
@@ -175,6 +178,7 @@ static const struct {
                 .name_env = "SYSTEMD_SYSEXT_HIERARCHIES",
                 .mode_env = "SYSTEMD_SYSEXT_MUTABLE_MODE",
                 .opts_env = "SYSTEMD_SYSEXT_OVERLAYFS_MOUNT_OPTIONS",
+                .directory_policy_env = "SYSTEMD_SYSEXT_DIRECTORY_POLICY",
                 .default_image_policy = &image_policy_sysext,
                 .default_mount_flags = MS_RDONLY|MS_NODEV,
         },
@@ -189,12 +193,14 @@ static const struct {
                 .name_env = "SYSTEMD_CONFEXT_HIERARCHIES",
                 .mode_env = "SYSTEMD_CONFEXT_MUTABLE_MODE",
                 .opts_env = "SYSTEMD_CONFEXT_OVERLAYFS_MOUNT_OPTIONS",
+                .directory_policy_env = "SYSTEMD_CONFEXT_DIRECTORY_POLICY",
                 .default_image_policy = &image_policy_confext,
                 .default_mount_flags = MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC,
         }
 };
 
 static DEFINE_CONFIG_PARSE_ENUM(config_parse_mutable_mode, mutable_mode, MutableMode);
+static DEFINE_CONFIG_PARSE_ENUM_WITH_DEFAULT(config_parse_directory_policy, directory_policy, DirectoryPolicy, DIRECTORY_POLICY_AUTO);
 
 typedef struct Context {
         ImageClass image_class;
@@ -212,13 +218,15 @@ typedef struct Context {
          * context owns it and frees it in context_done(). */
         bool image_policy_owned;
         const char *overlayfs_mount_options;
+        DirectoryPolicy directory_policy; /* _DIRECTORY_POLICY_INVALID until set, see context_from_cmdline() */
 } Context;
 
-#define CONTEXT_NULL                            \
-        (Context) {                             \
-                .image_class = IMAGE_SYSEXT,    \
-                .noexec = -1,                   \
-                .mutable = MUTABLE_NO,          \
+#define CONTEXT_NULL                                            \
+        (Context) {                                             \
+                .image_class = IMAGE_SYSEXT,                    \
+                .noexec = -1,                                   \
+                .mutable = MUTABLE_NO,                          \
+                .directory_policy = _DIRECTORY_POLICY_INVALID,  \
         }
 
 static void context_done(Context *c) {
@@ -252,11 +260,22 @@ static void parse_env_image_class_config(Context *c) {
         env_var = secure_getenv(image_class_info[c->image_class].opts_env);
         if (env_var)
                 c->overlayfs_mount_options = env_var;
+
+        env_var = secure_getenv(image_class_info[c->image_class].directory_policy_env);
+        if (env_var) {
+                r = directory_policy_from_string(env_var);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to parse %s environment variable value '%s', ignoring: %m",
+                                          image_class_info[c->image_class].directory_policy_env, env_var);
+                else
+                        c->directory_policy = r;
+        }
 }
 
 static int parse_config_file(Context *c) {
         _cleanup_(image_policy_freep) ImagePolicy *config_image_policy = NULL;
         MutableMode config_mutable = MUTABLE_NO;
+        DirectoryPolicy config_directory_policy = _DIRECTORY_POLICY_INVALID;
         const char *section, *sections;
         _cleanup_free_ char *config_file = NULL;
         int r;
@@ -268,6 +287,7 @@ static int parse_config_file(Context *c) {
         const ConfigTableItem items[] = {
                 { section, "Mutable",           config_parse_mutable_mode,      0,      &config_mutable            },
                 { section, "ImagePolicy",       config_parse_image_policy,      0,      &config_image_policy       },
+                { section, "DirectoryPolicy",   config_parse_directory_policy,  0,      &config_directory_policy   },
                 {}
         };
 
@@ -300,6 +320,9 @@ static int parse_config_file(Context *c) {
                 c->image_policy_set = true;
                 c->image_policy_owned = true;
         }
+
+        if (c->directory_policy < 0)
+                c->directory_policy = config_directory_policy;
 
         return 0;
 }
@@ -338,9 +361,17 @@ static int context_from_cmdline(Context *ret, ImageClass image_class) {
                 c.image_policy_owned = false;
         }
 
+        if (arg_directory_policy >= 0)
+                c.directory_policy = arg_directory_policy;
+
         r = parse_config_file(&c);
         if (r < 0)
                 log_warning_errno(r, "Failed to parse %s config file, ignoring: %m", image_class_info[image_class].short_identifier);
+
+        /* Settle on the default, if the directory policy has been configured neither via argv, the
+         * environment nor the configuration file */
+        if (c.directory_policy < 0)
+                c.directory_policy = DIRECTORY_POLICY_AUTO;
 
         *ret = TAKE_GENERIC(c, Context, CONTEXT_NULL);
         return 0;
@@ -2049,9 +2080,72 @@ static bool image_type_supported(ImageType t) {
         return IN_SET(t, IMAGE_DIRECTORY, IMAGE_SUBVOLUME, IMAGE_RAW, IMAGE_BLOCK);
 }
 
+static bool directory_image_permitted(
+                const Context *c,
+                const Image *img,
+                const dev_t *trusted,
+                bool quiet,
+                int *ret_fd) {
+
+        _cleanup_free_ char *resolved = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(c);
+        assert(img);
+        assert(IN_SET(img->type, IMAGE_DIRECTORY, IMAGE_SUBVOLUME));
+
+        /* Checks the directory image against the directory policy. If it is permitted, returns true and
+         * optionally an fd referencing the directory, which shall be used to mount it, so that the tree that
+         * is mounted is the one that was checked. If 'quiet' is true, refused images are only logged about
+         * at debug level. */
+
+        if (c->directory_policy == DIRECTORY_POLICY_NO) {
+                log_full(quiet ? LOG_DEBUG : LOG_INFO, "Skipping directory image '%s', as directory images are disabled by the directory policy.", img->path);
+                return false;
+        }
+
+        /* Not O_PATH, since we need to issue btrfs ioctls on the fd */
+        fd = chase_and_open(img->path, c->root, CHASE_MUST_BE_DIRECTORY, O_RDONLY|O_DIRECTORY|O_CLOEXEC, &resolved);
+        if (fd < 0) {
+                log_full_errno(quiet ? LOG_DEBUG : LOG_WARNING, fd, "Failed to open directory image '%s', skipping: %m", img->path);
+                return false;
+        }
+
+        if (c->directory_policy == DIRECTORY_POLICY_AUTO) {
+                /* In "auto" mode, only consider directory images that are located below /usr/ or /var/, on
+                 * tmpfs, on storage that is either authenticated or encrypted (i.e. dm-verity or dm-crypt),
+                 * or on the same file system as the OS itself (i.e. /, /usr/ or /var/), so that directories
+                 * placed on unprotected storage such as the ESP are not merged. */
+
+                /* chase() includes the root directory in the returned path, strip it again */
+                const char *p = empty_or_root(c->root) ? resolved : path_startswith_full(resolved, c->root, PATH_STARTSWITH_RETURN_LEADING_SLASH);
+
+                r = directory_policy_check_auto(p, fd, trusted);
+                if (r < 0) {
+                        log_full_errno(quiet ? LOG_DEBUG : LOG_WARNING, r, "Failed to check directory image '%s' against directory policy, skipping: %m", resolved);
+                        return false;
+                }
+                if (r == 0) {
+                        log_full(quiet ? LOG_DEBUG : LOG_NOTICE,
+                                 "Skipping directory image '%s', as it is neither located below /usr/ or /var/, nor on tmpfs, nor backed by dm-crypt/dm-verity storage, nor located on the file system of /, /usr/ or /var/ (see DirectoryPolicy= in %s.conf).",
+                                 resolved, image_class_info[c->image_class].short_identifier);
+                        return false;
+                }
+
+                log_debug("Directory image '%s' is permitted by directory policy.", resolved);
+        } else
+                assert(c->directory_policy == DIRECTORY_POLICY_YES);
+
+        if (ret_fd)
+                *ret_fd = TAKE_FD(fd);
+        return true;
+}
+
 static int merge_subprocess(
                 const Context *c,
                 Hashmap *images,
+                const dev_t *trusted_file_systems,
                 const char *workspace) {
 
         _cleanup_free_ char *host_os_release_id = NULL, *host_os_release_id_like = NULL,
@@ -2064,7 +2158,7 @@ static int merge_subprocess(
                         *extensions_origin_json = NULL, *mutable_dir_entries = NULL;
         _cleanup_(host_properties_done) HostProperties host = {};
         size_t n_extensions = 0;
-        unsigned n_ignored = 0;
+        unsigned n_ignored = 0, n_refused = 0;
         Image *img;
         int r;
 
@@ -2135,7 +2229,17 @@ static int merge_subprocess(
 
                 switch (img->type) {
                 case IMAGE_DIRECTORY:
-                case IMAGE_SUBVOLUME:
+                case IMAGE_SUBVOLUME: {
+                        _cleanup_close_ int dir_fd = -EBADF;
+
+                        /* Note that we enforce the directory policy here, i.e. at the same place as the
+                         * image policy is enforced for disk images: if the directory behind a name is
+                         * refused, the name is skipped, we do not fall back to an image of lower
+                         * priority under the same name. */
+                        if (!directory_image_permitted(c, img, trusted_file_systems, /* quiet= */ false, &dir_fd)) {
+                                n_refused++;
+                                continue;
+                        }
 
                         if (!c->force) {
                                 r = extension_has_forbidden_content(p);
@@ -2147,7 +2251,8 @@ static int merge_subprocess(
                                 }
                         }
 
-                        r = mount_nofollow_verbose(LOG_ERR, img->path, p, /* fstype= */ NULL, MS_BIND, /* options= */ NULL);
+                        /* Mount via the fd the directory policy was checked on */
+                        r = mount_nofollow_verbose(LOG_ERR, FORMAT_PROC_FD_PATH(dir_fd), p, /* fstype= */ NULL, MS_BIND, /* options= */ NULL);
                         if (r < 0)
                                 return r;
 
@@ -2157,6 +2262,7 @@ static int merge_subprocess(
                                 return log_error_errno(r, "Failed to make bind mount '%s' read-only: %m", p);
 
                         break;
+                }
 
                 case IMAGE_RAW:
                 case IMAGE_BLOCK: {
@@ -2402,8 +2508,9 @@ static int merge_subprocess(
 
         /* Nothing left? Then shortcut things */
         if (n_extensions == 0 && c->mutable == MUTABLE_NO) {
-                if (n_ignored > 0)
-                        log_info("No suitable extensions found (%u ignored due to incompatible image(s)).", n_ignored);
+                if (n_ignored > 0 || n_refused > 0)
+                        log_info("No suitable extensions found (%u ignored due to incompatible image(s), %u refused by directory policy).",
+                                 n_ignored, n_refused);
                 else
                         log_info("No extensions found.");
                 return MERGE_NOTHING_FOUND;
@@ -2648,11 +2755,12 @@ static int merge_subprocess(
         return MERGE_MOUNTED;
 }
 
-static int merge(const Context *c, Hashmap *images) {
+static int merge(const Context *c, Hashmap *images, const dev_t *trusted_file_systems) {
 
         int r;
 
         assert(c);
+        assert(trusted_file_systems);
 
         (void) dlopen_cryptsetup(LOG_DEBUG);
         (void) dlopen_libblkid(LOG_DEBUG);
@@ -2680,7 +2788,7 @@ static int merge(const Context *c, Hashmap *images) {
         if (r == 0) {
                 /* Child with its own mount namespace */
 
-                r = merge_subprocess(c, images, "/run/systemd/sysext");
+                r = merge_subprocess(c, images, trusted_file_systems, "/run/systemd/sysext");
 
                 /* Our namespace ceases to exist here, also implicitly detaching all temporary mounts we
                  * created below /run. Nice! */
@@ -2817,21 +2925,43 @@ static int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) 
         return ret;
 }
 
-static int image_discover_and_read_metadata(const Context *c, Hashmap **ret_images) {
+static int image_discover_and_read_metadata(
+                const Context *c,
+                Hashmap **ret_images,
+                dev_t ret_trusted_file_systems[static TRUSTED_FILE_SYSTEMS_MAX]) {
+
         _cleanup_hashmap_free_ Hashmap *images = NULL;
+        dev_t trusted_file_systems[TRUSTED_FILE_SYSTEMS_MAX] = {};
         Image *img;
         int r;
 
         assert(c);
         assert(ret_images);
+        assert(ret_trusted_file_systems);
+
+        /* Also returns the file systems trusted by the directory policy in "auto" mode, so that the policy
+         * is checked against the same set when merging. */
 
         r = image_discover(RUNTIME_SCOPE_SYSTEM, c->image_class, c->root, &images);
         if (r < 0)
                 return log_error_errno(r, "Failed to discover images: %m");
 
+        if (c->directory_policy == DIRECTORY_POLICY_AUTO) {
+                r = acquire_trusted_file_systems(c->root, trusted_file_systems);
+                if (r < 0)
+                        return r;
+        }
+
         HASHMAP_FOREACH(img, images) {
                 if (!image_type_supported(img->type))
                         continue; /* Skipped with a warning in merge_subprocess() */
+
+                /* Do not look into directory images refused by the directory policy, so that their contents
+                 * cannot fail the whole operation. They are skipped with a log message in merge_subprocess(),
+                 * where the policy is enforced. */
+                if (IN_SET(img->type, IMAGE_DIRECTORY, IMAGE_SUBVOLUME) &&
+                    !directory_image_permitted(c, img, trusted_file_systems, /* quiet= */ true, /* ret_fd= */ NULL))
+                        continue;
 
                 r = image_read_metadata(img, c->root, image_class_info[c->image_class].default_image_policy, RUNTIME_SCOPE_SYSTEM, DISSECT_IMAGE_TPM2_UNLOCK);
                 if (r < 0)
@@ -2839,6 +2969,7 @@ static int image_discover_and_read_metadata(const Context *c, Hashmap **ret_imag
         }
 
         *ret_images = TAKE_PTR(images);
+        memcpy(ret_trusted_file_systems, trusted_file_systems, sizeof(trusted_file_systems));
 
         return 0;
 }
@@ -2879,6 +3010,7 @@ VERB_NOARG(verb_merge, "merge", "Merge extensions into relevant hierarchies");
 static int verb_merge(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(context_done) Context c = CONTEXT_NULL;
         _cleanup_hashmap_free_ Hashmap *images = NULL;
+        dev_t trusted_file_systems[TRUSTED_FILE_SYSTEMS_MAX];
         const char *which;
         int r;
 
@@ -2892,7 +3024,7 @@ static int verb_merge(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (r < 0)
                 return r;
 
-        r = image_discover_and_read_metadata(&c, &images);
+        r = image_discover_and_read_metadata(&c, &images, trusted_file_systems);
         if (r < 0)
                 return r;
 
@@ -2902,7 +3034,7 @@ static int verb_merge(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (r > 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EBUSY), "Hierarchy '%s' is already merged.", which);
 
-        return merge(&c, images);
+        return merge(&c, images, trusted_file_systems);
 }
 
 typedef struct MethodMergeParameters {
@@ -2936,6 +3068,7 @@ static int vl_method_merge(sd_varlink *link, sd_json_variant *parameters, sd_var
         Hashmap **polkit_registry = ASSERT_PTR(userdata);
         _cleanup_(context_done) Context c = CONTEXT_NULL;
         _cleanup_hashmap_free_ Hashmap *images = NULL;
+        dev_t trusted_file_systems[TRUSTED_FILE_SYSTEMS_MAX];
         MethodMergeParameters p = {
                 .force = -1,
                 .no_reload = -1,
@@ -2981,7 +3114,7 @@ static int vl_method_merge(sd_varlink *link, sd_json_variant *parameters, sd_var
         if (r <= 0)
                 return r;
 
-        r = image_discover_and_read_metadata(&c, &images);
+        r = image_discover_and_read_metadata(&c, &images, trusted_file_systems);
         if (r < 0)
                 return r;
 
@@ -2992,7 +3125,7 @@ static int vl_method_merge(sd_varlink *link, sd_json_variant *parameters, sd_var
         if (r > 0)
                 return sd_varlink_errorbo(link, "io.systemd.sysext.AlreadyMerged", SD_JSON_BUILD_PAIR_STRING("hierarchy", which));
 
-        r = merge(&c, images);
+        r = merge(&c, images, trusted_file_systems);
         if (r < 0)
                 return r;
 
@@ -3076,11 +3209,12 @@ static int vl_method_unmerge(sd_varlink *link, sd_json_variant *parameters, sd_v
 static int refresh(const Context *c) {
 
         _cleanup_hashmap_free_ Hashmap *images = NULL;
+        dev_t trusted_file_systems[TRUSTED_FILE_SYSTEMS_MAX];
         int r;
 
         assert(c);
 
-        r = image_discover_and_read_metadata(c, &images);
+        r = image_discover_and_read_metadata(c, &images, trusted_file_systems);
         if (r < 0)
                 return r;
 
@@ -3088,7 +3222,7 @@ static int refresh(const Context *c) {
          * implicitly unmounts any overlayfs placed there before. It also returns == 1 if there were
          * no changes found to apply and the mount stays intact. Returns == 0 if it did nothing, i.e. no
          * extension images found. In this case the old overlayfs remains in place if there was one. */
-        r = merge(c, images);
+        r = merge(c, images, trusted_file_systems);
         if (r < 0)
                 return r;
         if (r == 0) /* No images found? Then unmerge. The goal of --refresh is after all that after having
@@ -3370,6 +3504,21 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         if (r < 0)
                                 return r;
                         arg_image_policy_argv_set = true;
+                        break;
+
+                OPTION_LONG("directory-policy", "POLICY",
+                            "Specify whether to consider directory images (yes, no, auto, help)"):
+                        if (streq(opts.arg, "help")) {
+                                if (arg_legend)
+                                        puts("Known directory policies:");
+
+                                return DUMP_STRING_TABLE(directory_policy, DirectoryPolicy, _DIRECTORY_POLICY_MAX);
+                        }
+
+                        r = directory_policy_from_string(opts.arg);
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to parse argument to --directory-policy=: %s", opts.arg);
+                        arg_directory_policy = r;
                         break;
 
                 OPTION_LONG("noexec", "BOOL", "Whether to mount extension overlay with noexec"):
