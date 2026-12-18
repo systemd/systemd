@@ -1911,14 +1911,13 @@ static int validate_mount_file_system_type(sd_varlink *link, const struct statfs
         if (userns_restrict_fs_type_is_vetted(sfs))
                 return 0;
 
-        const char *n = fs_type_to_string(sfs->f_type);
-        log_debug("Refusing to delegate mount of file system type '%s' (0x%llx) to user namespace.",
-                  strna(n), (unsigned long long) sfs->f_type);
+        log_debug("Refusing to delegate mount of file system type '%s' to user namespace.",
+                  FORMAT_FS_TYPE(sfs->f_type));
 
         return sd_varlink_errorbo(
                         link,
                         "io.systemd.NamespaceResource.FileSystemTypeNotSupported",
-                        JSON_BUILD_PAIR_STRING_NON_EMPTY("fileSystemType", n));
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("fileSystemType", fs_type_to_string(sfs->f_type)));
 }
 
 typedef struct AddMountParameters {
