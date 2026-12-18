@@ -1114,8 +1114,8 @@ ssize_t next_datagram_size_fd(int fd) {
                 return l;
 
         /* Some sockets do not report the real size with MSG_TRUNC, and return 0 instead, e.g. stream sockets
-         * (AF_UNIX/SOCK_STREAM, TCP), as well as ICMP ping sockets. Let's fall back to FIONREAD for them.
-         * For a zero-length datagram FIONREAD returns 0 too. */
+         * (AF_UNIX/SOCK_STREAM, TCP). Let's fall back to FIONREAD for them. For a zero-length datagram
+         * FIONREAD returns 0 too. */
 
         k = 0;
         if (ioctl(fd, FIONREAD, &k) < 0)
