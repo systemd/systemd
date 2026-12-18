@@ -195,7 +195,9 @@
         divert the next boot into update mode again. It also sets the modification time of the registration
         file to the current time. This queues the update behind all others, even if it fails and is
         registered again unchanged, so that an update tool that always has new updates staged cannot keep
-        the updates of other tools from being applied.</para>
+        the updates of other tools from being applied. A regular file that lacks a valid
+        <varname>PROVIDER=</varname> or <varname>ACTION=</varname> field is not a trigger file and is left
+        alone. No registered update is applied then, and the boot proceeds as in the logic above.</para>
       </listitem>
 
       <listitem>
