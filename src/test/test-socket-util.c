@@ -728,9 +728,12 @@ TEST(next_datagram_size_fd) {
         ASSERT_OK_EQ_ERRNO(send(stream[0], "foo", 3, /* flags= */ 0), (ssize_t) 3);
 
         ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 8);
-        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, 6, /* flags= */ 0), (ssize_t) 6);
-        ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 2);
-        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 2);
+
+        /* Stop at the first write boundary: on some kernels FIONREAD counts partially read skbs in full.
+         * See https://github.com/torvalds/linux/commit/c1f07a7f2d47aeb9878301e7bb36bc1c2bc2be8e */
+        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, 5, /* flags= */ 0), (ssize_t) 5);
+        ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 3);
+        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 3);
         ASSERT_ERROR(next_datagram_size_fd(stream[1]), EAGAIN);
 }
 
