@@ -35,3 +35,4 @@ static inline int system_update_find_registration(SystemUpdateRegistration *ret)
 
 int system_update_state_write(const char *path, const char *provider, const char *action);
 int system_update_state_read(const char *path, char **ret_provider, char **ret_action);
+int system_update_trigger_move(const char *trigger, const char *state, char **ret_provider);

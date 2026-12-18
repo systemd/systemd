@@ -17,15 +17,10 @@ After=sysinit.target
 Wants=system-update-pre.target
 Before=system-update-pre.target
 
-# Old-style symlink triggers are removed by the update service itself.
+# Old-style symlink triggers are removed by the update service
 ConditionPathExists=/etc/system-update
 ConditionPathIsSymbolicLink=!/etc/system-update
 
 [Service]
 Type=oneshot
-# Move the trigger out of the way, so that an interrupted update does not divert the next boot again. If the
-# copy fails, the trigger stays, no update service acts, and system-update-cleanup.service removes it.
-ExecStart=systemd-tmpfiles --inline --remove 'r /run/systemd/system-update.state'
-ExecStart=systemd-tmpfiles --inline --create 'C /run/systemd/system-update.state - - - - /etc/system-update'
-ExecStart=systemd-tmpfiles --inline --remove 'r /etc/system-update'
-ExecStart=-{{LIBEXECDIR}}/systemd-system-update-requeue
+ExecStart={{LIBEXECDIR}}/systemd-system-update-begin

@@ -5,6 +5,7 @@
 
 #include "alloc-util.h"
 #include "fileio.h"
+#include "fs-util.h"
 #include "rm-rf.h"
 #include "string-util.h"
 #include "system-update-util.h"
@@ -193,6 +194,71 @@ TEST(system_update_state) {
         ASSERT_OK_ERRNO(unlink(p));
         ASSERT_OK_ERRNO(mkdir(p, 0755));
         ASSERT_ERROR(system_update_state_read(p, &provider, &action), EISDIR);
+}
+
+TEST(system_update_trigger_move) {
+        _cleanup_(rm_rf_physical_and_freep) char *d = NULL;
+        _cleanup_free_ char *provider = NULL, *action = NULL, *contents = NULL;
+        const char *trigger, *state, *valid;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-system-update-XXXXXX", &d));
+        trigger = strjoina(d, "/trigger");
+        state = strjoina(d, "/state");
+
+        /* Nothing to do without a trigger, and an existing state file is not touched */
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_NULL(provider);
+        ASSERT_ERROR_ERRNO(access(state, F_OK), ENOENT);
+
+        ASSERT_OK(system_update_state_write(state, "/var/lib/foo/update", "poweroff"));
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, /* ret_provider= */ NULL));
+        ASSERT_OK_ERRNO(access(state, F_OK));
+
+        /* A valid trigger replaces the state file and is copied verbatim */
+        valid = "# comment\nPROVIDER=/var/lib/bar/update\nEXTRA=kept\nACTION=soft-reboot\n";
+        ASSERT_OK(write_string_file(trigger, valid, WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_POSITIVE(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_STREQ(provider, "/var/lib/bar/update");
+        provider = mfree(provider);
+        ASSERT_ERROR_ERRNO(access(trigger, F_OK), ENOENT);
+        ASSERT_OK(read_full_file(state, &contents, /* ret_size= */ NULL));
+        ASSERT_STREQ(contents, valid);
+        ASSERT_OK(system_update_state_read(state, &provider, &action));
+        ASSERT_STREQ(provider, "/var/lib/bar/update");
+        ASSERT_STREQ(action, "soft-reboot");
+        provider = mfree(provider);
+
+        /* Anything that is not a valid trigger file stays where it is, and takes a stale state file with it */
+        ASSERT_OK(write_string_file(trigger, "PROVIDER=/var/lib/foo/update\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_NULL(provider);
+        ASSERT_OK_ERRNO(access(trigger, F_OK));
+        ASSERT_ERROR_ERRNO(access(state, F_OK), ENOENT);
+
+        ASSERT_OK(system_update_state_write(state, "/var/lib/foo/update", "poweroff"));
+        /* Content that does not even parse is treated the same */
+        ASSERT_OK(write_string_file(trigger, "PROVIDER=/var/lib/foo/\xff\nACTION=reboot\n",
+                                    WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_TRUNCATE));
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_NULL(provider);
+        ASSERT_OK_ERRNO(access(trigger, F_OK));
+        ASSERT_ERROR_ERRNO(access(state, F_OK), ENOENT);
+        ASSERT_OK_ERRNO(unlink(trigger));
+
+        ASSERT_OK(system_update_state_write(state, "/var/lib/foo/update", "poweroff"));
+        ASSERT_OK_ERRNO(symlink(state, trigger));
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_NULL(provider);
+        ASSERT_OK(access_nofollow(trigger, F_OK));
+        ASSERT_ERROR_ERRNO(access(state, F_OK), ENOENT);
+        ASSERT_OK_ERRNO(unlink(trigger));
+
+        ASSERT_OK_ERRNO(mkdir(trigger, 0755));
+        ASSERT_OK(write_string_file(strjoina(trigger, "/file"), valid, WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ZERO(system_update_trigger_move(trigger, state, &provider));
+        ASSERT_NULL(provider);
+        ASSERT_OK_ERRNO(access(strjoina(trigger, "/file"), F_OK));
+        ASSERT_ERROR_ERRNO(access(state, F_OK), ENOENT);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
