@@ -11,6 +11,7 @@
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "filesystems.h"
 #include "fs-util.h"
 #include "mount-util.h"
 #include "mountpoint-util.h"
@@ -213,6 +214,19 @@ TEST(is_fs_types) {
         ASSERT_TRUE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, BTRFS_SUPER_MAGIC));
         ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC));
         ASSERT_FALSE(is_fs_types(&sfs, TMPFS_MAGIC, PROC_SUPER_MAGIC, CGROUP2_SUPER_MAGIC));
+}
+
+TEST(format_fs_type) {
+        ASSERT_STREQ(fs_type_to_string((statfs_f_type_t) BTRFS_SUPER_MAGIC), "btrfs");
+        ASSERT_STREQ(FORMAT_FS_TYPE((statfs_f_type_t) BTRFS_SUPER_MAGIC), "btrfs");
+
+        /* An unknown magic is formatted as a hexadecimal number, instead of returning NULL */
+        ASSERT_NULL(fs_type_to_string((statfs_f_type_t) 0x12345));
+        ASSERT_STREQ(FORMAT_FS_TYPE((statfs_f_type_t) 0x12345), "0x12345");
+
+        /* Unknown number with bit 31 set, with love for 32-bit systems. */
+        ASSERT_NULL(fs_type_to_string((statfs_f_type_t) 0xdeadbeef));
+        ASSERT_STREQ(FORMAT_FS_TYPE((statfs_f_type_t) 0xdeadbeef), "0xdeadbeef");
 }
 
 TEST(path_is_temporary_fs) {

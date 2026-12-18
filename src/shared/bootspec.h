@@ -103,6 +103,9 @@ typedef struct BootConfig {
         ssize_t default_entry;
         ssize_t selected_entry;
 
+        int loader_entries_state; /* Whether BootEntry.reported_by_loader is meaningful: 0 → entries reported
+                                   * by the boot loader not queried, 1 → applied, negative → error. */
+
         Set *inodes_seen;
 } BootConfig;
 

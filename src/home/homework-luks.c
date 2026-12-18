@@ -3000,18 +3000,22 @@ static int get_smallest_fs_size(int fd, uint64_t *ret) {
         /* Let's determine the minimal file system size of the used fstype */
         minsz = minimal_size_by_fs_magic(sfs.f_type);
         if (minsz == UINT64_MAX)
-                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "Don't know minimum file system size of file system type '%s' of home directory.", fs_type_to_string(sfs.f_type));
+                return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                       "Don't know minimum file system size of file system type '%s' of home directory.",
+                                       FORMAT_FS_TYPE(sfs.f_type));
 
         if (minsz < USER_DISK_SIZE_MIN)
                 minsz = USER_DISK_SIZE_MIN;
 
         if (sfs.f_bfree > sfs.f_blocks)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Detected amount of free blocks is greater than the total amount of file system blocks. Refusing.");
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "Detected amount of free blocks is greater than the total amount of file system blocks. Refusing.");
 
         /* Calculate how much disk space is currently in use. */
         needed = sfs.f_blocks - sfs.f_bfree;
         if (needed > UINT64_MAX / sfs.f_bsize)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "File system size out of range.");
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "File system size out of range.");
 
         needed *= sfs.f_bsize;
 
