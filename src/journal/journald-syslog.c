@@ -11,7 +11,6 @@
 #include "fd-util.h"
 #include "format-util.h"
 #include "iovec-util.h"
-#include "journal-internal.h"
 #include "journald-client.h"
 #include "journald-console.h"
 #include "journald-context.h"
@@ -21,7 +20,6 @@
 #include "journald-syslog.h"
 #include "journald-wall.h"
 #include "log.h"
-#include "log-ratelimit.h"
 #include "parse-util.h"
 #include "process-util.h"
 #include "selinux-util.h"
@@ -141,14 +139,15 @@ void manager_forward_syslog(
                 const char *identifier,
                 const char *message,
                 const struct ucred *ucred,
+                const PidRef *pidref,
                 const struct timeval *tv) {
 
+        _cleanup_free_ char *ident_buf = NULL;
         struct iovec iovec[5];
         char header_priority[DECIMAL_STR_MAX(priority) + 3], header_time[64],
              header_pid[STRLEN("[]: ") + DECIMAL_STR_MAX(pid_t) + 1];
         int n = 0;
         struct tm tm;
-        _cleanup_free_ char *ident_buf = NULL;
 
         assert(m);
         assert(priority >= 0);
@@ -171,10 +170,8 @@ void manager_forward_syslog(
 
         /* Third: identifier and PID */
         if (ucred) {
-                if (!identifier) {
-                        (void) pid_get_comm(ucred->pid, &ident_buf);
+                if (!identifier && pidref_get_comm(pidref, &ident_buf) >= 0)
                         identifier = ident_buf;
-                }
 
                 xsprintf(header_pid, "["PID_FMT"]: ", ucred->pid);
 
@@ -340,14 +337,13 @@ void manager_process_syslog_message(
                 size_t raw_len,
                 const struct ucred *ucred,
                 const struct timeval *tv,
-                const char *label) {
+                ClientContext *context) {
 
         char *t, syslog_priority[STRLEN("PRIORITY=") + DECIMAL_STR_MAX(int)],
                  syslog_facility[STRLEN("SYSLOG_FACILITY=") + DECIMAL_STR_MAX(int)];
         const char *msg, *syslog_ts, *a;
         _cleanup_free_ char *dummy = NULL, *msg_msg = NULL, *msg_raw = NULL;
-        int priority = LOG_USER | LOG_INFO, r;
-        ClientContext *context = NULL;
+        int priority = LOG_USER | LOG_INFO;
         struct iovec *iovec;
         size_t n = 0, mm, i, leading_ws, syslog_ts_len;
         bool store_raw;
@@ -359,14 +355,6 @@ void manager_process_syslog_message(
         /* The buffer NUL-terminated and can be used a string. raw_len is the length
          * without the terminating NUL byte, the buffer is actually one bigger. */
         assert(buf[raw_len] == '\0');
-
-        if (ucred && pid_is_valid(ucred->pid)) {
-                r = client_context_get(m, ucred->pid, ucred, label, /* unit_id= */ NULL, &context);
-                if (r < 0)
-                        log_ratelimit_warning_errno(r, JOURNAL_LOG_RATELIMIT,
-                                                    "Failed to retrieve credentials for PID " PID_FMT ", ignoring: %m",
-                                                    ucred->pid);
-        }
 
         /* We are creating a copy of the message because we want to forward the original message
            verbatim to the legacy syslog implementation */
@@ -419,14 +407,15 @@ void manager_process_syslog_message(
         if (m->config.forward_to_syslog)
                 forward_syslog_raw(m, priority, buf, raw_len, ucred, tv);
 
+        const PidRef *pidref = client_context_get_pidref(context);
         if (m->config.forward_to_kmsg)
-                manager_forward_kmsg(m, priority, identifier, msg, ucred);
+                manager_forward_kmsg(m, priority, identifier, msg, ucred, pidref);
 
         if (m->config.forward_to_console)
-                manager_forward_console(m, priority, identifier, msg, ucred);
+                manager_forward_console(m, priority, identifier, msg, ucred, pidref);
 
         if (m->config.forward_to_wall)
-                manager_forward_wall(m, priority, identifier, msg, ucred);
+                manager_forward_wall(m, priority, identifier, msg, ucred, pidref);
 
         mm = N_IOVEC_META_FIELDS + 8 + client_context_extra_fields_n_iovec(context);
         iovec = newa(struct iovec, mm);
@@ -481,7 +470,7 @@ void manager_process_syslog_message(
                 iovec[n++] = IOVEC_MAKE(msg_raw, hlen + raw_len);
         }
 
-        manager_dispatch_message(m, iovec, n, mm, context, tv, priority, /* object_pid= */ 0);
+        manager_dispatch_message(m, iovec, n, mm, context, tv, priority, /* object_pidref= */ NULL);
 }
 
 int manager_open_syslog_socket(Manager *m, const char *syslog_socket) {
@@ -513,9 +502,9 @@ int manager_open_syslog_socket(Manager *m, const char *syslog_socket) {
         } else
                 (void) fd_nonblock(m->syslog_fd, /* nonblock= */ true);
 
-        r = setsockopt_int(m->syslog_fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = socket_enable_passcred_passpidfd(m->syslog_fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
+                return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD on syslog socket: %m");
 
         r = setsockopt_int(m->syslog_fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
         if (r < 0)
@@ -557,7 +546,7 @@ void manager_maybe_warn_forward_syslog_missed(Manager *m) {
         if (m->last_warn_forward_syslog_missed + WARN_FORWARD_SYSLOG_MISSED_USEC > n)
                 return;
 
-        manager_driver_message(m, 0,
+        manager_driver_message(m, /* object_pidref= */ NULL,
                                LOG_MESSAGE_ID(SD_MESSAGE_FORWARD_SYSLOG_MISSED_STR),
                                LOG_MESSAGE("Forwarding to syslog missed %u messages.",
                                            m->n_forward_syslog_missed));

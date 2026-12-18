@@ -207,9 +207,24 @@
         <term><varname>_GID=</varname></term>
         <listitem>
           <para>The process number, user number, and group number of the process the journal entry originates
-          from formatted as decimals. Note that entries obtained via <literal>stdout</literal> or
-          <literal>stderr</literal> of forked processes will contain credentials valid for a parent process
-          (that initiated the connection to <command>systemd-journald</command>).</para>
+          from formatted as decimals.</para>
+
+          <para>Before Linux 6.17, the kernel cannot supply a pidfd for a datagram sender that has already
+          been reaped when the journal reads the message. In this case the journal uses cached process
+          metadata if the sender's credentials match. If the PID was reused, that metadata may refer to a
+          previous owner of the PID.</para>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>_PIDFDID=</varname></term>
+        <listitem>
+          <para>The 64-bit inode ID of the PID file descriptor of the process the journal entry originates
+          from, formatted as a decimal number. Unlike <varname>_PID=</varname>, this identifies the process
+          uniquely within the current boot, even if its PID is reused. Only included when available. See
+          <citerefentry><refentrytitle>sd_pidfd_get_inode_id</refentrytitle><manvolnum>3</manvolnum></citerefentry>.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
       </varlistentry>
 
@@ -566,6 +581,16 @@
           <para>PID of the program that this message pertains to.</para>
 
           <xi:include href="version-info.xml" xpointer="v205"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>OBJECT_PIDFDID=</varname></term>
+        <listitem>
+          <para>Like <varname>_PIDFDID=</varname>, but for the process identified by
+          <varname>OBJECT_PID=</varname> rather than the process which logged the message.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
       </varlistentry>
 
