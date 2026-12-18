@@ -4023,7 +4023,7 @@ static int vl_method_update(sd_varlink *link, sd_json_variant *parameters, sd_va
 
         log_debug("Executing '%s' action.", update_action_to_string(p.action_flags));
 
-        if (getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
+        if (secure_getenv_bool("SYSTEMD_SYSUPDATE_NO_VERIFY") > 0)
                 p.context.verify = 0;
 
         /* If we shall only install, then do so from what has already been acquired, like "update --offline" */
