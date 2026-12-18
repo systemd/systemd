@@ -62,6 +62,7 @@ static int tsm_report_fill(
         _cleanup_close_ int inblob_fd = -EBADF;
         _cleanup_(tsm_report_freep) TsmReport *report = NULL;
         _cleanup_free_ char *floor = NULL;
+        static const TsmReportOptions defaults = {};
         bool has_privlevel = false, has_floor = false;
         unsigned privlevel = 0, privlevel_floor = 0;
         int r;
@@ -69,6 +70,13 @@ static int tsm_report_fill(
         assert(entry_fd >= 0);
         assert(report_data);
         assert(ret);
+
+        if (!options)
+                options = &defaults;
+
+        assert(!options->privlevel_set || !options->service_provider);
+        assert(!options->service_guid_set || options->service_provider);
+        assert(!options->service_manifest_version_set || options->service_guid_set);
 
         r = read_one_line_file_at(entry_fd, "privlevel_floor", &floor);
         if (r >= 0) {
@@ -80,7 +88,7 @@ static int tsm_report_fill(
                 return log_debug_errno(r, "Failed to read 'privlevel_floor' attribute: %m");
         /* -ENOENT: provider has no privlevel concept, leave it unset. */
 
-        if (options && options->privlevel_set) {
+        if (options->privlevel_set) {
                 if (!has_floor)
                         return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "TSM provider does not support 'privlevel'.");
@@ -106,7 +114,35 @@ static int tsm_report_fill(
 
         /* Write inputs. Each successful option write bumps the kernel's generation by one. */
 
-        if (has_privlevel) {
+        if (options->service_provider) {
+                r = write_string_file_at(entry_fd, "service_provider",
+                                         options->service_provider,
+                                         WRITE_STRING_FILE_DISABLE_BUFFER);
+                if (r == -ENOENT)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EPROTONOSUPPORT),
+                                               "TSM provider does not support service attestation.");
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to write 'service_provider' attribute: %m");
+                generation++;
+
+                if (options->service_guid_set) {
+                        r = write_string_file_at(entry_fd, "service_guid",
+                                                 SD_ID128_TO_UUID_STRING(options->service_guid),
+                                                 WRITE_STRING_FILE_DISABLE_BUFFER);
+                        if (r < 0)
+                                return log_debug_errno(r, "Failed to write 'service_guid' attribute: %m");
+                        generation++;
+                }
+
+                if (options->service_manifest_version_set) {
+                        r = write_string_filef_at(entry_fd, "service_manifest_version",
+                                                  WRITE_STRING_FILE_DISABLE_BUFFER,
+                                                  "%u", options->service_manifest_version);
+                        if (r < 0)
+                                return log_debug_errno(r, "Failed to write 'service_manifest_version' attribute: %m");
+                        generation++;
+                }
+        } else if (has_privlevel) {
                 char privlvl_buf[DECIMAL_STR_MAX(unsigned)];
                 xsprintf(privlvl_buf, "%u", privlevel);
 
@@ -159,6 +195,13 @@ static int tsm_report_fill(
                               (char**) &report->manifestblob.iov_base, &report->manifestblob.iov_len);
         if (r < 0 && r != -ENOENT) /* manifestblob is optional */
                 return log_debug_errno(r, "Failed to read 'manifestblob' attribute: %m");
+
+        /* Providers without service attestation may accept the service options and silently return a
+         * plain report (e.g. Arm CCA, which hides no attributes). A service report always has a manifest. */
+        if (options->service_provider && !iovec_is_set(&report->manifestblob))
+                return log_debug_errno(SYNTHETIC_ERRNO(EPROTONOSUPPORT),
+                                       "TSM provider '%s' returned no 'manifestblob' for a service attestation request.",
+                                       report->provider);
 
         uint64_t generation_now;
         r = read_generation(entry_fd, &generation_now);
