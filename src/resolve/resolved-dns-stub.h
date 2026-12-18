@@ -21,6 +21,7 @@ typedef struct DnsStubListenerExtra {
         int family;
         union in_addr_union address;
         uint16_t port;
+        int ifindex;
 
         sd_event_source *udp_event_source;
         sd_event_source *tcp_event_source;
