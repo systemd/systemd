@@ -107,9 +107,110 @@ check_device_property() {
     assert_eq "$count" "$expected_count"
 }
 
+offline_update_pending() {
+    busctl -j get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager OfflineUpdatePending | jq -r '.data'
+}
+
 export SYSTEMD_LOG_LEVEL=debug
 
-if [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
+if [ -f /run/TEST-82-SOFTREBOOT.touch5 ]; then
+    echo "This is the sixth boot!"
+    systemd-notify --status="Sixth Boot"
+
+    # The fifth boot ran the update cycle, which finished with the recorded soft-reboot
+    test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 5
+
+    rm /run/TEST-82-SOFTREBOOT.touch5
+
+    cat /run/TEST-82-SOFTREBOOT.update-state
+    grep "^PROVIDER=/var/lib/TEST-82-SOFTREBOOT.registration$" /run/TEST-82-SOFTREBOOT.update-state >/dev/null
+    grep "^ACTION=soft-reboot$" /run/TEST-82-SOFTREBOOT.update-state >/dev/null
+    # The update service saw the drop-in generated from the state file, and the trigger file gone
+    test "$(cat /run/TEST-82-SOFTREBOOT.update-success-action)" = "soft-reboot"
+    test "$(cat /run/TEST-82-SOFTREBOOT.update-trigger)" = "gone"
+
+    # system-update-cleanup.service removed the state and the symlinks, but not the registration files
+    [[ ! -e /etc/system-update ]]
+    [[ ! -e /run/systemd/system-update.state ]]
+    [[ ! -e /run/systemd/system-update/TEST-82-SOFTREBOOT ]]
+    [[ ! -e /run/systemd/system-update/0-TEST-82-SOFTREBOOT-other ]]
+    [[ ! -e /run/systemd/generator.early/system-update-cleanup.service.d/50-action.conf ]]
+    test "$(systemctl show -P SuccessAction system-update-cleanup.service)" = "reboot"
+    test "$(offline_update_pending)" = "no"
+
+    # system-update-begin.service queued the applied update behind the other one
+    (( $(stat -c %Y /var/lib/TEST-82-SOFTREBOOT.registration) > 1500000000 ))
+    test "$(stat -c %Y /var/lib/TEST-82-SOFTREBOOT.other-registration)" -eq 1500000000
+    ln -s /var/lib/TEST-82-SOFTREBOOT.registration /run/systemd/system-update/TEST-82-SOFTREBOOT
+    ln -s /var/lib/TEST-82-SOFTREBOOT.other-registration /run/systemd/system-update/0-TEST-82-SOFTREBOOT-other
+    test "$(offline_update_pending)" = "full-reboot"
+
+    journalctl --sync
+    journalctl -o short-monotonic --no-hostname -u system-update-begin.service -u system-update-cleanup.service -u TEST-82-SOFTREBOOT-update.service
+    journalctl -q -o short-monotonic -u systemd-logind.service \
+        --grep "Applying offline update registered in /run/systemd/system-update/TEST-82-SOFTREBOOT \(/var/lib/TEST-82-SOFTREBOOT\.registration\) via soft-reboot"
+
+    rm /run/systemd/system-update/TEST-82-SOFTREBOOT /run/systemd/system-update/0-TEST-82-SOFTREBOOT-other \
+        /var/lib/TEST-82-SOFTREBOOT.registration /var/lib/TEST-82-SOFTREBOOT.other-registration
+
+    # All succeeded, exit cleanly now
+
+elif [ -f /run/TEST-82-SOFTREBOOT.touch4 ]; then
+    echo "This is the fifth boot!"
+    systemd-notify --status="Fifth Boot"
+
+    # The fourth boot soft-rebooted with an offline update armed. The kernel command line of this test
+    # overrides default.target, hence we are here rather than in system-update.target. Check what logind
+    # and the generator did, then run the update cycle by starting system-update.target explicitly.
+    test "$(busctl -j get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager SoftRebootsCount | jq -r '.data')" -eq 4
+
+    rm /run/TEST-82-SOFTREBOOT.touch4
+
+    cat /run/TEST-82-SOFTREBOOT.signal2
+    test "$(jq -r '.payload.data[1].type.data' </run/TEST-82-SOFTREBOOT.signal2)" = "soft-reboot"
+    test "$(jq -r '.payload.data[1]."offline-update".data' </run/TEST-82-SOFTREBOOT.signal2)" = "soft-reboot"
+
+    # The update waiting the longest was selected, even though the other one sorts first by name
+    cat /etc/system-update
+    [[ -f /etc/system-update && ! -L /etc/system-update ]]
+    grep "^PROVIDER=/var/lib/TEST-82-SOFTREBOOT.registration$" /etc/system-update >/dev/null
+    grep "^ACTION=soft-reboot$" /etc/system-update >/dev/null
+    [[ ! -e /run/systemd/system-update.state ]]
+    test "$(stat -c %Y /var/lib/TEST-82-SOFTREBOOT.registration)" -eq 1000000000
+    test "$(offline_update_pending)" = "soft-reboot"
+
+    cat /run/systemd/generator.early/system-update-cleanup.service.d/50-action.conf
+    test "$(systemctl show -P SuccessAction system-update-cleanup.service)" = "soft-reboot"
+    test "$(systemctl show -P FailureAction system-update-cleanup.service)" = "soft-reboot"
+    journalctl --sync
+    journalctl -q -o short-monotonic --grep "Offline system update overridden by kernel command line systemd.unit= setting"
+
+    # An update service that records what it sees, and does not reboot on its own. The daemon-reload
+    # checks that the generator keeps the drop-in once the trigger has been moved.
+    mkdir -p /run/systemd/system/system-update.target.wants
+    cat >/run/systemd/system/TEST-82-SOFTREBOOT-update.service <<EOF
+[Unit]
+Description=TEST-82-SOFTREBOOT Offline Update
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target system-update-pre.target
+Before=system-update.target
+ConditionPathExists=/run/systemd/system-update.state
+
+[Service]
+Type=oneshot
+ExecStart=bash -xec 'cp /run/systemd/system-update.state /run/TEST-82-SOFTREBOOT.update-state; systemctl daemon-reload; systemctl show -P SuccessAction system-update-cleanup.service >/run/TEST-82-SOFTREBOOT.update-success-action; if [[ -e /etc/system-update ]]; then echo present; else echo gone; fi >/run/TEST-82-SOFTREBOOT.update-trigger'
+EOF
+    ln -s ../TEST-82-SOFTREBOOT-update.service /run/systemd/system/system-update.target.wants/TEST-82-SOFTREBOOT-update.service
+    systemctl daemon-reload
+
+    touch /run/TEST-82-SOFTREBOOT.touch5
+    systemctl --no-block start system-update.target
+
+    # Now block until the soft-boot killing spree kills us
+    exec sleep infinity
+
+elif [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
     echo "This is the fourth boot!"
     systemd-notify --status="Fourth Boot"
 
@@ -141,7 +242,53 @@ if [ -f /run/TEST-82-SOFTREBOOT.touch3 ]; then
 
     check_device_property 3
 
-    # All succeeded, exit cleanly now
+    # The third boot asked for an offline update while a new root was set up in /run/nextroot/. logind
+    # must not have armed it, and PID 1 must have dropped the registration symlink, but not the file.
+    [[ ! -e /run/systemd/system-update/TEST-82-SOFTREBOOT ]]
+    [[ -f /run/TEST-82-SOFTREBOOT.registration ]]
+    journalctl -q -o short-monotonic -u systemd-logind.service \
+        --grep "A new root file system is set up in /run/nextroot/, not applying offline update as part of the soft-reboot operation"
+    rm /run/TEST-82-SOFTREBOOT.registration
+    test "$(offline_update_pending)" = "no"
+    [[ ! -e /etc/system-update ]]
+
+    # Register an update, and watch the property change. Its file is older than the one registered below.
+    systemd-run --unit busctl-prop.service --service-type=notify --property StandardOutput=file:/run/TEST-82-SOFTREBOOT.prop \
+        busctl monitor --json=pretty --match 'sender=org.freedesktop.login1,path=/org/freedesktop/login1,interface=org.freedesktop.DBus.Properties,member=PropertiesChanged,type=signal'
+    echo "APPLY_MODE=soft-reboot" >/var/lib/TEST-82-SOFTREBOOT.registration
+    touch -d @1000000000 /var/lib/TEST-82-SOFTREBOOT.registration
+    ln -s /var/lib/TEST-82-SOFTREBOOT.registration /run/systemd/system-update/TEST-82-SOFTREBOOT
+    test "$(offline_update_pending)" = "soft-reboot"
+    timeout 30 bash -c 'until grep "\"soft-reboot\"" /run/TEST-82-SOFTREBOOT.prop >/dev/null; do sleep .5; done'
+    grep OfflineUpdatePending /run/TEST-82-SOFTREBOOT.prop >/dev/null
+    systemctl stop busctl-prop.service
+
+    # Register a second update, which sorts first by name, but waits for a shorter time
+    echo "APPLY_MODE=full-reboot" >/var/lib/TEST-82-SOFTREBOOT.other-registration
+    touch -d @1500000000 /var/lib/TEST-82-SOFTREBOOT.other-registration
+    ln -s /var/lib/TEST-82-SOFTREBOOT.other-registration /run/systemd/system-update/0-TEST-82-SOFTREBOOT-other
+    test "$(offline_update_pending)" = "soft-reboot"
+
+    # Watch for PrepareForShutdownWithMetadata announcing the update. The delay inhibitor keeps the
+    # operation pending for a moment, so that the property can be checked as well.
+    systemd-run --unit busctl2.service --service-type=notify --property StandardOutput=file:/run/TEST-82-SOFTREBOOT.signal2 \
+        busctl monitor --json=pretty --match 'sender=org.freedesktop.login1,path=/org/freedesktop/login1,interface=org.freedesktop.login1.Manager,member=PrepareForShutdownWithMetadata,type=signal'
+    systemd-run --unit inhibit2.service --service-type=exec \
+        systemd-inhibit --what=shutdown --who=test --why=test --mode=delay \
+            sleep infinity
+    sleep 1
+
+    # Now issue the soft-reboot with the update applied. We should be right back soon.
+    touch /run/TEST-82-SOFTREBOOT.touch4
+    systemctl --no-block --apply-offline-update soft-reboot
+
+    metadata="$(busctl --json=short get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager PreparingForShutdownWithMetadata)"
+    echo "$metadata"
+    test "$(jq -r '.data.type.data' <<<"$metadata")" = "soft-reboot"
+    test "$(jq -r '.data."offline-update".data' <<<"$metadata")" = "soft-reboot"
+
+    # Now block until the soft-boot killing spree kills us
+    exec sleep infinity
 
 elif [ -f /run/TEST-82-SOFTREBOOT.touch2 ]; then
     echo "This is the third boot!"
@@ -179,9 +326,15 @@ elif [ -f /run/TEST-82-SOFTREBOOT.touch2 ]; then
     check_device_property 2
     trigger_uevent
 
+    # Register an offline update, and ask for it via Varlink. As a new root is set up in /run/nextroot/,
+    # it must not be applied, see the fourth boot.
+    echo "APPLY_MODE=soft-reboot" >/run/TEST-82-SOFTREBOOT.registration
+    ln -s /run/TEST-82-SOFTREBOOT.registration /run/systemd/system-update/TEST-82-SOFTREBOOT
+    test "$(offline_update_pending)" = "soft-reboot"
+
     # Now issue the soft reboot. We should be right back soon.
     touch /run/TEST-82-SOFTREBOOT.touch3
-    systemctl --no-block soft-reboot
+    varlinkctl call /run/systemd/io.systemd.Login io.systemd.Shutdown.SoftReboot '{"applyOfflineUpdate":true}'
 
     # Now block until the soft-boot killing spree kills us
     exec sleep infinity

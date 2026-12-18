@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "alloc-util.h"
+#include "env-file.h"
+#include "fd-util.h"
+#include "fs-util.h"
+#include "log.h"
+#include "path-util.h"
+#include "recurse-dir.h"
+#include "string-table.h"
+#include "string-util.h"
+#include "strv.h"
+#include "system-update-util.h"
+#include "time-util.h"
+
+static const char* const system_update_apply_mode_table[_SYSTEM_UPDATE_APPLY_MODE_MAX] = {
+        [SYSTEM_UPDATE_APPLY_SOFT_REBOOT] = "soft-reboot",
+        [SYSTEM_UPDATE_APPLY_FULL_REBOOT] = "full-reboot",
+};
+
+DEFINE_STRING_TABLE_LOOKUP(system_update_apply_mode, SystemUpdateApplyMode);
+
+void system_update_registration_done(SystemUpdateRegistration *r) {
+        assert(r);
+
+        free(r->path);
+        free(r->target);
+        *r = (SystemUpdateRegistration) {};
+}
+
+static bool provider_path_is_valid(const char *path) {
+        /* PROVIDER= is compared by update services, hence only accept plain absolute paths. */
+        return path_is_absolute(path) &&
+                path_is_normalized(path) &&
+                !endswith(path, "/") &&
+                !string_has_cc(path, /* ok= */ NULL);
+}
+
+static bool action_is_valid(const char *s) {
+        /* The shutdown operations of logind, which must also be valid for SuccessAction=. */
+        return STRPTR_IN_SET(s, "poweroff", "reboot", "halt", "kexec", "soft-reboot");
+}
+
+int system_update_registration_read(const char *path, SystemUpdateRegistration *ret) {
+        _cleanup_free_ char *target = NULL, *apply_mode = NULL, *p = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        struct stat st;
+        int r;
+
+        assert(path);
+        assert(ret);
+
+        r = readlink_malloc(path, &target);
+        if (r < 0)
+                return r;
+        if (!provider_path_is_valid(target))
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                       "Offline update registration %s does not point to an absolute, normalized path: %s",
+                                       path, target);
+
+        fd = xopenat_full(AT_FDCWD, target, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW, XO_REGULAR, MODE_INVALID);
+        if (fd < 0)
+                return fd;
+
+        if (fstat(fd, &st) < 0)
+                return -errno;
+
+        /* The registration decides which service runs in update mode, only root may write it. Also accept
+         * our own UID, so that the tests can run unprivileged. */
+        if (st.st_uid != 0 && st.st_uid != geteuid())
+                return log_debug_errno(SYNTHETIC_ERRNO(EPERM),
+                                       "Offline update registration file %s is not owned by root.", target);
+        if ((st.st_mode & (S_IWGRP|S_IWOTH)) != 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EPERM),
+                                       "Offline update registration file %s is writable by group or others.", target);
+
+        r = parse_env_file_fd(fd, target, "APPLY_MODE", &apply_mode);
+        if (r < 0)
+                return r;
+
+        SystemUpdateApplyMode m = system_update_apply_mode_from_string(apply_mode);
+        if (m < 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG),
+                                       "Offline update registration file %s lacks a valid APPLY_MODE= setting.", target);
+
+        p = strdup(path);
+        if (!p)
+                return -ENOMEM;
+
+        *ret = (SystemUpdateRegistration) {
+                .path = TAKE_PTR(p),
+                .target = TAKE_PTR(target),
+                .apply_mode = m,
+                .timestamp = timespec_load(&st.st_mtim),
+        };
+
+        return 0;
+}
+
+/* Creates the valid registration info for the file that was modified least recently.
+ * Ties are broken by name. Returns 0 if there is none, and > 0 if one was found. */
+int system_update_find_registration_at(const char *dir, SystemUpdateRegistration *ret) {
+        _cleanup_(system_update_registration_done) SystemUpdateRegistration best = {};
+        _cleanup_free_ DirectoryEntries *de = NULL;
+        int r;
+
+        assert(dir);
+        assert(ret);
+
+        r = readdir_all_at(AT_FDCWD, dir,
+                RECURSE_DIR_SORT|RECURSE_DIR_IGNORE_DOT|RECURSE_DIR_MUST_BE_SYMLINK, &de);
+        if (r == -ENOENT)
+                return 0;
+        if (r < 0)
+                return r;
+
+        FOREACH_ARRAY(i, de->entries, de->n_entries) {
+                _cleanup_(system_update_registration_done) SystemUpdateRegistration reg = {};
+                _cleanup_free_ char *p = NULL;
+                const struct dirent *d = *i;
+
+                if (hidden_or_backup_file(d->d_name))
+                        continue;
+
+                p = path_join(dir, d->d_name);
+                if (!p)
+                        return -ENOMEM;
+
+                r = system_update_registration_read(p, &reg);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to read offline update registration %s, ignoring: %m", p);
+                        continue;
+                }
+
+                if (best.path && reg.timestamp >= best.timestamp)
+                        continue;
+
+                system_update_registration_done(&best);
+                best = TAKE_STRUCT(reg);
+        }
+
+        if (!best.path)
+                return 0;
+
+        *ret = TAKE_STRUCT(best);
+        return 1;
+}
+
+int system_update_state_write(const char *path, const char *provider, const char *action) {
+        assert(path);
+        assert(provider_path_is_valid(provider));
+        assert(action_is_valid(action));
+
+        const char *p = strjoina("PROVIDER=", provider), *a = strjoina("ACTION=", action);
+
+        return write_env_file(
+                        AT_FDCWD,
+                        path,
+                        STRV_MAKE("# Offline system update state, see systemd.offline-updates(7)"),
+                        STRV_MAKE(p, a),
+                        WRITE_ENV_FILE_LABEL);
+}
+
+int system_update_state_read(const char *path, char **ret_provider, char **ret_action) {
+        _cleanup_free_ char *provider = NULL, *action = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(path);
+
+        /* Old-style triggers are symlinks interpreted by the update service only, don't follow them. */
+        fd = xopenat_full(AT_FDCWD, path, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW, XO_REGULAR, MODE_INVALID);
+        if (fd < 0)
+                return fd;
+
+        r = parse_env_file_fd(fd, path, "PROVIDER", &provider, "ACTION", &action);
+        if (r < 0)
+                return r;
+
+        if (!provider_path_is_valid(provider) || !action_is_valid(action))
+                return -EBADMSG;
+
+        if (ret_provider)
+                *ret_provider = TAKE_PTR(provider);
+        if (ret_action)
+                *ret_action = TAKE_PTR(action);
+
+        return 0;
+}

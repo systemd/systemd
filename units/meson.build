@@ -265,6 +265,7 @@ units = [
           'name' : 'system-systemd\\x2dveritysetup.slice',
           'conditions' : ['ENABLE_VERITYSETUP'],
         },
+        { 'file' : 'system-update-begin.service.in' },
         { 'file' : 'system-update-cleanup.service' },
         { 'file' : 'system-update-pre.target' },
         { 'file' : 'system-update.target' },

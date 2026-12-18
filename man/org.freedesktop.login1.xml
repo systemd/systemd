@@ -210,6 +210,7 @@ node /org/freedesktop/login1 {
       readonly t RebootToBootLoaderMenu = ...;
       @org.freedesktop.DBus.Property.EmitsChangedSignal("false")
       readonly s RebootToBootLoaderEntry = '...';
+      readonly s OfflineUpdatePending = '...';
       @org.freedesktop.DBus.Property.EmitsChangedSignal("const")
       readonly as BootLoaderEntries = ['...', ...];
       readonly b IdleHint = ...;
@@ -478,6 +479,8 @@ node /org/freedesktop/login1 {
 
     <variablelist class="dbus-property" generated="True" extra-ref="RebootToBootLoaderEntry"/>
 
+    <variablelist class="dbus-property" generated="True" extra-ref="OfflineUpdatePending"/>
+
     <variablelist class="dbus-property" generated="True" extra-ref="BootLoaderEntries"/>
 
     <variablelist class="dbus-property" generated="True" extra-ref="IdleHint"/>
@@ -672,6 +675,7 @@ node /org/freedesktop/login1 {
 #define SD_LOGIND_SOFT_REBOOT                    (UINT64_C(1) &lt;&lt; 2)
 #define SD_LOGIND_SOFT_REBOOT_IF_NEXTROOT_SET_UP (UINT64_C(1) &lt;&lt; 3)
 #define SD_LOGIND_SKIP_INHIBITORS                (UINT64_C(1) &lt;&lt; 4)
+#define SD_LOGIND_APPLY_OFFLINE_UPDATE           (UINT64_C(1) &lt;&lt; 5)
 </programlisting>
       <para>When the <varname>flags</varname> is 0 then these methods behave just like the versions without
       flags. Since systemd version 257 inhibitors of type <literal>block</literal> are enforced on operations
@@ -689,7 +693,16 @@ node /org/freedesktop/login1 {
       <function>RebootWithFlags()</function> performs a userspace reboot
       only. <constant>SD_LOGIND_SOFT_REBOOT_IF_NEXTROOT_SET_UP</constant> and
       <constant>SD_LOGIND_KEXEC_REBOOT</constant> can be combined, with soft-reboot having precedence.
-      </para>
+      When <constant>SD_LOGIND_APPLY_OFFLINE_UPDATE</constant> (0x20) is set on a shutdown operation and
+      an offline system update is registered in <filename>/run/systemd/system-update/</filename>, the
+      update is applied first, after a userspace reboot or a full reboot into update mode as declared by
+      the registration, and the requested operation is executed once the update is complete. Otherwise, or
+      if the update cannot be applied, the requested operation is executed as is. An update that requires
+      a full reboot is not applied if a reboot parameter is set, or if a reboot into the firmware setup,
+      the boot loader menu or a specific boot loader entry was requested. See the
+      <varname>OfflineUpdatePending</varname> property below, and
+      <citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+      for details. The flag is only valid for shutdown operations, not for sleep operations.</para>
 
       <para><function>SetRebootParameter()</function> sets a parameter for a subsequent reboot operation.
       See the description of <command>reboot</command> in
@@ -795,8 +808,14 @@ node /org/freedesktop/login1 {
       <function>PrepareForShutdownWithMetadata()</function> signal additionally sends a list of key/value
       pair metadata fields. Currently it sends a <varname>type</varname> string which defines the type of
       shutdown. The type can be one of <literal>power-off</literal>, <literal>reboot</literal>,
-      <literal>halt</literal>, <literal>kexec</literal> or <literal>soft-reboot</literal>. This signal is
-      sent first, followed by <function>PrepareForShutdown()</function> (for backward compatibility).</para>
+      <literal>halt</literal>, <literal>kexec</literal> or <literal>soft-reboot</literal>. If an offline
+      system update is to be applied as part of the operation, it also sends an
+      <varname>offline-update</varname> string, either <literal>soft-reboot</literal> or
+      <literal>full-reboot</literal>, which defines how update mode is entered. <varname>type</varname>
+      still names the requested operation, see
+      <citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+      for how it is executed after the update. This signal is sent first, followed by
+      <function>PrepareForShutdown()</function> (for backward compatibility).</para>
     </refsect2>
 
     <refsect2>
@@ -847,8 +866,10 @@ node /org/freedesktop/login1 {
       <varname>PreparingForShutdown</varname> property, and, if a shutdown is being prepared, it will also
       contain a <varname>type</varname> string which defines the type of shutdown. The type can be one of
       <literal>power-off</literal>, <literal>reboot</literal>, <literal>halt</literal>,
-      <literal>kexec</literal> or <literal>soft-reboot</literal>. Note that these properties do not send out
-      <function>PropertyChanged</function> signals.</para>
+      <literal>kexec</literal> or <literal>soft-reboot</literal>. If an offline system update is to be applied
+      as part of the operation, it also contains an <varname>offline-update</varname> string, see
+      <function>PrepareForShutdownWithMetadata()</function> above. Note that these properties do not send
+      out <function>PropertyChanged</function> signals.</para>
 
       <para>The <varname>RebootParameter</varname> property shows the value set with the
       <function>SetRebootParameter()</function> method described above.</para>
@@ -861,6 +882,15 @@ node /org/freedesktop/login1 {
       selected with <function>SetRebootToFirmwareSetup()</function>,
       <function>SetRebootToBootLoaderMenu()</function>, or
       <function>SetRebootToBootLoaderEntry()</function>.</para>
+
+      <para><varname>OfflineUpdatePending</varname> indicates whether an offline system update is
+      registered in <filename>/run/systemd/system-update/</filename>, and may be applied as part of a
+      shutdown operation by passing the <constant>SD_LOGIND_APPLY_OFFLINE_UPDATE</constant> flag, see
+      above. It is <literal>no</literal> if no update is registered, and otherwise encodes how update mode
+      is entered: <literal>soft-reboot</literal> if the update is applied after a userspace reboot, and
+      <literal>full-reboot</literal> if a full reboot into update mode is required. See
+      <citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry>
+      for details.</para>
 
       <para>The <varname>WallMessage</varname> and <varname>EnableWallMessages</varname> properties reflect the
       shutdown reason and wall message enablement switch which can be set with the
@@ -1691,6 +1721,8 @@ node /org/freedesktop/login1/session/1 {
       <varname>PreparingForShutdownWithMetadata</varname>, <varname>DesignatedMaintenanceTime</varname>,
       <varname>CanIdle</varname>, <varname>CanLock</varname>,
       and <varname>BlockWeakInhibited</varname> were added in version 257.</para>
+      <para><varname>OfflineUpdatePending</varname> and the <constant>SD_LOGIND_APPLY_OFFLINE_UPDATE</constant>
+      flag were added in version 264.</para>
     </refsect2>
     <refsect2>
       <title>Session Objects</title>

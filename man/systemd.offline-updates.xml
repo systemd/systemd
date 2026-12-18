@@ -25,8 +25,7 @@
     <para>This man page describes how to implement "offline" system updates with systemd. By "offline"
     OS updates we mean package installations and updates that are run with the system booted into a
     special system update mode, in order to avoid problems related to conflicts of libraries and
-    services that are currently running with those on disk. This document is inspired by this
-    <ulink url="https://wiki.gnome.org/Design/OS/SoftwareUpdates">GNOME design whiteboard</ulink>.
+    services that are currently running with those on disk.
     </para>
 
     <para>The logic:</para>
@@ -84,7 +83,8 @@
         create a file system snapshot, then install all packages.  After completion (regardless
         whether the update succeeded or failed) the machine must be rebooted, for example by
         calling <command>systemctl reboot</command>. In addition, on failure the script should
-        revert to the old file system snapshot (without the symlink).</para>
+        revert to the old file system snapshot (without the symlink). Registered updates, see below, must
+        not reboot.</para>
       </listitem>
 
       <listitem>
@@ -106,6 +106,117 @@
   </refsect1>
 
   <refsect1>
+    <title>Registering Updates for Application at Shutdown</title>
+
+    <para>In the logic above, the update tool decides when the update is applied, and the system always
+    reboots afterwards, even if the user asked to power off. Instead of using the scheme described above,
+    an update tool may <emphasis>register</emphasis> a staged update and let
+    <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    apply it as part of a shutdown or reboot, executing the requested operation once the update is
+    complete:</para>
+
+    <orderedlist>
+      <listitem>
+        <para>Once the update is staged, the update tool writes a registration file, which it may store
+        wherever it likes, for example <filename index="false">/var/lib/packagekit/offline-update</filename>.
+        The file uses the same <literal>KEY=VALUE</literal> syntax as
+        <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry>, and
+        must contain an <varname>APPLY_MODE=</varname> key, with either <literal>soft-reboot</literal> or
+        <literal>full-reboot</literal> as value. The former declares that the update may be applied after a
+        userspace reboot (see
+        <citerefentry><refentrytitle>systemd-soft-reboot.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>)
+        into update mode, the latter that a full reboot is required. This only selects how update mode is
+        entered; the operation requested by the user via logind follows in both cases. The file may contain
+        any other keys the update tool needs. It must be a regular file owned by root, and must not be writable by
+        group or others.</para>
+
+        <para>The update tool then registers the update by creating a symlink in
+        <filename>/run/systemd/system-update/</filename>, named after the tool, which points to the
+        registration file via an absolute, normalized path. For example,
+        <filename index="false">/run/systemd/system-update/20-packagekit</filename> could point to
+        <filename index="false">/var/lib/packagekit/offline-update</filename>. Anything that is not a symlink is
+        ignored in this directory. The symlink must be created again on every boot, once the update tool has made
+        sure that the staged update is still current. It should be removed when the update is withdrawn.
+        A soft-reboot into a new root file system set up in <filename>/run/nextroot/</filename> removes it too,
+        as the update is expected to have been staged for the old root.
+        systemd never removes the registration file itself.</para>
+
+        <para>The modification time of the registration file that the symlink points to decides the order in which
+        the updates of multiple update tools are applied, see below. Update tools should hence only (re)write the
+        file when they stage a new update.</para>
+      </listitem>
+
+      <listitem>
+        <para>Clients, such as desktop environments, query the <varname>OfflineUpdatePending</varname>
+        property of logind to learn whether an update is registered, and may offer to apply it. To request
+        that, they pass the <constant>SD_LOGIND_APPLY_OFFLINE_UPDATE</constant> flag to
+        <function>PowerOffWithFlags()</function> and related calls, see
+        <citerefentry><refentrytitle>org.freedesktop.login1</refentrytitle><manvolnum>5</manvolnum></citerefentry>,
+        or <option>--apply-offline-update</option> to <command>systemctl poweroff</command> and related
+        commands, see
+        <citerefentry><refentrytitle>systemctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>.
+        An update is only applied on explicit request and not automatically.</para>
+      </listitem>
+
+      <listitem>
+        <para>If the flag is passed and an update is registered, logind writes the trigger file
+        <filename>/etc/system-update</filename>, which in this case is a regular file rather than a symlink.
+        It uses the same <literal>KEY=VALUE</literal> syntax, and records the registration file, exactly as
+        the symlink points to it, in <varname>PROVIDER=</varname>, and the user-requested operation in
+        <varname>ACTION=</varname>, one of <literal>poweroff</literal>, <literal>reboot</literal>,
+        <literal>halt</literal>, <literal>kexec</literal> and <literal>soft-reboot</literal>. A full reboot
+        into update mode discards a loaded kexec kernel, hence <literal>kexec</literal> is recorded as
+        <literal>reboot</literal> then. logind then performs a soft-reboot or a full reboot into update mode,
+        as declared by the registration file.
+
+        If a trigger file exists already, or a new root file system is set up in <filename>/run/nextroot/</filename>,
+        no update is applied, and the requested operation is executed as is for compatibility with both the old
+        offline-update implementation and the nextroot system.</para>
+
+        <para>Only one update is applied per shutdown operation: the one whose registration file was
+        modified least recently. On equal timestamps, the name of the symlink decides.</para>
+      </listitem>
+
+      <listitem>
+        <para>The generator redirects the boot to <filename>system-update.target</filename> as above, and
+        makes <filename>system-update-cleanup.service</filename> execute the recorded operation instead of
+        rebooting.</para>
+      </listitem>
+
+      <listitem>
+        <para>Early in the update boot, <filename>system-update-begin.service</filename> moves the trigger
+        file to <filename>/run/systemd/system-update.state</filename>, so that an interrupted update does not
+        divert the next boot into update mode again. It also sets the modification time of the registration
+        file to the current time. This queues the update behind all others, even if it fails and is
+        registered again unchanged, so that an update tool that always has new updates staged cannot keep
+        the updates of other tools from being applied.</para>
+      </listitem>
+
+      <listitem>
+        <para>The update services check whether <filename>/run/systemd/system-update.state</filename>
+        exists and its <varname>PROVIDER=</varname> names their own registration file, and exit without
+        error if not. The responsible update service may read any information it stored in the registration
+        file, applies the update, and exits. Unlike above, it must <emphasis>not</emphasis> reboot or power
+        off the system, and must not remove the state file, so that the requested operation is executed
+        afterwards. Once the update has been applied successfully, it should remove its registration file,
+        or replace it if a new update has been staged meanwhile.</para>
+      </listitem>
+
+      <listitem>
+        <para>Once <filename>system-update.target</filename> has been reached,
+        <filename>system-update-cleanup.service</filename> removes the state file, but not the registration files,
+        and executes the recorded operation, regardless of whether the update succeeded. The registration files of
+        the other updates keep their place in the queue once their tools register them again.</para>
+      </listitem>
+    </orderedlist>
+
+    <para>Tools other than logind may also write the trigger file, to apply an update during the next boot
+    and execute the specified operation afterwards. <varname>PROVIDER=</varname> then does not need to be
+    registered in <filename>/run/systemd/system-update/</filename>, but its modification time is updated
+    all the same.</para>
+  </refsect1>
+
+  <refsect1>
     <title>Recommendations</title>
 
     <orderedlist>
@@ -122,7 +233,8 @@
       <listitem>
         <para>Make sure to remove the <filename>/system-update</filename> and
         <filename>/etc/system-update</filename> symlinks as early as possible in the update
-        script to avoid reboot loops in case the update fails.</para>
+        script to avoid reboot loops in case the update fails. For registered updates,
+        <filename>system-update-begin.service</filename> does this.</para>
       </listitem>
 
       <listitem>
@@ -133,14 +245,19 @@
         you should trigger the reboot in your own code, for example by invoking logind's
         <command>Reboot()</command> call or calling <command>systemctl reboot</command>. See
         <citerefentry><refentrytitle>org.freedesktop.login1</refentrytitle><manvolnum>5</manvolnum></citerefentry>
-        for details about the logind D-Bus API.</para>
+        for details about the logind D-Bus API. For registered updates,
+        <filename>system-update-cleanup.service</filename> executes the requested operation
+        instead.</para>
       </listitem>
 
       <listitem>
         <para>The update service should declare <varname>DefaultDependencies=no</varname>,
         <varname>Requires=sysinit.target</varname>, <varname>After=sysinit.target</varname>,
         <varname>After=system-update-pre.target</varname>, <varname>Before=system-update.target</varname>
-        and explicitly pull in any other services it requires.</para>
+        and explicitly pull in any other services it requires. A service that only implements
+        registered updates should additionally declare
+        <varname>ConditionPathExists=/run/systemd/system-update.state</varname>, so that it is skipped in
+        update boots triggered by a symlink.</para>
       </listitem>
 
       <listitem>
@@ -163,6 +280,9 @@
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd.generator</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
       <member><citerefentry><refentrytitle>systemd-system-update-generator</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>org.freedesktop.login1</refentrytitle><manvolnum>5</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd-soft-reboot.service</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
       <member><citerefentry project='mankier'><refentrytitle>dnf.plugin.system-upgrade</refentrytitle><manvolnum>8</manvolnum></citerefentry></member>
     </simplelist></para>
   </refsect1>
