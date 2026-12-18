@@ -188,6 +188,26 @@ TEST(write_and_load_env_file) {
         }
 }
 
+TEST(write_env_file_no_replace) {
+        _cleanup_(unlink_and_freep) char *p = NULL;
+        _cleanup_free_ char *v = NULL;
+
+        ASSERT_OK(tempfn_random_child(NULL, /* extra= */ NULL, &p));
+
+        ASSERT_OK(write_env_file(AT_FDCWD, p, /* headers= */ NULL, STRV_MAKE("TEST=1"),
+                                 WRITE_ENV_FILE_NO_REPLACE));
+        ASSERT_ERROR(write_env_file(AT_FDCWD, p, /* headers= */ NULL, STRV_MAKE("TEST=2"),
+                                    WRITE_ENV_FILE_NO_REPLACE), EEXIST);
+        ASSERT_OK(parse_env_file(NULL, p, "TEST", &v));
+        ASSERT_STREQ(v, "1");
+        v = mfree(v);
+
+        /* Without the flag the file is replaced */
+        ASSERT_OK(write_env_file(AT_FDCWD, p, /* headers= */ NULL, STRV_MAKE("TEST=3"), /* flags= */ 0));
+        ASSERT_OK(parse_env_file(NULL, p, "TEST", &v));
+        ASSERT_STREQ(v, "3");
+}
+
 TEST(parse_env_file) {
         _cleanup_(unlink_tempfilep) char
                 t[] = "/tmp/test-fileio-in-XXXXXX",
