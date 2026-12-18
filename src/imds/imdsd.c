@@ -1712,10 +1712,11 @@ static int setup_network(void) {
         }
 
         fputs("\n"
-              "[DHCP]\n"
-              "UseTimezone=yes\n"
+              "[DHCPv4]\n"
+              "UseMTU=yes\n"
+              "UseNTP=yes\n"
               "UseHostname=yes\n"
-              "UseMTU=yes\n", f);
+              "UseTimezone=yes\n", f);
 
         if (in4_addr_is_set(&arg_address_ipv4))
                 fputs("\n"
