@@ -13,27 +13,17 @@ sync_in() {
 
 wait_for_signal() {
     local notify="${1:?}"
-    local p
-    local c
+    local c="$COUNTER"
 
-    sleep infinity &
-    p=$!
-    c="${COUNTER:-0}"
-
-    # Notify readiness after 'sleep' is running to avoid race
-    # condition where the SIGHUP is sent before 'sleep' is ready to
-    # receive it and we get stuck
     if [ "$notify" -eq 1 ]; then
         systemd-notify --ready
     fi
 
-    # ...but even that is not sufficient sometimes, so check if the
-    # callback has already ran by checking the counter
-    if [ "$c" -ne "$COUNTER" ]; then
-        kill -TERM "$p" || :
-    else
-        wait "$p" || :
-    fi
+    # Poll the counter instead of blocking in 'wait' on a background process: if SIGHUP is handled
+    # before 'wait' is entered, 'wait' is not interrupted and we get stuck.
+    until [ "$c" -ne "$COUNTER" ]; do
+        sleep .1
+    done
 }
 
 sighup_handler() {
