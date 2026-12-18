@@ -681,6 +681,42 @@ TEST(flush_accept) {
         ASSERT_OK(flush_accept(listen_seqpacket));
 }
 
+TEST(next_datagram_size_fd) {
+        _cleanup_close_pair_ int dgram[2] = EBADF_PAIR, stream[2] = EBADF_PAIR;
+        char buf[16];
+
+        /* Datagram sockets report the size of the next datagram, including zero-length ones */
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0, dgram));
+        ASSERT_ERROR(next_datagram_size_fd(dgram[1]), EAGAIN);
+
+        ASSERT_OK_EQ_ERRNO(send(dgram[0], "hello", 5, /* flags= */ 0), (ssize_t) 5);
+        ASSERT_OK_ZERO_ERRNO(send(dgram[0], "", 0, /* flags= */ 0));
+        ASSERT_OK_EQ_ERRNO(send(dgram[0], "foo", 3, /* flags= */ 0), (ssize_t) 3);
+
+        ASSERT_OK_EQ(next_datagram_size_fd(dgram[1]), (ssize_t) 5);
+        ASSERT_OK_EQ(next_datagram_size_fd(dgram[1]), (ssize_t) 5); /* peeking does not dequeue it */
+        ASSERT_OK_EQ_ERRNO(recv(dgram[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 5);
+        ASSERT_OK_ZERO(next_datagram_size_fd(dgram[1]));
+        ASSERT_OK_ZERO_ERRNO(recv(dgram[1], buf, sizeof(buf), /* flags= */ 0));
+        ASSERT_OK_EQ(next_datagram_size_fd(dgram[1]), (ssize_t) 3);
+        ASSERT_OK_EQ_ERRNO(recv(dgram[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 3);
+        ASSERT_ERROR(next_datagram_size_fd(dgram[1]), EAGAIN);
+
+        /* Stream sockets do not report the real size with MSG_TRUNC, hence FIONREAD is used for them,
+         * which reports everything queued */
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, stream));
+        ASSERT_ERROR(next_datagram_size_fd(stream[1]), EAGAIN);
+
+        ASSERT_OK_EQ_ERRNO(send(stream[0], "hello", 5, /* flags= */ 0), (ssize_t) 5);
+        ASSERT_OK_EQ_ERRNO(send(stream[0], "foo", 3, /* flags= */ 0), (ssize_t) 3);
+
+        ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 8);
+        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, 6, /* flags= */ 0), (ssize_t) 6);
+        ASSERT_OK_EQ(next_datagram_size_fd(stream[1]), (ssize_t) 2);
+        ASSERT_OK_EQ_ERRNO(recv(stream[1], buf, sizeof(buf), /* flags= */ 0), (ssize_t) 2);
+        ASSERT_ERROR(next_datagram_size_fd(stream[1]), EAGAIN);
+}
+
 TEST(ipv6_enabled) {
         log_info("IPv6 supported: %s", yes_no(socket_ipv6_is_supported()));
         log_info("IPv6 enabled: %s", yes_no(socket_ipv6_is_enabled()));

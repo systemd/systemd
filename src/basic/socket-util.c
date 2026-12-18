@@ -1098,26 +1098,24 @@ int receive_one_fd(int transport_fd, int flags) {
 }
 
 ssize_t next_datagram_size_fd(int fd) {
-        ssize_t l;
-        int k;
-
         /* This is a bit like FIONREAD/SIOCINQ, however a bit more powerful. The difference being: recv(MSG_PEEK) will
          * actually cause the next datagram in the queue to be validated regarding checksums, which FIONREAD doesn't
          * do. This difference is actually of major importance as we need to be sure that the size returned here
          * actually matches what we will read with recvmsg() next, as otherwise we might end up allocating a buffer of
          * the wrong size. */
 
-        l = recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC);
+        ssize_t l = recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC);
         if (l < 0)
                 return -errno;
         if (l > 0)
                 return l;
 
         /* Some sockets do not report the real size with MSG_TRUNC, and return 0 instead, e.g. stream sockets
-         * (AF_UNIX/SOCK_STREAM, TCP), as well as ICMP ping sockets. Let's fall back to FIONREAD for them.
-         * For a zero-length datagram FIONREAD returns 0 too. */
+         * (AF_UNIX/SOCK_STREAM, TCP). Let's fall back to FIONREAD for them. For a zero-length datagram
+         * FIONREAD returns 0 too, except on AF_UNIX/SOCK_SEQPACKET sockets, where it returns the total size
+         * of all queued packets. Callers then merely allocate a larger buffer than needed. */
 
-        k = 0;
+        int k = 0;
         if (ioctl(fd, FIONREAD, &k) < 0)
                 return -errno;
 
