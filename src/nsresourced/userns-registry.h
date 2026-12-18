@@ -72,13 +72,22 @@ int userns_registry_load_by_name(int dir_fd, const char *name, UserNamespaceInfo
 
 int userns_info_verify_fd(int userns_fd, const UserNamespaceInfo *info);
 
+/* The UID/GID ranges whose IPC objects shall be removed, collected so that we have to go through all IPC
+ * objects only once. */
+typedef struct IPCCleanup {
+        UIDRange *uids;
+        UIDRange *gids;
+} IPCCleanup;
+
 /* Releases all resources tied to a user namespace: removes BPF allowlist entries (if a bpf handle is
  * given), drops the corresponding fd from systemd's fdstore, removes cgroups and netifs recorded for
- * it, and unlinks the registry entry. The caller must already hold the registry lock (e.g. via
- * userns_registry_lock()). The _by_inode variant loads the registry entry; prefer the _by_info
- * variant where the caller already has it. */
-void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info);
-void userns_registry_release_by_userns_inode(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode);
+ * it, removes IPC objects owned by its transient UID/GID ranges, and unlinks the registry entry. The
+ * caller must already hold the registry lock (e.g. via userns_registry_lock()). The _by_inode variant
+ * loads the registry entry; prefer the _by_info variant where the caller already has it. If ipc is
+ * non-NULL the removal of IPC objects is only queued in it, so that callers releasing multiple user
+ * namespaces can remove them in one go, otherwise it happens right away. */
+void userns_registry_release_by_info(struct userns_restrict_bpf *bpf, int dir_fd, UserNamespaceInfo *info, IPCCleanup *ipc);
+void userns_registry_release_by_userns_inode(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, IPCCleanup *ipc);
 
 typedef enum UserNamespaceReapStatus {
         USERNS_REAP_RELEASED,      /* Confirmed dead via its kernel id — registry entry released. */
@@ -99,11 +108,21 @@ typedef enum UserNamespaceReapStatus {
  * describing what happened, or a negative errno on genuine failure. The caller must hold the registry
  * lock (or otherwise be free of concurrent writers). If ret_info is passed it receives the entry this
  * had to load anyway, so that callers that go on to work on the entry need not parse it a second time.
- * It is set to NULL whenever no entry survives the call. */
-int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, UserNamespaceInfo **ret_info);
+ * It is set to NULL whenever no entry survives the call. ipc is passed on to
+ * userns_registry_release_by_info(). */
+int userns_registry_reap_if_dead(struct userns_restrict_bpf *bpf, int dir_fd, uint64_t inode, IPCCleanup *ipc, UserNamespaceInfo **ret_info);
+
+/* Queues removal of the IPC objects owned by the specified transient UID/GID range, unless it is allocated
+ * from a delegated range. The caller must hold the registry lock. */
+int userns_registry_queue_clean_ipc(int dir_fd, IPCCleanup *c, uid_t start_uid, gid_t start_gid, uint32_t size);
+
+/* Removes the IPC objects of all queued ranges, and empties the queue. Suitable as cleanup handler. */
+void ipc_cleanup_execute(IPCCleanup *c);
 
 int userns_registry_store(int dir_fd, UserNamespaceInfo *info);
-int userns_registry_remove(int dir_fd, UserNamespaceInfo *info);
+/* If ipc is non-NULL, also queues removal of the IPC objects owned by delegated ranges that are released for
+ * good, i.e. not handed back to an ancestor. Pass NULL if the ranges were never verified to be mapped. */
+int userns_registry_remove(int dir_fd, UserNamespaceInfo *info, IPCCleanup *ipc);
 
 int userns_registry_name_exists(int dir_fd, const char *name);
 int userns_registry_uid_exists(int dir_fd, uid_t start);
