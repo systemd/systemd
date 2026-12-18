@@ -2562,6 +2562,30 @@ int config_parse_service_timeout_abort(
         return 0;
 }
 
+int config_parse_service_stability_sec(
+                const char *unit,
+                const char *filename,
+                unsigned line,
+                const char *section,
+                unsigned section_line,
+                const char *lvalue,
+                int ltype,
+                const char *rvalue,
+                void *data,
+                void *userdata) {
+
+        Service *s = ASSERT_PTR(userdata);
+        int r;
+
+        /* The TimeoutAbortSec= parser tells an empty value apart from a set one. An empty value selects the
+         * default for the service type, which is only known once all settings have been loaded. */
+        r = config_parse_timeout_abort(unit, filename, line, section, section_line, lvalue, ltype, rvalue,
+                                       &s->stability_usec, s);
+        if (r >= 0)
+                s->stability_usec_set = r;
+        return 0;
+}
+
 int config_parse_user_group_compat(
                 const char *unit,
                 const char *filename,
@@ -6203,7 +6227,7 @@ int config_parse_mount_node(
         return config_parse_string(unit, filename, line, section, section_line, lvalue, ltype, path, data, userdata);
 }
 
-int config_parse_concurrency_max(
+int config_parse_unsigned_or_infinity(
                 const char *unit,
                 const char *filename,
                 unsigned line,
@@ -6215,10 +6239,10 @@ int config_parse_concurrency_max(
                 void *data,
                 void *userdata) {
 
-        unsigned *concurrency_max = ASSERT_PTR(data);
+        unsigned *value = ASSERT_PTR(data);
 
         if (isempty(rvalue) || streq(rvalue, "infinity")) {
-                *concurrency_max = UINT_MAX;
+                *value = UINT_MAX;
                 return 0;
         }
 
