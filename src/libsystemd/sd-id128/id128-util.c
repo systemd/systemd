@@ -20,6 +20,7 @@
 #include "runtime-scope.h"
 #include "sha256.h"
 #include "siphash24.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "sync-util.h"
@@ -370,8 +371,9 @@ int id128_get_boot_for_machine(const char *machine, sd_id128_t *ret) {
         if (r < 0)
                 return r;
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair) < 0)
-                return -errno;
+        r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, pair);
+        if (r < 0)
+                return r;
 
         r = namespace_fork("(sd-bootidns)", "(sd-bootid)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
                            pidnsfd, mntnsfd, -1, -1, rootfd, &child);

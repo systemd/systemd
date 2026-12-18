@@ -653,9 +653,9 @@ static int manager_listen_setup(Manager *m) {
 
         addr.sa.sa_family = m->current_server_address->sockaddr.sa.sa_family;
 
-        m->server_socket = socket(addr.sa.sa_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        m->server_socket = xsocket(addr.sa.sa_family, SOCK_DGRAM, /* protocol= */ 0);
         if (m->server_socket < 0)
-                return -errno;
+                return m->server_socket;
 
         r = bind(m->server_socket, &addr.sa, m->current_server_address->socklen);
         if (r < 0)

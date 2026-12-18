@@ -1032,8 +1032,9 @@ static int open_tree_try_drop_idmap_harder(sd_varlink *link, int directory_fd, c
         if (pipe2(errno_pipe_fd, O_CLOEXEC) < 0)
                 return log_debug_errno(errno, "Failed to create pipe: %m");
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, mount_fd_socket) < 0)
-                return log_debug_errno(errno, "Failed to create socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, mount_fd_socket);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to create socket pair: %m");
 
         _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
         r = namespace_fork(

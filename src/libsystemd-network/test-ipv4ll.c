@@ -11,6 +11,7 @@
 #include "arp-util.h"
 #include "fd-util.h"
 #include "in-addr-util.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static int test_fd[2];
@@ -59,8 +60,9 @@ int arp_update_filter(int fd, const struct in_addr *a, const struct ether_addr *
 }
 
 int arp_network_bind_raw_socket(int ifindex, const struct in_addr *a, const struct ether_addr *eth_mac) {
-        if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd) < 0)
-                return -errno;
+        int r = xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd);
+        if (r < 0)
+                return r;
 
         return test_fd[0];
 }

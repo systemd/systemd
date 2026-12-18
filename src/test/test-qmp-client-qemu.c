@@ -19,6 +19,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "qmp-client.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -117,7 +118,7 @@ TEST(qmp_client_qemu_handshake_and_schema) {
         log_info("Using QEMU: %s", qemu);
 
         ASSERT_OK(sd_event_new(&event));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, qmp_fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD1, qmp_fds));
 
         ASSERT_OK(start_qemu(qemu, qmp_fds[1], &pidref));
         qmp_fds[1] = safe_close(qmp_fds[1]);
@@ -175,7 +176,7 @@ TEST(qmp_client_qemu_query_status) {
                 return (void) log_tests_skipped("QEMU not found");
 
         ASSERT_OK(sd_event_new(&event));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, qmp_fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD1, qmp_fds));
 
         ASSERT_OK(start_qemu(qemu, qmp_fds[1], &pidref));
         qmp_fds[1] = safe_close(qmp_fds[1]);
@@ -259,7 +260,7 @@ TEST(qmp_client_qemu_add_fd) {
                 return (void) log_tests_skipped("QEMU not found");
 
         ASSERT_OK(sd_event_new(&event));
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, qmp_fds));
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD1, qmp_fds));
 
         ASSERT_OK(start_qemu(qemu, qmp_fds[1], &pidref));
         qmp_fds[1] = safe_close(qmp_fds[1]);

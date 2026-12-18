@@ -12,13 +12,15 @@
 #include "lldp-network.h"
 #include "lldp-rx-internal.h"
 #include "memstream-util.h"
+#include "socket-util.h"
 #include "tests.h"
 
 static int test_fd[2] = EBADF_PAIR;
 
 int lldp_network_bind_raw_socket(int ifindex) {
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, test_fd) < 0)
-                return -errno;
+        int r = xsocketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd);
+        if (r < 0)
+                return r;
 
         return test_fd[0];
 }

@@ -16,6 +16,7 @@
 #include "path-lookup.h"
 #include "path-util.h"
 #include "process-util.h"
+#include "socket-util.h"
 #include "string-util.h"
 
 int container_get_leader(RuntimeScope scope, const char *machine, pid_t *ret) {
@@ -121,11 +122,13 @@ int bus_container_connect_socket(sd_bus *b) {
         if (r < 0)
                 return log_debug_errno(r, "Failed to open namespace of PID "PID_FMT": %m", b->nspid);
 
-        b->input_fd = socket(b->sockaddr.sa.sa_family, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-        if (b->input_fd < 0)
-                return log_debug_errno(errno, "Failed to create a socket: %m");
+        /* Accept fds only if we are going to negotiate fd passing, see bus_socket_connect(). */
+        r = xsocket_full(b->sockaddr.sa.sa_family, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                         b->accept_fd ? XSOCKET_ACCEPT_FD : 0);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to create a socket: %m");
 
-        b->input_fd = fd_move_above_stdio(b->input_fd);
+        b->input_fd = fd_move_above_stdio(r);
 
         b->output_fd = b->input_fd;
 

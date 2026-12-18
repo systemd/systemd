@@ -10,6 +10,7 @@
 #include "fuzz.h"
 #include "fuzz-journald-util.h"
 #include "journald-stream.h"
+#include "socket-util.h"
 #include "tests.h"
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
@@ -19,7 +20,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         fuzz_setup_logging();
 
         _cleanup_close_pair_ int stream_fds[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0, stream_fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, stream_fds));
 
         _cleanup_(manager_freep) Manager *m = NULL;
         dummy_manager_new(&m, /* buffer= */ NULL, /* size= */ 0);

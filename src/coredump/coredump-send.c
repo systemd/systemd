@@ -25,9 +25,9 @@ int coredump_send(CoredumpContext *context) {
         assert(context);
         assert(context->input_fd >= 0);
 
-        fd = socket(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to create coredump socket: %m");
+                return log_error_errno(fd, "Failed to create coredump socket: %m");
 
         r = connect_unix_path(fd, AT_FDCWD, "/run/systemd/coredump");
         if (r < 0)
@@ -256,7 +256,7 @@ int coredump_send_to_container(CoredumpContext *context) {
                 .gid = context->gid,
         };
 
-        r = RET_NERRNO(socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair));
+        r = xsocketpair(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, pair);
         if (r < 0)
                 return log_error_errno(r, "Failed to create socket pair: %m");
 

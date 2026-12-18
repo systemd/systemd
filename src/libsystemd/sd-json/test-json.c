@@ -25,6 +25,7 @@
 #include "pidref.h"
 #include "rm-rf.h"
 #include "set.h"
+#include "socket-util.h"
 #include "stat-util.h"
 #include "string-table.h"
 #include "string-util.h"
@@ -1662,7 +1663,7 @@ TEST(fd_info) {
         v = sd_json_variant_unref(v);
 
         /* socket */
-        ASSERT_OK_ERRNO(fd = socket(AF_INET, SOCK_DGRAM, 0));
+        ASSERT_OK(fd = xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0));
         ASSERT_OK(json_variant_new_fd_info(&v, fd));
         ASSERT_OK(sd_json_variant_dump(v, SD_JSON_FORMAT_PRETTY_AUTO | SD_JSON_FORMAT_COLOR_AUTO, NULL, /* prefix= */ NULL));
         v = sd_json_variant_unref(v);

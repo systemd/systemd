@@ -150,9 +150,9 @@ static int create_log_socket(int type) {
         struct timeval tv;
         int fd;
 
-        fd = socket(AF_UNIX, type|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_UNIX, type, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         fd = fd_move_above_stdio(fd);
         (void) fd_inc_sndbuf(fd, SNDBUF_SIZE);

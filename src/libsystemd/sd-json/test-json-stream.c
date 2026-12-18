@@ -10,6 +10,7 @@
 #include "fd-util.h"
 #include "io-util.h"
 #include "json-stream.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -74,7 +75,7 @@ static void test_init(Test *t, JsonStreamPhase phase, int *ret_peer_fd) {
                                 .userdata = t,
                         }));
 
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0, fds));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0, fds));
         ASSERT_OK(json_stream_connect_fd_pair(&t->stream, fds[0], fds[0]));
         TAKE_FD(fds[0]);
 

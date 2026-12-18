@@ -198,9 +198,9 @@ int json_stream_connect_address(JsonStream *s, const char *address) {
         assert(s);
         assert(address);
 
-        _cleanup_close_ int sock_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        _cleanup_close_ int sock_fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (sock_fd < 0)
-                return json_stream_log_errno(s, errno, "Failed to create AF_UNIX socket: %m");
+                return json_stream_log_errno(s, sock_fd, "Failed to create AF_UNIX socket: %m");
 
         sock_fd = fd_move_above_stdio(sock_fd);
 
