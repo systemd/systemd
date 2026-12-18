@@ -987,16 +987,17 @@ int pidref_has_sigblk(const PidRef *pidref, int sig) {
 /*
  * Return values:
  * < 0 : pidref_wait_for_terminate() failed to get the state of the
- *       process, the process was terminated by a signal, or
- *       failed for an unknown reason.
+ *       process, the process was terminated by a signal (-EPROTO),
+ *       or failed for an unknown reason (-EUCLEAN).
  * >=0 : The process terminated normally, and its exit code is
  *       returned.
  *
  * That is, success is indicated by a return value of zero, and an
  * error is indicated by a non-zero value.
  *
- * A warning is emitted if the process terminates abnormally,
- * and also if it returns non-zero unless check_exit_code is true.
+ * Wait failures and abnormal exits are logged at error level if WAIT_LOG_ABNORMAL is set.
+ * Non-zero exit statuses are logged at error level if WAIT_LOG_NON_ZERO_EXIT_STATUS is set.
+ * Otherwise, these events are logged at debug level.
  */
 int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFlags flags) {
         int r;
@@ -1037,7 +1038,7 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
                 return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
                                       "'%s' terminated by signal %s.", strna(name), signal_to_string(status.si_status));
 
-        return log_full_errno(prio, SYNTHETIC_ERRNO(EPROTO),
+        return log_full_errno(prio, SYNTHETIC_ERRNO(EUCLEAN),
                               "'%s' failed due to unknown reason.", strna(name));
 }
 

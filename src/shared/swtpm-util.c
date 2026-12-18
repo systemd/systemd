@@ -62,10 +62,11 @@ static int swtpm_run_and_parse_json(char * const *args, const char *name, sd_jso
         }
 
         r = pidref_wait_for_terminate_and_check(procname, &pidref, WAIT_LOG_ABNORMAL);
-        /* An exit status, -EPROTO for a child killed by a signal, and -ECHILD mean that the child is gone.
+        /* An exit status, -EPROTO for a signal exit, -EUCLEAN for an unexpected child status, and -ECHILD
+         * mean that the child is gone.
          * The cleanup must not send SIGKILL then, because without a pidfd the PID might belong to another
          * process by now. After any other failure the child is not reaped yet, and the cleanup kills it. */
-        if (r >= 0 || IN_SET(r, -EPROTO, -ECHILD))
+        if (r >= 0 || IN_SET(r, -EPROTO, -EUCLEAN, -ECHILD))
                 pidref_done(&pidref);
         if (r < 0)
                 return r;
