@@ -1178,7 +1178,7 @@ manpages = [
   ['systemd-fsck', 'systemd-fsck-root.service', 'systemd-fsck-usr.service'],
   ''],
  ['systemd-fstab-generator', '8', [], ''],
- ['systemd-getty-generator', '8', [], ''],
+ ['systemd-getty-generator', '8', [], 'ENABLE_GETTY'],
  ['systemd-gpt-auto-generator', '8', [], 'HAVE_BLKID'],
  ['systemd-hibernate-resume-generator', '8', [], 'ENABLE_HIBERNATE'],
  ['systemd-hibernate-resume.service',

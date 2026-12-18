@@ -182,6 +182,8 @@ option('environment-d', type : 'boolean',
        description : 'support for environment.d')
 option('firstboot', type : 'boolean',
        description : 'install systemd-firstboot')
+option('getty', type : 'boolean',
+       description : 'install the getty units and the getty generator, and let logind start gettys on virtual terminals')
 option('growfs', type : 'feature',
        description : 'install systemd-growfs, systemd-makefs, and associated files')
 option('hibernate', type : 'boolean',
