@@ -172,7 +172,7 @@ All tools:
 
 *  `$SYSTEMD_PTYFWD_ALLOW_HOTKEYS=` — takes a boolean. If false, turns off
   the ^] disconnect sequence, and other hotkeys in systemd's PTY handling
-  utilites, such as in `systemd-run`, and in `ptyctl`.
+  utilities, such as in `systemd-run`, and in `ptyctl`.
 
 `systemctl`:
 
