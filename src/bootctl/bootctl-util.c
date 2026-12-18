@@ -69,7 +69,8 @@ int verify_touch_variables_allowed(const char *command) {
                 return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                        "Not booted with UEFI.");
 
-        if (access(EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderInfo")), F_OK) < 0) {
+        const char *p = EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderInfo"));
+        if (access(p, F_OK) < 0) {
                 if (errno == ENOENT) {
                         log_error_errno(errno, "Not booted with a supported boot loader.");
                         return -EOPNOTSUPP;

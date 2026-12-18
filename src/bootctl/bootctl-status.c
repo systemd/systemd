@@ -618,7 +618,8 @@ int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 }
 
                 printf("%sRandom Seed:%s\n", ansi_underline(), ansi_normal());
-                have = access(EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderSystemToken")), F_OK) >= 0;
+                const char *token = EFIVAR_PATH(EFI_LOADER_VARIABLE_STR("LoaderSystemToken"));
+                have = access(token, F_OK) >= 0;
                 printf(" System Token: %s\n", have ? "set" : "not set");
 
                 if (arg_esp_path) {
