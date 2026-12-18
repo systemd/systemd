@@ -786,6 +786,14 @@ static int manager_varlink_init_userdb(Manager *m) {
                                   "user.userdb.username",  "vu-*",
                                   "user.userdb.groupname", "vg-*"));
 
+        r = varlink_registry_link_provider(
+                        "io.systemd.UserDatabase",
+                        "io.systemd.Machine",
+                        VARLINK_PATH_MACHINED_USERDB);
+        if (r < 0)
+                log_warning_errno(r, "Failed to link %s into the varlink registry, ignoring: %m",
+                                  VARLINK_PATH_MACHINED_USERDB);
+
         r = sd_varlink_server_attach_event(s, m->event, SD_EVENT_PRIORITY_NORMAL);
         if (r < 0)
                 return log_error_errno(r, "Failed to attach varlink connection to event loop: %m");

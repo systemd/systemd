@@ -1120,6 +1120,14 @@ static int manager_bind_varlink(Manager *m) {
         if (r < 0)
                 return log_error_errno(r, "Failed to extract filename from socket path '%s': %m", socket_path);
 
+        /* A debug instance is not something to advertise system-wide */
+        if (!suffix) {
+                r = varlink_registry_link_provider("io.systemd.UserDatabase", m->userdb_service, socket_path);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to link '%s' into the varlink registry, ignoring: %m",
+                                          socket_path);
+        }
+
         /* Avoid recursion */
         if (setenv("SYSTEMD_BYPASS_USERDB", m->userdb_service, 1) < 0)
                 return log_error_errno(errno, "Failed to set $SYSTEMD_BYPASS_USERDB: %m");

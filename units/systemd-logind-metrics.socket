@@ -14,6 +14,7 @@ Documentation=man:systemd-logind.service(8)
 [Socket]
 ListenStream=/run/systemd/report/io.systemd.Login
 FileDescriptorName=varlink-metrics
+Symlinks=/run/varlink/registry/io.systemd.Metrics/io.systemd.Login
 SocketMode=0666
 AcceptFileDescriptors=no
 Service=systemd-logind.service

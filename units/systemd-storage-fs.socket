@@ -17,6 +17,7 @@ Before=sockets.target
 [Socket]
 ListenStream=/run/systemd/io.systemd.StorageProvider/fs
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.StorageProvider/fs
 SocketMode=0666
 AcceptFileDescriptors=no
 Accept=yes

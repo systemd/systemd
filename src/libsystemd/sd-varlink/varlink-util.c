@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-event.h"
 #include "sd-varlink.h"
 
@@ -9,6 +11,7 @@
 #include "fs-util.h"
 #include "json-util.h"
 #include "log.h"
+#include "mkdir.h"
 #include "path-util.h"
 #include "pidref.h"
 #include "recurse-dir.h"
@@ -244,6 +247,33 @@ static int varlink_finish_idle(Set *s) {
         }
 
         return fully_idle;
+}
+
+int varlink_registry_link_provider(const char *interface, const char *provider, const char *socket_path) {
+        int r;
+
+        assert(interface);
+        assert(provider);
+        assert(socket_path);
+
+        _cleanup_free_ char *d = path_join("/run/varlink/registry", interface);
+        if (!d)
+                return -ENOMEM;
+
+        /* An interface is either a single socket (or symlink to one) or a directory of providers. If it was
+         * the former before, e.g. because an older version registered it like that, make room. This fails
+         * for a directory, which is what we want. */
+        (void) unlink(d);
+
+        _cleanup_free_ char *p = path_join(d, provider);
+        if (!p)
+                return -ENOMEM;
+
+        r = mkdir_parents(p, 0755);
+        if (r < 0)
+                return r;
+
+        return symlink_idempotent(socket_path, p, /* make_relative= */ true);
 }
 
 #define VARLINK_EXECUTE_SOCKETS_MAX 255

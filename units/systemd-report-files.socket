@@ -17,6 +17,7 @@ Conflicts=shutdown.target
 [Socket]
 ListenStream=/run/systemd/report/io.systemd.Files
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Metrics/io.systemd.Files
 SocketMode=0666
 AcceptFileDescriptors=no
 Accept=yes

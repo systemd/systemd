@@ -17,6 +17,7 @@ After=systemd-sysusers.service
 [Socket]
 ListenStream=/run/systemd/report/io.systemd.Journal
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Metrics/io.systemd.Journal
 # Same permissions as systemd-journalctl.socket for io.systemd.JournalAccess
 SocketGroup=systemd-journal
 SocketMode=0664

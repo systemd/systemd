@@ -19,6 +19,7 @@ ConditionSecurity=measured-uki
 [Socket]
 ListenStream=/run/systemd/report.sign/tpm2
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Report.Signer/tpm2
 SocketMode=0644
 AcceptFileDescriptors=no
 Accept=yes
