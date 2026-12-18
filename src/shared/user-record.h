@@ -468,6 +468,7 @@ uint32_t user_record_tmp_limit_scale(UserRecord *h);
 uint32_t user_record_dev_shm_limit_scale(UserRecord *h);
 
 const char **user_record_self_modifiable_fields(UserRecord *h);
+int user_record_load_extra_self_modifiable_blobs(const char *root, char ***ret);
 const char **user_record_self_modifiable_blobs(UserRecord *h);
 const char **user_record_self_modifiable_privileged(UserRecord *h);
 int user_record_self_changes_allowed(UserRecord *current, UserRecord *incoming);
