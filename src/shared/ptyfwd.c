@@ -4,6 +4,7 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -84,7 +85,14 @@ struct PTYForward {
         bool stdout_hangup:1;
         bool master_readable:1;
         bool master_writable:1;
+        /* The master is gone entirely (we got EOF or an error when reading from it), hence we neither
+         * read from nor write to it anymore. */
         bool master_hangup:1;
+        /* Writing to the master failed because the peer closed the connection (if the master is a
+         * socket), hence we discard any input from now on, but continue reading the remaining output
+         * from the master, until master_hangup is set. */
+        bool master_write_hangup:1;
+        bool master_is_socket:1;
 
         bool read_from_master:1;
 
@@ -1215,20 +1223,39 @@ static int do_shovel(PTYForward *f) {
                                         f->in_buffer_full += (size_t) k;
                         }
 
-                        did_something = true;
+                        /* If the master doesn't accept input anymore, what we read is discarded below, hence
+                         * don't count that as progress, as we'd otherwise loop forever if stdin is always
+                         * readable. */
+                        if (!f->master_write_hangup)
+                                did_something = true;
                 }
 
-                if (f->master_writable && f->in_buffer_full > 0) {
+                /* If writing to the master failed because the peer closed the connection, discard the
+                 * pending input, as it can never be delivered. We continue to read from stdin (and might
+                 * queue replies to queries) until we get EOF on the master, hence always keep the buffer
+                 * empty, so that we can keep reading from stdin. This is particularly important to notice
+                 * if ^] is pressed three times to disconnect. */
+                if (f->master_write_hangup)
+                        f->in_buffer_full = 0;
+                else if (f->master_writable && f->in_buffer_full > 0) {
 
-                        k = write(f->master, f->in_buffer, f->in_buffer_full);
+                        if (f->master_is_socket)
+                                k = send(f->master, f->in_buffer, f->in_buffer_full, MSG_NOSIGNAL);
+                        else
+                                k = write(f->master, f->in_buffer, f->in_buffer_full);
                         if (k < 0) {
 
                                 if (IN_SET(errno, EAGAIN, EIO))
                                         f->master_writable = false;
-                                else if (ERRNO_IS_DISCONNECT(errno))
-                                        pty_forward_master_hangup(f);
-                                else
-                                        return log_error_errno(errno, "write(): %m");
+                                else if (ERRNO_IS_DISCONNECT(errno)) {
+                                        /* If the master is a socket, the peer might have sent us more output
+                                         * before closing the connection. Hence, only stop writing here, but
+                                         * keep reading until we get EOF. */
+                                        f->master_writable = false;
+                                        f->master_write_hangup = true;
+                                        f->in_buffer_full = 0;
+                                } else
+                                        return log_error_errno(errno, "Failed to write to pty master fd: %m");
                         } else {
                                 assert(f->in_buffer_full >= (size_t) k);
                                 memmove(f->in_buffer, f->in_buffer + k, f->in_buffer_full - k);
@@ -1559,6 +1586,13 @@ int pty_forward_new(
                 return r;
 
         f->master = master;
+
+        /* If the master is a socket (e.g. the monitor connection to ptybrokerd), we write to it with
+         * MSG_NOSIGNAL, so that we get EPIPE rather than SIGPIPE when the peer closed the connection. */
+        r = fd_verify_socket(master);
+        if (r < 0 && r != -ENOTSOCK)
+                return r;
+        f->master_is_socket = r >= 0;
 
         /* Disable color/window title setting unless we talk to a good TTY */
         if (!isatty_safe(f->output_fd) || get_color_mode() == COLOR_OFF)
