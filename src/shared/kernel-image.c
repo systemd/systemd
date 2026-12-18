@@ -340,7 +340,7 @@ int kernel_decompress(int fd, int *ret_fd) {
                         return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Short read of ZBOOT header.");
 
                 char comp_type[sizeof(h.comp_type) + 1];
-                *(char*) mempcpy(comp_type, h.comp_type, sizeof(h.comp_type)) = 0;
+                memcpy_suffix0(comp_type, h.comp_type, sizeof(h.comp_type));
 
                 uint32_t payload_offset = le32toh(h.payload_offset),
                          payload_size = le32toh(h.payload_size);

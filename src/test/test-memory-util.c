@@ -124,4 +124,45 @@ TEST(page_align) {
         ASSERT_EQ(PAGE_OFFSET_U64(UINT64_MAX - page_size() + 2), 1U);
 }
 
+TEST(memcpy_suffix0) {
+        char buf[6];
+        uint8_t u[3];
+        void *v = buf;
+
+        /* The returned pointer must have the type of the destination (with arrays decayed) */
+        assert_cc(__builtin_types_compatible_p(typeof(memcpy_suffix0(buf, "", 0)), char*));
+        assert_cc(__builtin_types_compatible_p(typeof(memcpy_suffix0(buf + 1, "", 0)), char*));
+        assert_cc(__builtin_types_compatible_p(typeof(memcpy_suffix0(u, "", 0)), uint8_t*));
+        assert_cc(__builtin_types_compatible_p(typeof(memcpy_suffix0(v, "", 0)), void*));
+
+        memset(buf, 'x', sizeof(buf));
+        ASSERT_PTR_EQ(memcpy_suffix0(buf, "abcd", 4), buf);
+        ASSERT_STREQ(buf, "abcd");
+        ASSERT_EQ(buf[5], 'x');
+
+        memset(buf, 'x', sizeof(buf));
+        ASSERT_PTR_EQ(memcpy_suffix0(buf + 1, "zz", 2), buf + 1);
+        ASSERT_EQ(buf[0], 'x');
+        ASSERT_STREQ(buf + 1, "zz");
+        ASSERT_EQ(buf[4], 'x');
+
+        /* NULL source is OK if there's nothing to copy */
+        memset(buf, 'x', sizeof(buf));
+        ASSERT_PTR_EQ(memcpy_suffix0(buf, NULL, 0), buf);
+        ASSERT_STREQ(buf, "");
+        ASSERT_EQ(buf[1], 'x');
+
+        memset(u, 0xff, sizeof(u));
+        uint8_t *q = memcpy_suffix0(u, "\x01\x02", 2);
+        ASSERT_PTR_EQ(q, u);
+        ASSERT_EQ(u[0], 1);
+        ASSERT_EQ(u[1], 2);
+        ASSERT_EQ(u[2], 0);
+
+        memset(buf, 'x', sizeof(buf));
+        ASSERT_PTR_EQ(memcpy_suffix0(v, "q", 1), v);
+        ASSERT_STREQ(buf, "q");
+        ASSERT_EQ(buf[2], 'x');
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);

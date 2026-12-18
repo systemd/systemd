@@ -275,7 +275,6 @@ static bool display_is_local(const char *display) {
 static int socket_from_display(const char *display) {
         _cleanup_free_ char *f = NULL;
         size_t k;
-        char *c;
         union sockaddr_union sa;
         socklen_t sa_len;
         _cleanup_close_ int fd = -EBADF;
@@ -293,9 +292,7 @@ static int socket_from_display(const char *display) {
         if (!f)
                 return -ENOMEM;
 
-        c = stpcpy(f, "@/tmp/.X11-unix/X");
-        memcpy(c, display+1, k);
-        c[k] = 0;
+        memcpy_suffix0(stpcpy(f, "@/tmp/.X11-unix/X"), display + 1, k);
 
         r = sockaddr_un_set_path(&sa.un, f);
         if (r < 0)
