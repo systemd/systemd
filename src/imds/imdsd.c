@@ -16,6 +16,7 @@
 #include "build.h"
 #include "bus-polkit.h"
 #include "chase.h"
+#include "confidential-virt.h"
 #include "copy.h"
 #include "creds-util.h"
 #include "curl-util.h"
@@ -86,6 +87,7 @@
 #define REFRESH_USEC_MIN (1U * USEC_PER_SEC)
 #define DIRECT_OVERALL_TIMEOUT_USEC (40U * USEC_PER_SEC) /* a bit shorter than the default D-Bus/Varlink method call time-out) */
 #define INDIRECT_OVERALL_TIMEOUT_USEC (DIRECT_OVERALL_TIMEOUT_USEC + 5U * USEC_PER_SEC)
+#define MANAGER_DESCRIBE_TIMEOUT_USEC (5U * USEC_PER_SEC)
 #define RETRY_MIN_USEC (20U * USEC_PER_MSEC)
 #define RETRY_MAX_USEC (3U * USEC_PER_SEC)
 #define RETRY_MAX 10U
@@ -113,7 +115,7 @@ static bool arg_varlink = false;
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
 static bool arg_setup_network = false;
 static int arg_enabled = -1; /* systemd.imds= on the kernel command line */
-static bool arg_force = false; /* skip the systemd.imds= check */
+static bool arg_force = false; /* skip the systemd.imds= and confidential virtualization checks */
 
 /* The follow configure the IMDS service endpoint details */
 static EndpointSource arg_endpoint_source = _ENDPOINT_SOURCE_INVALID;
@@ -1431,7 +1433,8 @@ static int context_spawn_child(Context *c, int ifindex, sd_varlink **ret) {
                         "--token-header-name", strempty(arg_token_header_name),
                         "--address-ipv4", in4_addr_is_null(&arg_address_ipv4) ? "" : IN4_ADDR_TO_STRING(&arg_address_ipv4),
                         "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6),
-                        /* We already checked whether we may access IMDS, the children need not do so again. */
+                        /* We already checked whether we may access IMDS, the children need not do so again
+                         * (which might take a while, and come to a different conclusion). */
                         "--force");
         if (!argv)
                 return log_oom();
@@ -1627,6 +1630,85 @@ static int context_spawn_children(Context *c) {
         return 0;
 }
 
+static int query_confidential_virtualization(void) {
+        int r;
+
+        /* Asks the service manager whether we run in a confidential virtualization environment. Returns > 0
+         * if so, 0 if not, and < 0 if it could not tell us (in which case the caller shall stick to its own
+         * detection). */
+
+        _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
+        r = sd_varlink_connect_address(&link, "/run/systemd/io.systemd.Manager");
+        if (r < 0)
+                return log_debug_errno(r, "Failed to connect to service manager: %m");
+
+        /* This is called synchronously from method handlers, before our own overall timeout is started,
+         * hence don't wait for the service manager for long (e.g. if it is busy reloading), but fall back
+         * to our own detection. */
+        r = sd_varlink_set_relative_timeout(link, MANAGER_DESCRIBE_TIMEOUT_USEC);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to set varlink call timeout: %m");
+
+        sd_json_variant *reply = NULL;
+        const char *error_id = NULL;
+        r = sd_varlink_call(link, "io.systemd.Manager.Describe", /* parameters= */ NULL, &reply, &error_id);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to issue io.systemd.Manager.Describe() varlink call: %m");
+        if (error_id)
+                return log_debug_errno(sd_varlink_error_to_errno(error_id, reply),
+                                       "io.systemd.Manager.Describe() varlink call failed: %s", error_id);
+
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "ConfidentialVirtualization", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, 0, 0 },
+                {},
+        };
+        const char *s = NULL;
+
+        r = sd_json_dispatch(
+                        sd_json_variant_by_key(reply, "runtime"),
+                        dispatch_table,
+                        SD_JSON_ALLOW_EXTENSIONS,
+                        &s);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to parse service manager runtime information: %m");
+        if (!s)
+                return log_debug_errno(SYNTHETIC_ERRNO(ENODATA), "Service manager did not report confidential virtualization.");
+
+        /* We only care whether this is a confidential environment, not which kind. Hence treat any value
+         * other than "none", including ones we do not know, as confidential. */
+        return confidential_virtualization_from_string(s) != CONFIDENTIAL_VIRTUALIZATION_NONE;
+}
+
+static int is_confidential_virtualization(void) {
+        static int cached = -1;
+        int r;
+
+        /* We run unprivileged, and without privileges the SEV status can only be determined if the kernel
+         * exposes it in sysfs (which it only does on newer kernels and not for all SEV guest types), not via
+         * the MSR. Hence our own detection assumes SEV whenever the CPU advertises it (which might also be
+         * the case in non-confidential guests on SEV capable hosts), i.e. it might mistake a
+         * non-confidential guest for a confidential one, but never the other way round. Hence, if we detect
+         * no confidential virtualization on our own, trust that. Otherwise ask the service manager, whose
+         * view matches that of the generator (which decides whether to pull in our units), and which might
+         * conclude otherwise. If the service manager cannot tell us, stick to our own result, but don't
+         * cache it, so that we ask again next time (the service manager might just have been busy). */
+
+        if (cached >= 0)
+                return cached;
+
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0)
+                return cv;
+        if (cv == CONFIDENTIAL_VIRTUALIZATION_NONE)
+                return (cached = false);
+
+        r = query_confidential_virtualization();
+        if (r < 0)
+                return true; /* Don't cache, see above */
+
+        return (cached = r);
+}
+
 static int imds_endpoint_configured(int level) {
         /* Checks if we have enough endpoint information to operate */
 
@@ -1643,15 +1725,31 @@ static int imds_endpoint_configured(int level) {
 }
 
 static int imds_permitted(void) {
-        /* Checks if we may operate, i.e. whether IMDS has not been disabled via systemd.imds=0. Refusals are
-         * always logged at notice level (and not at the level the caller asks for), since otherwise IMDS
-         * would silently not work, if enabled manually. */
+        int r;
+
+        /* Checks if we may operate, i.e. whether IMDS has not been disabled via systemd.imds=0, and whether
+         * we are not in a confidential computing environment, unless enabled explicitly via
+         * systemd.imds=1. Refusals are always logged at notice level (and not at the level the caller asks
+         * for), since otherwise IMDS would silently not work, if enabled manually. */
 
         if (arg_force) /* Our parent already checked this for us */
                 return 0;
 
         if (arg_enabled == 0)
                 return log_notice_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "IMDS disabled via systemd.imds=0, refusing to access IMDS.");
+
+        /* IMDS data is provided by the host, which is not trusted in confidential computing environments.
+         * Hence, unless IMDS has been enabled explicitly via systemd.imds=1, refuse to operate there. The
+         * generator does not pull in the IMDS units in that case, but we might also be forked off directly
+         * (e.g. by systemd-imds if the socket is not around), hence check here too. */
+        if (arg_enabled < 0) {
+                r = is_confidential_virtualization();
+                if (r < 0)
+                        return log_warning_errno(r, "Failed to detect confidential virtualization, refusing to access IMDS: %m");
+                if (r > 0)
+                        return log_notice_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                                "Running in a confidential virtualization environment and IMDS has not been enabled explicitly via systemd.imds=1, refusing to access IMDS.");
+        }
 
         return 0;
 }
@@ -2375,7 +2473,7 @@ static int parse_argv(int argc, char *argv[]) {
                         arg_setup_network = true;
                         break;
 
-                OPTION_LONG("force", NULL, "Ignore systemd.imds="):
+                OPTION_LONG("force", NULL, "Ignore systemd.imds= and confidential virtualization"):
                         arg_force = true;
                         break;
 

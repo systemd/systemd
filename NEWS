@@ -33,6 +33,15 @@ CHANGES WITH 264 in spe:
           log messages should fall back to _SOURCE_BOOTTIME_TIMESTAMP= or
           __MONOTONIC_TIMESTAMP=.
 
+        * The IMDS logic (systemd-imds-generator, systemd-imdsd and related
+          units, introduced in v261) is now disabled by default in
+          confidential computing environments (i.e. when
+          ConditionSecurity=cvm holds), since IMDS data is provided by the
+          untrusted host. Confidential VMs that relied on IMDS for the
+          hostname, SSH keys, userdata or other system credentials will no
+          longer receive them from IMDS, unless IMDS is enabled explicitly
+          with systemd.imds=1 on the kernel command line.
+
         * systemd-imdsd now also honors systemd.imds=0 on the kernel command
           line, and refuses to operate if it is set, even if activated by
           other means than the generator. Previously this option only

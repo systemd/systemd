@@ -19,6 +19,7 @@ on:
       - "src/report/report-sign-tsm.c"
       - "units/systemd-report-sign-tsm*"
       - "src/boot/proto/cc-measurement.h"
+      - "src/imds/**"
       - "test/integration-tests/TEST-94-COCO/**"
       - "test/units/TEST-94-COCO*"
       - "test/units/TEST-94-COCO/**"

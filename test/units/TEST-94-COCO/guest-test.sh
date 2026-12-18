@@ -78,6 +78,34 @@ testcase_coco_detect_virt() {
     fi
 }
 
+# IMDS is off by default in confidential guests: systemd-imdsd neither sets up IMDS networking nor
+# accesses IMDS, unless enabled explicitly. The IMDS endpoint is passed on the kernel command line via
+# $SYSTEMD_PROC_CMDLINE, and networkd is not reloaded, i.e. the generated .network file is never applied.
+testcase_coco_imds() {
+    local imdsd=/usr/lib/systemd/systemd-imdsd
+    local network=/run/systemd/network/85-imds-early.network
+    local rr=/run/systemd/resolve/static.d/imds-endpoint.rr
+    local endpoint="systemd.imds.data_url=http://169.254.169.254 systemd.imds.address_ipv4=169.254.169.254"
+
+    if [[ ! -x "$imdsd" ]]; then
+        echo "systemd-imdsd not installed, skipping"
+        return 0
+    fi
+
+    rm -f "$network" "$rr"
+
+    # Off by default: neither networking nor data access
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint" "$imdsd" --setup-network
+    assert_fail test -e "$network"
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint" "$imdsd" /hostname
+
+    # IMDS enabled explicitly via systemd.imds=1: not refused
+    SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds=1" "$imdsd" --setup-network
+    grep -Fx "UseHostname=yes" "$network" >/dev/null
+
+    rm -f "$network" "$rr"
+}
+
 # Assert the host attached no TPM: systemd-vmspawn doesn't offer one to confidential guests by default.
 testcase_coco_no_host_tpm() {
     assert_fail test -e /sys/class/tpm/tpm0

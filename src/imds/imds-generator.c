@@ -5,6 +5,7 @@
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
+#include "confidential-virt.h"
 #include "dropin.h"
 #include "fileio.h"
 #include "generator.h"
@@ -140,6 +141,8 @@ static int smbios_query(void) {
 }
 
 static int imds_autodetect(void) {
+        int r;
+
         Virtualization v = detect_container();
         if (v < 0)
                 return log_error_errno(v, "Container detection failed: %m");
@@ -148,7 +151,25 @@ static int imds_autodetect(void) {
                 return false;
         }
 
-        return smbios_query();
+        r = smbios_query();
+        if (r <= 0)
+                return r;
+
+        /* IMDS data is provided by the cloud provider's infrastructure, i.e. the host, which is not trusted
+         * in confidential computing environments. Hence do not enable IMDS automatically there. It may still
+         * be enabled explicitly via systemd.imds=1. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0) {
+                log_warning_errno(cv, "Failed to detect confidential virtualization, disabling IMDS logic: %m");
+                return false;
+        }
+        if (cv > 0) {
+                log_notice("Running in a confidential virtualization environment (%s), disabling IMDS logic. Use systemd.imds=1 to enable it explicitly.",
+                           confidential_virtualization_to_string(cv));
+                return false;
+        }
+
+        return true;
 }
 
 static int add_dmi_id_dependency(const char *dest, const char *unit) {

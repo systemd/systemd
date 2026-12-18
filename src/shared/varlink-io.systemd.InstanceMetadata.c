@@ -93,7 +93,7 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_error_KeyNotFound,
                 SD_VARLINK_SYMBOL_COMMENT("IMDS is not available."),
                 &vl_error_NotAvailable,
-                SD_VARLINK_SYMBOL_COMMENT("IMDS is not supported, or has been disabled (e.g. via systemd.imds=0)."),
+                SD_VARLINK_SYMBOL_COMMENT("IMDS is not supported, or has been disabled (e.g. via systemd.imds=0, or in confidential computing environments)."),
                 &vl_error_NotSupported,
                 SD_VARLINK_SYMBOL_COMMENT("Well-known key is not set."),
                 &vl_error_WellKnownKeyUnset,
