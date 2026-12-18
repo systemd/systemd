@@ -14,6 +14,7 @@
 #include "bus-wait-for-jobs.h"
 #include "chase.h"
 #include "env-file.h"
+#include "errno-util.h"
 #include "format-table.h"
 #include "fs-util.h"
 #include "glyph-util.h"
@@ -763,7 +764,7 @@ static int print_changes(sd_bus_message *m) {
 
         r = sd_bus_message_exit_container(m);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         return 0;
 }
@@ -799,6 +800,9 @@ static int maybe_enable_disable(sd_bus *bus, const char *path, bool enable) {
                 return bus_log_create_error(r);
 
         r = sd_bus_call(bus, m, /* usec= */ 0, &error, &reply);
+        if (!enable && sd_bus_error_has_name(&error, BUS_ERROR_NO_SUCH_UNIT))
+                /* The unit file is gone already, so there's nothing to disable. */
+                return 0;
         if (r < 0)
                 return log_error_errno(r, "Failed to %s the portable service %s: %s",
                         enable_disable(enable), path, bus_error_message(&error, r));
@@ -833,6 +837,18 @@ static int maybe_start_stop_restart(sd_bus *bus, const char *name, const char *m
                         &error,
                         &reply,
                         "ss", name, "replace");
+        if (sd_bus_error_has_name(&error, BUS_ERROR_ONLY_BY_DEPENDENCY)) {
+                /* An image may ship units that refuse manual start or stop on purpose, e.g. ones pulled in
+                 * by other units. That's not a failure. */
+                if (!arg_quiet)
+                        log_info("Not calling %s on portable service %s, it may be requested by dependency only.",
+                                 method, name);
+                return 0;
+        }
+        if (streq(method, "StopUnit") && sd_bus_error_has_name(&error, BUS_ERROR_NO_SUCH_UNIT))
+                /* The unit isn't loaded and is dead already, e.g. one that reattach removed, so there's
+                 * nothing to stop. */
+                return 0;
         if (r < 0)
                 return log_error_errno(r, "Failed to call %s on the portable service %s: %s",
                                        method,
@@ -890,8 +906,9 @@ static int maybe_start_stop_restart_units(
                 return 0;
 
         /* Prefer the new EnqueueUnitJobMany() method which submits all units in a single transaction.
-         * Falls back to per-unit calls on older managers (UnknownMethod) or when the new method rejects
-         * something about the request (InvalidArgs), or a unit refuses manual start/stop (OnlyByDependency). */
+         * Falls back to per-unit calls if the manager refuses it, e.g. on older managers (UnknownMethod), or
+         * if one unit refuses manual start/stop or can't be loaded. One unit must not prevent the others
+         * from being started or stopped. */
         r = bus_message_new_method_call(bus, &m, bus_systemd_mgr, "EnqueueUnitJobMany");
         if (r < 0)
                 return bus_log_create_error(r);
@@ -938,26 +955,29 @@ static int maybe_start_stop_restart_units(
                 return 0;
         }
 
-        if (!sd_bus_error_has_names(&error,
-                                    SD_BUS_ERROR_UNKNOWN_METHOD,
-                                    SD_BUS_ERROR_INVALID_ARGS,
-                                    BUS_ERROR_ONLY_BY_DEPENDENCY))
+        /* Don't fall back on timeouts, disconnects or access errors: they hit every unit alike, and after a
+         * timeout the jobs may have been queued already. */
+        if (ERRNO_IS_NEG_DISCONNECT(r) ||
+            sd_bus_error_has_names(&error,
+                                   SD_BUS_ERROR_ACCESS_DENIED,
+                                   SD_BUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED))
                 return log_error_errno(r, "Failed to enqueue jobs for portable services: %s",
                                        bus_error_message(&error, r));
 
         log_debug_errno(r, "EnqueueUnitJobMany() failed (%s), falling back to per-unit calls.",
                         bus_error_message(&error, r));
 
+        int ret = 0;
         STRV_FOREACH(unit, units)
-                (void) maybe_start_stop_restart(bus, *unit, method, wait);
+                RET_GATHER(ret, maybe_start_stop_restart(bus, *unit, method, wait));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_strv_free_ char **start_names = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now)
                 return 0;
@@ -970,7 +990,7 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_rewind(reply, /* complete= */ true);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
         r = sd_bus_message_enter_container(reply, 'a', "(sss)");
         if (r < 0)
                 return bus_log_parse_error(r);
@@ -985,12 +1005,17 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
                         break;
 
                 if (STR_IN_SET(type, "symlink", "copy") && is_portable_managed(path)) {
-                        (void) maybe_enable_disable(bus, path, /* enable= */ true);
-
                         _cleanup_free_ char *name = NULL;
                         r = path_extract_filename(path, &name);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to extract file name from '%s': %m", path);
+
+                        /* A template with WantedBy= and no DefaultInstance= can't be enabled, and that's not
+                         * something the image can fix. Log it as before, but don't fail on it, like start
+                         * skips templates. */
+                        r = maybe_enable_disable(bus, path, /* enable= */ true);
+                        if (!unit_name_is_valid(name, UNIT_NAME_TEMPLATE))
+                                RET_GATHER(ret, r);
 
                         r = strv_consume(&start_names, TAKE_PTR(name));
                         if (r < 0)
@@ -1000,23 +1025,20 @@ static int maybe_enable_start(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, start_names, "start", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, start_names, "start", wait));
 
-        if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet);
-                if (r < 0)
-                        return r;
-        }
+        if (!arg_no_block)
+                RET_GATHER(ret, bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_strv_free_ char **stop_names = NULL, **restart_names = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now)
                 return 0;
@@ -1029,7 +1051,7 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_rewind(reply, /* complete= */ true);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         /* First we get a list of units that were definitely removed, not just re-attached,
          * so we can also stop them if the user asked us to. */
@@ -1061,9 +1083,9 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, stop_names, "stop", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, stop_names, "stop", wait));
 
         /* Then we get a list of units that were either added or changed, so that we can
          * enable them and/or restart them if the user asked us to. */
@@ -1081,12 +1103,15 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
                         break;
 
                 if (STR_IN_SET(type, "symlink", "copy") && is_portable_managed(path)) {
-                        (void) maybe_enable_disable(bus, path, /* enable= */ true);
-
                         _cleanup_free_ char *name = NULL;
                         r = path_extract_filename(path, &name);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to extract file name from '%s': %m", path);
+
+                        /* Don't fail on templates, see maybe_enable_start() */
+                        r = maybe_enable_disable(bus, path, /* enable= */ true);
+                        if (!unit_name_is_valid(name, UNIT_NAME_TEMPLATE))
+                                RET_GATHER(ret, r);
 
                         r = strv_consume(&restart_names, TAKE_PTR(name));
                         if (r < 0)
@@ -1096,17 +1121,14 @@ static int maybe_stop_enable_restart(sd_bus *bus, sd_bus_message *reply) {
 
         r = sd_bus_message_exit_container(reply);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, restart_names, "restart", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, restart_names, "restart", wait));
 
-        if (!arg_no_block) {
-                r = bus_wait_for_jobs(wait, arg_quiet);
-                if (r < 0)
-                        return r;
-        }
+        if (!arg_no_block)
+                RET_GATHER(ret, bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR));
 
-        return 0;
+        return ret;
 }
 
 static int maybe_clean_units(sd_bus *bus, char **units) {
@@ -1149,7 +1171,7 @@ static int maybe_stop_disable_clean(sd_bus *bus, char *image, char *argv[]) {
         _cleanup_(bus_wait_for_jobs_freep) BusWaitForJobs *wait = NULL;
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *reply = NULL;
         _cleanup_strv_free_ char **matches = NULL, **units = NULL;
-        int r;
+        int r, ret = 0;
 
         if (!arg_enable && !arg_now && !arg_clean)
                 return 0;
@@ -1212,21 +1234,21 @@ static int maybe_stop_disable_clean(sd_bus *bus, char *image, char *argv[]) {
         if (r < 0)
                 return bus_log_parse_error(r);
 
-        (void) maybe_start_stop_restart_units(bus, units, "stop", wait);
+        RET_GATHER(ret, maybe_start_stop_restart_units(bus, units, "stop", wait));
 
         /* Disable after stopping to match the idiomatic stop-then-disable lifecycle order. */
         STRV_FOREACH(name, units)
-                (void) maybe_enable_disable(bus, *name, /* enable= */ false);
+                RET_GATHER(ret, maybe_enable_disable(bus, *name, /* enable= */ false));
 
         /* Stopping must always block or the detach will fail if the unit is still running */
-        r = bus_wait_for_jobs(wait, arg_quiet);
+        r = bus_wait_for_jobs(wait, arg_quiet ? 0 : BUS_WAIT_JOBS_LOG_ERROR);
         if (r < 0)
-                return r;
+                return RET_GATHER(ret, r);
 
         /* Need to ensure all units are stopped before calling CleanUnit, as files might be in use. */
         (void) maybe_clean_units(bus, units);
 
-        return 0;
+        return ret;
 }
 
 static int attach_reattach_image(int argc, char *argv[], const char *method) {
@@ -1289,19 +1311,21 @@ static int attach_reattach_image(int argc, char *argv[], const char *method) {
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
+        /* Carry on even if the reload fails, so that the units are still enabled and started as asked, but
+         * report it. */
+        int ret = maybe_reload(&bus);
 
         print_changes(reply);
 
         if (STR_IN_SET(method, "AttachImage", "AttachImageWithExtensions"))
-                (void) maybe_enable_start(bus, reply);
+                RET_GATHER(ret, maybe_enable_start(bus, reply));
         else {
                 /* ReattachImage returns 2 lists - removed units first, and changed/added second */
                 print_changes(reply);
-                (void) maybe_stop_enable_restart(bus, reply);
+                RET_GATHER(ret, maybe_stop_enable_restart(bus, reply));
         }
 
-        return 0;
+        return ret;
 }
 
 VERB(verb_attach_image, "attach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
@@ -1332,7 +1356,8 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
 
         (void) polkit_agent_open_if_enabled(arg_transport, arg_ask_password);
 
-        (void) maybe_stop_disable_clean(bus, image, argv);
+        /* Carry on even if stopping or disabling fails, so that the image is still detached, but report it. */
+        int ret = maybe_stop_disable_clean(bus, image, argv);
 
         method = strv_isempty(arg_extension_images) && !arg_force ? "DetachImage" : "DetachImageWithExtensions";
 
@@ -1362,10 +1387,10 @@ static int verb_detach_image(int argc, char *argv[], uintptr_t _data, void *user
         if (r < 0)
                 return log_error_errno(r, "%s failed: %s", method, bus_error_message(&error, r));
 
-        (void) maybe_reload(&bus);
+        RET_GATHER(ret, maybe_reload(&bus));
 
         print_changes(reply);
-        return 0;
+        return ret;
 }
 
 VERB(verb_reattach_image, "reattach", "NAME|PATH [PREFIX…]\0", 2, VERB_ANY, 0,
@@ -1420,7 +1445,7 @@ static int verb_is_image_attached(int argc, char *argv[], uintptr_t _data, void 
 
         r = sd_bus_message_read(reply, "s", &state);
         if (r < 0)
-                return r;
+                return bus_log_parse_error(r);
 
         if (!arg_quiet)
                 puts(state);
