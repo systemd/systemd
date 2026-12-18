@@ -172,6 +172,10 @@
     <citerefentry><refentrytitle>systemd-dissect</refentrytitle><manvolnum>1</manvolnum></citerefentry> make
     use of the manifest automatically if the <literal>.v/</literal> directory is located on a FAT or exFAT
     file system.</para>
+
+    <para>To keep resource usage bounded, the pick is refused as a whole if more than 65536 entries are
+    encountered while enumerating the contents of a <literal>.v/</literal> directory, either in its directory
+    listing or in its manifest.</para>
   </refsect1>
 
   <refsect1>

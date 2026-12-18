@@ -672,4 +672,41 @@ TEST(path_pick_manifest) {
         ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result), EBADMSG);
 }
 
+TEST(path_pick_entries_max) {
+        _cleanup_(rm_rf_physical_and_freep) char *p = NULL;
+        _cleanup_close_ int dfd = -EBADF, sub_dfd = -EBADF;
+        _cleanup_(pick_result_done) PickResult result = PICK_RESULT_NULL;
+        PickFilter filter = {
+                .architecture = _ARCHITECTURE_INVALID,
+                .suffix = ".raw",
+        };
+
+        dfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_DIRECTORY, &p));
+        sub_dfd = ASSERT_OK(open_mkdir_at(dfd, "foo.v", /* flags= */ 0, 0777));
+        _cleanup_free_ char *pp = ASSERT_NOT_NULL(path_join(p, "foo.v"));
+
+        /* A manifest with one entry too many is refused as a whole */
+        _cleanup_free_ char *mp = ASSERT_NOT_NULL(path_join(pp, "Uapi16Manifest"));
+        _cleanup_fclose_ FILE *f = ASSERT_NOT_NULL(fopen(mp, "wxe"));
+        fputs("\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n", f);
+        for (unsigned i = 0; i <= PICK_ENTRIES_MAX; i++)
+                fprintf(f, "\x1e{\"name\":\"foo_%u.raw\"}\n", i);
+        fputs("\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n", f);
+        ASSERT_OK(fflush_and_check(f));
+        f = safe_fclose(f);
+        ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, PICK_UAPI16_MANIFEST, &result), E2BIG);
+
+        /* The same applies to directories (together with the manifest file, the directory has one entry too
+         * many). Creating that many files is slow, hence only do it if asked to. */
+        if (!slow_tests_enabled())
+                return (void) log_tests_skipped("slow tests are disabled");
+
+        for (unsigned i = 0; i < PICK_ENTRIES_MAX; i++) {
+                char fn[STRLEN("foo_.raw") + DECIMAL_STR_MAX(unsigned)];
+                xsprintf(fn, "foo_%u.raw", i);
+                safe_close(ASSERT_OK(xopenat_full(sub_dfd, fn, O_CREAT|O_EXCL|O_WRONLY, /* xopen_flags= */ 0, 0644)));
+        }
+        ASSERT_ERROR(path_pick(/* root_path= */ NULL, AT_FDCWD, AT_FDCWD, pp, &filter, /* n_filters= */ 1, /* match_root= */ NULL, /* flags= */ 0, &result), E2BIG);
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);

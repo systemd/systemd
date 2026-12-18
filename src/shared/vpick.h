@@ -6,6 +6,10 @@
 #include "architecture.h"
 #include "forward.h"
 
+/* The maximum number of entries of a .v/ directory (or of its manifest) we are willing to process. If there
+ * are more, the pick fails, to keep resource usage bounded. */
+#define PICK_ENTRIES_MAX 65536U
+
 typedef enum PickFlags {
         PICK_ARCHITECTURE         = 1 << 0, /* Look for an architecture suffix */
         PICK_TRIES                = 1 << 1, /* Look for tries left/tries done counters */
