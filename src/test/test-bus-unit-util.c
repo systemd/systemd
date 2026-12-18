@@ -293,8 +293,8 @@ TEST(cgroup_properties) {
 
                         "DisableControllers=cpu",
                         "DisableControllers=    "
-                        " cpu cpuacct cpuset io blkio memory devices pids bpf-firewall bpf-devices     "
-                        " cpu cpuacct cpuset io blkio memory\tdevices\tpids\tbpf-firewall\tbpf-devices    ",
+                        " cpu cpuset io memory pids bpf-firewall bpf-devices     "
+                        " cpu cpuset io memory\tpids\tbpf-firewall\tbpf-devices    ",
 
                         "Delegate=yes",
 

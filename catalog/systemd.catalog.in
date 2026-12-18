@@ -584,7 +584,6 @@ The following "tags" are possible:
   under /usr/
 - "unmerged-bin" - /usr/sbin is not a symlink to /usr/bin/
 - "var-run-bad" — /var/run is not a symlink to /run/
-- "cgroupsv1" - the system is using the deprecated cgroup v1 hierarchy
 - "local-hwclock" - the local hardware clock (RTC) is configured to be in
   local time rather than UTC
 - "support-ended" - the system is running past the end of support declared

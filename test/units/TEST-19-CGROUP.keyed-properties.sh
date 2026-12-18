@@ -8,11 +8,6 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-if [[ "$(get_cgroup_hierarchy)" != unified ]]; then
-    echo "Skipping $0 as we're not running with the unified cgroup hierarchy"
-    exit 77
-fi
-
 testcase_iodevice_dbus () {
     # Test that per-device properties are applied in configured order even for different devices (because
     # they may resolve to same underlying device in the end
