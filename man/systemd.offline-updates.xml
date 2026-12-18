@@ -212,9 +212,11 @@
 
       <listitem>
         <para>Once <filename>system-update.target</filename> has been reached,
-        <filename>system-update-cleanup.service</filename> removes the state file, but not the registration files,
-        and executes the recorded operation, regardless of whether the update succeeded. The registration files of
-        the other updates keep their place in the queue once their tools register them again.</para>
+        <filename>system-update-cleanup.service</filename> removes the registration symlinks, but not the
+        registration files, and executes the recorded operation, regardless of whether the update succeeded. The
+        registration files of the other updates keep their place in the queue once their tools register them again.
+        The state file is gone once the operation has been executed, like everything else in
+        <filename>/run/</filename>; on soft-reboot the service manager removes it.</para>
       </listitem>
     </orderedlist>
 
