@@ -18,6 +18,7 @@ ConditionVirtualization=!container
 [Socket]
 ListenStream=/run/systemd/report/io.systemd.DiskHealth
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.Metrics/io.systemd.DiskHealth
 SocketMode=0666
 AcceptFileDescriptors=no
 Accept=yes

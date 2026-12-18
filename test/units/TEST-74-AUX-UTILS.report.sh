@@ -1014,6 +1014,12 @@ testcase_sign_plain() {
     varlinkctl info /run/systemd/report/io.systemd.Report.SignPlain
     varlinkctl list-methods /run/systemd/report/io.systemd.Report.SignPlain
 
+    # Both are linked into the varlink registry too
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.Report.Signer" and .provider == "plain")'
+    varlinkctl list-registry -j |
+        jq -e 'any(.[]; .interface == "io.systemd.Metrics" and .provider == "io.systemd.Report.SignPlain")'
+
     # The exposed public key must be the very key persisted on disk.
     sign_metrics="$(varlinkctl call --more /run/systemd/report/io.systemd.Report.SignPlain io.systemd.Metrics.List {})"
     metric_value "$sign_metrics" io.systemd.Report.SignPlain.PublicKey >"$SIGN_WORK/metric-pub.pem"

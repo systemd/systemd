@@ -18,6 +18,7 @@ Before=sockets.target
 [Socket]
 ListenStream=/run/systemd/sysupdate/notify/io.systemd.BootControl
 FileDescriptorName=varlink
+Symlinks=/run/varlink/registry/io.systemd.SysUpdate.Notify/io.systemd.BootControl
 SocketMode=0644
 Accept=yes
 MaxConnectionsPerSource=16

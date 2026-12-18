@@ -56,6 +56,7 @@
 #include "terminal-util.h"
 #include "time-util.h"
 #include "user-util.h"
+#include "utf8.h"
 #include "varlink-idl-util.h"
 #include "varlink-util.h"
 #include "verbs.h"
@@ -1248,6 +1249,105 @@ static int verb_validate_idl(int argc, char *argv[], uintptr_t _data, void *user
         return 0;
 }
 
+static int list_registry_directory(Table *table, int dir_fd, const char *dir_path, const char *interface) {
+        int r;
+
+        assert(table);
+        assert(dir_fd >= 0);
+        assert(dir_path);
+
+        /* If 'interface' is NULL this is the registry itself, where the entries are named after the
+         * interface they implement. Otherwise this is the directory of an interface that has several
+         * providers, where the entries are named after the provider. */
+
+        _cleanup_free_ DirectoryEntries *des = NULL;
+        r = readdir_all(dir_fd, RECURSE_DIR_IGNORE_DOT|RECURSE_DIR_ENSURE_TYPE, &des);
+        if (r == -ENOMEM)
+                return log_oom();
+        if (r < 0 && interface) {
+                /* The other interfaces shall still be listed */
+                log_warning_errno(r, "Failed to enumerate '%s', skipping: %m", dir_path);
+                return 0;
+        }
+        if (r < 0)
+                return log_error_errno(r, "Failed to enumerate '%s': %m", dir_path);
+
+        FOREACH_ARRAY(i, des->entries, des->n_entries) {
+                struct dirent *de = *i;
+
+                if (!interface && !varlink_idl_interface_name_is_valid(de->d_name)) {
+                        log_debug("Found file '%s' whose name does not qualify as valid Varlink interface name, "
+                                  "skipping.", de->d_name);
+                        continue;
+                }
+
+                if (interface && (!utf8_is_printable(de->d_name, strlen(de->d_name)) ||
+                                  string_has_cc(de->d_name, /* ok= */ NULL))) {
+                        log_debug("Found file in '%s' whose name does not qualify as provider name, skipping.",
+                                  dir_path);
+                        continue;
+                }
+
+                _cleanup_free_ char *j = path_join(dir_path, de->d_name);
+                if (!j)
+                        return log_oom();
+
+                if (de->d_type == DT_DIR && !interface) {
+                        _cleanup_close_ int fd = xopenat(dir_fd, de->d_name, O_DIRECTORY|O_NOFOLLOW);
+                        if (fd < 0) {
+                                log_warning_errno(fd, "Failed to open '%s', skipping: %m", j);
+                                continue;
+                        }
+
+                        r = list_registry_directory(table, fd, j, de->d_name);
+                        if (r < 0)
+                                return r;
+
+                        continue;
+                }
+
+                _cleanup_free_ char *address = NULL;
+                switch (de->d_type) {
+                case DT_LNK: {
+                        _cleanup_free_ char *resolved = NULL;
+
+                        r = chase(j, /* root= */ NULL, CHASE_MUST_BE_SOCKET, &resolved, /* ret_fd= */ NULL);
+                        if (r < 0) {
+                                /* A service may be linked from a directory that is private on purpose, do
+                                 * not bother unprivileged callers with that. */
+                                log_full_errno(r == -EACCES ? LOG_DEBUG : LOG_WARNING, r,
+                                               "Failed to resolve '%s', skipping: %m", j);
+                                continue;
+                        }
+
+                        address = strjoin("unix:", resolved);
+                        break;
+                }
+
+                case DT_SOCK:
+                        address = strjoin("unix:", j);
+                        break;
+
+                default:
+                        log_debug("Ignoring inode '%s' of unexpected type.", j);
+                        continue;
+                }
+
+                if (!address)
+                        return log_oom();
+
+                r = table_add_many(
+                                table,
+                                TABLE_STRING, interface ?: de->d_name,
+                                TABLE_STRING, address,
+                                TABLE_STRING, interface ? de->d_name : NULL);
+                if (r < 0)
+                        return table_log_add_error(r);
+        }
+
+        return 0;
+}
+
 VERB_NOARG(verb_list_registry, "list-registry", "Show list of services in the service registry");
 static int verb_list_registry(int argc, char *argv[], uintptr_t _data, void *userdata) {
         int r;
@@ -1259,77 +1359,21 @@ static int verb_list_registry(int argc, char *argv[], uintptr_t _data, void *use
         if (r < 0)
                 return log_error_errno(r, "Failed to determine registry path: %m");
 
-        _cleanup_(table_unrefp) Table *table = table_new("interface", "entrypoint");
+        _cleanup_(table_unrefp) Table *table = table_new("interface", "entrypoint", "provider");
         if (!table)
                 return log_oom();
 
-        (void) table_set_sort(table, (size_t) 0);
+        (void) table_set_sort(table, (size_t) 0, (size_t) 2);
+        table_set_ersatz_string(table, TABLE_ERSATZ_DASH);
 
         _cleanup_close_ int regfd = xopenat(AT_FDCWD, reg_path, O_DIRECTORY);
-        if (regfd < 0)  {
+        if (regfd < 0) {
                 if (regfd != -ENOENT)
                         return log_error_errno(regfd, "Failed to open '%s': %m", reg_path);
         } else {
-                _cleanup_free_ DirectoryEntries *des = NULL;
-                r = readdir_all(regfd, RECURSE_DIR_IGNORE_DOT|RECURSE_DIR_ENSURE_TYPE, &des);
+                r = list_registry_directory(table, regfd, reg_path, /* interface= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to enumerate '%s': %m", reg_path);
-
-                FOREACH_ARRAY(i, des->entries, des->n_entries) {
-                        struct dirent *de = *i;
-
-                        if (!varlink_idl_interface_name_is_valid(de->d_name)) {
-                                log_debug("Found file '%s' whose names does not qualify as valid Varlink interface name, skipping.", de->d_name);
-                                continue;
-                        }
-
-                        _cleanup_free_ char *j = path_join(reg_path, de->d_name);
-                        if (!j)
-                                return log_oom();
-
-                        switch (de->d_type) {
-                        case DT_LNK: {
-                                _cleanup_free_ char *resolved = NULL;
-
-                                r = chase(j, /* root= */ NULL, CHASE_MUST_BE_SOCKET, &resolved, /* ret_fd= */ NULL);
-                                if (r < 0) {
-                                        log_warning_errno(r, "Failed to resolve '%s', skipping: %m", j);
-                                        continue;
-                                }
-
-                                _cleanup_free_ char *address = strjoin("unix:", resolved);
-                                if (!address)
-                                        return log_oom();
-
-                                r = table_add_many(
-                                                table,
-                                                TABLE_STRING, de->d_name,
-                                                TABLE_STRING, address);
-                                if (r < 0)
-                                        return r;
-
-                                break;
-                        }
-
-                        case DT_SOCK: {
-                                _cleanup_free_ char *address = strjoin("unix:", j);
-                                if (!address)
-                                        return log_oom();
-
-                                r = table_add_many(
-                                                table,
-                                                TABLE_STRING, de->d_name,
-                                                TABLE_STRING, address);
-                                if (r < 0)
-                                        return r;
-
-                                break;
-                        }
-
-                        default:
-                                log_debug("Ignoring inode '%s' of unexpected type.", de->d_name);
-                        }
-                }
+                        return r;
         }
 
         if (!table_isempty(table) || sd_json_format_enabled(arg_json_format_flags)) {
