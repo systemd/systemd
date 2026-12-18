@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include "alloc-util.h"
+#include "copy.h"
 #include "env-file.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
 #include "log.h"
@@ -171,17 +173,12 @@ int system_update_state_write(const char *path, const char *provider, const char
                         WRITE_ENV_FILE_LABEL|WRITE_ENV_FILE_NO_REPLACE);
 }
 
-int system_update_state_read(const char *path, char **ret_provider, char **ret_action) {
+static int system_update_state_read_fd(int fd, const char *path, char **ret_provider, char **ret_action) {
         _cleanup_free_ char *provider = NULL, *action = NULL;
-        _cleanup_close_ int fd = -EBADF;
         int r;
 
+        assert(fd >= 0);
         assert(path);
-
-        /* Old-style triggers are symlinks interpreted by the update service only, don't follow them. */
-        fd = xopenat_full(AT_FDCWD, path, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW, XO_REGULAR, MODE_INVALID);
-        if (fd < 0)
-                return fd;
 
         r = parse_env_file_fd(fd, path, "PROVIDER", &provider, "ACTION", &action);
         if (r < 0)
@@ -197,5 +194,67 @@ int system_update_state_read(const char *path, char **ret_provider, char **ret_a
         if (ret_action)
                 *ret_action = TAKE_PTR(action);
 
+        return 0;
+}
+
+int system_update_state_read(const char *path, char **ret_provider, char **ret_action) {
+        _cleanup_close_ int fd = -EBADF;
+
+        assert(path);
+
+        /* Old-style triggers are symlinks interpreted by the update service only, don't follow them. */
+        fd = xopenat_full(AT_FDCWD, path, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW, XO_REGULAR, MODE_INVALID);
+        if (fd < 0)
+                return fd;
+
+        return system_update_state_read_fd(fd, path, ret_provider, ret_action);
+}
+
+/* Moves a valid trigger file to the state file, so that an interrupted update does not divert the next boot
+ * into update mode again. Anything else (e.g. an old-style update service trigger file) is left in place.
+ * We delete a leftover state file if a trigger exists but is not moved, so that no update service acts on it
+ * and we are locked into either the legacy-offline-update or the modern offline-update path.
+ * Returns 0 if there was no valid trigger file, and > 0 if it was moved. */
+int system_update_trigger_move(const char *trigger, const char *state, char **ret_provider) {
+        _cleanup_free_ char *provider = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        assert(trigger);
+        assert(state);
+
+        fd = xopenat_full(AT_FDCWD, trigger, O_RDONLY|O_CLOEXEC|O_NOCTTY|O_NOFOLLOW, XO_REGULAR, MODE_INVALID);
+        if (fd == -ENOENT) {
+                if (ret_provider)
+                        *ret_provider = NULL;
+                return 0;
+        }
+        if (fd < 0)
+                r = fd;
+        else
+                r = system_update_state_read_fd(fd, trigger, &provider, /* ret_action= */ NULL);
+        if (r >= 0)
+                /* Copy what we just validated, and keep any other fields a tool may have put there. */
+                r = copy_file_atomic_at(fd, /* from= */ NULL, AT_FDCWD, state, 0644, COPY_REPLACE|COPY_MAC_CREATE);
+        if (r >= 0)
+                r = RET_NERRNO(unlink(trigger));
+        if (r >= 0) {
+                if (ret_provider)
+                        *ret_provider = TAKE_PTR(provider);
+                return 1;
+        }
+
+        /* -ELOOP, -EISDIR, -EBADFD: not a regular file, -EBADMSG, -EINVAL: not the fields we expect */
+        bool foreign = IN_SET(r, -ELOOP, -EISDIR, -EBADFD, -EBADMSG, -EINVAL);
+
+        if (unlink(state) < 0 && errno != ENOENT && foreign)
+                return -errno;
+        if (!foreign)
+                return r;
+
+        log_debug_errno(r, "'%s' is not a valid offline update trigger file, leaving it in place: %m", trigger);
+
+        if (ret_provider)
+                *ret_provider = NULL;
         return 0;
 }

@@ -6,7 +6,7 @@ executables += [
                 'sources' : files('system-update-generator.c'),
         },
         libexec_template + {
-                'name' : 'systemd-system-update-requeue',
-                'sources' : files('system-update-requeue.c'),
+                'name' : 'systemd-system-update-begin',
+                'sources' : files('system-update-begin.c'),
         },
 ]
