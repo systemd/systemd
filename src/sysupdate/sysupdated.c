@@ -243,9 +243,15 @@ static void job_on_ready(Job *j) {
         if (!j->detach_cb)
                 return;
 
+        /* The worker might send READY=1 more than once (for example once before waiting for a lock, and
+         * again once it starts its actual work). The job is detached on the first one, ignore the rest. */
+        if (!j->dbus_msg) {
+                log_debug("Got repeated READY=1 from job %" PRIu64 ", ignoring.", j->id);
+                return;
+        }
+
         log_debug("Got READY=1 from job %" PRIu64", detaching.", j->id);
 
-        assert(j->dbus_msg);
         msg = TAKE_PTR(j->dbus_msg);
 
         j->complete_cb = NULL;
@@ -332,7 +338,12 @@ static int job_on_exit(sd_event_source *s, const siginfo_t *si, void *userdata) 
                 }
 
                 if (!check_new_no_update) {
-                        if (j->status_errno != 0)
+                        if (j->status_errno == ESRCH)
+                                /* The worker reports a target without (enabled) transfer definitions as
+                                 * ESRCH. Don't let that be mapped to the generic "No such process" bus error. */
+                                sd_bus_error_set(&error, BUS_ERROR_NO_TRANSFERS,
+                                                 "Target has no (enabled) transfer definitions.");
+                        else if (j->status_errno != 0)
                                 sd_bus_error_set_errno(&error, j->status_errno);
                         else
                                 sd_bus_error_setf(&error, SD_BUS_ERROR_FAILED,
