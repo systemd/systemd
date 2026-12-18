@@ -103,6 +103,20 @@
           set to <literal>unlocked</literal> (the default) this "prohibit" route is not created, and regular unprivileged
           processes can directly contact IMDS.</para>
 
+          <para>If this option is specified explicitly, it is honoured even if IMDS access is otherwise
+          disabled, i.e. via <varname>systemd.imds=0</varname> or in confidential computing environments
+          (see above). In that case only the early boot networking is set up, but IMDS data is not
+          accessed. The compile-time default network mode is not taken into account for this, i.e. in
+          confidential computing environments no IMDS networking is set up unless this option is
+          specified, or IMDS is enabled explicitly via <varname>systemd.imds=1</varname>. If networking is
+          set up in a confidential computing environment only because this option is specified (i.e.
+          without <varname>systemd.imds=1</varname>), only the DHCP and IPv6 router advertisement
+          information about addressing, routing, the link itself and DNS servers (i.e. addresses, gateways,
+          routes, redirects, delegated prefixes, the MTU and other link parameters, and DNS servers, which
+          might be the only ones reachable) is used, since it is provided by the untrusted host. In
+          particular, search domains, NTP servers, the hostname and the time zone are not taken from DHCP or
+          router advertisements then, and need to be configured by other means, if needed.</para>
+
           <para>Some systems set <varname>net.ipv4.conf.all.rp_filter</varname>. With
           <literal>locked</literal>, IMDS then cannot be reached. <command>systemd-imdsd</command> warns
           about this when setting up the network. That setting is not recommended, since systemd's

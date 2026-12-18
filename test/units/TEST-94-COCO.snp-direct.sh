@@ -47,7 +47,7 @@ trap at_exit EXIT
 # - creds_cmdline: credential transport via cmdline is working (cmdline is measured on SNP)
 # - tsm_signer_varlink_snp: the tsm report signer yields an SNP attestation report echoing the digest
 # - report_pipeline: signing a report via io.systemd.Report; the result is verified below, host-side
-# - imds: IMDS is off by default unless enabled explicitly
+# - imds: IMDS is off by default, explicit systemd.imds.network= trusts only minimal DHCP information
 vmspawn_boot_coco "$MACHINE-honest" "$COCO_TYPE" "$WORKDIR/honest" \
     'detect_virt no_host_tpm creds_vmspawn creds_cmdline tsm_signer_varlink_snp report_pipeline imds' \
     --image="$IMAGE_DIR/image.raw" \

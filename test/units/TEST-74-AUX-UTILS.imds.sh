@@ -205,6 +205,43 @@ grep -F "Failed to parse IP address 'piff'" "$WORK_DIR/import.err" >/dev/null
 ip -n imds addr add 169.254.169.254/32 dev veth-imds-peer
 IMDSD_LOCKED=("${IMDSD[@]}" --data-url=http://169.254.169.254:8088 --address-ipv4=169.254.169.254)
 
+# systemd.imds=0 also turns off the IMDS networking, unless systemd.imds.network= is specified explicitly
+rm -f /run/systemd/network/85-imds-early.network
+assert_rc 6 env SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD_LOCKED[@]}" --setup-network
+test ! -e /run/systemd/network/85-imds-early.network
+SYSTEMD_PROC_CMDLINE="systemd.imds=0 systemd.imds.network=locked" "${IMDSD_LOCKED[@]}" --setup-network
+grep -Fx "Type=prohibit" /run/systemd/network/85-imds-early.network >/dev/null
+# Not in a confidential VM, hence the DHCP information is fully used
+grep -Fx "UseHostname=yes" /run/systemd/network/85-imds-early.network >/dev/null
+grep -Fx "UseNTP=yes" /run/systemd/network/85-imds-early.network >/dev/null
+(! grep -Fx "UseNTP=no" /run/systemd/network/85-imds-early.network >/dev/null)
+rm /run/systemd/network/85-imds-early.network
+# ... but IMDS data still may not be accessed
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds=0 systemd.imds.network=locked" "${IMDSD_LOCKED[@]}" /hostname
+
+# The generator likewise pulls in only the IMDS networking unit if IMDS is off but systemd.imds.network= is
+# specified explicitly
+imds_generator() {
+    rm -rf "$WORK_DIR/gen"
+    mkdir -p "$WORK_DIR"/gen/{normal,early,late}
+    SYSTEMD_PROC_CMDLINE="${1:?}" /usr/lib/systemd/system-generators/systemd-imds-generator "$WORK_DIR"/gen/{normal,early,late}
+}
+imds_generator "systemd.imds=0"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+test ! -e "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+imds_generator "systemd.imds=0 systemd.imds.network=off"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+# An invalid systemd.imds.network= value does not count as explicit configuration
+imds_generator "systemd.imds=0 systemd.imds.network=bogus"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+imds_generator "systemd.imds=0 systemd.imds.network=locked"
+test -L "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+test ! -e "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+# An invalid systemd.imds.network= value does not stop parsing, i.e. systemd.imds=1 is still seen
+imds_generator "systemd.imds.network=bogus systemd.imds=1"
+test -L "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+rm -rf "$WORK_DIR/gen"
+
 # Unlocked mode has no prohibit route, and keeps reverse path filtering
 SYSTEMD_PROC_CMDLINE=systemd.imds.network=unlocked "${IMDSD[@]}" --address-ipv4=169.254.169.254 --setup-network 2>&1 | tee "$WORK_DIR/setup-network-unlocked.log"
 cat /run/systemd/network/85-imds-early.network

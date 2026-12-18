@@ -115,6 +115,7 @@ static bool arg_varlink = false;
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
 static bool arg_setup_network = false;
 static int arg_enabled = -1; /* systemd.imds= on the kernel command line */
+static bool arg_network_mode_explicit = false; /* systemd.imds.network= specified on the kernel command line */
 static bool arg_force = false; /* skip the systemd.imds= and confidential virtualization checks */
 
 /* The follow configure the IMDS service endpoint details */
@@ -1780,10 +1781,13 @@ static void warn_rp_filter_all(void) {
                             "which drops IMDS replies in locked mode. Set it to 0 to allow IMDS access.", v);
 }
 
-static int setup_network(void) {
+static int setup_network(bool minimal_dhcp) {
         int r;
 
-        /* Generates a .network file based on the IMDS endpoint information we have */
+        /* Generates a .network file based on the IMDS endpoint information we have. If minimal_dhcp is true
+         * only the DHCP/RA information about addressing, routing, the link itself and DNS servers (i.e.
+         * addresses, gateways, routes, redirects, delegated prefixes, the MTU and other link parameters, and
+         * DNS servers, which might be the only ones reachable) is used, nothing else. */
 
         if (arg_network_mode == IMDS_NETWORK_OFF) {
                 log_debug("IMDS networking turned off, not generating .network file.");
@@ -1840,12 +1844,38 @@ static int setup_network(void) {
                 warn_rp_filter_all();
         }
 
-        fputs("\n"
-              "[DHCPv4]\n"
-              "UseMTU=yes\n"
-              "UseNTP=yes\n"
-              "UseHostname=yes\n"
-              "UseTimezone=yes\n", f);
+        if (minimal_dhcp)
+                fputs("\n"
+                      "# The host is not trusted, hence only use the DHCP/RA information about addressing,\n"
+                      "# routing, the link itself and DNS servers (i.e. addresses, gateways, routes, redirects,\n"
+                      "# delegated prefixes, the MTU and other link parameters, and DNS servers), nothing else.\n"
+                      "[DHCPv4]\n"
+                      "UseMTU=yes\n"
+                      "UseNTP=no\n"
+                      "UseSIP=no\n"
+                      "UseHostname=no\n"
+                      "UseDomains=no\n"
+                      "UseTimezone=no\n"
+                      "UseCaptivePortal=no\n"
+                      "\n"
+                      "[DHCPv6]\n"
+                      "UseNTP=no\n"
+                      "UseSIP=no\n"
+                      "UseHostname=no\n"
+                      "UseDomains=no\n"
+                      "UseTimezone=no\n"
+                      "UseCaptivePortal=no\n"
+                      "\n"
+                      "[IPv6AcceptRA]\n"
+                      "UseDomains=no\n"
+                      "UseCaptivePortal=no\n", f);
+        else
+                fputs("\n"
+                      "[DHCPv4]\n"
+                      "UseMTU=yes\n"
+                      "UseNTP=yes\n"
+                      "UseHostname=yes\n"
+                      "UseTimezone=yes\n", f);
 
         if (in4_addr_is_set(&arg_address_ipv4))
                 fputs("\n"
@@ -1951,6 +1981,29 @@ static int add_address_to_json_array(sd_json_variant **array, int family, const 
         return 1;
 }
 
+static bool want_minimal_dhcp(void) {
+        int r;
+
+        /* Decides whether to trust only the minimal set of DHCP/RA information when setting up networking
+         * because systemd.imds.network= is specified explicitly. That's the case if IMDS is not enabled
+         * explicitly via systemd.imds=1, and we are in a confidential computing environment, i.e. the host
+         * providing the DHCP/RA information is not trusted. */
+
+        if (arg_enabled > 0 || arg_force)
+                return false;
+
+        r = is_confidential_virtualization();
+        if (r < 0) {
+                log_warning_errno(r, "Failed to detect confidential virtualization, trusting only minimal DHCP information: %m");
+                return true;
+        }
+        if (r == 0)
+                return false;
+
+        log_notice("Running in a confidential virtualization environment and IMDS has not been enabled explicitly via systemd.imds=1, trusting only minimal DHCP information.");
+        return true;
+}
+
 static int setup_address_rrs(void) {
         int r;
 
@@ -2029,14 +2082,24 @@ static int cmdline_run(void) {
 
         /* Process the request when invoked via the command line (i.e. not via Varlink) */
 
-        r = imds_configured(LOG_INFO);
+        /* If systemd.imds.network= is specified explicitly, honour it even if we may not access IMDS
+         * otherwise, so that e.g. systemd.imds.network=locked blocks direct IMDS access by unprivileged
+         * processes also in confidential computing environments. Note that only explicit configuration on
+         * the kernel command line counts here, not the build-time default (-Dimds-network=): the automatic
+         * logic shall never do any IMDS setup in confidential computing environments. */
+        bool network_explicit = arg_setup_network && arg_network_mode_explicit && arg_network_mode != IMDS_NETWORK_OFF;
+        if (network_explicit) {
+                log_debug("systemd.imds.network= specified explicitly, setting up IMDS networking even if IMDS access is not permitted.");
+                r = imds_endpoint_configured(LOG_INFO);
+        } else
+                r = imds_configured(LOG_INFO);
         if (r == -EOPNOTSUPP)
                 return EXIT_NOTCONFIGURED;
         if (r < 0)
                 return r;
 
         if (arg_setup_network) {
-                r = setup_network();
+                r = setup_network(/* minimal_dhcp= */ network_explicit && want_minimal_dhcp());
                 return RET_GATHER(r, setup_address_rrs());
         }
 
@@ -3099,6 +3162,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 }
 
                 arg_network_mode = m;
+                arg_network_mode_explicit = true;
                 return 0;
         }
 

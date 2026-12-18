@@ -46,7 +46,18 @@ CHANGES WITH 264 in spe:
           line, and refuses to operate if it is set, even if activated by
           other means than the generator. Previously this option only
           controlled whether the IMDS units are pulled in automatically at
-          boot.
+          boot. If systemd.imds.network= is specified explicitly, the early
+          boot IMDS networking is still set up if IMDS is otherwise disabled
+          (i.e. via systemd.imds=0 or in confidential computing environments),
+          so that systems relying on this networking still get it, and
+          systemd.imds.network=locked can be used to block direct IMDS access
+          by unprivileged processes in any case. In confidential computing
+          environments only the DHCP and router advertisement information
+          about addressing, routing, the link itself and DNS servers
+          (addresses, gateways, routes, redirects, delegated prefixes, the MTU
+          and other link parameters, and DNS servers) is used in that case,
+          i.e. no search domains, NTP servers, hostname or time zone from the
+          untrusted host.
 
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 

@@ -31,6 +31,7 @@ COMMAND(
 static int arg_enabled = -1;  /* Whether we shall offer local IMDS APIs */
 static int arg_import = -1;   /* Whether we shall import IMDS credentials, SSH keys, … into the local system */
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
+static bool arg_network_mode_explicit = false;
 
 static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
         int r;
@@ -61,8 +62,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 ImdsNetworkMode m = imds_network_mode_from_string(value);
                 if (m < 0)
                         log_warning_errno(m, "Failed to parse systemd.imds.network= value, ignoring: %m");
-                else
+                else {
                         arg_network_mode = m;
+                        arg_network_mode_explicit = true;
+                }
         }
 
         return 0;
@@ -176,8 +179,9 @@ static int add_dmi_id_dependency(const char *dest, const char *unit) {
         int r;
 
         /* Order the IMDS service after the SMBIOS device, so that it has all properties properly
-         * initialized. If IMDS is enabled explicitly, we did not check the SMBIOS device. Do not wait for it
-         * if it does not exist, the job would only time out. */
+         * initialized. If IMDS is enabled explicitly, or we only set up the networking because
+         * systemd.imds.network= is specified explicitly, we did not check the SMBIOS device. Do not wait
+         * for it if it does not exist, the job would only time out. */
 
         if (access("/sys/devices/virtual/dmi/id", F_OK) < 0) {
                 if (errno != ENOENT)
@@ -227,6 +231,17 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
 
         assert(arg_enabled >= 0);
         if (!arg_enabled) {
+                /* If systemd.imds.network= is specified explicitly, honour it even if IMDS is otherwise
+                 * turned off, so that e.g. systemd.imds.network=locked blocks direct IMDS access by
+                 * unprivileged processes also in confidential computing environments. Note that only
+                 * explicit configuration on the kernel command line counts here, not the build-time
+                 * default (-Dimds-network=): the automatic logic shall never do any IMDS setup in
+                 * confidential computing environments. */
+                if (arg_network_mode_explicit && arg_network_mode != IMDS_NETWORK_OFF) {
+                        log_info("IMDS not enabled, but systemd.imds.network= specified explicitly, pulling in IMDS networking unit only.");
+                        return add_early_network(dest_early);
+                }
+
                 log_debug("IMDS not enabled, skipping generator.");
                 return 0;
         }
