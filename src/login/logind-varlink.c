@@ -21,6 +21,7 @@
 #include "logind-shutdown.h"
 #include "logind-user.h"
 #include "logind-varlink.h"
+#include "pidref.h"
 #include "strv.h"
 #include "terminal-util.h"
 #include "user-record.h"
@@ -777,10 +778,10 @@ static int setup_wall_message_timer(Manager *m, sd_varlink *link) {
         m->scheduled_shutdown_uid = uid;
 
         _cleanup_free_ char *tty = NULL;
-        pid_t pid = 0;
-        r = sd_varlink_get_peer_pid(link, &pid);
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        r = varlink_get_peer_pidref(link, &pidref);
         if (r >= 0)
-                (void) get_ctty(pid, /* ret_devnr= */ NULL, &tty);
+                (void) pidref_get_ctty(&pidref, /* ret_devnr= */ NULL, &tty);
 
         r = free_and_strdup_warn(&m->scheduled_shutdown_tty, tty);
         if (r < 0)

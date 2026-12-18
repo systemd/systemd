@@ -266,6 +266,7 @@ static char **arg_bind_user_groups = NULL;
 static bool arg_suppress_sync = false;
 static Set *arg_restrict_address_families = NULL;
 static bool arg_restrict_address_families_is_allowlist = false;
+static bool arg_restrict_address_families_set = false;
 static char *arg_settings_filename = NULL;
 static Architecture arg_architecture = _ARCHITECTURE_INVALID;
 static ImagePolicy *arg_image_policy = NULL;
@@ -454,7 +455,7 @@ static int parse_capability_spec(const char *spec, uint64_t *ret_mask) {
 static int parse_share_ns_env(const char *name, unsigned long ns_flag) {
         int r;
 
-        r = getenv_bool(name);
+        r = secure_getenv_bool(name);
         if (r == -ENXIO)
                 return 0;
         if (r < 0)
@@ -469,7 +470,7 @@ static int parse_mount_settings_env(void) {
         const char *e;
         int r;
 
-        r = getenv_bool("SYSTEMD_NSPAWN_TMPFS_TMP");
+        r = secure_getenv_bool("SYSTEMD_NSPAWN_TMPFS_TMP");
         if (r < 0 && r != -ENXIO)
                 return log_error_errno(r, "Failed to parse $SYSTEMD_NSPAWN_TMPFS_TMP: %m");
         if (r >= 0)
@@ -516,7 +517,7 @@ static int parse_environment(void) {
         if (!namespace_type_supported(NAMESPACE_CGROUP))
                 arg_use_cgns = false;
         else {
-                r = getenv_bool("SYSTEMD_NSPAWN_USE_CGNS");
+                r = secure_getenv_bool("SYSTEMD_NSPAWN_USE_CGNS");
                 if (r < 0) {
                         if (r != -ENXIO)
                                 return log_error_errno(r, "Failed to parse $SYSTEMD_NSPAWN_USE_CGNS: %m");
@@ -539,11 +540,7 @@ static int parse_environment(void) {
                         return log_error_errno(r, "Failed to parse provided MAC address via environment variable");
         }
 
-        r = getenv_bool("SYSTEMD_SUPPRESS_SYNC");
-        if (r >= 0)
-                arg_suppress_sync = r;
-        else if (r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_SUPPRESS_SYNC, ignoring: %m");
+        arg_suppress_sync = secure_getenv_bool_default("SYSTEMD_SUPPRESS_SYNC", arg_suppress_sync);
 
         return 0;
 }
@@ -1092,6 +1089,7 @@ static int parse_argv(int argc, char *argv[]) {
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --restrict-address-families= argument: %s", opts.arg);
 
+                        arg_restrict_address_families_set = true;
                         arg_settings_mask |= SETTING_RESTRICT_ADDRESS_FAMILIES;
                         break;
 
@@ -3739,9 +3737,12 @@ static int setup_notify_child(const void *directory) {
         };
         int r;
 
-        fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        /* Only allow the container payload to pass file descriptors to us if we ourselves are
+         * supervised by a service manager that enabled the FD store. */
+        fd = xsocket_full(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0,
+                          fdstore_detected() ? XSOCKET_ACCEPT_FD : 0);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate notification socket: %m");
+                return log_error_errno(fd, "Failed to allocate notification socket: %m");
 
         if (directory) {
                 j = path_join(directory, NSPAWN_NOTIFY_SOCKET_PATH);
@@ -3766,21 +3767,9 @@ static int setup_notify_child(const void *directory) {
         if (r < 0)
                 return log_error_errno(r, "Failed to chown " NSPAWN_NOTIFY_SOCKET_PATH ": %m");
 
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        r = socket_enable_passcred_passpidfd(fd);
         if (r < 0)
-                return log_error_errno(r, "Failed to enable SO_PASSCRED: %m");
-
-        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
-        if (r < 0)
-                log_debug_errno(r, "Failed to enable SO_PASSPIDFD, ignoring: %m");
-
-        /* Only allow the container payload to pass file descriptors to us if we ourselves are
-         * supervised by a service manager that enabled the FD store. */
-        if (!fdstore_detected()) {
-                r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
-                if (r < 0)
-                        log_debug_errno(r, "Failed to turn off SO_PASSRIGHTS, ignoring: %m");
-        }
+                return log_error_errno(r, "Failed to enable SO_PASSCRED/SO_PASSPIDFD: %m");
 
         return TAKE_FD(fd);
 }
@@ -3931,7 +3920,7 @@ static int verify_directory_os_tree(const char *root) {
         if (arg_start_mode == START_BOOT) {
                 int check_os_release;
 
-                check_os_release = getenv_bool("SYSTEMD_NSPAWN_CHECK_OS_RELEASE");
+                check_os_release = secure_getenv_bool("SYSTEMD_NSPAWN_CHECK_OS_RELEASE");
                 if (check_os_release < 0 && check_os_release != -ENXIO)
                         return log_error_errno(check_os_release, "Failed to parse $SYSTEMD_NSPAWN_CHECK_OS_RELEASE: %m");
 
@@ -4760,7 +4749,7 @@ static int nspawn_dispatch_notify_fd(sd_event_source *source, int fd, uint32_t r
         _cleanup_(pidref_done) PidRef sender_pid = PIDREF_NULL;
         _cleanup_strv_free_ char **tags = NULL;
         _cleanup_(fdset_freep) FDSet *fds = NULL;
-        r = notify_recv_with_fds_strv(fd, &tags, /* ret_ucred= */ NULL, &sender_pid, &fds);
+        r = notify_recv_with_fds_strv(fd, /* flags= */ 0, &tags, /* ret_ucred= */ NULL, &sender_pid, &fds);
         if (r == -EAGAIN)
                 return 0;
         if (r < 0)
@@ -5256,9 +5245,10 @@ static int merge_settings(Settings *settings, const char *path) {
                 arg_suppress_sync = settings->suppress_sync;
 
         if (!FLAGS_SET(arg_settings_mask, SETTING_RESTRICT_ADDRESS_FAMILIES) &&
-            (settings->restrict_address_families || settings->restrict_address_families_is_allowlist)) {
+            settings->restrict_address_families_set) {
                 set_free_and_replace(arg_restrict_address_families, settings->restrict_address_families);
                 arg_restrict_address_families_is_allowlist = settings->restrict_address_families_is_allowlist;
+                arg_restrict_address_families_set = true;
         }
 
         if (!FLAGS_SET(arg_settings_mask, SETTING_CREDENTIALS)) {
@@ -5476,11 +5466,15 @@ static int run_container(
         if (r < 0)
                 return log_error_errno(r, "Cannot initialize IPC barrier: %m");
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, fd_inner_socket_pair) < 0)
-                return log_error_errno(errno, "Failed to create inner socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                             XSOCKET_ACCEPT_FD, fd_inner_socket_pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create inner socket pair: %m");
 
-        if (socketpair(AF_UNIX, SOCK_SEQPACKET|SOCK_CLOEXEC, 0, fd_outer_socket_pair) < 0)
-                return log_error_errno(errno, "Failed to create outer socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_SEQPACKET, /* protocol= */ 0,
+                             XSOCKET_ACCEPT_FD, fd_outer_socket_pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create outer socket pair: %m");
 
         /* Child can be killed before execv(), so handle SIGCHLD in order to interrupt
          * parent's blocking calls and give it a chance to call wait() and terminate. */
@@ -6423,7 +6417,7 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 goto finish;
 
-        if (!FLAGS_SET(arg_settings_mask, SETTING_RESTRICT_ADDRESS_FAMILIES) && !arg_restrict_address_families)
+        if (!arg_restrict_address_families_set)
                 log_notice("Note: in a future version of systemd-nspawn the default set of permitted socket address"
                            " families will be restricted to AF_INET, AF_INET6, AF_UNIX, AF_NETLINK, and AF_PACKET."
                            " Use --restrict-address-families= to configure the set of permitted socket address"

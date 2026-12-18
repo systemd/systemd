@@ -236,7 +236,7 @@ static int pull_job_follow_redirect(PullJob *j, CURL *curl) {
         return pull_job_reset_and_begin(j);
 }
 
-static uint64_t pull_job_content_length_effective(PullJob *j) {
+uint64_t pull_job_content_length_effective(PullJob *j) {
         assert(j);
 
         if (j->expected_content_length != UINT64_MAX)
@@ -316,7 +316,7 @@ static int pull_job_write_uncompressed(const void *p, size_t sz, void *userdata)
                 if (!GREEDY_REALLOC(a, j->payload.iov_len + sz + 1))
                         return log_oom();
 
-                *((uint8_t*) mempcpy(a + j->payload.iov_len, p, sz)) = 0;
+                memcpy_suffix0(a + j->payload.iov_len, p, sz);
                 j->payload.iov_base = a;
                 j->payload.iov_len += sz;
         }

@@ -853,7 +853,16 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   end up in unexpected processes), but should be followed everywhere else too
   (in order to make it unproblematic to move code around). To say this clearly:
   the default should be `secure_getenv()`, the exception should be regular
-  `getenv()`.
+  `getenv()`. Exceptions are environment variables that only fine-tune the
+  presentation of terminal output, for example whether to use colors, Unicode
+  or emoji glyphs, hyperlinks or specific terminal sequences (such as
+  `$SYSTEMD_COLORS`, `$SYSTEMD_EMOJI`, `$SYSTEMD_URLIFY`, `$SYSTEMD_UTF8`,
+  `$SYSTEMD_TINT_BACKGROUND` or `$SYSTEMD_ADJUST_TERMINAL_TITLE`): these are
+  not security sensitive, and should be honoured in privileged tools too,
+  hence use `getenv()` for them. Another exception is state that one
+  component hands over to another via the environment (rather than a knob a
+  user or administrator sets), which must be honoured even if the receiving
+  process was executed in secure execution mode.
 
 ## Types
 
@@ -924,6 +933,13 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - Open files with `xopenat()` or one of the other helpers above instead of
   calling `open()`, `openat()` or `creat()` directly. This also applies to
   tests. clang-tidy reports direct calls.
+
+- Create sockets with `xsocket()` or `xsocketpair()` instead of calling
+  `socket()` or `socketpair()` directly. They set `SOCK_CLOEXEC` on their own,
+  and `AF_UNIX` sockets created by them refuse file descriptors passed via
+  `SCM_RIGHTS`. Use `xsocket_full()` or `xsocketpair_full()` with
+  `XSOCKET_ACCEPT_FD` only if the socket needs to receive file descriptors.
+  This also applies to tests. clang-tidy reports direct calls.
 
 - It's a good idea to use `O_NONBLOCK` when opening 'foreign' regular files,
   i.e.  file system objects that are supposed to be regular files whose paths

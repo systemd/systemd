@@ -443,6 +443,9 @@ pci:v0000025Ed00002B59sv0000025Esd00000108*
 pci:v0000025Ed00002B59sv0000025Esd00000119*
  ID_MODEL_FROM_DATABASE=NVMe DC SSD [Atomos Prime] (NVMe DC SSD E3.S-1T 7.5mm [D7-PS1030])
 
+pci:v0000025Ed00002B59sv0000025Esd00001025*
+ ID_MODEL_FROM_DATABASE=NVMe DC SSD [Atomos Prime] (NVMe DC SSD U.2-SFF 15mm [D7-P7510])
+
 pci:v0000025Ed00002B59sv0000108Esd000048A0*
  ID_MODEL_FROM_DATABASE=NVMe DC SSD [Atomos Prime] (NVMe DC SSD U.2-SFF 15mm 3.84TB [D7-PS1010 Custom])
 
@@ -40712,6 +40715,9 @@ pci:v000010DEd00002C39*
 pci:v000010DEd00002C3A*
  ID_MODEL_FROM_DATABASE=GB203GL [RTX PRO 4500 Blackwell Server Edition]
 
+pci:v000010DEd00002C3B*
+ ID_MODEL_FROM_DATABASE=GB203GL [GB203 980]
+
 pci:v000010DEd00002C58*
  ID_MODEL_FROM_DATABASE=GB203M / GN22-X11 [GeForce RTX 5090 Max-Q / Mobile]
 
@@ -40845,10 +40851,10 @@ pci:v000010DEd00003041*
  ID_MODEL_FROM_DATABASE=GR100 [VR NVL72 / NVL4]
 
 pci:v000010DEd0000307E*
- ID_MODEL_FROM_DATABASE=GR100
+ ID_MODEL_FROM_DATABASE=GR100 [VR NVL72 ES]
 
 pci:v000010DEd0000307F*
- ID_MODEL_FROM_DATABASE=GR100
+ ID_MODEL_FROM_DATABASE=GR100 [VR NVL TS2B]
 
 pci:v000010DEd00003080*
  ID_MODEL_FROM_DATABASE=GR102 [Reserved Dev ID A]
@@ -72770,6 +72776,12 @@ pci:v00001761d00004411sv00001761sd000033FA*
 pci:v00001761d00004411sv00001761sd000033FF*
  ID_MODEL_FROM_DATABASE=Pickering Devices with FPGA Based Bus Communication (40-220A-201-S1)
 
+pci:v00001761d00004411sv00001761sd0000340B*
+ ID_MODEL_FROM_DATABASE=Pickering Devices with FPGA Based Bus Communication (50-297A-150)
+
+pci:v00001761d00004411sv00001761sd0000340C*
+ ID_MODEL_FROM_DATABASE=Pickering Devices with FPGA Based Bus Communication (50-297A-020)
+
 pci:v00001761d00004411sv00001761sd00003714*
  ID_MODEL_FROM_DATABASE=Pickering Devices with FPGA Based Bus Communication (42-297A-050)
 
@@ -88023,13 +88035,13 @@ pci:v00001EEDd00001360*
  ID_MODEL_FROM_DATABASE=XDX151T
 
 pci:v00001EEDd000013C0*
- ID_MODEL_FROM_DATABASE=XDX160T
+ ID_MODEL_FROM_DATABASE=XDX160A/160B
 
 pci:v00001EEDd000013C0sv00000000sd00000001*
- ID_MODEL_FROM_DATABASE=XDX160T (XDX160B 8GB)
+ ID_MODEL_FROM_DATABASE=XDX160A/160B (XDX160B 8GB)
 
 pci:v00001EEDd000013C0sv00000000sd00000002*
- ID_MODEL_FROM_DATABASE=XDX160T (XDX160B 4GB)
+ ID_MODEL_FROM_DATABASE=XDX160A/160B (XDX160B 4GB)
 
 pci:v00001EEDd000013D0*
  ID_MODEL_FROM_DATABASE=XDX160S
@@ -88053,13 +88065,13 @@ pci:v00001EEDd000015A0*
  ID_MODEL_FROM_DATABASE=XDX190
 
 pci:v00001EEDd000015A3*
- ID_MODEL_FROM_DATABASE=XDX R1900
+ ID_MODEL_FROM_DATABASE=R1900/R1900E
 
 pci:v00001EEDd000015A3sv00001EEDsd00000000*
- ID_MODEL_FROM_DATABASE=XDX R1900 (R1900 16GB)
+ ID_MODEL_FROM_DATABASE=R1900/R1900E (R1900 16GB)
 
 pci:v00001EEDd000015A3sv00001EEDsd00000001*
- ID_MODEL_FROM_DATABASE=XDX R1900 (R1900E 16GB)
+ ID_MODEL_FROM_DATABASE=R1900/R1900E (R1900E 16GB)
 
 pci:v00001EEDd000015A4*
  ID_MODEL_FROM_DATABASE=XDX X1900
@@ -88086,31 +88098,31 @@ pci:v00001EEDd00002100*
  ID_MODEL_FROM_DATABASE=XDX290
 
 pci:v00001EEDd00002105*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series
+ ID_MODEL_FROM_DATABASE=R2700E
 
 pci:v00001EEDd00002105sv00001EEDsd00000012*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (R2700E 8GB)
+ ID_MODEL_FROM_DATABASE=R2700E (8GB)
 
 pci:v00001EEDd00002107*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series
+ ID_MODEL_FROM_DATABASE=R2900E/X2900S/X2900SE
 
 pci:v00001EEDd00002107sv00001EEDsd00000002*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (R2900E 8GB)
+ ID_MODEL_FROM_DATABASE=R2900E/X2900S/X2900SE (R2900E 8GB)
 
 pci:v00001EEDd00002107sv00001EEDsd00000003*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (R2900E 16GB)
+ ID_MODEL_FROM_DATABASE=R2900E/X2900S/X2900SE (R2900E 16GB)
 
 pci:v00001EEDd00002107sv00001EEDsd00000101*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (X2900S 32GB)
+ ID_MODEL_FROM_DATABASE=R2900E/X2900S/X2900SE (X2900S 32GB)
 
 pci:v00001EEDd00002107sv00001EEDsd00000102*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (X2900SE 32GB)
+ ID_MODEL_FROM_DATABASE=R2900E/X2900S/X2900SE (X2900SE 32GB)
 
 pci:v00001EEDd00002127*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series
+ ID_MODEL_FROM_DATABASE=XDX260
 
 pci:v00001EEDd00002127sv00001EEDsd00000001*
- ID_MODEL_FROM_DATABASE=XDX TianJun-3 Series (XDX260 8GB)
+ ID_MODEL_FROM_DATABASE=XDX260 (8GB)
 
 pci:v00001EF6*
  ID_VENDOR_FROM_DATABASE=GrAI Matter Labs
@@ -90219,34 +90231,34 @@ pci:v00002036d00007000sv00002036sd00007061*
  ID_MODEL_FROM_DATABASE=Netforward PolarBear Ethernet Switch ASIC (Netforward NF7061 Datacenter Ethernet Switch ASIC)
 
 pci:v00002036d00008000*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch
 
 pci:v00002036d00008000sv00002036sd00000104*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36104 PCIe Gen 6 26 port/104 lane Switch Upstream/Downstream Port)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963104AC PCIe Gen 6 26 port/104 lane Switch Upstream/Downstream Port)
 
 pci:v00002036d00008000sv00002036sd00000144*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36144 PCIe Gen 6 36 port/144 lane Switch Upstream/Downstream Port)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963144AC PCIe Gen 6 36 port/144 lane Switch Upstream/Downstream Port)
 
 pci:v00002036d00008000sv00002036sd00001000*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 PCIe Gen 6 Virtual Upstream/Downstream Port)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 PCIe Gen 6 Virtual Upstream/Downstream Port)
 
 pci:v00002036d00008000sv00002036sd00001001*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe MGR 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe MGR 1.x Endpoint)
 
 pci:v00002036d00008000sv00002036sd00001002*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe DMA 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe DMA 1.x Endpoint)
 
 pci:v00002036d00008000sv00002036sd00001003*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe NTB 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe NTB 1.x Endpoint)
 
 pci:v00002036d00008000sv00002036sd00001004*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe Placeholder 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe Placeholder 1.x Endpoint)
 
 pci:v00002036d00008000sv00002036sd00001005*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe C2PMem 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe C2PMem 1.x Endpoint)
 
 pci:v00002036d00008000sv00002036sd00001006*
- ID_MODEL_FROM_DATABASE=NP36xxx PCIe Gen 6 Switch (NP36000 Virtual PCIe Pktgen 1.x Endpoint)
+ ID_MODEL_FROM_DATABASE=NFP963xxx PCIe Gen 6 Switch (NFP963000 Virtual PCIe Pktgen 1.x Endpoint)
 
 pci:v0000203B*
  ID_VENDOR_FROM_DATABASE=XTX Markets Technologies Ltd.
@@ -101766,7 +101778,7 @@ pci:v00008086d00001900*
  ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor Host Bridge/DRAM Registers
 
 pci:v00008086d00001901*
- ID_MODEL_FROM_DATABASE=6th-10th Gen Core Processor PCIe Controller (x16)
+ ID_MODEL_FROM_DATABASE=6th-10th Gen Core Processor PCIe Root Port
 
 pci:v00008086d00001902*
  ID_MODEL_FROM_DATABASE=Skylake-S GT1 [HD Graphics 510]
@@ -101820,7 +101832,7 @@ pci:v00008086d00001904sv000017AAsd0000382A*
  ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor Host Bridge/DRAM Registers (B51-80 Laptop)
 
 pci:v00008086d00001905*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor PCIe Controller (x8)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5 / 6th/8th/9th Gen Core Processor PCIe Root Port
 
 pci:v00008086d00001906*
  ID_MODEL_FROM_DATABASE=Skylake-U GT1 [HD Graphics 510]
@@ -101832,7 +101844,7 @@ pci:v00008086d00001908*
  ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor Host Bridge/DRAM Registers
 
 pci:v00008086d00001909*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor PCIe Controller (x4)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5 / 6th/8th/9th Gen Core Processor PCIe Root Port
 
 pci:v00008086d0000190B*
  ID_MODEL_FROM_DATABASE=HD Graphics 510
@@ -101859,28 +101871,28 @@ pci:v00008086d00001910sv0000103Csd0000825B*
  ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/E3-1500 v5/6th Gen Core Processor Host Bridge/DRAM Registers (OMEN-17-w001nv)
 
 pci:v00008086d00001911*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA
 
 pci:v00008086d00001911sv00001028sd00000869*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (Vostro 3470)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (Vostro 3470)
 
 pci:v00008086d00001911sv00001028sd000009BE*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (Latitude 7410)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (Latitude 7410)
 
 pci:v00008086d00001911sv00001462sd00007994*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (H110M ECO/GAMING)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (H110M ECO/GAMING)
 
 pci:v00008086d00001911sv00001462sd00007A72*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (H270 PC MATE)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (H270 PC MATE)
 
 pci:v00008086d00001911sv000017AAsd00002247*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (ThinkPad T570)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (ThinkPad T570)
 
 pci:v00008086d00001911sv000017AAsd0000224F*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (ThinkPad X1 Carbon 5th Gen)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (ThinkPad X1 Carbon 5th Gen)
 
 pci:v00008086d00001911sv000017AAsd0000225D*
- ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6 / E3-1500 v5 / 6th/7th/8th Gen Core Processor Gaussian Mixture Model (ThinkPad T480)
+ ID_MODEL_FROM_DATABASE=Xeon E3-1200 v5/v6/E3-1500 v5 / 6th-9th Gen Core Processor GNA (ThinkPad T480)
 
 pci:v00008086d00001912*
  ID_MODEL_FROM_DATABASE=Skylake-S GT2 [HD Graphics 530]
@@ -115052,26 +115064,35 @@ pci:v00008086d00003CF5*
 pci:v00008086d00003CF6*
  ID_MODEL_FROM_DATABASE=Xeon E5/Core i7 System Address Decoder
 
+pci:v00008086d00003E0F*
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 2 Cores Host Bridge/DRAM Controller
+
 pci:v00008086d00003E10*
- ID_MODEL_FROM_DATABASE=8th Gen Core 4-core Processor Host Bridge/DRAM Registers [Coffee Lake H]
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E18*
- ID_MODEL_FROM_DATABASE=8th Gen Core 4-core Workstation Processor Host Bridge/DRAM Registers [Coffee Lake S]
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E1F*
- ID_MODEL_FROM_DATABASE=8th Gen Core 4-core Desktop Processor Host Bridge/DRAM Registers [Coffee Lake S]
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E1Fsv00001458sd00005000*
- ID_MODEL_FROM_DATABASE=8th Gen Core 4-core Desktop Processor Host Bridge/DRAM Registers [Coffee Lake S] (Z370 AORUS Gaming K3-CF)
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 4 Cores Host Bridge/DRAM Controller (Z370 AORUS Gaming K3-CF)
 
 pci:v00008086d00003E20*
- ID_MODEL_FROM_DATABASE=i9 Core / Xeon E 2200M Coffee Lake Host Bridge / DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core / Xeon E 2200M 8 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E30*
- ID_MODEL_FROM_DATABASE=8th/9th Gen Core 8-core Desktop Processor Host Bridge/DRAM Registers [Coffee Lake S]
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 8 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00003E31*
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 8 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00003E32*
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 8 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E33*
- ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor Host Bridge/DRAM Registers [Coffee Lake]
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003E34*
  ID_MODEL_FROM_DATABASE=Coffee Lake HOST and DRAM Controller
@@ -115146,25 +115167,28 @@ pci:v00008086d00003EA9*
  ID_MODEL_FROM_DATABASE=Coffee Lake-U GT2 [UHD Graphics 620]
 
 pci:v00008086d00003EC2*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003EC2sv00001028sd00000869*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers (Vostro 3470)
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller (Vostro 3470)
 
 pci:v00008086d00003EC2sv00001043sd00008694*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers (PRIME H310M-D)
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller (PRIME H310M-D)
 
 pci:v00008086d00003EC4*
- ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor Host Bridge / DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003EC6*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003ECA*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th/9th Gen Core Processor 6 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00003ECC*
+ ID_MODEL_FROM_DATABASE=8th Gen Core Processor 2 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00003ED0*
- ID_MODEL_FROM_DATABASE=8th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=8th Gen Core Processor 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00004000*
  ID_MODEL_FROM_DATABASE=5400 Chipset Memory Controller Hub
@@ -117069,142 +117093,163 @@ pci:v00008086d0000549F*
  ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package eSPI
 
 pci:v00008086d000054A0*
- ID_MODEL_FROM_DATABASE=Alder Lake-N P2SB Bridge
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package P2SB
 
 pci:v00008086d000054A1*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Power Management Controller (PMC)
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PMC
 
 pci:v00008086d000054A3*
- ID_MODEL_FROM_DATABASE=Alder Lake-N SMBus
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package SMBus
 
 pci:v00008086d000054A4*
- ID_MODEL_FROM_DATABASE=Alder Lake-N SPI (flash) Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package SPI (flash)
 
 pci:v00008086d000054A6*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Intel Trace Hub
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package Trace Hub
 
 pci:v00008086d000054A8*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Serial IO UART Host Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package UART \#0
 
 pci:v00008086d000054A9*
- ID_MODEL_FROM_DATABASE=Alder Lake-N UART Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package UART \#1
 
 pci:v00008086d000054AA*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Generic SPI (GSPI) Controller \#0
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package GSPI \#0
 
 pci:v00008086d000054AB*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Generic SPI (GSPI) Controller \#1
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package GSPI \#1
 
 pci:v00008086d000054B0*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#9
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#9
 
 pci:v00008086d000054B1*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#10
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#10
 
 pci:v00008086d000054B2*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#11
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#11
 
 pci:v00008086d000054B3*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#12
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#12
 
 pci:v00008086d000054B8*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#1
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#1
 
 pci:v00008086d000054B9*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#2
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#2
 
 pci:v00008086d000054BA*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#3
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#3
 
 pci:v00008086d000054BB*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#4
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#4
 
 pci:v00008086d000054BE*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCI Express Root Port \#7
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package PCIe Root Port \#7
 
 pci:v00008086d000054C4*
- ID_MODEL_FROM_DATABASE=Alder Lake-N eMMC Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package eMMC
 
 pci:v00008086d000054C5*
- ID_MODEL_FROM_DATABASE=Alder Lake-N I2C Controller \#4
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#4
 
 pci:v00008086d000054C6*
- ID_MODEL_FROM_DATABASE=Alder Lake-N I2C Controller \#5
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#5
 
 pci:v00008086d000054C7*
- ID_MODEL_FROM_DATABASE=Alder Lake-N UART Controller \#2
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package UART \#2
 
 pci:v00008086d000054C8*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH High Definition Audio Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054C9*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CA*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CB*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CC*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CD*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CE*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
+
+pci:v00008086d000054CF*
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package HD Audio
 
 pci:v00008086d000054D0*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Touch Host Controller \#0 (THC \#0)
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package THC \#0
 
 pci:v00008086d000054D1*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Touch Host Controller \#1 (THC \#1)
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package THC \#1
 
 pci:v00008086d000054D3*
- ID_MODEL_FROM_DATABASE=Alder Lake-N SATA AHCI Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package SATA (AHCI)
 
 pci:v00008086d000054DA*
- ID_MODEL_FROM_DATABASE=Alder Lake-N UART Controller \#3
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package UART \#3
 
 pci:v00008086d000054E0*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH HECI Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CSE HECI \#1
 
 pci:v00008086d000054E1*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH HECI Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CSE HECI \#2
 
 pci:v00008086d000054E4*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH HECI Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CSE HECI \#3
 
 pci:v00008086d000054E5*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH HECI Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CSE HECI \#4
 
 pci:v00008086d000054E8*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH I2C Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#0
 
 pci:v00008086d000054E9*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH I2C Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#1
 
 pci:v00008086d000054EA*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH I2C Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#2
 
 pci:v00008086d000054EB*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH I2C Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package I2C \#3
 
 pci:v00008086d000054ED*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH USB 3.2 Gen 2x1 (10 Gb/s) xHCI Host Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package USB (10 Gb/s) xHCI
 
 pci:v00008086d000054EE*
- ID_MODEL_FROM_DATABASE=Alder Lake-N USB 3.2 Gen 1x1 (5 Gb/s) Device Controller (xDCI)
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package USB (5 Gb/s) xDCI
 
 pci:v00008086d000054EF*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH Shared SRAM
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package Shared SRAM
 
 pci:v00008086d000054F0*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH CNVi WiFi
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CNVi Wi-Fi
 
 pci:v00008086d000054F0sv00008086sd00000244*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH CNVi WiFi (Wi-Fi 6 AX101NGW)
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CNVi Wi-Fi (Wi-Fi 6 AX101NGW)
 
 pci:v00008086d000054F1*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH CNVi WiFi
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CNVi Wi-Fi
 
 pci:v00008086d000054F2*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH CNVi WiFi
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CNVi Wi-Fi
 
 pci:v00008086d000054F3*
- ID_MODEL_FROM_DATABASE=Alder Lake-N PCH CNVi WiFi
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package CNVi Wi-Fi
 
 pci:v00008086d000054FB*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Generic SPI (GSPI) Controller \#2
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package GSPI \#2
 
 pci:v00008086d000054FC*
- ID_MODEL_FROM_DATABASE=Alder Lake-N Integrated Sensor Hub
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package ISH
 
 pci:v00008086d000054FF*
- ID_MODEL_FROM_DATABASE=Alder Lake-N UFS Controller
+ ID_MODEL_FROM_DATABASE=N-Series Processor Chipset On-Package UFS
 
 pci:v00008086d00005502*
  ID_MODEL_FROM_DATABASE=Ethernet Controller (2) I225-LMvP
@@ -117928,6 +117973,9 @@ pci:v00008086d00006E5E*
 
 pci:v00008086d00006E68*
  ID_MODEL_FROM_DATABASE=Nova Lake PCH-S CSME HECI \#1
+
+pci:v00008086d00006E6B*
+ ID_MODEL_FROM_DATABASE=Nova Lake PCH-S Keyboard and Text (KT) Redirection
 
 pci:v00008086d00006E6E*
  ID_MODEL_FROM_DATABASE=Nova Lake PCH-S USB 3.2 xHCI HC
@@ -119388,49 +119436,61 @@ pci:v00008086d00007D01*
  ID_MODEL_FROM_DATABASE=Meteor Lake-H 6p+8e cores Host Bridge/DRAM Controller
 
 pci:v00008086d00007D03*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors Dynamic Tuning Technology (DTT)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) DTT
 
 pci:v00008086d00007D06*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H Series Processors with 6 P-Cores 8 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H) 6P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D0B*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors VMD
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) VMD
 
 pci:v00008086d00007D0D*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors Platform Monitoring Technology (PMT)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) PMT
 
 pci:v00008086d00007D19*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors IPU
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) IPU
 
 pci:v00008086d00007D1A*
- ID_MODEL_FROM_DATABASE=Core Ultra 200S/200S-Plus Series Processors with 8 P-Cores 16 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200S/200S-Plus) 8P+16E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D1B*
- ID_MODEL_FROM_DATABASE=Core Ultra 200S Series Processors with 8 P-Cores 12 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200S) 8P+12E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D1C*
- ID_MODEL_FROM_DATABASE=Core Ultra 200HX/HX-Plus Series Processors with 8 P-Cores 16 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200HX/HX-Plus) 8P+16E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D1D*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors NPU
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) NPU
+
+pci:v00008086d00007D21*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Host Bridge/DRAM Controller
+
+pci:v00008086d00007D22*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Host Bridge/DRAM Controller
+
+pci:v00008086d00007D23*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Host Bridge/DRAM Controller
+
+pci:v00008086d00007D24*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Host Bridge/DRAM Controller
 
 pci:v00008086d00007D29*
- ID_MODEL_FROM_DATABASE=Core Ultra 200S-Plus Series Processors with 6 P-Cores 12 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200S-Plus) 6P+12E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D2A*
- ID_MODEL_FROM_DATABASE=Core Ultra 200S Series Processors with 6 P-Cores 8 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200S) 6P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D2D*
- ID_MODEL_FROM_DATABASE=Core Ultra 200HX/HX-Plus Series Processors with 8 P-Cores 12 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200HX/HX-Plus) 8P+12E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D2F*
- ID_MODEL_FROM_DATABASE=Core Ultra 200HX Series Processors with 6 P-Cores 8 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200HX) 6P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D30*
- ID_MODEL_FROM_DATABASE=Core Ultra 200U Series Processors with 2 P-Cores 8 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200U) 2P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D35*
- ID_MODEL_FROM_DATABASE=Core Ultra 200S Series Processors with 6 P-Cores 4 E-Cores Host Bridge
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200S) 6P+4E Host Bridge/DRAM Controller
 
 pci:v00008086d00007D40*
  ID_MODEL_FROM_DATABASE=Meteor Lake-M [Intel Graphics]
@@ -119465,32 +119525,62 @@ pci:v00008086d00007E01*
 pci:v00008086d00007E02*
  ID_MODEL_FROM_DATABASE=Meteor Lake-H eSPI Controller
 
+pci:v00008086d00007E03*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) eSPI
+
+pci:v00008086d00007E20*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) P2SB
+
+pci:v00008086d00007E21*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PMC
+
 pci:v00008086d00007E22*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P SMBus Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) SMBus
 
 pci:v00008086d00007E23*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P SPI Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) SPI (flash)
 
 pci:v00008086d00007E24*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Trace Hub
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Trace Hub
 
 pci:v00008086d00007E25*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO UART Controller \#0
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) UART \#0
 
 pci:v00008086d00007E26*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO UART Controller \#1
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) UART \#1
 
 pci:v00008086d00007E27*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO SPI Controller \#0
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) GSPI \#0
 
 pci:v00008086d00007E28*
  ID_MODEL_FROM_DATABASE=Meteor Lake-P HD Audio Controller
 
 pci:v00008086d00007E30*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO SPI Controller \#1
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) GSPI \#1
+
+pci:v00008086d00007E38*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#1
+
+pci:v00008086d00007E39*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#2
+
+pci:v00008086d00007E3A*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#3
+
+pci:v00008086d00007E3B*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#4
+
+pci:v00008086d00007E3C*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#5
+
+pci:v00008086d00007E3D*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#6
+
+pci:v00008086d00007E3E*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#7
 
 pci:v00008086d00007E3F*
- ID_MODEL_FROM_DATABASE=Meteor Lake-H/U PCIe Root Port \#8
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#8
 
 pci:v00008086d00007E40*
  ID_MODEL_FROM_DATABASE=Meteor Lake PCH CNVi WiFi
@@ -119499,97 +119589,139 @@ pci:v00008086d00007E40sv00008086sd00000094*
  ID_MODEL_FROM_DATABASE=Meteor Lake PCH CNVi WiFi (Wi-Fi 6E AX211 160MHz)
 
 pci:v00008086d00007E45*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Integrated Sensor Hub
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) ISH
 
 pci:v00008086d00007E46*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO SPI Controller \#2
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) GSPI \#2
+
+pci:v00008086d00007E48*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) THC \#0 ID1
+
+pci:v00008086d00007E49*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) THC \#0 ID2
+
+pci:v00008086d00007E4A*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) THC \#1 ID1
+
+pci:v00008086d00007E4B*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) THC \#1 ID2
 
 pci:v00008086d00007E4C*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Gaussian & Neural-Network Accelerator
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) GNA
 
 pci:v00008086d00007E4D*
- ID_MODEL_FROM_DATABASE=Meteor Lake-H/U PCIe Root Port \#9
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) PCIe Root Port \#9
 
 pci:v00008086d00007E50*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#4
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#4
 
 pci:v00008086d00007E51*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#5
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#5
 
 pci:v00008086d00007E52*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO UART Controller \#2
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) UART \#2
+
+pci:v00008086d00007E58*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#1
+
+pci:v00008086d00007E59*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#2
+
+pci:v00008086d00007E5A*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#3
+
+pci:v00008086d00007E63*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) SATA (AHCI)
+
+pci:v00008086d00007E67*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) SATA (RAID 0/1/5/10) Premium
 
 pci:v00008086d00007E70*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P CSME HECI \#1
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#1
+
+pci:v00008086d00007E71*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#2
+
+pci:v00008086d00007E72*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME IDE-R
 
 pci:v00008086d00007E73*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Keyboard and Text (KT) Redirection
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME KT-R
+
+pci:v00008086d00007E74*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#3
+
+pci:v00008086d00007E75*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) CSME HECI \#4
 
 pci:v00008086d00007E78*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#0
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#0
 
 pci:v00008086d00007E79*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#1
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#1
 
 pci:v00008086d00007E7A*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#2
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#2
 
 pci:v00008086d00007E7B*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P Serial IO I2C Controller \#3
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I2C \#3
+
+pci:v00008086d00007E7C*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) I3C
 
 pci:v00008086d00007E7D*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P USB 3.2 Gen 2x1 xHCI Host Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) USB xHCI
 
 pci:v00008086d00007E7E*
- ID_MODEL_FROM_DATABASE=Meteor Lake-P USB Device Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) USB xDCI
 
 pci:v00008086d00007E7F*
- ID_MODEL_FROM_DATABASE=Meteor Lake-H/U Shared SRAM
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series PS) Shared SRAM
 
 pci:v00008086d00007EC0*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB xHCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB xHCI
 
 pci:v00008086d00007EC1*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB xDCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB xDCI
 
 pci:v00008086d00007EC2*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors Thunderbolt DMA0
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) Thunderbolt DMA0
 
 pci:v00008086d00007EC3*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors Thunderbolt DMA1
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) Thunderbolt DMA1
 
 pci:v00008086d00007EC4*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB Type-C Subsystem PCIe Root Port \#16
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB-C PCIe Root Port \#16
 
 pci:v00008086d00007EC5*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB Type-C Subsystem PCIe Root Port \#17
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB-C PCIe Root Port \#17
 
 pci:v00008086d00007EC6*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB Type-C Subsystem PCIe Root Port \#18
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB-C PCIe Root Port \#18
 
 pci:v00008086d00007EC7*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors USB Type-C Subsystem PCIe Root Port \#19
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) USB-C PCIe Root Port \#19
 
 pci:v00008086d00007EC8*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors P2SB (IOE)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) P2SB
 
 pci:v00008086d00007EC9*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors IEH (IOE)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) IEH
 
 pci:v00008086d00007ECA*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors PCIe Root Port \#10
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) PCIe Root Port \#10
 
 pci:v00008086d00007ECB*
- ID_MODEL_FROM_DATABASE=Core Ultra 200H/200V Series Processors PCIe Root Port \#11 (PXPE)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200H/200V/PS) PCIe Root Port \#11
 
 pci:v00008086d00007ECC*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors PCIe Root Port \#12
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) PCIe Root Port \#12
 
 pci:v00008086d00007ECE*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors PMC (IOE)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) PMC
 
 pci:v00008086d00007ECF*
- ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors Shared SRAM (IOE)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 200/PS) Shared SRAM
 
 pci:v00008086d00007F03*
  ID_MODEL_FROM_DATABASE=Q870 Chipset eSPI Controller
@@ -120020,41 +120152,56 @@ pci:v00008086d00008818*
 pci:v00008086d00008819*
  ID_MODEL_FROM_DATABASE=Platform Controller Hub EG20T IEEE 1588 Hardware Assist
 
+pci:v00008086d00008A00*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Y 2 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00008A02*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor U 2 Cores Host Bridge/DRAM Controller
+
 pci:v00008086d00008A03*
  ID_MODEL_FROM_DATABASE=Processor Power and Thermal Controller
 
 pci:v00008086d00008A0D*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 NHI \#1
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt DMA \#0
+
+pci:v00008086d00008A10*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Y 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00008A11*
- ID_MODEL_FROM_DATABASE=GNA Scoring Accelerator Module
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor GNA
 
 pci:v00008086d00008A12*
- ID_MODEL_FROM_DATABASE=Ice Lake-LP Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor U 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00008A13*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 USB Controller
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor USB xHCI
 
 pci:v00008086d00008A14*
  ID_MODEL_FROM_DATABASE=Ice Lake Processor Host Bridge/DRAM Registers
 
+pci:v00008086d00008A15*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor USB xDCI
+
 pci:v00008086d00008A17*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 NHI \#0
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt DMA \#1
 
 pci:v00008086d00008A19*
- ID_MODEL_FROM_DATABASE=Image Signal Processor
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor IPU
 
 pci:v00008086d00008A1D*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 PCI Express Root Port \#0
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt PCIe Root Port \#0
 
 pci:v00008086d00008A1F*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 PCI Express Root Port \#1
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt PCIe Root Port \#1
 
 pci:v00008086d00008A21*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 PCI Express Root Port \#2
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt PCIe Root Port \#2
 
 pci:v00008086d00008A23*
- ID_MODEL_FROM_DATABASE=Ice Lake Thunderbolt 3 PCI Express Root Port \#3
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor Thunderbolt PCIe Root Port \#3
+
+pci:v00008086d00008A29*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor ITH
 
 pci:v00008086d00008A51*
  ID_MODEL_FROM_DATABASE=Iris Plus Graphics G7 (Ice Lake)
@@ -121056,7 +121203,7 @@ pci:v00008086d00009B21*
  ID_MODEL_FROM_DATABASE=Comet Lake-U GT2 [UHD Graphics 620]
 
 pci:v00008086d00009B33*
- ID_MODEL_FROM_DATABASE=Comet Lake-S 6c Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor S 10 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B41*
  ID_MODEL_FROM_DATABASE=CometLake-U GT2 [UHD Graphics]
@@ -121068,31 +121215,37 @@ pci:v00008086d00009B41sv00001028sd000009BE*
  ID_MODEL_FROM_DATABASE=CometLake-U GT2 [UHD Graphics] (Latitude 7410)
 
 pci:v00008086d00009B43*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor S 8 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B44*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor H 8 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B51*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor v1 U 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B53*
- ID_MODEL_FROM_DATABASE=Comet Lake-S 6c Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor S 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B54*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor H 6 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B61*
- ID_MODEL_FROM_DATABASE=Comet Lake-U v1 4c Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor v1 U 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B61sv00001028sd000009BE*
- ID_MODEL_FROM_DATABASE=Comet Lake-U v1 4c Host Bridge/DRAM Controller (Latitude 7410)
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor v1 U 4 Cores Host Bridge/DRAM Controller (Latitude 7410)
 
 pci:v00008086d00009B63*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor S 4 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009B64*
- ID_MODEL_FROM_DATABASE=10th Gen Core Processor Host Bridge/DRAM Registers
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor H 4 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00009B71*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor v1 U 4 Cores Host Bridge/DRAM Controller
+
+pci:v00008086d00009B73*
+ ID_MODEL_FROM_DATABASE=10th Gen Core Processor S 2 Cores Host Bridge/DRAM Controller
 
 pci:v00008086d00009BA4*
  ID_MODEL_FROM_DATABASE=Comet Lake-H GT1 [UHD Graphics 610]
@@ -122079,139 +122232,139 @@ pci:v00008086d0000A013*
  ID_MODEL_FROM_DATABASE=Atom Processor D4xx/D5xx/N4xx/N5xx CHAPS counter
 
 pci:v00008086d0000A082*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package eSPI Controller
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package eSPI
 
 pci:v00008086d0000A0A0*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Primary-to-Sideband Bridge (P2SB)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package P2SB
 
 pci:v00008086d0000A0A1*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Power Management Controller (PMC)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PMC
 
 pci:v00008086d0000A0A3*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package System Management Bus (SMBus)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package SMBus
 
 pci:v00008086d0000A0A4*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package SPI (flash) Controller
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package SPI (flash) Controller
 
 pci:v00008086d0000A0A6*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Trace Hub
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package Trace Hub
 
 pci:v00008086d0000A0A8*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package UART Controller \#0
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package UART \#0
 
 pci:v00008086d0000A0A9*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package UART Controller \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package UART \#1
 
 pci:v00008086d0000A0AA*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Generic SPI (GSPI) \#0
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package GSPI \#0
 
 pci:v00008086d0000A0AB*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Generic SPI (GSPI) \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package GSPI \#1
 
 pci:v00008086d0000A0B0*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#9
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#9
 
 pci:v00008086d0000A0B1*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#10
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#10
 
 pci:v00008086d0000A0B2*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#11
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#11
 
 pci:v00008086d0000A0B3*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#12
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#12
 
 pci:v00008086d0000A0B8*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#1
 
 pci:v00008086d0000A0B9*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#2
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#2
 
 pci:v00008086d0000A0BA*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#3
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#3
 
 pci:v00008086d0000A0BB*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#4
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#4
 
 pci:v00008086d0000A0BC*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#5
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#5
 
 pci:v00008086d0000A0BD*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#6
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#6
 
 pci:v00008086d0000A0BE*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#7
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#7
 
 pci:v00008086d0000A0BF*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package PCI Express Root Port \#8
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package PCIe Root Port \#8
 
 pci:v00008086d0000A0C5*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#4
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#4
 
 pci:v00008086d0000A0C6*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#5
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#5
 
 pci:v00008086d0000A0C7*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package UART Controller \#2
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package UART \#2
 
 pci:v00008086d0000A0C8*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package High Definition Audio (HD Audio)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package HD Audio
 
 pci:v00008086d0000A0D0*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Touch Host Controller \#0
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package THC \#0
 
 pci:v00008086d0000A0D1*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Touch Host Controller \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package THC \#1
 
 pci:v00008086d0000A0D3*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package SATA Controller (AHCI)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package SATA (AHCI)
 
 pci:v00008086d0000A0D5*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package SATA Controller (RAID 0/1/5/10) no premium
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package SATA (RAID 0/1/5/10) no premium
 
 pci:v00008086d0000A0D7*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package SATA Controller (RAID 0/1/5/10) premium
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package SATA (RAID 0/1/5/10) premium
 
 pci:v00008086d0000A0DA*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package UART Controller \#3
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package UART \#3
 
 pci:v00008086d0000A0E0*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME HECI \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME HECI \#1
 
 pci:v00008086d0000A0E1*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME HECI \#2
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME HECI \#2
 
 pci:v00008086d0000A0E2*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME IDE Redirection (IDE-R)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME IDE-R
 
 pci:v00008086d0000A0E3*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME Keyboard and Text (KT) Redirection
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME KT-R
 
 pci:v00008086d0000A0E4*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME HECI \#3
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME HECI \#3
 
 pci:v00008086d0000A0E5*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package CSME HECI \#4
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package CSME HECI \#4
 
 pci:v00008086d0000A0E8*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#0
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#0
 
 pci:v00008086d0000A0E9*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#1
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#1
 
 pci:v00008086d0000A0EA*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#2
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#2
 
 pci:v00008086d0000A0EB*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package I2C Controller \#3
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package I2C \#3
 
 pci:v00008086d0000A0ED*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package USB 3.2 Gen 2x1 (10 Gbs) xHCI Host Controller
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package USB (10 Gbs) xHCI
 
 pci:v00008086d0000A0EE*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package USB 3.2 Gen 1x1 (5 Gbs) Device Controller (xDCI)
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package USB (5 Gbs) xDCI
 
 pci:v00008086d0000A0EF*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Shared SRAM
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package Shared SRAM
 
 pci:v00008086d0000A0F0*
  ID_MODEL_FROM_DATABASE=Wi-Fi 6 AX201
@@ -122220,13 +122373,13 @@ pci:v00008086d0000A0F0sv00008086sd00000244*
  ID_MODEL_FROM_DATABASE=Wi-Fi 6 AX201 (Wi-Fi 6 AX101NGW)
 
 pci:v00008086d0000A0FB*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Generic SPI (GSPI) \#2
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package GSPI \#2
 
 pci:v00008086d0000A0FC*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Integrated Sensor Hub
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package ISH
 
 pci:v00008086d0000A0FD*
- ID_MODEL_FROM_DATABASE=500 Series Chipset Family On-Package Generic SPI (GSPI) \#3
+ ID_MODEL_FROM_DATABASE=500 Series Chipset On-Package GSPI \#3
 
 pci:v00008086d0000A102*
  ID_MODEL_FROM_DATABASE=Q170/Q150/B150/H170/H110/Z170/CM236 Chipset SATA Controller [AHCI Mode]
@@ -123579,37 +123732,76 @@ pci:v00008086d0000A620*
  ID_MODEL_FROM_DATABASE=6400/6402 Advanced Memory Buffer (AMB)
 
 pci:v00008086d0000A700*
- ID_MODEL_FROM_DATABASE=Raptor Lake-S Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 8P+16E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A702*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 8P+16E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A703*
- ID_MODEL_FROM_DATABASE=Raptor Lake-S Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor 8P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A704*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 6P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A705*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 6P+4E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A706*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P 6p+8e cores Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 2) 6P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A706sv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P 6p+8e cores Host Bridge/DRAM Controller (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 2) 6P+8E Host Bridge/DRAM Controller (Precision 3580)
 
 pci:v00008086d0000A707*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P/U 4p+8e cores Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 2) 4P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A708*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P/U 2p+8e cores Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 1/2) 2P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A709*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor 6P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A70A*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor 4P+8E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A70D*
- ID_MODEL_FROM_DATABASE=Raptor Lake PCI Express 5.0 Graphics Port (PEG010)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor PCIe Root Port
+
+pci:v00008086d0000A711*
+ ID_MODEL_FROM_DATABASE=Xeon E2400/6300 Processor 8P+0E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A712*
+ ID_MODEL_FROM_DATABASE=Xeon E2400/6300 Processor 6P+0E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A713*
+ ID_MODEL_FROM_DATABASE=Xeon E2400/6300 Processor 4P+0E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A715*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 2) 6P+4E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A716*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 2) 4P+4E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A719*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 6P+4E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A71B*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor/Core Processor (Series 1/2) 2P+4E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A71C*
+ ID_MODEL_FROM_DATABASE=13th Gen Core Processor 1P+4E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A71D*
- ID_MODEL_FROM_DATABASE=Raptor Lake Dynamic Platform and Thermal Framework Processor Participant
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor DTT
 
 pci:v00008086d0000A71Dsv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=Raptor Lake Dynamic Platform and Thermal Framework Processor Participant (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor DTT (Precision 3580)
 
 pci:v00008086d0000A71E*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 USB Controller
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor USB xHCI
 
 pci:v00008086d0000A71Esv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 USB Controller (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor USB xHCI (Precision 3580)
 
 pci:v00008086d0000A71F*
  ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 PCI Express Root Port \#1
@@ -123620,44 +123812,59 @@ pci:v00008086d0000A720*
 pci:v00008086d0000A721*
  ID_MODEL_FROM_DATABASE=Raptor Lake-P [UHD Graphics]
 
+pci:v00008086d0000A728*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 8P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A729*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 8P+12E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A72A*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor 6P+8E Host Bridge/DRAM Controller
+
+pci:v00008086d0000A72D*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor PCIe Root Port
+
 pci:v00008086d0000A72F*
  ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 PCI Express Root Port \#2
 
 pci:v00008086d0000A73E*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 NHI \#0
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Thunderbolt DMA0
 
 pci:v00008086d0000A73Esv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 NHI \#0 (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Thunderbolt DMA0 (Precision 3580)
 
 pci:v00008086d0000A740*
- ID_MODEL_FROM_DATABASE=Raptor Lake-S 8+12 - Host Bridge/DRAM Controller
+ ID_MODEL_FROM_DATABASE=14th Gen Core Processor 8P+12E Host Bridge/DRAM Controller
 
 pci:v00008086d0000A74D*
- ID_MODEL_FROM_DATABASE=Raptor Lake PCI Express 4.0 Graphics Port
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor PCIe Root Port
 
 pci:v00008086d0000A74F*
- ID_MODEL_FROM_DATABASE=GNA Scoring Accelerator module
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor GNA
 
 pci:v00008086d0000A74Fsv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=GNA Scoring Accelerator module (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor GNA (Precision 3580)
 
 pci:v00008086d0000A75D*
  ID_MODEL_FROM_DATABASE=Raptor Lake IPU
 
 pci:v00008086d0000A76D*
- ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 NHI \#1
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Thunderbolt DMA1
 
 pci:v00008086d0000A76E*
  ID_MODEL_FROM_DATABASE=Raptor Lake-P Thunderbolt 4 PCI Express Root Port \#0
 
+pci:v00008086d0000A76F*
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Trace Hub
+
 pci:v00008086d0000A77D*
- ID_MODEL_FROM_DATABASE=Raptor Lake Crashlog and Telemetry
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Crash Log and Telemetry
 
 pci:v00008086d0000A77Dsv00001028sd00000C06*
- ID_MODEL_FROM_DATABASE=Raptor Lake Crashlog and Telemetry (Precision 3580)
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor Crash Log and Telemetry (Precision 3580)
 
 pci:v00008086d0000A77F*
- ID_MODEL_FROM_DATABASE=RST Volume Management Device Controller
+ ID_MODEL_FROM_DATABASE=13th/14th Gen Core Processor VMD
 
 pci:v00008086d0000A780*
  ID_MODEL_FROM_DATABASE=Raptor Lake-S GT1 [UHD Graphics 770]
@@ -123936,25 +124143,28 @@ pci:v00008086d0000AE7F*
  ID_MODEL_FROM_DATABASE=Core Ultra 200 Series Processors Shared SRAM (SOC-S)
 
 pci:v00008086d0000B000*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-404
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) 404 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B001*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-H12Xe
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) 12Xe Host Bridge/DRAM Controller
 
 pci:v00008086d0000B002*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-H484
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) H484 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B003*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-204
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) 204 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B004*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-H444
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) H444 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B005*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PTL-H444
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) H444 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B01D*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) DTT
+
+pci:v00008086d0000B022*
+ ID_MODEL_FROM_DATABASE=Arc G3 Processor H284 Host Bridge/DRAM Controller
 
 pci:v00008086d0000B02D*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) IAA
@@ -124304,6 +124514,9 @@ pci:v00008086d0000D37E*
 pci:v00008086d0000D37F*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) Standalone xDCI Controller
 
+pci:v00008086d0000D401*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) Direct eSPI Controller
+
 pci:v00008086d0000D423*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) SPI (flash) Controller
 
@@ -124322,8 +124535,26 @@ pci:v00008086d0000D44F*
 pci:v00008086d0000D460*
  ID_MODEL_FROM_DATABASE=Nova Lake-S Thunderbolt 5 PCI Express Root Port \#2
 
+pci:v00008086d0000D461*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#1
+
 pci:v00008086d0000D462*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PSE HECI \#1
+
+pci:v00008086d0000D465*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#2
+
+pci:v00008086d0000D467*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#3
+
+pci:v00008086d0000D468*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#4
+
+pci:v00008086d0000D469*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#5
+
+pci:v00008086d0000D46A*
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) PCI Express Root Port \#6
 
 pci:v00008086d0000D470*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 4) ESE++ HECI \#1
@@ -124497,10 +124728,10 @@ pci:v00008086d0000E330*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) GSPI \#1
 
 pci:v00008086d0000E331*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Type-C Subsystem xHCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C xHCI
 
 pci:v00008086d0000E332*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Type-C Subsystem xDCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C xDCI
 
 pci:v00008086d0000E333*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Thunderbolt DMA0
@@ -124509,7 +124740,7 @@ pci:v00008086d0000E334*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Thunderbolt DMA1
 
 pci:v00008086d0000E337*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#24
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#24
 
 pci:v00008086d0000E338*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PCIe Root Port \#1
@@ -124578,10 +124809,10 @@ pci:v00008086d0000E34D*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) IEH \#1
 
 pci:v00008086d0000E34E*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#21
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#21
 
 pci:v00008086d0000E34F*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#22
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#22
 
 pci:v00008086d0000E350*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) I2C \#4
@@ -124605,7 +124836,7 @@ pci:v00008086d0000E35F*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#3
 
 pci:v00008086d0000E360*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#23
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#23
 
 pci:v00008086d0000E361*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PCIe Root Port \#9
@@ -124653,10 +124884,10 @@ pci:v00008086d0000E371*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#2 (CSE)
 
 pci:v00008086d0000E372*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME IDE Redirection (IDE-R)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME IDE-R
 
 pci:v00008086d0000E373*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME Keyboard and Text (KT) Redirection
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME KT-R
 
 pci:v00008086d0000E374*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#3 (CSE)
@@ -124683,10 +124914,10 @@ pci:v00008086d0000E37C*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) I3C \#1
 
 pci:v00008086d0000E37D*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Standalone xHCI Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB xHCI
 
 pci:v00008086d0000E37E*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Standalone USB Device Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB xDCI
 
 pci:v00008086d0000E37F*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Shared SRAM
@@ -124752,10 +124983,10 @@ pci:v00008086d0000E430*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) GSPI \#1
 
 pci:v00008086d0000E431*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Type-C Subsystem xHCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C xHCI
 
 pci:v00008086d0000E432*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Type-C Subsystem xDCI
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C xDCI
 
 pci:v00008086d0000E433*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Thunderbolt DMA0
@@ -124764,7 +124995,7 @@ pci:v00008086d0000E434*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Thunderbolt DMA1
 
 pci:v00008086d0000E437*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#24
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#24
 
 pci:v00008086d0000E438*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PCIe Root Port \#1
@@ -124833,10 +125064,10 @@ pci:v00008086d0000E44D*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) IEH \#1
 
 pci:v00008086d0000E44E*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#21
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#21
 
 pci:v00008086d0000E44F*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#22
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#22
 
 pci:v00008086d0000E450*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) I2C \#4
@@ -124860,7 +125091,7 @@ pci:v00008086d0000E45F*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#3
 
 pci:v00008086d0000E460*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB Type-C Subsystem PCIe Root Port \#23
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB-C PCIe Root Port \#23
 
 pci:v00008086d0000E461*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) PCIe Root Port \#9
@@ -124884,10 +125115,10 @@ pci:v00008086d0000E471*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#2 (CSE)
 
 pci:v00008086d0000E472*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME IDE Redirection (IDE-R)
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME IDE-R
 
 pci:v00008086d0000E473*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME Keyboard and Text (KT) Redirection
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME KT-R
 
 pci:v00008086d0000E474*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) CSME HECI \#3 (CSE)
@@ -124914,10 +125145,10 @@ pci:v00008086d0000E47C*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) I3C \#1
 
 pci:v00008086d0000E47D*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Standalone xHCI Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB xHCI
 
 pci:v00008086d0000E47E*
- ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Standalone USB Device Controller
+ ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) USB xDCI
 
 pci:v00008086d0000E47F*
  ID_MODEL_FROM_DATABASE=Core Ultra Processors (Series 3) Shared SRAM
@@ -124945,6 +125176,24 @@ pci:v00008086d0000F1AA*
 
 pci:v00008086d0000FAF0*
  ID_MODEL_FROM_DATABASE=SSD 665p Series [Neptune Harbor Refresh]
+
+pci:v00008086d0000FD00*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) 6C Host Bridge/DRAM Controller
+
+pci:v00008086d0000FD03*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) 5C Host Bridge/DRAM Controller
+
+pci:v00008086d0000FD1D*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) DTT
+
+pci:v00008086d0000FD2D*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) IAA
+
+pci:v00008086d0000FD3E*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) NPU
+
+pci:v00008086d0000FD7D*
+ ID_MODEL_FROM_DATABASE=Core Processor (Series 3) PMT
 
 pci:v00008086d0000FD80*
  ID_MODEL_FROM_DATABASE=Wildcat Lake [Intel Graphics]

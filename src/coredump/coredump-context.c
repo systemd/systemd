@@ -333,7 +333,7 @@ int coredump_context_build_iovw(CoredumpContext *context) {
                 char *buf = malloc(sz + 1);
                 if (buf) {
                         /* Add a dummy terminator to make coredump_context_parse_iovw() happy. */
-                        *mempcpy_typesafe(stpcpy(buf, "COREDUMP_PROC_AUXV="), context->auxv, context->auxv_size) = '\0';
+                        memcpy_suffix0(stpcpy(buf, "COREDUMP_PROC_AUXV="), context->auxv, context->auxv_size);
                         (void) iovw_consume(&context->iovw, buf, sz);
                 }
         }

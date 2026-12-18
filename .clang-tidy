@@ -65,6 +65,8 @@ CheckOptions:
     ^open$,xopenat(),does not set O_CLOEXEC by default;
     ^openat$,xopenat(),does not set O_CLOEXEC by default;
     ^creat$,xopenat(),is an obsolete relic that does not set O_CLOEXEC;
+    ^socket$,xsocket(),does not set SOCK_CLOEXEC or refuse fds by default;
+    ^socketpair$,xsocketpair(),does not set SOCK_CLOEXEC or refuse fds by default;
     ^dirname$,path_extract_directory(),is icky;
     ^basename$,path_extract_filename(),is icky;
     ^setmntent$,libmount_parse_fstab(),libmount parser should be used instead;

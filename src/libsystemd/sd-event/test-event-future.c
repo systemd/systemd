@@ -15,6 +15,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "signal-util.h"
+#include "socket-util.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -918,7 +919,7 @@ TEST(io_uring_future_recv) {
                 return (void) log_tests_skipped("io_uring unavailable");
 
         _cleanup_close_pair_ int sv[2] = EBADF_PAIR;
-        ASSERT_OK_ERRNO(socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, sv));
 
         IoUringRecv st = { .fd = sv[0], .got = INT32_MAX };
 

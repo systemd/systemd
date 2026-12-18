@@ -30,8 +30,7 @@ void* memdup_suffix0(const void *p, size_t l) {
         if (!ret)
                 return NULL;
 
-        ((uint8_t*) ret)[l] = 0;
-        return memcpy_safe(ret, p, l);
+        return memcpy_suffix0(ret, p, l);
 }
 
 size_t malloc_sizeof_safe(void **xp) {

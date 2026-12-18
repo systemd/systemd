@@ -303,9 +303,10 @@ ssize_t varlink_execute_directory_full(
                         continue;
                 }
 
-                _cleanup_close_ int socket_fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+                _cleanup_close_ int socket_fd = xsocket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK,
+                                                        /* protocol= */ 0);
                 if (socket_fd < 0)
-                        return log_debug_errno(errno, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
+                        return log_debug_errno(socket_fd, "Failed to allocate AF_UNIX/SOCK_STREAM socket: %m");
 
                 r = connect_unix_path(socket_fd, fd, de->d_name);
                 if (r < 0) {
@@ -421,4 +422,28 @@ int varlink_dispatch_fd(sd_varlink *link, const char *name, sd_json_variant *var
                 return json_log(variant, flags, dup_fd, "JSON field '%s' does not refer to a file descriptor passed along with the call.", strna(name));
 
         return close_and_replace(*fd, dup_fd);
+}
+
+int varlink_process_nonblocking(sd_varlink *link) {
+        int r;
+
+        assert(link);
+
+        /* Processes the connection for as long as this is possible without blocking. This is useful for
+         * method handlers that run synchronously for a long time, and want to write out notifications they
+         * enqueued while doing so, since the event loop is not dispatched until the handler returns. Unlike
+         * sd_varlink_flush() this does not block until everything is written, hence a client that doesn't
+         * read cannot stall the handler. If the client disconnected this will notice it, so that further
+         * notifications fail. If processing fails the connection is closed, since we are running inside
+         * a method handler, and the connection is not in a state then that the handler could return to. */
+
+        for (;;) {
+                r = sd_varlink_process(link);
+                if (r < 0) {
+                        (void) sd_varlink_close(link);
+                        return r;
+                }
+                if (r == 0)
+                        return 0;
+        }
 }

@@ -24,6 +24,7 @@ PassCredentials=yes
 PassSecurity=yes
 Service=systemd-journald.service
 SocketMode=0666
+AcceptFileDescriptors=no
 Symlinks=/dev/log
 Timestamping=us
 DeferTrigger=yes

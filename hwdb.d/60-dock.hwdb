@@ -1,0 +1,78 @@
+# This file is part of systemd.
+#
+# This file lists devices whose presence indicates that the system is
+# connected to a docking station.
+#
+# For USB devices, use a ':' after the product ID to match the USB
+# device itself rather than its individual interfaces.
+#
+# Allowed properties are:
+#    ID_TAG_DOCKED=0|1
+
+#########################################
+# CalDigit
+#########################################
+
+# TS3 Plus (built-in Thunderbolt 3 Audio)
+usb:v2188p6533:*
+ ID_TAG_DOCKED=1
+
+#########################################
+# Dell
+#########################################
+
+# WD19, WD19TB and WD19TBS
+usb:v413CpB06E:*Dell dock*
+ ID_TAG_DOCKED=1
+
+#########################################
+# HP
+#########################################
+
+# Thunderbolt Dock G4
+usb:v03F0p0488:*
+ ID_TAG_DOCKED=1
+
+#########################################
+# Lenovo
+#########################################
+
+# ThinkPad Pro Dock (40A1)
+usb:v17EFp1012:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Ultra Dock (40A2)
+usb:v17EFp1010:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad USB-C Dock (40A9)
+usb:v17EFp3060:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Hybrid USB-C with USB-A Dock (40AF)
+usb:v17EFpA354:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Basic, Pro and Ultra Docking Stations (40AG, 40AH, 40AJ)
+usb:v17EFp306F:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Thunderbolt 3 Dock Gen 2 / Workstation Dock (40AN)
+usb:v2109p8887:*40AN*
+ ID_TAG_DOCKED=1
+
+# ThinkPad USB-C Dock Gen 2 (40AS)
+usb:v17EFpA38F:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Thunderbolt 3 Essential Dock (40AV)
+usb:v17EFp308D:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Universal USB-C Dock (40AY)
+usb:v17EFp30A9:*
+ ID_TAG_DOCKED=1
+
+# ThinkPad Universal USB-C Smart Dock (40B2)
+usb:v17EFp30CA:*
+ ID_TAG_DOCKED=1

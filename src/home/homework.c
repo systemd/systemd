@@ -1656,6 +1656,8 @@ static int home_update(UserRecord *h, Hashmap *blobs, UserRecord **ret) {
         assert(h);
         assert(ret);
 
+        /* This is state passed to us by homed rather than a debugging knob, hence use getenv() rather than
+         * secure_getenv() here. */
         offline = getenv_bool("SYSTEMD_HOMEWORK_UPDATE_OFFLINE") > 0;
 
         if (!offline) {
@@ -1905,7 +1907,7 @@ static int user_session_freezer_new(uid_t uid, UnitFreezer **ret) {
         assert(uid_is_valid(uid));
         assert(ret);
 
-        r = getenv_bool("SYSTEMD_HOME_LOCK_FREEZE_SESSION");
+        r = secure_getenv_bool("SYSTEMD_HOME_LOCK_FREEZE_SESSION");
         if (r < 0 && r != -ENXIO)
                 log_warning_errno(r, "Cannot parse value of $SYSTEMD_HOME_LOCK_FREEZE_SESSION, ignoring: %m");
         else if (r == 0) {

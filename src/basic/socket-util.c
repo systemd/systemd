@@ -1108,23 +1108,16 @@ ssize_t next_datagram_size_fd(int fd) {
          * the wrong size. */
 
         l = recv(fd, NULL, 0, MSG_PEEK|MSG_TRUNC);
-        if (l < 0) {
-                if (IN_SET(errno, EOPNOTSUPP, EFAULT))
-                        goto fallback;
-
+        if (l < 0)
                 return -errno;
-        }
-        if (l == 0)
-                goto fallback;
+        if (l > 0)
+                return l;
 
-        return l;
+        /* Some sockets do not report the real size with MSG_TRUNC, and return 0 instead, e.g. stream sockets
+         * (AF_UNIX/SOCK_STREAM, TCP), as well as ICMP ping sockets. Let's fall back to FIONREAD for them.
+         * For a zero-length datagram FIONREAD returns 0 too. */
 
-fallback:
         k = 0;
-
-        /* Some sockets (AF_PACKET) do not support null-sized recv() with MSG_TRUNC set, let's fall back to FIONREAD
-         * for them. Checksums don't matter for raw sockets anyway, hence this should be fine. */
-
         if (ioctl(fd, FIONREAD, &k) < 0)
                 return -errno;
 
@@ -1313,6 +1306,78 @@ size_t sockaddr_len(const union sockaddr_union *sa) {
         }
 }
 
+static int socket_refuse_fds(int fd) {
+        int r;
+
+        /* Refusing fds is only hardening. Hence, ignore failures when the kernel does not support
+         * SO_PASSRIGHTS (supported since kernel v6.16), or when an LSM or a cgroup BPF program denies
+         * setting it. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, /* value= */ false);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r) || ERRNO_IS_NEG_PRIVILEGE(r))
+                return 0;
+
+        return r;
+}
+
+/* NOLINTBEGIN(bugprone-unsafe-functions) */
+int xsocket_full(int family, int type, int protocol, XSocketFlags flags) {
+        _cleanup_close_ int fd = -EBADF;
+        int r;
+
+        /* Like socket(), but always sets SOCK_CLOEXEC. For AF_UNIX sockets, unless XSOCKET_ACCEPT_FD is
+         * set, the kernel refuses to queue file descriptors passed via SCM_RIGHTS to the socket, as closing
+         * them might block indefinitely. Accepted sockets inherit this from a listening socket. On older
+         * kernels without SO_PASSRIGHTS, the socket accepts file descriptors. For other families, flags are
+         * ignored. */
+
+        assert(IN_SET(flags & XSOCKET_ACCEPT_FD, 0, XSOCKET_ACCEPT_FD));
+
+        fd = socket(family, type|SOCK_CLOEXEC, protocol);
+        if (fd < 0)
+                return -errno;
+
+        if (family == AF_UNIX && !FLAGS_SET(flags, XSOCKET_ACCEPT_FD)) {
+                r = socket_refuse_fds(fd);
+                if (r < 0)
+                        return r;
+        }
+
+        return TAKE_FD(fd);
+}
+
+int xsocketpair_full(int family, int type, int protocol, XSocketFlags flags, int ret[static 2]) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        int r;
+
+        assert(ret);
+
+        /* Same as xsocket_full(), but for a pair of connected sockets. XSOCKET_ACCEPT_FD0 and
+         * XSOCKET_ACCEPT_FD1 apply to ret[0] and ret[1], respectively. */
+
+        if (socketpair(family, type|SOCK_CLOEXEC, protocol, pair) < 0)
+                return -errno;
+
+        if (family == AF_UNIX) {
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD0)) {
+                        r = socket_refuse_fds(pair[0]);
+                        if (r < 0)
+                                return r;
+                }
+
+                if (!FLAGS_SET(flags, XSOCKET_ACCEPT_FD1)) {
+                        r = socket_refuse_fds(pair[1]);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        ret[0] = TAKE_FD(pair[0]);
+        ret[1] = TAKE_FD(pair[1]);
+        return 0;
+}
+/* NOLINTEND(bugprone-unsafe-functions) */
+
 int socket_ioctl_fd(void) {
         int fd;
 
@@ -1321,11 +1386,9 @@ int socket_ioctl_fd(void) {
          * available (for example, because it is made unavailable via SECCOMP or such), we'll fall back to the more
          * generic AF_NETLINK. */
 
-        fd = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+        fd = xsocket(AF_INET, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC, NETLINK_GENERIC);
-        if (fd < 0)
-                return -errno;
+                return xsocket(AF_NETLINK, SOCK_RAW, NETLINK_GENERIC);
 
         return fd;
 }
@@ -1612,6 +1675,30 @@ int socket_set_recvpktinfo(int fd, int af, bool b) {
         default:
                 return -EAFNOSUPPORT;
         }
+}
+
+int socket_enable_passcred_passpidfd(int fd) {
+        int r;
+
+        assert(fd >= 0);
+
+        /* Enables both SO_PASSCRED and SO_PASSPIDFD on the specified socket. SO_PASSPIDFD is only supported
+         * since kernel v6.5, hence if it is not available we return 0 instead of failing. Returns > 0 if
+         * both options could be enabled. */
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSCRED, /* value= */ true);
+        if (r < 0)
+                return r;
+
+        r = setsockopt_int(fd, SOL_SOCKET, SO_PASSPIDFD, /* value= */ true);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(r)) {
+                log_debug_errno(r, "SO_PASSPIDFD not supported, not passing pidfds along with credentials: %m");
+                return 0;
+        }
+        if (r < 0)
+                return r;
+
+        return 1;
 }
 
 int socket_set_unicast_if(int fd, int af, int ifi) {
@@ -2008,6 +2095,96 @@ void cmsg_close_all(struct msghdr *mh) {
         }
 }
 
+int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref, struct ucred *ret_ucred) {
+        assert(mh);
+
+        /* Combines the SCM_CREDENTIALS and SCM_PIDFD control messages of a received message into a
+         * PidRef. SCM_CREDENTIALS is required, SCM_PIDFD is optional (it requires SO_PASSPIDFD, which is
+         * supported since kernel v6.5 only). Since the kernel generates both for the same sender we can
+         * combine them without further validation.
+         *
+         * IMPORTANT: on failure the message is left entirely untouched, i.e. the caller remains
+         * responsible for closing any pidfd in it (e.g. via cmsg_close_all()). Only on success the pidfd
+         * is taken out of the message (and replaced by -EBADF there): it is then either returned as part
+         * of the PidRef or closed. This means a later cmsg_close_all() won't touch it anymore.
+         *
+         * If a PidRef is requested and the kernel attached an SCM_PIDFD control message carrying an error
+         * instead of a pidfd (which happens if it could not allocate a pidfd for the sender, e.g. because it
+         * died already, or because we ran out of fds), we fail with that error, instead of silently
+         * falling back to a PID-only PidRef, which might refer to a recycled PID. If
+         * CMSG_PIDREF_ALLOW_PID_ONLY is specified, a PID-only PidRef is returned nonetheless: this is
+         * useful for callers that only use it to match the sender against PIDs they track (and need to do
+         * so even if the sender has been reaped already, or if no pidfd could be allocated for other
+         * reasons).
+         *
+         * Note that only kernels before v6.17 report a reaped sender via an error in SCM_PIDFD. Since v6.17
+         * the kernel passes a stale pidfd in that case, hence -ESRCH is never returned for this case on
+         * newer kernels, and a pidfd-backed PidRef referring to the reaped sender is returned instead.
+         *
+         * Returns > 0 if the PidRef is backed by a pidfd, 0 if it is not (because the kernel does not
+         * support SO_PASSPIDFD, because no PidRef was requested, or because no pidfd could be allocated
+         * and CMSG_PIDREF_ALLOW_PID_ONLY is set), -ENODATA if no valid credentials are attached to the
+         * message, -ESRCH if a PidRef was requested, the sender has been reaped already, the kernel is
+         * older than v6.17 and CMSG_PIDREF_ALLOW_PID_ONLY is not set, and any other error passed in
+         * SCM_PIDFD if a PidRef was requested, no pidfd could be allocated for the sender and
+         * CMSG_PIDREF_ALLOW_PID_ONLY is not set. */
+
+        const struct ucred *ucred = NULL;
+        int *pidfd = NULL;
+
+        struct cmsghdr *cmsg;
+        CMSG_FOREACH(cmsg, mh) {
+                if (cmsg->cmsg_level != SOL_SOCKET)
+                        continue;
+
+                if (cmsg->cmsg_type == SCM_PIDFD && cmsg->cmsg_len == CMSG_LEN(sizeof(int))) {
+                        assert(!pidfd);
+                        pidfd = CMSG_TYPED_DATA(cmsg, int);
+
+                } else if (cmsg->cmsg_type == SCM_CREDENTIALS && cmsg->cmsg_len == CMSG_LEN(sizeof(struct ucred))) {
+                        assert(!ucred);
+                        ucred = CMSG_TYPED_DATA(cmsg, struct ucred);
+                }
+        }
+
+        if (!ucred || !pid_is_valid(ucred->pid))
+                return -ENODATA;
+
+        /* The kernel passes a negative errno in SCM_PIDFD if it couldn't allocate a pidfd. Note that we
+         * replace the fd by -EBADF ourselves below once we took it, which the kernel never passes, hence
+         * treat that as "no pidfd". */
+        if (ret_pidref && pidfd && *pidfd < 0 && *pidfd != -EBADF) {
+                /* Kernels before v6.16 report a sender that has been reaped already with -EINVAL, later
+                 * ones with -ESRCH (v6.16) or not at all (v6.17+ pass a stale pidfd). Normalize to -ESRCH,
+                 * so that callers can recognize this case. */
+                if (!FLAGS_SET(flags, CMSG_PIDREF_ALLOW_PID_ONLY))
+                        return *pidfd == -EINVAL ? -ESRCH : *pidfd;
+
+                /* No pidfd could be allocated for the sender (most likely because it has been reaped
+                 * already), but the caller is fine with a PID-only PidRef, which we'll return below. */
+        }
+
+        /* From here on we cannot fail anymore, hence it's now safe to modify the message */
+
+        bool have_pidfd = pidfd && *pidfd >= 0;
+
+        if (ret_pidref) {
+                if (have_pidfd)
+                        *ret_pidref = (PidRef) {
+                                .pid = ucred->pid,
+                                .fd = TAKE_FD(*pidfd),
+                        };
+                else
+                        *ret_pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
+        } else if (have_pidfd)
+                *pidfd = safe_close(*pidfd);
+
+        if (ret_ucred)
+                *ret_ucred = *ucred;
+
+        return ret_pidref && have_pidfd;
+}
+
 int tos_to_priority(uint8_t tos) {
         /* Map the IP Precedence (top 3 bits of the TOS field) to Linux internal packet priorities
          * (TC_PRIO_*). This exactly mirrors the standard Linux kernel IP precedence-to-priority mapping
@@ -2043,9 +2220,9 @@ int socket_xattr_supported(void) {
         if (cached >= 0)
                 return cached;
 
-        _cleanup_close_ int fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, /* protocol= */ 0);
+        _cleanup_close_ int fd = xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         /* Old kernels return EPERM. But let's also check for more appropriate error codes, to be friendly to
          * seccomp policies */

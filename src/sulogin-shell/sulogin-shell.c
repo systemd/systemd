@@ -115,7 +115,7 @@ static int run(int argc, char *argv[]) {
 
         print_mode(strempty(args[0]));
 
-        if (getenv_bool("SYSTEMD_SULOGIN_FORCE") > 0)
+        if (secure_getenv_bool("SYSTEMD_SULOGIN_FORCE") > 0)
                 force = true;
 
         if (!force) {

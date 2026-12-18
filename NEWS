@@ -1,6 +1,54 @@
 systemd System and Service Manager
 
-CHANGES WITH 263 in spe:
+CHANGES WITH 264 in spe:
+
+        Announcements of Future Feature Removals and Incompatible Changes:
+
+        Feature Removals and Incompatible Changes:
+
+        * sd-varlink clients now refuse file descriptors on the AF_UNIX
+          sockets they create, until receiving file descriptors is enabled via
+          sd_varlink_set_allow_fd_passing_input(). This uses SO_PASSRIGHTS and
+          hence requires kernel ≥ v6.16. A server that sends file descriptors
+          to a client that did not enable this now fails to send the reply
+          with EPERM. Previously, the client received the reply and the file
+          descriptors were dropped. This prevents clients from receiving file
+          descriptors they did not ask for.
+
+        Changes in systemd-boot, systemd-stub, bootctl and ukify:
+
+        * UKI profiles gained CONDITION_COCO=, which complements
+          CONDITION_TPM=, CONDITION_SECUREBOOT= and CONDITION_NETBOOT=. It
+          controls whether systemd-boot shows a profile in the menu depending
+          on whether the system is a confidential computing VM. For example,
+          CONDITION_COCO=no hides a profile in confidential VMs.
+
+        Changes in systemd-sysupdate:
+
+        * A new Update() Varlink method allows triggering updates, similar to
+          the "update" and "acquire" commands. If invoked with the 'more'
+          flag, progress is reported, including the download progress of
+          the individual transfers. Both Update() and CheckNew() operate on
+          the host and all of its components if no target is specified, like
+          --component-all, which "check-new" now supports, too.
+          When invoked interactively, systemd-sysupdate now shows a progress
+          bar per transfer, including the bytes downloaded, an estimate of the
+          time left and the transfer rate. The progress notifications of
+          Update() include the time elapsed, the estimated total time, the
+          bytes done and total, and the transfer rate of each transfer. All of
+          these are provided by systemd-import, systemd-pull and
+          systemd-export via the new X_IMPORT_TIME_ELAPSED_USEC=,
+          X_IMPORT_TIME_TOTAL_USEC=, X_IMPORT_DONE_BYTES=,
+          X_IMPORT_TOTAL_BYTES= and X_IMPORT_BYTES_PER_SEC= sd_notify()
+          fields, which also show the time left and the transfer rate next to
+          their own progress bars. Concurrent updates of the same component
+          are now serialized.
+          sysupdated reports a target without (enabled) transfer
+          definitions via the new org.freedesktop.sysupdate1.NoTransfers
+          D-Bus error.
+
+
+CHANGES WITH 263:
 
         Announcements of Future Feature Removals and Incompatible Changes:
 
@@ -1293,12 +1341,13 @@ CHANGES WITH 263 in spe:
 
         Contributions from: 9Lukas5, Achill Gilgenast, Adrian Reber,
         Adrian Vovk, Alberto Planas, Alexandru N. Onea, Alexey Stupnikov,
-        Alonso Matos, Alvaro Leiva Geisse, Amogh Gurudatta, Andre Vehreschild,
-        Andrew Halaney, Ankit Paudel, Anton Skorup, Anton Tiurin,
-        Antonio Alvarez Feijoo, Antonio Álvarez Feijoo, Ard Biesheuvel,
-        Armaan Sandhu, AryanTikam, Avi Weiss, Axel Rasmussen, Ayoub Zaki,
-        Bertrand Jacquin, Birk Skyum, BlackCube, Brahmajit Das, Chris Coulson,
-        Chris Down, Christian Brauner, Christian Glombek, Christian Hesse,
+        Alonso Matos, Alvaro Leiva Geisse, Amogh Gurudatta, Américo Monteiro,
+        Andre Vehreschild, Andrew Halaney, Ankit Paudel, Anton Skorup,
+        Anton Tiurin, Antonio Alvarez Feijoo, Antonio Álvarez Feijoo,
+        Ard Biesheuvel, Armaan Sandhu, Artyom Gavrilov, AryanTikam, Avi Weiss,
+        Axel Rasmussen, Ayoub Zaki, Bertrand Jacquin, Birk Skyum, BlackCube,
+        Brahmajit Das, Brian Yeh, Chris Coulson, Chris Down, Christian Brauner,
+        Christian Glombek, Christian Hesse, Christoph Müllner,
         Christopher Head, Claude Opus 5, Daan De Meyer, Daniel Monteiro,
         Daniel Nylander, Daniel Rodríguez Fernández, Daniel Rusek,
         Daniel Sedlak, Daniel Tang, David Härdeman, David Strauss,
@@ -1314,37 +1363,40 @@ CHANGES WITH 263 in spe:
         Jack Boykin, Jack Rosenberg, Jake Freeland, Jakub Znamenáček, Jan Leon,
         Jared Wuerzburger, Jean Capiez, Jelle van der Waa, Jeremy Linton,
         Jiajun Leng, Jian Wen, Johannes Süllner, Jonas Burgdorf,
-        Jonathan Davies, Jonghyun An, Josh Hoffer, Julian Sparber,
-        Jörg Behrmann, Kai Lüke, Kamil Monicz, Kamil Paral, Kanishk,
-        Kurt McKee, Lars Sjöstrom, Lennart Poettering, Letgamer,
+        Jonathan Davies, Jonghyun An, Joseph Marrero Corchado, Josh Hoffer,
+        Julian Sparber, Jörg Behrmann, Kai Lüke, Kamil Monicz, Kamil Paral,
+        Kanishk, Kurt McKee, Lars Sjöstrom, Lennart Poettering, Letgamer,
         LevitatingBusinessMan (Rein Fernhout), Lil Clanky, Luca Boccassi,
         Luca Weiss, MaTTwoah, Maciej Lech, Maciej Szeptuch, Mahdi Shariat,
-        Manuel, Marija Grineviciute, Mario Limonciello,
-        Mario Limonciello (AMD), Markus Göllnitz, Martin Pitt, Massii Aqvayli,
-        Matt Porter, Matthias Klumpp, Max Chernoff, Michael Vogt, Mohamed Fall,
-        Mohit Mishra, MshBidb, Muhammed Sariyildiz, Nandakumar Raghavan,
-        Nayyar, Nick, Nick Rosbrook, Nico Brailovsky, Niklas Hambüchen,
-        Nikolaus Rath, Noa, Nolan Woods, Parth Gorde, Pat Riehecky, Paul Meyer,
-        Philip Withnall, Prachi Jha, Priit Jõerüüt, Pétur Ingi Egilsson,
-        R1chtr, Raito Bezarius, Reilly Brogan, Rhett Griggs, Ricardo Branco,
-        Ricardo Ribalda, Ricardo Salveti, Rihards Prieditis, Rime,
-        Robert Beckett, Rodrigo Campos, Roman Perehonchuk, Roy-Magne Mo,
+        Manuel, Manuel Rüger, Marek Adamski, Marija Grineviciute,
+        Mario Limonciello, Mario Limonciello (AMD), Markus Göllnitz,
+        Martin Pitt, Massii Aqvayli, Matt Porter, Matthias Klumpp,
+        Max Chernoff, Michael Vogt, Michal Sekletár, Mikhail Nogin,
+        Mohamed Fall, Mohit Mishra, MshBidb, Muhammed Sariyildiz,
+        Nandakumar Raghavan, Nayyar, Nick, Nick Rosbrook, Nico Brailovsky,
+        Niklas Hambüchen, Nikolaus Rath, Noa, Nolan Woods, Oğuz Ersen,
+        Parth Gorde, Pat Riehecky, Paul Meyer, Philip Walsh, Philip Withnall,
+        Prachi Jha, Priit Jõerüüt, Pétur Ingi Egilsson, R1chtr, Raito Bezarius,
+        Reilly Brogan, Renaud Métrich, René Fritz, Rhett Griggs,
+        Ricardo Branco, Ricardo Ribalda, Ricardo Salveti, Rihards Prieditis,
+        Rime, Robert Beckett, Rodrigo Campos, Roman Perehonchuk, Roy-Magne Mo,
         Savinien SBA. Barbotaud, Sebastian Wick, SecretLUL, Semyon,
         Sergey Tiraspolsky, Shan Rizvi, Shihao Ren, Simon Pilkington,
         Simon de Vlieger, SimonBits, Siteshwar Vashisht, Skye Soss,
-        Stephan Lipp, Taha Yerdelen, Tarek Abu-Hariri, Thorsten Kukuk,
-        Timo Rothenpieler, Tobias Hunger, Tobias Klauser, Tom Langwaldt,
-        Tomáš Hnyk, Totoro, Valentin David, Valentin Lefebvre, WavJaby,
-        Wei-Lun Li, Wejdene Smida, WilliButz, Xinyu Yu, Yu Watanabe,
-        Zbigniew Jędrzejewski-Szmek, abdurrafay3, alegru, b84330808, bilkoua,
-        cksrb63, dongshengyuan, flixman, flo-at-work, hsu zangmen, iacopo,
-        jabla, khromenokroman, leafcompost, lucia-huang7, miffe, mscherer,
-        naly zzwd, nikhilnrr, nikstur, noxiouz, ooonea, r-vdp, rashidmya,
-        ravindu644, rudy-07, smalltownswot, theogeff, ujo4eva, umutcagand,
-        venkatchalla06, vidir-semaphor, whoiskamchatka, xinlongchen, zaidoon,
-        zouge666
+        Stephan Lipp, Taha Yerdelen, Tarek Abu-Hariri, Temuri Doghonadze,
+        Thorsten Kukuk, Timo Rothenpieler, Tobias Hunger, Tobias Klauser,
+        Tom Langwaldt, Tomáš Hnyk, Totoro, Valentin David, Valentin Lefebvre,
+        Victor Zacarias, Viktor Ostashevskyi, WavJaby, Wei-Lun Li,
+        Wejdene Smida, WilliButz, Xinyu Yu, Yu Watanabe,
+        Zbigniew Jędrzejewski-Szmek, abdurrafay3, alegru, anal-lover,
+        b84330808, bilkoua, cksrb63, dongshengyuan, flixman, flo-at-work,
+        hsu zangmen, iacopo, jabla, kaapyth0n, khromenokroman, leafcompost,
+        lucia-huang7, miffe, mscherer, naly zzwd, nikhilnrr, nikstur, noxiouz,
+        ooonea, r-vdp, rashidmya, ravindu644, rudy-07, smalltownswot, theogeff,
+        tsukasagenesis, ujo4eva, umutcagand, venkatchalla06, vidir-semaphor,
+        whoiskamchatka, xinlongchen, zaidoon, zouge666, 김인수
 
-        — Edinburgh, 2026/12/11
+        — Edinburgh, 2026/12/17
 
 CHANGES WITH 262:
 

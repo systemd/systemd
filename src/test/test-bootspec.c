@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "alloc-util.h"
 #include "bootspec.h"
+#include "fd-util.h"
 #include "fileio.h"
+#include "iovec-util.h"
+#include "log.h"
 #include "path-util.h"
+#include "pe-test-util.h"
 #include "rm-rf.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -204,6 +213,151 @@ TEST_RET(bootspec_boot_config_find_entry) {
         entry = boot_config_find_entry(&config, "A-10.CONF");
         ASSERT_NOT_NULL(entry);
         ASSERT_STREQ(entry->id, "a-10.conf");
+
+        return 0;
+}
+
+static unsigned count_substring(const char *haystack, const char *needle) {
+        unsigned n = 0;
+
+        for (const char *q = haystack; (q = strstr(q, needle)); q += strlen(needle))
+                n++;
+
+        return n;
+}
+
+static void write_test_uki(const char *path) {
+        static const struct {
+                const char *name;
+                const char *data;
+        } uki_sections[] = {
+                { ".linux",   "kernel" },
+                { ".osrel",   "NAME=TestOS\nID=testos\nVERSION_ID=1\n" },
+                { ".profile", "ID=main\nTITLE=Main\n" },
+                { ".profile", "ID=alt\nTITLE=Alt\n" },
+        };
+
+        size_t offset = PE_TEST_SECTION_TABLE_OFFSET + ELEMENTSOF(uki_sections) * sizeof(IMAGE_SECTION_HEADER);
+        size_t total_size = offset;
+        FOREACH_ELEMENT(sec, uki_sections)
+                total_size += strlen(sec->data);
+
+        _cleanup_free_ uint8_t *buf = ASSERT_NOT_NULL(new0(uint8_t, total_size));
+#ifdef _IMAGE_FILE_MACHINE_NATIVE
+        PeHeader *h = pe_test_init_headers(buf, total_size, ELEMENTSOF(uki_sections));
+        h->pe.Machine = htole16(_IMAGE_FILE_MACHINE_NATIVE);
+#else
+        pe_test_init_headers(buf, total_size, ELEMENTSOF(uki_sections));
+#endif
+
+        IMAGE_SECTION_HEADER *sh = (IMAGE_SECTION_HEADER*) (buf + PE_TEST_SECTION_TABLE_OFFSET);
+        for (size_t i = 0; i < ELEMENTSOF(uki_sections); i++) {
+                size_t nlen = strlen(uki_sections[i].name);
+                size_t dlen = strlen(uki_sections[i].data);
+
+                ASSERT_LE(nlen, sizeof(sh[i].Name));
+                memcpy(sh[i].Name, uki_sections[i].name, nlen);
+                sh[i].VirtualSize = htole32((uint32_t) dlen);
+                sh[i].SizeOfRawData = htole32((uint32_t) dlen);
+                sh[i].PointerToRawData = htole32((uint32_t) offset);
+
+                memcpy(buf + offset, uki_sections[i].data, dlen);
+                offset += dlen;
+        }
+
+        ASSERT_OK(write_data_file_atomic_at(
+                        AT_FDCWD, path, &IOVEC_MAKE(buf, total_size), WRITE_DATA_FILE_MKDIR_0755));
+}
+
+TEST_RET(bootspec_uki) {
+        _cleanup_(rm_rf_physical_and_freep) char *d = NULL;
+        _cleanup_(boot_config_free) BootConfig config = BOOT_CONFIG_NULL;
+        _cleanup_free_ char *p = NULL, *log_buf = NULL;
+        _cleanup_close_ int log_fd = -EBADF, saved_stderr = -EBADF;
+        _cleanup_fclose_ FILE *f = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/bootspec-testXXXXXX", &d));
+
+        /* 0-byte file: fails in pe_load_headers() */
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/empty.efi"));
+        ASSERT_OK(write_string_file(
+                        p, "",
+                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755|WRITE_STRING_FILE_AVOID_NEWLINE));
+        p = mfree(p);
+
+        /* Valid PE header claiming 1 section, truncated before the section table: fails in pe_load_sections() */
+        uint8_t truncated_buf[PE_TEST_SECTION_TABLE_OFFSET + sizeof(IMAGE_SECTION_HEADER)] = {};
+        pe_test_init_headers(truncated_buf, sizeof(truncated_buf), /* n_sections= */ 1);
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/truncated.efi"));
+        ASSERT_OK(write_data_file_atomic_at(
+                        AT_FDCWD, p, &IOVEC_MAKE(truncated_buf, PE_TEST_SECTION_TABLE_OFFSET),
+                        WRITE_DATA_FILE_MKDIR_0755));
+        p = mfree(p);
+
+        /* Valid header-only PE without UKI sections: fails pe_is_uki() */
+        uint8_t non_uki_buf[PE_TEST_SECTION_TABLE_OFFSET] = {};
+        pe_test_init_headers(non_uki_buf, sizeof(non_uki_buf), /* n_sections= */ 0);
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/non-uki.efi"));
+        ASSERT_OK(write_data_file_atomic_at(
+                        AT_FDCWD, p, &IOVEC_MAKE(non_uki_buf, sizeof(non_uki_buf)),
+                        WRITE_DATA_FILE_MKDIR_0755));
+        p = mfree(p);
+
+        /* Valid native multi-profile UKI with @0 and @1 */
+        p = ASSERT_NOT_NULL(path_join(d, "/EFI/Linux/valid.efi"));
+        write_test_uki(p);
+        p = mfree(p);
+
+        p = ASSERT_NOT_NULL(path_join(d, "/loader/entries/a.conf"));
+        ASSERT_OK(write_string_file(
+                        p, "title A\nversion 1\n",
+                        WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MKDIR_0755));
+
+        log_fd = ASSERT_OK(open_tmpfile_unlinkable(/* directory= */ NULL, O_RDWR|O_CLOEXEC));
+        saved_stderr = ASSERT_OK_ERRNO(fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
+        LogTarget saved_target = log_get_target();
+
+        ASSERT_OK_ERRNO(dup2(log_fd, STDERR_FILENO));
+        log_set_target_and_open(LOG_TARGET_CONSOLE);
+
+        int r = boot_config_load(&config, d, /* xbootldr_path= */ NULL);
+
+        ASSERT_OK_ERRNO(dup2(saved_stderr, STDERR_FILENO));
+        log_set_target_and_open(saved_target);
+
+        ASSERT_OK(r);
+
+        BootEntry *entry = boot_config_find_entry(&config, "a.conf");
+        ASSERT_NOT_NULL(entry);
+        ASSERT_STREQ(entry->id, "a.conf");
+
+#ifdef _IMAGE_FILE_MACHINE_NATIVE
+        ASSERT_EQ(config.n_entries, 3U);
+
+        entry = boot_config_find_entry(&config, "valid.efi@main");
+        ASSERT_NOT_NULL(entry);
+        ASSERT_EQ(entry->type, BOOT_ENTRY_TYPE2);
+        ASSERT_EQ(entry->profile, 0U);
+        ASSERT_STREQ(entry->title, "TestOS (Main)");
+
+        entry = boot_config_find_entry(&config, "valid.efi@alt");
+        ASSERT_NOT_NULL(entry);
+        ASSERT_EQ(entry->type, BOOT_ENTRY_TYPE2);
+        ASSERT_EQ(entry->profile, 1U);
+        ASSERT_STREQ(entry->title, "TestOS (Alt)");
+#else
+        ASSERT_EQ(config.n_entries, 1U);
+#endif
+
+        ASSERT_OK_ERRNO(lseek(log_fd, 0, SEEK_SET));
+        ASSERT_OK(take_fdopen_unlocked(&log_fd, "r", &f));
+        ASSERT_OK(read_full_stream(f, &log_buf, /* ret_size= */ NULL));
+
+        ASSERT_EQ(count_substring(log_buf, "Failed to parse PE file"), 2U);
+        ASSERT_EQ(count_substring(log_buf, "/EFI/Linux/empty.efi':"), 1U);
+        ASSERT_EQ(count_substring(log_buf, "/EFI/Linux/truncated.efi':"), 1U);
+        ASSERT_EQ(count_substring(log_buf, "is not a UKI."), 1U);
+        ASSERT_EQ(count_substring(log_buf, "/EFI/Linux/non-uki.efi' is not a UKI."), 1U);
 
         return 0;
 }

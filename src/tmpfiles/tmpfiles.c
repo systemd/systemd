@@ -2340,7 +2340,7 @@ static int create_directory_or_subvolume(
                 return pfd;
 
         if (subvol) {
-                r = getenv_bool("SYSTEMD_TMPFILES_FORCE_SUBVOL");
+                r = secure_getenv_bool("SYSTEMD_TMPFILES_FORCE_SUBVOL");
                 if (r < 0) {
                         if (r != -ENXIO) /* env var is unset */
                                 log_warning_errno(r, "Cannot parse value of $SYSTEMD_TMPFILES_FORCE_SUBVOL, ignoring.");
@@ -3102,7 +3102,7 @@ static int mkdir_parents_rm_if_wrong_type(mode_t child_mode, const char *path) {
                 e = s + strcspn(s, "/");
 
                 /* Copy the path component to t so it can be a null terminated string. */
-                *mempcpy_typesafe(t, s, e - s) = 0;
+                memcpy_suffix0(t, s, e - s);
 
                 /* Is this the last component? If so, then check the type */
                 if (*e == 0)

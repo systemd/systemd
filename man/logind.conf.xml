@@ -255,10 +255,13 @@
         <varname>HandleLidSwitch=</varname> action occurs.
         <varname>HandleSecureAttentionKey=</varname> defaults to <literal>secure-attention-key</literal></para>
 
-        <para>The system counts as docked in any of three cases: the hardware reports a docking station (few
-        machines can); an external display is connected and being driven by a display server; or an external
-        display is connected (but not necessarily being driven) and an external keyboard is connected as
-        well. The last case keeps a docked system running when its display blanks on an idle timer, which
+        <para>The system counts as docked if the hardware reports a docking station or a device with the
+        <literal>docked</literal> udev tag is present. Use <literal>TAG+="docked"</literal> in a udev rule
+        matching a device built into a docking station to recognize it even when no peripherals are attached.</para>
+
+        <para>The system also counts as docked if an external display is connected and being driven by a
+        display server, or if both an external display (not necessarily being driven) and an external keyboard
+        are connected. The last case keeps a docked system running when its display blanks on an idle timer, which
         would otherwise look the same as the display being unplugged. A keyboard counts as external if udev
         labels it <varname>ID_INTEGRATION=external</varname>.</para>
 

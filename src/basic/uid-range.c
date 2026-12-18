@@ -44,46 +44,33 @@ static int uid_range_entry_compare(const UIDRangeEntry *a, const UIDRangeEntry *
         return CMP(a->nr, b->nr);
 }
 
-static void uid_range_coalesce(UIDRange *range) {
-        assert(range);
+void uid_range_coalesce(UIDRange *range) {
+        size_t w = 0;
 
-        if (range->n_entries <= 0)
+        if (!range || range->n_entries <= 1)
                 return;
 
         typesafe_qsort(range->entries, range->n_entries, uid_range_entry_compare);
 
-        for (size_t i = 0; i < range->n_entries; i++) {
-                UIDRangeEntry *x = range->entries + i;
+        /* Merge in a single pass, writing the result to the front of the array, so that coalescing many
+         * adjacent entries does not move the tail of the array once per merged entry. */
+        for (size_t i = 1; i < range->n_entries; i++) {
+                UIDRangeEntry *x = range->entries + w, *y = range->entries + i;
 
-                for (size_t j = i + 1; j < range->n_entries; j++) {
-                        UIDRangeEntry *y = range->entries + j;
-                        uid_t begin, end;
-
-                        if (!uid_range_entry_intersect(x, y))
-                                break;
-
-                        begin = MIN(x->start, y->start);
-
-                        /* Silence static analyzers, overflow is prevented by uid_range_add_internal() */
-                        assert(x->start <= UINT32_MAX - x->nr);
-                        assert(y->start <= UINT32_MAX - y->nr);
-                        end = MAX(x->start + x->nr, y->start + y->nr);
-
-                        x->start = begin;
-                        x->nr = end - begin;
-
-                        if (range->n_entries > j + 1)
-                                memmove(y, y + 1, sizeof(UIDRangeEntry) * (range->n_entries - j - 1));
-
-                        /* Silence static analyzers, n_entries > 0 since j < n_entries holds in the loop condition */
-                        assert(range->n_entries > 0);
-                        range->n_entries--;
-
-                        /* Silence static analyzers, j cannot be 0 here since it starts at i + 1, i.e. >= 1 */
-                        assert(j > 0);
-                        j--;
+                if (!uid_range_entry_intersect(x, y)) {
+                        range->entries[++w] = *y;
+                        continue;
                 }
+
+                /* Silence static analyzers, overflow is prevented by uid_range_add_internal() */
+                assert(x->start <= UINT32_MAX - x->nr);
+                assert(y->start <= UINT32_MAX - y->nr);
+
+                /* Sorted by start, hence x->start <= y->start */
+                x->nr = MAX(x->start + x->nr, y->start + y->nr) - x->start;
         }
+
+        range->n_entries = w + 1;
 }
 
 int uid_range_add_internal(UIDRange **range, uid_t start, uid_t nr, bool coalesce) {
@@ -499,8 +486,9 @@ int uid_range_remove(UIDRange *range, uid_t start, uid_t size) {
         return 0;
 }
 
-int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t *ret) {
+int uid_range_translate_full(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t nr, uid_t *ret) {
         assert(uid_range_entries(outside) == uid_range_entries(inside));
+        assert(nr > 0);
         assert(ret);
 
         /* Given two UID ranges that represent the outside UID range of a user namespace (the 2nd and 3rd
@@ -512,6 +500,11 @@ int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t u
          *
          * calling uid_range_translate(outside, inside, 1000) will return 0 as the output UID. Alternatively,
          * calling uid_range_translate(inside, outside, 0) will return 1000 as the output UID.
+         *
+         * If nr is larger than 1, translates the range of nr UIDs starting at the given UID, and returns
+         * the start of the translated range. Like the kernel does for the entries of a nested user
+         * namespace's UID map, this requires the whole range to be covered by a single entry, as only then
+         * the translated range is contiguous.
          */
 
         for (size_t i = 0; i < uid_range_entries(outside); i++)
@@ -520,8 +513,11 @@ int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t u
         for (size_t i = 0; i < uid_range_entries(outside); i++) {
                 const UIDRangeEntry *e = outside->entries + i;
 
-                if (uid < e->start || uid >= e->start + e->nr)
+                if (uid < e->start || uid - e->start >= e->nr)
                         continue;
+
+                if (nr > e->nr - (uid - e->start))
+                        return -ESRCH;
 
                 *ret = inside->entries[i].start + uid - e->start;
                 return 0;

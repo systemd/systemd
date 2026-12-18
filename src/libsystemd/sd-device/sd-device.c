@@ -246,10 +246,7 @@ int device_set_syspath(sd_device *device, const char *_syspath, bool verify) {
                 /* Only operate on sysfs, i.e. refuse going down into /sys/fs/cgroup/ or similar places where
                  * things are not arranged as kobjects in kernel, and hence don't necessarily have
                  * kobject/attribute structure. */
-                r = secure_getenv_bool("SYSTEMD_DEVICE_VERIFY_SYSFS");
-                if (r < 0 && r != -ENXIO)
-                        log_debug_errno(r, "Failed to parse $SYSTEMD_DEVICE_VERIFY_SYSFS value: %m");
-                if (r != 0) {
+                if (secure_getenv_bool_default("SYSTEMD_DEVICE_VERIFY_SYSFS", /* default_value= */ true)) {
                         r = fd_is_fs_type(fd, SYSFS_MAGIC);
                         if (r < 0)
                                 return log_debug_errno(r, "sd-device: failed to check if syspath \"%s\" is backed by sysfs.", syspath);

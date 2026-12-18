@@ -37,7 +37,6 @@ typedef enum VerifyESPFlags {
 
 static VerifyESPFlags verify_esp_flags_init(int unprivileged_mode, const char *env_name_for_relaxing) {
         VerifyESPFlags flags = 0;
-        int r;
 
         assert(env_name_for_relaxing);
 
@@ -46,10 +45,7 @@ static VerifyESPFlags verify_esp_flags_init(int unprivileged_mode, const char *e
         if (unprivileged_mode)
                 flags |= VERIFY_ESP_UNPRIVILEGED_MODE;
 
-        r = getenv_bool(env_name_for_relaxing);
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $%s environment variable, assuming false.", env_name_for_relaxing);
-        else if (r > 0)
+        if (secure_getenv_bool_default(env_name_for_relaxing, /* default_value= */ false))
                 flags |= VERIFY_ESP_SKIP_FSTYPE_CHECK | VERIFY_ESP_SKIP_DEVICE_CHECK | VERIFY_ESP_SKIP_FSROOT_CHECK;
 
         if (detect_container() > 0)

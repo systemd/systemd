@@ -792,13 +792,9 @@ static int loop_device_make_internal(
 }
 
 static uint32_t loop_flags_mangle(uint32_t loop_flags) {
-        int r;
-
-        r = getenv_bool("SYSTEMD_LOOP_DIRECT_IO");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_LOOP_DIRECT_IO, ignoring: %m");
-
-        return UPDATE_FLAG(loop_flags, LO_FLAGS_DIRECT_IO, r != 0); /* Turn on LO_FLAGS_DIRECT_IO by default, unless explicitly configured to off. */
+        /* Turn on LO_FLAGS_DIRECT_IO by default, unless explicitly configured to off. */
+        return UPDATE_FLAG(loop_flags, LO_FLAGS_DIRECT_IO,
+                           secure_getenv_bool_default("SYSTEMD_LOOP_DIRECT_IO", /* default_value= */ true));
 }
 
 int loop_device_make(

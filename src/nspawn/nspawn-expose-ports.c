@@ -35,10 +35,9 @@ int expose_port_parse(ExposePort **l, const char *s) {
 
         split = strchr(e, ':');
         if (split) {
-                char v[split - e + 1];
-
-                memcpy(v, e, split - e);
-                v[split - e] = 0;
+                _cleanup_free_ char *v = strndup(e, split - e);
+                if (!v)
+                        return -ENOMEM;
 
                 r = parse_ip_port(v, &host_port);
                 if (r < 0)
@@ -166,9 +165,9 @@ int expose_port_send_rtnl(int send_fd) {
 
         assert(send_fd >= 0);
 
-        fd = socket(AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_ROUTE);
+        fd = xsocket(AF_NETLINK, SOCK_RAW|SOCK_NONBLOCK, NETLINK_ROUTE);
         if (fd < 0)
-                return log_error_errno(errno, "Failed to allocate container netlink: %m");
+                return log_error_errno(fd, "Failed to allocate container netlink: %m");
 
         /* Store away the fd in the socket, so that it stays open as
          * long as we run the child */

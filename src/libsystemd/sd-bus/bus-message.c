@@ -1976,8 +1976,7 @@ _public_ int sd_bus_message_appendv(
 
                         {
                                 char s[k + 1];
-                                memcpy(s, t + 1, k);
-                                s[k] = 0;
+                                memcpy_suffix0(s, t + 1, k);
 
                                 r = sd_bus_message_open_container(m, SD_BUS_TYPE_ARRAY, s);
                                 if (r < 0)
@@ -2035,8 +2034,7 @@ _public_ int sd_bus_message_appendv(
                         {
                                 char s[k - 1];
 
-                                memcpy(s, t + 1, k - 2);
-                                s[k - 2] = 0;
+                                memcpy_suffix0(s, t + 1, k - 2);
 
                                 r = sd_bus_message_open_container(m, *t == SD_BUS_TYPE_STRUCT_BEGIN ? SD_BUS_TYPE_STRUCT : SD_BUS_TYPE_DICT_ENTRY, s);
                                 if (r < 0)
@@ -3419,8 +3417,7 @@ _public_ int sd_bus_message_readv(
 
                         {
                                 char s[k + 1];
-                                memcpy(s, t + 1, k);
-                                s[k] = 0;
+                                memcpy_suffix0(s, t + 1, k);
 
                                 r = sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, s);
                                 if (r < 0)
@@ -3489,8 +3486,7 @@ _public_ int sd_bus_message_readv(
 
                         {
                                 char s[k - 1];
-                                memcpy(s, t + 1, k - 2);
-                                s[k - 2] = 0;
+                                memcpy_suffix0(s, t + 1, k - 2);
 
                                 r = sd_bus_message_enter_container(m, *t == SD_BUS_TYPE_STRUCT_BEGIN ? SD_BUS_TYPE_STRUCT : SD_BUS_TYPE_DICT_ENTRY, s);
                                 if (r < 0)
@@ -3601,8 +3597,7 @@ _public_ int sd_bus_message_skip(sd_bus_message *m, const char *types) {
 
                 {
                         char s[k+1];
-                        memcpy(s, types+1, k);
-                        s[k] = 0;
+                        memcpy_suffix0(s, types+1, k);
 
                         r = sd_bus_message_enter_container(m, SD_BUS_TYPE_ARRAY, s);
                         if (r <= 0)
@@ -3671,8 +3666,7 @@ _public_ int sd_bus_message_skip(sd_bus_message *m, const char *types) {
 
                 {
                         char s[k-1];
-                        memcpy(s, types+1, k-2);
-                        s[k-2] = 0;
+                        memcpy_suffix0(s, types+1, k-2);
 
                         r = sd_bus_message_enter_container(m, *types == SD_BUS_TYPE_STRUCT_BEGIN ? SD_BUS_TYPE_STRUCT : SD_BUS_TYPE_DICT_ENTRY, s);
                         if (r <= 0)

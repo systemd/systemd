@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "hashmap.h"
 #include "logind.h"
+#include "logind-button.h"
 #include "strv.h"
 #include "tests.h"
 
@@ -54,6 +56,25 @@ TEST(drm_connector_is_active) {
         ASSERT_FALSE(drm_connector_is_active(/* status= */ NULL, "enabled"));
         ASSERT_FALSE(drm_connector_is_active("connected", /* enabled= */ NULL));
         ASSERT_FALSE(drm_connector_is_active(/* status= */ NULL, /* enabled= */ NULL));
+}
+
+TEST(manager_has_docking_station) {
+        Manager m = {};
+        Button button = {};
+
+        ASSERT_FALSE(manager_has_docking_station(&m));
+        m.has_dock_device = true;
+        ASSERT_TRUE(manager_has_docking_station(&m));
+
+        ASSERT_OK(hashmap_ensure_put(&m.buttons, &string_hash_ops, "event0", &button));
+        button.docked = true;
+        ASSERT_TRUE(manager_has_docking_station(&m));
+        m.has_dock_device = false;
+        ASSERT_TRUE(manager_has_docking_station(&m));
+        button.docked = false;
+        ASSERT_FALSE(manager_has_docking_station(&m));
+
+        hashmap_free(m.buttons);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

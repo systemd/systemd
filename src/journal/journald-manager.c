@@ -2102,9 +2102,9 @@ static int manager_connect_notify(Manager *m) {
                 return log_error_errno(r, "NOTIFY_SOCKET set to invalid value '%s': %m", e);
         sa_len = r;
 
-        m->notify_fd = socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+        m->notify_fd = xsocket(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0);
         if (m->notify_fd < 0)
-                return log_error_errno(errno, "Failed to create notify socket: %m");
+                return log_error_errno(m->notify_fd, "Failed to create notify socket: %m");
 
         (void) fd_inc_sndbuf(m->notify_fd, NOTIFY_SNDBUF_SIZE);
 

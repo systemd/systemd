@@ -17,6 +17,7 @@ Conflicts=shutdown.target
 ListenStream=/run/systemd/report/io.systemd.CGroup
 FileDescriptorName=varlink
 SocketMode=0666
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 RemoveOnStop=yes

@@ -39,9 +39,9 @@ int icmp6_bind(int ifindex, bool is_router) {
                 ICMP6_FILTER_SETPASS(ND_REDIRECT, &filter);
         }
 
-        s = socket(AF_INET6, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, IPPROTO_ICMPV6);
+        s = xsocket(AF_INET6, SOCK_RAW | SOCK_NONBLOCK, IPPROTO_ICMPV6);
         if (s < 0)
-                return -errno;
+                return s;
 
         if (setsockopt(s, IPPROTO_ICMPV6, ICMP6_FILTER, &filter, sizeof(filter)) < 0)
                 return -errno;

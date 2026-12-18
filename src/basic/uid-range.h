@@ -16,6 +16,9 @@ UIDRange* uid_range_free(UIDRange *range);
 DEFINE_TRIVIAL_CLEANUP_FUNC(UIDRange*, uid_range_free);
 
 int uid_range_add_internal(UIDRange **range, uid_t start, uid_t nr, bool coalesce);
+/* Sorts the entries and merges overlapping and adjacent ones. Only needed after adding entries with
+ * coalesce=false, which is useful to avoid re-sorting the whole set for each of many added entries. */
+void uid_range_coalesce(UIDRange *range);
 static inline int uid_range_add(UIDRange **range, uid_t start, uid_t nr) {
         return uid_range_add_internal(range, start, nr, /* coalesce= */ true);
 }
@@ -64,7 +67,10 @@ int uid_range_clip(UIDRange *range, uid_t min, uid_t max);
 int uid_range_partition(UIDRange *range, uid_t size);
 int uid_range_copy(const UIDRange *range, UIDRange **ret);
 int uid_range_remove(UIDRange *range, uid_t start, uid_t size);
-int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t *ret);
+int uid_range_translate_full(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t nr, uid_t *ret);
+static inline int uid_range_translate(const UIDRange *outside, const UIDRange *inside, uid_t uid, uid_t *ret) {
+        return uid_range_translate_full(outside, inside, uid, /* nr= */ 1, ret);
+}
 int uid_range_translate_userns_fd(int userns_fd, UIDRangeUsernsMode mode, uid_t uid, uid_t *ret);
 
 int uid_map_search_root(pid_t pid, UIDRangeUsernsMode mode, uid_t *ret);

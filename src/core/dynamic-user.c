@@ -131,8 +131,9 @@ static int dynamic_user_acquire(Manager *m, const char *name, DynamicUser** ret)
         if (!valid_user_group_name(name, VALID_USER_ALLOW_NUMERIC))
                 return -EINVAL;
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, storage_socket) < 0)
-                return -errno;
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, storage_socket);
+        if (r < 0)
+                return r;
 
         r = dynamic_user_add(m, name, storage_socket, &d);
         if (r < 0)

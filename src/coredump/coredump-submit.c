@@ -545,8 +545,9 @@ static int acquire_pid_mount_tree_fd(const CoredumpConfig *config, CoredumpConte
                 return log_debug_errno(SYNTHETIC_ERRNO(EHOSTDOWN),
                                        "EnterNamespace=no so we won't use mount tree of the crashed process for generating backtrace.");
 
-        if (socketpair(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0, pair) < 0)
-                return log_error_errno(errno, "Failed to create socket pair: %m");
+        r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
+        if (r < 0)
+                return log_error_errno(r, "Failed to create socket pair: %m");
 
         r = pidref_namespace_open(
                         &context->pidref,

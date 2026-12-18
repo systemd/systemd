@@ -429,8 +429,7 @@ _public_ int sd_json_variant_new_stringn(sd_json_variant **ret, const char *s, s
         if (r < 0)
                 return r;
 
-        memcpy(v->string, s, n);
-        v->string[n] = 0;
+        memcpy_suffix0(v->string, s, n);
 
         *ret = v;
         return 0;

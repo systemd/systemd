@@ -337,16 +337,11 @@ static int packet_append_string(
 }
 
 static int lldp_tx_get_machine_id(sd_id128_t *ret) {
-        int r;
-
         assert(ret);
 
         /* Unfortunately we previously exposed machine ID. If the environment variable is set, then
          * use the machine ID as is. Otherwise, use application specific one. */
-        r = secure_getenv_bool("SYSTEMD_LLDP_SEND_MACHINE_ID");
-        if (r < 0 && r != -ENXIO)
-                log_debug_errno(r, "Failed to parse $SYSTEMD_LLDP_SEND_MACHINE_ID, ignoring: %m");
-        if (r > 0)
+        if (secure_getenv_bool_default("SYSTEMD_LLDP_SEND_MACHINE_ID", /* default_value= */ false))
                 return sd_id128_get_machine(ret);
 
         return sd_id128_get_machine_app_specific(LLDP_APP_ID, ret);
@@ -505,9 +500,9 @@ static int lldp_tx_send_packet(sd_lldp_tx *lldp_tx, size_t packet_size, const ui
         };
         memcpy(sa.ll.sll_addr, lldp_multicast_addr + lldp_tx->mode, ETH_ALEN);
 
-        fd = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_RAW);
+        fd = xsocket(AF_PACKET, SOCK_RAW, IPPROTO_RAW);
         if (fd < 0)
-                return -errno;
+                return fd;
 
         l = sendto(fd, packet, packet_size, MSG_NOSIGNAL, &sa.sa, sizeof(sa.ll));
         if (l < 0)

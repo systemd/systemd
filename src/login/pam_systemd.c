@@ -275,7 +275,6 @@ static bool display_is_local(const char *display) {
 static int socket_from_display(const char *display) {
         _cleanup_free_ char *f = NULL;
         size_t k;
-        char *c;
         union sockaddr_union sa;
         socklen_t sa_len;
         _cleanup_close_ int fd = -EBADF;
@@ -293,16 +292,14 @@ static int socket_from_display(const char *display) {
         if (!f)
                 return -ENOMEM;
 
-        c = stpcpy(f, "@/tmp/.X11-unix/X");
-        memcpy(c, display+1, k);
-        c[k] = 0;
+        memcpy_suffix0(stpcpy(f, "@/tmp/.X11-unix/X"), display + 1, k);
 
         r = sockaddr_un_set_path(&sa.un, f);
         if (r < 0)
                 return r;
         sa_len = r;
 
-        fd = RET_NERRNO(socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        fd = xsocket(AF_UNIX, SOCK_STREAM, /* protocol= */ 0);
         if (fd < 0)
                 return fd;
 
@@ -327,7 +324,7 @@ static int socket_from_display(const char *display) {
 static int get_seat_from_display(const char *display, const char **seat, uint32_t *vtnr) {
         _cleanup_free_ char *sys_path = NULL, *tty = NULL;
         _cleanup_close_ int fd = -EBADF;
-        struct ucred ucred;
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
         int v, r;
         dev_t display_ctty;
 
@@ -335,7 +332,7 @@ static int get_seat_from_display(const char *display, const char **seat, uint32_
         assert(vtnr);
 
         /* We deduce the X11 socket from the display name, then use
-         * SO_PEERCRED to determine the X11 server process, ask for
+         * SO_PEERPIDFD to determine the X11 server process, ask for
          * the controlling tty of that and if it's a VC then we know
          * the seat and the virtual terminal. Sounds ugly, is only
          * semi-ugly. */
@@ -344,11 +341,11 @@ static int get_seat_from_display(const char *display, const char **seat, uint32_
         if (fd < 0)
                 return fd;
 
-        r = getpeercred(fd, &ucred);
+        r = getpeerpidref(fd, &pidref);
         if (r < 0)
                 return r;
 
-        r = get_ctty_devnr(ucred.pid, &display_ctty);
+        r = pidref_get_ctty_devnr(&pidref, &display_ctty);
         if (r < 0)
                 return r;
 

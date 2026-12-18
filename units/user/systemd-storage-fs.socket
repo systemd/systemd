@@ -16,6 +16,7 @@ Before=sockets.target
 ListenStream=%t/systemd/io.systemd.StorageProvider/fs
 FileDescriptorName=varlink
 SocketMode=0600
+AcceptFileDescriptors=no
 Accept=yes
 MaxConnectionsPerSource=16
 XAttrEntryPoint=user.varlink=entrypoint
