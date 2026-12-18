@@ -30,7 +30,10 @@ SuccessAction=reboot
 #
 # With a regular trigger file (see systemd.offline-updates(7)), this service
 # always runs, and system-update-generator adds a drop-in that replaces
-# SuccessAction=/FailureAction= with the recorded operation.
+# SuccessAction=/FailureAction= with the recorded operation. The state file
+# is not removed here, as the generator would then drop the recorded operation
+# again on the next daemon-reload. (PID 1 removes it on soft-reboot, and /run
+# is cleared on reboot).
 ConditionPathExists=|/system-update
 ConditionPathIsSymbolicLink=|/system-update
 ConditionPathExists=|/etc/system-update
@@ -39,4 +42,4 @@ ConditionPathExists=|/run/systemd/system-update.state
 
 [Service]
 Type=oneshot
-ExecStart=systemd-tmpfiles --inline --remove 'r /system-update' 'r /etc/system-update' 'r /run/systemd/system-update.state' 'D /run/systemd/system-update'
+ExecStart=systemd-tmpfiles --inline --remove 'r /system-update' 'r /etc/system-update' 'D /run/systemd/system-update'
