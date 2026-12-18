@@ -12,6 +12,11 @@ if ! test -x /usr/lib/systemd/systemd-imdsd ; then
     exit 77
 fi
 
+if systemd-detect-virt -q --cvm ; then
+    echo "Running in a confidential VM, IMDS is disabled by default, skipping test."
+    exit 77
+fi
+
 at_exit() {
     set +e
     systemctl stop fake-imds systemd-imdsd.socket
@@ -21,7 +26,7 @@ at_exit() {
     networkctl reload
     ip link del veth-imds
     ip netns del imds
-    rm -f /run/credstore/firstboot.hostname /run/credstore/acredtest /run/systemd/system/systemd-imdsd@.service.d/50-env.conf /run/fake-imds-flaky
+    rm -f /run/credstore/firstboot.hostname /run/credstore/acredtest /run/systemd/system/systemd-imdsd@.service.d/50-env.conf /run/systemd/system/systemd-imdsd@.service.d/60-off.conf /run/fake-imds-flaky
     rmdir /run/systemd/system/systemd-imdsd@.service.d
     # cached negative entries would short-circuit the /flaky retry on a rerun
     rm -rf /run/systemd/imds/cache/veth-imds
@@ -56,6 +61,19 @@ assert_eq "$("${IMDSD[@]}" --well-known=hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" --well-known=userdata)" "$USERDATA"
 assert_eq "$("${IMDSD[@]}" /hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" /userdata)" "$USERDATA"
+
+# systemd.imds=0 turns imdsd off (EXIT_NOTCONFIGURED), systemd.imds=1 keeps it on, and invalid values are ignored
+assert_rc 6 env SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD[@]}" /hostname
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=1 "${IMDSD[@]}" /hostname)" "piff"
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=foo "${IMDSD[@]}" /hostname)" "piff"
+# --force (passed by imdsd to the per-interface children it spawns, as no --interface= is specified here)
+# skips the systemd.imds= check
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD[@]}" --force /hostname)" "piff"
+# Invalid values of other options do not stop kernel command line parsing, i.e. systemd.imds=0 is still seen
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.network=bogus systemd.imds=0" "${IMDSD[@]}" /hostname
+# (The endpoint must come from the kernel command line too, as otherwise the address options are not parsed)
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.data_url=http://192.168.47.1:8088 systemd.imds.address_ipv4=bogus systemd.imds=0" /usr/lib/systemd/systemd-imdsd /hostname
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.data_url=http://192.168.47.1:8088 systemd.imds.address_ipv6=bogus systemd.imds=0" /usr/lib/systemd/systemd-imdsd /hostname
 
 # A request restarted with a new token after 401 still caches its result: a second request must find it in
 # the cache, as its data URL is unreachable.
@@ -118,6 +136,22 @@ assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=hostname)" "piff"
 assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=userdata)" "$USERDATA"
 assert_eq "$(/usr/lib/systemd/systemd-imds -u)" "$USERDATA"
 
+# With systemd.imds=0 the service refuses all requests via Varlink too
+cat >/run/systemd/system/systemd-imdsd@.service.d/60-off.conf <<EOF
+[Service]
+Environment=SYSTEMD_PROC_CMDLINE=systemd.imds=0
+EOF
+systemctl daemon-reload
+for method in Get GetVendorInfo; do
+    if [[ "$method" == Get ]]; then params='{"wellKnown":"hostname"}'; else params='{}'; fi
+    (! varlinkctl call /run/systemd/io.systemd.InstanceMetadata "io.systemd.InstanceMetadata.$method" "$params" 2>"$WORK_DIR/off.err")
+    cat "$WORK_DIR/off.err"
+    grep -F "io.systemd.InstanceMetadata.NotSupported" "$WORK_DIR/off.err" >/dev/null
+done
+rm /run/systemd/system/systemd-imdsd@.service.d/60-off.conf
+systemctl daemon-reload
+assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=hostname)" "piff"
+
 # Configured well-known keys which IMDS does not have, like ssh-key on EC2 instances without a key pair.
 # Twice, to also cover the negative cache.
 for _ in 1 2; do
@@ -170,6 +204,43 @@ grep -F "Failed to parse IP address 'piff'" "$WORK_DIR/import.err" >/dev/null
 # address, as the prohibit route covers only that.
 ip -n imds addr add 169.254.169.254/32 dev veth-imds-peer
 IMDSD_LOCKED=("${IMDSD[@]}" --data-url=http://169.254.169.254:8088 --address-ipv4=169.254.169.254)
+
+# systemd.imds=0 also turns off the IMDS networking, unless systemd.imds.network= is specified explicitly
+rm -f /run/systemd/network/85-imds-early.network
+assert_rc 6 env SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD_LOCKED[@]}" --setup-network
+test ! -e /run/systemd/network/85-imds-early.network
+SYSTEMD_PROC_CMDLINE="systemd.imds=0 systemd.imds.network=locked" "${IMDSD_LOCKED[@]}" --setup-network
+grep -Fx "Type=prohibit" /run/systemd/network/85-imds-early.network >/dev/null
+# Not in a confidential VM, hence the DHCP information is fully used
+grep -Fx "UseHostname=yes" /run/systemd/network/85-imds-early.network >/dev/null
+grep -Fx "UseNTP=yes" /run/systemd/network/85-imds-early.network >/dev/null
+(! grep -Fx "UseNTP=no" /run/systemd/network/85-imds-early.network >/dev/null)
+rm /run/systemd/network/85-imds-early.network
+# ... but IMDS data still may not be accessed
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds=0 systemd.imds.network=locked" "${IMDSD_LOCKED[@]}" /hostname
+
+# The generator likewise pulls in only the IMDS networking unit if IMDS is off but systemd.imds.network= is
+# specified explicitly
+imds_generator() {
+    rm -rf "$WORK_DIR/gen"
+    mkdir -p "$WORK_DIR"/gen/{normal,early,late}
+    SYSTEMD_PROC_CMDLINE="${1:?}" /usr/lib/systemd/system-generators/systemd-imds-generator "$WORK_DIR"/gen/{normal,early,late}
+}
+imds_generator "systemd.imds=0"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+test ! -e "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+imds_generator "systemd.imds=0 systemd.imds.network=off"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+# An invalid systemd.imds.network= value does not count as explicit configuration
+imds_generator "systemd.imds=0 systemd.imds.network=bogus"
+test ! -e "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+imds_generator "systemd.imds=0 systemd.imds.network=locked"
+test -L "$WORK_DIR/gen/early/sysinit.target.wants/systemd-imds-early-network.service"
+test ! -e "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+# An invalid systemd.imds.network= value does not stop parsing, i.e. systemd.imds=1 is still seen
+imds_generator "systemd.imds.network=bogus systemd.imds=1"
+test -L "$WORK_DIR/gen/early/sockets.target.wants/systemd-imdsd.socket"
+rm -rf "$WORK_DIR/gen"
 
 # Unlocked mode has no prohibit route, and keeps reverse path filtering
 SYSTEMD_PROC_CMDLINE=systemd.imds.network=unlocked "${IMDSD[@]}" --address-ipv4=169.254.169.254 --setup-network 2>&1 | tee "$WORK_DIR/setup-network-unlocked.log"

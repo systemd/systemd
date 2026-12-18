@@ -16,6 +16,7 @@
 #include "build.h"
 #include "bus-polkit.h"
 #include "chase.h"
+#include "confidential-virt.h"
 #include "copy.h"
 #include "creds-util.h"
 #include "curl-util.h"
@@ -86,6 +87,7 @@
 #define REFRESH_USEC_MIN (1U * USEC_PER_SEC)
 #define DIRECT_OVERALL_TIMEOUT_USEC (40U * USEC_PER_SEC) /* a bit shorter than the default D-Bus/Varlink method call time-out) */
 #define INDIRECT_OVERALL_TIMEOUT_USEC (DIRECT_OVERALL_TIMEOUT_USEC + 5U * USEC_PER_SEC)
+#define MANAGER_DESCRIBE_TIMEOUT_USEC (5U * USEC_PER_SEC)
 #define RETRY_MIN_USEC (20U * USEC_PER_MSEC)
 #define RETRY_MAX_USEC (3U * USEC_PER_SEC)
 #define RETRY_MAX 10U
@@ -112,6 +114,9 @@ static bool arg_wait = false;
 static bool arg_varlink = false;
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
 static bool arg_setup_network = false;
+static int arg_enabled = -1; /* systemd.imds= on the kernel command line */
+static bool arg_network_mode_explicit = false; /* systemd.imds.network= specified on the kernel command line */
+static bool arg_force = false; /* skip the systemd.imds= and confidential virtualization checks */
 
 /* The follow configure the IMDS service endpoint details */
 static EndpointSource arg_endpoint_source = _ENDPOINT_SOURCE_INVALID;
@@ -1428,7 +1433,10 @@ static int context_spawn_child(Context *c, int ifindex, sd_varlink **ret) {
                         "--data-url-suffix", strempty(arg_data_url_suffix),
                         "--token-header-name", strempty(arg_token_header_name),
                         "--address-ipv4", in4_addr_is_null(&arg_address_ipv4) ? "" : IN4_ADDR_TO_STRING(&arg_address_ipv4),
-                        "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6));
+                        "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6),
+                        /* We already checked whether we may access IMDS, the children need not do so again
+                         * (which might take a while, and come to a different conclusion). */
+                        "--force");
         if (!argv)
                 return log_oom();
 
@@ -1623,7 +1631,86 @@ static int context_spawn_children(Context *c) {
         return 0;
 }
 
-static int imds_configured(int level) {
+static int query_confidential_virtualization(void) {
+        int r;
+
+        /* Asks the service manager whether we run in a confidential virtualization environment. Returns > 0
+         * if so, 0 if not, and < 0 if it could not tell us (in which case the caller shall stick to its own
+         * detection). */
+
+        _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
+        r = sd_varlink_connect_address(&link, "/run/systemd/io.systemd.Manager");
+        if (r < 0)
+                return log_debug_errno(r, "Failed to connect to service manager: %m");
+
+        /* This is called synchronously from method handlers, before our own overall timeout is started,
+         * hence don't wait for the service manager for long (e.g. if it is busy reloading), but fall back
+         * to our own detection. */
+        r = sd_varlink_set_relative_timeout(link, MANAGER_DESCRIBE_TIMEOUT_USEC);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to set varlink call timeout: %m");
+
+        sd_json_variant *reply = NULL;
+        const char *error_id = NULL;
+        r = sd_varlink_call(link, "io.systemd.Manager.Describe", /* parameters= */ NULL, &reply, &error_id);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to issue io.systemd.Manager.Describe() varlink call: %m");
+        if (error_id)
+                return log_debug_errno(sd_varlink_error_to_errno(error_id, reply),
+                                       "io.systemd.Manager.Describe() varlink call failed: %s", error_id);
+
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "ConfidentialVirtualization", SD_JSON_VARIANT_STRING, sd_json_dispatch_const_string, 0, 0 },
+                {},
+        };
+        const char *s = NULL;
+
+        r = sd_json_dispatch(
+                        sd_json_variant_by_key(reply, "runtime"),
+                        dispatch_table,
+                        SD_JSON_ALLOW_EXTENSIONS,
+                        &s);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to parse service manager runtime information: %m");
+        if (!s)
+                return log_debug_errno(SYNTHETIC_ERRNO(ENODATA), "Service manager did not report confidential virtualization.");
+
+        /* We only care whether this is a confidential environment, not which kind. Hence treat any value
+         * other than "none", including ones we do not know, as confidential. */
+        return confidential_virtualization_from_string(s) != CONFIDENTIAL_VIRTUALIZATION_NONE;
+}
+
+static int is_confidential_virtualization(void) {
+        static int cached = -1;
+        int r;
+
+        /* We run unprivileged, and without privileges the SEV status can only be determined if the kernel
+         * exposes it in sysfs (which it only does on newer kernels and not for all SEV guest types), not via
+         * the MSR. Hence our own detection assumes SEV whenever the CPU advertises it (which might also be
+         * the case in non-confidential guests on SEV capable hosts), i.e. it might mistake a
+         * non-confidential guest for a confidential one, but never the other way round. Hence, if we detect
+         * no confidential virtualization on our own, trust that. Otherwise ask the service manager, whose
+         * view matches that of the generator (which decides whether to pull in our units), and which might
+         * conclude otherwise. If the service manager cannot tell us, stick to our own result, but don't
+         * cache it, so that we ask again next time (the service manager might just have been busy). */
+
+        if (cached >= 0)
+                return cached;
+
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0)
+                return cv;
+        if (cv == CONFIDENTIAL_VIRTUALIZATION_NONE)
+                return (cached = false);
+
+        r = query_confidential_virtualization();
+        if (r < 0)
+                return true; /* Don't cache, see above */
+
+        return (cached = r);
+}
+
+static int imds_endpoint_configured(int level) {
         /* Checks if we have enough endpoint information to operate */
 
         if (arg_endpoint_source < 0)
@@ -1636,6 +1723,49 @@ static int imds_configured(int level) {
                 return log_full_errno(level, SYNTHETIC_ERRNO(EOPNOTSUPP), "Incomplete token parameters configured for endpoint.");
 
         return 0;
+}
+
+static int imds_permitted(void) {
+        int r;
+
+        /* Checks if we may operate, i.e. whether IMDS has not been disabled via systemd.imds=0, and whether
+         * we are not in a confidential computing environment, unless enabled explicitly via
+         * systemd.imds=1. Refusals are always logged at notice level (and not at the level the caller asks
+         * for), since otherwise IMDS would silently not work, if enabled manually. */
+
+        if (arg_force) /* Our parent already checked this for us */
+                return 0;
+
+        if (arg_enabled == 0)
+                return log_notice_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "IMDS disabled via systemd.imds=0, refusing to access IMDS.");
+
+        /* IMDS data is provided by the host, which is not trusted in confidential computing environments.
+         * Hence, unless IMDS has been enabled explicitly via systemd.imds=1, refuse to operate there. The
+         * generator does not pull in the IMDS units in that case, but we might also be forked off directly
+         * (e.g. by systemd-imds if the socket is not around), hence check here too. */
+        if (arg_enabled < 0) {
+                r = is_confidential_virtualization();
+                if (r < 0)
+                        return log_warning_errno(r, "Failed to detect confidential virtualization, refusing to access IMDS: %m");
+                if (r > 0)
+                        return log_notice_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
+                                                "Running in a confidential virtualization environment and IMDS has not been enabled explicitly via systemd.imds=1, refusing to access IMDS.");
+        }
+
+        return 0;
+}
+
+static int imds_configured(int level) {
+        int r;
+
+        /* Checks if we can and may operate. Checks the endpoint information first, so that on systems
+         * without IMDS we do not log about refusals at notice level. */
+
+        r = imds_endpoint_configured(level);
+        if (r < 0)
+                return r;
+
+        return imds_permitted();
 }
 
 static void warn_rp_filter_all(void) {
@@ -1651,10 +1781,13 @@ static void warn_rp_filter_all(void) {
                             "which drops IMDS replies in locked mode. Set it to 0 to allow IMDS access.", v);
 }
 
-static int setup_network(void) {
+static int setup_network(bool minimal_dhcp) {
         int r;
 
-        /* Generates a .network file based on the IMDS endpoint information we have */
+        /* Generates a .network file based on the IMDS endpoint information we have. If minimal_dhcp is true
+         * only the DHCP/RA information about addressing, routing, the link itself and DNS servers (i.e.
+         * addresses, gateways, routes, redirects, delegated prefixes, the MTU and other link parameters, and
+         * DNS servers, which might be the only ones reachable) is used, nothing else. */
 
         if (arg_network_mode == IMDS_NETWORK_OFF) {
                 log_debug("IMDS networking turned off, not generating .network file.");
@@ -1711,11 +1844,38 @@ static int setup_network(void) {
                 warn_rp_filter_all();
         }
 
-        fputs("\n"
-              "[DHCP]\n"
-              "UseTimezone=yes\n"
-              "UseHostname=yes\n"
-              "UseMTU=yes\n", f);
+        if (minimal_dhcp)
+                fputs("\n"
+                      "# The host is not trusted, hence only use the DHCP/RA information about addressing,\n"
+                      "# routing, the link itself and DNS servers (i.e. addresses, gateways, routes, redirects,\n"
+                      "# delegated prefixes, the MTU and other link parameters, and DNS servers), nothing else.\n"
+                      "[DHCPv4]\n"
+                      "UseMTU=yes\n"
+                      "UseNTP=no\n"
+                      "UseSIP=no\n"
+                      "UseHostname=no\n"
+                      "UseDomains=no\n"
+                      "UseTimezone=no\n"
+                      "UseCaptivePortal=no\n"
+                      "\n"
+                      "[DHCPv6]\n"
+                      "UseNTP=no\n"
+                      "UseSIP=no\n"
+                      "UseHostname=no\n"
+                      "UseDomains=no\n"
+                      "UseTimezone=no\n"
+                      "UseCaptivePortal=no\n"
+                      "\n"
+                      "[IPv6AcceptRA]\n"
+                      "UseDomains=no\n"
+                      "UseCaptivePortal=no\n", f);
+        else
+                fputs("\n"
+                      "[DHCPv4]\n"
+                      "UseMTU=yes\n"
+                      "UseNTP=yes\n"
+                      "UseHostname=yes\n"
+                      "UseTimezone=yes\n", f);
 
         if (in4_addr_is_set(&arg_address_ipv4))
                 fputs("\n"
@@ -1821,6 +1981,29 @@ static int add_address_to_json_array(sd_json_variant **array, int family, const 
         return 1;
 }
 
+static bool want_minimal_dhcp(void) {
+        int r;
+
+        /* Decides whether to trust only the minimal set of DHCP/RA information when setting up networking
+         * because systemd.imds.network= is specified explicitly. That's the case if IMDS is not enabled
+         * explicitly via systemd.imds=1, and we are in a confidential computing environment, i.e. the host
+         * providing the DHCP/RA information is not trusted. */
+
+        if (arg_enabled > 0 || arg_force)
+                return false;
+
+        r = is_confidential_virtualization();
+        if (r < 0) {
+                log_warning_errno(r, "Failed to detect confidential virtualization, trusting only minimal DHCP information: %m");
+                return true;
+        }
+        if (r == 0)
+                return false;
+
+        log_notice("Running in a confidential virtualization environment and IMDS has not been enabled explicitly via systemd.imds=1, trusting only minimal DHCP information.");
+        return true;
+}
+
 static int setup_address_rrs(void) {
         int r;
 
@@ -1899,14 +2082,24 @@ static int cmdline_run(void) {
 
         /* Process the request when invoked via the command line (i.e. not via Varlink) */
 
-        r = imds_configured(LOG_INFO);
+        /* If systemd.imds.network= is specified explicitly, honour it even if we may not access IMDS
+         * otherwise, so that e.g. systemd.imds.network=locked blocks direct IMDS access by unprivileged
+         * processes also in confidential computing environments. Note that only explicit configuration on
+         * the kernel command line counts here, not the build-time default (-Dimds-network=): the automatic
+         * logic shall never do any IMDS setup in confidential computing environments. */
+        bool network_explicit = arg_setup_network && arg_network_mode_explicit && arg_network_mode != IMDS_NETWORK_OFF;
+        if (network_explicit) {
+                log_debug("systemd.imds.network= specified explicitly, setting up IMDS networking even if IMDS access is not permitted.");
+                r = imds_endpoint_configured(LOG_INFO);
+        } else
+                r = imds_configured(LOG_INFO);
         if (r == -EOPNOTSUPP)
                 return EXIT_NOTCONFIGURED;
         if (r < 0)
                 return r;
 
         if (arg_setup_network) {
-                r = setup_network();
+                r = setup_network(/* minimal_dhcp= */ network_explicit && want_minimal_dhcp());
                 return RET_GATHER(r, setup_address_rrs());
         }
 
@@ -2341,6 +2534,10 @@ static int parse_argv(int argc, char *argv[]) {
 
                 OPTION_LONG("setup-network", NULL, "Generate .network and .rr files"):
                         arg_setup_network = true;
+                        break;
+
+                OPTION_LONG("force", NULL, "Ignore systemd.imds= and confidential virtualization"):
+                        arg_force = true;
                         break;
 
                 /* The following all configure endpoint information explicitly */
@@ -2943,15 +3140,29 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
         /* Called for each kernel command line option. */
 
+        if (proc_cmdline_key_streq(key, "systemd.imds")) {
+                if (proc_cmdline_value_missing(key, value))
+                        return 0;
+
+                r = parse_tristate_full(value, "auto", &arg_enabled);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to parse systemd.imds= value, ignoring: %m");
+
+                return 0;
+        }
+
         if (proc_cmdline_key_streq(key, "systemd.imds.network")) {
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
                 ImdsNetworkMode m = imds_network_mode_from_string(value);
-                if (m < 0)
-                        return log_warning_errno(m, "Failed to parse systemd.imds.network= value: %m");
+                if (m < 0) {
+                        log_warning_errno(m, "Failed to parse systemd.imds.network= value, ignoring: %m");
+                        return 0;
+                }
 
                 arg_network_mode = m;
+                arg_network_mode_explicit = true;
                 return 0;
         }
 
@@ -3006,8 +3217,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 union in_addr_union u;
                 r = in_addr_from_string(AF_INET, value, &u);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to parse 'systemd.imds.address_ipv4=' parameter: %s", value);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to parse systemd.imds.address_ipv4= value '%s', ignoring: %m", value);
+                        return 0;
+                }
 
                 arg_address_ipv4 = u.in;
                 arg_endpoint_source = ENDPOINT_PROC_CMDLINE;
@@ -3020,8 +3233,10 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 union in_addr_union u;
                 r = in_addr_from_string(AF_INET6, value, &u);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to parse 'systemd.imds.address_ipv6=' parameter: %s", value);
+                if (r < 0) {
+                        log_warning_errno(r, "Failed to parse systemd.imds.address_ipv6= value '%s', ignoring: %m", value);
+                        return 0;
+                }
 
                 arg_address_ipv6 = u.in6;
                 arg_endpoint_source = ENDPOINT_PROC_CMDLINE;

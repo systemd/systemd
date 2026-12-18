@@ -28,5 +28,8 @@ XAttrAccept=user.varlink=server
 
 # Note that this is typically pulled in automatically by
 # systemd-imds-generator, but you can also enable it manually if you like.
+# Note however that systemd-imdsd refuses to operate if IMDS has been
+# disabled via systemd.imds=0 on the kernel command line, or in confidential
+# computing environments unless enabled explicitly via systemd.imds=1.
 [Install]
 WantedBy=sockets.target

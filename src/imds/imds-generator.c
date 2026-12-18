@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
+#include "confidential-virt.h"
 #include "dropin.h"
 #include "fileio.h"
 #include "generator.h"
@@ -28,6 +31,7 @@ COMMAND(
 static int arg_enabled = -1;  /* Whether we shall offer local IMDS APIs */
 static int arg_import = -1;   /* Whether we shall import IMDS credentials, SSH keys, … into the local system */
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
+static bool arg_network_mode_explicit = false;
 
 static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
         int r;
@@ -40,7 +44,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 r = parse_tristate_full(value, "auto", &arg_enabled);
                 if (r < 0)
-                        return log_warning_errno(r, "Failed to parse systemd.imds= value: %m");
+                        log_warning_errno(r, "Failed to parse systemd.imds= value, ignoring: %m");
 
         } else if (proc_cmdline_key_streq(key, "systemd.imds.import")) {
                 if (proc_cmdline_value_missing(key, value))
@@ -48,18 +52,20 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
 
                 r = parse_boolean(value);
                 if (r < 0)
-                        return log_warning_errno(r, "Failed to parse systemd.imds.import= value: %m");
-
-                arg_import = r;
+                        log_warning_errno(r, "Failed to parse systemd.imds.import= value, ignoring: %m");
+                else
+                        arg_import = r;
         } else if (proc_cmdline_key_streq(key, "systemd.imds.network")) {
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
                 ImdsNetworkMode m = imds_network_mode_from_string(value);
                 if (m < 0)
-                        return log_warning_errno(m, "Failed to parse systemd.imds.network= value: %m");
-
-                arg_network_mode = m;
+                        log_warning_errno(m, "Failed to parse systemd.imds.network= value, ignoring: %m");
+                else {
+                        arg_network_mode = m;
+                        arg_network_mode_explicit = true;
+                }
         }
 
         return 0;
@@ -137,11 +143,52 @@ static int smbios_query(void) {
         return false;
 }
 
+static int imds_autodetect(void) {
+        int r;
+
+        Virtualization v = detect_container();
+        if (v < 0)
+                return log_error_errno(v, "Container detection failed: %m");
+        if (v > 0) {
+                log_debug("Running in a container, disabling IMDS logic.");
+                return false;
+        }
+
+        r = smbios_query();
+        if (r <= 0)
+                return r;
+
+        /* IMDS data is provided by the cloud provider's infrastructure, i.e. the host, which is not trusted
+         * in confidential computing environments. Hence do not enable IMDS automatically there. It may still
+         * be enabled explicitly via systemd.imds=1. */
+        ConfidentialVirtualization cv = detect_confidential_virtualization();
+        if (cv < 0) {
+                log_warning_errno(cv, "Failed to detect confidential virtualization, disabling IMDS logic: %m");
+                return false;
+        }
+        if (cv > 0) {
+                log_notice("Running in a confidential virtualization environment (%s), disabling IMDS logic. Use systemd.imds=1 to enable it explicitly.",
+                           confidential_virtualization_to_string(cv));
+                return false;
+        }
+
+        return true;
+}
+
 static int add_dmi_id_dependency(const char *dest, const char *unit) {
         int r;
 
-        /* We now know the SMBIOS device exists, hence it's safe now to order the IMDS service after it, so
-         * that it has all properties properly initialized. */
+        /* Order the IMDS service after the SMBIOS device, so that it has all properties properly
+         * initialized. If IMDS is enabled explicitly, or we only set up the networking because
+         * systemd.imds.network= is specified explicitly, we did not check the SMBIOS device. Do not wait
+         * for it if it does not exist, the job would only time out. */
+
+        if (access("/sys/devices/virtual/dmi/id", F_OK) < 0) {
+                if (errno != ENOENT)
+                        log_debug_errno(errno, "Failed to check if DMI device exists, assuming it does not: %m");
+
+                return 0;
+        }
 
         r = write_drop_in(
                         dest,
@@ -157,6 +204,16 @@ static int add_dmi_id_dependency(const char *dest, const char *unit) {
         return 0;
 }
 
+static int add_early_network(const char *dest) {
+        int r;
+
+        r = generator_add_symlink(dest, SPECIAL_SYSINIT_TARGET, "wants", SYSTEM_DATA_UNIT_DIR "/systemd-imds-early-network.service");
+        if (r < 0)
+                return log_error_errno(r, "Failed to hook in systemd-imds-early-network.service: %m");
+
+        return add_dmi_id_dependency(dest, "systemd-imds-early-network.service");
+}
+
 static int run(const char *dest, const char *dest_early, const char *dest_late) {
         int r;
 
@@ -165,22 +222,26 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
                 log_warning_errno(r, "Failed to parse kernel command line, ignoring: %m");
 
         if (arg_enabled < 0) {
-                Virtualization v = detect_container();
-                if (v < 0)
-                        return log_error_errno(v, "Container detection failed: %m");
-                if (v > 0) {
-                        log_debug("Running in a container, disabling IMDS logic.");
-                        arg_enabled = false;
-                } else {
-                        r = smbios_query();
-                        if (r < 0)
-                                return r;
-                        arg_enabled = r > 0;
-                }
+                r = imds_autodetect();
+                if (r < 0)
+                        return r;
+
+                arg_enabled = r > 0;
         }
 
         assert(arg_enabled >= 0);
         if (!arg_enabled) {
+                /* If systemd.imds.network= is specified explicitly, honour it even if IMDS is otherwise
+                 * turned off, so that e.g. systemd.imds.network=locked blocks direct IMDS access by
+                 * unprivileged processes also in confidential computing environments. Note that only
+                 * explicit configuration on the kernel command line counts here, not the build-time
+                 * default (-Dimds-network=): the automatic logic shall never do any IMDS setup in
+                 * confidential computing environments. */
+                if (arg_network_mode_explicit && arg_network_mode != IMDS_NETWORK_OFF) {
+                        log_info("IMDS not enabled, but systemd.imds.network= specified explicitly, pulling in IMDS networking unit only.");
+                        return add_early_network(dest_early);
+                }
+
                 log_debug("IMDS not enabled, skipping generator.");
                 return 0;
         }
@@ -189,11 +250,7 @@ static int run(const char *dest, const char *dest_early, const char *dest_late) 
 
         /* Enable IMDS early networking, so that we can actually reach the IMDS server. */
         if (arg_network_mode != IMDS_NETWORK_OFF) {
-                r = generator_add_symlink(dest_early, SPECIAL_SYSINIT_TARGET, "wants", SYSTEM_DATA_UNIT_DIR "/systemd-imds-early-network.service");
-                if (r < 0)
-                        return log_error_errno(r, "Failed to hook in systemd-imds-early-network.service: %m");
-
-                r = add_dmi_id_dependency(dest_early, "systemd-imds-early-network.service");
+                r = add_early_network(dest_early);
                 if (r < 0)
                         return r;
         }

@@ -51,6 +51,87 @@ _coco_assert_smbios_injected() {
 # COCO_TYPE is provided by the injected guest unit (Environment=, see lib.sh).
 testcase_coco_detect_virt() {
     assert_eq "$(systemd-detect-virt --cvm)" "${COCO_TYPE:?}"
+
+    # Unprivileged callers cannot read the SEV MSR. On SEV-SNP they have to rely on the SEV status the
+    # kernel exposes in sysfs (since kernel 7.4). If the kernel does not provide that file, detection
+    # must not fail open, but report plain SEV.
+    local expected="$COCO_TYPE"
+    if [[ "$COCO_TYPE" == "sev-snp" && ! -e /sys/devices/system/cpu/sev/sev_status ]]; then
+        expected="sev"
+    fi
+    assert_eq "$(setpriv --reuid=65534 --regid=65534 --clear-groups systemd-detect-virt --cvm)" "$expected"
+
+    # If the kernel exposes the SEV status in sysfs, hide it in a private mount namespace, so that the MSR
+    # fallback (as root) and the fail-safe (unprivileged, i.e. without access to the MSR) are covered too.
+    if [[ -d /sys/devices/system/cpu/sev ]]; then
+        assert_eq \
+            "$(unshare --mount bash -c 'mount -t tmpfs tmpfs /sys/devices/system/cpu/sev && systemd-detect-virt --cvm')" \
+            "$COCO_TYPE"
+
+        expected="$COCO_TYPE"
+        if [[ "$COCO_TYPE" == "sev-snp" ]]; then
+            expected="sev"
+        fi
+        assert_eq \
+            "$(unshare --mount bash -c 'mount -t tmpfs tmpfs /sys/devices/system/cpu/sev && setpriv --reuid=65534 --regid=65534 --clear-groups systemd-detect-virt --cvm')" \
+            "$expected"
+    fi
+}
+
+# IMDS is off by default in confidential guests: systemd-imdsd neither sets up IMDS networking nor
+# accesses IMDS, unless enabled explicitly. An explicit systemd.imds.network= sets up the networking
+# anyway, but then only the DHCP information about addressing, routing, the link and DNS servers is
+# trusted, as it is provided by the untrusted host. The IMDS endpoint is passed on the kernel command line
+# via $SYSTEMD_PROC_CMDLINE, and networkd is not reloaded, i.e. the generated .network file is never
+# applied.
+testcase_coco_imds() {
+    local imdsd=/usr/lib/systemd/systemd-imdsd
+    local network=/run/systemd/network/85-imds-early.network
+    local rr=/run/systemd/resolve/static.d/imds-endpoint.rr
+    local endpoint="systemd.imds.data_url=http://169.254.169.254 systemd.imds.address_ipv4=169.254.169.254"
+
+    if [[ ! -x "$imdsd" ]]; then
+        echo "systemd-imdsd not installed, skipping"
+        return 0
+    fi
+
+    rm -f "$network" "$rr"
+
+    # Off by default: neither networking nor data access
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint" "$imdsd" --setup-network
+    assert_fail test -e "$network"
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint" "$imdsd" /hostname
+
+    # Explicit systemd.imds.network=: networking with minimal DHCP information, but still no data access
+    SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds.network=locked" "$imdsd" --setup-network
+    cat "$network"
+    grep -Fx "Type=prohibit" "$network" >/dev/null
+    # In [DHCPv4] and [DHCPv6], UseDomains=no also in [IPv6AcceptRA]
+    assert_eq "$(grep -Fxc "UseHostname=no" "$network")" 2
+    assert_eq "$(grep -Fxc "UseNTP=no" "$network")" 2
+    assert_eq "$(grep -Fxc "UseDomains=no" "$network")" 3
+    assert_eq "$(grep -Fxc "UseTimezone=no" "$network")" 2
+    assert_fail grep -Fx "UseHostname=yes" "$network"
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds.network=locked" "$imdsd" /hostname
+
+    # systemd.imds.network=off sets up nothing, and does not lift the refusal
+    rm -f "$network" "$rr"
+    assert_rc 6 env SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds.network=off" "$imdsd" --setup-network
+    assert_fail test -e "$network"
+
+    # IMDS enabled explicitly via systemd.imds=1: not refused, and the DHCP information is fully used
+    SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds=1" "$imdsd" --setup-network
+    grep -Fx "UseHostname=yes" "$network" >/dev/null
+    assert_fail grep -Fx "UseNTP=no" "$network"
+    rm -f "$network" "$rr"
+
+    # Also with an explicit systemd.imds.network=
+    SYSTEMD_PROC_CMDLINE="$endpoint systemd.imds=1 systemd.imds.network=locked" "$imdsd" --setup-network
+    grep -Fx "Type=prohibit" "$network" >/dev/null
+    grep -Fx "UseHostname=yes" "$network" >/dev/null
+    assert_fail grep -Fx "UseNTP=no" "$network"
+
+    rm -f "$network" "$rr"
 }
 
 # Assert the host attached no TPM: systemd-vmspawn doesn't offer one to confidential guests by default.

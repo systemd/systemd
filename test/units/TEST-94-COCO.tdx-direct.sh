@@ -43,8 +43,9 @@ trap at_exit EXIT
 # - no_host_tpm: vmspawn attached no TPM by default
 # - creds_vmspawn: credential transport by vmspawn is working (via the initrd cpio here)
 # - creds_cmdline: credential transport via the kernel command line is working (measured into RTMR 2)
+# - imds: IMDS is off by default, explicit systemd.imds.network= trusts only minimal DHCP information
 vmspawn_boot_coco "$MACHINE-honest" "$COCO_TYPE" "$WORKDIR/honest" \
-    'detect_virt no_host_tpm creds_vmspawn creds_cmdline' \
+    'detect_virt no_host_tpm creds_vmspawn creds_cmdline imds' \
     --image="$IMAGE_DIR/image.raw" \
     --firmware="$FIRMWARE" \
     --linux="$IMAGE_DIR/image.vmlinuz" \
