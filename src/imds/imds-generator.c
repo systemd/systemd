@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "sd-hwdb.h"
 
 #include "alloc-util.h"
@@ -140,8 +142,16 @@ static int smbios_query(void) {
 static int add_dmi_id_dependency(const char *dest, const char *unit) {
         int r;
 
-        /* We now know the SMBIOS device exists, hence it's safe now to order the IMDS service after it, so
-         * that it has all properties properly initialized. */
+        /* Order the IMDS service after the SMBIOS device, so that it has all properties properly
+         * initialized. If IMDS is enabled explicitly, we did not check the SMBIOS device. Do not wait for it
+         * if it does not exist, the job would only time out. */
+
+        if (access("/sys/devices/virtual/dmi/id", F_OK) < 0) {
+                if (errno != ENOENT)
+                        log_debug_errno(errno, "Failed to check if DMI device exists, assuming it does not: %m");
+
+                return 0;
+        }
 
         r = write_drop_in(
                         dest,
