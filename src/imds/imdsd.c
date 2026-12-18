@@ -112,6 +112,8 @@ static bool arg_wait = false;
 static bool arg_varlink = false;
 static ImdsNetworkMode arg_network_mode = IMDS_NETWORK_DEFAULT;
 static bool arg_setup_network = false;
+static int arg_enabled = -1; /* systemd.imds= on the kernel command line */
+static bool arg_force = false; /* skip the systemd.imds= check */
 
 /* The follow configure the IMDS service endpoint details */
 static EndpointSource arg_endpoint_source = _ENDPOINT_SOURCE_INVALID;
@@ -1428,7 +1430,9 @@ static int context_spawn_child(Context *c, int ifindex, sd_varlink **ret) {
                         "--data-url-suffix", strempty(arg_data_url_suffix),
                         "--token-header-name", strempty(arg_token_header_name),
                         "--address-ipv4", in4_addr_is_null(&arg_address_ipv4) ? "" : IN4_ADDR_TO_STRING(&arg_address_ipv4),
-                        "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6));
+                        "--address-ipv6", in6_addr_is_null(&arg_address_ipv6) ? "" : IN6_ADDR_TO_STRING(&arg_address_ipv6),
+                        /* We already checked whether we may access IMDS, the children need not do so again. */
+                        "--force");
         if (!argv)
                 return log_oom();
 
@@ -1623,7 +1627,7 @@ static int context_spawn_children(Context *c) {
         return 0;
 }
 
-static int imds_configured(int level) {
+static int imds_endpoint_configured(int level) {
         /* Checks if we have enough endpoint information to operate */
 
         if (arg_endpoint_source < 0)
@@ -1636,6 +1640,33 @@ static int imds_configured(int level) {
                 return log_full_errno(level, SYNTHETIC_ERRNO(EOPNOTSUPP), "Incomplete token parameters configured for endpoint.");
 
         return 0;
+}
+
+static int imds_permitted(void) {
+        /* Checks if we may operate, i.e. whether IMDS has not been disabled via systemd.imds=0. Refusals are
+         * always logged at notice level (and not at the level the caller asks for), since otherwise IMDS
+         * would silently not work, if enabled manually. */
+
+        if (arg_force) /* Our parent already checked this for us */
+                return 0;
+
+        if (arg_enabled == 0)
+                return log_notice_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "IMDS disabled via systemd.imds=0, refusing to access IMDS.");
+
+        return 0;
+}
+
+static int imds_configured(int level) {
+        int r;
+
+        /* Checks if we can and may operate. Checks the endpoint information first, so that on systems
+         * without IMDS we do not log about refusals at notice level. */
+
+        r = imds_endpoint_configured(level);
+        if (r < 0)
+                return r;
+
+        return imds_permitted();
 }
 
 static void warn_rp_filter_all(void) {
@@ -2344,6 +2375,10 @@ static int parse_argv(int argc, char *argv[]) {
                         arg_setup_network = true;
                         break;
 
+                OPTION_LONG("force", NULL, "Ignore systemd.imds="):
+                        arg_force = true;
+                        break;
+
                 /* The following all configure endpoint information explicitly */
                 OPTION_GROUP("Manual Endpoint Configuration"): {}
 
@@ -2943,6 +2978,17 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
         assert(key);
 
         /* Called for each kernel command line option. */
+
+        if (proc_cmdline_key_streq(key, "systemd.imds")) {
+                if (proc_cmdline_value_missing(key, value))
+                        return 0;
+
+                r = parse_tristate_full(value, "auto", &arg_enabled);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to parse systemd.imds= value, ignoring: %m");
+
+                return 0;
+        }
 
         if (proc_cmdline_key_streq(key, "systemd.imds.network")) {
                 if (proc_cmdline_value_missing(key, value))

@@ -21,7 +21,7 @@ at_exit() {
     networkctl reload
     ip link del veth-imds
     ip netns del imds
-    rm -f /run/credstore/firstboot.hostname /run/credstore/acredtest /run/systemd/system/systemd-imdsd@.service.d/50-env.conf /run/fake-imds-flaky
+    rm -f /run/credstore/firstboot.hostname /run/credstore/acredtest /run/systemd/system/systemd-imdsd@.service.d/50-env.conf /run/systemd/system/systemd-imdsd@.service.d/60-off.conf /run/fake-imds-flaky
     rmdir /run/systemd/system/systemd-imdsd@.service.d
     # cached negative entries would short-circuit the /flaky retry on a rerun
     rm -rf /run/systemd/imds/cache/veth-imds
@@ -56,6 +56,19 @@ assert_eq "$("${IMDSD[@]}" --well-known=hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" --well-known=userdata)" "$USERDATA"
 assert_eq "$("${IMDSD[@]}" /hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" /userdata)" "$USERDATA"
+
+# systemd.imds=0 turns imdsd off (EXIT_NOTCONFIGURED), systemd.imds=1 keeps it on, and invalid values are ignored
+assert_rc 6 env SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD[@]}" /hostname
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=1 "${IMDSD[@]}" /hostname)" "piff"
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=foo "${IMDSD[@]}" /hostname)" "piff"
+# --force (passed by imdsd to the per-interface children it spawns, as no --interface= is specified here)
+# skips the systemd.imds= check
+assert_eq "$(SYSTEMD_PROC_CMDLINE=systemd.imds=0 "${IMDSD[@]}" --force /hostname)" "piff"
+# Invalid values of other options do not stop kernel command line parsing, i.e. systemd.imds=0 is still seen
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.network=bogus systemd.imds=0" "${IMDSD[@]}" /hostname
+# (The endpoint must come from the kernel command line too, as otherwise the address options are not parsed)
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.data_url=http://192.168.47.1:8088 systemd.imds.address_ipv4=bogus systemd.imds=0" /usr/lib/systemd/systemd-imdsd /hostname
+assert_rc 6 env SYSTEMD_PROC_CMDLINE="systemd.imds.data_url=http://192.168.47.1:8088 systemd.imds.address_ipv6=bogus systemd.imds=0" /usr/lib/systemd/systemd-imdsd /hostname
 
 # A request restarted with a new token after 401 still caches its result: a second request must find it in
 # the cache, as its data URL is unreachable.
@@ -117,6 +130,22 @@ systemctl start systemd-imdsd.socket
 assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=hostname)" "piff"
 assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=userdata)" "$USERDATA"
 assert_eq "$(/usr/lib/systemd/systemd-imds -u)" "$USERDATA"
+
+# With systemd.imds=0 the service refuses all requests via Varlink too
+cat >/run/systemd/system/systemd-imdsd@.service.d/60-off.conf <<EOF
+[Service]
+Environment=SYSTEMD_PROC_CMDLINE=systemd.imds=0
+EOF
+systemctl daemon-reload
+for method in Get GetVendorInfo; do
+    if [[ "$method" == Get ]]; then params='{"wellKnown":"hostname"}'; else params='{}'; fi
+    (! varlinkctl call /run/systemd/io.systemd.InstanceMetadata "io.systemd.InstanceMetadata.$method" "$params" 2>"$WORK_DIR/off.err")
+    cat "$WORK_DIR/off.err"
+    grep -F "io.systemd.InstanceMetadata.NotSupported" "$WORK_DIR/off.err" >/dev/null
+done
+rm /run/systemd/system/systemd-imdsd@.service.d/60-off.conf
+systemctl daemon-reload
+assert_eq "$(/usr/lib/systemd/systemd-imds --well-known=hostname)" "piff"
 
 # Configured well-known keys which IMDS does not have, like ssh-key on EC2 instances without a key pair.
 # Twice, to also cover the negative cache.

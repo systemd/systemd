@@ -33,6 +33,12 @@ CHANGES WITH 264 in spe:
           log messages should fall back to _SOURCE_BOOTTIME_TIMESTAMP= or
           __MONOTONIC_TIMESTAMP=.
 
+        * systemd-imdsd now also honors systemd.imds=0 on the kernel command
+          line, and refuses to operate if it is set, even if activated by
+          other means than the generator. Previously this option only
+          controlled whether the IMDS units are pulled in automatically at
+          boot.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
