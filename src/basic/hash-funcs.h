@@ -14,11 +14,25 @@ struct hash_ops {
 };
 
 #define _DEFINE_HASH_OPS(uq, name, type, hash_func, compare_func, free_key_func, free_value_func, scope) \
-        _unused_ static void (* UNIQ_T(static_hash_wrapper, uq))(const type *, struct siphash *) = hash_func; \
-        _unused_ static int (* UNIQ_T(static_compare_wrapper, uq))(const type *, const type *) = compare_func; \
+        _unused_ static void UNIQ_T(static_hash_wrapper, uq)(const void *p, struct siphash *state) { \
+                const type *_p = p;                                     \
+                _unused_ void (*_func_)(const type *, struct siphash *) = _Generic( \
+                                (hash_func), hash_func_t: NULL, default: (hash_func)); \
+                hash_func(_p, state);                                   \
+        }                                                               \
+        _unused_ static int UNIQ_T(static_compare_wrapper, uq)(const void *a, const void *b) { \
+                const type *_a = a, *_b = b;                            \
+                _unused_ int (*_func_)(const type *, const type *) = _Generic( \
+                                (compare_func), compare_func_t: NULL, default: (compare_func)); \
+                return compare_func(_a, _b);                            \
+        }                                                               \
         scope const struct hash_ops name = {                            \
-                .hash = (hash_func_t) hash_func,                        \
-                .compare = (compare_func_t) compare_func,               \
+                .hash = _Generic((hash_func),                           \
+                                 hash_func_t: (hash_func),              \
+                                 default: UNIQ_T(static_hash_wrapper, uq)), \
+                .compare = _Generic((compare_func),                     \
+                                    compare_func_t: (compare_func),     \
+                                    default: UNIQ_T(static_compare_wrapper, uq)), \
                 .free_key = free_key_func,                              \
                 .free_value = free_value_func,                          \
         }
@@ -95,7 +109,7 @@ extern const struct hash_ops trivial_hash_ops_free_free;
 
 /* 32-bit values we can always just embed in the pointer itself, but in order to support 32-bit archs we need store 64-bit
  * values indirectly, since they don't fit in a pointer. */
-void uint64_hash_func(const uint64_t *p, struct siphash *state);
+void uint64_hash_func(const void *p, struct siphash *state);
 int uint64_compare_func(const uint64_t *a, const uint64_t *b) _pure_;
 extern const struct hash_ops uint64_hash_ops;
 extern const struct hash_ops uint64_hash_ops_value_free;

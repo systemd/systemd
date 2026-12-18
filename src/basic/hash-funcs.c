@@ -102,10 +102,10 @@ DEFINE_HASH_OPS_FULL(
                 void, trivial_hash_func, trivial_compare_func, free,
                 void, free);
 
-void uint64_hash_func(const uint64_t *p, struct siphash *state) {
-        assert(p);
+void uint64_hash_func(const void *p, struct siphash *state) {
+        const uint64_t *u = ASSERT_PTR(p);
 
-        siphash24_compress_typesafe(*p, state);
+        siphash24_compress_typesafe(*u, state);
 }
 
 int uint64_compare_func(const uint64_t *a, const uint64_t *b) {
