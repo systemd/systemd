@@ -55,7 +55,8 @@ typedef struct Manager {
         /* Unicast dns */
         LIST_HEAD(DnsServer, dns_servers);
         LIST_HEAD(DnsServer, fallback_dns_servers);
-        unsigned n_dns_servers; /* counts both main and fallback */
+        unsigned n_dns_servers;
+        unsigned n_fallback_dns_servers;
         DnsServer *current_dns_server;
 
         LIST_HEAD(DnsSearchDomain, search_domains);

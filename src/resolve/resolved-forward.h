@@ -13,6 +13,7 @@ typedef enum DnsProtocol DnsProtocol;
 typedef enum DnssecResult DnssecResult;
 typedef enum DnssecVerdict DnssecVerdict;
 typedef enum DnsScopeOrigin DnsScopeOrigin;
+typedef enum DnsServerType DnsServerType;
 typedef enum DnsStreamType DnsStreamType;
 typedef enum DnsTransactionState DnsTransactionState;
 typedef enum DnsTransportKind DnsTransportKind;

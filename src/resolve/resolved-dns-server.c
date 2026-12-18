@@ -65,7 +65,7 @@ int dns_server_new(
                 if (delegate->n_dns_servers >= DELEGATE_DNS_SERVERS_MAX)
                         return -E2BIG;
         } else {
-                if (m->n_dns_servers >= MANAGER_DNS_SERVERS_MAX)
+                if (m->n_dns_servers + m->n_fallback_dns_servers >= MANAGER_DNS_SERVERS_MAX)
                         return -E2BIG;
         }
 
@@ -119,7 +119,7 @@ int dns_server_new(
 
         case DNS_SERVER_FALLBACK:
                 LIST_APPEND(servers, m->fallback_dns_servers, s);
-                m->n_dns_servers++;
+                m->n_fallback_dns_servers++;
                 break;
 
         case DNS_SERVER_DELEGATE:
@@ -187,9 +187,9 @@ void dns_server_unlink(DnsServer *s) {
                 break;
 
         case DNS_SERVER_FALLBACK:
-                assert(s->manager->n_dns_servers > 0);
+                assert(s->manager->n_fallback_dns_servers > 0);
                 LIST_REMOVE(servers, s->manager->fallback_dns_servers, s);
-                s->manager->n_dns_servers--;
+                s->manager->n_fallback_dns_servers--;
                 break;
 
         case DNS_SERVER_DELEGATE:

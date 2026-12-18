@@ -533,12 +533,20 @@ static void dns_transaction_retry(DnsTransaction *t, bool next_server) {
                 dns_transaction_complete_errno(t, r);
 }
 
+static bool dns_transaction_has_more_servers(DnsTransaction *t) {
+        assert(t);
+
+        return t->n_picked_servers < dns_scope_get_n_active_dns_servers(
+                        t->scope,
+                        t->server ? t->server->type : _DNS_SERVER_TYPE_INVALID);
+}
+
 static bool dns_transaction_limited_retry(DnsTransaction *t) {
         assert(t);
 
         /* If we haven't tried all different servers yet, let's try again with a different server */
 
-        if (t->n_picked_servers >= dns_scope_get_n_dns_servers(t->scope))
+        if (!dns_transaction_has_more_servers(t))
                 return false;
 
         dns_transaction_retry(t, /* next_server= */ true);
@@ -595,7 +603,8 @@ static void on_transaction_stream_error(DnsTransaction *t, int error) {
                 dns_transaction_complete_errno(t, error);
 }
 
-static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
+int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, DnsPacket *p) {
+        DnsTransactionReplyResult result;
         bool encrypted;
 
         assert(t);
@@ -615,13 +624,14 @@ static int dns_transaction_on_stream_packet(DnsTransaction *t, DnsStream *s, Dns
         dns_scope_check_conflicts(t->scope, p);
 
         t->block_gc++;
-        dns_transaction_process_reply(t, p, encrypted);
+        result = dns_transaction_process_reply(t, p, encrypted);
         t->block_gc--;
 
-        /* If the response wasn't useful, then complete the transition
+        /* If the response wasn't useful, then complete the transaction
          * now. After all, we are the worst feature set now with TCP
-         * sockets, and there's really no point in retrying. */
-        if (t->state == DNS_TRANSACTION_PENDING)
+         * sockets, and there's really no point in retrying (except when
+         * retrying another server after a DNSSEC EDE). */
+        if (t->state == DNS_TRANSACTION_PENDING && result != DNS_TRANSACTION_REPLY_RESTARTED)
                 dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
         else
                 dns_transaction_gc(t);
@@ -1076,7 +1086,7 @@ static int dns_transaction_fix_rcode(DnsTransaction *t) {
         return 0;
 }
 
-void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted) {
+DnsTransactionReplyResult dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypted) {
         bool retry_with_tcp = false;
         int r;
 
@@ -1086,15 +1096,17 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
         assert(t->scope->manager);
 
         if (t->state != DNS_TRANSACTION_PENDING)
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
 
         /* The protocol specific checks below rely on the packet having been received via the transport
          * of the transaction's own protocol, hence refuse anything else. */
-        if (p->protocol != t->scope->protocol)
-                return (void) log_debug("Received %s reply packet for %s transaction %" PRIu16 ", ignoring.",
-                                        dns_protocol_to_string(p->protocol),
-                                        dns_protocol_to_string(t->scope->protocol),
-                                        t->id);
+        if (p->protocol != t->scope->protocol) {
+                log_debug("Received %s reply packet for %s transaction %" PRIu16 ", ignoring.",
+                          dns_protocol_to_string(p->protocol),
+                          dns_protocol_to_string(t->scope->protocol),
+                          t->id);
+                return DNS_TRANSACTION_REPLY_PROCESSED;
+        }
 
         /* Increment the total failure counter only when it is the first attempt at querying and the upstream
          * server returns a failure response code. This ensures a more accurate count of the number of queries
@@ -1117,17 +1129,17 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 /* For LLMNR we will not accept any packets from other interfaces */
 
                 if (p->ifindex != dns_scope_ifindex(t->scope))
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
 
                 if (p->family != t->scope->family)
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
 
                 /* Tentative packets are not full responses but still
                  * useful for identifying uniqueness conflicts during
                  * probing. */
                 if (DNS_PACKET_LLMNR_T(p)) {
                         dns_transaction_tentative(t, p);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
 
                 break;
@@ -1136,10 +1148,10 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 /* For mDNS we will not accept any packets from other interfaces */
 
                 if (p->ifindex != dns_scope_ifindex(t->scope))
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
 
                 if (p->family != t->scope->family)
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
 
                 break;
 
@@ -1164,13 +1176,13 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 if (DNS_PACKET_TC(p)) {
                         /* Truncated via TCP? Somebody must be fucking with us */
                         dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
 
                 if (DNS_PACKET_ID(p) != t->id) {
                         /* Not the reply to our query? Somebody must be fucking with us */
                         dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
         }
 
@@ -1179,7 +1191,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 /* Truncated packets for mDNS are not allowed. Give up immediately. */
                 if (t->scope->protocol == DNS_PROTOCOL_MDNS) {
                         dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
 
                 /* Response was truncated, let's try again with good old TCP */
@@ -1210,12 +1222,12 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 if (r == -ESRCH) {
                         /* No servers found? Damn! */
                         dns_transaction_complete(t, DNS_TRANSACTION_NO_SERVERS);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
                 if (r == -EOPNOTSUPP) {
                         /* Tried to ask for DNSSEC RRs, on a server that doesn't do DNSSEC  */
                         dns_transaction_complete(t, DNS_TRANSACTION_RR_TYPE_UNSUPPORTED);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
                 if (r < 0) {
                         /* On LLMNR, if we cannot connect to the host,
@@ -1225,13 +1237,13 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
                         /* On DNS, couldn't send? Try immediately again, with a new server */
                         if (dns_transaction_limited_retry(t))
-                                return;
+                                return DNS_TRANSACTION_REPLY_PROCESSED;
 
                         /* No new server to try, give up */
                         dns_transaction_complete(t, DNS_TRANSACTION_ATTEMPTS_MAX_REACHED);
                 }
 
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
         }
 
         /* After the superficial checks, actually parse the message. */
@@ -1244,11 +1256,11 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                         if (r < 0)
                                 goto fail;
                         if (r > 0) /* Transaction got restarted... */
-                                return;
+                                return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
 
                 dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
         }
 
         switch (t->scope->protocol) {
@@ -1264,9 +1276,20 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                          * will likely not help anyone. Examine the detailed error to determine the best
                          * course of action. */
                         if (t->answer_ede_rcode >= 0 && dns_packet_rcode(p) == DNS_RCODE_SERVFAIL) {
-                                /* These codes are related to DNSSEC configuration errors. If accurate,
-                                 * this is the domain operator's problem, and retrying won't help. */
+                                /* These codes are related to DNSSEC configuration errors, though an upstream
+                                 * resolver may serve a stale cached failure (RFC 9520). Try another server at
+                                 * the same feature level before failing the lookup. */
                                 if (dns_ede_rcode_is_dnssec(t->answer_ede_rcode)) {
+                                        if (dns_transaction_has_more_servers(t)) {
+                                                log_debug("Server returned error: %s (%s%s%s), trying next server.",
+                                                          FORMAT_DNS_RCODE(dns_packet_rcode(p)),
+                                                          FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
+                                                          isempty(t->answer_ede_msg) ? "" : ": ",
+                                                          strempty(t->answer_ede_msg));
+                                                dns_transaction_retry(t, /* next_server= */ true);
+                                                return DNS_TRANSACTION_REPLY_RESTARTED;
+                                        }
+
                                         log_debug("Server returned error: %s (%s%s%s). Lookup failed.",
                                                   FORMAT_DNS_RCODE(dns_packet_rcode(p)),
                                                   FORMAT_DNS_EDE_RCODE(t->answer_ede_rcode),
@@ -1275,7 +1298,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
                                         t->answer_dnssec_result = DNSSEC_UPSTREAM_FAILURE;
                                         dns_transaction_complete(t, DNS_TRANSACTION_DNSSEC_FAILED);
-                                        return;
+                                        return DNS_TRANSACTION_REPLY_PROCESSED;
                                 }
 
                                 /* These codes probably indicate a transient error. Let's try again. */
@@ -1286,7 +1309,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                                   isempty(t->answer_ede_msg) ? "" : ": ",
                                                   strempty(t->answer_ede_msg));
                                         dns_transaction_retry(t, /* next_server= */ false);
-                                        return;
+                                        return DNS_TRANSACTION_REPLY_PROCESSED;
                                 }
 
                                 /* OK, the query failed, but we still shouldn't degrade the feature set for
@@ -1313,7 +1336,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                  * them already at UDP level. */
 
                                 if (dns_transaction_limited_retry(t))
-                                        return;
+                                        return DNS_TRANSACTION_REPLY_PROCESSED;
 
                                 /* Give up, accept the rcode */
                                 log_debug("Server returned error: %s", FORMAT_DNS_RCODE(dns_packet_rcode(p)));
@@ -1341,7 +1364,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                         }
 
                         dns_transaction_retry(t, /* next_server= */ false /* use the same server */);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
 
                 if (dns_packet_rcode(p) == DNS_RCODE_REFUSED) {
@@ -1353,7 +1376,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                                 log_debug("Server returned REFUSED, switching servers, and retrying.");
 
                         if (dns_transaction_limited_retry(t))
-                                return;
+                                return DNS_TRANSACTION_REPLY_PROCESSED;
 
                         break;
                 }
@@ -1400,7 +1423,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
         if (r < 0)
                 goto fail;
         if (r > 0) /* Transaction got restarted... */
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
 
         /* When dealing with protocols other than mDNS only consider responses with equivalent query section
          * to the request. For mDNS this check doesn't make sense, because the section 6 of RFC6762 states
@@ -1411,7 +1434,7 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                         goto fail;
                 if (r == 0) {
                         dns_transaction_complete(t, DNS_TRANSACTION_INVALID_REPLY);
-                        return;
+                        return DNS_TRANSACTION_REPLY_PROCESSED;
                 }
         }
 
@@ -1436,13 +1459,13 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
         /* Maybe the transaction is ready for GC'ing now? If so, free it and return. */
         if (!dns_transaction_gc(t))
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
 
         /* Requesting additional keys might have resulted in this transaction to fail, since the auxiliary
          * request failed for some reason. If so, we are not in pending state anymore, and we should exit
          * quickly. */
         if (t->state != DNS_TRANSACTION_PENDING)
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
         if (r < 0)
                 goto fail;
         if (r > 0) {
@@ -1450,14 +1473,17 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
                 t->state = DNS_TRANSACTION_VALIDATING;
                 dns_transaction_close_connection(t, /* use_graveyard= */ true);
                 dns_transaction_stop_timeout(t);
-                return;
+                return DNS_TRANSACTION_REPLY_PROCESSED;
         }
 
         dns_transaction_process_dnssec(t);
-        return;
+        return DNS_TRANSACTION_REPLY_PROCESSED;
+
+        return DNS_TRANSACTION_REPLY_PROCESSED;
 
 fail:
         dns_transaction_complete_errno(t, r);
+        return DNS_TRANSACTION_REPLY_PROCESSED;
 }
 
 static int on_dns_packet(sd_event_source *s, int fd, uint32_t revents, void *userdata) {

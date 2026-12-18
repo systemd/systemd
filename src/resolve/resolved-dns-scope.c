@@ -200,7 +200,34 @@ unsigned dns_scope_get_n_dns_servers(DnsScope *s) {
         } else if (s->delegate)
                 return s->delegate->n_dns_servers;
         else
-                return s->manager->n_dns_servers;
+                return s->manager->n_dns_servers + s->manager->n_fallback_dns_servers;
+}
+
+unsigned dns_scope_get_n_active_dns_servers(DnsScope *s, DnsServerType type) {
+        assert(s);
+
+        if (s->protocol != DNS_PROTOCOL_DNS)
+                return 0;
+
+        if (s->link) {
+                assert(!s->delegate);
+                return s->link->n_dns_servers;
+        }
+        if (s->delegate)
+                return s->delegate->n_dns_servers;
+
+        if (type == DNS_SERVER_FALLBACK)
+                return s->manager->n_fallback_dns_servers;
+
+        if (s->manager->n_dns_servers == 0)
+                return s->manager->n_fallback_dns_servers;
+
+        unsigned n = 0;
+        LIST_FOREACH(servers, i, s->manager->dns_servers)
+                if (!manager_server_is_stub(s->manager, i))
+                        n++;
+
+        return n;
 }
 
 void dns_scope_next_dns_server(DnsScope *s, DnsServer *if_current) {

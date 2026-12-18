@@ -1,17 +1,25 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/if.h>
+
 #include "sd-event.h"
 
 #include "dns-answer.h"
 #include "dns-packet.h"
 #include "dns-question.h"
 #include "dns-rr.h"
+#include "errno-util.h"
+#include "fd-util.h"
 #include "resolved-dns-cache.h"
 #include "resolved-dns-scope.h"
 #include "resolved-dns-server.h"
+#include "resolved-dns-stream.h"
 #include "resolved-dns-transaction.h"
+#include "resolved-link.h"
 #include "resolved-manager.h"
+#include "resolved-socket-graveyard.h"
 #include "set.h"
+#include "socket-util.h"
 #include "tests.h"
 
 /* The levels used here: classic DNS via UDP with EDNS0, and with the DO bit on top */
@@ -415,6 +423,225 @@ TEST(dns_transaction_process_reply_wrong_protocol) {
 
         t->block_gc--;
         ASSERT_NULL(dns_transaction_gc(t));
+}
+
+static void make_servfail_dnssec_ede_reply(
+                DnsScope *scope,
+                DnsServer *server,
+                uint16_t id,
+                int ipproto,
+                DnsPacket **ret) {
+
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        _cleanup_(dns_question_unrefp) DnsQuestion *question = NULL;
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        size_t saved_size;
+
+        assert(scope);
+        assert(server);
+        assert(ret);
+
+        key = dns_resource_key_new(DNS_CLASS_IN, DNS_TYPE_A, "www.example.com");
+        ASSERT_NOT_NULL(key);
+        question = dns_question_new(1);
+        ASSERT_NOT_NULL(question);
+        ASSERT_OK(dns_question_add(question, key, /* flags= */ 0));
+
+        ASSERT_OK(dns_scope_make_reply_packet(scope, id, DNS_RCODE_SERVFAIL, question,
+                                              /* answer= */ NULL, /* soa= */ NULL,
+                                              /* tentative= */ false, &reply));
+
+        saved_size = reply->size;
+        ASSERT_OK(dns_packet_append_uint8(reply, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, DNS_TYPE_OPT, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, DNS_PACKET_UNICAST_SIZE_MAX, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, 0, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, 2 + 2 + 2, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, DNS_EDNS_OPT_EXT_ERROR, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, 2, /* start= */ NULL));
+        ASSERT_OK(dns_packet_append_uint16(reply, DNS_EDE_RCODE_DNSSEC_BOGUS, /* start= */ NULL));
+
+        DNS_PACKET_HEADER(reply)->arcount = htobe16(DNS_PACKET_ARCOUNT(reply) + 1);
+        reply->opt_start = saved_size;
+        reply->opt_size = reply->size - saved_size;
+        reply->ipproto = ipproto;
+        reply->family = server->family;
+        reply->sender = server->address;
+
+        *ret = TAKE_PTR(reply);
+}
+
+TEST(dns_transaction_process_reply_servfail_dnssec_ede_retries_next_server) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *unused_reply = NULL, *reply = NULL;
+        union in_addr_union server2_addr = { .in.s_addr = htobe32(0xc0000203) }; /* 192.0.2.3 */
+        DnsServer *server2 = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        ASSERT_OK(dns_server_new(&env.manager, &server2, DNS_SERVER_SYSTEM, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &server2_addr, 53, /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+        ASSERT_NOT_NULL(server2);
+
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &unused_reply);
+
+        make_servfail_dnssec_ede_reply(env.scope, env.server, t->id, IPPROTO_UDP, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        /* Must switch to the second server rather than failing immediately on the first */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_NETWORK_DOWN);
+        ASSERT_EQ(t->answer_dnssec_result, _DNSSEC_RESULT_INVALID);
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), server2);
+
+        dns_server_unlink(server2);
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_servfail_dnssec_ede_single_server) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *unused_reply = NULL, *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &unused_reply);
+
+        make_servfail_dnssec_ede_reply(env.scope, env.server, t->id, IPPROTO_UDP, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_UPSTREAM_FAILURE);
+        ASSERT_EQ(t->n_picked_servers, 1u);
+        ASSERT_EQ(t->n_attempts, 1u);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_process_reply_servfail_dnssec_ede_ignores_fallback_servers) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *unused_reply = NULL, *reply = NULL;
+        union in_addr_union fb1_addr = { .in.s_addr = htobe32(0xc0000204) }; /* 192.0.2.4 */
+        union in_addr_union fb2_addr = { .in.s_addr = htobe32(0xc0000205) }; /* 192.0.2.5 */
+        DnsServer *fb1 = NULL, *fb2 = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        ASSERT_OK(dns_server_new(&env.manager, &fb1, DNS_SERVER_FALLBACK, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &fb1_addr, 53, /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+        ASSERT_OK(dns_server_new(&env.manager, &fb2, DNS_SERVER_FALLBACK, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &fb2_addr, 53, /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &unused_reply);
+
+        make_servfail_dnssec_ede_reply(env.scope, env.server, t->id, IPPROTO_UDP, &reply);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+
+        /* FallbackDNS= servers must not trigger futile retries on the single configured server */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_UPSTREAM_FAILURE);
+        ASSERT_EQ(t->n_picked_servers, 1u);
+        ASSERT_EQ(t->n_attempts, 1u);
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+
+        dns_server_unlink(fb1);
+        dns_server_unlink(fb2);
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_on_stream_packet_servfail_dnssec_ede_retries_next_server) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *unused_reply = NULL, *reply = NULL, *reply2 = NULL;
+        _cleanup_close_ int udp_sink_fd = -EBADF;
+        union sockaddr_union sink_sa = {
+                .in = {
+                        .sin_family = AF_INET,
+                        .sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
+                },
+        };
+        socklen_t sink_salen = sizeof(sink_sa.in);
+        union in_addr_union link_ip = { .in.s_addr = htobe32(0xc0a84301) }; /* 192.168.67.1 */
+        union in_addr_union server2_addr = { .in.s_addr = htobe32(INADDR_LOOPBACK) };
+        LinkAddress *address = NULL;
+        Link *link = NULL;
+        DnsServer *server2 = NULL;
+        DnsStream stream = { .encrypted = true };
+        DnsTransaction *t;
+        int r;
+
+        udp_sink_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (udp_sink_fd < 0)
+                return (void) log_tests_skipped_errno(errno, "AF_INET UDP socket unavailable");
+
+        r = RET_NERRNO(bind(udp_sink_fd, &sink_sa.sa, sizeof(sink_sa.in)));
+        if (r < 0)
+                return (void) log_tests_skipped_errno(r, "Failed to bind loopback UDP sink");
+
+        ASSERT_OK_ERRNO(getsockname(udp_sink_fd, &sink_sa.sa, &sink_salen));
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        env.server->verified_feature_level = level_edns0;
+        env.server->possible_feature_level = level_edns0;
+
+        /* Give the manager a routable link in memory so the retry can send without SD_RESOLVED_NO_NETWORK */
+        ASSERT_OK(link_new(&env.manager, &link, 1));
+        link->flags = IFF_UP | IFF_LOWER_UP;
+        link->operstate = IF_OPER_UP;
+        ASSERT_OK(link_address_new(link, &address, AF_INET, &link_ip, &link_ip));
+
+        ASSERT_OK(dns_server_new(&env.manager, &server2, DNS_SERVER_SYSTEM, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &server2_addr,
+                                 be16toh(sink_sa.in.sin_port), /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+        ASSERT_NOT_NULL(server2);
+        server2->verified_feature_level = level_edns0;
+        server2->possible_feature_level = level_edns0;
+
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), env.server);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &unused_reply);
+        t->query_flags &= ~SD_RESOLVED_NO_NETWORK;
+
+        make_servfail_dnssec_ede_reply(env.scope, env.server, t->id, IPPROTO_TCP, &reply);
+        ASSERT_OK(dns_transaction_on_stream_packet(t, &stream, reply));
+
+        /* Stream handler must keep the retried transaction PENDING instead of aborting as INVALID_REPLY */
+        ASSERT_EQ(t->state, DNS_TRANSACTION_PENDING);
+        ASSERT_EQ(t->n_picked_servers, 2u);
+        ASSERT_EQ(t->n_attempts, 2u);
+        ASSERT_PTR_EQ(t->server, server2);
+        ASSERT_PTR_EQ(dns_scope_get_dns_server(env.scope), server2);
+
+        /* When the second server also fails over stream, the transaction must finish as DNSSEC_FAILED */
+        make_servfail_dnssec_ede_reply(env.scope, server2, t->id, IPPROTO_TCP, &reply2);
+        ASSERT_OK(dns_transaction_on_stream_packet(t, &stream, reply2));
+        ASSERT_EQ(t->state, DNS_TRANSACTION_DNSSEC_FAILED);
+        ASSERT_EQ(t->answer_dnssec_result, DNSSEC_UPSTREAM_FAILURE);
+        ASSERT_EQ(t->n_picked_servers, 2u);
+        ASSERT_EQ(t->n_attempts, 2u);
+
+        dns_server_unlink(server2);
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+        manager_socket_graveyard_clear(&env.manager);
+        link_free(link);
+        hashmap_free(env.manager.links);
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
