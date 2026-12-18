@@ -152,10 +152,10 @@ typedef struct Manager {
 #define MANAGER_MACHINE_ID(s) ((s)->machine_id_field + STRLEN("_MACHINE_ID="))
 
 /* Extra fields for any log messages */
-#define N_IOVEC_META_FIELDS 24
+#define N_IOVEC_META_FIELDS 25
 
 /* Extra fields for log messages that contain OBJECT_PID= (i.e. log about another process) */
-#define N_IOVEC_OBJECT_FIELDS 18
+#define N_IOVEC_OBJECT_FIELDS 19
 
 /* Maximum number of fields we'll add in for driver (i.e. internal) messages */
 #define N_IOVEC_PAYLOAD_FIELDS 16
@@ -169,8 +169,8 @@ typedef struct Manager {
 /* audit: Maximum number of extra fields we'll import from audit messages */
 #define N_IOVEC_AUDIT_FIELDS 64
 
-void manager_dispatch_message(Manager *m, struct iovec *iovec, size_t n, size_t mm, ClientContext *c, const struct timeval *tv, int priority, pid_t object_pid);
-void manager_driver_message_internal(Manager *m, pid_t object_pid, const char *format, ...) _sentinel_;
+void manager_dispatch_message(Manager *m, struct iovec *iovec, size_t n, size_t mm, ClientContext *c, const struct timeval *tv, int priority, const PidRef *object_pidref);
+void manager_driver_message_internal(Manager *m, const PidRef *object_pidref, const char *format, ...) _sentinel_;
 #define manager_driver_message(...) manager_driver_message_internal(__VA_ARGS__, NULL)
 
 int manager_new(Manager **ret);

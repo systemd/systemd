@@ -964,20 +964,33 @@ int getpeerpidref(int fd, PidRef *ret) {
         assert(fd >= 0);
         assert(ret);
 
-        int pidfd = getpeerpidfd(fd);
-        if (pidfd < 0) {
-                if (!ERRNO_IS_NEG_NOT_SUPPORTED(pidfd))
-                        return pidfd;
-
-                struct ucred ucred;
-                r = getpeercred(fd, &ucred);
-                if (r < 0)
+        _cleanup_close_ int pidfd = getpeerpidfd(fd);
+        if (pidfd >= 0) {
+                r = pidref_set_pidfd_take(ret, pidfd);
+                if (r >= 0) {
+                        TAKE_FD(pidfd);
+                        return 0;
+                }
+                if (r != -ESRCH)
                         return r;
+        } else if (!ERRNO_IS_NEG_NOT_SUPPORTED(pidfd))
+                return pidfd;
 
+        /* Since Linux 6.17, SO_PEERPIDFD can return a stale pidfd for a reaped peer. We can't
+         * recover the PID from it anymore, but SO_PEERCRED still reports the original PID. */
+        struct ucred ucred;
+        r = getpeercred(fd, &ucred);
+        if (r < 0)
+                return r;
+
+        if (pidfd < 0)
                 return pidref_set_pid(ret, ucred.pid);
-        }
 
-        return pidref_set_pidfd_consume(ret, pidfd);
+        *ret = (PidRef) {
+                .pid = ucred.pid,
+                .fd = TAKE_FD(pidfd),
+        };
+        return 0;
 }
 
 ssize_t send_one_fd_iov_sa(

@@ -37,7 +37,8 @@ void manager_forward_kmsg(
                 int priority,
                 const char *identifier,
                 const char *message,
-                const struct ucred *ucred) {
+                const struct ucred *ucred,
+                const PidRef *pidref) {
 
         _cleanup_free_ char *ident_buf = NULL;
         struct iovec iovec[5];
@@ -66,10 +67,8 @@ void manager_forward_kmsg(
 
         /* Second: identifier and PID */
         if (ucred) {
-                if (!identifier) {
-                        (void) pid_get_comm(ucred->pid, &ident_buf);
+                if (!identifier && pidref_get_comm(pidref, &ident_buf) >= 0)
                         identifier = ident_buf;
-                }
 
                 if (identifier)
                         iovec[n++] = IOVEC_MAKE_STRING(identifier);
@@ -195,7 +194,7 @@ void dev_kmsg_record(Manager *m, char *p, size_t l) {
 
                 /* Did we lose any? */
                 if (serial > *m->kernel_seqnum)
-                        manager_driver_message(m, 0,
+                        manager_driver_message(m, /* object_pidref= */ NULL,
                                                LOG_MESSAGE_ID(SD_MESSAGE_JOURNAL_MISSED_STR),
                                                LOG_MESSAGE("Missed %"PRIu64" kernel messages",
                                                            serial - *m->kernel_seqnum));
@@ -370,7 +369,7 @@ void dev_kmsg_record(Manager *m, char *p, size_t l) {
         if (cunescape_length_with_prefix(p, pl, "MESSAGE=", UNESCAPE_RELAX, &message) >= 0)
                 iovec[n++] = IOVEC_MAKE_STRING(message);
 
-        manager_dispatch_message(m, iovec, n, ELEMENTSOF(iovec), c, /* tv= */ NULL, priority, /* object_pid= */ 0);
+        manager_dispatch_message(m, iovec, n, ELEMENTSOF(iovec), c, /* tv= */ NULL, priority, /* object_pidref= */ NULL);
 
         if (saved_log_max_level != INT_MAX)
                 log_set_max_level(saved_log_max_level);
