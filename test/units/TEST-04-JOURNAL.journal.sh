@@ -39,6 +39,13 @@ for opts in "--rotate --vacuum-files=1000 --vacuum-time=1y" \
     grep -q "Vacuuming done" <<<"$out"
 done
 
+# Several --vacuum-* options without --rotate must vacuum only, and must not rotate.
+journalctl --sync
+before="$(cat /run/systemd/journal/rotated)"
+out="$(journalctl --vacuum-files=1000 --vacuum-time=1y 2>&1)"
+[[ "$(cat /run/systemd/journal/rotated)" == "$before" ]]
+grep -q "Vacuuming done" <<<"$out"
+
 # Reset the ratelimit buckets for the subsequent tests below.
 systemctl restart systemd-journald
 
