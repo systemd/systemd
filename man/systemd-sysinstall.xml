@@ -209,12 +209,34 @@
 
       <varlistentry>
         <term><option>--kernel=</option></term>
+        <term><option>--boot-loader=</option></term>
 
-        <listitem><para>Takes a path to a unified kernel image (UKI). Explicitly selects the kernel image to
-        install on the target disk. If unspecified the currently booted kernel image is installed on the
-        target disk.</para>
+        <listitem><para><option>--kernel=</option> takes either a path to a unified kernel image (UKI),
+        which is then installed on the target disk, or a boolean. If unspecified, or if true, the currently
+        booted kernel image is installed. If false, no kernel image is installed (and with it no
+        credentials, see below), and the currently booted kernel is not looked for, hence the system does
+        not need to be booted via
+        <citerefentry><refentrytitle>systemd-stub</refentrytitle><manvolnum>7</manvolnum></citerefentry>.
+        Use <literal>./</literal> to refer to a file in the current directory named like a boolean.</para>
 
-        <xi:include href="version-info.xml" xpointer="v261"/></listitem>
+        <para><option>--boot-loader=</option> takes a boolean argument, defaulting to true. If false, no boot
+        loader is installed on the target disk, <option>--variables=</option> has no effect and EFI
+        variables are not modified.</para>
+
+        <para>Disabling either is useful for OS images whose partitions as copied by
+        <citerefentry><refentrytitle>systemd-repart</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        (e.g. via <varname>CopyBlocks=</varname>) already carry the complete boot chain, for example a
+        shim and a different boot loader on the ESP, and boot loader entries of their own. If only one of
+        the two is disabled, the image has to provide the other part: boot loader entries for the installed
+        boot loader, or a boot loader that can boot the installed kernel image.</para>
+
+        <para>When invoked via Varlink, the <varname>installKernel</varname> and
+        <varname>installBootLoader</varname> parameters of the <function>Run()</function> call override
+        these settings. If the caller does not specify them, the values passed on the command line of the
+        service are used, hence an OS may change the defaults via a drop-in for
+        <filename>systemd-sysinstall@.service</filename>.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
 
       <varlistentry>
