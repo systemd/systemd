@@ -552,8 +552,9 @@ static const void* addon_section_data(
 }
 
 static EFI_STATUS load_addon_unsigned(
-                EFI_FILE *root,
-                const char16_t *path,
+                EFI_FILE *root,                  /* NULL for addons passed by the boot loader */
+                const char16_t *path,            /* Path relative to 'root', or the name the boot loader passed */
+                const EFI_DEVICE_PATH *addon_path,
                 const char16_t *filename,
                 const TofuContext *tofu,
                 int *parameters_measured,
@@ -563,8 +564,8 @@ static EFI_STATUS load_addon_unsigned(
 
         EFI_STATUS err;
 
-        assert(root);
         assert(path);
+        assert(addon_path);
         assert(filename);
         assert(tofu);
         assert(parameters_measured);
@@ -575,11 +576,15 @@ static EFI_STATUS load_addon_unsigned(
         /* The firmware refused to load the addon, which under Secure Boot means it is not signed with a key
          * it trusts. Read the file ourselves, and if it is trusted on first use, parse its sections right
          * from the file. We never execute addons, hence we don't need the firmware to lay the image out in
-         * memory for us. */
+         * memory for us. Addons passed by the boot loader are not files we could read, but their contents
+         * are available via their LoadFile2 protocol. */
 
         _cleanup_free_ char *buffer = NULL;
         size_t size = 0;
-        err = file_read(root, path, /* offset= */ 0, /* size= */ 0, &buffer, &size);
+        if (root)
+                err = file_read(root, path, /* offset= */ 0, /* size= */ 0, &buffer, &size);
+        else
+                err = addon_media_read(addon_path, &buffer, &size);
         if (err != EFI_SUCCESS)
                 return log_error_status(err, "Failed to read '%ls': %m", path);
 
@@ -669,14 +674,15 @@ static bool addon_is_usable(
 
 /* Loads the addon at 'addon_path' and extends the passed cmdline and arrays with its contents. 'name' is
  * used for logging and measurements. Addons that fail validation are logged and skipped, only other errors
- * are returned. If 'root' and 'addon_spath' are given and the TOFU context allows it, an addon the firmware
- * refuses is read from the file system instead, and used if it is trusted on first use. */
+ * are returned. If 'addon_spath' is given and the TOFU context allows it, an addon the firmware refuses is
+ * read by us instead (from 'root' if given, via the boot loader's LoadFile2 protocol otherwise), and used if
+ * it is trusted on first use. */
 static EFI_STATUS load_addon(
                 EFI_HANDLE stub_image,
                 const EFI_DEVICE_PATH *addon_path,
                 const char16_t *name,
-                EFI_FILE *root,              /* May be NULL, then nothing is trusted on first use */
-                const char16_t *addon_spath, /* Ditto */
+                EFI_FILE *root,              /* NULL for addons passed by the boot loader */
+                const char16_t *addon_spath, /* Path relative to 'root', or the name the boot loader passed. May be NULL, then nothing is trusted on first use */
                 TofuContext *tofu,           /* Ditto */
                 int *parameters_measured,
                 const char *uname,
@@ -706,12 +712,13 @@ static EFI_STATUS load_addon(
          * and with DB, and running with or without shim. */
         err = shim_load_image(stub_image, addon_path, /* boot_policy= */ false, &addon);
         if (IN_SET(err, EFI_ACCESS_DENIED, EFI_SECURITY_VIOLATION) &&
-            root && addon_spath && tofu && tofu->state != TOFU_DISABLED) {
+            addon_spath && tofu && tofu->state != TOFU_DISABLED) {
                 /* Refused by Secure Boot. If the booted profile allows trusting addons on first use, let's
                  * see if this one is trusted. */
                 err = load_addon_unsigned(
                                 root,
                                 addon_spath,
+                                addon_path,
                                 name,
                                 tofu,
                                 parameters_measured,
@@ -889,6 +896,7 @@ static EFI_STATUS load_addons(
 
 static EFI_STATUS load_entry_addons(
                 EFI_HANDLE stub_image,
+                TofuContext *tofu,
                 int *parameters_measured,
                 const char *uname,
                 char16_t **cmdline,                         /* Both input+output, extended with new addons we find */
@@ -910,15 +918,17 @@ static EFI_STATUS load_entry_addons(
                 return log_error_status(err, "Failed to find addons passed by the boot loader: %m");
 
         FOREACH_ARRAY(dp, paths, n_paths) {
-                /* NB: no TOFU context: addons passed by the boot loader cannot be read as plain files,
-                 * hence unsigned ones are never trusted on first use. */
+                /* Addons passed by the boot loader are not files on the ESP, hence they are identified by
+                 * the name they are passed under for TOFU purposes, and read via LoadFile2. */
+                const char16_t *name = addon_media_filename(*dp);
+
                 err = load_addon(
                                 stub_image,
                                 *dp,
-                                addon_media_filename(*dp),
+                                name,
                                 /* root= */ NULL,
-                                /* addon_spath= */ NULL,
-                                /* tofu= */ NULL,
+                                /* addon_spath= */ name,
+                                tofu,
                                 parameters_measured,
                                 uname,
                                 cmdline,
@@ -1256,6 +1266,37 @@ static void install_embedded_devicetree(
                 log_error_status(err, "Error loading embedded devicetree, ignoring: %m");
 }
 
+static void enroll_addon(
+                const char *buffer,
+                size_t size,
+                const char16_t *path,
+                const char *uname,
+                TofuContext *tofu) {
+
+        PeSectionVector sections[ELEMENTSOF(unified_sections)] = {};
+        EFI_STATUS err;
+
+        assert(buffer || size == 0);
+        assert(path);
+        assert(tofu);
+
+        /* Signed addons are left to the firmware, and are never trusted on first use */
+        bool has_signature;
+        err = pe_buffer_has_signature(buffer, size, &has_signature);
+        if (err != EFI_SUCCESS || has_signature)
+                return;
+
+        err = pe_buffer_locate_sections(buffer, size, unified_sections, sections);
+        if (err != EFI_SUCCESS)
+                return;
+
+        /* The loader logs about unusable addons later, hence stay quiet here */
+        if (!addon_is_usable(sections, buffer, size, /* raw_file= */ true, uname, path, LOG_DEBUG))
+                return;
+
+        tofu_enroll(tofu, buffer, size, path);
+}
+
 static void enroll_addons_dir(
                 EFI_FILE *root,
                 const char16_t *prefix,
@@ -1281,7 +1322,6 @@ static void enroll_addons_dir(
         sort_pointer_array((void**) items, n_items, (compare_pointer_func_t) strcmp16);
 
         for (size_t i = 0; i < n_items; i++) {
-                PeSectionVector sections[ELEMENTSOF(unified_sections)] = {};
                 _cleanup_free_ char16_t *path = xasprintf("%ls\\%ls", prefix, items[i]);
                 _cleanup_free_ char *buffer = NULL;
                 size_t size = 0;
@@ -1295,21 +1335,38 @@ static void enroll_addons_dir(
                         continue;
                 }
 
-                /* Signed addons are left to the firmware, and are never trusted on first use */
-                bool has_signature;
-                err = pe_buffer_has_signature(buffer, size, &has_signature);
-                if (err != EFI_SUCCESS || has_signature)
-                        continue;
+                enroll_addon(buffer, size, path, uname, tofu);
+        }
+}
 
-                err = pe_buffer_locate_sections(buffer, size, unified_sections, sections);
-                if (err != EFI_SUCCESS)
-                        continue;
+static void enroll_entry_addons(const char *uname, TofuContext *tofu) {
+        _cleanup_free_ EFI_DEVICE_PATH **paths = NULL;
+        size_t n_paths = 0;
+        EFI_STATUS err;
 
-                /* The loader logs about unusable addons later, hence stay quiet here */
-                if (!addon_is_usable(sections, buffer, size, /* raw_file= */ true, uname, path, LOG_DEBUG))
-                        continue;
+        assert(tofu);
 
-                tofu_enroll(tofu, buffer, size, path);
+        /* Same order and naming as load_entry_addons() */
+        err = addon_media_find(&paths, &n_paths);
+        if (err != EFI_SUCCESS) {
+                log_error_status(err, "Failed to find addons passed by the boot loader: %m");
+                tofu->scan_incomplete = true;
+                return;
+        }
+
+        FOREACH_ARRAY(dp, paths, n_paths) {
+                const char16_t *name = addon_media_filename(*dp);
+                _cleanup_free_ char *buffer = NULL;
+                size_t size = 0;
+
+                err = addon_media_read(*dp, &buffer, &size);
+                if (err != EFI_SUCCESS) {
+                        log_error_status(err, "Failed to read addon '%ls' passed by the boot loader: %m", name);
+                        tofu->scan_incomplete = true;
+                        continue;
+                }
+
+                enroll_addon(buffer, size, name, uname, tofu);
         }
 }
 
@@ -1327,10 +1384,11 @@ static void enroll_all_addons(
         if (!tofu_enrolling(tofu))
                 return;
 
-        /* Collect the unsigned addons from the directories load_all_addons() looks at, and write the record
-         * before any of them is used. A directory we cannot look at just stays out of the record: the record
-         * is written anyway, since waiting for a later boot would leave the UKI open to enrollment until it
-         * is booted via a boot loader that exposes every directory. */
+        /* Collect the unsigned addons from the directories load_all_addons() looks at, as well as those the
+         * boot loader passed for the boot entry, and write the record before any of them is used. A
+         * directory we cannot look at just stays out of the record: the record is written anyway, since
+         * waiting for a later boot would leave the UKI open to enrollment until it is booted via a boot
+         * loader that exposes every directory. */
 
         if (!loaded_image->DeviceHandle)
                 tofu->scan_unsupported = true;
@@ -1339,7 +1397,7 @@ static void enroll_all_addons(
                 if (err == EFI_UNSUPPORTED)
                         tofu->scan_unsupported = true;
                 else if (err != EFI_SUCCESS) {
-                        log_error_status(err, "Unable to open root directory, no addons can be trusted on first use: %m");
+                        log_error_status(err, "Unable to open root directory, no addons from it can be trusted on first use: %m");
                         tofu->scan_incomplete = true;
                 }
         }
@@ -1355,6 +1413,8 @@ static void enroll_all_addons(
                 else
                         tofu->scan_unsupported = true;
         }
+
+        enroll_entry_addons(uname, tofu);
 
         tofu_commit(tofu);
 }
@@ -1424,6 +1484,7 @@ static void load_all_addons(
 
         err = load_entry_addons(
                         image,
+                        tofu,
                         parameters_measured,
                         uname,
                         cmdline_addons,
