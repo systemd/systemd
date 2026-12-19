@@ -18,6 +18,7 @@
 #include "main-func.h"
 #include "path-lookup.h"
 #include "portabled.h"
+#include "portabled-varlink.h"
 #include "service-util.h"
 #include "signal-util.h"
 #include "verbs.h"
@@ -73,6 +74,9 @@ static Manager* manager_unref(Manager *m) {
         sd_event_source_unref(m->image_cache_defer_event);
 
         hashmap_free(m->polkit_registry);
+
+        /* The update notifications refer to the bus connection. */
+        manager_varlink_done(m);
 
         sd_bus_flush_close_unref(m->bus);
         sd_event_unref(m->event);
@@ -130,6 +134,10 @@ static int manager_startup(Manager *m) {
         if (r < 0)
                 return r;
 
+        r = manager_varlink_init(m);
+        if (r < 0)
+                return r;
+
         return 0;
 }
 
@@ -137,7 +145,8 @@ static bool check_idle(void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
 
         return !m->operations &&
-                hashmap_isempty(m->polkit_registry);
+                hashmap_isempty(m->polkit_registry) &&
+                manager_varlink_is_idle(m);
 }
 
 COMMAND(
