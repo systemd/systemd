@@ -219,6 +219,7 @@ shared_sources = files(
         'storage-util.c',
         'switch-root.c',
         'swtpm-util.c',
+        'system-update-util.c',
         'tar-util.c',
         'tmpfile-util.c',
         'tomoyo-util.c',
