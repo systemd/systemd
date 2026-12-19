@@ -247,9 +247,10 @@ int cg_read_subgroup(DIR *d, char **ret) {
         return 0;
 }
 
-int cg_kill(
+int cg_kill_full(
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -322,7 +323,7 @@ int cg_kill(
                                 ret_log_kill = log_kill(&pidref, sig, userdata);
 
                         /* If we haven't killed this process yet, kill it */
-                        r = pidref_kill(&pidref, sig);
+                        r = pidref_kill_full(&pidref, sig, value);
                         if (r < 0 && r != -ESRCH)
                                 RET_GATHER(ret, log_debug_errno(r, "Failed to kill process with pid " PID_FMT " from cgroup '%s': %m", pidref.pid, path));
                         if (r >= 0) {
@@ -352,9 +353,10 @@ int cg_kill(
         return ret;
 }
 
-int cg_kill_recursive(
+int cg_kill_recursive_full(
                 const char *path,
                 int sig,
+                int value,
                 CGroupFlags flags,
                 Set *killed_pids,
                 cg_kill_log_func_t log_kill,
@@ -373,7 +375,7 @@ int cg_kill_recursive(
                         return -ENOMEM;
         }
 
-        ret = cg_kill(path, sig, flags, killed_pids, log_kill, userdata);
+        ret = cg_kill_full(path, sig, value, flags, killed_pids, log_kill, userdata);
 
         r = cg_enumerate_subgroups(path, &d);
         if (r < 0) {
@@ -398,7 +400,7 @@ int cg_kill_recursive(
                 if (!p)
                         return -ENOMEM;
 
-                r = cg_kill_recursive(p, sig, flags, killed_pids, log_kill, userdata);
+                r = cg_kill_recursive_full(p, sig, value, flags, killed_pids, log_kill, userdata);
                 if (r < 0)
                         log_debug_errno(r, "Failed to recursively kill processes in cgroup '%s': %m", p);
                 if (r != 0 && ret >= 0)

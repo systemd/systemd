@@ -114,6 +114,51 @@
         <para>Note that, right after sending the signal specified in this setting, systemd will always send
         <constant>SIGCONT</constant>, to ensure that even suspended tasks can be terminated cleanly.</para>
 
+        <para>If <constant>SIGTERM</constant> is configured here (which is the default) or in
+        <varname>RestartKillSignal=</varname> (see below), and the service manager can derive what likely
+        motivates the stop, the signal is enqueued with
+        <citerefentry project='man-pages'><refentrytitle>sigqueue</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+        instead of being sent with
+        <citerefentry project='man-pages'><refentrytitle>kill</refentrytitle><manvolnum>2</manvolnum></citerefentry>,
+        with an integer value indicating the motivation (accessible via the
+        <varname>si_value.sival_int</varname> field of the <structname>siginfo_t</structname> structure, with
+        <varname>si_code</varname> set to <constant>SI_QUEUE</constant>). The values are:
+        <constant>0x1000</constant> for <literal>restart</literal>, <constant>0x1001</constant> for
+        <literal>switch-root</literal>, <constant>0x1002</constant> for <literal>exit</literal>,
+        <constant>0x1003</constant> for <literal>soft-reboot</literal>, <constant>0x1004</constant> for
+        <literal>kexec</literal>, <constant>0x1005</constant> for <literal>reboot</literal>,
+        <constant>0x1006</constant> for <literal>halt</literal>, <constant>0x1007</constant> for
+        <literal>poweroff</literal>. These values are also available as
+        <constant>SD_STOP_MOTIVATION_RESTART</constant>, <constant>SD_STOP_MOTIVATION_SWITCH_ROOT</constant>,
+        … in <filename>sd-daemon.h</filename>, see
+        <citerefentry><refentrytitle>sd-daemon</refentrytitle><manvolnum>3</manvolnum></citerefentry>. See
+        the description of <varname>$STOP_MOTIVATION</varname> in
+        <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+        for their meaning. Other values in the range <constant>0x1000</constant>…<constant>0x10FF</constant>
+        are reserved for future use, values outside of it should be ignored. If no motivation can be derived the
+        signal is sent with <function>kill()</function> as usual, i.e. without a value and with
+        <varname>si_code</varname> set to <constant>SI_USER</constant>. The value is purely informational,
+        and might get lost: the kernel delivers <constant>SIGTERM</constant> without it if the pending signal
+        limit (<constant>RLIMIT_SIGPENDING</constant>) of the receiving user is exhausted, or if another
+        <constant>SIGTERM</constant> is already pending for the process. Programs must hence treat
+        <constant>SIGTERM</constant> as termination request regardless of the value, and should only use it
+        to adjust how they terminate. No value is enqueued with any other signal configured here.</para>
+
+        <para>When the service manager switches root or soft-reboots, and when
+        <citerefentry><refentrytitle>systemd-shutdown</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        terminates the processes remaining at the very end of system shutdown, these processes are sent
+        <constant>SIGTERM</constant> (regardless of this setting), enqueued with one of the following values,
+        indicating the transition taking place right now: <constant>0x1008</constant> for
+        <literal>final-switch-root</literal>, <constant>0x1009</constant> for
+        <literal>final-soft-reboot</literal>, <constant>0x100A</constant> for <literal>final-exit</literal>,
+        <constant>0x100B</constant> for <literal>final-kexec</literal>, <constant>0x100C</constant> for
+        <literal>final-reboot</literal>, <constant>0x100D</constant> for <literal>final-halt</literal>,
+        <constant>0x100E</constant> for <literal>final-poweroff</literal> (available as
+        <constant>SD_STOP_MOTIVATION_FINAL_SWITCH_ROOT</constant>, … in <filename>sd-daemon.h</filename>).
+        Unlike the values listed above, these are not a guess. On switch root and soft-reboot the transition
+        happens right away without waiting for the processes to exit, while on shutdown they are given a
+        short time to exit before they are killed.</para>
+
         <xi:include href="version-info.xml" xpointer="v187"/>
         </listitem>
       </varlistentry>

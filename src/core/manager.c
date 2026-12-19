@@ -651,6 +651,7 @@ static char** sanitize_environment(char **l) {
                         "RUNTIME_DIRECTORY",
                         "SERVICE_RESULT",
                         "STATE_DIRECTORY",
+                        "STOP_MOTIVATION",
                         "SYSTEMD_EXEC_PID",
                         "TRIGGER_PATH",
                         "TRIGGER_TIMER_MONOTONIC_USEC",

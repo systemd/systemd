@@ -53,6 +53,27 @@ _SD_BEGIN_DECLARATIONS;
 /* The first passed file descriptor is fd 3 */
 #define SD_LISTEN_FDS_START 3
 
+/* Values the service manager might enqueue with SIGTERM (in si_value.sival_int, with si_code set to
+ * SI_QUEUE) when stopping a unit, indicating what likely motivates the stop. See systemd.kill(5). */
+#define SD_STOP_MOTIVATION_RESTART           0x1000
+#define SD_STOP_MOTIVATION_SWITCH_ROOT       0x1001
+#define SD_STOP_MOTIVATION_EXIT              0x1002
+#define SD_STOP_MOTIVATION_SOFT_REBOOT       0x1003
+#define SD_STOP_MOTIVATION_KEXEC             0x1004
+#define SD_STOP_MOTIVATION_REBOOT            0x1005
+#define SD_STOP_MOTIVATION_HALT              0x1006
+#define SD_STOP_MOTIVATION_POWEROFF          0x1007
+
+/* Values enqueued with SIGTERM when the remaining processes are terminated right before switching root or
+ * soft-rebooting, or at the very end of system shutdown. Unlike the values above, these are certain. */
+#define SD_STOP_MOTIVATION_FINAL_SWITCH_ROOT 0x1008
+#define SD_STOP_MOTIVATION_FINAL_SOFT_REBOOT 0x1009
+#define SD_STOP_MOTIVATION_FINAL_EXIT        0x100A
+#define SD_STOP_MOTIVATION_FINAL_KEXEC       0x100B
+#define SD_STOP_MOTIVATION_FINAL_REBOOT      0x100C
+#define SD_STOP_MOTIVATION_FINAL_HALT        0x100D
+#define SD_STOP_MOTIVATION_FINAL_POWEROFF    0x100E
+
 /*
   Returns how many file descriptors have been passed, or a negative
   errno code on failure. Optionally, removes the $LISTEN_FDS,
