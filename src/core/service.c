@@ -147,6 +147,7 @@ static int service_dispatch_timer(sd_event_source *source, usec_t usec, void *us
 static int service_dispatch_watchdog(sd_event_source *source, usec_t usec, void *userdata);
 static int service_dispatch_exec_io(sd_event_source *source, int fd, uint32_t events, void *userdata);
 static int service_dispatch_bus_name_grace(sd_event_source *source, usec_t usec, void *userdata);
+static int service_dispatch_stability(sd_event_source *source, usec_t usec, void *userdata);
 
 static void service_enter_signal(Service *s, ServiceState state, ServiceResult f);
 
@@ -200,6 +201,7 @@ static void service_init(Unit *u) {
         s->timeout_abort_set = u->manager->defaults.timeout_abort_set;
         s->restart_usec = u->manager->defaults.restart_usec;
         s->restart_max_delay_usec = USEC_INFINITY;
+        s->restart_max_consecutive = UINT_MAX;
         s->runtime_max_usec = USEC_INFINITY;
         s->type = _SERVICE_TYPE_INVALID;
         s->socket_fd = -EBADF;
@@ -410,11 +412,82 @@ usec_t service_restart_usec_next(const Service *s) {
         assert(s);
 
         /* When the service state is in SERVICE_*_BEFORE_AUTO_RESTART or SERVICE_AUTO_RESTART, we still need
-         * to add 1 to s->n_restarts manually, because s->n_restarts is not updated until a restart job is
+         * to add 1 to s->n_consecutive_restarts manually, because it is not updated until a restart job is
          * enqueued, i.e. state has transitioned to SERVICE_AUTO_RESTART_QUEUED. */
-        n_restarts_next = s->n_restarts + (s->state == SERVICE_AUTO_RESTART_QUEUED ? 0 : 1);
+        n_restarts_next = s->n_consecutive_restarts + (s->state == SERVICE_AUTO_RESTART_QUEUED ? 0 : 1);
 
         return service_restart_usec_nth(s->restart_usec, s->restart_max_delay_usec, s->restart_steps, n_restarts_next);
+}
+
+static usec_t service_stability_usec_default(ServiceType type) {
+        switch (type) {
+
+        case SERVICE_SIMPLE:
+        case SERVICE_EXEC:
+        case SERVICE_IDLE:
+                /* These services become active before they have finished starting up, so let's only consider
+                 * them stable once they have been active for a while. */
+                return 5U * USEC_PER_MINUTE;
+
+        case SERVICE_FORKING:
+        case SERVICE_ONESHOT:
+        case SERVICE_DBUS:
+        case SERVICE_NOTIFY:
+        case SERVICE_NOTIFY_RELOAD:
+                /* These services only become active once they have finished starting up. */
+                return 0;
+
+        default:
+                assert_not_reached();
+        }
+}
+
+static void service_became_stable(Service *s) {
+        assert(s);
+
+        s->stability_event_source = sd_event_source_disable_unref(s->stability_event_source);
+
+        if (s->n_consecutive_restarts == 0)
+                return;
+
+        log_unit_info(UNIT(s), "Service is stable (StabilitySec=%s), resetting consecutive restart counter from %u.",
+                      FORMAT_TIMESPAN(s->stability_usec, USEC_PER_MSEC), s->n_consecutive_restarts);
+
+        s->n_consecutive_restarts = 0;
+        unit_add_to_dbus_queue(UNIT(s));
+}
+
+/* Call this when the service has become active. Resets the consecutive restart counter once the service
+ * has been active for StabilitySec=. */
+static void service_arm_stability_timer(Service *s) {
+        Unit *u = UNIT(ASSERT_PTR(s));
+        usec_t active_since, stable_usec;
+        int r;
+
+        if (s->n_consecutive_restarts == 0 || s->stability_usec == USEC_INFINITY)
+                return;
+
+        /* During a daemon-reload, the service became active at the deserialized timestamp, not now. For
+         * Type=idle services, that timestamp is from before the start commands ran, see
+         * state_translation_table_idle. */
+        if (MANAGER_IS_RELOADING(u->manager))
+                active_since = u->active_enter_timestamp.monotonic;
+        else
+                active_since = now(CLOCK_MONOTONIC);
+
+        stable_usec = usec_add(active_since, s->stability_usec);
+        if (stable_usec <= now(CLOCK_MONOTONIC)) {
+                service_became_stable(s);
+                return;
+        }
+
+        log_unit_debug(u, "Considering service stable once it has been active for %s.",
+                       FORMAT_TIMESPAN(s->stability_usec, USEC_PER_MSEC));
+
+        r = unit_arm_timer(u, &s->stability_event_source, /* relative= */ false, stable_usec,
+                           service_dispatch_stability);
+        if (r < 0)
+                log_unit_warning_errno(u, r, "Failed to install stability timer, ignoring: %m");
 }
 
 static usec_t service_restart_usec_next_jittered(const Service *s) {
@@ -635,6 +708,7 @@ static void service_done(Unit *u) {
         s->timer_event_source = sd_event_source_disable_unref(s->timer_event_source);
         s->bus_name_grace_event_source = sd_event_source_disable_unref(s->bus_name_grace_event_source);
         s->exec_fd_event_source = sd_event_source_disable_unref(s->exec_fd_event_source);
+        s->stability_event_source = sd_event_source_disable_unref(s->stability_event_source);
 
         s->bus_name_pid_lookup_slot = sd_bus_slot_unref(s->bus_name_pid_lookup_slot);
 
@@ -1089,6 +1163,10 @@ static int service_verify(Service *s) {
         if (s->runtime_max_usec != USEC_INFINITY && s->type == SERVICE_ONESHOT)
                 log_unit_warning(UNIT(s), "RuntimeMaxSec= has no effect in combination with Type=oneshot. Ignoring.");
 
+        /* A Type=oneshot service is only restarted automatically after a failed run. */
+        if (s->stability_usec_set && s->type == SERVICE_ONESHOT)
+                log_unit_warning(UNIT(s), "StabilitySec= has no effect in combination with Type=oneshot. Ignoring.");
+
         if (s->runtime_max_usec == USEC_INFINITY && s->runtime_rand_extra_usec != 0)
                 log_unit_warning(UNIT(s), "Service has RuntimeRandomizedExtraSec= setting, but no RuntimeMaxSec=. Ignoring.");
 
@@ -1237,6 +1315,11 @@ static int service_add_extras(Service *s) {
         /* Oneshot services have disabled start timeout by default */
         if (s->type == SERVICE_ONESHOT && !s->start_timeout_defined)
                 s->timeout_start_usec = USEC_INFINITY;
+
+        /* A Type=oneshot service is stable once its start commands have completed, so it ignores
+         * StabilitySec=. */
+        if (!s->stability_usec_set || s->type == SERVICE_ONESHOT)
+                s->stability_usec = service_stability_usec_default(s->type);
 
         service_fix_stdio(s);
 
@@ -1419,6 +1502,7 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 "%sRestartSec: %s\n"
                 "%sRestartSteps: %u\n"
                 "%sRestartMaxDelaySec: %s\n"
+                "%sStabilitySec: %s\n"
                 "%sRestartRandomizedDelaySec: %s\n"
                 "%sTimeoutStartSec: %s\n"
                 "%sTimeoutStopSec: %s\n"
@@ -1427,11 +1511,15 @@ static void service_dump(Unit *u, FILE *f, const char *prefix) {
                 prefix, FORMAT_TIMESPAN(s->restart_usec, USEC_PER_SEC),
                 prefix, s->restart_steps,
                 prefix, FORMAT_TIMESPAN(s->restart_max_delay_usec, USEC_PER_SEC),
+                prefix, FORMAT_TIMESPAN(s->stability_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->restart_randomized_delay_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_start_usec, USEC_PER_SEC),
                 prefix, FORMAT_TIMESPAN(s->timeout_stop_usec, USEC_PER_SEC),
                 prefix, service_timeout_failure_mode_to_string(s->timeout_start_failure_mode),
                 prefix, service_timeout_failure_mode_to_string(s->timeout_stop_failure_mode));
+
+        if (s->restart_max_consecutive != UINT_MAX)
+                fprintf(f, "%sRestartMaxConsecutive: %u\n", prefix, s->restart_max_consecutive);
 
         if (s->timeout_abort_set)
                 fprintf(f,
@@ -1754,6 +1842,13 @@ static void service_set_state(Service *s, ServiceState state) {
 
         if (old_state != state)
                 log_unit_debug(u, "Changed %s -> %s", service_state_to_string(old_state), service_state_to_string(state));
+
+        /* Type=idle services are active while their start commands run, but StabilitySec= should only be
+         * counted once the start commands have finished. Hence use state_translation_table here. */
+        if (!UNIT_IS_ACTIVE_OR_RELOADING(state_translation_table[state]))
+                s->stability_event_source = sd_event_source_disable_unref(s->stability_event_source); 
+        else if (!UNIT_IS_ACTIVE_OR_RELOADING(state_translation_table[old_state]))
+                service_arm_stability_timer(s);
 
         unit_notify(u, table[old_state], table[state], s->reload_result == SERVICE_SUCCESS);
 }
@@ -2444,7 +2539,7 @@ static int cgroup_good(Service *s) {
         return r == 0;
 }
 
-static bool service_shall_restart(Service *s, const char **reason) {
+static bool service_restart_requested(Service *s, const char **reason) {
         assert(s);
         assert(reason);
 
@@ -2500,6 +2595,26 @@ static bool service_shall_restart(Service *s, const char **reason) {
         default:
                 assert_not_reached();
         }
+}
+
+static bool service_shall_restart(Service *s, const char **reason) {
+        assert(s);
+        assert(reason);
+
+        if (!service_restart_requested(s, reason))
+                return false;
+
+        /* This also applies if RestartForceExitStatus= requested the restart. */
+        if (s->restart_max_consecutive != UINT_MAX &&
+            s->n_consecutive_restarts >= s->restart_max_consecutive) {
+                log_unit_notice(UNIT(s),
+                                "Not restarting service, consecutive restart limit reached (RestartMaxConsecutive=%u).",
+                                s->restart_max_consecutive);
+                *reason = "consecutive restart limit reached";
+                return false;
+        }
+
+        return true;
 }
 
 static bool service_will_restart(Unit *u) {
@@ -2821,6 +2936,11 @@ static void service_enter_exited_or_stop(Service *s) {
         assert(s);
 
         s->revalidate_runtime_begin_usec = USEC_INFINITY;
+
+        /* A Type=oneshot service gets here once its start commands have completed successfully. Without
+         * RemainAfterExit=yes, it never becomes active, so the stability timer is never armed. */
+        if (s->type == SERVICE_ONESHOT)
+                service_became_stable(s);
 
         if (s->remain_after_exit)
                 service_set_state(s, SERVICE_EXITED);
@@ -3177,14 +3297,17 @@ static void service_enter_restart(Service *s, bool shortcut) {
          * fully stopped, i.e. as long as it remains up or remains in auto-start states. The user can reset
          * the counter explicitly however via the usual "systemctl reset-failure" logic. */
         s->n_restarts++;
+        s->n_consecutive_restarts++;
 
         log_unit_struct(UNIT(s), LOG_INFO,
                         LOG_MESSAGE_ID(SD_MESSAGE_UNIT_RESTART_SCHEDULED_STR),
                         LOG_UNIT_INVOCATION_ID(UNIT(s)),
                         LOG_UNIT_MESSAGE(UNIT(s),
-                                         "Scheduled restart job%s, restart counter is at %u.",
-                                         shortcut ? " immediately on client request" : "", s->n_restarts),
-                        LOG_ITEM("N_RESTARTS=%u", s->n_restarts));
+                                         "Scheduled restart job%s, restart counter is at %u, consecutive restart counter is at %u.",
+                                         shortcut ? " immediately on client request" : "",
+                                         s->n_restarts, s->n_consecutive_restarts),
+                        LOG_ITEM("N_RESTARTS=%u", s->n_restarts),
+                        LOG_ITEM("N_CONSECUTIVE_RESTARTS=%u", s->n_consecutive_restarts));
 
         service_set_state(s, SERVICE_AUTO_RESTART_QUEUED);
 
@@ -3663,7 +3786,7 @@ static int service_start(Unit *u) {
 
         /* This is not an automatic restart? Flush the restart counter then. */
         if (s->state != SERVICE_AUTO_RESTART_QUEUED)
-                s->n_restarts = 0;
+                s->n_restarts = s->n_consecutive_restarts = 0;
 
         s->result = SERVICE_SUCCESS;
         s->reload_result = SERVICE_SUCCESS;
@@ -3937,6 +4060,8 @@ static int service_serialize(Unit *u, FILE *f, FDSet *fds) {
         (void) serialize_bool(f, "bus-name-good", s->bus_name_good);
 
         (void) serialize_item_format(f, "n-restarts", "%u", s->n_restarts);
+        /* Must come after n-restarts, see service_deserialize_item(). */
+        (void) serialize_item_format(f, "n-consecutive-restarts", "%u", s->n_consecutive_restarts);
         (void) serialize_usec(f, "restart-randomized-delay-chosen-usec", s->restart_randomized_delay_chosen_usec);
         (void) serialize_bool(f, "forbid-restart", s->forbid_restart);
 
@@ -4398,6 +4523,16 @@ static int service_deserialize_item(Unit *u, const char *key, const char *value,
                 r = safe_atou(value, &s->n_restarts);
                 if (r < 0)
                         log_unit_debug_errno(u, r, "Failed to parse serialized restart counter '%s': %m", value);
+                else
+                        /* Older versions do not serialize n-consecutive-restarts, and use n-restarts for
+                         * the restart delay. Newer versions serialize n-consecutive-restarts after
+                         * n-restarts, so its value overrides this one. */
+                        s->n_consecutive_restarts = s->n_restarts;
+
+        } else if (streq(key, "n-consecutive-restarts")) {
+                r = safe_atou(value, &s->n_consecutive_restarts);
+                if (r < 0)
+                        log_unit_debug_errno(u, r, "Failed to parse serialized consecutive restart counter '%s': %m", value);
 
         } else if (streq(key, "restart-randomized-delay-chosen-usec")) {
                 (void) deserialize_usec(value, &s->restart_randomized_delay_chosen_usec);
@@ -5847,9 +5982,11 @@ static void service_notify_message(
                 log_unit_struct(u, LOG_NOTICE,
                                 LOG_UNIT_MESSAGE(u, "Got RESTART_RESET=1, resetting restart counter from %u.", s->n_restarts),
                                 LOG_ITEM("N_RESTARTS=0"),
+                                LOG_ITEM("N_CONSECUTIVE_RESTARTS=0"),
                                 LOG_UNIT_INVOCATION_ID(u));
 
-                s->n_restarts = 0;
+                s->n_restarts = s->n_consecutive_restarts = 0;
+                s->stability_event_source = sd_event_source_disable_unref(s->stability_event_source);
                 notify_dbus = true;
         }
 
@@ -6028,6 +6165,15 @@ static int bus_name_pid_lookup_callback(sd_bus_message *reply, void *userdata, s
         return 1;
 }
 
+static int service_dispatch_stability(sd_event_source *source, usec_t usec, void *userdata) {
+        Service *s = ASSERT_PTR(SERVICE(userdata));
+
+        assert(source == s->stability_event_source);
+
+        service_became_stable(s);
+        return 0;
+}
+
 static int service_dispatch_bus_name_grace(sd_event_source *source, usec_t usec, void *userdata) {
         Service *s = ASSERT_PTR(SERVICE(userdata));
 
@@ -6149,7 +6295,8 @@ static void service_reset_failed(Unit *u) {
         s->reload_result = SERVICE_SUCCESS;
         s->live_mount_result = SERVICE_SUCCESS;
         s->clean_result = SERVICE_SUCCESS;
-        s->n_restarts = 0;
+        s->n_restarts = s->n_consecutive_restarts = 0;
+        s->stability_event_source = sd_event_source_disable_unref(s->stability_event_source);
 }
 
 static PidRef* service_main_pid(Unit *u, bool *ret_is_alien) {
