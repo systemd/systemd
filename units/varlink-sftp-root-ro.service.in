@@ -11,13 +11,13 @@
 Description=Varlink SFTP Server (root, read-only)
 Documentation=man:varlinkctl(1)
 Requires=varlink-sftp-root-ro.socket
-ConditionPathExists={{SFTP_SERVER}}
 
 [Service]
 Type=notify
+Environment=PATH={{SFTP_SERVER_SEARCH_PATH}}
 # -R places sftp-server in read-only mode
 # -e makes it log to stderr (which ends up in the journal)
-ExecStart=varlinkctl serve --polkit-action=io.systemd.sftp.root-read-only io.systemd.Sftp.RootReadOnly.Connect -- {{SFTP_SERVER}} -e -R
+ExecStart=varlinkctl serve --polkit-action=io.systemd.sftp.root-read-only io.systemd.Sftp.RootReadOnly.Connect -- sftp-server -e -R
 
 # Avoid settings that hide parts of the file system (PrivateDevices=,
 # ProtectProc=, ...) so both flavours export the same view.

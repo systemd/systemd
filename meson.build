@@ -783,13 +783,12 @@ ln_s = ln.full_path() + ' -frsT -- "${DESTDIR:-}@0@" "${DESTDIR:-}@1@"'
 # If -Dxxx-path option is found, use that. Otherwise, use the default from the
 # middle column; a full path is used directly, a relative path is converted to
 # /usr/bin/foo or /usr/sbin/foo, depending on whether split-bin is enabled.
-progs = [['sulogin',     'sulogin'                           ],
-         ['swapon',      'swapon'                            ],
-         ['swapoff',     'swapoff'                           ],
-         ['mount',       '/usr/bin/mount',                   'MOUNT_PATH'],
-         ['umount',      '/usr/bin/umount',                  'UMOUNT_PATH'],
-         ['nologin',     'nologin'                           ],
-         ['sftp-server', '/usr/libexec/openssh/sftp-server', 'SFTP_SERVER'],
+progs = [['sulogin', 'sulogin'          ],
+         ['swapon',  'swapon'           ],
+         ['swapoff', 'swapoff'          ],
+         ['mount',   '/usr/bin/mount',  'MOUNT_PATH'],
+         ['umount',  '/usr/bin/umount', 'UMOUNT_PATH'],
+         ['nologin', 'nologin'          ],
         ]
 foreach prog : progs
         path = get_option(prog[0] + '-path')
@@ -1873,6 +1872,20 @@ foreach tuple : [
 endforeach
 
 enable_sysusers = conf.get('ENABLE_SYSUSERS') == 1
+
+if conf.get('ENABLE_VARLINK_SFTP') == 1
+        # sftp-server is not normally installed in $PATH and its location differs between distributions
+        sftp_server_search_path = get_option('sftp-server-search-path')
+        if sftp_server_search_path == ''
+                error('SFTP server search path must not be empty')
+        endif
+        foreach p : sftp_server_search_path.split(':')
+                if not p.startswith('/')
+                        error(f'SFTP server search path is not absolute: "@p@"')
+                endif
+        endforeach
+        conf.set_quoted('SFTP_SERVER_SEARCH_PATH', sftp_server_search_path)
+endif
 
 foreach tuple : [['nss-mymachines', 'machined'],
                  ['nss-resolve',    'resolve']]
