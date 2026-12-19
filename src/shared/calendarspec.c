@@ -402,11 +402,13 @@ static int parse_weekdays(const char **p, CalendarSpec *c) {
 
         /* Allow "*" as an explicit wildcard matching all weekdays, e.g. "* *-*-* 10:30:00".
          * Note that a date wildcard ("*-*-*") is not matched here, as it is followed by '-'. */
-        if ((*p)[0] == '*' && (*p)[1] == ' ') {
-                *p += 1 + strspn(*p + 1, " ");
-                if (**p == 0)
+        const char *t = startswith(*p, "* ");
+        if (t) {
+                t += strspn(t, " ");
+                if (*t == 0)
                         return -EINVAL;
 
+                *p = t;
                 c->weekdays_bits = BITS_WEEKDAYS;
                 return 0;
         }
