@@ -427,6 +427,52 @@ systemd-analyze security --offline=true /tmp/testfile.service
 # Ensure we print the list of ACLs, see https://github.com/systemd/systemd/issues/23185
 systemd-analyze security --offline=true /tmp/testfile.service | grep -F "/dev/sda" >/dev/null
 
+# ProtectClock= adds read-only RTC access. Isolate DeviceAllow= to avoid rounding
+# small differences in the overall exposure score (#32513).
+# Debug logging adds the unit dump to stdout before the offline JSON output.
+SYSTEMD_LOG_LEVEL=info systemd-analyze security --offline=yes --json=short /tmp/testfile.service |
+    jq 'map({key: .json_field, value: {weight: 0}}) | from_entries | .DeviceAllow.weight = 1000' >/tmp/rtc-policy.json
+
+check_device_exposure() {
+    SYSTEMD_LOG_LEVEL=info systemd-analyze security --offline=yes --json=short \
+        --security-policy=/tmp/rtc-policy.json /tmp/rtc.service |
+        jq -e --argjson expected "$1" 'any(.[]; .json_field == "DeviceAllow" and (.exposure | tonumber) == $expected)' >/dev/null
+}
+
+for policy in closed strict; do
+    cat >/tmp/rtc.service <<EOF
+[Service]
+ExecStart=/usr/bin/true
+DevicePolicy=$policy
+ProtectClock=yes
+EOF
+    check_device_exposure 2
+    echo 'DeviceAllow=char-rtc r' >>/tmp/rtc.service
+    check_device_exposure 2
+    echo 'ProtectClock=no' >>/tmp/rtc.service
+    check_device_exposure 2
+    echo 'ProtectClock=yes' >>/tmp/rtc.service
+    echo 'DeviceAllow=char-rtc rw' >>/tmp/rtc.service
+    check_device_exposure 5
+    echo 'DeviceAllow=' >>/tmp/rtc.service
+    echo 'DeviceAllow=/dev/sda r' >>/tmp/rtc.service
+    check_device_exposure 5
+    echo 'ProtectClock=no' >>/tmp/rtc.service
+    for node in /dev/rtc /dev/rtc0 /dev/rtc12; do
+        echo 'DeviceAllow=' >>/tmp/rtc.service
+        echo "DeviceAllow=$node r" >>/tmp/rtc.service
+        check_device_exposure 2
+        echo 'DeviceAllow=char-rtc r' >>/tmp/rtc.service
+        check_device_exposure 2
+        echo "DeviceAllow=$node rw" >>/tmp/rtc.service
+        check_device_exposure 5
+    done
+    echo 'DeviceAllow=' >>/tmp/rtc.service
+    echo 'DeviceAllow=/dev/rtc0extra r' >>/tmp/rtc.service
+    check_device_exposure 5
+done
+rm /tmp/rtc.service /tmp/rtc-policy.json
+
 # Make sure that running generators under systemd-analyze verify works.
 # Note: sd-analyze spawns generators in a sandbox which makes gcov unhapy, so temporarily override
 #       $GCOV_PREFIX to make it skip generating any coverage reports

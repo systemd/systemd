@@ -719,6 +719,25 @@ static int assess_ip_address_allow(
         return 0;
 }
 
+static bool device_allow_only_rtc_read(const SecurityInfo *info) {
+        assert(info);
+
+        /* ProtectClock= may add char-rtc:r alongside broader grants. Check every entry. */
+        STRV_FOREACH(device, info->device_allow) {
+                const char *p;
+
+                if (streq(*device, "char-rtc:r"))
+                        continue;
+
+                /* Accept /dev/rtc and /dev/rtcN with read-only access. */
+                p = startswith(*device, "/dev/rtc");
+                if (!p || !streq(p + strspn(p, DIGITS), ":r"))
+                        return false;
+        }
+
+        return true;
+}
+
 static int assess_device_allow(
                 const struct security_assessor *a,
                 const SecurityInfo *info,
@@ -742,8 +761,13 @@ static int assess_device_allow(
                         if (!join)
                                 return log_oom();
 
-                        d = strjoin("Service has a device ACL with some special devices: ", join);
-                        b = 5;
+                        if (device_allow_only_rtc_read(info)) {
+                                d = strjoin("Service has a minimal device ACL plus read-only RTC access: ", join);
+                                b = 2;
+                        } else {
+                                d = strjoin("Service has a device ACL with some special devices: ", join);
+                                b = 5;
+                        }
                 } else {
                         d = strdup("Service has a minimal device ACL");
                         b = 0;
