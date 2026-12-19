@@ -567,3 +567,65 @@ systemd-run --wait --pipe \
         (! /root/noexec/mnt/true)
         /root/exec/mnt/true
     '
+
+# Notification socket rate limiting
+if systemctl --version | grep "+BPF_SOCKET_RATELIMIT" >/dev/null && kernel_supports_lsm bpf && command -v python3 >/dev/null; then
+    NOTIFY_HELPER="$(mktemp --suffix=.py)"
+    NOTIFY_RESULT="$(mktemp)"
+
+    # Send the given number of messages to $NOTIFY_SOCKET and print how many were accepted and how many
+    # were rejected with EAGAIN. Any other error fails the unit. Use sendto() on an unconnected socket
+    # (like sd_notify() does), since the kernel only calls the unix_may_send LSM hook on connect() for
+    # connected sockets.
+    cat >"$NOTIFY_HELPER" <<'EOF'
+import os
+import socket
+import sys
+
+count = int(sys.argv[1])
+addr = os.environ["NOTIFY_SOCKET"]
+if addr.startswith("@"):
+    addr = "\0" + addr[1:]
+
+sent = rejected = 0
+with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+    for i in range(count):
+        try:
+            sock.sendto(f"STATUS=Message {i}".encode(), socket.MSG_DONTWAIT, addr)
+            sent += 1
+        except BlockingIOError:
+            rejected += 1
+
+print(sent, rejected)
+EOF
+
+    # The long interval keeps all messages in one rate limit window, so the counts are deterministic.
+    run_notify_ratelimit() {
+        local burst="${1:?}"
+        local unit="test-07-notify-ratelimit-$burst.service"
+
+        cat >"/run/systemd/system/$unit" <<EOF
+[Service]
+Type=oneshot
+NotifyAccess=main
+NotifyRateLimitIntervalSec=1h
+NotifyRateLimitBurst=$burst
+StandardOutput=truncate:$NOTIFY_RESULT
+ExecStart=python3 $NOTIFY_HELPER 100
+EOF
+        systemctl daemon-reload
+        systemctl start "$unit"
+        rm "/run/systemd/system/$unit"
+        systemctl daemon-reload
+    }
+
+    # Limit disabled: all messages get through
+    run_notify_ratelimit 0
+    assert_eq "$(cat "$NOTIFY_RESULT")" "100 0"
+
+    # Limit enabled: only the first 10 messages get through, the rest fail with EAGAIN
+    run_notify_ratelimit 10
+    assert_eq "$(cat "$NOTIFY_RESULT")" "10 90"
+
+    rm -f "$NOTIFY_HELPER" "$NOTIFY_RESULT"
+fi
