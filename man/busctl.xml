@@ -349,10 +349,10 @@
         <term><option>--auto-start=<replaceable>BOOL</replaceable></option></term>
 
         <listitem>
-          <para>When used with the <command>call</command> or <command>emit</command> command, specifies
-          whether the method call should implicitly activate the
-          called service, should it not be running yet but is
-          configured to be auto-started. Defaults to
+          <para>When used with the <command>call</command>, <command>emit</command>,
+          <command>get-property</command>, <command>set-property</command>, <command>introspect</command>
+          or <command>tree</command> command, specifies whether the message should implicitly activate the
+          destination service, should it not be running yet but is configured to be auto-started. Defaults to
           <literal>yes</literal>.</para>
 
         <xi:include href="version-info.xml" xpointer="v218"/>
