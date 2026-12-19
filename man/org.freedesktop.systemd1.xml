@@ -2109,6 +2109,30 @@ node /org/freedesktop/systemd1 {
       and the variable's value will be <literal>1</literal>. For instance, a unit tagged with <literal>example=value</literal>
       and <literal>otherexample</literal> will have the <literal>tag.example</literal> variable set to
       <literal>value</literal> and the <literal>btag.otherexample</literal> variable set to <literal>1</literal>.</para>
+
+      <para>The <interfacename>org.freedesktop.systemd1.manage-unit-files</interfacename> polkit action
+      passes the <literal>verb</literal> variable, set to one of <literal>enable</literal>,
+      <literal>reenable</literal>, <literal>link</literal>, <literal>preset</literal>,
+      <literal>mask</literal>, <literal>disable</literal>, <literal>unmask</literal>,
+      <literal>revert</literal>, <literal>set-default</literal>, <literal>preset-all</literal> or
+      <literal>add-dependency</literal>. Except for <literal>preset-all</literal>, the
+      <literal>unit</literal> variable is set too, and polkit is queried once for each unit file specified
+      in the method call. The operation is only executed if all queries succeed. The
+      <literal>unit</literal> variable contains the unit file name or path exactly as specified by the
+      client, i.e. a unit file specified by its path is not reduced to its file name. Note that the variables
+      only describe the unit files that are explicitly specified, and not other unit files that might be
+      affected too, for example through <varname>Also=</varname>. Also note that
+      <command>systemctl</command> reloads the service manager after changing unit files, which requires
+      the <interfacename>org.freedesktop.systemd1.reload-daemon</interfacename> action, unless
+      <option>--no-reload</option> is used.</para>
+
+      <programlisting>polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-unit-files" &amp;&amp;
+        subject.user == "alice" &amp;&amp;
+        ["foo.service", "bar.service"].indexOf(action.lookup("unit")) >= 0 &amp;&amp;
+        ["enable", "disable"].indexOf(action.lookup("verb")) >= 0)
+        return polkit.Result.YES;
+});</programlisting>
     </refsect2>
   </refsect1>
 
