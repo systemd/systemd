@@ -420,9 +420,10 @@ void dns_server_packet_bad_opt(DnsServer *s, DnsServerFeatureLevel level) {
 void dns_server_packet_rcode_downgrade(DnsServer *s, DnsServerFeatureLevel level) {
         assert(s);
 
-        /* Invoked whenever we got a FORMERR, SERVFAIL or NOTIMP rcode from a server and downgrading the feature level
-         * for the transaction made it go away. In this case we immediately downgrade to the feature level that made
-         * things work. */
+        /* Invoked whenever we got a FORMERR, SERVFAIL or NOTIMP rcode from a server and downgrading the
+         * feature level for the transaction made it go away. In this case we immediately downgrade to the
+         * feature level that made things work. Clamps caused by an authoritative empty NXDOMAIN with OPT are
+         * never made permanent, see dns_transaction_process_reply(). */
 
         if (dns_server_feature_level_compare(s->verified_feature_level, level) > 0)
                 s->verified_feature_level = level;
