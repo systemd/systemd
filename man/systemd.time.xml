@@ -226,8 +226,16 @@ tomorrow Pacific/Auckland → Thu 2012-11-23 19:00:00
     either in the abbreviated (Wed) or non-abbreviated (Wednesday)
     form (case does not matter), separated by commas. Specifying two
     weekdays separated by <literal>..</literal> refers to a range of
-    continuous weekdays. <literal>,</literal> and <literal>..</literal>
-    may be combined freely.</para>
+    continuous weekdays; ranges may wrap around the end of the week,
+    so <literal>Sun..Sat</literal> covers all weekdays.
+    <literal>,</literal> and <literal>..</literal>
+    may be combined freely. The weekday specification may also be
+    given as <literal>*</literal>, in which case any weekday will
+    match. Unlike a weekday name, <literal>*</literal> must be
+    followed by a date or time specification; a bare
+    <literal>*</literal> (also with a timezone, e.g.
+    <literal>* UTC</literal>) is not a valid calendar
+    specification.</para>
 
     <para>In the date and time specifications, any component may be specified as <literal>*</literal> in
     which case any value will match. Alternatively, each component can be specified as a list of values
