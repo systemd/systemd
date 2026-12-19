@@ -1554,6 +1554,9 @@ EOF
     jq --seq -s -e ".[] | select(.name == \"${defs#/}/verity-data.conf\")" <"$root_manifest" >/dev/null
     # Only the requested fields are included
     jq --seq -s -e ".[] | select(.name == \"${defs#/}/verity-data.conf\") | has(\"size\") and has(\"sha256\") and (has(\"mode\") | not)" <"$root_manifest" >/dev/null
+    # mke2fs creates lost+found/ on its own, which is listed both when the manifest is generated from the
+    # mounted file system and from the staging directory (where it is synthesized)
+    jq --seq -s -e '[.[] | select(.name == "lost+found")] | length == 1 and .[0].type == "dir"' <"$root_manifest" >/dev/null
     # In offline mode the tree is populated from a staging directory, whose file system identity has nothing
     # to do with the one of the partition, hence it must not be recorded
     # The root object declares the requested fields as features, minus the ones that do not apply
@@ -1564,9 +1567,10 @@ EOF
         # FS_IOC_GETFSUUID requires kernel 6.9, fs-uuid is not declared if the UUID cannot be queried
         jq --seq -s -e '.[0] | .features == (["fat-serial","fs-label"] + (if has("fsUUID") then ["fs-uuid"] else [] end) + ["sha256","size"])' <"$root_manifest" >/dev/null
     fi
-    # The manifest is signed with the manifest key, not the verity key
-    systemd-manifest verify --certificate="$defs/manifest.crt" / "$root_manifest"
-    (! systemd-manifest verify --certificate="$defs/verity.crt" / "$root_manifest")
+    # The manifest is signed with the manifest key, not the verity key. (The host's root directory contains
+    # much more than the partition, hence treat the manifest as not complete.)
+    systemd-manifest verify --complete=no --certificate="$defs/manifest.crt" / "$root_manifest"
+    (! systemd-manifest verify --complete=no --certificate="$defs/verity.crt" / "$root_manifest")
     assert_eq "$(jq -r ".[] | select(.type == \"root-${architecture}-verity-sig\") | .manifest_path" <<<"$output")" "-"
 
     gpt_manifest="$imgs/verity.Uapi16Manifest"
@@ -1585,7 +1589,11 @@ EOF
     jq --seq -s -e ".[] | select(.name == \"$(basename "$root_split")\") | (.contents | length) == 1 and .contents[0].file == \"$(basename "$imgs/verity")\" and .contents[0].offset > 0 and .gptLabel != null" <"$gpt_manifest" >/dev/null
     # The verity signature partition is described like its split artifact, i.e. without the NUL padding
     jq --seq -s -e ".[] | select(.name == \"$(basename "$sig_split")\") | (.contents | length) == 1 and .size == $(stat -c %s "$sig_split")" <"$gpt_manifest" >/dev/null
+    # The directory contains other images and artifacts too, hence the manifest declares itself as not
+    # complete. Overriding that makes verification fail.
+    jq --seq -s -e '.[0].complete == "no"' <"$gpt_manifest" >/dev/null
     systemd-manifest verify --certificate="$defs/manifest.crt" "$imgs" "$gpt_manifest"
+    (! systemd-manifest verify --complete=yes --certificate="$defs/manifest.crt" "$imgs" "$gpt_manifest")
     (! systemd-manifest verify --certificate="$defs/verity.crt" "$imgs" "$gpt_manifest")
 
     # A verity signature partition without any signature in it (e.g. an empty B slot) is described with
@@ -4625,6 +4633,62 @@ SupplementFor=01-boot
 EOF
     (! systemd-repart --offline="$OFFLINE" --definitions="$defs" --seed="$seed" --dry-run=yes \
                       --empty=create --size=64M "$imgs/refused.img")
+}
+
+testcase_manifest_ext4_lost_found() {
+    local defs imgs output root_manifest epoch=1700000000
+
+    if systemd-detect-virt --quiet --container; then
+        echo "Skipping manifest verification against mounted image in container."
+        return
+    fi
+
+    defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
+    imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
+    # shellcheck disable=SC2064
+    trap "systemd-dissect -U '$imgs/mnt' 2>/dev/null || :; rm -rf '$defs' '$imgs'" RETURN
+    chmod 0755 "$defs"
+
+    echo "*** manifest of ext4 file system lists lost+found/ ***"
+
+    mkdir -p "$defs/tree/sub"
+    echo hello >"$defs/tree/sub/file"
+
+    tee "$defs/root.conf" <<EOF
+[Partition]
+Type=root-${architecture}
+Format=ext4
+CopyFiles=$defs/tree:/
+SizeMinBytes=64M
+EOF
+
+    # mke2fs creates lost+found/ on its own. In offline mode the file system is populated from a staging
+    # directory, and the manifest is generated from that, hence the entry is synthesized. In online mode
+    # it is generated from the mounted file system, which contains it anyway.
+    output=$(SOURCE_DATE_EPOCH="$epoch" \
+             systemd-repart --offline="$OFFLINE" \
+                            --definitions="$defs" \
+                            --seed="$seed" \
+                            --dry-run=no \
+                            --empty=create \
+                            --size=auto \
+                            --manifest=yes \
+                            --manifest-fields=+mtime \
+                            --json=pretty \
+                            "$imgs/img")
+
+    root_manifest=$(jq -r ".[] | select(.type == \"root-${architecture}\") | .manifest_path" <<<"$output")
+    jq --seq -s -e '[.[] | select(.name == "lost+found")] | length == 1' <"$root_manifest" >/dev/null
+    jq --seq -s -e ".[] | select(.name == \"lost+found\") | .type == \"dir\" and .mode == 448 and .uid == 0 and .gid == 0 and .mTimeNSec == ${epoch}000000000" <"$root_manifest" >/dev/null
+
+    # The manifest declares itself complete, hence verifying it against the file system mke2fs created
+    # fails if it misses anything, including lost+found/. The modification times of the other inodes
+    # are not checked, but those of lost+found/ are checked explicitly.
+    systemd-dissect --read-only "$imgs/img" -M "$imgs/mnt"
+    jq --seq -s -e '.[0] | has("complete") | not' <"$root_manifest" >/dev/null
+    systemd-manifest verify --verify-signature=no "$imgs/mnt" "$root_manifest"
+    assert_eq "$(stat -c '%a %u %g %Y' "$imgs/mnt/lost+found")" "700 0 0 $epoch"
+    systemd-dissect -U "$imgs/mnt"
 }
 
 OFFLINE="yes"

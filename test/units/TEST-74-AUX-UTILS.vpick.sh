@@ -87,6 +87,13 @@ fi
 
 (! systemd-vpick /var/lib/machines/mytree.v --type=reg)
 
+# Repeated --type= switches are combined, and only the final selection must not be empty
+test "$(systemd-vpick /var/lib/machines/mytree.v --type=none --type=dir)" = "$(systemd-vpick /var/lib/machines/mytree.v --type=dir)"
+test "$(systemd-vpick /var/lib/machines/mytree.v --type=reg,dir --type=-reg)" = "$(systemd-vpick /var/lib/machines/mytree.v --type=dir)"
+(! systemd-vpick /var/lib/machines/mytree.v --type=-dir --type=reg)
+(! systemd-vpick /var/lib/machines/mytree.v --type=none)
+(! systemd-vpick /var/lib/machines/mytree.v --type=dir,-dir)
+
 mkdir /tmp/dotvroot
 mount --bind / /tmp/dotvroot
 
