@@ -309,6 +309,8 @@ TEST(oomd_cgroup_context_acquire_and_insert) {
         c1->pgscan = UINT64_MAX;
         c1->mem_pressure_limit = 6789;
         c1->mem_pressure_limit_hit_start = 42;
+        c1->mem_pressure_accumulated_usec = 5678;
+        c1->mem_pressure_below_limit_start = 9012;
         c1->mem_pressure_duration_usec = 1234;
         ASSERT_NOT_NULL(h2 = hashmap_new(&oomd_cgroup_ctx_hash_ops));
         ASSERT_OK(oomd_insert_cgroup_context(h1, h2, cgroup));
@@ -318,6 +320,8 @@ TEST(oomd_cgroup_context_acquire_and_insert) {
         ASSERT_EQ(c2->last_pgscan, UINT64_MAX);
         ASSERT_EQ(c2->mem_pressure_limit, 6789u);
         ASSERT_EQ(c2->mem_pressure_limit_hit_start, 42u);
+        ASSERT_EQ(c2->mem_pressure_accumulated_usec, 5678u);
+        ASSERT_EQ(c2->mem_pressure_below_limit_start, 9012u);
         ASSERT_EQ(c2->mem_pressure_duration_usec, 1234u);
 }
 
@@ -331,12 +335,16 @@ TEST(oomd_update_cgroup_contexts_between_hashmaps) {
                 { .path = paths[0],
                   .mem_pressure_limit = 5,
                   .mem_pressure_limit_hit_start = 777,
+                  .mem_pressure_accumulated_usec = 333,
+                  .mem_pressure_below_limit_start = 444,
                   .mem_pressure_duration_usec = 111,
                   .last_had_mem_reclaim = 888,
                   .pgscan = 57 },
                 { .path = paths[1],
                   .mem_pressure_limit = 6,
                   .mem_pressure_limit_hit_start = 888,
+                  .mem_pressure_accumulated_usec = 555,
+                  .mem_pressure_below_limit_start = 666,
                   .mem_pressure_duration_usec = 222,
                   .last_had_mem_reclaim = 888,
                   .pgscan = 42 },
@@ -364,6 +372,8 @@ TEST(oomd_update_cgroup_contexts_between_hashmaps) {
         ASSERT_EQ(c_old->pgscan, c_new->last_pgscan);
         ASSERT_EQ(c_old->mem_pressure_limit, c_new->mem_pressure_limit);
         ASSERT_EQ(c_old->mem_pressure_limit_hit_start, c_new->mem_pressure_limit_hit_start);
+        ASSERT_EQ(c_old->mem_pressure_accumulated_usec, c_new->mem_pressure_accumulated_usec);
+        ASSERT_EQ(c_old->mem_pressure_below_limit_start, c_new->mem_pressure_below_limit_start);
         ASSERT_EQ(c_old->mem_pressure_duration_usec, c_new->mem_pressure_duration_usec);
         ASSERT_EQ(c_old->last_had_mem_reclaim, c_new->last_had_mem_reclaim);
 
@@ -463,6 +473,123 @@ TEST(oomd_pressure_above) {
         ASSERT_GT(c->mem_pressure_limit_hit_start, 0u);
         ASSERT_NOT_NULL(c = hashmap_get(h1, "/derp.slice"));
         ASSERT_EQ(c->mem_pressure_limit_hit_start, 0u);
+}
+
+TEST(oomd_pressure_grace_period) {
+        _cleanup_hashmap_free_ Hashmap *h = NULL;
+        _cleanup_set_free_ Set *targets = NULL;
+        OomdCGroupContext ctx = {};
+        loadavg_t threshold;
+        loadavg_t high;
+        usec_t grace = 3 * USEC_PER_SEC;
+
+        ASSERT_OK(store_loadavg_fixed_point(80, 0, &threshold));
+        ASSERT_OK(store_loadavg_fixed_point(99, 99, &high));
+
+        ctx.mem_pressure_limit = threshold;
+        ctx.mem_pressure_duration_usec = 10 * USEC_PER_SEC;
+        ctx.memory_pressure.avg10 = high;
+
+        ASSERT_NOT_NULL(h = hashmap_new(&string_hash_ops));
+        ASSERT_OK(hashmap_put(h, "/grace.slice", &ctx));
+
+        /* Continuous high pressure for six seconds, then a brief dip. */
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 10 * USEC_PER_SEC, grace));
+
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 16 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 6 * USEC_PER_SEC);
+
+        /* Resume within the grace period: accumulated high-pressure time is preserved. */
+        ctx.memory_pressure.avg10 = high;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 18 * USEC_PER_SEC, grace));
+        ASSERT_OK_POSITIVE(oomd_pressure_above_at(h, &targets, 22 * USEC_PER_SEC, grace));
+        ASSERT_TRUE(set_contains(targets, &ctx));
+
+        /* Reset state and verify that an exact three-second dip preserves accumulation. */
+        set_free(targets);
+        targets = NULL;
+        ctx.mem_pressure_limit_hit_start = 0;
+        ctx.mem_pressure_accumulated_usec = 0;
+        ctx.mem_pressure_below_limit_start = 0;
+
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 30 * USEC_PER_SEC, grace));
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 36 * USEC_PER_SEC, grace));
+        ctx.memory_pressure.avg10 = high;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 39 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 6 * USEC_PER_SEC);
+        ASSERT_OK_POSITIVE(oomd_pressure_above_at(h, &targets, 43 * USEC_PER_SEC, grace));
+        ASSERT_TRUE(set_contains(targets, &ctx));
+        /* Reset state and verify that repeated brief dips preserve accumulated time. */
+        set_free(targets);
+        targets = NULL;
+        ctx.mem_pressure_limit_hit_start = 0;
+        ctx.mem_pressure_accumulated_usec = 0;
+        ctx.mem_pressure_below_limit_start = 0;
+        ctx.memory_pressure.avg10 = high;
+
+        /* First high-pressure period: six seconds. */
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 100 * USEC_PER_SEC, grace));
+
+        /* First dip: three seconds. */
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 106 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 6 * USEC_PER_SEC);
+
+        /* First recovery: two more seconds of high pressure. */
+        ctx.memory_pressure.avg10 = high;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 109 * USEC_PER_SEC, grace));
+
+        /* Second dip: three seconds. */
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 111 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 8 * USEC_PER_SEC);
+
+        /* Second recovery: two more seconds, reaching ten seconds in total. */
+        ctx.memory_pressure.avg10 = high;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 114 * USEC_PER_SEC, grace));
+        ASSERT_OK_POSITIVE(oomd_pressure_above_at(h, &targets, 116 * USEC_PER_SEC, grace));
+        ASSERT_TRUE(set_contains(targets, &ctx));
+
+        /* Reset state and verify that a dip longer than the grace period clears accumulation. */
+        set_free(targets);
+        targets = NULL;
+        ctx.mem_pressure_limit_hit_start = 0;
+        ctx.mem_pressure_accumulated_usec = 0;
+        ctx.mem_pressure_below_limit_start = 0;
+
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 50 * USEC_PER_SEC, grace));
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 55 * USEC_PER_SEC, grace));
+        ctx.memory_pressure.avg10 = high;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 59 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 0u);
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 64 * USEC_PER_SEC, grace));
+
+        /* Equality with the threshold is not considered above the threshold. */
+        ctx.mem_pressure_limit_hit_start = 0;
+        ctx.mem_pressure_accumulated_usec = 0;
+        ctx.mem_pressure_below_limit_start = 0;
+        ctx.memory_pressure.avg10 = threshold;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 70 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_limit_hit_start, 0u);
+
+        /* Reset state and verify that accumulation is cleared while pressure remains low. */
+        ctx.mem_pressure_limit_hit_start = 0;
+        ctx.mem_pressure_accumulated_usec = 0;
+        ctx.mem_pressure_below_limit_start = 0;
+        ctx.memory_pressure.avg10 = high;
+
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 80 * USEC_PER_SEC, grace));
+
+        ctx.memory_pressure.avg10 = 0;
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 85 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 5 * USEC_PER_SEC);
+
+        ASSERT_OK_ZERO(oomd_pressure_above_at(h, &targets, 89 * USEC_PER_SEC, grace));
+        ASSERT_EQ(ctx.mem_pressure_accumulated_usec, 0u);
+        ASSERT_EQ(ctx.mem_pressure_below_limit_start, 0u);
 }
 
 TEST(oomd_mem_and_swap_free_below) {
