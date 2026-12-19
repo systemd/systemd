@@ -227,7 +227,9 @@ static int bus_print_property(
                                 bus_print_property_value(name, expected_value, flags, "[not set]");
                         else
                                 bus_print_property_valuef(name, expected_value, flags, "%"PRIu32, u);
-                } else
+                } else if (streq(name, "RestartMaxConsecutive") && u == UINT32_MAX)
+                        bus_print_property_value(name, expected_value, flags, "infinity");
+                else
                         bus_print_property_valuef(name, expected_value, flags, "%"PRIu32, u);
 
                 return 1;
