@@ -796,7 +796,7 @@ static int manager_do_shutdown_action(sd_varlink *link, sd_json_variant *paramet
         int r;
 
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "skipInhibitors", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate, 0, 0 },
+                { "skipInhibitors", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_tristate, 0, SD_JSON_NULLABLE },
                 VARLINK_DISPATCH_POLKIT_FIELD,
                 {}
         };
