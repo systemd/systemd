@@ -1105,14 +1105,6 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 if (r < 0)
                                         return r;
 
-                                if (FLAGS_SET(flags, CHASE_SAFE)) {
-                                        r = statx_unsafe_transition(&stx_child, &stx);
-                                        if (r < 0)
-                                                return r;
-                                        if (r > 0)
-                                                return log_unsafe_transition(child, fd, path, flags);
-                                }
-
                                 r = chase_verify_mode(fd, &stx, path, flags);
                                 if (r < 0)
                                         return r;
@@ -1125,6 +1117,16 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         return r;
 
                                 chase_levels_clear(&levels);
+                        }
+
+                        /* An absolute destination starts at the root directory, a relative one at the
+                         * symlink's directory. Either way, check the symlink against that directory. */
+                        if (FLAGS_SET(flags, CHASE_SAFE)) {
+                                r = statx_unsafe_transition(&stx_child, &stx);
+                                if (r < 0)
+                                        return r;
+                                if (r > 0)
+                                        return log_unsafe_transition(child, fd, path, flags);
                         }
 
                         /* Like the kernel, require a directory if the target the path ends in ends in a slash,
