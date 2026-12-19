@@ -14,6 +14,10 @@ updates:
       # We pin systemd/mkosi to a specific commit on purpose so the CI environment stays
       # reproducible across runs; bump it with tools/fetch-mkosi.py when we need a newer mkosi.
       - dependency-name: "systemd/mkosi"
+    # tine generates bump.yml with the actions that tine pins, and `tine bump` regenerates it whenever
+    # it moves the tine pin. A regeneration would revert an update of bump.yml from Dependabot.
+    exclude-paths:
+      - ".github/workflows/bump.yml"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 2

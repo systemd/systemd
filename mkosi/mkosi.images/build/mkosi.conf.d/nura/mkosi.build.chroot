@@ -6,6 +6,8 @@ if [[ "$1" == "clangd" ]]; then
     exit 0
 fi
 
+GIT_SUBDIR="$(jq -r --arg distro "$PKG_SUBDIR" '.[$distro].path // empty' tine/tine.lock.json)"
+
 if [[ ! -f "pkg/$PKG_SUBDIR${GIT_SUBDIR:+/$GIT_SUBDIR}/APKBUILD" ]]; then
     echo "APKBUILD not found at pkg/$PKG_SUBDIR${GIT_SUBDIR:+/$GIT_SUBDIR}/APKBUILD, run mkosi once with -ff to make sure the APKBUILD is cloned" >&2
     exit 1

@@ -5,3 +5,9 @@ settings = "tine/settings"
 
 [buckconfig.tine]
 distribution = "fedora"
+
+[github]
+repository = "systemd/systemd"
+
+[bump]
+hook = "tine/bump-hook.py"

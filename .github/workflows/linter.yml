@@ -45,6 +45,14 @@ jobs:
           GITHUB_ACTIONS_CONFIG_FILE: actionlint.yml
           ENABLE_GITHUB_PULL_REQUEST_SUMMARY_COMMENT: false
 
+      - name: Check that Packit tests the pinned Fedora commit
+        run: |
+          commit="$(jq -r .fedora.commit tine/tine.lock.json)"
+          if ! grep -Fx "  fmf_ref: $commit" .packit.yml >/dev/null; then
+              echo "fmf_ref in .packit.yml differs from the fedora commit $commit in tine/tine.lock.json" >&2
+              exit 1
+          fi
+
       - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
 
       - name: Check that tabs are not used in Python code
