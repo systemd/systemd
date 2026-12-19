@@ -422,6 +422,17 @@ static bool unit_success_failure_handler_has_jobs(Unit *unit) {
         return false;
 }
 
+static void unit_destroy_runtime_directory(Unit *u, const ExecContext *context) {
+        int r;
+
+        assert(u);
+        assert(u->manager);
+
+        r = exec_context_destroy_runtime_directory(context, u->manager->prefix[EXEC_DIRECTORY_RUNTIME]);
+        if (r < 0)
+                log_unit_warning_errno(u, r, "Failed to remove runtime directories, ignoring: %m");
+}
+
 void unit_release_resources(Unit *u) {
         UnitActiveState state;
         ExecContext *ec;
@@ -442,14 +453,16 @@ void unit_release_resources(Unit *u) {
                 return;
 
         ec = unit_get_exec_context(u);
-        if (ec && ec->runtime_directory_preserve_mode == EXEC_PRESERVE_RESTART)
-                exec_context_destroy_runtime_directory(ec, u->manager->prefix[EXEC_DIRECTORY_RUNTIME]);
+        if (ec && ec->runtime_directory_preserve_mode == EXEC_PRESERVE_RESTART) {
+                unit_destroy_runtime_directory(u, ec);
+                unit_add_to_gc_queue(u);
+        }
 
         if (UNIT_VTABLE(u)->release_resources)
                 UNIT_VTABLE(u)->release_resources(u);
 }
 
-bool unit_may_gc(Unit *u) {
+static bool unit_may_gc_fast(Unit *u) {
         UnitActiveState state;
         int r;
 
@@ -522,6 +535,32 @@ bool unit_may_gc(Unit *u) {
         return UNIT_VTABLE(u)->may_gc(u);
 }
 
+bool unit_may_gc(Unit *u) {
+        _cleanup_strv_free_ char **paths = NULL;
+        int r;
+
+        if (!unit_may_gc_fast(u))
+                return false;
+
+        /* Failed units get this far only with CollectMode=inactive-or-failed. Directory settings must
+         * not keep them on the manager's failed-unit list. */
+        if (!unit_may_pin_directories(u) || unit_active_state(u) == UNIT_FAILED)
+                return true;
+
+        /* Only check the filesystem at sweep time, not every time the unit is queued. */
+        r = unit_get_clean_directories(u, EXEC_CLEAN_ALL, &paths);
+        if (r < 0) {
+                log_unit_debug_errno(u, r, "Failed to get directories to clean, deferring garbage collection: %m");
+                return false;
+        }
+
+        STRV_FOREACH(p, paths)
+                if (!unit_clean_path_is_absent(u, *p))
+                        return false;
+
+        return true;
+}
+
 void unit_add_to_load_queue(Unit *u) {
         assert(u);
         assert(u->type != _UNIT_TYPE_INVALID);
@@ -549,7 +588,7 @@ void unit_add_to_gc_queue(Unit *u) {
         if (u->in_gc_queue || u->in_cleanup_queue)
                 return;
 
-        if (!unit_may_gc(u))
+        if (!unit_may_gc_fast(u))
                 return;
 
         LIST_PREPEND(gc_queue, u->manager->gc_unit_queue, u);
@@ -812,6 +851,12 @@ static void unit_done(Unit *u) {
                 cgroup_context_done(cc);
 }
 
+static void unit_clear_orphaned_directories(Unit *u) {
+        FOREACH_ELEMENT(d, u->orphaned_directories)
+                *d = strv_free(*d);
+        u->orphaned_directory_types = 0;
+}
+
 Unit* unit_free(Unit *u) {
         Unit *slice;
         char *t;
@@ -935,6 +980,7 @@ Unit* unit_free(Unit *u) {
         free(u->fragment_path);
         free(u->source_path);
         strv_free(u->dropin_paths);
+        unit_clear_orphaned_directories(u);
         free(u->instance);
 
         free(u->job_timeout_reboot_arg);
@@ -1790,6 +1836,10 @@ int unit_load(Unit *u) {
         assert(u->load_state != UNIT_STUB);
 
         if (u->load_state == UNIT_LOADED) {
+                /* A replacement fragment supersedes the saved cleanup paths, including on lazy load. */
+                if (u->fragment_path)
+                        unit_clear_orphaned_directories(u);
+
                 unit_add_to_target_deps_queue(u);
 
                 r = unit_add_slice_dependencies(u);
@@ -2804,6 +2854,24 @@ static void unit_check_concurrency_limit(Unit *u) {
         }
 }
 
+static void unit_prune_orphaned_directories(Unit *u) {
+        /* Even a failed clean may have removed some paths. Don't clean a later replacement for them. */
+        FOREACH_ELEMENT(d, u->orphaned_directories) {
+                if (strv_isempty(*d))
+                        continue;
+
+                char **keep = *d;
+                STRV_FOREACH(p, *d)
+                        if (unit_clean_path_is_absent(u, *p))
+                                free(*p);
+                        else
+                                *keep++ = *p;
+                *keep = NULL;
+                if (strv_isempty(*d))
+                        *d = mfree(*d);
+        }
+}
+
 void unit_notify(Unit *u, UnitActiveState os, UnitActiveState ns, bool reload_success) {
         assert(u);
         assert(os < _UNIT_ACTIVE_STATE_MAX);
@@ -2850,6 +2918,9 @@ void unit_notify(Unit *u, UnitActiveState os, UnitActiveState ns, bool reload_su
 
         /* Make sure the cgroup and state files are always removed when we become inactive */
         if (UNIT_IS_INACTIVE_OR_FAILED(ns)) {
+                if (os == UNIT_MAINTENANCE)
+                        unit_prune_orphaned_directories(u);
+
                 SET_FLAG(u->markers,
                          (1u << UNIT_MARKER_NEEDS_RELOAD)|(1u << UNIT_MARKER_NEEDS_RESTART)|(1u << UNIT_MARKER_NEEDS_STOP),
                          false);
@@ -5564,6 +5635,7 @@ bool unit_is_pristine(Unit *u) {
          */
 
         return IN_SET(u->load_state, UNIT_NOT_FOUND, UNIT_LOADED) &&
+               !unit_has_orphaned_directories(u) &&
                !u->fragment_path &&
                !u->source_path &&
                !u->job &&
@@ -5906,6 +5978,11 @@ int unit_fork_and_watch_rm_rf(Unit *u, char **paths, PidRef *ret_pid) {
 
         assert(u);
         assert(ret_pid);
+
+        /* A unit whose fragment disappeared may not have acquired a slice on load. */
+        r = unit_set_default_slice(u);
+        if (r < 0)
+                return r;
 
         r = unit_fork_helper_process(u, "(sd-rmrf)", /* into_cgroup= */ true, &pid);
         if (r < 0)
@@ -6591,10 +6668,67 @@ void unit_destroy_runtime_data(Unit *u, const ExecContext *context, bool destroy
 
         /* EXEC_PRESERVE_RESTART is handled via unit_release_resources()! */
         if (destroy_runtime_dir && context->runtime_directory_preserve_mode == EXEC_PRESERVE_NO)
-                exec_context_destroy_runtime_directory(context, u->manager->prefix[EXEC_DIRECTORY_RUNTIME]);
+                unit_destroy_runtime_directory(u, context);
 
         exec_context_destroy_credentials(context, u->manager->prefix[EXEC_DIRECTORY_RUNTIME], u->id);
         exec_context_destroy_mount_ns_dir(u);
+}
+
+bool unit_may_pin_directories(const Unit *u) {
+        assert(u);
+
+        /* Transient unit names must be reusable, and a template may have any number of instances using
+         * the same directory. */
+        return !u->transient && !u->instance && IN_SET(u->load_state, UNIT_LOADED, UNIT_NOT_FOUND) &&
+                unit_get_exec_context(u);
+}
+
+bool unit_clean_path_is_absent(Unit *u, const char *path) {
+        int r;
+
+        assert(u);
+        assert(path);
+
+        r = access_nofollow(path, F_OK);
+        if (IN_SET(r, -ENOENT, -ENOTDIR))
+                return true;
+        if (r < 0)
+                log_unit_debug_errno(u, r, "Failed to check cleanup path '%s', assuming it exists: %m", path);
+        return false;
+}
+
+bool unit_has_orphaned_directories(const Unit *u) {
+        assert(u);
+
+        FOREACH_ELEMENT(d, u->orphaned_directories)
+                if (!strv_isempty(*d))
+                        return true;
+        return false;
+}
+
+int unit_get_clean_directories(Unit *u, ExecCleanMask mask, char ***ret) {
+        _cleanup_strv_free_ char **paths = NULL;
+        int r;
+
+        assert(u);
+        assert(ret);
+
+        if (u->load_state == UNIT_LOADED) {
+                r = exec_context_get_clean_directories(ASSERT_PTR(unit_get_exec_context(u)), u->manager->prefix, mask, &paths);
+                if (r < 0)
+                        return r;
+        }
+
+        for (ExecDirectoryType t = 0; t < _EXEC_DIRECTORY_TYPE_MAX; t++) {
+                if (!BIT_SET(mask, t))
+                        continue;
+                r = strv_extend_strv(&paths, u->orphaned_directories[t], /* filter_duplicates= */ true);
+                if (r < 0)
+                        return r;
+        }
+
+        *ret = TAKE_PTR(paths);
+        return 0;
 }
 
 int unit_clean(Unit *u, ExecCleanMask mask) {
@@ -6616,7 +6750,7 @@ int unit_clean(Unit *u, ExecCleanMask mask) {
         if (mask == 0)
                 return -EUNATCH;
 
-        if (u->load_state != UNIT_LOADED)
+        if (u->load_state != UNIT_LOADED && !(u->load_state == UNIT_NOT_FOUND && unit_has_orphaned_directories(u)))
                 return -EBUSY;
 
         if (u->job)
@@ -6630,19 +6764,22 @@ int unit_clean(Unit *u, ExecCleanMask mask) {
 }
 
 int unit_can_clean(Unit *u, ExecCleanMask *ret) {
+        ExecCleanMask mask = 0;
+        int r;
+
         assert(u);
         assert(ret);
 
-        if (!UNIT_VTABLE(u)->clean ||
-            u->load_state != UNIT_LOADED) {
-                *ret = 0;
-                return 0;
+        if (UNIT_VTABLE(u)->clean &&
+            (u->load_state == UNIT_LOADED || (u->load_state == UNIT_NOT_FOUND && u->orphaned_directory_types != 0))) {
+                r = UNIT_VTABLE(u)->can_clean(u, &mask);
+                if (r < 0)
+                        return r;
+                mask |= u->orphaned_directory_types;
         }
 
-        /* When the clean() method is set, can_clean() really should be set too */
-        assert(UNIT_VTABLE(u)->can_clean);
-
-        return UNIT_VTABLE(u)->can_clean(u, ret);
+        *ret = mask;
+        return 0;
 }
 
 bool unit_can_start_refuse_manual(Unit *u) {

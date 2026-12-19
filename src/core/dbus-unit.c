@@ -718,6 +718,14 @@ int bus_unit_method_set_properties(sd_bus_message *message, void *userdata, sd_b
         return sd_bus_reply_method_return(message, /* types= */ NULL);
 }
 
+static int bus_unit_validate_missing_for_clean(Unit *u, sd_bus_error *reterr_error) {
+        /* A missing unit may still have resources to clean, and a client can ref it to wait for cleanup.
+         * Don't allow either operation on a stub for an entirely unknown unit. */
+        if (u->load_state == UNIT_NOT_FOUND && !unit_has_orphaned_directories(u))
+                return bus_unit_validate_load_state(u, reterr_error);
+        return 0;
+}
+
 int bus_unit_method_ref(sd_bus_message *message, void *userdata, sd_bus_error *reterr_error) {
         Unit *u = ASSERT_PTR(userdata);
         int r;
@@ -725,6 +733,10 @@ int bus_unit_method_ref(sd_bus_message *message, void *userdata, sd_bus_error *r
         assert(message);
 
         r = mac_selinux_unit_access_check(u, message, "start", reterr_error);
+        if (r < 0)
+                return r;
+
+        r = bus_unit_validate_missing_for_clean(u, reterr_error);
         if (r < 0)
                 return r;
 
@@ -768,6 +780,10 @@ int bus_unit_method_clean(sd_bus_message *message, void *userdata, sd_bus_error 
         assert(message);
 
         r = mac_selinux_unit_access_check(u, message, "stop", reterr_error);
+        if (r < 0)
+                return r;
+
+        r = bus_unit_validate_missing_for_clean(u, reterr_error);
         if (r < 0)
                 return r;
 
