@@ -923,7 +923,7 @@ int machine_send_signal(Machine *m, const char *signal_name) {
                         "so", m->name, p);
 }
 
-int machine_send_create_reply(Machine *m, sd_bus_error *error) {
+int machine_send_create_reply(Machine *m, const sd_bus_error *error) {
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
         _cleanup_free_ char *p = NULL;
 
@@ -936,10 +936,6 @@ int machine_send_create_reply(Machine *m, sd_bus_error *error) {
 
         if (error)
                 return sd_bus_reply_method_error(c, error);
-
-        /* Update the machine state file before we notify the client
-         * about the result. */
-        machine_save(m);
 
         p = machine_bus_path(m);
         if (!p)

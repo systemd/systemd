@@ -27,4 +27,4 @@ int bus_machine_method_open_root_directory(sd_bus_message *message, void *userda
 int bus_machine_method_get_uid_shift(sd_bus_message *message, void *userdata, sd_bus_error *error);
 
 int machine_send_signal(Machine *m, const char *signal_name);
-int machine_send_create_reply(Machine *m, sd_bus_error *error);
+int machine_send_create_reply(Machine *m, const sd_bus_error *error);
