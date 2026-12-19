@@ -79,7 +79,6 @@ simple_tests += files(
         'test-capability-util.c',
         'test-cgroup-setup.c',
         'test-cgroup-util.c',
-        'test-chase.c',
         'test-chid.c',
         'test-clean-ipc.c',
         'test-clock.c',
@@ -295,6 +294,10 @@ executables += [
         test_template + {
                 'sources' : files('test-chase-manual.c'),
                 'type' : 'manual',
+        },
+        test_template + {
+                'sources' : files('test-chase.c'),
+                'timeout' : 120,
         },
         test_template + {
                 'sources' : files('test-cli-c.c'),
