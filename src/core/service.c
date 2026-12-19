@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <linux/audit.h>        /* IWYU pragma: keep */
 #include <math.h>
 #include <sys/stat.h>
@@ -416,8 +417,8 @@ static void service_extend_event_source_timeout(Service *s, sd_event_source *sou
 
         r = sd_event_source_get_time(source, &current);
         if (r < 0) {
-                const char *desc;
-                (void) sd_event_source_get_description(s->timer_event_source, &desc);
+                const char *desc = NULL;
+                (void) sd_event_source_get_description(source, &desc);
                 log_unit_warning_errno(UNIT(s), r, "Failed to retrieve timeout time for event source '%s', ignoring: %m", strna(desc));
                 return;
         }
@@ -427,8 +428,8 @@ static void service_extend_event_source_timeout(Service *s, sd_event_source *sou
 
         r = sd_event_source_set_time(source, extended);
         if (r < 0) {
-                const char *desc;
-                (void) sd_event_source_get_description(s->timer_event_source, &desc);
+                const char *desc = NULL;
+                (void) sd_event_source_get_description(source, &desc);
                 log_unit_warning_errno(UNIT(s), r, "Failed to set timeout time for event source '%s', ignoring: %m", strna(desc));
         }
 }
@@ -1422,6 +1423,7 @@ static int service_is_suitable_main_pid(Service *s, PidRef *pid, int prio) {
 
 static int service_load_pid_file(Service *s, bool may_warn) {
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_ int fd = -EBADF;
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_free_ char *k = NULL;
         bool questionable_pid_file = false;
@@ -1432,18 +1434,32 @@ static int service_load_pid_file(Service *s, bool may_warn) {
         if (!s->pid_file)
                 return -ENOENT;
 
-        r = chase_and_fopen_unlocked(s->pid_file, NULL, CHASE_SAFE, "re", NULL, &f);
-        if (r == -ENOLINK) {
-                log_unit_debug_errno(UNIT(s), r,
+        fd = chase_and_open(
+                        s->pid_file,
+                        /* root= */ NULL,
+                        CHASE_SAFE|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS,
+                        O_RDONLY|O_NONBLOCK|O_CLOEXEC,
+                        /* ret_path= */ NULL);
+        if (fd == -ENOLINK) {
+                log_unit_debug_errno(UNIT(s), fd,
                                      "Potentially unsafe symlink chain, will now retry with relaxed checks: %s", s->pid_file);
 
                 questionable_pid_file = true;
 
-                r = chase_and_fopen_unlocked(s->pid_file, NULL, 0, "re", NULL, &f);
+                fd = chase_and_open(
+                                s->pid_file,
+                                /* root= */ NULL,
+                                CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS,
+                                O_RDONLY|O_NONBLOCK|O_CLOEXEC,
+                                /* ret_path= */ NULL);
         }
-        if (r < 0)
-                return log_unit_full_errno(UNIT(s), prio, r,
+        if (fd < 0)
+                return log_unit_full_errno(UNIT(s), prio, fd,
                                            "Can't open PID file '%s' (yet?) after %s: %m", s->pid_file, service_state_to_string(s->state));
+
+        r = take_fdopen_unlocked(&fd, "r", &f);
+        if (r < 0)
+                return log_unit_error_errno(UNIT(s), r, "Failed to open PID file '%s': %m", s->pid_file);
 
         /* Let's read the PID file now that we chased it down. */
         r = read_line(f, LINE_MAX, &k);
@@ -3175,6 +3191,14 @@ static void service_enter_refresh_credentials(Service *s) {
                 goto fail;
         }
 
+        /* Remove leftovers from a previous helper that did not exit cleanly. */
+        r = exec_context_destroy_credentials_workspace(
+                        UNIT(s)->manager->prefix[EXEC_DIRECTORY_RUNTIME], UNIT(s)->id);
+        if (r < 0) {
+                log_unit_warning_errno(UNIT(s), r, "Failed to remove stale credentials workspace: %m");
+                goto fail;
+        }
+
         r = unit_fork_helper_process_full(UNIT(s), "(sd-refresh-creds)", /* into_cgroup = */ false,
                                           FORK_ALLOW_DLOPEN, /* allow loading libacl to avoid doing so in pid1 */
                                           &worker);
@@ -4202,6 +4226,13 @@ static int service_deserialize_item(Unit *u, const char *key, const char *value,
                         if (service_allocate_exec_fd_event_source(s, fd, &s->exec_fd_event_source) >= 0)
                                 TAKE_FD(fd);
                 }
+
+        } else if (streq(key, "exec-fd-hot")) {
+                r = parse_boolean(value);
+                if (r < 0)
+                        log_unit_debug_errno(u, r, "Failed to parse exec-fd-hot value: %s", value);
+                else
+                        s->exec_fd_hot = r;
 
         } else if (streq(key, "status-text")) {
                 char *t;
@@ -5833,20 +5864,20 @@ int service_set_socket_fd(
         if (!IN_SET(s->state, SERVICE_DEAD, SERVICE_DEAD_RESOURCES_PINNED))
                 return -EAGAIN;
 
-        if (getpeername_pretty(fd, true, &peer_text) >= 0) {
+        if (getpeername_pretty(fd, /* include_port= */ true, &peer_text) >= 0) {
+                _cleanup_free_ char *a = NULL;
 
                 if (UNIT(s)->description) {
-                        _cleanup_free_ char *a = NULL;
-
                         a = strjoin(UNIT(s)->description, " (", peer_text, ")");
                         if (!a)
                                 return -ENOMEM;
+                }
 
-                        r = unit_set_description(UNIT(s), a);
-                }  else
-                        r = unit_set_description(UNIT(s), peer_text);
-                if (r < 0)
+                r = unit_set_description(UNIT(s), a ?: peer_text);
+                if (r == -ENOMEM)
                         return r;
+                if (r < 0)
+                        log_unit_warning_errno(UNIT(s), r, "Failed to set unit description, ignoring: %m");
         }
 
         r = unit_add_two_dependencies(UNIT(s), UNIT_AFTER, UNIT_TRIGGERED_BY, UNIT(sock), false, UNIT_DEPENDENCY_IMPLICIT);

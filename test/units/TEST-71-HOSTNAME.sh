@@ -261,7 +261,8 @@ testcase_nss-myhostname() {
 test_varlink() {
     A="$(mktemp -u)"
     B="$(mktemp -u)"
-    varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe '{}' --json=short > "$A"
+    varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe \
+        '{"allowInteractiveAuthentication":null}' --json=short >"$A"
     hostnamectl --json=short > "$B"
     cmp "$A" "$B"
 }
@@ -310,6 +311,7 @@ testcase_hostnamed_alternate_paths() {
 [Service]
 Environment=SYSTEMD_ETC_HOSTNAME=/run/alternate-path/myhostname
 Environment=SYSTEMD_ETC_MACHINE_INFO=/run/alternate-path/mymachine-info
+ReadWritePaths=/run/alternate-path
 EOF
     systemctl daemon-reload
     systemctl restart systemd-hostnamed

@@ -44,13 +44,22 @@ if [[ -z "${COVERAGE_BUILD_DIR:-}" ]]; then
     fi
 
     systemd-run --wait --pipe -p ProtectSystem=yes \
-        bash -xec "test ! -w /usr; ${boot_path:+"test ! -w $boot_path; test ! -w $esp_path;"} test -w /etc; test -w /var"
+        bash -xec "test ! -w /usr; ${boot_path:+"test ! -w $boot_path; test ! -w $esp_path;"} test -w /etc; test -w /var; test -w /run"
     systemd-run --wait --pipe -p ProtectSystem=full \
-        bash -xec "test ! -w /usr; ${boot_path:+"test ! -w $boot_path; test ! -w $esp_path;"} test ! -w /etc; test -w /var"
+        bash -xec "test ! -w /usr; ${boot_path:+"test ! -w $boot_path; test ! -w $esp_path;"} test ! -w /etc; test -w /var; test -w /run"
     systemd-run --wait --pipe -p ProtectSystem=strict \
-        bash -xec "test ! -w /; test ! -w /etc; test ! -w /var; test -w /dev; test -w /proc"
+        bash -xec "test ! -w /; test ! -w /etc; test ! -w /var; test ! -w /run; test -w /dev; test -w /proc"
     systemd-run --wait --pipe -p ProtectSystem=no \
-        bash -xec "test -w /; test -w /etc; test -w /var; test -w /dev; test -w /proc"
+        bash -xec "test -w /; test -w /etc; test -w /var; test -w /run; test -w /dev; test -w /proc"
+
+    # /run/ stays read-only under ProtectSystem=strict even when MountAPIVFS= sets up a writable tmpfs there ...
+    systemd-run --wait --pipe -p ProtectSystem=strict -p MountAPIVFS=yes \
+        bash -xec "test ! -w /run"
+    # ... but ReadWritePaths= can still make a subdirectory of /run/ writable.
+    mkdir -p /run/test-exec-run-rw
+    systemd-run --wait --pipe -p ProtectSystem=strict -p MountAPIVFS=yes -p ReadWritePaths=/run/test-exec-run-rw \
+        bash -xec "test ! -w /run; test -w /run/test-exec-run-rw"
+    rm -rf /run/test-exec-run-rw
 
     MARK="$(mktemp /root/.exec-context.XXX)"
     systemd-run --wait --pipe -p ProtectHome=yes \
@@ -63,6 +72,17 @@ if [[ -z "${COVERAGE_BUILD_DIR:-}" ]]; then
         bash -xec "test -w /home; test -w /root; test -w /run/user; test -e $MARK"
     rm -f "$MARK"
 fi
+
+# ProtectKernelTunables= shall make /sys/ read-only, also when the existing mount is used as is
+for extra in "" "-p PrivateMounts=yes" "-p PrivateNetwork=yes"; do
+    # shellcheck disable=SC2086
+    systemd-run --wait --pipe -p ProtectKernelTunables=yes $extra \
+        bash -xec '[[ "$$(findmnt --mountpoint /sys --noheadings -o VFS-OPTIONS)" =~ (^|,)ro(,|$) ]];
+                   [[ "$$(findmnt --mountpoint /proc/sys --noheadings -o VFS-OPTIONS)" =~ (^|,)ro(,|$) ]];
+                   (! findmnt -R /sys -rno TARGET,VFS-OPTIONS |
+                       grep -v -e "^/sys/fs/cgroup" -e "^/sys/fs/selinux" |
+                       grep -E " rw(,|\$)" >/dev/null)'
+done
 
 systemd-run --wait --pipe -p PrivateMounts=true -p MountAPIVFS=yes \
     bash -xec '[[ "$(findmnt --mountpoint /proc --noheadings -o FSTYPE)" == proc ]];
@@ -420,6 +440,8 @@ mkdir /tmp/root
 touch /tmp/root/foo
 chmod +x /tmp/root/foo
 (! systemd-run --wait --pipe false)
+(! systemd-run --wait --unit=test-socket-stdio-no-fd -p StandardInput=socket true)
+assert_eq "$(systemctl show -P ExecMainStatus test-socket-stdio-no-fd.service)" 202
 if [[ ! -v ASAN_OPTIONS ]]; then
     # Here, -p EnvironmentFile=-/usr/lib/systemd/systemd-asan-env does not work,
     # as sd-executor loads NSS module and fails before applying the environment:
@@ -445,3 +467,16 @@ if [[ ! -v ASAN_OPTIONS ]]; then
    systemd-run --wait --pipe unshare -T true
    (! systemd-run --wait --pipe -p RestrictNamespaces=~time unshare -T true)
 fi
+
+# Check that the exec and noexec attributes are propagated to the mounts below.
+systemd-run --wait --pipe \
+    -p NoExecPaths=/root \
+    -p TemporaryFileSystem=/root/noexec \
+    -p BindPaths=/bin:/root/noexec/mnt \
+    -p TemporaryFileSystem=/root/exec \
+    -p BindPaths=/bin:/root/exec/mnt \
+    -p ExecPaths=/root/exec/mnt \
+    bash -xec '
+        (! /root/noexec/mnt/true)
+        /root/exec/mnt/true
+    '

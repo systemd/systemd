@@ -150,6 +150,28 @@
   </refsect1>
 
   <refsect1>
+    <title>Resolution Hooks</title>
+
+    <para>Privileged local services may participate in name resolution by creating AF_UNIX Varlink sockets in
+    <filename>/run/systemd/resolve.hook/</filename>. Each socket must implement the
+    <literal>io.systemd.Resolve.Hook</literal> Varlink interface. Since a hook may provide or deny answers to
+    local lookups, only trusted services should register sockets in this directory.</para>
+
+    <para>For lookups not satisfied by static records or <filename>/etc/hosts</filename>,
+    <command>systemd-resolved</command> calls <literal>ResolveRecord()</literal> on matching hooks before
+    starting regular resolution via DNS, LLMNR, or MulticastDNS. A hook may return resource records and a DNS
+    response code, including an error code that ends the lookup. To let regular resolution continue, the hook
+    omits the <varname>rcode</varname> field. If a hook fails or times out, its reply is ignored; when no hook
+    provides a usable reply, regular resolution proceeds.</para>
+
+    <para>Hooks may implement <literal>QueryFilter()</literal> to limit the domains or number of labels for
+    which they receive requests. This filter is advisory, and hooks should handle requests that do not match
+    it.</para>
+
+    <xi:include href="version-info.xml" xpointer="v259"/>
+  </refsect1>
+
+  <refsect1>
     <title>Protocols and Routing</title>
 
     <para>The lookup requests that <filename>systemd-resolved.service</filename> receives are routed to the
@@ -197,6 +219,34 @@
       exception that addresses from the link-local address range are never routed to unicast DNS and are only
       resolved using LLMNR and MulticastDNS (when enabled).</para></listitem>
     </itemizedlist>
+
+    <para>Note that single-label names and names with the <literal>.local</literal> suffix are effectively
+    resolved in a <emphasis>local</emphasis> scope: they are resolved via LLMNR and MulticastDNS, via the
+    configured search domains, and via local sources such as the names of locally registered containers and
+    virtual machines (see
+    <citerefentry><refentrytitle>systemd-machined.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    and
+    <citerefentry><refentrytitle>nss-mymachines</refentrytitle><manvolnum>8</manvolnum></citerefentry>).
+    Their meaning hence depends on the local system and the networks it is connected to, and any peer on the
+    local link (or any local program that may register a container or virtual machine) may claim such names.
+    Responses received via LLMNR and MulticastDNS cannot be authenticated via DNSSEC, and even where a
+    single-label name is resolved via unicast DNS using a search domain, the resulting name is determined by
+    local configuration. Multi-label names without the <literal>.local</literal> suffix on the other hand
+    are DNS names: they are resolved via unicast DNS and come with the trust model of DNS, including DNSSEC
+    validation if enabled. Reverse lookups (i.e. names below <literal>in-addr.arpa</literal> and
+    <literal>ip6.arpa</literal>) are an exception to this: lookups of addresses from the link-local address
+    ranges or from the subnets of the local links are (also) routed to LLMNR and MulticastDNS, hence any peer
+    on the local link may claim the host names returned for them. Further exceptions are the synthetic
+    records, the entries from <filename>/etc/hosts</filename> and the static resource record definitions
+    described above, which are defined by the local system and its administrator, as well as names provided
+    by resolve hooks of local services. The container and virtual machine name resolution of <command>systemd-machined</command> only
+    provides single-label names, so that it cannot shadow names in the global DNS namespace. However, other
+    resolve hooks may answer for multi-label names: for example, if <varname>LocalLeaseDomain=</varname> is
+    configured (see
+    <citerefentry><refentrytitle>systemd.network</refentrytitle><manvolnum>5</manvolnum></citerefentry>),
+    <command>systemd-networkd</command> resolves the hostnames supplied by its DHCP clients, suffixed with
+    the configured domain, and any peer on the local link may claim such names. Applications that base
+    security decisions on host names should take these different trust models into account.</para>
 
     <para>If lookups are routed to multiple interfaces, the first successful response is returned (thus
     effectively merging the lookup zones on all matching interfaces). If the lookup failed on all interfaces,

@@ -124,6 +124,10 @@ static int add_matches(sd_journal *j, char **matches) {
         if (r < 0)
                 return log_error_errno(r, "Failed to add match \"%s\": %m", "MESSAGE_ID=" SD_MESSAGE_BACKTRACE_STR);
 
+        r = sd_journal_add_conjunction(j);
+        if (r < 0)
+                return log_error_errno(r, "Failed to add conjunction: %m");
+
         STRV_FOREACH(match, matches) {
                 r = add_match(j, *match);
                 if (r < 0)
@@ -888,9 +892,13 @@ static int print_info(FILE *file, sd_journal *j, bool need_space) {
 }
 
 static int focus(sd_journal *j) {
+        usec_t usec;
         int r;
 
-        r = sd_journal_seek_tail(j);
+        if (arg_until != USEC_INFINITY)
+                r = sd_journal_seek_realtime_usec(j, arg_until);
+        else
+                r = sd_journal_seek_tail(j);
         if (r == 0)
                 r = sd_journal_previous(j);
         if (r < 0)
@@ -898,7 +906,15 @@ static int focus(sd_journal *j) {
         if (r == 0)
                 return log_error_errno(SYNTHETIC_ERRNO(ESRCH),
                                        "No match found.");
-        return r;
+        if (arg_since != USEC_INFINITY) {
+                r = sd_journal_get_realtime_usec(j, &usec);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to determine timestamp: %m");
+                if (usec < arg_since)
+                        return log_error_errno(SYNTHETIC_ERRNO(ESRCH), "No match found.");
+        }
+
+        return 0;
 }
 
 static int print_info_json(FILE *file, sd_journal *j) {
@@ -1039,7 +1055,12 @@ static int verb_dump_list(int argc, char *argv[], uintptr_t _data, void *userdat
                 pager_open(arg_pager_flags);
 
         /* "info" without pattern implies "-1" */
-        if ((arg_rows_max == 1 && arg_reverse) || (verb_is_info && argc == 1)) {
+        if (verb_is_info && argc == 1) {
+                arg_rows_max = 1;
+                arg_reverse = true;
+        }
+
+        if (arg_rows_max == 1 && arg_reverse) {
                 r = focus(j);
                 if (r < 0)
                         return r;
@@ -1283,6 +1304,16 @@ static int verb_dump_core(int argc, char *argv[], uintptr_t _data, void *userdat
                 return r;
 
         r = sd_journal_previous(j);
+        if (r > 0 && arg_since != USEC_INFINITY) {
+                usec_t usec;
+
+                int q = sd_journal_get_realtime_usec(j, &usec);
+                if (q < 0)
+                        return log_error_errno(q, "Failed to determine timestamp: %m");
+                if (usec < arg_since)
+                        r = 0;
+        }
+
         if (r > 0 && !arg_quiet)
                 log_notice("More than one entry matches, ignoring rest.");
 
@@ -1524,11 +1555,14 @@ static int run(int argc, char *argv[]) {
 
         r = dispatch_verb(args, NULL);
 
-        if (units_active > 0)
-                printf("%s-- Notice: %d systemd-coredump@.service %s, output may be incomplete.%s\n",
-                       ansi_highlight_red(),
-                       units_active, units_active == 1 ? "unit is running" : "units are running",
-                       ansi_normal());
+        if (units_active > 0) {
+                /* Flush stdout first, so that pending output (which may be fully buffered, e.g. when
+                 * connected to the pager) is written before the notice below. */
+                (void) fflush(stdout);
+
+                log_notice("Notice: %d systemd-coredump@.service %s, output may be incomplete.",
+                           units_active, units_active == 1 ? "unit is running" : "units are running");
+        }
 
         return r;
 }

@@ -44,6 +44,9 @@
 #define VARLINK_DEFAULT_CONNECTIONS_PER_UID_MAX 128U
 
 #define VARLINK_DEFAULT_TIMEOUT_USEC (45U*USEC_PER_SEC)
+
+#define VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC (60U*USEC_PER_SEC)
+
 #define VARLINK_COLLECT_MAX 1024U
 
 static const char* const varlink_state_table[_VARLINK_STATE_MAX] = {
@@ -88,7 +91,19 @@ static void varlink_set_state(sd_varlink *v, VarlinkState state) {
                             glyph(GLYPH_ARROW_RIGHT),
                             varlink_state_to_string(state));
 
+        bool enter_idle_server = state == VARLINK_IDLE_SERVER && v->state != VARLINK_IDLE_SERVER;
+
         v->state = state;
+
+        if (enter_idle_server) {
+                /* The server's idle timeout counts from when it is ready for the next method call. So does the
+                 * read timeout for a message that was (partially) received in the meantime. (The state needs
+                 * to be updated first, since this rearms the timer for the new phase.) */
+                json_stream_mark_activity(&v->stream);
+
+                if (json_stream_has_buffered_input(&v->stream))
+                        json_stream_mark_read_started(&v->stream);
+        }
 }
 
 /* Map the varlink state machine onto the generic transport-level "phase". The transport
@@ -104,9 +119,13 @@ static JsonStreamPhase varlink_phase(void *userdata) {
             !v->current)
                 return JSON_STREAM_PHASE_AWAITING_REPLY;
 
-        /* Server side reading the next request — no deadline applies. */
-        if (v->state == VARLINK_IDLE_SERVER && !v->current)
-                return JSON_STREAM_PHASE_READING;
+        /* Server side waiting for the next request, with an incomplete one buffered or not */
+        if (v->state == VARLINK_IDLE_SERVER && !v->current) {
+                if (json_stream_has_buffered_input(&v->stream))
+                        return JSON_STREAM_PHASE_SERVER_READING;
+
+                return JSON_STREAM_PHASE_SERVER_IDLE;
+        }
 
         if (v->state == VARLINK_IDLE_CLIENT)
                 return JSON_STREAM_PHASE_IDLE_CLIENT;
@@ -680,6 +699,8 @@ static int varlink_write(sd_varlink *v) {
 }
 
 static int varlink_read(sd_varlink *v) {
+        int r;
+
         assert(v);
 
         if (!IN_SET(v->state, VARLINK_AWAITING_REPLY, VARLINK_AWAITING_REPLY_MORE, VARLINK_CALLING, VARLINK_COLLECTING, VARLINK_IDLE_SERVER))
@@ -687,7 +708,15 @@ static int varlink_read(sd_varlink *v) {
         if (v->current)
                 return 0;
 
-        return json_stream_read(&v->stream);
+        bool had_buffered_input = json_stream_has_buffered_input(&v->stream);
+
+        r = json_stream_read(&v->stream);
+        if (v->state == VARLINK_IDLE_SERVER && !had_buffered_input && json_stream_has_buffered_input(&v->stream))
+                /* The read timeout counts from when the beginning of a message is received. Data that
+                 * continues the message doesn't extend it. */
+                json_stream_mark_read_started(&v->stream);
+
+        return r;
 }
 
 static int varlink_parse_message(sd_varlink *v) {
@@ -1148,7 +1177,7 @@ static int varlink_dispatch_fiber(sd_varlink *v, const char *method, sd_varlink_
 
 static int varlink_dispatch_method(sd_varlink *v) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *parameters = NULL;
-        sd_varlink_method_flags_t flags = 0;
+        sd_varlink_method_flags_t flags = 0, seen_flags = 0;
         const char *method = NULL;
         sd_json_variant *e;
         sd_varlink_method_t callback;
@@ -1185,8 +1214,9 @@ static int varlink_dispatch_method(sd_varlink *v) {
 
                 } else if (streq(k, "oneway")) {
 
-                        if ((flags & (SD_VARLINK_METHOD_ONEWAY|SD_VARLINK_METHOD_MORE|SD_VARLINK_METHOD_UPGRADE)) != 0)
+                        if (FLAGS_SET(seen_flags, SD_VARLINK_METHOD_ONEWAY))
                                 goto invalid;
+                        seen_flags |= SD_VARLINK_METHOD_ONEWAY;
 
                         if (!sd_json_variant_is_boolean(e))
                                 goto invalid;
@@ -1196,8 +1226,9 @@ static int varlink_dispatch_method(sd_varlink *v) {
 
                 } else if (streq(k, "more")) {
 
-                        if ((flags & (SD_VARLINK_METHOD_ONEWAY|SD_VARLINK_METHOD_MORE|SD_VARLINK_METHOD_UPGRADE)) != 0)
+                        if (FLAGS_SET(seen_flags, SD_VARLINK_METHOD_MORE))
                                 goto invalid;
+                        seen_flags |= SD_VARLINK_METHOD_MORE;
 
                         if (!sd_json_variant_is_boolean(e))
                                 goto invalid;
@@ -1207,8 +1238,9 @@ static int varlink_dispatch_method(sd_varlink *v) {
 
                 } else if (streq(k, "upgrade")) {
 
-                        if ((flags & (SD_VARLINK_METHOD_ONEWAY|SD_VARLINK_METHOD_MORE|SD_VARLINK_METHOD_UPGRADE)) != 0)
+                        if (FLAGS_SET(seen_flags, SD_VARLINK_METHOD_UPGRADE))
                                 goto invalid;
+                        seen_flags |= SD_VARLINK_METHOD_UPGRADE;
 
                         if (!sd_json_variant_is_boolean(e))
                                 goto invalid;
@@ -1219,6 +1251,11 @@ static int varlink_dispatch_method(sd_varlink *v) {
                 } else
                         goto invalid;
         }
+
+        if (FLAGS_SET(flags, SD_VARLINK_METHOD_ONEWAY) +
+            FLAGS_SET(flags, SD_VARLINK_METHOD_MORE) +
+            FLAGS_SET(flags, SD_VARLINK_METHOD_UPGRADE) > 1)
+                goto invalid;
 
         if (!method)
                 goto invalid;
@@ -1274,7 +1311,7 @@ static int varlink_dispatch_method(sd_varlink *v) {
                                 varlink_log_errno(v, r, "Method %s() called without '%s' flag, but flag needs to be set.",
                                                   method, missing_upgrade ? "upgrade" : "more");
 
-                                if (v->state == VARLINK_PROCESSING_METHOD) {
+                                if (VARLINK_STATE_WANTS_REPLY(v->state)) {
                                         r = sd_varlink_error(v, missing_upgrade ? SD_VARLINK_ERROR_EXPECTED_UPGRADE
                                                                                 : SD_VARLINK_ERROR_EXPECTED_MORE, NULL);
                                         /* If we didn't manage to enqueue an error response, then fail the
@@ -1455,10 +1492,22 @@ finish:
         }
 
         if (r < 0) {
-                if (VARLINK_STATE_IS_ALIVE(v->state))
-                        /* Initiate disconnection */
+                if (VARLINK_STATE_IS_ALIVE(v->state)) {
+                        /* Initiate disconnection, and make sure we get called again soon to finish it, so
+                         * that we don't linger in VARLINK_PENDING_DISCONNECT. If we are not attached to an
+                         * event loop, it's up to the caller to call us again, or to close the connection. */
                         varlink_set_state(v, VARLINK_PENDING_DISCONNECT);
-                else
+
+                        if (v->defer_event_source) {
+                                int q;
+
+                                q = sd_event_source_set_enabled(v->defer_event_source, SD_EVENT_ON);
+                                if (q < 0) {
+                                        varlink_log_errno(v, q, "Failed to enable deferred event source, disconnecting right away: %m");
+                                        varlink_dispatch_disconnect(v);
+                                }
+                        }
+                } else
                         /* We failed while disconnecting, in that case close right away */
                         sd_varlink_close(v);
         }
@@ -1658,6 +1707,7 @@ static void varlink_detach_server(sd_varlink *v, bool connected) {
 
         assert(v->server->n_connections > 0);
         v->server->n_connections--;
+        LIST_REMOVE(connections, v->server->connections, v);
 
         /* If this is a connection associated to a server, then let's disconnect the server and the
          * connection from each other. This drops the dangling reference that connect_callback() set up. But
@@ -1682,6 +1732,7 @@ _public_ int sd_varlink_close(sd_varlink *v) {
         bool connected = v->state >= 0;
 
         varlink_set_state(v, VARLINK_DISCONNECTED);
+        v->n_pending = 0; /* Nothing can be pending anymore on a closed connection */
 
         /* Let's take a reference first, since varlink_detach_server() might drop the final (dangling) ref
          * which would destroy us before we can call varlink_clear() */
@@ -1778,6 +1829,13 @@ _public_ int sd_varlink_invoke(sd_varlink *v, const char *method, sd_json_varian
         if (r < 0)
                 return varlink_log_errno(v, r, "Failed to build json message: %m");
 
+        /* If there was still a reply pinned from a previous call, now it's the time to get rid of it, as it
+         * would otherwise be dispatched as reply to this call. Not any earlier though, as the method call
+         * parameters might be owned by it. If we are already awaiting replies however, the current message
+         * is a reply that has not been dispatched yet, which must be kept. */
+        if (v->state == VARLINK_IDLE_CLIENT)
+                varlink_clear_current(v);
+
         r = varlink_enqueue(v, m);
         if (r < 0)
                 return varlink_log_errno(v, r, "Failed to enqueue json message: %m");
@@ -1829,6 +1887,11 @@ _public_ int sd_varlink_observe(sd_varlink *v, const char *method, sd_json_varia
         if (r < 0)
                 return varlink_log_errno(v, r, "Failed to build json message: %m");
 
+        /* If there was still a reply pinned from a previous call, now it's the time to get rid of it, as it
+         * would otherwise be dispatched as reply to this call. Not any earlier though, as the method call
+         * parameters might be owned by it. */
+        varlink_clear_current(v);
+
         r = varlink_enqueue(v, m);
         if (r < 0)
                 return varlink_log_errno(v, r, "Failed to enqueue json message: %m");
@@ -1857,8 +1920,31 @@ _public_ int sd_varlink_observeb(sd_varlink *v, const char *method, ...) {
         return sd_varlink_observe(v, method, parameters);
 }
 
+static int varlink_sync_call_fail(sd_varlink *v, int error) {
+        assert(v);
+        assert(error < 0);
+
+        /* If a synchronous call fails after we enqueued the method call, the connection is not reusable
+         * anymore: either it is already dead, or a reply might still arrive later that we cannot match up
+         * with anything. Hence close it right away, so that it ends up in VARLINK_DISCONNECTED and
+         * subsequent calls fail cleanly with ENOTCONN, instead of finding the connection stuck in
+         * VARLINK_PENDING_DISCONNECT/VARLINK_PENDING_TIMEOUT/VARLINK_CALLING and failing with EBUSY. Note
+         * that we do not dispatch anything to the reply callback here, since the error is returned
+         * directly to the caller of the synchronous call.
+         *
+         * There's one exception: if the final reply was already received (and we are hence back in
+         * VARLINK_IDLE_CLIENT) and we fail only when processing it locally, the connection is still in sync
+         * and remains usable, hence leave it open in that case. */
+
+        if (v->state != VARLINK_IDLE_CLIENT)
+                sd_varlink_close(v);
+
+        return error;
+}
+
 /* On success v->state will equal VARLINK_CALLED, the caller is responsible to adjust the state further if
- * needed */
+ * needed. If we fail after the request was enqueued the connection is closed, if we fail before that (for
+ * example because the connection is busy or not connected) it is left as it is. */
 static int varlink_call_internal(sd_varlink *v, sd_json_variant *request) {
         int r;
 
@@ -1887,13 +1973,13 @@ static int varlink_call_internal(sd_varlink *v, sd_json_variant *request) {
         while (v->state == VARLINK_CALLING) {
                 r = sd_varlink_process(v);
                 if (r < 0)
-                        return r;
+                        goto fail;
                 if (r > 0)
                         continue;
 
                 r = sd_varlink_wait(v, USEC_INFINITY);
                 if (r < 0)
-                        return r;
+                        goto fail;
         }
 
         switch (v->state) {
@@ -1904,14 +1990,19 @@ static int varlink_call_internal(sd_varlink *v, sd_json_variant *request) {
 
         case VARLINK_PENDING_DISCONNECT:
         case VARLINK_DISCONNECTED:
-                return varlink_log_errno(v, SYNTHETIC_ERRNO(ECONNRESET), "Connection was closed.");
+                r = varlink_log_errno(v, SYNTHETIC_ERRNO(ECONNRESET), "Connection was closed.");
+                goto fail;
 
         case VARLINK_PENDING_TIMEOUT:
-                return varlink_log_errno(v, SYNTHETIC_ERRNO(ETIME), "Connection timed out.");
+                r = varlink_log_errno(v, SYNTHETIC_ERRNO(ETIME), "Connection timed out.");
+                goto fail;
 
         default:
                 assert_not_reached();
         }
+
+fail:
+        return varlink_sync_call_fail(v, r);
 }
 
 _public_ int sd_varlink_call_full(
@@ -2172,10 +2263,6 @@ _public_ int sd_varlink_collect_full(
 
         assert(v->n_pending == 0); /* n_pending can't be > 0 if we are in VARLINK_IDLE_CLIENT state */
 
-        /* If there was still a reply pinned from a previous call, now it's the time to get rid of it, so
-         * that we can assign a new reply shortly. */
-        varlink_clear_current(v);
-
         r = sd_json_buildo(
                         &m,
                         SD_JSON_BUILD_PAIR_STRING("method", method),
@@ -2183,6 +2270,11 @@ _public_ int sd_varlink_collect_full(
                         SD_JSON_BUILD_PAIR_BOOLEAN("more", true));
         if (r < 0)
                 return varlink_log_errno(v, r, "Failed to build json message: %m");
+
+        /* If there was still a reply pinned from a previous call, now it's the time to get rid of it, so
+         * that we can assign a new reply shortly. Not any earlier though, as the method call parameters
+         * might be owned by it. */
+        varlink_clear_current(v);
 
         r = varlink_enqueue(v, m);
         if (r < 0)
@@ -2196,13 +2288,13 @@ _public_ int sd_varlink_collect_full(
                 while (v->state == VARLINK_COLLECTING) {
                         r = sd_varlink_process(v);
                         if (r < 0)
-                                return r;
+                                goto fail;
                         if (r > 0)
                                 continue;
 
                         r = sd_varlink_wait(v, USEC_INFINITY);
                         if (r < 0)
-                                return r;
+                                goto fail;
                 }
 
                 switch (v->state) {
@@ -2234,12 +2326,16 @@ _public_ int sd_varlink_collect_full(
                                 return 1;
                         }
 
-                        if (sd_json_variant_elements(collected) >= VARLINK_COLLECT_MAX)
-                                return varlink_log_errno(v, SYNTHETIC_ERRNO(E2BIG), "Number of reply messages grew too large (%zu) while collecting.", sd_json_variant_elements(collected));
+                        if (sd_json_variant_elements(collected) >= VARLINK_COLLECT_MAX) {
+                                r = varlink_log_errno(v, SYNTHETIC_ERRNO(E2BIG), "Number of reply messages grew too large (%zu) while collecting.", sd_json_variant_elements(collected));
+                                goto fail;
+                        }
 
                         r = sd_json_variant_append_array(&collected, p);
-                        if (r < 0)
-                                return varlink_log_errno(v, r, "Failed to append JSON object to array: %m");
+                        if (r < 0) {
+                                r = varlink_log_errno(v, r, "Failed to append JSON object to array: %m");
+                                goto fail;
+                        }
 
                         if (FLAGS_SET(v->current_reply_flags, SD_VARLINK_REPLY_CONTINUES)) {
                                 /* There's more to collect, continue */
@@ -2263,15 +2359,20 @@ _public_ int sd_varlink_collect_full(
 
                 case VARLINK_PENDING_DISCONNECT:
                 case VARLINK_DISCONNECTED:
-                        return varlink_log_errno(v, SYNTHETIC_ERRNO(ECONNRESET), "Connection was closed.");
+                        r = varlink_log_errno(v, SYNTHETIC_ERRNO(ECONNRESET), "Connection was closed.");
+                        goto fail;
 
                 case VARLINK_PENDING_TIMEOUT:
-                        return varlink_log_errno(v, SYNTHETIC_ERRNO(ETIME), "Connection timed out.");
+                        r = varlink_log_errno(v, SYNTHETIC_ERRNO(ETIME), "Connection timed out.");
+                        goto fail;
 
                 default:
                         assert_not_reached();
                 }
         }
+
+fail:
+        return varlink_sync_call_fail(v, r);
 }
 
 _public_ int sd_varlink_collect(
@@ -3055,6 +3156,8 @@ _public_ int sd_varlink_server_new(sd_varlink_server **ret, sd_varlink_server_fl
                 .flags = flags,
                 .connections_max = sd_varlink_server_connections_max(NULL),
                 .connections_per_uid_max = sd_varlink_server_connections_per_uid_max(NULL),
+                .idle_timeout = USEC_INFINITY,
+                .read_timeout = VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC,
         };
 
         r = sd_varlink_server_add_interface_many(
@@ -3249,6 +3352,7 @@ _public_ int sd_varlink_server_add_connection_pair(
          * which happens in varlink_close(), including in the event loop quit callback. */
         v->server = sd_varlink_server_ref(server);
         sd_varlink_ref(v);
+        LIST_PREPEND(connections, server->connections, v);
 
         if (ucred_acquired)
                 json_stream_set_peer_ucred(&v->stream, &ucred);
@@ -3273,6 +3377,9 @@ _public_ int sd_varlink_server_add_connection_pair(
 
         (void) sd_varlink_set_allow_fd_passing_input(v, FLAGS_SET(server->flags, SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT));
         (void) sd_varlink_set_allow_fd_passing_output(v, FLAGS_SET(server->flags, SD_VARLINK_SERVER_ALLOW_FD_PASSING_OUTPUT));
+
+        json_stream_set_server_idle_timeout(&v->stream, server->idle_timeout);
+        json_stream_set_server_read_timeout(&v->stream, server->read_timeout);
 
         if (server->event) {
                 r = sd_varlink_attach_event(v, server->event, server->event_priority);
@@ -3409,7 +3516,7 @@ _public_ int sd_varlink_server_listen_fd(sd_varlink_server *s, int fd) {
 _public_ int sd_varlink_server_listen_address(sd_varlink_server *s, const char *address, mode_t m) {
         _cleanup_(varlink_server_socket_freep) VarlinkServerSocket *ss = NULL;
         union sockaddr_union sockaddr;
-        socklen_t sockaddr_len;
+        socklen_t sockaddr_len = 0;
         _cleanup_close_ int fd = -EBADF;
         int r;
 
@@ -3428,10 +3535,15 @@ _public_ int sd_varlink_server_listen_address(sd_varlink_server *s, const char *
                         return r;
         }
 
-        r = sockaddr_un_set_path(&sockaddr.un, address);
-        if (r < 0)
-                return r;
-        sockaddr_len = r;
+        /* bind_unix_path() binds file system paths of any length, hence we only need a sockaddr for
+         * addresses in the abstract namespace. sockaddr_un_set_path() also rejects relative paths. */
+        bool fs_path = path_is_absolute(address);
+        if (!fs_path) {
+                r = sockaddr_un_set_path(&sockaddr.un, address);
+                if (r < 0)
+                        return r;
+                sockaddr_len = r;
+        }
 
         fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
         if (fd < 0)
@@ -3443,10 +3555,13 @@ _public_ int sd_varlink_server_listen_address(sd_varlink_server *s, const char *
         if (FLAGS_SET(s->flags, SD_VARLINK_SERVER_FD_PASSING_INPUT_STRICT))
                 (void) setsockopt_int(fd, SOL_SOCKET, SO_PASSRIGHTS, FLAGS_SET(s->flags, SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT));
 
-        (void) sockaddr_un_unlink(&sockaddr.un);
+        if (fs_path)
+                (void) unlink(address);
 
         WITH_UMASK(~m & 0777)
-                r = RET_NERRNO(bind(fd, &sockaddr.sa, sockaddr_len));
+                r = fs_path ?
+                        bind_unix_path(fd, AT_FDCWD, address) :
+                        RET_NERRNO(bind(fd, &sockaddr.sa, sockaddr_len));
         if (r < 0)
                 return r;
 
@@ -3545,17 +3660,15 @@ _public_ int sd_varlink_server_listen_name(sd_varlink_server *s, const char *nam
 
         for (int i = 0; i < m; i++) {
                 int b, fd;
-                socklen_t l = sizeof(b);
 
                 if (!streq(names[i], name))
                         continue;
 
                 fd = SD_LISTEN_FDS_START + i;
 
-                if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &b, &l) < 0)
-                        return -errno;
-
-                assert(l == sizeof(b));
+                r = getsockopt_int(fd, SOL_SOCKET, SO_ACCEPTCONN, &b);
+                if (r < 0)
+                        return r;
 
                 if (b) /* Listening socket? */
                         r = sd_varlink_server_listen_fd(s, fd);
@@ -3999,6 +4112,32 @@ _public_ int sd_varlink_server_set_connections_max(sd_varlink_server *s, unsigne
         return 0;
 }
 
+int varlink_server_set_idle_timeout(sd_varlink_server *s, usec_t timeout) {
+        assert_return(s, -EINVAL);
+
+        /* If set to 0, reset to default value */
+        s->idle_timeout = timeout == 0 ? USEC_INFINITY : timeout;
+
+        /* Apply the new timeout to the existing connections too, not just to new ones */
+        LIST_FOREACH(connections, v, s->connections)
+                json_stream_set_server_idle_timeout(&v->stream, s->idle_timeout);
+
+        return 0;
+}
+
+int varlink_server_set_read_timeout(sd_varlink_server *s, usec_t timeout) {
+        assert_return(s, -EINVAL);
+
+        /* If set to 0, reset to default value */
+        s->read_timeout = timeout == 0 ? VARLINK_DEFAULT_SERVER_READ_TIMEOUT_USEC : timeout;
+
+        /* Apply the new timeout to the existing connections too, not just to new ones */
+        LIST_FOREACH(connections, v, s->connections)
+                json_stream_set_server_read_timeout(&v->stream, s->read_timeout);
+
+        return 0;
+}
+
 _public_ unsigned sd_varlink_server_current_connections(sd_varlink_server *s) {
 
         if (!s) /* Unallocated servers have zero connections */
@@ -4016,7 +4155,6 @@ _public_ int sd_varlink_server_set_description(sd_varlink_server *s, const char 
 _public_ int sd_varlink_invocation(sd_varlink_invocation_flags_t flags) {
         _cleanup_strv_free_ char **names = NULL;
         int r, b;
-        socklen_t l = sizeof(b);
 
         /* Returns true if this is a "pure" varlink server invocation, i.e. with one fd passed. */
 
@@ -4041,10 +4179,9 @@ _public_ int sd_varlink_invocation(sd_varlink_invocation_flags_t flags) {
         if ((flags & (SD_VARLINK_ALLOW_LISTEN|SD_VARLINK_ALLOW_ACCEPT)) == 0) /* Neither is set, then fail */
                 return -EISCONN;
 
-        if (getsockopt(SD_LISTEN_FDS_START, SOL_SOCKET, SO_ACCEPTCONN, &b, &l) < 0)
-                return -errno;
-
-        assert(l == sizeof(b));
+        r = getsockopt_int(SD_LISTEN_FDS_START, SOL_SOCKET, SO_ACCEPTCONN, &b);
+        if (r < 0)
+                return r;
 
         if (!FLAGS_SET(flags, b ? SD_VARLINK_ALLOW_LISTEN : SD_VARLINK_ALLOW_ACCEPT))
                 return -EISCONN;

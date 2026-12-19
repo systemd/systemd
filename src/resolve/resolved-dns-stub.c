@@ -665,11 +665,12 @@ static int dns_stub_send_reply(
         return dns_stub_send(q->manager, q->stub_listener_extra, q->request_stream, q->request_packet, reply);
 }
 
-static int dns_stub_send_failure(
+static int dns_stub_send_failure_full(
                 Manager *m,
                 DnsStubListenerExtra *l,
                 DnsStream *s,
                 DnsPacket *p,
+                DnsQuestion *question,
                 int rcode,
                 bool authenticated) {
 
@@ -683,7 +684,7 @@ static int dns_stub_send_failure(
         r = dns_stub_make_reply_packet(
                         &reply,
                         dns_packet_payload_size_max(p),
-                        p->question,
+                        question,
                         &truncated);
         if (r < 0)
                 return log_debug_errno(r, "Failed to make failure packet: %m");
@@ -705,6 +706,19 @@ static int dns_stub_send_failure(
                 return log_debug_errno(r, "Failed to build failure packet: %m");
 
         return dns_stub_send(m, l, s, p, reply);
+}
+
+static int dns_stub_send_failure(
+                Manager *m,
+                DnsStubListenerExtra *l,
+                DnsStream *s,
+                DnsPacket *p,
+                int rcode,
+                bool authenticated) {
+
+        assert(p);
+
+        return dns_stub_send_failure_full(m, l, s, p, p->question, rcode, authenticated);
 }
 
 int dns_stub_patch_bypass_reply_packet(
@@ -966,6 +980,19 @@ static void dns_stub_process_query(Manager *m, DnsStubListenerExtra *l, DnsStrea
                 return;
         }
 
+        if (DNS_PACKET_QDCOUNT(p) > 1) {
+                /* RFC 9619, Section 4. We check this only after extracting the packet, so that the reply
+                 * reflects the query's EDNS settings. Don't echo back the question section though, as we
+                 * consider it malformed. */
+                log_debug("Got query with more than one question, replying with FORMERR.");
+                dns_stub_send_failure_full(
+                                m, l, s, p,
+                                /* question= */ NULL,
+                                DNS_RCODE_FORMERR,
+                                /* authenticated= */ false);
+                return;
+        }
+
         if (!dns_packet_version_supported(p)) {
                 log_debug("Got EDNS OPT field with unsupported version number.");
                 dns_stub_send_failure(m, l, s, p, DNS_RCODE_BADVERS, false);
@@ -1077,7 +1104,8 @@ static int on_dns_stub_packet_internal(sd_event_source *s, int fd, uint32_t reve
         if (r <= 0)
                 return r;
 
-        if (dns_packet_validate_query(p) > 0) {
+        r = dns_packet_validate_query(p);
+        if (r > 0 || r == -ETOOMANYREFS) { /* -ETOOMANYREFS → more than one question, answered with FORMERR */
                 log_debug("Got DNS stub UDP query packet for id %u", DNS_PACKET_ID(p));
 
                 dns_stub_process_query(m, l, NULL, p);
@@ -1098,11 +1126,14 @@ static int on_dns_stub_packet_extra(sd_event_source *s, int fd, uint32_t revents
 }
 
 static int on_dns_stub_stream_packet(DnsStream *s, DnsPacket *p) {
+        int r;
+
         assert(s);
         assert(s->manager);
         assert(p);
 
-        if (dns_packet_validate_query(p) > 0) {
+        r = dns_packet_validate_query(p);
+        if (r > 0 || r == -ETOOMANYREFS) { /* -ETOOMANYREFS → more than one question, answered with FORMERR */
                 log_debug("Got DNS stub TCP query packet for id %u", DNS_PACKET_ID(p));
 
                 dns_stub_process_query(s->manager, s->stub_listener_extra, s, p);
@@ -1113,28 +1144,11 @@ static int on_dns_stub_stream_packet(DnsStream *s, DnsPacket *p) {
 }
 
 static int on_dns_stub_stream_internal(sd_event_source *s, int fd, uint32_t revents, Manager *m, DnsStubListenerExtra *l) {
-        DnsStream *stream;
-        int cfd, r;
-
-        cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC);
-        if (cfd < 0) {
-                if (ERRNO_IS_ACCEPT_AGAIN(errno))
-                        return 0;
-
-                return -errno;
-        }
-
-        r = dns_stream_new(m, &stream, DNS_STREAM_STUB, DNS_PROTOCOL_DNS, cfd, NULL,
-                           on_dns_stub_stream_packet, dns_stub_stream_complete, DNS_STREAM_STUB_TIMEOUT_USEC);
-        if (r < 0) {
-                safe_close(cfd);
-                return r;
-        }
-
-        stream->stub_listener_extra = l;
-
-        /* We let the reference to the stream dangle here, it will be dropped later by the complete callback. */
-
+        dns_stream_accept_batch(
+                        m, fd, DNS_STREAM_STUB, l,
+                        on_dns_stub_stream_packet,
+                        dns_stub_stream_complete,
+                        DNS_STREAM_STUB_TIMEOUT_USEC);
         return 0;
 }
 
@@ -1193,6 +1207,8 @@ static int manager_dns_stub_fd(
 
         sd_event_source **event_source;
         _cleanup_close_ int fd = -EBADF;
+        /* Declared after fd, so that it is freed before fd is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         union sockaddr_union sa;
         int r;
 
@@ -1261,25 +1277,35 @@ static int manager_dns_stub_fd(
             listen(fd, SOMAXCONN_DELUXE) < 0)
                 return -errno;
 
-        r = sd_event_add_io(m->event, event_source, fd, EPOLLIN,
+        r = sd_event_add_io(m->event, &source, fd, EPOLLIN,
                             type == SOCK_DGRAM ? on_dns_stub_packet : on_dns_stub_stream,
                             m);
         if (r < 0)
                 return r;
 
-        r = sd_event_source_set_io_fd_own(*event_source, true);
+        if (type == SOCK_STREAM) {
+                r = dns_stream_listener_set_ratelimit(source);
+                if (r < 0)
+                        return r;
+        }
+
+        (void) sd_event_source_set_description(source,
+                                               type == SOCK_DGRAM ? "dns-stub-udp" : "dns-stub-tcp");
+
+        /* Hand over the fd to the event source only once nothing can fail anymore */
+        r = sd_event_source_set_io_fd_own(source, /* own= */ true);
         if (r < 0)
                 return r;
 
-        (void) sd_event_source_set_description(*event_source,
-                                               type == SOCK_DGRAM ? "dns-stub-udp" : "dns-stub-tcp");
-
+        *event_source = TAKE_PTR(source);
         return TAKE_FD(fd);
 }
 
 static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int type) {
         _cleanup_free_ char *pretty = NULL;
         _cleanup_close_ int fd = -EBADF;
+        /* Declared after fd, so that it is freed before fd is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         union sockaddr_union sa;
         int r;
 
@@ -1353,18 +1379,27 @@ static int manager_dns_stub_fd_extra(Manager *m, DnsStubListenerExtra *l, int ty
                 goto fail;
         }
 
-        r = sd_event_add_io(m->event, event_source, fd, EPOLLIN,
+        r = sd_event_add_io(m->event, &source, fd, EPOLLIN,
                             type == SOCK_DGRAM ? on_dns_stub_packet_extra : on_dns_stub_stream_extra,
                             l);
         if (r < 0)
                 goto fail;
 
-        r = sd_event_source_set_io_fd_own(*event_source, true);
+        if (type == SOCK_STREAM) {
+                r = dns_stream_listener_set_ratelimit(source);
+                if (r < 0)
+                        goto fail;
+        }
+
+        (void) sd_event_source_set_description(source,
+                                               type == SOCK_DGRAM ? "dns-stub-udp-extra" : "dns-stub-tcp-extra");
+
+        /* Hand over the fd to the event source only once nothing can fail anymore */
+        r = sd_event_source_set_io_fd_own(source, /* own= */ true);
         if (r < 0)
                 goto fail;
 
-        (void) sd_event_source_set_description(*event_source,
-                                               type == SOCK_DGRAM ? "dns-stub-udp-extra" : "dns-stub-tcp-extra");
+        *event_source = TAKE_PTR(source);
 
         if (DEBUG_LOGGING) {
                 (void) in_addr_port_to_string(l->family, &l->address, l->port, &pretty);

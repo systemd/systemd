@@ -411,6 +411,13 @@ TEST_RET(unit_printf, .sd_booted = true) {
         expect(u, "%r", "/cgroup-root/app.slice");
         expect(u, "%R", "/cgroup-root");
 
+        /* empty last component */
+        ASSERT_NOT_NULL(u = unit_new(m, sizeof(Service)));
+        ASSERT_OK_ZERO(unit_add_name(u, "-.service"));
+
+        expect(u, "%j", "");
+        expect(u, "%J", "");
+
         /* templated */
         assert_se(u = unit_new(m, sizeof(Service)));
         assert_se(unit_add_name(u, "blah@foo-foo.service") == 0);
@@ -663,6 +670,7 @@ TEST(unit_name_path_unescape) {
         test_unit_name_path_unescape_one("foo-bar", "/foo/bar", 0);
         test_unit_name_path_unescape_one("foo-.bar", "/foo/.bar", 0);
         test_unit_name_path_unescape_one("foo-bar-baz", "/foo/bar/baz", 0);
+        test_unit_name_path_unescape_one("foo-bar\\x2dbaz", "/foo/bar-baz", 0);
         test_unit_name_path_unescape_one("-", "/", 0);
         test_unit_name_path_unescape_one("--", NULL, -EINVAL);
         test_unit_name_path_unescape_one("-foo-bar", NULL, -EINVAL);
@@ -671,6 +679,7 @@ TEST(unit_name_path_unescape) {
         test_unit_name_path_unescape_one(".-bar", NULL, -EINVAL);
         test_unit_name_path_unescape_one("foo-..", NULL, -EINVAL);
         test_unit_name_path_unescape_one("", NULL, -EINVAL);
+        test_unit_name_path_unescape_one("foo-bar\\x00baz", NULL, -EINVAL);
 }
 
 static void test_unit_name_to_prefix_one(const char *input, int ret, const char *output) {

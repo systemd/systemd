@@ -14,8 +14,11 @@ double xexp10i(int n) {
          * wraps to the magnitude we want. */
         unsigned k = negative ? -(unsigned) n : (unsigned) n;
 
-        /* 10^309 already overflows binary64 to +Inf; anything beyond just stays there. */
-        k = MIN(k, 309u);
+        /* 10^309 and beyond overflow binary64. Do not rely on the multiplications below overflowing to
+         * +Inf, as they may be evaluated with excess range (e.g. on x87) and then never overflow. */
+        if (k > 308)
+                return negative ? 0.0 : INFINITY;
+
         double r = k < ELEMENTSOF(table) ? table[k] : table[ELEMENTSOF(table) - 1];
         for (unsigned i = ELEMENTSOF(table) - 1; i < k; i++)
                 r *= 10.0;

@@ -76,6 +76,7 @@ typedef struct sd_varlink {
 
         VarlinkState state;
         sd_varlink_server *server;
+        LIST_FIELDS(sd_varlink, connections);
 
         /* Transport layer: input/output buffers, fd passing, output queue, read/write/parse
          * step functions, sd-event integration (input/output/time event sources, idle
@@ -84,6 +85,8 @@ typedef struct sd_varlink {
          * delegated. */
         JsonStream stream;
 
+        /* Number of method calls we issued as client that have not been fully replied to yet. Must be zero
+         * in VARLINK_IDLE_CLIENT state, and is reset to zero when the connection is closed. */
         unsigned n_pending;
 
         /* Per-call protocol-upgrade marker: set when the *current* method call carries the
@@ -134,6 +137,7 @@ typedef struct sd_varlink_server {
         sd_varlink_server_flags_t flags;
 
         LIST_HEAD(VarlinkServerSocket, sockets);
+        LIST_HEAD(sd_varlink, connections);
 
         Hashmap *methods;              /* Fully qualified symbol name of a method → sd_varlink_method_t */
         Hashmap *fiber_methods;        /* Fully qualified symbol name of a fiber method → sd_varlink_method_t */
@@ -149,6 +153,10 @@ typedef struct sd_varlink_server {
         unsigned n_connections;
         unsigned connections_max;
         unsigned connections_per_uid_max;
+
+        /* Relative timeouts for server connections; USEC_INFINITY = no timeout */
+        usec_t idle_timeout;           /* Timeout when nothing is pending, no buffered input/output, etc. */
+        usec_t read_timeout;           /* Timeout for a method call to be received completely. */
 
         bool exit_on_idle;
 
@@ -185,3 +193,5 @@ VarlinkServerSocket* varlink_server_socket_free(VarlinkServerSocket *ss);
 DEFINE_TRIVIAL_CLEANUP_FUNC(VarlinkServerSocket *, varlink_server_socket_free);
 
 int varlink_server_add_socket_event_source(sd_varlink_server *s, VarlinkServerSocket *ss);
+int varlink_server_set_idle_timeout(sd_varlink_server *s, usec_t timeout);
+int varlink_server_set_read_timeout(sd_varlink_server *s, usec_t timeout);

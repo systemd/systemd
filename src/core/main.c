@@ -115,6 +115,7 @@
 #include "unit-name.h"
 #include "user-util.h"
 #include "utf8.h"
+#include "varlink.h"
 #include "version.h"
 #include "virt.h"
 #include "watchdog.h"
@@ -1661,7 +1662,7 @@ static int bump_unix_max_dgram_qlen(void) {
         unsigned long v;
         int r;
 
-        /* Let's bump the net.unix.max_dgram_qlen sysctl. The kernel default of 16 is simply too low. We set
+        /* Let's bump the net.unix.max_dgram_qlen sysctl. The kernel default of 10 is simply too low. We set
          * the value really really early during boot, so that it is actually applied to all our sockets,
          * including the $NOTIFY_SOCKET one. */
 
@@ -1701,7 +1702,11 @@ static int fixup_environment(void) {
         r = proc_cmdline_get_key("TERM", 0, &term);
         if (r < 0)
                 return r;
-        if (r > 0) {
+        if (term && !term_env_valid(term)) {
+                log_warning("Invalid TERM= setting on kernel command line, ignoring.");
+                term = mfree(term);
+        }
+        if (term) {
                 /* If we pick up $TERM, then also pick up $COLORTERM, $NO_COLOR */
                 FOREACH_STRING(v, "COLORTERM", "NO_COLOR") {
                         _cleanup_free_ char *vv = NULL;
@@ -1716,6 +1721,10 @@ static int fixup_environment(void) {
                 r = proc_cmdline_get_key("systemd.tty.term.console", 0, &term);
                 if (r < 0)
                         return r;
+                if (term && !term_env_valid(term)) {
+                        log_warning("Invalid systemd.tty.term.console= setting on kernel command line, ignoring.");
+                        term = mfree(term);
+                }
         }
 
         if (!term)
@@ -1954,9 +1963,9 @@ static void initialize_core_pattern(bool skip_setup) {
         if (getpid_cached() != 1)
                 return;
 
-        r = write_string_file("/proc/sys/kernel/core_pattern", arg_early_core_pattern, WRITE_STRING_FILE_DISABLE_BUFFER);
+        r = sysctl_write_verify("kernel/core_pattern", arg_early_core_pattern);
         if (r < 0)
-                log_warning_errno(r, "Failed to write '%s' to /proc/sys/kernel/core_pattern, ignoring: %m",
+                log_warning_errno(r, "Failed to set kernel.core_pattern to '%s', ignoring: %m",
                                   arg_early_core_pattern);
 }
 
@@ -2382,8 +2391,14 @@ static int invoke_main_loop(
 
                         r = prepare_reexecute(m, &arg_serialization, ret_fds, false);
                         if (r < 0) {
-                                *ret_error_message = "Failed to prepare for reexecution";
-                                return r;
+                                if (m->n_reloading > 0)
+                                        m->n_reloading--;
+                                log_warning_errno(r, "Failed to prepare for reexecution, continuing: %m");
+                                bus_send_pending_reexecute_error(m, r);
+                                manager_varlink_send_pending_reexecute_error(m, r);
+                                m->objective = MANAGER_OK;
+                                m->send_reloading_done = true;
+                                continue;
                         }
 
                         log_notice("Reexecuting.");
@@ -3589,10 +3604,6 @@ int main(int argc, char *argv[]) {
                 if (r < 0)
                         log_warning_errno(r, "Failed to redirect standard streams to /dev/null, ignoring: %m");
 
-                /* Load the kernel modules early. */
-                if (!skip_setup)
-                        (void) kmod_setup();
-
                 /* Mount /proc, /sys and friends, so that /proc/cmdline and /proc/$PID/fd is available. */
                 r = mount_setup(loaded_policy, skip_setup);
                 if (r < 0) {
@@ -3602,6 +3613,11 @@ int main(int argc, char *argv[]) {
 
                 /* The efivarfs is now mounted, let's lock down the system token. */
                 lock_down_efi_variables();
+
+                /* Load the kernel modules early. This must be done after efivarfs is mounted, as some
+                 * conditions check EFI variables, e.g. efi_has_tpm2(). */
+                if (!skip_setup)
+                        (void) kmod_setup();
 
         } else {
                 /* Running as user instance */
@@ -3892,7 +3908,15 @@ finish:
          * If we failed above, we want to freeze after finishing cleanup. */
         if (arg_runtime_scope == RUNTIME_SCOPE_SYSTEM &&
             IN_SET(r, MANAGER_EXIT, MANAGER_REBOOT, MANAGER_POWEROFF, MANAGER_HALT, MANAGER_KEXEC)) {
-                r = become_shutdown(r, retval);
+                ManagerObjective objective = r;
+
+                r = become_shutdown(objective, retval);
+                if (IN_SET(objective, MANAGER_EXIT, MANAGER_POWEROFF, MANAGER_HALT) && detect_container() > 0) {
+                        log_full_errno(r == -ENOENT ? LOG_DEBUG : LOG_WARNING, r,
+                                       "Failed to execute shutdown binary, exiting container: %m");
+                        return retval;
+                }
+
                 log_error_errno(r, "Failed to execute shutdown binary, %s: %m", getpid_cached() == 1 ? "freezing" : "quitting");
                 error_message = "Failed to execute shutdown binary";
         }

@@ -73,6 +73,10 @@ executables += [
                 'type' : 'manual',
         },
         test_template + {
+                'sources' : files('test-logind-dock.c'),
+                'objects' : ['systemd-logind'],
+        },
+        test_template + {
                 'sources' : files('test-login-tables.c'),
                 'objects' : ['systemd-logind'],
         },

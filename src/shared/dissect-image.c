@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fnmatch.h>
+#include <linux/dm-ioctl.h>
 #include <linux/loop.h>
 #include <sys/file.h>
 #include <sys/mount.h>
@@ -61,6 +62,7 @@
 #include "resize-fs.h"
 #include "rm-rf.h"
 #include "runtime-scope.h"
+#include "sha256.h"
 #include "siphash24.h"
 #include "stat-util.h"
 #include "stdio-util.h"
@@ -1944,6 +1946,29 @@ static int dissect_image(
                 }
 
                 r = image_policy_check_protection(policy, di, found_flags);
+                if (r == -ERFKILL) {
+                        /* If the partition is protected by Verity without a signature, the policy requires
+                         * a signature, and the kernel refuses Verity volumes without one
+                         * (dm_verity.require_signatures=1), then no image policy could allow the volume,
+                         * only a key in a kernel keyring could. Report the missing signature instead of a
+                         * policy mismatch, so that callers don't suggest a policy change, or ask for a
+                         * stronger authorization that cannot change the result, like mountfsd does with
+                         * polkit. Check that the policy really demands a signature: the flags don't
+                         * overlap for other mismatches too, for example a policy that demands the
+                         * partition be absent, where a signature wouldn't help. A signature supplied by
+                         * the client may still be validated by the kernel, hence keep the policy mismatch
+                         * in that case too. */
+                        PartitionPolicyFlags policy_flags = image_policy_get_exhaustively(policy, di);
+                        if (policy_flags >= 0 &&
+                            FLAGS_SET(policy_flags, PARTITION_POLICY_SIGNED) &&
+                            FLAGS_SET(found_flags, PARTITION_POLICY_VERITY) &&
+                            !FLAGS_SET(found_flags, PARTITION_POLICY_SIGNED) &&
+                            (!verity || !iovec_is_set(&verity->root_hash_sig)) &&
+                            dm_verity_require_signatures())
+                                return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                                       "Partition %s is protected by Verity without a signature, and the kernel requires signatures, refusing.",
+                                                       partition_designator_to_string(di));
+                }
                 if (r < 0)
                         return r;
 
@@ -1961,6 +1986,37 @@ static int dissect_image(
         if (r < 0)
                 return r;
 
+        return 0;
+}
+#endif
+
+#if HAVE_BLKID || HAVE_LIBCRYPTSETUP
+/* The device-mapper UUID that libcryptsetup composes for a verity device is
+ * "CRYPT-VERITY-<superblock uuid>-<name>", and it is truncated, with an error logged, when it
+ * doesn't fit in DM_UUID_LEN-1 characters. With the 32 hex characters of the superblock UUID that
+ * leaves 82 characters for the device name, which is below the DM_NAME_LEN-1 character limit on
+ * the name itself. */
+#define VERITY_DM_NAME_MAX (DM_UUID_LEN - 1 - strlen("CRYPT-VERITY-") - 32 - 1)
+
+/* Encode the root hash for the name of a shared verity device, which is derived from the root
+ * hash so that the device can be reused for identical images. Keep the hex encoding when it fits,
+ * so that the names of existing setups do not change, and hash the root hash with SHA-256
+ * otherwise, which always fits. The naming is shared with the verity hook of libmount in
+ * util-linux, to deduplicate devices across the whole system, so keep them in sync. */
+static int verity_dm_name_base(const struct iovec *root_hash, char **ret) {
+        _cleanup_free_ char *hex = NULL;
+
+        assert(iovec_is_set(root_hash));
+        assert(ret);
+
+        if (root_hash->iov_len * 2 > VERITY_DM_NAME_MAX - strlen("-verity"))
+                hex = hexmem(SHA256_DIRECT(root_hash->iov_base, root_hash->iov_len), SHA256_DIGEST_SIZE);
+        else
+                hex = hexmem(root_hash->iov_base, root_hash->iov_len);
+        if (!hex)
+                return -ENOMEM;
+
+        *ret = TAKE_PTR(hex);
         return 0;
 }
 #endif
@@ -2019,7 +2075,13 @@ int dissected_image_new_from_existing_verity(
         if (!root_hash_encoded)
                 return -ENOMEM;
 
-        node = strjoin("/dev/mapper/", root_hash_encoded, "-verity");
+        _cleanup_free_ char *root_hash_dm_name = NULL;
+
+        r = verity_dm_name_base(&verity->root_hash, &root_hash_dm_name);
+        if (r < 0)
+                return r;
+
+        node = strjoin("/dev/mapper/", root_hash_dm_name, "-verity");
         if (!node)
                 return -ENOMEM;
 
@@ -2147,6 +2209,9 @@ int dissect_log_error(int log_level, int r, const char *name, const VeritySettin
                                       "Combining partitioned images (such as '%s') with external Verity data (such as '%s') not supported. "
                                       "(Consider setting $SYSTEMD_DISSECT_VERITY_SIDECAR=0 to disable automatic discovery of external Verity data.)",
                                       name, strna(verity ? verity->data_path : NULL));
+
+        case -EDESTADDRREQ:
+                return log_full_errno(log_level, r, "%s: Image lacks recognized signature.", name);
 
         case -ERFKILL:
                 return log_full_errno(log_level, r, "%s: Image does not match image policy.", name);
@@ -2966,6 +3031,10 @@ static int make_dm_name_and_node(
                 return -ENOMEM;
         if (!filename_is_valid(name))
                 return -EINVAL;
+        /* The device-mapper interface is stricter than filename_is_valid() above: it also rejects
+         * names longer than DM_NAME_LEN-1 characters. */
+        if (strlen(name) >= DM_NAME_LEN)
+                return -ENAMETOOLONG;
 
         _cleanup_free_ char *node = path_join(sym_crypt_get_dir(), name);
         if (!node)
@@ -3309,10 +3378,16 @@ static int do_crypt_activate_verity(
 
                 measure_signature = true;
 
-        } else if (!FLAGS_SET(policy_flags, PARTITION_POLICY_VERITY))
+        } else if (!FLAGS_SET(policy_flags, PARTITION_POLICY_VERITY)) {
+                /* No signature is available, and the policy requires one. If the kernel refuses Verity
+                 * volumes without a signature too, no image policy could allow the volume, so report the
+                 * missing signature instead of a policy mismatch, like in dissect_image() above. */
+                if (dm_verity_require_signatures())
+                        return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                               "No-signature activation of Verity volume not allowed by policy, and the kernel requires signatures, refusing.");
                 return log_debug_errno(SYNTHETIC_ERRNO(ERFKILL),
                                        "No-signature activation of Verity volume not allowed by policy, refusing.");
-        else
+        } else
                 measure_signature = false;
 
         r = sym_crypt_activate_by_volume_key(
@@ -3321,6 +3396,13 @@ static int do_crypt_activate_verity(
                         verity->root_hash.iov_base,
                         verity->root_hash.iov_len,
                         CRYPT_ACTIVATE_READONLY);
+        /* With dm_verity.require_signatures=1, the kernel refuses a volume without a signature that a key in
+         * its keyrings validates, and libcryptsetup returns -ENOKEY. Callers read -ENOKEY as a missing
+         * password, so we return -EDESTADDRREQ instead, like for a signature that no trusted key validates
+         * above. */
+        if (r == -ENOKEY)
+                return log_debug_errno(SYNTHETIC_ERRNO(EDESTADDRREQ),
+                                       "The kernel refuses Verity volume %s without a validated signature.", name);
         if (r < 0)
                 return log_debug_errno(r, "Activation of Verity via root hash failed: %m");
 
@@ -3328,6 +3410,7 @@ static int do_crypt_activate_verity(
 
 done:
         (void) pcrextend_verity_now(
+                        "verity",
                         name,
                         &verity->root_hash,
                         measure_signature ? &verity->root_hash_sig : NULL);
@@ -3336,21 +3419,16 @@ done:
 
 static usec_t verity_timeout(void) {
         usec_t t = 100 * USEC_PER_MSEC;
-        const char *e;
         int r;
 
         /* On slower machines, like non-KVM vm, setting up device may take a long time.
          * Let's make the timeout configurable. */
 
-        e = getenv("SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC");
-        if (!e)
-                return t;
-
-        r = parse_sec(e, &t);
-        if (r < 0)
+        r = secure_getenv_usec("SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC", &t);
+        if (r < 0 && r != -ENXIO)
                 log_debug_errno(r,
                                 "Failed to parse timeout specified in $SYSTEMD_DISSECT_VERITY_TIMEOUT_SEC, "
-                                "using the default timeout (%s).",
+                                "using the default timeout (%s), ignoring: %m",
                                 FORMAT_TIMESPAN(t, USEC_PER_MSEC));
 
         return t;
@@ -3403,13 +3481,13 @@ static int verity_partition(
 
         if (FLAGS_SET(flags, DISSECT_IMAGE_VERITY_SHARE)) {
                 /* Use the roothash, which is unique per volume, as the device node name, so that it can be reused */
-                _cleanup_free_ char *root_hash_encoded = NULL;
+                _cleanup_free_ char *root_hash_dm_name = NULL;
 
-                root_hash_encoded = hexmem(verity->root_hash.iov_base, verity->root_hash.iov_len);
-                if (!root_hash_encoded)
-                        return -ENOMEM;
+                r = verity_dm_name_base(&verity->root_hash, &root_hash_dm_name);
+                if (r < 0)
+                        return r;
 
-                r = make_dm_name_and_node(root_hash_encoded, /* diskseq= */ 0, "-verity", &name, &node);
+                r = make_dm_name_and_node(root_hash_dm_name, /* diskseq= */ 0, "-verity", &name, &node);
         } else
                 r = make_dm_name_and_node_from_node(m->node, dissected_image_diskseq(di), "-verity", &name, &node);
         if (r < 0)
@@ -3605,7 +3683,8 @@ int dissected_image_decrypt(
          *      > 0           → Decrypted/setup successfully
          *      -ENOKEY       → dm-crypt: there's something to decrypt but no decryption key was supplied
          *      -EKEYREJECTED → dm-crypt: Passed key was not correct
-         *      -EDESTADDRREQ → dm-verity: there's something to setup but no signature was supplied
+         *      -EDESTADDRREQ → dm-verity: the image policy requires a signature that no trusted key validates,
+         *                      or the kernel requires signatures (dm_verity.require_signatures=1) and the image has none
          *      -EBUSY        → dm-verity: Generic Verity error (kernel is not very explanatory)
          *      -ERFKILL      → image policy not compatible with request
          *      -EEXIST       → DM device already exists under the specified name
@@ -3871,6 +3950,19 @@ int verity_settings_compare_func(const VeritySettings *x, const VeritySettings *
 }
 
 DEFINE_HASH_OPS_WITH_VALUE_DESTRUCTOR(verity_settings_hash_ops, VeritySettings, verity_settings_hash_func, verity_settings_compare_func, VeritySettings, verity_settings_free);
+
+bool dm_verity_require_signatures(void) {
+        int r;
+
+        r = read_boolean_file("/sys/module/dm_verity/parameters/require_signatures");
+        if (r < 0) {
+                if (r != -ENOENT)
+                        log_warning_errno(r, "Failed to read dm_verity.require_signatures kernel module parameter, assuming it is off: %m");
+                return false;
+        }
+
+        return r > 0;
+}
 
 int verity_settings_load(
                 VeritySettings *verity,

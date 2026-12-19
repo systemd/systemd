@@ -6,7 +6,9 @@
 #include "alloc-util.h"
 #include "bus-internal.h"
 #include "bus-message.h"
+#include "fd-util.h"
 #include "log.h"
+#include "memfd-util.h"
 #include "set.h"
 #include "strv.h"
 #include "tests.h"
@@ -176,6 +178,23 @@ static const sd_bus_vtable vtable2[] = {
         SD_BUS_VTABLE_END
 };
 
+static int get_large_value(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *reply, void *userdata, sd_bus_error *reterr_error) {
+        /* Each array is valid on its own. Reuse the same sparse memfd so that the oversized return
+         * value never needs to be allocated in memory. */
+        _cleanup_close_ int fd = ASSERT_FD(memfd_new_full("test-bus-property", MFD_ALLOW_SEALING));
+        ASSERT_OK(memfd_set_size(fd, BUS_ARRAY_MAX_SIZE));
+        ASSERT_OK(sd_bus_message_open_container(reply, 'r', "ayay"));
+        for (unsigned i = 0; i < 2; i++)
+                ASSERT_OK(sd_bus_message_append_array_memfd(reply, 'y', fd, /* offset= */ 0, UINT64_MAX));
+        return sd_bus_message_close_container(reply);
+}
+
+static const sd_bus_vtable large_vtable[] = {
+        SD_BUS_VTABLE_START(0),
+        SD_BUS_PROPERTY("Value", "(ayay)", get_large_value, 0, 0),
+        SD_BUS_VTABLE_END,
+};
+
 static int enumerator_callback(sd_bus *bus, const char *path, void *userdata, char ***nodes, sd_bus_error *reterr_error) {
         assert(nodes);
 
@@ -233,6 +252,8 @@ static int server(void *userdata) {
         ASSERT_OK(sd_bus_add_node_enumerator(bus, NULL, "/value/b", enumerator3_callback, NULL));
         ASSERT_OK(sd_bus_add_object_manager(bus, NULL, "/value"));
         ASSERT_OK(sd_bus_add_object_manager(bus, NULL, "/value/a"));
+        ASSERT_OK(sd_bus_add_object_manager(bus, /* ret_slot= */ NULL, "/large"));
+        ASSERT_OK(sd_bus_add_object_vtable(bus, /* ret_slot= */ NULL, "/large/item", "org.test.Large", large_vtable, /* userdata= */ NULL));
 
         ASSERT_OK(sd_bus_start(bus));
 
@@ -269,6 +290,31 @@ static int client(void *p) {
         ASSERT_OK(sd_bus_new(&bus));
         ASSERT_OK(sd_bus_set_fd(bus, c->fds[1], c->fds[1]));
         ASSERT_OK(sd_bus_start(bus));
+
+        /* Check that large messages are rejected on send.  A sparse memfd avoids allocating the payload. */
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        _cleanup_close_ int fd = ASSERT_FD(memfd_new_full("test-bus-send", MFD_ALLOW_SEALING));
+        uint64_t queued;
+
+        ASSERT_OK(memfd_set_size(fd, BUS_MESSAGE_SIZE_MAX));
+        ASSERT_OK(sd_bus_message_new_signal(bus, &m, "/foo", "org.freedesktop.systemd.test", "Data"));
+        ASSERT_OK(sd_bus_message_append_array_memfd(m, 'y', fd, /* offset= */ 0, UINT64_MAX));
+        ASSERT_ERROR(sd_bus_send(bus, m, /* ret_cookie= */ NULL), ENOBUFS);
+        ASSERT_OK(sd_bus_get_n_queued_write(bus, &queued));
+        ASSERT_EQ(queued, 0U);
+
+        ASSERT_ERROR(sd_bus_get_property(bus, "org.freedesktop.systemd.test", "/large/item", "org.test.Large", "Value",
+                                         &error, &reply, "(ayay)"), ENOBUFS);
+        ASSERT_STREQ(error.name, SD_BUS_ERROR_LIMITS_EXCEEDED);
+        sd_bus_error_free(&error);
+        ASSERT_ERROR(sd_bus_call_method(bus, "org.freedesktop.systemd.test", "/large/item", "org.freedesktop.DBus.Properties",
+                                        "GetAll", &error, /* ret_reply= */ NULL, "s", "org.test.Large"), ENOBUFS);
+        ASSERT_STREQ(error.name, SD_BUS_ERROR_LIMITS_EXCEEDED);
+        sd_bus_error_free(&error);
+        ASSERT_ERROR(sd_bus_call_method(bus, "org.freedesktop.systemd.test", "/large", "org.freedesktop.DBus.ObjectManager",
+                                        "GetManagedObjects", &error, /* ret_reply= */ NULL, /* types= */ NULL), ENOBUFS);
+        ASSERT_STREQ(error.name, SD_BUS_ERROR_LIMITS_EXCEEDED);
+        sd_bus_error_free(&error);
 
         ASSERT_OK(sd_bus_call_method(bus, "org.freedesktop.systemd.test", "/foo", "org.freedesktop.systemd.test", "NoOperation", &error, NULL, NULL));
 

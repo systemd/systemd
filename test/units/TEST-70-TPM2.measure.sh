@@ -99,7 +99,17 @@ echo "$digest" | jq -r '.sha256 | to_entries[] | .value.pol' | while read -r pol
     test "$offline_sig" = "$online_sig"
 done
 
-if ! tpm_has_pcr sha1 11 || ! tpm_has_pcr sha256 11; then
+# Calculating a policy doesn't need the device TCTI, and udev skips identifying the TPM2 device without it
+mapfile -t TCTI_DEVICE < <(find /usr/lib* -name "libtss2-tcti-device.so.*" -type f)
+if [[ "${#TCTI_DEVICE[@]}" -gt 0 ]]; then
+    systemd-run -p InaccessiblePaths="${TCTI_DEVICE[*]}" --pipe --wait "$SD_MEASURE" policy-digest --json=short --linux=/tmp/tpmdata1 --initrd=/tmp/tpmdata2 --bank=sha256 --public-key="/tmp/pcrsign-public.pem" --phase=: | cmp - <(echo "$digest")
+    output="$(systemd-run --pipe --wait udevadm test-builtin 'tpm2_id identify' /dev/tpmrm0)"
+    assert_in "ID_TPM2_MANUFACTURER=" "$output"
+    output="$(systemd-run -p InaccessiblePaths="${TCTI_DEVICE[*]}" --pipe --wait udevadm test-builtin 'tpm2_id identify' /dev/tpmrm0)"
+    assert_not_in "ID_TPM2_" "$output"
+fi
+
+if ! tpm_has_pcr sha256 11; then
     echo "PCR sysfs files not found, skipping signed PCR policy tests"
     exit 0
 fi
@@ -109,7 +119,7 @@ MEASURE_BANKS=("--bank=sha256")
 #
 # Some distros have started phasing out SHA1, so make sure the SHA1
 # signatures are supported before trying to use them.
-if echo hello | openssl dgst -sign /tmp/pcrsign-private.pem -sha1 >/dev/null; then
+if tpm_has_pcr sha1 11 && echo hello | openssl dgst -sign /tmp/pcrsign-private.pem -sha1 >/dev/null; then
     MEASURE_BANKS+=("--bank=sha1")
 fi
 
@@ -128,6 +138,7 @@ tpm2_pcrextend 11:sha256=0000000000000000000000000000000000000000000000000000000
 systemd-creds decrypt /tmp/pcrtestdata.encrypted - --tpm2-signature="/tmp/pcrsign.sig2" | cmp - /tmp/pcrtestdata
 
 # Now, do the same, but with a cryptsetup binding
+dd if=/dev/urandom of=/tmp/passphrase bs=32 count=1
 truncate -s 20M "$IMAGE"
 cryptsetup luksFormat -q --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --use-urandom "$IMAGE" /tmp/passphrase
 # Ensure that an unrelated signature, when not requested, is not used

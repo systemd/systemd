@@ -641,6 +641,9 @@ testcase_08_resolved() {
     run resolvectl openpgp mr.smith@signed.test
     grep -qF "5a786cdc59c161cdafd818143705026636962198c66ed4c5b3da321e._openpgpkey.signed.test" "$RUN_OUT"
     grep -qF "authenticated: yes" "$RUN_OUT"
+    (! run resolvectl openpgp nobody@signed.test)
+    grep -qF "6382b3cc881412b77bfcaeed026001c00d9e3025e66c20f6e7e92f07._openpgpkey.signed.test" "$RUN_OUT"
+    (! grep -qF "efc75004" "$RUN_OUT")
     (! run resolvectl tlsa tcp)
     grep -qF -- "The tlsa command requires at least one domain." "$RUN_OUT"
     # Check zone transfers (AXFR/IXFR)
@@ -1130,6 +1133,7 @@ testcase_12_resolvectl2() {
         echo "[Resolve]"
         echo "DNS=8.8.8.8"
         echo "DNSStubListenerExtra=127.0.0.153"
+        echo "Domains=reload1.test"
     } >/run/systemd/resolved.conf.d/90-reload.conf
     resolvectl dns dns0 1.1.1.1
     systemctl reload systemd-resolved.service
@@ -1141,6 +1145,9 @@ testcase_12_resolvectl2() {
     run resolvectl dns
     grep -qF "8.8.8.8" "$RUN_OUT"
 
+    run resolvectl domain
+    grep -qF "reload1.test" "$RUN_OUT"
+
     run ss -4nl
     grep -qF '127.0.0.153' "$RUN_OUT"
 
@@ -1148,6 +1155,7 @@ testcase_12_resolvectl2() {
         echo "[Resolve]"
         echo "DNS=8.8.4.4"
         echo "DNSStubListenerExtra=127.0.0.154"
+        echo "Domains=reload2.test"
     } >/run/systemd/resolved.conf.d/90-reload.conf
     systemctl reload systemd-resolved.service
     resolvectl status
@@ -1158,6 +1166,10 @@ testcase_12_resolvectl2() {
     run resolvectl dns
     (! grep -qF "8.8.8.8" "$RUN_OUT")
     grep -qF "8.8.4.4" "$RUN_OUT"
+
+    run resolvectl domain
+    (! grep -qF "reload1.test" "$RUN_OUT")
+    grep -qF "reload2.test" "$RUN_OUT"
 
     run ss -4nl
     (! grep -qF '127.0.0.153' "$RUN_OUT")
@@ -1535,6 +1547,70 @@ EOF
     grep -qF "1.2.3.4" "$RUN_OUT"
 }
 
+# Issue: https://github.com/systemd/systemd/issues/44813
+testcase_search_domain_special_use_names() {
+    # Cleanup
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        resolvectl revert dns0
+    }
+
+    trap cleanup RETURN
+
+    # A bare "onion" and "alt" must still be resolvable via a search domain
+    resolvectl domain dns0 unsigned.test
+
+    run resolvectl query onion
+    grep -qF "10.0.0.150" "$RUN_OUT"
+    grep -qF "onion.unsigned.test" "$RUN_OUT"
+
+    run resolvectl query alt
+    grep -qF "10.0.0.151" "$RUN_OUT"
+    grep -qF "alt.unsigned.test" "$RUN_OUT"
+
+    # "invalid" is refused even as a single-label name, a search domain does not change that
+    (! run resolvectl query invalid)
+    grep -qF "not found" "$RUN_OUT"
+
+    # Without a search domain, these names must all be refused
+    resolvectl domain dns0 ""
+    for name in hello.onion hello.alt hello.invalid invalid; do
+        (! run resolvectl query "$name")
+        grep -qF "not found" "$RUN_OUT"
+    done
+}
+
+# Issue: https://github.com/systemd/systemd/issues/44813
+# If the lookup of "onion.<search domain>" fails, that failure must be reported, and must not be replaced
+# by a synthesized NXDOMAIN for the bare name "onion".
+testcase_special_use_names_search_domain_failure() {
+    local cursor_file
+
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        rm -f "${cursor_file:-}"
+        resolvectl revert dns0
+    }
+
+    trap cleanup RETURN
+
+    resolvectl flush-caches
+    # There is no "onion" record in signed.test, so "onion.signed.test" gives NXDOMAIN.
+    resolvectl domain dns0 signed.test
+
+    cursor_file="$(mktemp)"
+    journalctl --sync
+    journalctl -n0 -q --cursor-file="$cursor_file"
+
+    (! run resolvectl query onion)
+    grep -qF "not found" "$RUN_OUT"
+
+    journalctl --sync
+    # The lookup through the search domain really happened.
+    journalctl -u systemd-resolved.service --after-cursor="$(cat "$cursor_file")" --grep "Firing .* transaction .* for <onion.signed.test IN A>"
+    (! journalctl -u systemd-resolved.service --after-cursor="$(cat "$cursor_file")" --grep "Found synthetic NXDOMAIN response")
+}
+
 # Regression test for CVE/strict-DoT verification: when the global
 # DNSOverTLS= is "no" or "opportunistic" but a specific link is configured
 # with DNSOverTLS=yes (per-link strict mode), resolved must still enable
@@ -1641,6 +1717,65 @@ testcase_dot_strict_per_link_verify() {
     journalctl --sync
     journalctl -u systemd-resolved.service --cursor-file="$journal_cursor" \
         --grep "Failed to invoke SSL_do_handshake.*(certificate verify failed|self[- ]signed certificate|unable to get local issuer)"
+}
+
+testcase_rfc9619_multi_question() {
+    # RFC 9619: queries with OPCODE = 0 and QDCOUNT > 1 must be answered with FORMERR. The query carries an
+    # EDNS OPT RR, which must be reflected in the reply. The questions must not be echoed back.
+    python3 - <<'EOF'
+import socket
+import struct
+
+query = struct.pack(">HHHHHH", 0x4242, 0x0100, 2, 0, 0, 1)
+query += b"\x09localhost\x00" + struct.pack(">HH", 1, 1)     # localhost IN A
+query += b"\x09localhost\x00" + struct.pack(">HH", 28, 1)    # localhost IN AAAA
+query += b"\x00" + struct.pack(">HHIH", 41, 1232, 0, 0)      # OPT
+
+def check(reply):
+    rid, flags, qdcount, ancount, nscount, arcount = struct.unpack(">HHHHHH", reply[:12])
+    assert rid == 0x4242, rid
+    assert flags & 0x8000, flags          # QR
+    assert (flags & 0x000f) == 1, flags   # FORMERR
+    assert qdcount == 0, qdcount
+    assert ancount == 0, ancount
+    assert arcount == 1, arcount          # OPT
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.settimeout(10)
+    s.sendto(query, ("127.0.0.53", 53))
+    check(s.recv(4096))
+
+with socket.create_connection(("127.0.0.53", 53), timeout=10) as s:
+    s.sendall(struct.pack(">H", len(query)) + query)
+    buf = b""
+    while len(buf) < 2 or len(buf) < 2 + struct.unpack(">H", buf[:2])[0]:
+        data = s.recv(4096)
+        assert data, "connection closed early"
+        buf += data
+    check(buf[2:])
+EOF
+}
+
+testcase_cd_bypass_not_cached() {
+    # shellcheck disable=SC2317,SC2329
+    cleanup() {
+        resolvectl revert dns0
+        resolvectl flush-caches
+    }
+    trap cleanup RETURN ERR
+
+    # Queries with DO=1 CD=1 are passed on upstream as they are, CD bit included, hence the upstream server
+    # may skip checks for them. Their answers must not be cached for other clients, even if we don't
+    # validate on our own.
+    resolvectl dnssec dns0 no
+    resolvectl flush-caches
+    run dig +nostats +do +cd signed.test
+    grep -qF "10.0.0.10" "$RUN_OUT"
+    (! resolvectl query --type=A --network=no signed.test)
+    # … while answers to the same queries without CD are
+    run dig +nostats +do signed.test
+    grep -qF "10.0.0.10" "$RUN_OUT"
+    resolvectl query --type=A --network=no signed.test
 }
 
 testcase_static_record() {

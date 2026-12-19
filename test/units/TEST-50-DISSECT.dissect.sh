@@ -9,14 +9,6 @@ set -o pipefail
 # shellcheck source=test/units/util.sh
 . "$(dirname "$0")"/util.sh
 
-. /etc/os-release
-if [[ "${ID_LIKE:-}" == alpine ]]; then
-    # Alpine/postmarketOS builds libdevmapper and so on without systemd support, and seems to not wait for
-    # uevents for dm-X devices being processed by systemd-udevd. That causes a significant issue in
-    # dissect-image.c especially when multiple dm-X devices are activated/deactivated in parallel.
-    exit 0
-fi
-
 systemd-dissect --json=short "$MINIMAL_IMAGE.raw" | \
     grep -F '{"rw":"ro","designator":"root","partition_uuid":null,"partition_label":null,"fstype":"squashfs","architecture":null,"verity":"external"' >/dev/null
 systemd-dissect --json=short "$MINIMAL_IMAGE.raw" | grep -F '"size":' >/dev/null
@@ -65,6 +57,16 @@ systemd-dissect "$MINIMAL_IMAGE.raw" \
 mv "$MINIMAL_IMAGE.fooverity" "$MINIMAL_IMAGE.verity"
 mv "$MINIMAL_IMAGE.foohash" "$MINIMAL_IMAGE.roothash"
 
+# Nura uses Alpine's libdevmapper, which is built without udev support, so the device node of
+# a Verity device is deleted when deferred removal is armed. Mounting an image whose shared
+# Verity device is still held by another mount then times out waiting for the device node
+# symlink, and falls back to a Verity device with a unique name. Hence, the tests below that
+# verify that a shared Verity device is reused do not work there.
+if ( . /etc/os-release && [[ "${ID_LIKE:-}" == "alpine" ]] ); then
+    echo "Skipping the Verity sharing tests on Alpine/Nura"
+    exit 0
+fi
+
 mkdir -p "$IMAGE_DIR/mount" "$IMAGE_DIR/mount2"
 SYSTEMD_VERITY_SHARING=1 systemd-dissect --mount "$MINIMAL_IMAGE.raw" "$IMAGE_DIR/mount"
 grep -q -F -f "$OS_RELEASE" "$IMAGE_DIR/mount/usr/lib/os-release"
@@ -104,10 +106,28 @@ umount -R "$IMAGE_DIR/mount"
 timeout 60 bash -c "while test -e $d; do sleep 0.1; done"
 ( ! dmsetup ls | grep "$(basename "$d")") >/dev/null
 
+# This loop device has no ID_DISSECT_PART_ROOTHASH_SIG property. Requesting an automatic signature
+# must fail before activation, but not when the volume is already active.
+loop="$(losetup --show -r -f "$MINIMAL_IMAGE.raw")"
+udevadm wait --timeout=60 --settle "$loop"
+(! /usr/lib/systemd/systemd-veritysetup attach test-50-auto "$loop" "$MINIMAL_IMAGE.verity" "$MINIMAL_IMAGE_ROOTHASH" \
+                                        root-hash-signature=auto)
+/usr/lib/systemd/systemd-veritysetup attach test-50-auto "$loop" "$MINIMAL_IMAGE.verity" "$MINIMAL_IMAGE_ROOTHASH"
+/usr/lib/systemd/systemd-veritysetup attach test-50-auto "$loop" "$MINIMAL_IMAGE.verity" "$MINIMAL_IMAGE_ROOTHASH" \
+                                     root-hash-signature=auto
+/usr/lib/systemd/systemd-veritysetup detach test-50-auto
+losetup -d "$loop"
+
 # Test BindLogSockets=
 systemd-run --wait -p RootImage="$MINIMAL_IMAGE.raw" mountpoint /run/systemd/journal/socket
 (! systemd-run --wait -p RootImage="$MINIMAL_IMAGE.raw" -p BindLogSockets=no ls /run/systemd/journal/socket)
 (! systemd-run --wait -p RootImage="$MINIMAL_IMAGE.raw" -p MountAPIVFS=no ls /run/systemd/journal/socket)
+
+# Test that ProtectSystem=strict does not leak the host's /run/ into a service running off a RootImage=.
+host_run_marker="$(mktemp /run/test-50-host-run.XXXXXX)"
+systemd-run --wait -p RootImage="$MINIMAL_IMAGE.raw" -p ProtectSystem=strict \
+    bash -xec "test ! -e $host_run_marker"
+rm -f "$host_run_marker"
 
 # Test that the notify socket is bind mounted to /run/host/notify in sandboxed environments and
 # $NOTIFY_SOCKET is set correctly.
@@ -467,19 +487,29 @@ systemd-run -P \
             --property ExtensionImages="/tmp/app0.raw /tmp/conf0.raw" \
             veritysetup status "$(cat /tmp/conf0.roothash)-verity" | grep "$(cat /tmp/conf0.roothash)" >/dev/null
 
-# Check that two identical verity images at different paths do not fail with -ELOOP from OverlayFS
+# Check that two identical verity images at different paths do not fail with -ELOOP from OverlayFS.
+# The duplicate is dropped before mounting (see drop_duplicates() in namespace.c), so also check
+# that the remaining image gets a verity device with the shared name. SHA-512 makes the
+# hex-encoded root hash too long for a device-mapper name, so the name is the SHA-256 of the root
+# hash instead: hex(sha256(roothash))-verity, mirroring verity_dm_name_base() in dissect-image.c.
 mkdir -p /tmp/loop
 cp /tmp/app0.raw /tmp/loop/app0.raw
-veritysetup format /tmp/loop/app0.raw /tmp/loop/app0.verity --root-hash-file /tmp/loop/app0.roothash
+veritysetup format /tmp/loop/app0.raw /tmp/loop/app0.verity --hash=sha512 --root-hash-file /tmp/loop/app0.roothash
 cp /tmp/loop/app0.raw /tmp/loop/app0_copy.raw
 cp /tmp/loop/app0.verity /tmp/loop/app0_copy.verity
 cp /tmp/loop/app0.roothash /tmp/loop/app0_copy.roothash
+loop_roothash="$(cat /tmp/loop/app0.roothash)"
+loop_dm_name="$(printf '%b' "$(printf '%s' "$loop_roothash" | sed 's/../\\x&/g')" | sha256sum | cut -d' ' -f1)-verity"
 systemd-run -P \
             --property ExtensionImages=/tmp/loop/app0.raw \
             --property ExtensionImages=/tmp/loop/app0_copy.raw \
             --property RootImage="$MINIMAL_IMAGE.raw" \
             "${BIND_LOG_SOCKETS[@]}" \
             cat /opt/script0.sh | grep -F "extension-release.app0" >/dev/null
+systemd-run -P \
+            --property ExtensionImages=/tmp/loop/app0.raw \
+            --property ExtensionImages=/tmp/loop/app0_copy.raw \
+            veritysetup status "$loop_dm_name" | grep -F "$loop_roothash" >/dev/null
 rm -rf /tmp/loop/
 
 # Check that using a symlink to NAME-VERSION.raw works as long as the symlink has the correct name NAME.raw
@@ -949,6 +979,7 @@ systemd-sysext unmerge
 rmdir /etc/extensions/app-nodistro
 
 # Similar, but go via varlink
+systemctl start systemd-sysext.socket
 varlinkctl call --more /run/systemd/io.systemd.sysext io.systemd.sysext.List '{}'
 (! grep -q -F "MARKER=1" /usr/lib/systemd/system/some_file )
 varlinkctl call /run/systemd/io.systemd.sysext io.systemd.sysext.Merge '{}'

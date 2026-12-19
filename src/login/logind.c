@@ -141,11 +141,6 @@ static Manager* manager_free(Manager *m) {
         sd_event_source_unref(m->console_active_event_source);
         sd_event_source_unref(m->lid_switch_ignore_event_source);
 
-        sd_event_source_unref(m->power_key_long_press_event_source);
-        sd_event_source_unref(m->reboot_key_long_press_event_source);
-        sd_event_source_unref(m->suspend_key_long_press_event_source);
-        sd_event_source_unref(m->hibernate_key_long_press_event_source);
-
 #if ENABLE_UTMP
         sd_event_source_unref(m->utmp_event_source);
 #endif
@@ -1196,7 +1191,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         (void) notify_reloading();
 
         manager_reset_config(m);
-        r = manager_parse_config_file(m);
+        r = manager_parse_config_file(m, /* root= */ NULL);
         if (r < 0)
                 log_warning_errno(r, "Failed to parse config file, using defaults: %m");
         else
@@ -1380,7 +1375,7 @@ static int run(int argc, char *argv[]) {
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate manager object: %m");
 
-        (void) manager_parse_config_file(m);
+        (void) manager_parse_config_file(m, /* root= */ NULL);
 
         r = manager_startup(m);
         if (r < 0)

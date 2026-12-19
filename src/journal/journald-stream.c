@@ -98,6 +98,13 @@ void stdout_stream_terminate(StdoutStream *s) {
         if (s->state_file)
                 (void) unlink(s->state_file);
 
+        /* PID 1 keeps a copy of the connection in our fd store, which would keep it open after we close
+         * ours, with nothing reading from it anymore: once the socket buffer is full, the writer would
+         * block forever. Shut it down, so that the writer gets EPIPE instead, as for a stream that isn't
+         * in the fd store, and PID 1 sees EPOLLHUP and drops its copy. */
+        if (s->fdstore)
+                (void) shutdown(s->fd, SHUT_RDWR);
+
         StreamSyncReq *ssr;
         while ((ssr = s->stream_sync_reqs)) {
                 SyncReq *req = ssr->req;
@@ -877,16 +884,22 @@ static int restore_stream_from_file(Manager *m, DIR *d, const char *path, const 
                 fdset_remove(fds, fd);
 
                 r = stdout_stream_restore(m, fname, fd);
-                if (r < 0)
+                if (r < 0) {
+                        /* PID 1 still has the stream in our fd store, see stdout_stream_terminate() */
+                        (void) shutdown(fd, SHUT_RDWR);
                         safe_close(fd);
+
+                        if (unlinkat(dirfd(d), fname, /* flags= */ 0) < 0)
+                                log_warning_errno(errno, "Failed to remove %s/%s, ignoring: %m", path, fname);
+                }
 
                 return 0;
         }
 
         /* No file descriptor? Then let's delete the state file */
         log_debug("Cannot restore stream file %s", fname);
-        if (unlinkat(dirfd(d), fname, 0) < 0)
-                log_warning_errno(errno, "Failed to remove %s/%s: %m", path, fname);
+        if (unlinkat(dirfd(d), fname, /* flags= */ 0) < 0)
+                log_warning_errno(errno, "Failed to remove %s/%s, ignoring: %m", path, fname);
 
         return 0;
 }
@@ -979,7 +992,7 @@ int manager_open_stdout_socket(Manager *m, const char *stdout_socket) {
         return 0;
 }
 
-void stdout_stream_send_notify(StdoutStream *s) {
+int stdout_stream_send_notify(StdoutStream *s) {
         struct iovec iovec = {
                 .iov_base = (char*) "FDSTORE=1",
                 .iov_len = STRLEN("FDSTORE=1"),
@@ -997,8 +1010,9 @@ void stdout_stream_send_notify(StdoutStream *s) {
         assert(s->manager);
         assert(s->manager->notify_fd >= 0);
 
-        /* Store the connection fd in PID 1, so that we get it passed
-         * in again on next start */
+        /* Store the connection fd in PID 1, so that we get it passed in again on next start. Returns -EAGAIN
+         * if the socket is not writable (the stream is kept in the queue), 1 on success, 0 on other
+         * failures. */
 
         msghdr.msg_controllen = CMSG_SPACE(sizeof(int));
         msghdr.msg_control = alloca0(msghdr.msg_controllen);
@@ -1013,7 +1027,7 @@ void stdout_stream_send_notify(StdoutStream *s) {
         l = sendmsg(s->manager->notify_fd, &msghdr, MSG_DONTWAIT|MSG_NOSIGNAL);
         if (l < 0) {
                 if (errno == EAGAIN)
-                        return;
+                        return -EAGAIN;
 
                 log_error_errno(errno, "Failed to send stream file descriptor to service manager: %m");
         } else {
@@ -1023,4 +1037,26 @@ void stdout_stream_send_notify(StdoutStream *s) {
 
         LIST_REMOVE(stdout_stream_notify_queue, s->manager->stdout_streams_notify_queue, s);
         s->in_notify_queue = false;
+
+        return s->fdstore;
+}
+
+int manager_flush_stream_notify_queue(Manager *m) {
+        int r;
+
+        assert(m);
+
+        /* Pass the fds of all queued streams to PID 1 now, without waiting for the notification socket
+         * to become writable. This is best effort: give up when the socket is not writable. */
+
+        if (m->notify_fd < 0)
+                return -ENOTCONN;
+
+        while (m->stdout_streams_notify_queue) {
+                r = stdout_stream_send_notify(m->stdout_streams_notify_queue);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
 }

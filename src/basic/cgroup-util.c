@@ -24,6 +24,7 @@
 #include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "runtime-scope.h"
 #include "set.h"
 #include "special.h"
 #include "stat-util.h"
@@ -997,6 +998,10 @@ static const char* skip_user_prefix(const char *path) {
         return skip_session(e);
 }
 
+RuntimeScope cg_path_runtime_scope(const char *path) {
+        return skip_user_prefix(path) ? RUNTIME_SCOPE_USER : RUNTIME_SCOPE_SYSTEM;
+}
+
 int cg_path_get_user_unit_full(const char *path, char **ret_unit, char **ret_subgroup) {
         const char *t;
 
@@ -1068,6 +1073,28 @@ int cg_pid_get_machine_name(pid_t pid, char **ret_machine) {
                 return r;
 
         return cg_path_get_machine_name(cgroup, ret_machine);
+}
+
+int cg_pidref_get_machine_name(const PidRef *pidref, char **ret_machine) {
+        int r;
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        _cleanup_free_ char *machine = NULL;
+        r = cg_pid_get_machine_name(pidref->pid, &machine);
+        if (r < 0)
+                return r;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        if (ret_machine)
+                *ret_machine = TAKE_PTR(machine);
+        return 0;
 }
 
 int cg_path_get_session(const char *path, char **ret_session) {
@@ -1232,6 +1259,28 @@ int cg_pid_get_slice(pid_t pid, char **ret_slice) {
         return cg_path_get_slice(cgroup, ret_slice);
 }
 
+int cg_pidref_get_slice(const PidRef *pidref, char **ret_slice) {
+        int r;
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        _cleanup_free_ char *slice = NULL;
+        r = cg_pid_get_slice(pidref->pid, &slice);
+        if (r < 0)
+                return r;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        if (ret_slice)
+                *ret_slice = TAKE_PTR(slice);
+        return 0;
+}
+
 int cg_path_get_user_slice(const char *p, char **ret_slice) {
         const char *t;
         assert(p);
@@ -1254,6 +1303,28 @@ int cg_pid_get_user_slice(pid_t pid, char **ret_slice) {
                 return r;
 
         return cg_path_get_user_slice(cgroup, ret_slice);
+}
+
+int cg_pidref_get_user_slice(const PidRef *pidref, char **ret_slice) {
+        int r;
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        _cleanup_free_ char *slice = NULL;
+        r = cg_pid_get_user_slice(pidref->pid, &slice);
+        if (r < 0)
+                return r;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        if (ret_slice)
+                *ret_slice = TAKE_PTR(slice);
+        return 0;
 }
 
 bool cg_needs_escape(const char *p) {

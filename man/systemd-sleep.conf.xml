@@ -161,7 +161,10 @@
         <refentrytitle>systemd-suspend.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
         More than one value can be specified by separating multiple values with whitespace. They will be
         tried in turn, until one is written without error. If none of the writes succeed, the operation will
-        be aborted.</para>
+        be aborted. Defaults to <literal>mem</literal>, which the kernel maps to the sleep mode selected in
+        <filename>/sys/power/mem_sleep</filename>. No other state is tried by default, so that a suspend
+        operation which the kernel started but then aborted or failed is not followed by an attempt using a
+        different sleep state, for example s2idle after S3.</para>
 
         <para>The allowed set of values is determined by the kernel and is shown in the file itself (use
         <command>cat /sys/power/state</command> to display). See <ulink

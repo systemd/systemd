@@ -30,6 +30,7 @@
 #include "fs-util.h"
 #include "hexdecoct.h"
 #include "json-util.h"
+#include "keyring-util.h"
 #include "libfido2-util.h"
 #include "libmount-util.h"
 #include "log.h"
@@ -823,7 +824,7 @@ static char *friendly_disk_name(const char *src, const char *vol) {
         return name_buffer;
 }
 
-static PassphraseType check_registered_passwords(struct crypt_device *cd) {
+static int check_registered_passwords(struct crypt_device *cd) {
         _cleanup_free_ bool *slots = NULL;
         int slot_max;
         PassphraseType passphrase_type = PASSPHRASE_NONE;
@@ -1215,11 +1216,6 @@ static int measured_crypt_activate_by_volume_key(
         if (r < 0)
                 return r;
 
-        if (arg_tpm2_measure_pcr == UINT_MAX) {
-                log_debug("Not measuring volume key, deactivated.");
-                return 0;
-        }
-
         if (volume_key_size > 0)
                 (void) measure_volume_key(cd, name, volume_key, volume_key_size); /* OK if fails */
         else
@@ -1492,10 +1488,11 @@ static bool use_token_plugins(void) {
                 return false;
         if (arg_tpm2_measure_keyslot_nvpcr)
                 return false;
+#endif
+
         /* Volume key is also needed if the expected key id is set */
         if (arg_fixate_volume_key)
                 return false;
-#endif
 
         /* Disable tokens if we're in FIDO2 mode with manual parameters. */
         if (arg_fido2_cid)
@@ -1700,6 +1697,10 @@ static int attach_luks_or_plain_or_bitlk_by_fido2(
                                                 &decrypted_key_size);
                         if (r >= 0)
                                 break;
+                        if (r == -ENXIO && !arg_fido2_cid)
+                                /* Same as the plugin path above: the volume has no FIDO2 token enrolled */
+                                return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
+                                                       "No FIDO2 token enrolled, falling back to traditional unlocking.");
                 }
 
                 if (r != -EAGAIN) /* EAGAIN means: token not found */
@@ -2742,6 +2743,7 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 _cleanup_(iovec_done_erase) struct iovec discovered_key_data = {};
                 const struct iovec *key_data = NULL;
                 TokenType token_type = determine_token_type();
+                bool passphrase_from_cache = false;
 
                 log_debug("Beginning attempt %u to unlock.", tries);
 
@@ -2760,6 +2762,8 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                         if (r > 0)
                                 key_data = &discovered_key_data;
                         else
+                                /* Nothing discovered; disable so the failure path below doesn't fire
+                                 * and silently retry the same password the user just typed. */
                                 try_discover_key = false;
                 }
 
@@ -2775,11 +2779,19 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
                                 /* Ask the user for a passphrase or recovery key only as last resort, if we
                                  * have nothing else to check for */
                                 if (passphrase_type == PASSPHRASE_NONE) {
-                                        passphrase_type = check_registered_passwords(cd);
-                                        if (passphrase_type == PASSPHRASE_NONE)
+                                        r = check_registered_passwords(cd);
+                                        if (r < 0)
+                                                return r;
+                                        if (r == PASSPHRASE_NONE)
                                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No passphrase or recovery key registered.");
+
+                                        passphrase_type = r;
                                 }
 
+                                /* Only treat this as a cached attempt if there is actually a key in
+                                 * the keyring; otherwise get_password() will prompt interactively. */
+                                passphrase_from_cache = use_cached_passphrase && !arg_verify &&
+                                        request_key("user", "cryptsetup", /* callout_info= */ NULL, /* destringid= */ 0) >= 0;
                                 r = get_password(
                                                 volume,
                                                 source,
@@ -2837,6 +2849,9 @@ static int verb_attach(int argc, char *argv[], uintptr_t _data, void *userdata) 
 
                 if (passwords) {
                         passwords = strv_free_erase(passwords);
+                        /* Don't count the cached keyring attempt against tries= — the user never saw a prompt */
+                        if (passphrase_from_cache)
+                                tries--; /* net zero with for-loop tries++; this iteration is not counted */
                         continue;
                 }
 

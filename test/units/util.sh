@@ -48,11 +48,47 @@ assert_neq() {(
     fi
 )}
 
+assert_empty() {(
+    set +ex
+
+    if [[ -n "${1?}" ]]; then
+        echo "FAIL: expected an empty string, actual: '$1'" >&2
+        exit 1
+    fi
+)}
+
+assert_not_empty() {(
+    set +ex
+
+    if [[ -z "${1?}" ]]; then
+        echo "FAIL: expected a non-empty string" >&2
+        exit 1
+    fi
+)}
+
+assert_lt() {(
+    set +ex
+
+    if [[ "${1:?}" -ge "${2:?}" ]]; then
+        echo "FAIL: '$1' >= '$2'" >&2
+        exit 1
+    fi
+)}
+
 assert_le() {(
     set +ex
 
     if [[ "${1:?}" -gt "${2:?}" ]]; then
         echo "FAIL: '$1' > '$2'" >&2
+        exit 1
+    fi
+)}
+
+assert_gt() {(
+    set +ex
+
+    if [[ "${1:?}" -le "${2:?}" ]]; then
+        echo "FAIL: '$1' <= '$2'" >&2
         exit 1
     fi
 )}
@@ -179,6 +215,17 @@ coverage_create_nspawn_dropin() {
     container="$(basename "$root")"
     mkdir -p "/run/systemd/nspawn"
     echo -ne "[Files]\nBind=$COVERAGE_BUILD_DIR\n" >"/run/systemd/nspawn/${container:?}.nspawn"
+}
+
+dummy_container_has() {
+    local binary="${1:?}"
+
+    if [[ ! -f "/usr/share/TEST-13-NSPAWN-container-template/$binary" ]]; then
+        echo "No $binary in the container template" >>/skipped
+        return 1
+    fi
+
+    return 0
 }
 
 create_dummy_container() {
@@ -339,7 +386,10 @@ EOF
         chmod +x "$initdir/opt/script0.sh"
         echo MARKER=1 >"$initdir/usr/lib/systemd/system/some_file"
         mksquashfs "$initdir" /tmp/app0.raw -noappend
-        veritysetup format /tmp/app0.raw /tmp/app0.verity --root-hash-file /tmp/app0.roothash
+        # TEST-50 references the shared verity devices as <hex root hash>-verity, which only fits
+        # in a device-mapper name for small hashes, so pin one explicitly: some distributions
+        # default to SHA-512, whose encoding is too long.
+        veritysetup format /tmp/app0.raw /tmp/app0.verity --hash=sha256 --root-hash-file /tmp/app0.roothash
         openssl smime -sign -nocerts -noattr -binary \
                 -in /tmp/app0.roothash \
                 -inkey /usr/share/mkosi.key \
@@ -358,7 +408,7 @@ EOF
         ) >>"$initdir/etc/extension-release.d/extension-release.conf0"
         echo MARKER_1 >"$initdir/etc/systemd/system/some_file"
         mksquashfs "$initdir" /tmp/conf0.raw -noappend
-        veritysetup format /tmp/conf0.raw /tmp/conf0.verity --root-hash-file /tmp/conf0.roothash
+        veritysetup format /tmp/conf0.raw /tmp/conf0.verity --hash=sha256 --root-hash-file /tmp/conf0.roothash
         openssl smime -sign -nocerts -noattr -binary \
                 -in /tmp/conf0.roothash \
                 -inkey /usr/share/mkosi.key \

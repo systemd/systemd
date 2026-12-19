@@ -6,8 +6,12 @@
 #include "execute.h"
 #include "fd-util.h"
 #include "fdset.h"
+#include "rm-rf.h"
+#include "stat-util.h"
 #include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
+#include "umask-util.h"
 
 static const char* const paths[] = {
         "plain", "with space", "with'quote", "with\"quote", "with:colon",
@@ -30,6 +34,31 @@ static void assert_directory(
         }
 }
 
+TEST(open_nested_directory) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        _cleanup_close_ int root = ASSERT_OK(mkdtemp_open(/* template= */ NULL, /* flags= */ 0, &tmp));
+        struct stat st;
+        bool existing;
+
+        BLOCK_WITH_UMASK(0022);
+        _cleanup_close_ int fd = ASSERT_OK(exec_directory_open_nested(root, "sub/dir", 0700, &existing));
+        ASSERT_FALSE(existing);
+        ASSERT_OK_ERRNO(fstatat(root, "sub", &st, AT_SYMLINK_NOFOLLOW));
+        ASSERT_EQ(st.st_mode & 0777U, 0755U);
+        ASSERT_OK_ERRNO(fstat(fd, &st));
+        ASSERT_EQ(st.st_mode & 0777U, 0700U);
+        _cleanup_close_ int again = ASSERT_OK(exec_directory_open_nested(root, "sub/dir", 0700, &existing));
+        ASSERT_TRUE(existing);
+        ASSERT_OK_POSITIVE(fd_inode_same(fd, again));
+
+        ASSERT_OK_ERRNO(renameat(root, "sub", root, "original"));
+        ASSERT_OK_ERRNO(symlinkat("original", root, "sub"));
+        ASSERT_ERROR(exec_directory_open_nested(root, "sub", 0700, &existing), ELOOP);
+        ASSERT_ERROR(exec_directory_open_nested(root, "sub/new", 0700, &existing), ELOOP);
+        ASSERT_ERROR_ERRNO(faccessat(root, "original/new", F_OK, 0), ENOENT);
+        ASSERT_OK_POSITIVE(inode_same_at(fd, /* filea= */ NULL, root, "original/dir", AT_EMPTY_PATH));
+}
+
 TEST(executor_directory_roundtrip) {
         FOREACH_ELEMENT(path, paths) {
                 _cleanup_(exec_context_done) ExecContext context = {}, parsed = {};
@@ -37,6 +66,7 @@ TEST(executor_directory_roundtrip) {
                 _cleanup_(cgroup_context_done) CGroupContext cgroup = {};
                 _cleanup_(exec_command_done) ExecCommand command = {};
                 _cleanup_fdset_free_ FDSet *fds = NULL;
+                _cleanup_(unlink_tempfilep) char fn[] = "/tmp/test-exec-directory.XXXXXX";
                 _cleanup_fclose_ FILE *f = NULL;
                 _cleanup_(exec_shared_runtime_done) ExecSharedRuntime shared = {
                         .userns_storage_socket = EBADF_PAIR,
@@ -56,7 +86,7 @@ TEST(executor_directory_roundtrip) {
                 sd_id128_to_string(parameters.invocation_id, parameters.invocation_id_string);
                 cgroup_context_init(&cgroup);
                 ASSERT_NOT_NULL(fds = fdset_new());
-                ASSERT_NOT_NULL(f = tmpfile());
+                ASSERT_OK_ZERO(fmkostemp_safe(fn, "r+", &f));
 
                 for (ExecDirectoryType type = 0; type < _EXEC_DIRECTORY_TYPE_MAX; type++)
                         ASSERT_OK(exec_directory_add(&context.directories[type], *path,

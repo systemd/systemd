@@ -12,6 +12,7 @@
 #include "dbus-mount.h"
 #include "dbus-unit.h"
 #include "device.h"
+#include "env-util.h"
 #include "errno-util.h"
 #include "exec-credential.h"
 #include "exit-status.h"
@@ -610,11 +611,7 @@ static int mount_add_extras(Mount *m) {
         path_simplify(m->where);
 
         if (!u->description) {
-                _cleanup_free_ char *w = mount_get_where_escaped(m);
-                if (!w)
-                        return log_oom();
-
-                r = unit_set_description(u, w);
+                r = unit_set_description_escaped(u, m->where);
                 if (r < 0)
                         return r;
         }
@@ -638,11 +635,11 @@ static int mount_add_extras(Mount *m) {
         return 0;
 }
 
-static void mount_load_root_mount(Unit *u) {
+static int mount_load_root_mount(Unit *u) {
         Mount *m = ASSERT_PTR(MOUNT(u));
 
         if (!unit_has_name(u, SPECIAL_ROOT_MOUNT))
-                return;
+                return 0;
 
         u->perpetual = true;
         u->default_dependencies = false;
@@ -652,7 +649,9 @@ static void mount_load_root_mount(Unit *u) {
         m->exec_context.std_input = EXEC_INPUT_NULL;
 
         if (!u->description)
-                u->description = strdup("Root Mount");
+                return unit_set_description(u, "Root Mount");
+
+        return 0;
 }
 
 static int mount_load(Unit *u) {
@@ -661,7 +660,9 @@ static int mount_load(Unit *u) {
 
         assert(u->load_state == UNIT_STUB);
 
-        mount_load_root_mount(u);
+        r = mount_load_root_mount(u);
+        if (r < 0)
+                return r;
 
         bool from_kernel = m->from_proc_self_mountinfo || u->perpetual;
 
@@ -1170,7 +1171,7 @@ static void mount_enter_mounting(Mount *m) {
         /* Validate that the path we are overmounting does not contain any symlinks, because if it does, we
          * couldn't support that reasonably: the mounts in /proc/self/mountinfo would not be recognizable to
          * us anymore. */
-        fd = chase_and_open_parent(m->where, /* root= */ NULL, CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755|CHASE_TRIGGER_AUTOFS, &fn);
+        fd = chase_and_open_parent(m->where, /* root= */ NULL, CHASE_EXTRACT_FILENAME_HARDER|CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755|CHASE_TRIGGER_AUTOFS, &fn);
         if (fd == -ELOOP) {
                 r = unit_log_noncanonical_mount_path(UNIT(m), m->where);
                 goto fail;
@@ -2121,14 +2122,12 @@ static void mount_enumerate(Manager *m) {
                 }
 
                 /* Let users override the default (5 in 1s), as it stalls the boot sequence on busy systems. */
-                const char *e = secure_getenv("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC");
-                if (e) {
-                        r = parse_sec(e, &mount_rate_limit_interval);
-                        if (r < 0)
-                                log_debug_errno(r, "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC, ignoring: %s", e);
-                }
+                r = secure_getenv_usec("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC",
+                                       &mount_rate_limit_interval);
+                if (r < 0 && r != -ENXIO)
+                        log_debug_errno(r, "Invalid value in $SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_INTERVAL_SEC, ignoring: %m");
 
-                e = secure_getenv("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST");
+                const char *e = secure_getenv("SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST");
                 if (e) {
                         r = safe_atou(e, &mount_rate_limit_burst);
                         if (r < 0)

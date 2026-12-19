@@ -58,6 +58,13 @@ at_exit() {
 
 trap at_exit EXIT
 
+# Don't crash when no targets are defined
+if [[ -x "$UPDATECTL" ]]; then
+    systemctl start systemd-sysupdated
+    (! "$UPDATECTL" update |& tee "$WORKDIR"/updatectl-update-no-targets)
+    grep "No targets found" "$WORKDIR"/updatectl-update-no-targets >/dev/null
+fi
+
 update_checksums() {
     (cd "$WORKDIR/source" && rm -f BEST-BEFORE-* && sha256sum uki* part* dir-*.tar.gz linux* >SHA256SUMS)
 }
@@ -604,6 +611,109 @@ InstancesMax=1
 EOF
 "$SYSUPDATE" --verify=no update
 cmp "$WORKDIR/source/tiny-v1.bin" "$WORKDIR/blobs/tiny-v1.bin"
+
+# Test that definitions found through --root= are not prefixed twice.
+ROOTDIR="$WORKDIR/root-definitions"
+ROOT_TRANSFER="$ROOTDIR/etc/sysupdate.d/01-root.transfer"
+mkdir -p "$ROOTDIR/etc/sysupdate.d" "$ROOTDIR/source" "$ROOTDIR/store"
+ln -s /store "$ROOTDIR/target"
+printf '%s\n' 'ID=repro' 'VERSION_ID=1' >"$ROOTDIR/etc/os-release"
+cat >"$ROOTDIR/etc/sysupdate.d/rootfeat.feature" <<EOF
+[Feature]
+Description=Root Feature
+EOF
+root_transfer() {
+    local source_type="${1:?}" source_path="${2:?}" target_type="${3:?}" target_path="${4:?}" source_option="${5:-}"
+    cat >"$ROOT_TRANSFER" <<EOF
+[Source]
+Type=$source_type
+Path=$source_path
+MatchPattern=root-@v
+$source_option
+
+[Target]
+Type=$target_type
+Path=$target_path
+MatchPattern=root-@v
+EOF
+}
+root_transfer regular-file /source regular-file /target/nested
+cat >>"$ROOT_TRANSFER" <<EOF
+InstancesMax=2
+CurrentSymlink=current
+RemoveTemporary=no
+EOF
+"$SYSUPDATE" --root="$ROOTDIR" --verify=no --offline features rootfeat | grep -F "Root Feature" >/dev/null
+
+# Absolute symlinks resolve inside the root. An occupied staging name must not overwrite an installed file.
+printf 'first update\n' >"$ROOTDIR/source/root-1"
+"$SYSUPDATE" --root="$ROOTDIR" update
+[[ $(readlink "$ROOTDIR/store/nested/current") == root-1 ]]
+cmp "$ROOTDIR/source/root-1" "$ROOTDIR/store/nested/current"
+printf 'second update\n' >"$ROOTDIR/source/root-2"
+ln -s root-1 "$ROOTDIR/store/nested/.sysupdate.partial.root-2"
+(! "$SYSUPDATE" --root="$ROOTDIR" update) |& grep -F "Failed to open update destination for '$ROOTDIR/store/nested': File exists" >/dev/null
+cmp "$ROOTDIR/source/root-1" "$ROOTDIR/store/nested/root-1"
+rm "$ROOTDIR/store/nested/.sysupdate.partial.root-2"
+
+# Rename the destination while the helper is running. Both the write and publication must use the
+# original directory, not its replacement.
+cat >"$WORKDIR/move-and-import" <<'EOF'
+#!/bin/sh
+set -eu
+mv "$STORE/nested" "$STORE/moved"
+mkdir "$STORE/nested"
+exec /usr/lib/systemd/systemd-import "$@"
+EOF
+chmod +x "$WORKDIR/move-and-import"
+STORE="$ROOTDIR/store" SYSTEMD_IMPORT_PATH="$WORKDIR/move-and-import" "$SYSUPDATE" --root="$ROOTDIR" update
+cmp "$ROOTDIR/source/root-2" "$ROOTDIR/store/moved/root-2"
+cmp "$ROOTDIR/source/root-2" "$ROOTDIR/store/nested/current"
+test ! -e "$ROOTDIR/store/nested/root-2"
+
+# A directory supplied by the caller is a valid external source.
+mkdir -p "$WORKDIR/root-source/root-1"
+printf 'directory update\n' >"$WORKDIR/root-source/root-1/content"
+root_transfer directory / directory /target PathRelativeTo=explicit
+"$SYSUPDATE" --root="$ROOTDIR" --transfer-source="$WORKDIR/root-source" update
+cmp "$WORKDIR/root-source/root-1/content" "$ROOTDIR/store/root-1/content"
+
+root_reject_manifest() {
+    root_transfer "$@"
+    "$SYSUPDATE" --root="$ROOTDIR" --offline list
+    (! "$SYSUPDATE" --root="$ROOTDIR" --verify=no list) |& grep -F 'Only HTTP(S) transfer URLs are allowed with --root= or --image=, refusing manifest' >/dev/null
+}
+root_reject_manifest url-file file:///source regular-file /target
+"$SYSUPDATE" --root="$ROOTDIR" vacuum
+
+# A disabled transfer with a local URL must not prevent other transfers from discovering updates.
+mv "$ROOT_TRANSFER" "$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+printf '\n[Transfer]\nFeatures=rootfeat\n' >>"$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+root_transfer regular-file /source regular-file /target
+echo 'Enabled=no' >>"$ROOTDIR/etc/sysupdate.d/rootfeat.feature"
+"$SYSUPDATE" --root="$ROOTDIR" list 2
+rm "$ROOTDIR/etc/sysupdate.d/local-url.transfer"
+
+root_transfer regular-file /source partition /target
+(! "$SYSUPDATE" --root="$ROOTDIR" --offline list) |& grep -F 'Cannot use the backing device of a directory' >/dev/null
+
+# Update a regular disk image through one hard link and verify the partition label and payload through the other.
+truncate -s 4M "$ROOTDIR/disk.raw"
+sfdisk "$ROOTDIR/disk.raw" <<EOF
+label: gpt
+sector-size: 512
+
+start=2048, size=1024, type=linux, name=_empty
+start=4096, size=1024, type=linux, name=_empty
+EOF
+ln "$ROOTDIR/disk.raw" "$ROOTDIR/second-link.raw"
+root_transfer regular-file /source partition /second-link.raw
+"$SYSUPDATE" --root="$ROOTDIR" update
+[[ $(sfdisk --part-label "$ROOTDIR/disk.raw" 1) == root-2 ]]
+cmp -n "$(stat -c %s "$ROOTDIR/source/root-2")" "$ROOTDIR/source/root-2" "$ROOTDIR/disk.raw" 0 $((2048 * 512))
+rm -rf "$ROOTDIR"
+
+# Cleanup
 rm "$CONFIGDIR/01-tiny-url.transfer"
 rm "$WORKDIR/source/tiny-v1.bin"
 rm "$WORKDIR/source/SHA256SUMS"

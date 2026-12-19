@@ -641,6 +641,8 @@ static void manager_set_defaults(Manager *m) {
         m->read_static_records = true;
         m->resolve_unicast_single_label = false;
         m->cache_from_localhost = false;
+        m->read_resolv_conf = true;
+        m->need_builtin_fallbacks = true;
         for (DnsProtocol p = 0; p < _DNS_PROTOCOL_MAX; p++)
                 m->cache_max[p] = DEFAULT_CACHE_MAX;
         m->stale_retention_usec = 0;
@@ -657,6 +659,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
 
         dns_server_unlink_on_reload(m->dns_servers);
         dns_server_unlink_on_reload(m->fallback_dns_servers);
+        dns_search_domain_unlink_all(m->search_domains);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
         dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
@@ -735,8 +738,6 @@ int manager_new(Manager **ret) {
                 .mdns_ipv6_fd = -EBADF,
                 .hostname_fd = -EBADF,
 
-                .read_resolv_conf = true,
-                .need_builtin_fallbacks = true,
                 .etc_hosts_last = USEC_INFINITY,
                 .static_records_last = USEC_INFINITY,
 
@@ -845,7 +846,6 @@ int manager_start(Manager *m) {
 }
 
 Manager* manager_free(Manager *m) {
-        Link *l;
         DnssdRegisteredService *s;
 
         if (!m)
@@ -855,9 +855,7 @@ Manager* manager_free(Manager *m) {
         dns_server_unlink_all(m->fallback_dns_servers);
         dns_search_domain_unlink_all(m->search_domains);
 
-        while ((l = hashmap_first(m->links)))
-               link_free(l);
-
+        m->links = hashmap_free(m->links);
         m->delegates = hashmap_free(m->delegates);
 
         while (m->dns_queries)
@@ -876,7 +874,6 @@ Manager* manager_free(Manager *m) {
 #endif
 
         set_free(m->refuse_record_types);
-        hashmap_free(m->links);
         hashmap_free(m->dns_transactions);
 
         sd_event_source_unref(m->network_event_source);
@@ -1639,8 +1636,50 @@ int manager_is_own_hostname(Manager *m, const char *name) {
         return 0;
 }
 
+static int compile_dns_server(OrderedSet *servers, DnsServer *server, bool *have_servers) {
+        DnsScope *scope;
+        const char *server_string;
+        int r;
+
+        assert(servers);
+        assert(server);
+        assert(have_servers);
+
+        *have_servers = true;
+
+        server_string = dns_server_string(server);
+        if (!server_string) {
+                log_warning("Out of memory, or invalid DNS address. Ignoring server.");
+                return 0;
+        }
+
+        /* resolv.conf simply doesn't support any other ports than 53, hence there's nothing much we can
+         * do — we have to suppress these entries */
+        if (dns_server_port(server) != 53) {
+                log_debug("DNS server %s with non-standard UDP port number, suppressing from generated resolv.conf.", server_string);
+                return 0;
+        }
+
+        /* resolv.conf has no syntax for routing domains, so omit servers that should only receive queries
+         * for specific domains. */
+        scope = dns_server_scope(server);
+        if (scope && !dns_scope_is_default_route(scope)) {
+                log_debug("Scope of DNS server %s has only route-only domains, not using as global name server.", server_string);
+                return 0;
+        }
+
+        r = ordered_set_put(servers, server);
+        if (r == -EEXIST)
+                return 0;
+        if (r < 0)
+                return r;
+
+        return 0;
+}
+
 int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         Link *l;
+        bool have_servers = false;
         int r;
 
         assert(m);
@@ -1650,11 +1689,11 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         if (r < 0)
                 return r;
 
-        /* First add the system-wide servers and domains */
+        /* Filter out DNS servers that cannot be represented in resolv.conf before deduplicating them. Otherwise,
+         * a server on a link that is not a default route might hide the same server on a default-route link.
+         * First add the system-wide servers. */
         LIST_FOREACH(servers, s, m->dns_servers) {
-                r = ordered_set_put(*servers, s);
-                if (r == -EEXIST)
-                        continue;
+                r = compile_dns_server(*servers, s, &have_servers);
                 if (r < 0)
                         return r;
         }
@@ -1662,9 +1701,7 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         /* Then, add the per-link servers */
         HASHMAP_FOREACH(l, m->links)
                 LIST_FOREACH(servers, s, l->dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }
@@ -1673,19 +1710,15 @@ int manager_compile_dns_servers(Manager *m, OrderedSet **servers) {
         DnsDelegate *d;
         HASHMAP_FOREACH(d, m->delegates)
                 LIST_FOREACH(servers, s, d->dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }
 
         /* If we found nothing, add the fallback servers */
-        if (ordered_set_isempty(*servers)) {
+        if (!have_servers) {
                 LIST_FOREACH(servers, s, m->fallback_dns_servers) {
-                        r = ordered_set_put(*servers, s);
-                        if (r == -EEXIST)
-                                continue;
+                        r = compile_dns_server(*servers, s, &have_servers);
                         if (r < 0)
                                 return r;
                 }

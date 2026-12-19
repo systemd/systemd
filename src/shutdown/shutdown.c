@@ -423,7 +423,7 @@ int main(int argc, char *argv[]) {
         else if (streq(arg_verb, "kexec"))
                 cmd = LINUX_REBOOT_CMD_KEXEC;
         else if (streq(arg_verb, "exit"))
-                cmd = 0; /* ignored, just checking that arg_verb is valid */
+                cmd = RB_POWER_OFF; /* We cannot exit() on the host, fall back to another method. */
         else {
                 r = log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unknown action '%s'.", arg_verb);
                 goto error;
@@ -642,13 +642,12 @@ int main(int argc, char *argv[]) {
 
         sleep_until_minimum_uptime();
 
-        if (streq(arg_verb, "exit")) {
-                if (in_container) {
-                        log_info("Exiting container.");
-                        return arg_exit_code;
-                }
-
-                cmd = RB_POWER_OFF; /* We cannot exit() on the host, fallback on another method. */
+        /* In a container, prefer exiting over reboot(RB_POWER_OFF/RB_HALT_SYSTEM) when shutting down, so
+         * that our exit status is propagated to the container manager. (For reboots we stick to reboot(),
+         * since that is how the container manager learns that a reboot was requested.) */
+        if (in_container && IN_SET(cmd, RB_POWER_OFF, RB_HALT_SYSTEM)) {
+                log_info("Exiting container.");
+                return arg_exit_code;
         }
 
         switch (cmd) {
@@ -692,7 +691,7 @@ int main(int argc, char *argv[]) {
                 /* If we are in a container, and we lacked CAP_SYS_BOOT just exit, this will kill our
                  * container for good. */
                 log_info("Exiting container.");
-                return EXIT_SUCCESS;
+                return arg_exit_code;
         }
 
         r = log_error_errno(errno, "Failed to invoke reboot(): %m");

@@ -2102,6 +2102,9 @@ static int bus_unit_set_live_property(
                 if (r < 0)
                         return r;
 
+                if (!unit_description_is_valid(d))
+                        return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "%s= contains control characters or invalid UTF-8, refusing.", name);
+
                 if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
                         r = unit_set_description(u, d);
                         if (r < 0)
@@ -2152,6 +2155,13 @@ static int bus_unit_set_live_property(
                         return sd_bus_error_set(reterr_error, BUS_ERROR_BAD_UNIT_SETTING, "Bad marker syntax.");
 
                 if (!UNIT_WRITE_FLAGS_NOOP(flags)) {
+                        /* If the unit is not active or activating, setting needs-restart should be noop. */
+                        if (FLAGS_SET(settings, 1u << UNIT_MARKER_NEEDS_RESTART) &&
+                            !UNIT_IS_ACTIVE_OR_ACTIVATING(unit_active_state(u))) {
+                                log_unit_debug(u, "Ignoring needs-restart marker: unit is not active.");
+                                settings &= ~(1u << UNIT_MARKER_NEEDS_RESTART);
+                        }
+
                         if (some_absolute)
                                 mask = UINT_MAX;
                         u->markers = unit_normalize_markers((u->markers & ~mask), settings);
@@ -2754,6 +2764,26 @@ int bus_unit_track_add_name(Unit *u, const char *name) {
                 return r;
 
         return sd_bus_track_add_name(u->bus_track, name);
+}
+
+int bus_unit_coldplug_bus_track(Unit *u) {
+        int r = 0;
+
+        assert(u);
+
+        /* sd_bus_track_add_name() blocks until the bus daemon answers, so if the API bus isn't set up yet,
+         * keep the names around until it is, see bus_coldplug_deferred_tracks(). */
+        if (u->manager->api_bus && !u->manager->api_bus_ready)
+                return 0;
+
+        _cleanup_strv_free_ char **refs = TAKE_PTR(u->deserialized_refs);
+        if (!u->manager->api_bus)
+                return 0;
+
+        STRV_FOREACH(i, refs)
+                RET_GATHER(r, bus_unit_track_add_name(u, *i));
+
+        return r;
 }
 
 int bus_unit_track_add_sender(Unit *u, sd_bus_message *m) {

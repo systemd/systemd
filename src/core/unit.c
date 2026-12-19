@@ -65,6 +65,7 @@
 #include "unit.h"
 #include "unit-name.h"
 #include "user-util.h"
+#include "utf8.h"
 #include "varlink.h"
 
 /* Thresholds for logging at INFO level about resource consumption */
@@ -365,10 +366,20 @@ int unit_choose_id(Unit *u, const char *name) {
         return 0;
 }
 
+bool unit_description_is_valid(const char *description) {
+        /* Descriptions are free-form human readable text, but end up in unit files and other line-based
+         * formats. Hence, refuse control characters (newlines in particular) and invalid UTF-8. Empty or
+         * NULL means "unset" and is OK. */
+        return string_is_safe(description, STRING_ALLOW_NULL|STRING_ALLOW_EMPTY|STRING_ALLOW_BACKSLASHES|STRING_ALLOW_QUOTES|STRING_ALLOW_GLOBS);
+}
+
 int unit_set_description(Unit *u, const char *description) {
         int r;
 
         assert(u);
+
+        if (!unit_description_is_valid(description))
+                return -EINVAL;
 
         r = free_and_strdup(&u->description, empty_to_null(description));
         if (r < 0)
@@ -377,6 +388,22 @@ int unit_set_description(Unit *u, const char *description) {
                 unit_add_to_dbus_queue(u);
 
         return 0;
+}
+
+int unit_set_description_escaped(Unit *u, const char *s) {
+        _cleanup_free_ char *e = NULL;
+
+        assert(u);
+        assert(s);
+
+        /* Sets the description from an arbitrary string, for example a file system path read from the
+         * kernel, escaping control characters and invalid UTF-8 so that the result is always valid. */
+
+        e = utf8_escape_non_printable_full(s, SIZE_MAX, UTF8_ESCAPE_TAB_NEWLINE);
+        if (!e)
+                return -ENOMEM;
+
+        return unit_set_description(u, e);
 }
 
 static bool unit_success_failure_handler_has_jobs(Unit *unit) {
@@ -449,7 +476,7 @@ bool unit_may_gc(Unit *u) {
         if (u->in_dbus_queue)
                 return false;
 
-        if (sd_bus_track_count(u->bus_track) > 0)
+        if (sd_bus_track_count(u->bus_track) > 0 || !strv_isempty(u->deserialized_refs))
                 return false;
 
         state = unit_active_state(u);
@@ -527,6 +554,15 @@ void unit_add_to_gc_queue(Unit *u) {
         u->in_gc_queue = true;
 }
 
+static bool unit_has_untracked_bus_clients(Unit *u) {
+        assert(u);
+
+        /* While the API bus is being set up, the subscribers and the clients referencing the unit that we
+         * deserialized aren't tracked again yet, see api_bus_instance_id_reply(). */
+        return u->manager->api_bus && !u->manager->api_bus_ready &&
+                (!strv_isempty(u->manager->subscribed_as_strv) || !strv_isempty(u->deserialized_refs));
+}
+
 void unit_add_to_dbus_queue(Unit *u) {
         assert(u);
         assert(u->type != _UNIT_TYPE_INVALID);
@@ -537,7 +573,9 @@ void unit_add_to_dbus_queue(Unit *u) {
         /* Shortcut things if nobody cares */
         if (sd_bus_track_count(u->manager->subscribed) <= 0 &&
             sd_bus_track_count(u->bus_track) <= 0 &&
-            set_isempty(u->manager->private_buses)) {
+            !unit_has_untracked_bus_clients(u) &&
+            set_isempty(u->manager->private_buses) &&
+            !u->varlink_unit_change) {
                 u->sent_dbus_new_signal = true;
                 return;
         }
@@ -1684,6 +1722,24 @@ static int unit_validate_on_termination_job_modes(Unit *u) {
         return 0;
 }
 
+static int unit_validate(Unit *u) {
+        int r;
+
+        assert(u);
+
+        r = unit_validate_on_termination_job_modes(u);
+        if (r < 0)
+                return r;
+
+        if (u->job_running_timeout != USEC_INFINITY && u->job_running_timeout > u->job_timeout)
+                log_unit_warning(u, "JobRunningTimeoutSec= is greater than JobTimeoutSec=, it has no effect.");
+
+        if (u->survive_final_kill_signal && !MANAGER_IS_SYSTEM(u->manager))
+                log_unit_warning(u, "SurviveFinalKillSignal= is only supported in the system manager, ignoring.");
+
+        return 0;
+}
+
 int unit_load(Unit *u) {
         int r;
 
@@ -1737,12 +1793,9 @@ int unit_load(Unit *u) {
                 if (r < 0)
                         goto fail;
 
-                r = unit_validate_on_termination_job_modes(u);
+                r = unit_validate(u);
                 if (r < 0)
                         goto fail;
-
-                if (u->job_running_timeout != USEC_INFINITY && u->job_running_timeout > u->job_timeout)
-                        log_unit_warning(u, "JobRunningTimeoutSec= is greater than JobTimeoutSec=, it has no effect.");
 
                 /* We finished loading, let's ensure our parents recalculate the members mask */
                 unit_invalidate_cgroup_members_masks(u);
@@ -3718,7 +3771,7 @@ int unit_watch_bus_name(Unit *u, const char *name) {
         /* Watch a specific name on the bus. We only support one unit
          * watching each name for now. */
 
-        if (u->manager->api_bus) {
+        if (u->manager->api_bus_ready) {
                 /* If the bus is already available, install the match directly.
                  * Otherwise, just put the name in the list. bus_setup_api() will take care later. */
                 r = unit_install_bus_match(u, u->manager->api_bus, name);
@@ -3817,10 +3870,7 @@ int unit_coldplug(Unit *u) {
 
         u->coldplugged = true;
 
-        STRV_FOREACH(i, u->deserialized_refs)
-                RET_GATHER(r, bus_unit_track_add_name(u, *i));
-
-        u->deserialized_refs = strv_free(u->deserialized_refs);
+        RET_GATHER(r, bus_unit_coldplug_bus_track(u));
 
         if (UNIT_VTABLE(u)->coldplug)
                 RET_GATHER(r, UNIT_VTABLE(u)->coldplug(u));
@@ -4753,8 +4803,46 @@ char* unit_concat_strv(char **l, UnitWriteFlags flags) {
         return TAKE_PTR(result);
 }
 
+char* unit_escape_line_continuations(const char *s) {
+        size_t n_breaks = 0;
+        bool escaped = false;
+
+        assert(s);
+
+        /* The unit file parser joins a line ending in an unescaped backslash with the next one. The
+         * settings we write are never meant to continue on the next line, hence append a space to such
+         * lines: the parser decides about line continuation before stripping trailing whitespace, hence
+         * the value is read back unmodified. Note that the parser also considers CR a line terminator. */
+
+        for (const char *p = s; *p; p++)
+                if (IN_SET(*p, '\n', '\r'))
+                        n_breaks++;
+
+        /* Worst case, we add one space before each line break and one at the end, plus the trailing NUL
+         * byte. (This overestimates a bit, since CR+LF counts as two breaks here.) */
+        size_t sz = strlen(s) + n_breaks + 2;
+        char *t = new(char, sz);
+        if (!t)
+                return NULL;
+
+        for (char *q = t;; s++) {
+                if (IN_SET(*s, '\n', '\r', 0)) {
+                        if (escaped)
+                                *(q++) = ' ';
+                        escaped = false;
+                } else
+                        escaped = !escaped && *s == '\\';
+
+                *(q++) = *s;
+                if (*s == 0) {
+                        assert((size_t) (q - t) <= sz);
+                        return t;
+                }
+        }
+}
+
 int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const char *data) {
-        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL;
+        _cleanup_free_ char *p = NULL, *q = NULL, *escaped = NULL, *fixed = NULL;
         const char *dir, *wrapped;
         int r;
 
@@ -4766,6 +4854,10 @@ int unit_write_setting(Unit *u, UnitWriteFlags flags, const char *name, const ch
                 return 0;
 
         data = unit_escape_setting(data, flags, &escaped);
+        if (!data)
+                return -ENOMEM;
+
+        data = fixed = unit_escape_line_continuations(data);
         if (!data)
                 return -ENOMEM;
 

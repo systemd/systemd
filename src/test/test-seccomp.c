@@ -950,6 +950,7 @@ TEST(restrict_suid_sgid) {
         if (r == 0) {
                 char path[] = "/tmp/suidsgidXXXXXX", dir[] = "/tmp/suidsgiddirXXXXXX";
                 int fd = -EBADF, k = -EBADF;
+                bool tmpfile_supported;
                 const char *z;
 
                 fd = mkostemp_safe(path);
@@ -1062,6 +1063,15 @@ TEST(restrict_suid_sgid) {
                 assert_se(mknodat(AT_FDCWD, z, S_IFREG | 0755, 0) >= 0);
                 assert_se(unlink(z) >= 0);
 
+                /* O_TMPFILE creates an unnamed file with the given mode, which can be linked into place. */
+                k = RET_NERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID));
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(k) || k == -EISDIR)
+                        log_notice_errno(k, "O_TMPFILE not supported on /tmp/, skipping its checks: %m");
+                else
+                        ASSERT_OK(k);
+                tmpfile_supported = k >= 0;
+                k = safe_close(k);
+
                 assert_se(seccomp_restrict_suid_sgid() >= 0);
 
                 assert_se(chmod(path, 0775 | S_ISUID) < 0 && errno == EPERM);
@@ -1104,6 +1114,20 @@ TEST(restrict_suid_sgid) {
                 k = openat(AT_FDCWD, z, O_CREAT|O_RDWR|O_CLOEXEC|O_EXCL, 0644);
                 k = safe_close(k);
                 assert_se(unlink(z) >= 0);
+
+                if (tmpfile_supported) {
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID), EPERM);
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISGID), EPERM);
+                        ASSERT_ERROR_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID | S_ISGID), EPERM);
+                        k = ASSERT_OK_ERRNO(real_open(dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644));
+                        k = safe_close(k);
+
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID), EPERM);
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISGID), EPERM);
+                        ASSERT_ERROR_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644 | S_ISUID | S_ISGID), EPERM);
+                        k = ASSERT_OK_ERRNO(openat(AT_FDCWD, dir, O_TMPFILE|O_RDWR|O_CLOEXEC, 0644));
+                        k = safe_close(k);
+                }
 
                 assert_se(mkdir(z, 0755 | S_ISUID) < 0 && errno == EPERM);
                 assert_se(mkdir(z, 0755 | S_ISGID) < 0 && errno == EPERM);
@@ -1151,6 +1175,14 @@ static void test_seccomp_suppress_sync_child(void) {
                 ASSERT_ERROR_ERRNO(fdatasync(INT_MAX), EBADF);
                 ASSERT_ERROR_ERRNO(fsync(INT_MAX), EBADF);
                 ASSERT_ERROR_ERRNO(syncfs(INT_MAX), EBADF);
+
+                if (sizeof(long) == 8) {
+                        uint64_t big = INT_MAX | (UINT64_C(1) << 32);
+
+                        ASSERT_ERROR_ERRNO(syscall(__NR_fdatasync, big), EBADF);
+                        ASSERT_ERROR_ERRNO(syscall(__NR_fsync, big), EBADF);
+                        ASSERT_ERROR_ERRNO(syscall(__NR_syncfs, big), EBADF);
+                }
         } else if (errno != EINVAL)
                 ASSERT_OK_ERRNO(fd);
 
@@ -1166,6 +1198,22 @@ static void test_seccomp_suppress_sync_child(void) {
         ASSERT_ERROR_ERRNO(fdatasync(-1), EBADF);
         ASSERT_ERROR_ERRNO(fsync(-1), EBADF);
         ASSERT_ERROR_ERRNO(syncfs(-1), EBADF);
+
+        /* The kernel truncates the fd to 32 bits, make sure setting upper bits doesn't bypass the filter.
+         * Without the filter, these reach the kernel and fail with EBADF, see above. */
+        if (sizeof(long) == 8) {
+                uint64_t big = INT_MAX | (UINT64_C(1) << 32);
+                uint64_t big_neg = UINT32_MAX | (UINT64_C(1) << 32);
+
+                ASSERT_OK_ERRNO(syscall(__NR_fdatasync, big));
+                ASSERT_OK_ERRNO(syscall(__NR_fsync, big));
+                ASSERT_OK_ERRNO(syscall(__NR_syncfs, big));
+
+                /* A negative fd must still not be suppressed, whatever the upper bits are. */
+                ASSERT_ERROR_ERRNO(syscall(__NR_fdatasync, big_neg), EBADF);
+                ASSERT_ERROR_ERRNO(syscall(__NR_fsync, big_neg), EBADF);
+                ASSERT_ERROR_ERRNO(syscall(__NR_syncfs, big_neg), EBADF);
+        }
 }
 
 TEST(seccomp_suppress_sync) {

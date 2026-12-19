@@ -225,12 +225,12 @@ testcase_vc_keymap() {
         # check VC -> X11 keymap conversion
         if [[ "$i" == "us" ]]; then
             assert_in "X11 Layout: us" "$output"
-            assert_in "X11 Model: pc105\+inet" "$output"
+            assert_in "X11 Model: pc105" "$output"
             assert_not_in "X11 Variant:" "$output"
             assert_in "X11 Options: terminate:ctrl_alt_bksp" "$output"
 
             assert_in "XKBLAYOUT=us" "$vc"
-            assert_in "XKBMODEL=pc105\+inet" "$vc"
+            assert_in "XKBMODEL=pc105" "$vc"
             assert_not_in "XKBVARIANT" "$vc"
             assert_in "XKBOPTIONS=terminate:ctrl_alt_bksp" "$vc"
         elif [[ "$i" == "us-acentos" ]]; then
@@ -278,30 +278,30 @@ testcase_x11_keymap() {
     assert_in "X11 Layout:" "$(localectl)"
 
     # set x11 keymap (layout, model, variant, options)
-    assert_rc 0 localectl set-x11-keymap us pc105+inet intl terminate:ctrl_alt_bksp
+    assert_rc 0 localectl set-x11-keymap us pc105 intl terminate:ctrl_alt_bksp
 
     if [[ -f /etc/default/keyboard ]]; then
         assert_eq "$(cat /etc/default/keyboard)" "XKBLAYOUT=us
-XKBMODEL=pc105+inet
+XKBMODEL=pc105
 XKBVARIANT=intl
 XKBOPTIONS=terminate:ctrl_alt_bksp"
     else
         output=$(cat /etc/X11/xorg.conf.d/00-keyboard.conf)
         assert_in 'Option "XkbLayout" "us"' "$output"
-        assert_in 'Option "XkbModel" "pc105\+inet"' "$output"
+        assert_in 'Option "XkbModel" "pc105"' "$output"
         assert_in 'Option "XkbVariant" "intl"' "$output"
         assert_in 'Option "XkbOptions" "terminate:ctrl_alt_bksp"' "$output"
 
         output=$(cat /etc/vconsole.conf)
         assert_in 'XKBLAYOUT=us' "$output"
-        assert_in 'XKBMODEL=pc105\+inet' "$output"
+        assert_in 'XKBMODEL=pc105' "$output"
         assert_in 'XKBVARIANT=intl' "$output"
         assert_in 'XKBOPTIONS=terminate:ctrl_alt_bksp' "$output"
     fi
 
     output=$(localectl)
     assert_in "X11 Layout: us" "$output"
-    assert_in "X11 Model: pc105\+inet" "$output"
+    assert_in "X11 Model: pc105" "$output"
     assert_in "X11 Variant: intl" "$output"
     assert_in "X11 Options: terminate:ctrl_alt_bksp" "$output"
 
@@ -309,29 +309,29 @@ XKBOPTIONS=terminate:ctrl_alt_bksp"
     rm -f /etc/default/keyboard
 
     # set x11 keymap (layout, model, variant)
-    assert_rc 0 localectl set-x11-keymap us pc105+inet intl
+    assert_rc 0 localectl set-x11-keymap us pc105 intl
 
     if [[ -f /etc/default/keyboard ]]; then
         assert_eq "$(cat /etc/default/keyboard)" "XKBLAYOUT=us
-XKBMODEL=pc105+inet
+XKBMODEL=pc105
 XKBVARIANT=intl"
     else
         output=$(cat /etc/X11/xorg.conf.d/00-keyboard.conf)
         assert_in 'Option "XkbLayout" "us"' "$output"
-        assert_in 'Option "XkbModel" "pc105\+inet"' "$output"
+        assert_in 'Option "XkbModel" "pc105"' "$output"
         assert_in 'Option "XkbVariant" "intl"' "$output"
         assert_not_in 'Option "XkbOptions"' "$output"
 
         output=$(cat /etc/vconsole.conf)
         assert_in 'XKBLAYOUT=us' "$output"
-        assert_in 'XKBMODEL=pc105\+inet' "$output"
+        assert_in 'XKBMODEL=pc105' "$output"
         assert_in 'XKBVARIANT=intl' "$output"
         assert_not_in 'XKBOPTIONS' "$output"
     fi
 
     output=$(localectl)
     assert_in "X11 Layout: us" "$output"
-    assert_in "X11 Model: pc105\+inet" "$output"
+    assert_in "X11 Model: pc105" "$output"
     assert_in "X11 Variant: intl" "$output"
     assert_not_in "X11 Options:" "$output"
 
@@ -339,28 +339,28 @@ XKBVARIANT=intl"
     rm -f /etc/default/keyboard
 
     # set x11 keymap (layout, model)
-    assert_rc 0 localectl set-x11-keymap us pc105+inet
+    assert_rc 0 localectl set-x11-keymap us pc105
 
     if [[ -f /etc/default/keyboard ]]; then
         assert_eq "$(cat /etc/default/keyboard)" "XKBLAYOUT=us
-XKBMODEL=pc105+inet"
+XKBMODEL=pc105"
     else
         output=$(cat /etc/X11/xorg.conf.d/00-keyboard.conf)
         assert_in 'Option "XkbLayout" "us"' "$output"
-        assert_in 'Option "XkbModel" "pc105\+inet"' "$output"
+        assert_in 'Option "XkbModel" "pc105"' "$output"
         assert_not_in 'Option "XkbVariant"' "$output"
         assert_not_in 'Option "XkbOptions"' "$output"
 
         output=$(cat /etc/vconsole.conf)
         assert_in 'XKBLAYOUT=us' "$output"
-        assert_in 'XKBMODEL=pc105\+inet' "$output"
+        assert_in 'XKBMODEL=pc105' "$output"
         assert_not_in 'XKBVARIANT' "$output"
         assert_not_in 'XKBOPTIONS' "$output"
     fi
 
     output=$(localectl)
     assert_in "X11 Layout: us" "$output"
-    assert_in "X11 Model: pc105\+inet" "$output"
+    assert_in "X11 Model: pc105" "$output"
     assert_not_in "X11 Variant:" "$output"
     assert_not_in "X11 Options:" "$output"
 
@@ -452,12 +452,12 @@ testcase_convert() {
 
     # check VC -> X11 keymap conversion
     assert_in     "X11 Layout: us"                       "$output"
-    assert_in     "X11 Model: pc105\+inet"               "$output"
+    assert_in     "X11 Model: pc105"                     "$output"
     assert_not_in "X11 Variant:"                         "$output"
     assert_in     "X11 Options: terminate:ctrl_alt_bksp" "$output"
 
     assert_in     "XKBLAYOUT=us"                       "$vc"
-    assert_in     "XKBMODEL=pc105\+inet"               "$vc"
+    assert_in     "XKBMODEL=pc105"                     "$vc"
     assert_not_in "XKBVARIANT"                         "$vc"
     assert_in     "XKBOPTIONS=terminate:ctrl_alt_bksp" "$vc"
 
@@ -651,6 +651,58 @@ testcase_locale_gen_leading_space() {
     localectl set-locale en_US.UTF-8
 }
 
+# Issue: https://github.com/systemd/systemd/issues/44823
+testcase_locale_gen_supported_without_codeset() {
+    local locale request
+
+    if ! command -v locale-gen >/dev/null; then
+        echo "No locale-gen support, skipping test."
+        return 0
+    fi
+
+    # Find a UTF-8 locale that SUPPORTED lists without the codeset in its name,
+    # e.g. "sr_RS UTF-8" or "ca_ES@valencia UTF-8"
+    locale=$(awk '$1 ~ /_/ && $1 !~ /\./ && $2 == "UTF-8" { print $1; exit }' \
+                   /usr/share/i18n/SUPPORTED 2>/dev/null || true)
+    if [[ -z "$locale" ]]; then
+        echo "No locale listed without codeset in SUPPORTED, skipping test."
+        return 0
+    fi
+
+    # The same locale with the codeset in its name, as users usually spell it,
+    # e.g. "sr_RS.UTF-8" or "ca_ES.UTF-8@valencia"
+    if [[ "$locale" == *@* ]]; then
+        request="${locale/@/.UTF-8@}"
+    else
+        request="$locale.UTF-8"
+    fi
+
+    [[ -e /etc/locale.gen ]] && cp -f /etc/locale.gen /tmp/locale.gen.bak
+    trap locale_gen_cleanup RETURN
+    # Overmount the existing locale-gen database with an empty directory
+    # to force it to regenerate locales
+    mount -t tmpfs tmpfs /usr/lib/locale
+
+    echo "# temporary locale.gen for TEST-73-LOCALE" >/etc/locale.gen
+
+    # Request the locale with the codeset in its name. This used to be refused
+    # for locales that SUPPORTED lists without the codeset.
+    assert_rc 0 localectl set-locale "LANG=$request"
+    assert_in "$request" "$(localectl list-locales)"
+
+    # The locale must be enabled in /etc/locale.gen with the spelling that
+    # SUPPORTED uses.
+    grep -E "^[[:space:]]*$locale UTF-8\$" /etc/locale.gen
+
+    # The name without the codeset must work for the generated locale, too.
+    assert_rc 0 localectl set-locale "LANG=$locale"
+    assert_in "$request" "$(localectl list-locales)"
+
+    # Do not leave LANG set to a locale that goes away when the locale database
+    # is unmounted again.
+    localectl set-locale en_US.UTF-8
+}
+
 teardown_localed_alternate_paths() {
     set +e
 
@@ -672,6 +724,7 @@ testcase_localed_alternate_paths() {
 [Service]
 Environment=SYSTEMD_ETC_LOCALE_CONF=/run/alternate-path/mylocale.conf
 Environment=SYSTEMD_ETC_VCONSOLE_CONF=/run/alternate-path/myvconsole.conf
+ReadWritePaths=/run/alternate-path
 EOF
     systemctl daemon-reload
     systemctl restart systemd-localed

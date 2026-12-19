@@ -11,7 +11,7 @@ uk			gb	pc105		-		terminate:ctrl_alt_bksp				en-GB
 is-latin1		is	pc105		-		terminate:ctrl_alt_bksp				is-IS,is
 de			de	pc105		-		terminate:ctrl_alt_bksp				de-DE,de-AT,de
 la-latin1		latam	pc105		-		terminate:ctrl_alt_bksp				es-419,es-MX,es-AR,es-CO,es-CL,es-PE,es-VE
-us			us	pc105+inet	-		terminate:ctrl_alt_bksp				en-US,en
+us			us	pc105		-		terminate:ctrl_alt_bksp				en-US,en
 ko			kr	pc105		-		terminate:ctrl_alt_bksp				ko-KR,ko
 ro-std			ro	pc105		std		terminate:ctrl_alt_bksp				-
 de-latin1		de	pc105		-		terminate:ctrl_alt_bksp				-
@@ -35,8 +35,10 @@ dk			dk	pc105		-		terminate:ctrl_alt_bksp				-
 fr-pc			fr	pc105		-		terminate:ctrl_alt_bksp				-
 bg_pho-utf8		bg,us	pc105		,phonetic	terminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll	bg-BG,bg
 it-ibm			it	pc105		-		terminate:ctrl_alt_bksp				-
-cz-us-qwertz		cz,us	pc105		-		terminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll	cs-CZ,cs
-cz-qwerty		cz,us	pc105		qwerty,		terminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll	-
+cz			cz	pc105		-		terminate:ctrl_alt_bksp				cs-CZ,cs
+cz-qwerty		cz	pc105		qwerty		terminate:ctrl_alt_bksp				-
+cz-us-qwertz		cz	pc105		-		terminate:ctrl_alt_bksp				-
+cz-lat2		cz	pc105		qwerty		terminate:ctrl_alt_bksp				-
 br-abnt2		br	abnt2		-		terminate:ctrl_alt_bksp				pt-BR
 ro			ro	pc105		-		terminate:ctrl_alt_bksp				ro-RO,ro
 us-acentos		us	pc105		intl		terminate:ctrl_alt_bksp				-
@@ -49,7 +51,6 @@ bg_bds-utf8		bg,us	pc105		-		terminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:s
 dvorak			us	pc105		dvorak		terminate:ctrl_alt_bksp				-
 dvorak			us	pc105		dvorak-alt-intl	terminate:ctrl_alt_bksp				-
 ru			ru,us	pc105		-		terminate:ctrl_alt_bksp,grp:shifts_toggle,grp_led:scroll	ru-RU,ru
-cz-lat2			cz	pc105		qwerty		terminate:ctrl_alt_bksp				-
 pl2			pl	pc105		-		terminate:ctrl_alt_bksp				pl-PL,pl
 es			es	pc105		-		terminate:ctrl_alt_bksp				es-ES,es
 ro-cedilla		ro	pc105		cedilla		terminate:ctrl_alt_bksp				-

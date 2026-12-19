@@ -16,6 +16,7 @@
 #include "capability-list.h"
 #include "capability-util.h"
 #include "cgroup-setup.h"
+#include "chase.h"
 #include "coredump-util.h"
 #include "cpu-set-util.h"
 #include "creds-util.h"
@@ -202,7 +203,7 @@ bool exec_needs_network_namespace(const ExecContext *context) {
 }
 
 static bool exec_needs_ephemeral(const ExecContext *context) {
-        return (context->root_image || context->root_directory) && context->root_ephemeral;
+        return (context->root_image || context->root_directory || context->root_directory_as_fd) && context->root_ephemeral;
 }
 
 bool exec_needs_ipc_namespace(const ExecContext *context) {
@@ -1271,7 +1272,7 @@ void exec_context_dump(const ExecContext *c, FILE* f, const char *prefix) {
                 _cleanup_free_ char *encoded = NULL;
                 ssize_t len;
                 len = base64mem(c->root_hash_sig.iov_base, c->root_hash_sig.iov_len, &encoded);
-                if (len)
+                if (len >= 0)
                         fprintf(f, "%sRootHashSignature: base64:%s\n", prefix, encoded);
         }
 
@@ -3125,6 +3126,36 @@ void exec_directory_sort(ExecDirectory *d) {
                                 d->items[i].flags |= EXEC_DIRECTORY_ONLY_CREATE;
                                 break;
                         }
+}
+
+int exec_directory_open_nested(int parent_fd, const char *path, mode_t mode, bool *ret_existing) {
+        _cleanup_free_ char *name = NULL;
+        _cleanup_close_ int pfd = -EBADF;
+        int r;
+
+        assert(parent_fd >= 0);
+        assert(path);
+        assert(ret_existing);
+
+        if (!path_is_safe(path))
+                return -EINVAL;
+
+        /* Pin the parent without following service-controlled links. Create the final directory
+         * separately: it has its own mode and the caller needs to know whether it already existed. */
+        pfd = chase_and_open_parent_at(parent_fd, parent_fd, path, CHASE_PROHIBIT_SYMLINKS|CHASE_MKDIR_0755_LABEL, &name);
+        if (pfd < 0)
+                return pfd;
+
+        r = mkdirat_label(pfd, name, mode);
+        if (r < 0 && r != -EEXIST)
+                return r;
+
+        int fd = xopenat(pfd, name, O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if (fd < 0)
+                return fd;
+
+        *ret_existing = r == -EEXIST;
+        return fd;
 }
 
 ExecCleanMask exec_clean_mask_from_string(const char *s) {

@@ -128,7 +128,7 @@ int user_record_authenticate(
                 log_info("None of the supplied plaintext passwords unlock the user record's hashed passwords or recovery keys.");
         else if (need_password)
                 log_info("None of the supplied plaintext passwords unlock the user record's hashed passwords.");
-        else
+        else if (need_recovery_key)
                 log_info("None of the supplied plaintext passwords unlock the user record's hashed recovery keys.");
 
         /* Next, test cached PKCS#11 passwords */
@@ -219,7 +219,7 @@ int user_record_authenticate(
 #if HAVE_LIBFIDO2
                 _cleanup_(erase_and_freep) char *decrypted_password = NULL;
 
-                r = fido2_use_token(h, secret, i, &decrypted_password);
+                r = fido2_use_token(secret, i, &decrypted_password);
                 switch (r) {
                 case -EAGAIN:
                         need_token = true;
@@ -476,8 +476,10 @@ int home_setup_done(HomeSetup *setup) {
         setup->volume_key = erase_and_free(setup->volume_key);
         setup->volume_key_size = 0;
 
-        if (setup->do_drop_caches)
+        if (setup->do_drop_caches) {
+                setup->do_drop_caches = false;
                 drop_caches_now();
+        }
 
         setup->mount_suffix = mfree(setup->mount_suffix);
 
@@ -1081,6 +1083,8 @@ static int copy_skel(UserRecord *h, int root_fd, const char *skel) {
                 log_info("Skeleton directory %s missing, ignoring.", skel);
                 return 0;
         }
+        if (r < 0)
+                return log_error_errno(r, "Failed to open skeleton directory %s: %m", skel);
 
         r = copy_tree_at(
                         skel_fd, /* from= */ NULL,
@@ -1264,7 +1268,7 @@ static int user_record_compile_effective_passwords(
 #if HAVE_LIBFIDO2
                 _cleanup_(erase_and_freep) char *decrypted_password = NULL;
 
-                r = fido2_use_token(h, h, i, &decrypted_password);
+                r = fido2_use_token(h, i, &decrypted_password);
                 if (r < 0)
                         return r;
 
@@ -1325,7 +1329,7 @@ static int determine_default_storage(UserStorage *ret) {
         if (r < 0)
                 return log_error_errno(r, "Failed to determine whether we are in a container: %m");
         if (r == 0) {
-                r = path_is_encrypted(get_home_root());
+                r = path_is_encrypted(get_home_root(), BLOCK_DEVICE_ENCRYPTED_DM_CRYPT);
                 if (r > 0)
                         log_info("%s is encrypted, not using '%s' storage, in order to avoid double encryption.", get_home_root(), user_storage_to_string(USER_LUKS));
                 else {
@@ -1411,7 +1415,7 @@ static int home_create(UserRecord *h, Hashmap *blobs, UserRecord **ret_home) {
                                 UID_INVALID,
                                 GID_INVALID);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to change storage type to LUKS: %m");
+                        return log_error_errno(r, "Failed to add default storage binding to record: %m");
         }
 
         r = user_record_test_image_path_and_warn(h);
@@ -1557,8 +1561,13 @@ static int home_remove(UserRecord *h) {
 
         if (hd) {
                 if (rmdir(hd) < 0) {
-                        if (errno != ENOENT)
-                                return log_error_errno(errno, "Failed to remove %s, ignoring: %m", hd);
+                        if (errno != ENOENT) {
+                                /* If we already removed the image, there's no point in failing now */
+                                if (!deleted)
+                                        return log_error_errno(errno, "Failed to remove %s: %m", hd);
+
+                                log_warning_errno(errno, "Failed to remove %s, ignoring: %m", hd);
+                        }
                 } else
                         deleted = true;
         }
@@ -1769,6 +1778,7 @@ static int home_passwd(UserRecord *h, UserRecord **ret_home) {
         _cleanup_(home_setup_done) HomeSetup setup = HOME_SETUP_INIT;
         _cleanup_(password_cache_free) PasswordCache cache = {};
         HomeSetupFlags flags = 0;
+        uint32_t fscrypt_first_new_slot = 0;
         int r, reconciled;
 
         assert(h);
@@ -1806,7 +1816,7 @@ static int home_passwd(UserRecord *h, UserRecord **ret_home) {
                 break;
 
         case USER_FSCRYPT:
-                r = home_passwd_fscrypt(h, &setup, &cache, effective_passwords);
+                r = home_passwd_fscrypt(h, &setup, &cache, effective_passwords, &fscrypt_first_new_slot);
                 if (r < 0)
                         return r;
                 break;
@@ -1820,8 +1830,12 @@ static int home_passwd(UserRecord *h, UserRecord **ret_home) {
                 return r;
 
         r = home_store_embedded_identity(new_home, setup.root_fd, embedded_home);
-        if (r < 0)
+        if (r < 0) {
+                /* The old record is still in place, hence drop the new fscrypt key slots again */
+                if (user_record_storage(h) == USER_FSCRYPT)
+                        home_remove_slots_fscrypt(&setup, fscrypt_first_new_slot, UINT32_MAX);
                 return r;
+        }
 
         r = home_reconcile_blob_dirs(new_home, setup.root_fd, reconciled);
         if (r < 0)
@@ -1830,6 +1844,10 @@ static int home_passwd(UserRecord *h, UserRecord **ret_home) {
         r = home_extend_embedded_identity(new_home, h, &setup);
         if (r < 0)
                 return r;
+
+        /* Only remove the old fscrypt key slots now that the new record has been written */
+        if (user_record_storage(h) == USER_FSCRYPT)
+                home_remove_slots_fscrypt(&setup, /* from= */ 0, fscrypt_first_new_slot);
 
         r = home_sync_and_statfs(setup.root_fd, NULL);
         if (r < 0)
@@ -1974,18 +1992,21 @@ static int home_unlock(UserRecord *h) {
         if (r < 0)
                 return r;
 
+        /* Connect to the service manager before resuming the device, so that we fail while the device is
+         * still suspended if that doesn't work. */
+        _cleanup_(unit_freezer_freep) UnitFreezer *f = NULL;
+        r = user_session_freezer_new(h->uid, &f);
+        if (r < 0)
+                return r;
+
         r = home_unlock_luks(h, &setup, &cache);
         if (r < 0)
                 return r;
 
-        _cleanup_(unit_freezer_freep) UnitFreezer *f = NULL;
-
-        /* We want to thaw the session only after it's safe to access $HOME */
-        r = user_session_freezer_new(h->uid, &f);
-        if (r > 0)
-                r = unit_freezer_thaw(f);
-        if (r < 0)
-                return r;
+        /* We want to thaw the session only after it's safe to access $HOME. The device is resumed at this
+         * point, hence don't fail if this doesn't work, unit_freezer_thaw() logs on its own. */
+        if (f)
+                (void) unit_freezer_thaw(f);
 
         log_info("Everything completed.");
         return 1;
@@ -2132,7 +2153,7 @@ static int run(int argc, char *argv[]) {
                 r = home_unlock(home);
         else
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unknown verb '%s'.", argv[1]);
-        if (IN_SET(r, -ENOKEY, -EREMOTEIO) && !strv_isempty(home->password) ) { /* There were passwords specified but they were incorrect */
+        if (IN_SET(r, -ENOKEY, -EBADSLT, -EREMOTEIO) && !strv_isempty(home->password)) { /* There were passwords specified but they were incorrect */
                 usec_t end, n, d;
 
                 /* Make sure bad password replies always take at least 3s, and if longer multiples of 3s, so
@@ -2155,8 +2176,15 @@ static int run(int argc, char *argv[]) {
         /* We always pass the new record back, regardless if it changed or not. This allows our caller to
          * prepare a fresh record, send to us, and only if it works use it without having to keep a local
          * copy. */
-        if (new_home)
-                sd_json_variant_dump(new_home->json, SD_JSON_FORMAT_NEWLINE, stdout, NULL);
+        if (new_home) {
+                /* stdout is how we pass the resulting record to homed, make sure it was fully written */
+                r = sd_json_variant_dump(new_home->json,
+                                         SD_JSON_FORMAT_NEWLINE|SD_JSON_FORMAT_FLUSH,
+                                         stdout,
+                                         /* prefix= */ NULL);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to write resulting user record: %m");
+        }
 
         return 0;
 }

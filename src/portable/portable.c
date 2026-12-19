@@ -370,7 +370,7 @@ static int extract_now(
                         continue;
                 }
 
-                r = chaseat_prefix_root(relative, image_path, &resolved);
+                r = chaseat_make_absolute(relative, image_path, &resolved);
                 if (r < 0)
                         return r;
 
@@ -1827,7 +1827,10 @@ static int install_image(
          * short image names and is listed among the images. If we are operating in mixed mode, the image is
          * copied instead. */
 
-        if (image_in_search_path(scope, IMAGE_PORTABLE, NULL, image_path))
+        r = image_in_search_path(scope, IMAGE_PORTABLE, /* root= */ NULL, image_path);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to check whether '%s' is in the image search path: %m", image_path);
+        if (r > 0)
                 return 0;
 
         r = image_target_path(scope, image_path, flags, &target);
@@ -2041,6 +2044,8 @@ int portable_attach(
                 PortableFlags flags,
                 PortableChange **changes,
                 size_t *n_changes,
+                PortableChange **detach_changes,
+                size_t *n_detach_changes,
                 sd_bus_error *error) {
 
         _cleanup_(image_policy_freep) ImagePolicy *pinned_root_image_policy = NULL, *pinned_ext_image_policy = NULL;
@@ -2054,6 +2059,7 @@ int portable_attach(
         int r;
 
         assert(scope < _RUNTIME_SCOPE_MAX);
+        assert(!FLAGS_SET(flags, PORTABLE_REATTACH) || (detach_changes && n_detach_changes));
 
         r = portable_profile_validate(scope, profile, error);
         if (r < 0)
@@ -2137,6 +2143,35 @@ int portable_attach(
                         if (r > 0)
                                 return sd_bus_error_setf(error, BUS_ERROR_UNIT_EXISTS, "Unit file '%s' is active already, refusing.", item->name);
                 }
+
+        /* When reattaching, we only detach the image after the checks above. If attaching fails these
+         * checks, for example because the host doesn't trust the signature of an image, the image stays
+         * attached. */
+        if (FLAGS_SET(flags, PORTABLE_REATTACH)) {
+                _cleanup_strv_free_ char **resolved_extension_paths = NULL;
+                Image *ext;
+
+                /* The caller can pass an extension by image name. portable_detach() keeps the image copies
+                 * in the search path whose path matches an extension path. An image name never matches the
+                 * path of a copy, so we pass the resolved paths. */
+                ORDERED_HASHMAP_FOREACH(ext, extension_images) {
+                        r = strv_extend(&resolved_extension_paths, ext->path);
+                        if (r < 0)
+                                return r;
+                }
+
+                r = portable_detach(
+                                scope,
+                                bus,
+                                name_or_path,
+                                resolved_extension_paths,
+                                flags,
+                                detach_changes,
+                                n_detach_changes,
+                                error);
+                if (r < 0)
+                        return r;
+        }
 
         HASHMAP_FOREACH(item, unit_files) {
                 r = attach_unit_file(
@@ -2416,11 +2451,18 @@ int portable_detach(
                         if (r == 0)
                                 break;
 
-                        if (path_is_absolute(image) && !image_in_search_path(scope, IMAGE_PORTABLE, NULL, image)) {
-                                r = set_ensure_consume(&markers, &path_hash_ops_free, TAKE_PTR(image));
-                                if (r < 0)
-                                        return r;
-                        }
+                        if (!path_is_absolute(image))
+                                continue;
+
+                        r = image_in_search_path(scope, IMAGE_PORTABLE, /* root= */ NULL, image);
+                        if (r < 0)
+                                return log_debug_errno(r, "Failed to check whether '%s' is in the image search path: %m", image);
+                        if (r > 0)
+                                continue;
+
+                        r = set_ensure_consume(&markers, &path_hash_ops_free, TAKE_PTR(image));
+                        if (r < 0)
+                                return r;
                 }
         }
 
@@ -2476,6 +2518,12 @@ int portable_detach(
                         log_debug_errno(r, "Failed to determine image path for '%s', ignoring: %m", item);
                         continue;
                 }
+
+                /* A reattach by image name can pick the copy that --copy=mixed made in the search path.
+                 * portable_attach() attaches that copy again after we return. We must not remove it here. */
+                if (FLAGS_SET(flags, PORTABLE_REATTACH) &&
+                    (path_equal(target, name_or_path) || path_strv_contains(extension_image_paths, target)))
+                        continue;
 
                 r = rm_rf(target, REMOVE_ROOT | REMOVE_PHYSICAL | REMOVE_MISSING_OK | REMOVE_SYNCFS);
                 if (r < 0) {

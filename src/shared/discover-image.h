@@ -78,7 +78,7 @@ int image_setup_pool(RuntimeScope scope, ImageClass class, bool use_btrfs_subvol
 
 int image_read_metadata(Image *i, const char *root, const ImagePolicy *image_policy, RuntimeScope scope);
 
-bool image_in_search_path(RuntimeScope scope, ImageClass class, const char *root, const char *image);
+int image_in_search_path(RuntimeScope scope, ImageClass class, const char *root, const char *image);
 
 static inline char** image_extension_release(Image *image, ImageClass class) {
         assert(image);
@@ -116,6 +116,7 @@ bool image_is_host(const Image *i);
 int image_to_json(const Image *i, sd_json_variant **ret);
 
 int image_root_pick(RuntimeScope scope, ImageClass c, bool runtime, char **ret);
+bool image_root_is_standard(ImageClass c, const char *path);
 
 extern const struct hash_ops image_hash_ops;
 

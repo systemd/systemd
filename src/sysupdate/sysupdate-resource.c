@@ -18,17 +18,21 @@
 #include "fdisk-util.h"
 #include "fileio.h"
 #include "find-esp.h"
+#include "fs-util.h"
 #include "glyph-util.h"
 #include "gpt.h"
 #include "hexdecoct.h"
 #include "import-util.h"
 #include "iovec-util.h"
+#include "loop-util.h"
+#include "path-util.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "sort-util.h"
 #include "stat-util.h"
 #include "string-table.h"
 #include "strv.h"
+#include "sysupdate.h"
 #include "sysupdate-cache.h"
 #include "sysupdate-instance.h"
 #include "sysupdate-partition.h"
@@ -36,11 +40,13 @@
 #include "sysupdate-resource.h"
 #include "time-util.h"
 #include "utf8.h"
+#include "web-util.h"
 
 void resource_destroy(Resource *rr) {
         assert(rr);
 
         free(rr->path);
+        safe_close(rr->pin_fd);
         strv_free(rr->patterns);
 
         for (size_t i = 0; i < rr->n_instances; i++)
@@ -204,6 +210,84 @@ static int resource_load_from_directory_recursive(
         return 0;
 }
 
+static int resource_strip_root(const Resource *rr, const char **path) {
+        assert(rr);
+        assert(path);
+        assert(*path);
+
+        if (!rr->root)
+                return 0;
+
+        const char *p = path_startswith(*path, rr->root);
+        if (!p)
+                return -EXDEV;
+
+        *path = *p ? p : ".";
+        return 0;
+}
+
+int resource_open_directory(const Resource *rr) {
+        assert(rr);
+
+        const char *path = rr->path;
+        int r = resource_strip_root(rr, &path);
+        if (r < 0)
+                return r;
+
+        return chase_and_openat(rr->root_fd, rr->root_fd, path, CHASE_MUST_BE_DIRECTORY|CHASE_TRIGGER_AUTOFS,
+                                O_DIRECTORY|O_CLOEXEC, /* ret_path= */ NULL);
+}
+
+int resource_open_parent(const Resource *rr, const char *path, bool mkdir_parents, char **ret_name) {
+        int r = resource_strip_root(rr, &path);
+        if (r < 0)
+                return r;
+
+        return chase_and_open_parent_at(rr->root_fd, rr->root_fd, path,
+                                        CHASE_NOFOLLOW|CHASE_TRIGGER_AUTOFS|(mkdir_parents ? CHASE_MKDIR_0755 : 0), ret_name);
+}
+
+int resource_rmdir_parents(const Resource *rr, const char *path) {
+        assert(rr);
+        assert(path);
+
+        /* Only prune empty directories strictly below the resource directory. */
+        _cleanup_free_ char *prefix = new(char, strlen(path) + 1);
+        if (!prefix)
+                return -ENOMEM;
+
+        PATH_FOREACH_PREFIX(prefix, path) {
+                if (isempty(path_startswith(prefix, rr->path)))
+                        break;
+
+                _cleanup_free_ char *name = NULL;
+                _cleanup_close_ int pfd = resource_open_parent(rr, prefix, /* mkdir_parents= */ false, &name);
+                if (pfd == -ENOENT)
+                        continue;
+                if (pfd < 0)
+                        return pfd;
+
+                if (unlinkat(pfd, name, AT_REMOVEDIR) < 0) {
+                        if (IN_SET(errno, ENOTEMPTY, EEXIST))
+                                break;
+                        if (errno != ENOENT)
+                                return -errno;
+                }
+        }
+        return 0;
+}
+
+int resource_open_instance(const Resource *rr, const char *path) {
+        int r = resource_strip_root(rr, &path);
+        if (r < 0)
+                return r;
+
+        bool directory = IN_SET(rr->type, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME);
+        return chase_and_openat(rr->root_fd, rr->root_fd, path,
+                                CHASE_NOFOLLOW|CHASE_TRIGGER_AUTOFS|(directory ? CHASE_MUST_BE_DIRECTORY : CHASE_MUST_BE_REGULAR),
+                                O_CLOEXEC|(directory ? O_DIRECTORY : O_RDONLY|O_NOCTTY), /* ret_path= */ NULL);
+}
+
 static int resource_load_from_directory(
                 Resource *rr,
                 mode_t m) {
@@ -213,15 +297,16 @@ static int resource_load_from_directory(
         assert(IN_SET(rr->type, RESOURCE_TAR, RESOURCE_REGULAR_FILE, RESOURCE_DIRECTORY, RESOURCE_SUBVOLUME));
         assert(IN_SET(m, S_IFREG, S_IFDIR));
 
-        d = opendir(rr->path);
-        if (!d) {
-                if (errno == ENOENT) {
-                        log_debug_errno(errno, "Directory %s does not exist, not loading any resources: %m", rr->path);
-                        return 0;
-                }
-
-                return log_error_errno(errno, "Failed to open directory '%s': %m", rr->path);
+        _cleanup_close_ int fd = resource_open_directory(rr);
+        if (fd == -ENOENT) {
+                log_debug_errno(fd, "Directory %s does not exist, not loading any resources: %m", rr->path);
+                return 0;
         }
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open directory '%s': %m", rr->path);
+        d = take_fdopendir(&fd);
+        if (!d)
+                return log_error_errno(errno, "Failed to enumerate directory '%s': %m", rr->path);
 
         return resource_load_from_directory_recursive(rr, d, NULL, NULL, m, false, false);
 }
@@ -234,13 +319,9 @@ static int resource_load_from_blockdev(Resource *rr) {
 
         assert(rr);
 
-        r = DLOPEN_FDISK(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_RECOMMENDED);
+        r = partition_open_table(rr, /* read_only= */ true, &c);
         if (r < 0)
                 return r;
-
-        r = fdisk_new_context_at(AT_FDCWD, rr->path, /* read_only= */ true, /* sector_size= */ UINT32_MAX, &c);
-        if (r < 0)
-                return log_error_errno(r, "Failed to create fdisk context from '%s': %m", rr->path);
 
         if (!sym_fdisk_is_labeltype(c, FDISK_DISKLABEL_GPT))
                 return log_error_errno(SYNTHETIC_ERRNO(EHWPOISON), "Disk %s has no GPT disk label, not suitable.", rr->path);
@@ -328,13 +409,20 @@ static int resource_load_from_blockdev(Resource *rr) {
         return 0;
 }
 
+bool resource_url_is_allowed(const Resource *rr, const char *url) {
+        assert(rr);
+        assert(url);
+
+        return !rr->root || http_url_is_valid(url);
+}
+
 static int download_manifest(
                 const char *url,
                 bool verify_signature,
                 char **ret_buffer,
                 size_t *ret_size) {
 
-        _cleanup_free_ char *buffer = NULL, *suffixed_url = NULL;
+        _cleanup_free_ char *buffer = NULL;
         _cleanup_close_pair_ int pfd[2] = EBADF_PAIR;
         _cleanup_fclose_ FILE *manifest = NULL;
         size_t size = 0;
@@ -344,17 +432,11 @@ static int download_manifest(
         assert(ret_buffer);
         assert(ret_size);
 
-        /* Download a SHA256SUMS file as manifest */
-
-        r = import_url_append_component(url, "SHA256SUMS", &suffixed_url);
-        if (r < 0)
-                return log_error_errno(r, "Failed to append SHA256SUMS to URL: %m");
-
         if (pipe2(pfd, O_CLOEXEC) < 0)
                 return log_error_errno(errno, "Failed to allocate pipe: %m");
 
         log_info("%s Acquiring manifest file %s%s", glyph(GLYPH_DOWNLOAD),
-                 suffixed_url, glyph(GLYPH_ELLIPSIS));
+                 url, glyph(GLYPH_ELLIPSIS));
 
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
         r = pidref_safe_fork_full(
@@ -373,7 +455,7 @@ static int download_manifest(
                         "raw",
                         "--direct",                        /* just download the specified URL, don't download anything else */
                         "--verify", verify_signature ? "signature" : "no", /* verify the manifest file */
-                        suffixed_url,
+                        url,
                         "-",                               /* write to stdout */
                         NULL
                 };
@@ -491,6 +573,14 @@ static int resource_load_from_web(
         assert(rr);
         POINTER_MAY_BE_NULL(web_cache);
 
+        _cleanup_free_ char *manifest_url = NULL;
+        r = import_url_append_component(rr->path, "SHA256SUMS", &manifest_url);
+        if (r < 0)
+                return log_error_errno(r, "Failed to append SHA256SUMS to URL: %m");
+        if (!resource_url_is_allowed(rr, manifest_url))
+                return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                       "Only HTTP(S) transfer URLs are allowed with --root= or --image=, refusing manifest '%s'.", manifest_url);
+
         ci = web_cache ? web_cache_get_item(*web_cache, rr->path, verify) : NULL;
         if (ci) {
                 log_debug("Manifest web cache hit for %s.", rr->path);
@@ -500,7 +590,7 @@ static int resource_load_from_web(
         } else {
                 log_debug("Manifest web cache miss for %s.", rr->path);
 
-                r = download_manifest(rr->path, verify, &buf, &manifest_size);
+                r = download_manifest(manifest_url, verify, &buf, &manifest_size);
                 if (r < 0)
                         return r;
 
@@ -578,6 +668,10 @@ static int resource_load_from_web(
                                 r = import_url_append_component(rr->path, fn, &path);
                                 if (r < 0)
                                         return log_error_errno(r, "Failed to build instance URL: %m");
+                                if (!resource_url_is_allowed(rr, path)) {
+                                        log_warning("Local URL '%s' for '%s' is not allowed with --root= or --image=, ignoring source.", path, fn);
+                                        goto next;
+                                }
 
                                 r = resource_add_instance(rr, path, &extracted_fields, &instance);
                                 if (r < 0)
@@ -600,6 +694,7 @@ static int resource_load_from_web(
                         }
                 }
 
+        next:
                 left -= (e - p) + 1;
                 p = e + 1;
 
@@ -740,17 +835,28 @@ static int get_sysext_overlay_block(const char *p, dev_t *ret) {
         return 1;
 }
 
-int resource_resolve_path(
-                Resource *rr,
-                const char *root,
-                const char *relative_to_directory,
-                const char *node) {
+static int resource_pin_image_device(Resource *rr, LoopDevice *loop) {
+        assert(rr);
+        assert(rr->pin_fd < 0);
+        assert(loop);
 
+        rr->pin_fd = fcntl(loop->fd, F_DUPFD_CLOEXEC, 3);
+        if (rr->pin_fd < 0)
+                return log_error_errno(errno, "Failed to pin image device '%s': %m", loop->node);
+        return free_and_strdup_warn(&rr->path, loop->node);
+}
+
+int resource_resolve_path(Resource *rr, Context *context) {
         _cleanup_free_ char *p = NULL;
         dev_t d;
         int r;
 
         assert(rr);
+        assert(context);
+
+        const char *root = arg_root;
+        rr->root = root;
+        rr->root_fd = context->root_fd;
 
         if (IN_SET(rr->path_relative_to, PATH_RELATIVE_TO_ESP, PATH_RELATIVE_TO_XBOOTLDR, PATH_RELATIVE_TO_BOOT) &&
             !IN_SET(rr->type, RESOURCE_REGULAR_FILE, RESOURCE_DIRECTORY))
@@ -770,13 +876,8 @@ int resource_resolve_path(
                         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP),
                                                "Automatic root path discovery only supported for partition resources.");
 
-                if (node) { /* If --image= is specified, directly use the loopback device */
-                        r = free_and_strdup_warn(&rr->path, node);
-                        if (r < 0)
-                                return r;
-
-                        return 0;
-                }
+                if (context->loop_device)
+                        return resource_pin_image_device(rr, context->loop_device);
 
                 if (root)
                         return log_error_errno(SYNTHETIC_ERRNO(EPERM),
@@ -804,7 +905,7 @@ int resource_resolve_path(
                 _cleanup_free_ char *resolved = NULL;
                 struct stat st;
 
-                r = chase(rr->path, root, CHASE_PREFIX_ROOT|CHASE_TRIGGER_AUTOFS, &resolved, &fd);
+                r = chaseat(rr->root_fd, rr->root_fd, rr->path, CHASE_TRIGGER_AUTOFS, &resolved, &fd);
                 if (r < 0)
                         return log_error_errno(r, "Failed to resolve '%s': %m", rr->path);
 
@@ -815,21 +916,25 @@ int resource_resolve_path(
                         return log_error_errno(SYNTHETIC_ERRNO(EPERM), "When using --root= or --image= access to device nodes is prohibited.");
 
                 if (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode)) {
-                        /* Not a directory, hence no need to find backing block device for the path */
-                        free_and_replace(rr->path, resolved);
-                        return 0;
+                        /* Keep using the inspected inode, not a name in the foreign tree. */
+                        if (root)
+                                rr->pin_fd = TAKE_FD(fd);
+
+                        char *absolute = path_join(empty_to_root(root), skip_leading_slash(resolved));
+                        if (!absolute)
+                                return log_oom();
+                        return free_and_replace(rr->path, absolute);
                 }
 
                 if (!S_ISDIR(st.st_mode))
                         return log_error_errno(SYNTHETIC_ERRNO(ENOTDIR), "Target path '%s' does not refer to regular file, directory or block device, refusing.",  rr->path);
 
-                if (node) { /* If --image= is specified all file systems are backed by the same loopback device, hence shortcut things. */
-                        r = free_and_strdup_warn(&rr->path, node);
-                        if (r < 0)
-                                return r;
+                if (context->loop_device)
+                        return resource_pin_image_device(rr, context->loop_device);
 
-                        return 0;
-                }
+                if (root)
+                        return log_error_errno(SYNTHETIC_ERRNO(EPERM),
+                                               "Cannot use the backing device of a directory as a partition resource with --root=.");
 
                 real_fd = fd_reopen(fd, O_RDONLY|O_CLOEXEC|O_DIRECTORY);
                 if (real_fd < 0)
@@ -841,12 +946,19 @@ int resource_resolve_path(
 
         } else if (RESOURCE_IS_FILESYSTEM(rr->type)) {
                 _cleanup_free_ char *resolved = NULL, *relative_to = NULL;
-                ChaseFlags chase_flags = CHASE_NONEXISTENT | CHASE_PREFIX_ROOT | CHASE_TRIGGER_AUTOFS;
+                _cleanup_close_ int boot_fd = -EBADF;
+                ChaseFlags chase_flags = CHASE_NONEXISTENT|CHASE_TRIGGER_AUTOFS;
 
                 if (rr->path_relative_to == PATH_RELATIVE_TO_EXPLICIT) {
-                        assert(relative_to_directory);
+                        assert(arg_transfer_source);
 
-                        relative_to = strdup(relative_to_directory);
+                        rr->pin_fd = xopenat(AT_FDCWD, arg_transfer_source, O_PATH|O_DIRECTORY|O_CLOEXEC);
+                        if (rr->pin_fd < 0)
+                                return log_error_errno(rr->pin_fd, "Failed to open explicit transfer source '%s': %m", arg_transfer_source);
+                        rr->root_fd = rr->pin_fd;
+                        rr->root = arg_transfer_source;
+
+                        relative_to = strdup(arg_transfer_source);
                         if (!relative_to)
                                 return log_oom();
                 } else if (rr->path_relative_to == PATH_RELATIVE_TO_ROOT) {
@@ -856,9 +968,9 @@ int resource_resolve_path(
                 } else { /* boot, esp, or xbootldr */
                         r = 0;
                         if (IN_SET(rr->path_relative_to, PATH_RELATIVE_TO_BOOT, PATH_RELATIVE_TO_XBOOTLDR))
-                                r = find_xbootldr_and_warn(root, /* path= */ NULL, /* unprivileged_mode= */ -1, &relative_to, /* ret_fd= */ NULL);
+                                r = find_xbootldr_and_warn(root, /* path= */ NULL, /* unprivileged_mode= */ -1, &relative_to, &boot_fd);
                         if (r == -ENOKEY || rr->path_relative_to == PATH_RELATIVE_TO_ESP)
-                                r = find_esp_and_warn(root, /* path= */ NULL, /* unprivileged_mode= */ -1, &relative_to, /* ret_fd= */ NULL);
+                                r = find_esp_and_warn(root, /* path= */ NULL, /* unprivileged_mode= */ -1, &relative_to, &boot_fd);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to resolve $BOOT: %m");
                         log_debug("Resolved $BOOT to '%s'", relative_to);
@@ -867,12 +979,15 @@ int resource_resolve_path(
                         chase_flags |= CHASE_PROHIBIT_SYMLINKS;
                 }
 
-                r = chase(rr->path, relative_to, chase_flags, &resolved, NULL);
+                int base_fd = boot_fd >= 0 ? boot_fd : rr->root_fd;
+                r = chaseat(base_fd, base_fd, rr->path, chase_flags, &resolved, /* ret_fd= */ NULL);
                 if (r < 0)
                         return log_error_errno(r, "Failed to resolve '%s' (relative to '%s'): %m", rr->path, relative_to);
 
-                free_and_replace(rr->path, resolved);
-                return 0;
+                char *absolute = path_join(relative_to, path_equal(resolved, ".") ? NULL : skip_leading_slash(resolved));
+                if (!absolute)
+                        return log_oom();
+                return free_and_replace(rr->path, absolute);
         } else
                 return 0; /* Otherwise assume there's nothing to resolve */
 

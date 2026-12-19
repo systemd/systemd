@@ -6,11 +6,11 @@
 #include "sd-event.h"
 
 #include "dns-packet.h"
-#include "errno-util.h"
 #include "fd-util.h"
 #include "hashmap.h"
 #include "log.h"
 #include "resolved-dns-scope.h"
+#include "resolved-dns-stream.h"
 #include "resolved-dns-transaction.h"
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
@@ -117,9 +117,17 @@ static int on_llmnr_packet(sd_event_source *s, int fd, uint32_t revents, void *u
 
                 dns_scope_check_conflicts(scope, p);
 
+                /* The transaction table is shared between all protocols and scopes, and is keyed by the
+                 * packet ID only. Hence make sure the transaction we found actually belongs to the LLMNR
+                 * scope this packet was received on, and isn't, for example, a classic DNS transaction. */
                 t = hashmap_get(m->dns_transactions, UINT_TO_PTR(DNS_PACKET_ID(p)));
-                if (t)
-                        dns_transaction_process_reply(t, p, false);
+                if (t) {
+                        if (t->scope != scope)
+                                log_debug("Got LLMNR UDP reply packet for transaction %u of a different scope, ignoring.",
+                                          DNS_PACKET_ID(p));
+                        else
+                                dns_transaction_process_reply(t, p, /* encrypted= */ false);
+                }
 
         } else if (dns_packet_validate_query(p) > 0)  {
                 log_debug("Got LLMNR UDP query packet for id %u", DNS_PACKET_ID(p));
@@ -317,26 +325,15 @@ static int on_llmnr_stream_packet(DnsStream *s, DnsPacket *p) {
 }
 
 static int on_llmnr_stream(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
-        DnsStream *stream;
-        Manager *m = userdata;
-        int cfd, r;
-
-        cfd = accept4(fd, NULL, NULL, SOCK_NONBLOCK|SOCK_CLOEXEC);
-        if (cfd < 0) {
-                if (ERRNO_IS_ACCEPT_AGAIN(errno))
-                        return 0;
-
-                return -errno;
-        }
+        Manager *m = ASSERT_PTR(userdata);
 
         /* We don't configure a "complete" handler here, we rely on the default handler, thus freeing it */
-        r = dns_stream_new(m, &stream, DNS_STREAM_LLMNR_RECV, DNS_PROTOCOL_LLMNR, cfd, NULL,
-                           on_llmnr_stream_packet, NULL, DNS_STREAM_DEFAULT_TIMEOUT_USEC);
-        if (r < 0) {
-                safe_close(cfd);
-                return r;
-        }
-
+        dns_stream_accept_batch(
+                        m, fd, DNS_STREAM_LLMNR_RECV,
+                        /* stub_listener_extra= */ NULL,
+                        on_llmnr_stream_packet,
+                        /* complete= */ NULL,
+                        DNS_STREAM_DEFAULT_TIMEOUT_USEC);
         return 0;
 }
 
@@ -365,6 +362,8 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
                 .in.sin_port = htobe16(LLMNR_PORT),
         };
         _cleanup_close_ int s = -EBADF;
+        /* Declared after s, so that it is freed before s is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         int r;
 
         assert(m);
@@ -416,12 +415,17 @@ int manager_llmnr_ipv4_tcp_fd(Manager *m) {
         if (r < 0)
                 return log_error_errno(errno, "LLMNR-IPv4(TCP): Failed to listen the stream: %m");
 
-        r = sd_event_add_io(m->event, &m->llmnr_ipv4_tcp_event_source, s, EPOLLIN, on_llmnr_stream, m);
+        r = sd_event_add_io(m->event, &source, s, EPOLLIN, on_llmnr_stream, m);
         if (r < 0)
                 return log_error_errno(r, "LLMNR-IPv4(TCP): Failed to create event source: %m");
 
-        (void) sd_event_source_set_description(m->llmnr_ipv4_tcp_event_source, "llmnr-ipv4-tcp");
+        r = dns_stream_listener_set_ratelimit(source);
+        if (r < 0)
+                return log_error_errno(r, "LLMNR-IPv4(TCP): Failed to set rate limit on event source: %m");
 
+        (void) sd_event_source_set_description(source, "llmnr-ipv4-tcp");
+
+        m->llmnr_ipv4_tcp_event_source = TAKE_PTR(source);
         return m->llmnr_ipv4_tcp_fd = TAKE_FD(s);
 }
 
@@ -431,6 +435,8 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
                 .in6.sin6_port = htobe16(LLMNR_PORT),
         };
         _cleanup_close_ int s = -EBADF;
+        /* Declared after s, so that it is freed before s is closed */
+        _cleanup_(sd_event_source_disable_unrefp) sd_event_source *source = NULL;
         int r;
 
         assert(m);
@@ -481,11 +487,16 @@ int manager_llmnr_ipv6_tcp_fd(Manager *m) {
         if (r < 0)
                 return log_error_errno(errno, "LLMNR-IPv6(TCP): Failed to listen the stream: %m");
 
-        r = sd_event_add_io(m->event, &m->llmnr_ipv6_tcp_event_source, s, EPOLLIN, on_llmnr_stream, m);
+        r = sd_event_add_io(m->event, &source, s, EPOLLIN, on_llmnr_stream, m);
         if (r < 0)
                 return log_error_errno(r, "LLMNR-IPv6(TCP): Failed to create event source: %m");
 
-        (void) sd_event_source_set_description(m->llmnr_ipv6_tcp_event_source, "llmnr-ipv6-tcp");
+        r = dns_stream_listener_set_ratelimit(source);
+        if (r < 0)
+                return log_error_errno(r, "LLMNR-IPv6(TCP): Failed to set rate limit on event source: %m");
 
+        (void) sd_event_source_set_description(source, "llmnr-ipv6-tcp");
+
+        m->llmnr_ipv6_tcp_event_source = TAKE_PTR(source);
         return m->llmnr_ipv6_tcp_fd = TAKE_FD(s);
 }

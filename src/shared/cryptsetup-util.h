@@ -36,6 +36,7 @@ extern DLSYM_PROTOTYPE(crypt_get_data_offset);
 extern DLSYM_PROTOTYPE(crypt_get_device_name);
 extern DLSYM_PROTOTYPE(crypt_get_dir);
 extern DLSYM_PROTOTYPE(crypt_get_pbkdf_type_params);
+extern DLSYM_PROTOTYPE(crypt_get_sector_size);
 extern DLSYM_PROTOTYPE(crypt_get_type);
 extern DLSYM_PROTOTYPE(crypt_get_uuid);
 extern DLSYM_PROTOTYPE(crypt_get_verity_info);
@@ -111,7 +112,10 @@ int cryptsetup_get_volume_key_id(struct crypt_device *cd, const char *volume_nam
 #define DLOPEN_CRYPTSETUP(log_level, priority) dlopen_cryptsetup(log_level)
 #endif
 
-int dlopen_cryptsetup(int log_level);
+int dlopen_cryptsetup_full(int log_level, bool set_logging);
+static inline int dlopen_cryptsetup(int log_level) {
+        return dlopen_cryptsetup_full(log_level, /* set_logging= */ true);
+}
 
 int cryptsetup_get_keyslot_from_token(sd_json_variant *v);
 

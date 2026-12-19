@@ -3,10 +3,15 @@
 #include <stdlib.h>
 
 #include "alloc-util.h"
+#include "env-util.h"
+#include "fileio.h"
 #include "localed-util.h"
 #include "log.h"
+#include "path-util.h"
+#include "rm-rf.h"
 #include "string-util.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 TEST(find_language_fallback) {
         _cleanup_free_ char *ans = NULL, *ans2 = NULL;
@@ -116,7 +121,37 @@ TEST(vconsole_convert_to_x11) {
         ASSERT_OK(free_and_strdup(&vc.keymap, "us"));
         ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
         ASSERT_STREQ(xc.layout, "us");
+        ASSERT_STREQ(xc.model, "pc105");
         ASSERT_NULL(xc.variant);
+        x11_context_clear(&xc);
+
+        log_info("/* test Czech mappings (cz, cz-qwerty, cz-us-qwertz, cz-lat2) */");
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.model, "pc105");
+        ASSERT_NULL(xc.variant);
+        x11_context_clear(&xc);
+
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-qwerty"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.model, "pc105");
+        ASSERT_STREQ(xc.variant, "qwerty");
+        x11_context_clear(&xc);
+
+        /* The legacy keymaps map to the plain "cz" layout too, with the variant that matches their
+         * physical layout. */
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-us-qwertz"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_NULL(xc.variant);
+        x11_context_clear(&xc);
+
+        ASSERT_OK(free_and_strdup(&vc.keymap, "cz-lat2"));
+        ASSERT_OK(vconsole_convert_to_x11(&vc, x11_context_verify, &xc));
+        ASSERT_STREQ(xc.layout, "cz");
+        ASSERT_STREQ(xc.variant, "qwerty");
         x11_context_clear(&xc);
 
         /* "gh" has no mapping in kbd-model-map and kbd provides a converted keymap for this layout. */
@@ -145,9 +180,51 @@ TEST(vconsole_convert_to_x11) {
         x11_context_clear(&xc);
 }
 
+/* https://bugzilla.redhat.com/show_bug.cgi?id=2538553 */
+/* 'us-acentos' used to incorrectly win over 'us' in a multi-layout pc105 xmodel case. This prevents
+ * regressions. */
+static void test_x11_convert_to_vconsole_us_pc105(void) {
+        _cleanup_(rm_rf_physical_and_freep) char *keymap_dir = NULL;
+        _cleanup_free_ char *saved_keymap_dirs = NULL;
+
+        /* An installed xkb/us.map could mask a regression in the legacy mapping. */
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-localed-util.XXXXXX", &keymap_dir));
+        ASSERT_OK(strdup_to(&saved_keymap_dirs, getenv("SYSTEMD_KEYMAP_DIRECTORIES")));
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_KEYMAP_DIRECTORIES", keymap_dir, /* overwrite= */ true));
+
+        /* Plain US must stay plain, even with a second layout. Explicit intl must still work. */
+        static const struct {
+                const char *layout;
+                const char *variant;
+                const char *keymap;
+        } cases[] = {
+                { "us,fr", NULL,   "us"         },
+                { "us",    NULL,   "us"         },
+                { "us",    "intl", "us-acentos" },
+        };
+
+        FOREACH_ELEMENT(test, cases) {
+                _cleanup_(vc_context_clear) VCContext vc = {};
+
+                ASSERT_OK(x11_convert_to_vconsole(
+                                &(X11Context) {
+                                        .layout = (char*) test->layout,
+                                        .model = (char*) "pc105",
+                                        .variant = (char*) test->variant,
+                                },
+                                &vc));
+                ASSERT_STREQ(vc.keymap, test->keymap);
+        }
+
+        /* Leave the keymap search path unchanged for other tests. */
+        ASSERT_OK(set_unset_env("SYSTEMD_KEYMAP_DIRECTORIES", saved_keymap_dirs, /* overwrite= */ true));
+}
+
 TEST(x11_convert_to_vconsole) {
         _cleanup_(x11_context_clear) X11Context xc = {};
         _cleanup_(vc_context_clear) VCContext vc = {};
+
+        test_x11_convert_to_vconsole_us_pc105();
 
         log_info("/* test empty layout (:) */");
         ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
@@ -157,6 +234,51 @@ TEST(x11_convert_to_vconsole) {
         ASSERT_OK(free_and_strdup(&xc.layout, ",us"));
         ASSERT_ERROR(x11_convert_to_vconsole(&xc, &vc), EINVAL);
         ASSERT_TRUE(vc_context_isempty(&vc));
+
+        /* https://bugzilla.redhat.com/show_bug.cgi?id=2538553 */
+        /* The Czech keymaps are not dual "cz,us" layouts, and cz and cz-qwerty come before the legacy
+         * cz-us-qwertz and cz-lat2 keymaps. These tests give the same result with and without the
+         * converted keymaps installed. */
+        log_info("/* test Czech with variant (cz:qwerty) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "cz"));
+        ASSERT_OK(free_and_strdup(&xc.variant, "qwerty"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        vc_context_clear(&vc);
+
+        log_info("/* test Czech without variant (cz:) */");
+        ASSERT_OK(free_and_strdup(&xc.variant, NULL));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz");
+        vc_context_clear(&vc);
+
+        /* With "us" as the primary layout, the console must not get a Czech keymap. */
+        log_info("/* test Czech as the second layout (us,cz:) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "us,cz"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "us");
+        vc_context_clear(&vc);
+
+        log_info("/* test Czech as the first layout (cz,us:) */");
+        ASSERT_OK(free_and_strdup(&xc.layout, "cz,us"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        ASSERT_STREQ(vc.keymap, "cz");
+        vc_context_clear(&vc);
+
+        /* Ideally this would always give cz-qwerty. But no entry in kbd-model-map matches "cz,us", and
+         * find_legacy_keymap() compares the full variant string "qwerty," with the variants of the
+         * entries that match just the first layout. Hence cz and cz-qwerty get the same score, and cz
+         * wins because it is listed first. We only get cz-qwerty if the converted keymap is installed,
+         * because then the first layout and the first variant are looked up directly. */
+        log_info("/* test Czech as the first layout, with variant (cz,us:qwerty,) */");
+        ASSERT_OK(free_and_strdup(&xc.variant, "qwerty,"));
+        ASSERT_OK(x11_convert_to_vconsole(&xc, &vc));
+        if (streq_ptr(vc.keymap, "cz"))
+                log_info("Got cz instead of cz-qwerty: keymaps are not installed");
+        else
+                ASSERT_STREQ(vc.keymap, "cz-qwerty");
+        vc_context_clear(&vc);
+        ASSERT_OK(free_and_strdup(&xc.variant, NULL));
 
         log_info("/* test without variant, new mapping (es:) */");
         ASSERT_OK(free_and_strdup(&xc.layout, "es"));
@@ -256,6 +378,156 @@ TEST(x11_context_normalize) {
         x11_context_normalize(&xc);
         ASSERT_NULL(xc.layout);
         ASSERT_TRUE(x11_context_isempty(&xc));
+}
+
+TEST(locale_utf8_codeset_end) {
+        /* Returns the position just after the codeset, i.e. the rest of the string. */
+        ASSERT_STREQ(locale_utf8_codeset_end(".UTF-8"), "");
+        ASSERT_STREQ(locale_utf8_codeset_end(".utf8"), "");
+        ASSERT_STREQ(locale_utf8_codeset_end(".UTF-8@valencia"), "@valencia");
+        ASSERT_STREQ(locale_utf8_codeset_end(".utf8@valencia"), "@valencia");
+
+        /* Non-UTF-8 codesets, of any length and in any case. */
+        ASSERT_NULL(locale_utf8_codeset_end(".ISO-8859-1"));
+        ASSERT_NULL(locale_utf8_codeset_end(".eucKR"));
+        ASSERT_NULL(locale_utf8_codeset_end(".UTF-16"));
+
+        /* The codeset must end at the modifier or at the end of the string. */
+        ASSERT_NULL(locale_utf8_codeset_end(".UTF-8foo"));
+}
+
+TEST(locale_strip_utf8_codeset) {
+        _cleanup_free_ char *s = NULL;
+
+        /* Names without codeset are copied as-is. */
+        ASSERT_OK(locale_strip_utf8_codeset("sr_RS", &s));
+        ASSERT_STREQ(s, "sr_RS");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("ca_ES@valencia", &s));
+        ASSERT_STREQ(s, "ca_ES@valencia");
+        s = mfree(s);
+
+        /* The UTF-8 codeset is stripped in both of its spellings. */
+        ASSERT_OK(locale_strip_utf8_codeset("sr_RS.UTF-8", &s));
+        ASSERT_STREQ(s, "sr_RS");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("sr_RS.utf8", &s));
+        ASSERT_STREQ(s, "sr_RS");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("C.UTF-8", &s));
+        ASSERT_STREQ(s, "C");
+        s = mfree(s);
+
+        /* The codeset is stripped from before the modifier. */
+        ASSERT_OK(locale_strip_utf8_codeset("ca_ES.UTF-8@valencia", &s));
+        ASSERT_STREQ(s, "ca_ES@valencia");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("ca_ES.utf8@valencia", &s));
+        ASSERT_STREQ(s, "ca_ES@valencia");
+        s = mfree(s);
+
+        /* A '.' after the modifier belongs to the modifier, not the codeset. */
+        ASSERT_OK(locale_strip_utf8_codeset("sr_RS@latin.UTF-8", &s));
+        ASSERT_STREQ(s, "sr_RS@latin.UTF-8");
+        s = mfree(s);
+
+        /* Non-UTF-8 codesets are kept, also when of the same length as ".UTF-8". */
+        ASSERT_OK(locale_strip_utf8_codeset("ko_KR.eucKR", &s));
+        ASSERT_STREQ(s, "ko_KR.eucKR");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("de_DE.ISO-8859-1", &s));
+        ASSERT_STREQ(s, "de_DE.ISO-8859-1");
+        s = mfree(s);
+
+        ASSERT_OK(locale_strip_utf8_codeset("de_DE.ISO-8859-15@euro", &s));
+        ASSERT_STREQ(s, "de_DE.ISO-8859-15@euro");
+}
+
+TEST(locale_gen_locale_supported) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmp = NULL;
+        _cleanup_free_ char *supported = NULL, *missing = NULL, *entry = NULL;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-localed-util.XXXXXX", &tmp));
+
+        supported = path_join(tmp, "SUPPORTED");
+        ASSERT_NOT_NULL(supported);
+
+        missing = path_join(tmp, "nonexistent");
+        ASSERT_NOT_NULL(missing);
+
+        ASSERT_OK(write_string_file(supported,
+                        "en_US.UTF-8 UTF-8\n"
+                        "de_DE ISO-8859-1\n"
+                        "sr_RS UTF-8\n"
+                        "ca_ES@valencia UTF-8\n"
+                        "\n"
+                        "# comment\n",
+                        WRITE_STRING_FILE_CREATE));
+
+        /* Exact match, with the codeset in the listed name. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("en_US.UTF-8", supported, &entry));
+        ASSERT_STREQ(entry, "en_US.UTF-8 UTF-8");
+        entry = mfree(entry);
+
+        /* The codeset spelling does not matter, as localedef normalizes it. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("en_US.utf8", supported, &entry));
+        ASSERT_STREQ(entry, "en_US.UTF-8 UTF-8");
+        entry = mfree(entry);
+
+        /* Locale listed without the codeset, but requested with it. See issue #44823. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("sr_RS.UTF-8", supported, &entry));
+        ASSERT_STREQ(entry, "sr_RS UTF-8");
+        entry = mfree(entry);
+
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("sr_RS.utf8", supported, &entry));
+        ASSERT_STREQ(entry, "sr_RS UTF-8");
+        entry = mfree(entry);
+
+        /* Same, with a modifier. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("ca_ES.UTF-8@valencia", supported, &entry));
+        ASSERT_STREQ(entry, "ca_ES@valencia UTF-8");
+        entry = mfree(entry);
+
+        /* The modifier must not be dropped when the codeset is stripped. */
+        ASSERT_OK_ZERO(locale_gen_locale_supported("ca_ES.UTF-8", supported, &entry));
+        ASSERT_NULL(entry);
+        ASSERT_OK_ZERO(locale_gen_locale_supported("sr_RS.UTF-8@latin", supported, &entry));
+        ASSERT_NULL(entry);
+
+        /* Locale listed without the codeset, and requested without it, too. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("sr_RS", supported, &entry));
+        ASSERT_STREQ(entry, "sr_RS UTF-8");
+        entry = mfree(entry);
+
+        /* A locale listed with the codeset must also be requested with it, as localedef
+         * does not install it under the name without the codeset. */
+        ASSERT_OK_ZERO(locale_gen_locale_supported("en_US", supported, &entry));
+        ASSERT_NULL(entry);
+
+        /* Locale names are compared case-insensitively. */
+        ASSERT_OK_POSITIVE(locale_gen_locale_supported("SR_RS.UTF-8", supported, &entry));
+        ASSERT_STREQ(entry, "sr_RS UTF-8");
+        entry = mfree(entry);
+
+        /* Locales only listed with a non-UTF-8 codeset are not supported. */
+        ASSERT_OK_ZERO(locale_gen_locale_supported("de_DE", supported, &entry));
+        ASSERT_NULL(entry);
+        ASSERT_OK_ZERO(locale_gen_locale_supported("de_DE.UTF-8", supported, &entry));
+        ASSERT_NULL(entry);
+
+        /* Unknown locales are not supported. */
+        ASSERT_OK_ZERO(locale_gen_locale_supported("xx_XX.UTF-8", supported, &entry));
+
+        /* Locale templates without country code are never supported. */
+        ASSERT_ERROR(locale_gen_locale_supported("en", supported, &entry), EINVAL);
+
+        /* A missing SUPPORTED file cannot be used to check the locale. */
+        ASSERT_ERROR(locale_gen_locale_supported("sr_RS.UTF-8", missing, &entry), EOPNOTSUPP);
 }
 
 static int intro(void) {

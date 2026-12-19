@@ -71,6 +71,7 @@ struct CoredumpContext {
         int input_fd;
         int mount_tree_fd;
         struct iovec_wrapper iovw;
+        int credentials_safe; /* tristate, determined locally by coredump_context_check_credentials() */
 };
 
 #define COREDUMP_CONTEXT_NULL                   \
@@ -81,6 +82,7 @@ struct CoredumpContext {
                 .tidref = PIDREF_NULL,          \
                 .mount_tree_fd = -EBADF,        \
                 .input_fd = -EBADF,             \
+                .credentials_safe = -1,         \
         }
 
 void coredump_context_done(CoredumpContext *context);
@@ -89,3 +91,4 @@ bool coredump_context_is_journald(CoredumpContext *context);
 int coredump_context_build_iovw(CoredumpContext *context);
 int coredump_context_parse_iovw(CoredumpContext *context);
 int coredump_context_parse_from_argv(CoredumpContext *context, int argc, char **argv);
+bool coredump_context_check_credentials(CoredumpContext *context);

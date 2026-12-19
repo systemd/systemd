@@ -13,6 +13,7 @@
 #include "fd-util.h"
 #include "format-util.h"
 #include "fs-util.h"
+#include "fstab-util.h"
 #include "log.h"
 #include "mkdir.h"
 #include "mount-util.h"
@@ -410,6 +411,7 @@ int inaccessible_mount_parse(CustomMount **l, size_t *n, const char *s) {
 int tmpfs_patch_options(
                 const char *options,
                 uid_t uid_shift,
+                uid_t uid_range,
                 const char *selinux_apifs_context,
                 char **ret) {
 
@@ -423,9 +425,60 @@ int tmpfs_patch_options(
                         return -ENOMEM;
         }
 
-        if (uid_shift != UID_INVALID)
-                if (strextendf_with_separator(&buf, ",", "uid=" UID_FMT ",gid=" UID_FMT, uid_shift, uid_shift) < 0)
+        if (uid_shift != UID_INVALID) {
+                uid_t uid = uid_shift;
+                gid_t gid = uid_shift;
+
+                if (options) {
+                        int r;
+                        _cleanup_free_ char *uid_value_str = NULL;
+
+                        r = fstab_filter_options(options, "uid\0", /* ret_namefound= */ NULL, &uid_value_str, /* ret_values= */ NULL, /* ret_filtered= */ NULL);
+                        if (r < 0)
+                                return r;
+                        if (r > 0 && uid_value_str) {
+                                if (uid_range == UID_INVALID)
+                                        return -EINVAL;
+
+                                uid_t options_uid;
+
+                                r = parse_uid(uid_value_str, &options_uid);
+                                if (r < 0)
+                                        return r;
+                                if (options_uid > UINT32_MAX - uid)
+                                        return -ERANGE;
+                                if (options_uid >= uid_range)
+                                        return -EINVAL;
+
+                                uid += options_uid;
+                        }
+
+                        _cleanup_free_ char *gid_value_str = NULL;
+
+                        r = fstab_filter_options(options, "gid\0", /* ret_namefound= */ NULL, &gid_value_str, /* ret_values= */ NULL, /* ret_filtered= */ NULL);
+                        if (r < 0)
+                                return r;
+                        if (r > 0 && gid_value_str) {
+                                if (uid_range == UID_INVALID)
+                                        return -EINVAL;
+
+                                gid_t options_gid;
+
+                                r = parse_gid(gid_value_str, &options_gid);
+                                if (r < 0)
+                                        return r;
+                                if (options_gid > UINT32_MAX - gid)
+                                        return -ERANGE;
+                                if (options_gid >= uid_range)
+                                        return -EINVAL;
+
+                                gid += options_gid;
+                        }
+                }
+
+                if (strextendf_with_separator(&buf, ",", "uid=" UID_FMT ",gid=" GID_FMT, uid, gid) < 0)
                         return -ENOMEM;
+        }
 
 #if HAVE_SELINUX
         if (selinux_apifs_context)
@@ -707,9 +760,11 @@ int mount_all(const char *dest,
 
                 o = m->options;
                 if (streq_ptr(m->type, "tmpfs")) {
-                        r = tmpfs_patch_options(o, in_userns ? 0 : uid_shift, selinux_apifs_context, &options);
-                        if (r < 0)
+                        r = tmpfs_patch_options(o, in_userns ? 0 : uid_shift, UID_INVALID, selinux_apifs_context, &options);
+                        if (r == -ENOMEM)
                                 return log_oom();
+                        if (r < 0)
+                                return log_error_errno(r, "Failed to patch options of tmpfs %s: %m", where);
                         if (r > 0)
                                 o = options;
                 }
@@ -917,7 +972,7 @@ static int mount_bind(const char *dest, CustomMount *m, uid_t uid_shift, uid_t u
         return 0;
 }
 
-static int mount_tmpfs(const char *dest, CustomMount *m, uid_t uid_shift, const char *selinux_apifs_context) {
+static int mount_tmpfs(const char *dest, CustomMount *m, uid_t uid_shift, uid_t uid_range, const char *selinux_apifs_context) {
         const char *options;
         _cleanup_free_ char *buf = NULL, *where = NULL;
         int r;
@@ -934,9 +989,12 @@ static int mount_tmpfs(const char *dest, CustomMount *m, uid_t uid_shift, const 
                         return log_error_errno(r, "Creating mount point for tmpfs %s failed: %m", where);
         }
 
-        r = tmpfs_patch_options(m->options, uid_shift == 0 ? UID_INVALID : uid_shift, selinux_apifs_context, &buf);
-        if (r < 0)
+        r = tmpfs_patch_options(m->options, uid_shift == 0 ? UID_INVALID : uid_shift, uid_range, selinux_apifs_context, &buf);
+        if (r == -ENOMEM)
                 return log_oom();
+        if (r < 0)
+                return log_error_errno(r, "Failed to patch options of tmpfs %s: %m", where);
+
         options = r > 0 ? buf : m->options;
 
         return mount_nofollow_verbose(LOG_ERR, "tmpfs", where, "tmpfs", MS_NODEV|MS_STRICTATIME, options);
@@ -1077,7 +1135,7 @@ int mount_custom(
                         break;
 
                 case CUSTOM_MOUNT_TMPFS:
-                        r = mount_tmpfs(dest, m, uid_shift, selinux_apifs_context);
+                        r = mount_tmpfs(dest, m, uid_shift, uid_range, selinux_apifs_context);
                         break;
 
                 case CUSTOM_MOUNT_OVERLAY:
@@ -1143,9 +1201,11 @@ static int setup_volatile_state_after_remount_idmap(const char *directory, uid_t
                 return log_error_errno(errno, "Failed to create %s: %m", directory);
 
         const char *options = "mode=0755" TMPFS_LIMITS_VOLATILE_STATE;
-        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, selinux_apifs_context, &buf);
-        if (r < 0)
+        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, UID_INVALID, selinux_apifs_context, &buf);
+        if (r == -ENOMEM)
                 return log_oom();
+        if (r < 0)
+                return log_error_errno(r, "Failed to patch options of tmpfs %s: %m", p);
         if (r > 0)
                 options = buf;
 
@@ -1187,7 +1247,7 @@ static int setup_volatile_yes(const char *directory, uid_t uid_shift, const char
                 return log_error_errno(r, "Failed to create temporary directory: %m");
 
         const char *options = "mode=0755" TMPFS_LIMITS_ROOTFS;
-        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, selinux_apifs_context, &buf);
+        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, UID_INVALID, selinux_apifs_context, &buf);
         if (r < 0)
                 goto fail;
         if (r > 0)
@@ -1263,7 +1323,7 @@ static int setup_volatile_overlay(const char *directory, uid_t uid_shift, const 
                 return log_error_errno(r, "Failed to create temporary directory: %m");
 
         options = "mode=0755" TMPFS_LIMITS_ROOTFS;
-        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, selinux_apifs_context, &buf);
+        r = tmpfs_patch_options(options, uid_shift == 0 ? UID_INVALID : uid_shift, UID_INVALID, selinux_apifs_context, &buf);
         if (r < 0)
                 goto finish;
         if (r > 0)
@@ -1383,9 +1443,8 @@ int pivot_root_parse(char **pivot_root_new, char **pivot_root_old, const char *s
 }
 
 int setup_pivot_root(const char *directory, const char *pivot_root_new, const char *pivot_root_old) {
-        _cleanup_free_ char *directory_pivot_root_new = NULL;
-        _cleanup_free_ char *pivot_tmp_pivot_root_old = NULL;
-        _cleanup_(rmdir_and_freep) char *pivot_tmp = NULL;
+        _cleanup_(umount_and_rmdir_and_freep) char *pivot_tmp = NULL;
+        _cleanup_close_ int new_fd = -EBADF, tree_fd = -EBADF;
         int r;
 
         assert(directory);
@@ -1411,46 +1470,62 @@ int setup_pivot_root(const char *directory, const char *pivot_root_new, const ch
          *  - directory = /tmp/nspawn-root-123456
          *  - pivot_root_new = /ostree/deploy/os/deploy/123abc
          *  - pivot_root_old = /sysroot
-         *  - directory_pivot_root_new =
-         *       /tmp/nspawn-root-123456/ostree/deploy/os/deploy/123abc
          *  - pivot_tmp = /tmp/nspawn-pivot-123456
-         *  - pivot_tmp_pivot_root_old = /tmp/nspawn-pivot-123456/sysroot
+         *
+         * Both pivot_root_new and pivot_root_old are resolved within the container tree (the former
+         * relative to directory, the latter relative to the new root), so that symlinks in the image
+         * cannot redirect them to anywhere outside of it.
          *
          * Requires all file systems at directory and below to be mounted
          * MS_PRIVATE or MS_SLAVE so they can be moved.
          */
-        directory_pivot_root_new = path_join(directory, pivot_root_new);
-        if (!directory_pivot_root_new)
-                return log_oom();
 
-        /* Remount directory_pivot_root_new to make it movable. */
-        r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, directory_pivot_root_new, NULL, MS_BIND, NULL);
+        r = chase(pivot_root_new, directory, CHASE_PREFIX_ROOT|CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &new_fd);
         if (r < 0)
-                return r;
+                return log_error_errno(r, "Failed to resolve '%s' below '%s': %m", pivot_root_new, directory);
+
+        /* Clone the new root into a detached mount, so that we can move it around. */
+        tree_fd = open_tree(new_fd, "", OPEN_TREE_CLONE|OPEN_TREE_CLOEXEC|AT_EMPTY_PATH);
+        if (tree_fd < 0)
+                return log_error_errno(errno, "Failed to clone '%s' below '%s': %m", pivot_root_new, directory);
+
+        new_fd = safe_close(new_fd);
 
         if (pivot_root_old) {
+                _cleanup_close_ int old_fd = -EBADF;
+
+                /* Resolve the old root within the detached clone before attaching it anywhere, so that
+                 * nothing is left mounted if this fails. */
+                r = chaseat(tree_fd, tree_fd, pivot_root_old, CHASE_MUST_BE_DIRECTORY, /* ret_path= */ NULL, &old_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to resolve '%s' below '%s': %m", pivot_root_old, pivot_root_new);
+
+                r = fd_inode_same(old_fd, tree_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to compare '%s' with '%s': %m", pivot_root_old, pivot_root_new);
+                if (r > 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                               "Old root directory '%s' resolves to the new root directory '%s', refusing.",
+                                               pivot_root_old, pivot_root_new);
+
                 r = mkdtemp_malloc("/tmp/nspawn-pivot-XXXXXX", &pivot_tmp);
                 if (r < 0)
                         return log_error_errno(r, "Failed to create temporary directory: %m");
 
-                pivot_tmp_pivot_root_old = path_join(pivot_tmp, pivot_root_old);
-                if (!pivot_tmp_pivot_root_old)
-                        return log_oom();
+                if (move_mount(tree_fd, "", AT_FDCWD, pivot_tmp, MOVE_MOUNT_F_EMPTY_PATH) < 0)
+                        return log_error_errno(errno, "Failed to mount '%s' to '%s': %m", pivot_root_new, pivot_tmp);
 
-                r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, pivot_tmp, NULL, MS_MOVE, NULL);
+                tree_fd = safe_close(tree_fd);
+
+                if (move_mount(AT_FDCWD, directory, old_fd, "", MOVE_MOUNT_T_EMPTY_PATH) < 0)
+                        return log_error_errno(errno, "Failed to move '%s' to '%s' below '%s': %m",
+                                               directory, pivot_root_old, pivot_root_new);
+
+                r = mount_nofollow_verbose(LOG_ERR, pivot_tmp, directory, /* fstype= */ NULL, MS_MOVE, /* options= */ NULL);
                 if (r < 0)
                         return r;
-
-                r = mount_nofollow_verbose(LOG_ERR, directory, pivot_tmp_pivot_root_old, NULL, MS_MOVE, NULL);
-                if (r < 0)
-                        return r;
-
-                r = mount_nofollow_verbose(LOG_ERR, pivot_tmp, directory, NULL, MS_MOVE, NULL);
-        } else
-                r = mount_nofollow_verbose(LOG_ERR, directory_pivot_root_new, directory, NULL, MS_MOVE, NULL);
-
-        if (r < 0)
-                return r;
+        } else if (move_mount(tree_fd, "", AT_FDCWD, directory, MOVE_MOUNT_F_EMPTY_PATH) < 0)
+                return log_error_errno(errno, "Failed to mount '%s' to '%s': %m", pivot_root_new, directory);
 
         return 0;
 }

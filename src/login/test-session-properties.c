@@ -15,6 +15,7 @@
 #include "argv-util.h"
 #include "bus-common-errors.h"
 #include "bus-locator.h"
+#include "bus-util.h"
 #include "device-util.h"
 #include "tests.h"
 #include "time-util.h"
@@ -236,6 +237,65 @@ TEST(take_device) {
                                   (uint32_t) major(found_dev), (uint32_t) minor(found_dev)) >= 0);
 
         assert_se(bus_call_method(bus, &session, "ReleaseControl", NULL, NULL, NULL) >= 0);
+}
+
+/* Tests org.freedesktop.logind.Session TakeControl with force=true: the new controller must be tracked,
+ * so that control is released again once it disconnects. */
+TEST(take_control_force) {
+        _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus_a = NULL, *bus_b = NULL, *bus_c = NULL;
+        _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
+        _cleanup_free_ char *type = NULL, *name_a = NULL;
+        const char *unique_a;
+        usec_t deadline;
+        int r;
+
+        ASSERT_OK(sd_bus_open_system(&bus_a));
+        ASSERT_OK(bus_call_method(bus_a, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", true));
+
+        /* A second client may not take control without force ... */
+        ASSERT_OK(sd_bus_open_system(&bus_b));
+        ASSERT_ERROR(bus_call_method(bus_b, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", false), EBUSY);
+
+        /* ... but may with it */
+        ASSERT_OK(bus_call_method(bus_b, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", true));
+
+        ASSERT_OK(bus_get_property_string(bus_b, &session, "Type", /* reterr_error= */ NULL, &type));
+
+        /* The old controller lost control ... */
+        ASSERT_FAIL(bus_call_method(bus_a, &session, "SetType", &error, /* ret_reply= */ NULL, "s", type));
+        ASSERT_TRUE(sd_bus_error_has_name(&error, BUS_ERROR_NOT_IN_CONTROL));
+
+        /* ... and its disconnecting must not affect the new controller, i.e. the old controller's tracking
+         * object must be gone. Wait until the bus broker has processed the disconnect: any
+         * NameOwnerChanged signal it sends to logind for that is then queued before our next call. */
+        ASSERT_OK(sd_bus_get_unique_name(bus_a, &unique_a));
+        ASSERT_NOT_NULL(name_a = strdup(unique_a));
+        bus_a = sd_bus_flush_close_unref(bus_a);
+
+        deadline = usec_add(now(CLOCK_MONOTONIC), 30 * USEC_PER_SEC);
+        while (ASSERT_OK(bus_name_has_owner(bus_b, name_a, /* reterr_error= */ NULL)) > 0) {
+                ASSERT_LT(now(CLOCK_MONOTONIC), deadline);
+                (void) usleep_safe(100 * USEC_PER_MSEC);
+        }
+
+        ASSERT_OK(bus_call_method(bus_b, &session, "SetType", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "s", type));
+
+        /* Once the new controller disconnects, control must be released again */
+        bus_b = sd_bus_flush_close_unref(bus_b);
+
+        ASSERT_OK(sd_bus_open_system(&bus_c));
+        deadline = usec_add(now(CLOCK_MONOTONIC), 30 * USEC_PER_SEC);
+        for (;;) {
+                r = bus_call_method(bus_c, &session, "TakeControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, "b", false);
+                if (r != -EBUSY)
+                        break;
+
+                ASSERT_LT(now(CLOCK_MONOTONIC), deadline);
+                (void) usleep_safe(100 * USEC_PER_MSEC);
+        }
+        ASSERT_OK(r);
+
+        ASSERT_OK(bus_call_method(bus_c, &session, "ReleaseControl", /* reterr_error= */ NULL, /* ret_reply= */ NULL, /* types= */ NULL));
 }
 
 static int intro(void) {

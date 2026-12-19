@@ -263,6 +263,7 @@ libsystemd_tests += [
         {
                 'sources' : files('sd-device/test-sd-device.c'),
                 'dependencies' : libmount_cflags,
+                'timeout' : 120,
         },
         {
                 'sources' : files('sd-event/test-event.c'),
@@ -287,6 +288,9 @@ libsystemd_tests += [
         {
                 'sources' : files('sd-json/test-json.c'),
                 'dependencies' : libm,
+        },
+        {
+                'sources' : files('sd-json/test-json-stream.c'),
         },
         {
                 'sources' : files('sd-resolve/test-resolve.c'),

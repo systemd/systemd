@@ -267,7 +267,10 @@ static int dlopen_tpm2_mu(int log_level) {
                         DLSYM_ARG(Tss2_MU_UINT32_Marshal));
 }
 
-static int dlopen_tpm2_tcti_device(int log_level) {
+#endif
+
+int dlopen_tpm2_tcti_device(int log_level) {
+#if HAVE_TPM2
         static void *libtss2_tcti_device_dl = NULL;
 
         /* The "device" TCTI is the most relevant one, let's also load it explicitly on dlopen_tpm2(), even
@@ -279,9 +282,11 @@ static int dlopen_tpm2_tcti_device(int log_level) {
                         &libtss2_tcti_device_dl,
                         "libtss2-tcti-device.so.0",
                         log_level);
-}
-
+#else
+        return log_full_errno(log_level, SYNTHETIC_ERRNO(EOPNOTSUPP),
+                              "TPM2 support is not compiled in.");
 #endif
+}
 
 int dlopen_tpm2(int log_level) {
 #if HAVE_TPM2
@@ -299,9 +304,11 @@ int dlopen_tpm2(int log_level) {
         if (r < 0)
                 return r;
 
-        r = dlopen_tpm2_tcti_device(log_level);
-        if (r < 0)
-                return r;
+        /* The device TCTI is only needed to talk to a TPM, not for offline calculations (for example
+         * systemd-measure or ukify --policy-digest, often used in build environments without a TPM). Load
+         * it if available, so that tpm2_context_new() still finds it once dlopen() is blocked, but don't
+         * fail without it: tpm2_context_new() returns -ENOPKG if a TPM is actually accessed. */
+        (void) dlopen_tpm2_tcti_device(LOG_DEBUG);
 
         return 0;
 #else
@@ -5927,11 +5934,17 @@ int tpm2_unseal(Tpm2Context *c,
                 return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Number of provided known policy hashes (%zu) does not match policy requirements (%zu or 0).", n_known_policy_hash, n_shards);
 
         /* Older code did not save the pcr_bank, and unsealing needed to detect the best pcr bank to use,
-         * so we need to handle that legacy situation. Use the legacy variant, which only ever picks SHA256 or SHA1. */
+         * so we need to handle that legacy situation. Use the legacy variant, which only ever picks SHA256 or SHA1.
+         * Enrollments without PCRs don't save the bank either. For them the bank does not enter the policy, so
+         * skip the detection, which fails if the firmware reports neither SHA256 nor SHA1, e.g. only SHA384. */
         if (pcr_bank == UINT16_MAX) {
-                r = tpm2_get_best_pcr_bank_legacy(c, hash_pcr_mask|pubkey_pcr_mask, &pcr_bank);
-                if (r < 0)
-                        return r;
+                if ((hash_pcr_mask|pubkey_pcr_mask) == 0)
+                        pcr_bank = 0;
+                else {
+                        r = tpm2_get_best_pcr_bank_legacy(c, hash_pcr_mask|pubkey_pcr_mask, &pcr_bank);
+                        if (r < 0)
+                                return r;
+                }
         }
 
         _cleanup_(tpm2_handle_freep) Tpm2Handle *primary_handle = NULL;
@@ -6855,6 +6868,20 @@ int tpm2_find_device_auto(char **ret) {
         r = dlopen_tpm2(LOG_DEBUG);
         if (r < 0)
                 return r;
+
+        /* $SYSTEMD_TPM2_DEVICE takes precedence, as in tpm2_context_new(). It may also select a TPM2 that
+         * is not a device node, such as a software TPM via the "swtpm" TCTI. If it is empty, no device is
+         * returned, and tpm2_context_new() lets tpm2-tss pick one. */
+        const char *e = secure_getenv("SYSTEMD_TPM2_DEVICE");
+        if (e) {
+                /* A device node that did not show up yet is reported like a missing TPM2, so that the
+                 * callers wait for it */
+                const char *node = path_is_absolute(e) ? e : startswith(e, "device:");
+                if (node && path_is_absolute(node) && access(node, F_OK) < 0 && errno == ENOENT)
+                        return log_debug_errno(SYNTHETIC_ERRNO(ENODEV), "TPM2 device %s not found.", node);
+
+                return strdup_to(ret, empty_to_null(e));
+        }
 
         d = opendir("/sys/class/tpmrm");
         if (!d) {
@@ -9168,15 +9195,14 @@ int tpm2_parse_luks2_json(
 
         assert(v);
 
+        /* Any error other than -ENOMEM means that this token's data is not usable, e.g., a field is missing or
+         * it uses a value only a newer version knows. Callers iterating over tokens should skip the token
+         * then, since another one might still work. */
+
         if (ret_keyslot) {
                 keyslot = cryptsetup_get_keyslot_from_token(v);
-                if (keyslot < 0) {
-                        /* Return a recognizable error when parsing this field, so that callers can handle parsing
-                         * errors of the keyslots field gracefully, since it's not 'owned' by us, but by the LUKS2
-                         * spec */
-                        log_debug_errno(keyslot, "Failed to extract keyslot index from TPM2 JSON data token, skipping: %m");
-                        return -EUCLEAN;
-                }
+                if (keyslot < 0)
+                        return log_debug_errno(keyslot, "Failed to extract keyslot index from TPM2 JSON data token: %m");
         }
 
         w = sd_json_variant_by_key(v, "tpm2-pcrs");

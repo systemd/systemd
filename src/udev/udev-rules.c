@@ -139,10 +139,10 @@ typedef enum {
         TK_A_OPTIONS_DEVLINK_PRIORITY,      /* int */
         TK_A_OPTIONS_LOG_LEVEL,             /* string of log level or "reset" */
         TK_A_OWNER,                         /* user name */
-        TK_A_GROUP,                         /* group name */
-        TK_A_MODE,                          /* mode string */
         TK_A_OWNER_ID,                      /* uid_t */
+        TK_A_GROUP,                         /* group name */
         TK_A_GROUP_ID,                      /* gid_t */
+        TK_A_MODE,                          /* mode string */
         TK_A_MODE_ID,                       /* mode_t */
         TK_A_TAG,                           /* string */
         TK_A_OPTIONS_STATIC_NODE,           /* device path, /dev/... */
@@ -610,7 +610,7 @@ static UdevRuleSubstituteType rule_get_substitution_type(const char *str) {
 }
 
 static bool type_has_nulstr_value(UdevRuleTokenType type) {
-        return type < TK_M_TEST || type == TK_M_RESULT;
+        return (type >= 0 && type < TK_M_TEST) || type == TK_M_RESULT;
 }
 
 static int rule_line_add_token(
@@ -630,7 +630,7 @@ static int rule_line_add_token(
         assert(type >= 0 && type < _TK_TYPE_MAX);
         assert(op >= 0 && op < _OP_TYPE_MAX);
 
-        if (type < _TK_M_MAX) {
+        if (type_has_nulstr_value(type)) {
                 assert(value);
                 assert(IN_SET(op, OP_MATCH, OP_NOMATCH));
 
@@ -647,38 +647,36 @@ static int rule_line_add_token(
                 else
                         match_type = MATCH_TYPE_PLAIN;
 
-                if (type_has_nulstr_value(type)) {
-                        /* Convert value string to nulstr. */
-                        bool bar = true, empty = false;
-                        char *a, *b;
+                /* Convert value string to nulstr. */
+                bool bar = true, empty = false;
+                char *a, *b;
 
-                        for (a = b = value; *a != '\0'; a++) {
-                                if (*a != '|') {
-                                        *b++ = *a;
-                                        bar = false;
-                                } else {
-                                        if (bar)
-                                                empty = true;
-                                        else
-                                                *b++ = '\0';
-                                        bar = true;
-                                }
+                for (a = b = value; *a != '\0'; a++) {
+                        if (*a != '|') {
+                                *b++ = *a;
+                                bar = false;
+                        } else {
+                                if (bar)
+                                        empty = true;
+                                else
+                                        *b++ = '\0';
+                                bar = true;
                         }
-                        *b = '\0';
+                }
+                *b = '\0';
 
-                        /* Make sure the value is end, so NULSTR_FOREACH can read correct match */
-                        if (b < a)
-                                b[1] = '\0';
+                /* Make sure the value is end, so NULSTR_FOREACH can read correct match */
+                if (b < a)
+                        b[1] = '\0';
 
-                        if (bar)
-                                empty = true;
+                if (bar)
+                        empty = true;
 
-                        if (empty) {
-                                if (match_type == MATCH_TYPE_GLOB)
-                                        match_type = MATCH_TYPE_GLOB_WITH_EMPTY;
-                                if (match_type == MATCH_TYPE_PLAIN)
-                                        match_type = MATCH_TYPE_PLAIN_WITH_EMPTY;
-                        }
+                if (empty) {
+                        if (match_type == MATCH_TYPE_GLOB)
+                                match_type = MATCH_TYPE_GLOB_WITH_EMPTY;
+                        if (match_type == MATCH_TYPE_PLAIN)
+                                match_type = MATCH_TYPE_PLAIN_WITH_EMPTY;
                 }
         }
 
@@ -972,7 +970,7 @@ static int parse_token(
                 if (is_case_insensitive)
                         return log_line_invalid_prefix(rule_line, key);
 
-                r = rule_line_add_token(rule_line, TK_M_TEST, op, value, MODE_TO_PTR(mode), is_case_insensitive, token_str);
+                r = rule_line_add_token(rule_line, TK_M_TEST, op, value, MODE_TO_PTR(mode), /* is_case_insensitive= */ false, token_str);
         } else if (streq(key, "PROGRAM")) {
                 if (attr)
                         return log_line_invalid_attr(rule_line, key);
@@ -2262,11 +2260,21 @@ static int udev_rule_apply_token_to_event(
 
                 return token_match_string(event, token, val, /* log_result= */ true);
         }
-        case TK_M_DEVLINK:
-                FOREACH_DEVICE_DEVLINK(dev, val)
+        case TK_M_DEVLINK: {
+                bool have_devlink = false;
+
+                FOREACH_DEVICE_DEVLINK(dev, val) {
+                        have_devlink = true;
                         if (token_match_string(event, token, strempty(startswith(val, "/dev/")), /* log_result= */ false) == (token->op == OP_MATCH))
                                 return log_event_result(event, token, token->op == OP_MATCH);
+                }
+
+                /* If no devlink is set, match against the empty string, so that e.g. SYMLINK=="" matches. */
+                if (!have_devlink)
+                        return token_match_string(event, token, "", /* log_result= */ true);
+
                 return log_event_result(event, token, token->op == OP_NOMATCH);
+        }
 
         case TK_M_NAME:
                 return token_match_string(event, token, event->name, /* log_result= */ true);
@@ -2292,11 +2300,21 @@ static int udev_rule_apply_token_to_event(
                 return token_match_string(event, token, val, /* log_result= */ true);
         }
         case TK_M_TAG:
-        case TK_M_PARENTS_TAG:
-                FOREACH_DEVICE_CURRENT_TAG(dev, val)
+        case TK_M_PARENTS_TAG: {
+                bool have_tag = false;
+
+                FOREACH_DEVICE_CURRENT_TAG(dev, val) {
+                        have_tag = true;
                         if (token_match_string(event, token, val, /* log_result= */ false) == (token->op == OP_MATCH))
                                 return log_event_result(event, token, token->op == OP_MATCH);
+                }
+
+                /* If no tag is set, match against the empty string, so that e.g. TAG=="" matches. */
+                if (!have_tag)
+                        return token_match_string(event, token, "", /* log_result= */ true);
+
                 return log_event_result(event, token, token->op == OP_NOMATCH);
+        }
 
         case TK_M_SUBSYSTEM:
         case TK_M_PARENTS_SUBSYSTEM: {
@@ -2738,6 +2756,17 @@ static int udev_rule_apply_token_to_event(
                 }
                 return true;
         }
+        case TK_A_OWNER_ID:
+                if (event->owner_final)
+                        return log_event_final_set(event, token);
+
+                if (token->op == OP_ASSIGN_FINAL)
+                        event->owner_final = true;
+
+                event->uid = PTR_TO_UID(ASSERT_PTR(token->data));
+                log_event_debug(event, token, "Set owner ID: "UID_FMT, event->uid);
+                return true;
+
         case TK_A_GROUP: {
                 char group[UDEV_NAME_SIZE];
 
@@ -2771,6 +2800,17 @@ static int udev_rule_apply_token_to_event(
                 }
                 return true;
         }
+        case TK_A_GROUP_ID:
+                if (event->group_final)
+                        return log_event_final_set(event, token);
+
+                if (token->op == OP_ASSIGN_FINAL)
+                        event->group_final = true;
+
+                event->gid = PTR_TO_GID(ASSERT_PTR(token->data));
+                log_event_debug(event, token, "Set group ID: "GID_FMT, event->gid);
+                return true;
+
         case TK_A_MODE: {
                 char mode_str[UDEV_NAME_SIZE];
 
@@ -2790,28 +2830,6 @@ static int udev_rule_apply_token_to_event(
                         log_event_debug(event, token, "Set mode: %#o", event->mode);
                 return true;
         }
-        case TK_A_OWNER_ID:
-                if (event->owner_final)
-                        return log_event_final_set(event, token);
-
-                if (token->op == OP_ASSIGN_FINAL)
-                        event->owner_final = true;
-
-                event->uid = PTR_TO_UID(ASSERT_PTR(token->data));
-                log_event_debug(event, token, "Set owner ID: %u", event->uid);
-                return true;
-
-        case TK_A_GROUP_ID:
-                if (event->group_final)
-                        return log_event_final_set(event, token);
-
-                if (token->op == OP_ASSIGN_FINAL)
-                        event->group_final = true;
-
-                event->gid = PTR_TO_GID(ASSERT_PTR(token->data));
-                log_event_debug(event, token, "Set group ID: %u", event->gid);
-                return true;
-
         case TK_A_MODE_ID:
                 if (event->mode_final)
                         return log_event_final_set(event, token);
@@ -2958,6 +2976,11 @@ static int udev_rule_apply_token_to_event(
         }
         case TK_A_DEVLINK: {
                 char buf[UDEV_PATH_SIZE];
+
+                if (device_for_action(dev, SD_DEVICE_REMOVE)) {
+                        log_event_debug(event, token, "Ignoring SYMLINK assignment on remove event.");
+                        return true;
+                }
 
                 if (event->devlink_final)
                         return log_event_final_set(event, token);

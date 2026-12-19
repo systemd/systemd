@@ -13,6 +13,12 @@ on:
     paths:
       - .github/workflows/coverage.yml
       - test/integration-tests/integration-test-wrapper.py
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -20,13 +26,15 @@ permissions:
 jobs:
   coverage:
     runs-on: ubuntu-24.04
-    if: github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable'
+    if: >
+      github.event_name != 'pull_request_target' && github.repository == 'systemd/systemd'
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
-      - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
+          allow-unsafe-pr-checkout: true
+      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
 
       # Freeing up disk space with rm -rf can take multiple minutes. Since we don't need the extra free space
       # immediately, we remove the files in the background. However, we first move them to a different location
@@ -129,12 +137,12 @@ jobs:
             --quiet
 
       - name: Fix journal ownership
-        if: failure() && (github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable')
+        if: failure() && github.repository == 'systemd/systemd'
         run: sudo chown -R "$(id -u):$(id -g)" build/test/journal build/meson-logs || true
 
       - name: Archive failed test journals
         uses: actions/upload-artifact@v7
-        if: failure() && (github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable')
+        if: failure() && github.repository == 'systemd/systemd'
         with:
           name: ci-coverage-${{ github.run_id }}-${{ github.run_attempt }}-arch-rolling-failed-test-journals
           path: |
@@ -157,6 +165,6 @@ jobs:
 
       - name: Coveralls
         uses: coverallsapp/github-action@648a8eb78e6d50909eff900e4ec85cab4524a45b
-        if: github.repository == 'systemd/systemd' || github.repository == 'systemd/systemd-stable'
+        if: github.repository == 'systemd/systemd'
         with:
           file: build/test/coverage/everything.coverage-info

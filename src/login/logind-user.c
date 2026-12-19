@@ -1128,6 +1128,11 @@ int config_parse_tmpfs_size(
         assert(lvalue);
         assert(rvalue);
 
+        if (isempty(rvalue)) {
+                *sz = UINT64_MAX;
+                return 0;
+        }
+
         /* First, try to parse as percentage */
         r = parse_permyriad(rvalue);
         if (r > 0)
@@ -1145,7 +1150,11 @@ int config_parse_tmpfs_size(
                         return 0;
                 }
 
-                *sz = PAGE_ALIGN((size_t) k);
+                size_t aligned = PAGE_ALIGN((size_t) k);
+                if (aligned == SIZE_MAX)
+                        return log_syntax_parse_error(unit, filename, line, -ERANGE, lvalue, rvalue);
+
+                *sz = aligned;
         }
 
         return 0;

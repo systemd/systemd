@@ -24,6 +24,7 @@
 #include "random-util.h"
 #include "resolved-dns-server.h"
 #include "resolved-dns-stream.h"
+#include "resolved-dns-stub.h"
 #include "resolved-dnstls.h"
 #include "resolved-manager.h"
 #include "sparse-endian.h"
@@ -326,6 +327,160 @@ static void test_dns_stream(bool tls) {
         log_info("test-resolved-stream: Finished %s test", tls ? "TLS" : "TCP");
 }
 
+TEST(dns_stream_without_tls) {
+        test_dns_stream(/* tls= */ false);
+}
+
+TEST(dns_stream_with_tls) {
+#if ENABLE_DNS_OVER_TLS
+        if (system("openssl version >/dev/null 2>&1") != 0)
+                return (void) log_tests_skipped("openssl command does not seem to be available");
+
+        test_dns_stream(/* tls= */ true);
+#else
+        return (void) log_tests_skipped("DNS over TLS is disabled");
+#endif
+}
+
+static int connect_to_listener(const union sockaddr_union *sa) {
+        _cleanup_close_ int fd = -EBADF;
+
+        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC, 0));
+        ASSERT_OK_ERRNO(connect(fd, &sa->sa, sockaddr_len(sa)));
+
+        return TAKE_FD(fd);
+}
+
+TEST(dns_stream_accept_batch) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_close_ int listen_fd = -EBADF;
+        union sockaddr_union sa = {
+                .in.sin_family = AF_INET,
+                .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
+        };
+        socklen_t salen = sizeof(sa.in);
+        DnsStubListenerExtra extra = {};
+        Manager manager = {};
+        int dropped_fds[DNS_STREAM_LISTEN_ACCEPT_MAX + 3], client_fds[3];
+        char c;
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        listen_fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        ASSERT_OK_ERRNO(bind(listen_fd, &sa.sa, salen));
+        ASSERT_OK_ERRNO(listen(listen_fd, SOMAXCONN));
+        ASSERT_OK_ERRNO(getsockname(listen_fd, &sa.sa, &salen));
+
+        /* Pretend we are way above the limit on concurrent streams: pending connections must be accepted
+         * and dropped, at most DNS_STREAM_LISTEN_ACCEPT_MAX per call, and the queue must keep draining. */
+        manager.n_dns_streams[DNS_STREAM_STUB] = 1000;
+
+        FOREACH_ELEMENT(fd, dropped_fds) {
+                *fd = connect_to_listener(&sa);
+                ASSERT_OK_ERRNO(setsockopt(*fd, SOL_SOCKET, SO_RCVTIMEO,
+                                           TIMEVAL_STORE(EVENT_TIMEOUT_USEC), sizeof(struct timeval)));
+        }
+
+        dns_stream_accept_batch(&manager, listen_fd, DNS_STREAM_STUB, /* stub_listener_extra= */ NULL,
+                                on_stream_packet, on_stream_complete_do_nothing,
+                                DNS_STREAM_DEFAULT_TIMEOUT_USEC);
+
+        ASSERT_NULL(manager.dns_streams);
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], 1000U);
+
+        /* Connections are accepted in order. Wait for EOF on the first batch, as even on loopback the
+         * TCP FIN may still be in flight. The remaining connections should still be queued. */
+        for (size_t i = 0; i < ELEMENTSOF(dropped_fds); i++)
+                if (i < DNS_STREAM_LISTEN_ACCEPT_MAX)
+                        ASSERT_OK_ZERO_ERRNO(recv(dropped_fds[i], &c, sizeof(c), 0));
+                else
+                        ASSERT_ERROR_ERRNO(recv(dropped_fds[i], &c, sizeof(c), MSG_DONTWAIT), EAGAIN);
+
+        dns_stream_accept_batch(&manager, listen_fd, DNS_STREAM_STUB, /* stub_listener_extra= */ NULL,
+                                on_stream_packet, on_stream_complete_do_nothing,
+                                DNS_STREAM_DEFAULT_TIMEOUT_USEC);
+
+        ASSERT_NULL(manager.dns_streams);
+        ASSERT_ERROR_ERRNO(accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC), EAGAIN);
+        FOREACH_ELEMENT(fd, dropped_fds) {
+                ASSERT_OK_ZERO_ERRNO(recv(*fd, &c, sizeof(c), 0));
+                *fd = safe_close(*fd);
+        }
+
+        /* Once we are below the limit again, new connections are accepted again */
+        manager.n_dns_streams[DNS_STREAM_STUB] = 0;
+
+        FOREACH_ELEMENT(fd, client_fds)
+                *fd = connect_to_listener(&sa);
+
+        dns_stream_accept_batch(&manager, listen_fd, DNS_STREAM_STUB, &extra,
+                                on_stream_packet, on_stream_complete_do_nothing,
+                                DNS_STREAM_DEFAULT_TIMEOUT_USEC);
+
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], ELEMENTSOF(client_fds));
+        ASSERT_ERROR_ERRNO(accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC), EAGAIN);
+        LIST_FOREACH(streams, stream, manager.dns_streams) {
+                ASSERT_EQ(stream->type, DNS_STREAM_STUB);
+                ASSERT_EQ(stream->protocol, DNS_PROTOCOL_DNS);
+                ASSERT_PTR_EQ(stream->stub_listener_extra, &extra);
+        }
+
+        /* The accepted streams' references are left dangling for the complete callback, drop them here */
+        while (manager.dns_streams)
+                dns_stream_unref(manager.dns_streams);
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], 0U);
+
+        close_many(client_fds, ELEMENTSOF(client_fds));
+
+        /* LLMNR streams get the LLMNR protocol, and are never associated with a stub listener */
+        FOREACH_ELEMENT(fd, client_fds)
+                *fd = connect_to_listener(&sa);
+
+        dns_stream_accept_batch(&manager, listen_fd, DNS_STREAM_LLMNR_RECV, /* stub_listener_extra= */ NULL,
+                                on_stream_packet, /* complete= */ NULL,
+                                DNS_STREAM_DEFAULT_TIMEOUT_USEC);
+
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_LLMNR_RECV], ELEMENTSOF(client_fds));
+        LIST_FOREACH(streams, stream, manager.dns_streams) {
+                ASSERT_EQ(stream->type, DNS_STREAM_LLMNR_RECV);
+                ASSERT_EQ(stream->protocol, DNS_PROTOCOL_LLMNR);
+                ASSERT_NULL(stream->stub_listener_extra);
+        }
+
+        while (manager.dns_streams)
+                dns_stream_unref(manager.dns_streams);
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_LLMNR_RECV], 0U);
+
+        close_many(client_fds, ELEMENTSOF(client_fds));
+}
+
+TEST(dns_stream_accept_batch_error) {
+        _cleanup_(sd_event_unrefp) sd_event *event = NULL;
+        _cleanup_close_ int fd = -EBADF;
+        union sockaddr_union sa = {
+                .in.sin_family = AF_INET,
+                .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK),
+        };
+        Manager manager = {};
+
+        ASSERT_OK(sd_event_new(&event));
+        manager.event = event;
+
+        /* accept() on a socket that is not listening fails with EINVAL, i.e. with an error that is not
+         * transient. It must be logged and ignored, without creating a stream. */
+        fd = ASSERT_OK_ERRNO(socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0));
+        ASSERT_OK_ERRNO(bind(fd, &sa.sa, sizeof(sa.in)));
+        ASSERT_ERROR_ERRNO(accept4(fd, NULL, NULL, SOCK_CLOEXEC), EINVAL);
+
+        dns_stream_accept_batch(&manager, fd, DNS_STREAM_STUB, /* stub_listener_extra= */ NULL,
+                                on_stream_packet, on_stream_complete_do_nothing,
+                                DNS_STREAM_DEFAULT_TIMEOUT_USEC);
+
+        ASSERT_NULL(manager.dns_streams);
+        ASSERT_EQ(manager.n_dns_streams[DNS_STREAM_STUB], 0U);
+}
+
 static int try_isolate_network(void) {
         _cleanup_close_ int socket_fd = -EBADF;
         int r;
@@ -374,27 +529,21 @@ static int try_isolate_network(void) {
         return 0;
 }
 
-int main(int argc, char **argv) {
+static int intro(void) {
+        int r;
+
         server_address = (union sockaddr_union) {
                 .in.sin_family = AF_INET,
                 .in.sin_port = htobe16(random_u64_range(UINT16_MAX - 1024) + 1024),
                 .in.sin_addr.s_addr = htobe32(INADDR_LOOPBACK)
         };
-        int r;
-
-        test_setup_logging(LOG_DEBUG);
 
         r = try_isolate_network();
         if (ERRNO_IS_NEG_PRIVILEGE(r))
                 return log_tests_skipped("lacking privileges");
         assert_se(r >= 0);
 
-        test_dns_stream(false);
-#if ENABLE_DNS_OVER_TLS
-        if (system("openssl version >/dev/null 2>&1") != 0)
-                return log_tests_skipped("Skipping TLS test since the 'openssl' command does not seem to be available");
-        test_dns_stream(true);
-#endif
-
-        return 0;
+        return EXIT_SUCCESS;
 }
+
+DEFINE_TEST_MAIN_WITH_INTRO(LOG_DEBUG, intro);

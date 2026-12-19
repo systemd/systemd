@@ -8,16 +8,39 @@ on:
     branches:
       - main
       - v[0-9]+-stable
+    paths:
+      - '**'
+      - "!README*"
+      - "!LICENSE*"
+      - "!LICENSES/**"
+      - "!NEWS"
+      - "!TODO.md"
+      - "!NEWS"
+      - "!AGENTS.md"
+      - "!CLAUDE.md"
+      - "!CITATION.cff"
+      - '!po/**'
+      - '!shell-completion/**'
+      - '!test/**'
+      - '!units/**'
+      - '!.github/**'
+      - '.github/workflows/*.cross'
+      - '.github/workflows/requirements.txt'
+      - '.github/workflows/unit-tests.*'
+  pull_request_target:
+    types: [closed]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name == 'pull_request'
     runs-on: ${{ matrix.runner }}
-    concurrency:
-      group: ${{ github.workflow }}-${{ matrix.run_phase }}-${{ matrix.cross_arch || 'native' }}-${{ github.ref }}-${{ matrix.runner }}
-      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +74,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
+          allow-unsafe-pr-checkout: true
       - name: Install build dependencies
         run: |
           # Drop XDG_* stuff from /etc/environment, so we don't get the user
@@ -63,27 +87,25 @@ jobs:
         run: sudo --preserve-env=GITHUB_ACTIONS,CI,CROSS_ARCH .github/workflows/unit-tests.sh RUN_${{ matrix.run_phase }}
 
   build-musl:
-    name: Build & test (musl, postmarketOS)
+    name: Build & test (musl, Nura)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    concurrency:
-      group: ${{ github.workflow }}-musl-${{ github.ref }}
-      cancel-in-progress: true
     steps:
       - name: Repository checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           persist-credentials: false
 
-      - uses: systemd/mkosi@ecf7f5702bb2052b7a69cab3fe7d37bc3b9ad77b
+      - uses: systemd/mkosi@0f3a363175a58ea4c41de59fbfda30458922e080
         with:
-          # Bootstrapping a postmarketOS tools tree on the Ubuntu host needs apk
+          # Bootstrapping a Nura tools tree on the Ubuntu host needs apk
           apk: true
 
       - name: Build tools tree
         run: |
           tee mkosi/mkosi.local.conf <<EOF
           [Build]
-          ToolsTreeDistribution=postmarketos
+          ToolsTreeDistribution=nura
           EOF
 
           mkosi -f box -- true

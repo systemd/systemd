@@ -835,6 +835,11 @@ static void dns_transaction_cache_answer(DnsTransaction *t) {
         if (FLAGS_SET(t->query_flags, SD_RESOLVED_NO_VALIDATE) && t->scope->dnssec_mode != DNSSEC_NO)
                 return;
 
+        /* Don't cache replies to bypass queries with checking disabled, regardless of DNSSEC mode. This only
+         * matters if the client's packet goes out as is, see dns_transaction_make_packet(). */
+        if (t->bypass && t->bypass->protocol == t->scope->protocol && DNS_PACKET_CD(t->bypass))
+                return;
+
         /* Same if the reply could not be validated merely because the query went out without DO (e.g. a
          * bypass query without DO, or one sent while the server was degraded): later lookups may send DO
          * and validate again, and nothing guarantees that the cache gets flushed before they do. */
@@ -1093,6 +1098,14 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
 
         if (t->state != DNS_TRANSACTION_PENDING)
                 return;
+
+        /* The protocol specific checks below rely on the packet having been received via the transport
+         * of the transaction's own protocol, hence refuse anything else. */
+        if (p->protocol != t->scope->protocol)
+                return (void) log_debug("Received %s reply packet for %s transaction %" PRIu16 ", ignoring.",
+                                        dns_protocol_to_string(p->protocol),
+                                        dns_protocol_to_string(t->scope->protocol),
+                                        t->id);
 
         /* Increment the total failure counter only when it is the first attempt at querying and the upstream
          * server returns a failure response code. This ensures a more accurate count of the number of queries

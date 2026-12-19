@@ -39,10 +39,11 @@
          CHASE_PROHIBIT_SYMLINKS |                      \
          CHASE_PARENT |                                 \
          CHASE_MKDIR_0755 |                             \
-         CHASE_NO_SYNC)
+         CHASE_NO_SYNC |                                \
+         CHASE_MUST_BE_REGULAR_FS)
 
 #define CHASE_MUST_BE_ANY \
-        (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET)
+        (CHASE_MUST_BE_DIRECTORY|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR_FS)
 
 static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
         int statx_flags = 0;
@@ -91,10 +92,11 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
                 return -EOPNOTSUPP;
 
         /* openat2() can handle everything the regular shortcut handles, plus a real root boundary (via
-         * RESOLVE_IN_ROOT) and CHASE_PROHIBIT_SYMLINKS (via RESOLVE_NO_SYMLINKS). It cannot model the other
-         * CHASE_NO_SHORTCUT flags, cannot trigger automounts on O_PATH fds, and RESOLVE_IN_ROOT requires
-         * the dirfd to be the root. Bail out so the caller falls back to the regular chase loop. */
-        if ((chase_flags & (CHASE_NO_SHORTCUT_MASK & ~CHASE_PROHIBIT_SYMLINKS)) != 0)
+         * RESOLVE_IN_ROOT), CHASE_PROHIBIT_SYMLINKS (via RESOLVE_NO_SYMLINKS), and CHASE_MUST_BE_REGULAR_FS.
+         * It cannot model the other CHASE_NO_SHORTCUT flags, cannot trigger automounts on O_PATH fds, and
+         * RESOLVE_IN_ROOT requires the dirfd to be the root. Bail out so the caller falls back to the
+         * regular chase loop. */
+        if ((chase_flags & (CHASE_NO_SHORTCUT_MASK & ~(CHASE_PROHIBIT_SYMLINKS|CHASE_MUST_BE_REGULAR_FS))) != 0)
                 return -EOPNOTSUPP;
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS))
                 return -EOPNOTSUPP;
@@ -156,6 +158,11 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
                 if (r < 0)
                         return r;
         }
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS)) {
+                r = fd_verify_regular_fs(fd);
+                if (r < 0)
+                        return r;
+        }
 
         return TAKE_FD(fd);
 }
@@ -174,6 +181,8 @@ static int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, i
                 xopen_flags |= XO_REGULAR;
         if (FLAGS_SET(chase_flags, CHASE_MUST_BE_SOCKET))
                 xopen_flags |= XO_SOCKET;
+        if (FLAGS_SET(chase_flags, CHASE_MUST_BE_REGULAR_FS))
+                xopen_flags |= XO_REGULAR_FS;
         /* Only needed for O_PATH since plain open() already triggers automounts */
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS) && FLAGS_SET(open_flags, O_PATH))
                 xopen_flags |= XO_TRIGGER_AUTOMOUNT;
@@ -278,20 +287,39 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          * absolute symlinks encountered during resolution are resolved relative to it. When the root fd is
          * XAT_FDROOT, symlinks are resolved relative to the host's root directory with no containment.
          *
-         * The given path is always resolved starting at dir_fd, regardless of whether it is absolute or
-         * relative. The leading slashes of an absolute path are ignored. The only exceptions are
-         * dir_fd == XAT_FDROOT (which starts resolution at root_fd) and dir_fd == AT_FDCWD with an absolute
-         * path (which starts resolution at "/" rather than the current working directory).
+         * Relative paths start at dir_fd, and absolute paths start at root_fd. If dir_fd is XAT_FDROOT,
+         * relative paths also start at root_fd. An empty path is treated as ".".
          *
          * Note that we do not verify that dir_fd actually points to a descendant of root_fd. If dir_fd
          * lies outside the root_fd subtree, ".." traversal and absolute symlinks may still be clamped to
          * root_fd, leading to surprising results. Callers must ensure the relationship themselves.
          *
-         * Absolute paths returned by this function are relative to the given root file descriptor. Relative
-         * paths returned by this function are relative to the given directory file descriptor. The result is
-         * absolute when root_fd is XAT_FDROOT (i.e. there is no chroot boundary, so openat()-like callers
-         * need an absolute path to reach the host inode), or when an absolute symlink made us jump to a
-         * different subtree than the one dir_fd points into. Otherwise the result is relative.
+         * Absolute output paths start at root_fd. Relative output paths start at dir_fd unless an
+         * absolute input path or dir_fd==XAT_FDROOT selected root_fd instead. An absolute symlink can
+         * change a relative lookup to return an absolute output path.
+         *
+         * The following examples assume root_fd refers to /image and dir_fd refers to /image/a/b. The
+         * directory /image/a/b/c/ and regular file /image/a/b/file exist. The symlink /image/a/b/link points
+         * to /a, and /image/a/b/missing does not exist. The ret_fd column names the inode the returned
+         * O_PATH fd refers to. The function's integer return value is a status, not that fd's number.
+         *
+         *    path          flags                               ret_path     ret_fd refers to  return
+         *    "file"        0                                   "file"       /image/a/b/file   1
+         *    "c/../file"   0                                   "file"       /image/a/b/file   1
+         *    ".."          0                                   ".."         /image/a/          1
+         *    "/a"          0                                   "a"          /image/a/          1
+         *    "link"        0                                   "/a"         /image/a/          1
+         *    "file"        CHASE_PARENT                        "file"       /image/a/b/        1
+         *    "c/.."        CHASE_PARENT                        "."          /image/a/b/        1
+         *    ".."          CHASE_PARENT                        ".."         /image/a/          1
+         *    "/a/b/.."     CHASE_PARENT                        "a"          /image/            1
+         *    ".."          CHASE_EXTRACT_FILENAME_HARDER       "."          /image/a/          1
+         *    ".."          CHASE_PARENT|CHASE_EXTRACT_FILENAME_HARDER "."          /image/a/          1
+         *    "/"           CHASE_PARENT                        "."          /image/            1
+         *    "missing"     0                                   unchanged    unchanged         -ENOENT
+         *    "missing"     CHASE_NONEXISTENT                   "missing"    -EBADF            0
+         *    "missing"     CHASE_PARENT                        "missing"    /image/a/b/        1
+         *    ""            0                                   "."          /image/a/b/        1
          *
          * Algorithmically this operates on two path buffers: "done" are the components of the path we
          * already processed and resolved symlinks, "." and ".." of. "todo" are the components of the path we
@@ -306,8 +334,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          *    is returned if the file doesn't exist, > 0 otherwise. If CHASE_NONEXISTENT is not set, >= 0 is
          *    returned if the destination was found, -ENOENT if it wasn't.
          *
-         * 2. With ret_fd: in this case the destination is opened after chasing it as O_PATH and this file
-         *    descriptor is returned as return value. This is useful to open files relative to some root
+         * 2. With ret_fd: in this case the destination is opened after chasing it as O_PATH and the file
+         *    descriptor is stored in *ret_fd. This is useful to open files relative to some root
          *    directory. Note that the returned O_PATH file descriptors must be converted into a regular one
          *    (using fd_reopen() or such) before it can be used for reading/writing. If CHASE_NONEXISTENT
          *    is also set and the destination doesn't exist, 0 is returned and ret_fd is set to -EBADF.
@@ -566,19 +594,16 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                         return log_unsafe_transition(fd, fd_parent, path, flags);
                         }
 
-                        /* If the path ends on a "..", and CHASE_PARENT is specified then our current 'fd' is
-                         * the child of the returned normalized path, not the parent as requested. To correct
-                         * this we have to go *two* levels up. */
+                        /* A final ".." leaves fd at the child of the resolved directory. A named result
+                         * needs its parent, while a result without a filename needs the directory itself. */
                         if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
                                 _cleanup_close_ int fd_grandparent = -EBADF;
                                 struct statx stx_grandparent;
 
-                                /* With CHASE_PARENT, the returned fd refers to the result itself if the
-                                 * result is "." or "/". fd_parent refers to the result in that case already.
-                                 * If fd_parent is the root directory, openat(fd_parent, "..") returns the
-                                 * directory above the root. We treat the root directory as its own parent
-                                 * instead, like we do for "/..". */
-                                bool stay = empty_or_root(done);
+                                /* A normalized path ending in ".." has no filename to open in its parent.
+                                 * The returned fd refers to the result itself, as it does for "." and "/".
+                                 * The root directory must also remain inside the root boundary. */
+                                bool stay = empty_or_root(done) || path_equal(last_path_component(done), "..");
                                 if (!stay && root_fd != XAT_FDROOT) {
                                         r = chase_statx_is_root(&stx_parent, &root_stx);
                                         if (r < 0)
@@ -632,9 +657,8 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 return r;
 
                         if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!isempty(todo) || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
-                                child = xopenat(fd,
-                                                first,
-                                                O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH|O_CLOEXEC);
+                                child = xopenat_full(fd, first, O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH|O_CLOEXEC,
+                                                     FLAGS_SET(flags, CHASE_MKDIR_0755_LABEL) ? XO_LABEL : 0, 0755);
                                 if (child < 0)
                                         return child;
                         } else if (FLAGS_SET(flags, CHASE_PARENT) && isempty(todo)) {
@@ -754,17 +778,24 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (r < 0)
                                 return r;
                 }
+
+                if (FLAGS_SET(flags, CHASE_MUST_BE_REGULAR_FS)) {
+                        r = fd_verify_regular_fs(fd);
+                        if (r < 0)
+                                return r;
+                }
         }
 
         if (ret_path) {
-                if (FLAGS_SET(flags, CHASE_EXTRACT_FILENAME) && done) {
+                if (FLAGS_SET(flags, CHASE_EXTRACT_FILENAME)) {
                         _cleanup_free_ char *f = NULL;
 
-                        r = path_extract_filename(done, &f);
-                        if (r < 0 && r != -EADDRNOTAVAIL)
+                        r = FLAGS_SET(flags, CHASE_EXTRACT_FILENAME_HARDER) ?
+                                chase_split_prefix_filename(done ?: ".", /* root= */ NULL, /* ret_dir= */ NULL, &f) :
+                                path_extract_filename(done ?: ".", &f);
+                        if (r < 0)
                                 return r;
 
-                        /* If we get EADDRNOTAVAIL we clear done and it will get reinitialized by the next block. */
                         free_and_replace(done, f);
                 }
 
@@ -834,6 +865,20 @@ int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path,
         int r;
 
         assert(path);
+
+        /* chase() includes the host path of root in ret_path unless CHASE_EXTRACT_FILENAME is set.
+         * For an existing tree /image/a/b/file, root="/image", and flags=CHASE_PARENT, the results are:
+         *
+         *    path                  ret_path              ret_fd refers to  return
+         *    "/image/a/b/file"     "/image/a/b/file"     /image/a/b        1
+         *    "/image/a/b/.."       "/image/a"            /image            1
+         *    "/image"              "/image"              /image            1
+         *
+         * CHASE_EXTRACT_FILENAME changes ret_path for "/image/a/b/file" to "file" without changing ret_fd.
+         * CHASE_PREFIX_ROOT accepts "a/b/file" as input under root="/image". With no other flags, it returns
+         * 1, ret_path="/image/a/b/file", and an fd for /image/a/b/file. An empty input path fails with
+         * -EINVAL, even though chaseat() accepts an empty path to refer to its starting fd.
+         */
 
         if (isempty(path))
                 return -EINVAL;
@@ -923,33 +968,65 @@ int chase(const char *path, const char *root, ChaseFlags flags, char **ret_path,
         return r;
 }
 
-int chaseat_prefix_root(const char *path, const char *root, char **ret) {
+int chaseat_make_absolute(const char *path, const char *base, char **ret) {
         char *q;
         int r;
 
         assert(path);
         assert(ret);
 
-        /* This is mostly for prefixing the result of chaseat(). */
-
+        /* A relative result can start with ".." when chaseat() starts below its root. The base may
+         * describe a path inside another root. Looking it up on the host could inspect an unrelated inode.
+         *
+         * The following examples show the returned path and the function's integer return value. The
+         * helper only adjusts leading ".." components; it does not resolve symlinks or interior "..".
+         *
+         *    path              base       *ret                     return
+         *    "file"            "/a/b"     "/a/b/file"              0
+         *    "./file"          "/a/b"     "/a/b/file"              0
+         *    "."               "/a/b"     "/a/b"                   0
+         *    ".."              "/a/b"     "/a"                     0
+         *    "../file"         "/a/b"     "/a/file"                0
+         *    "../../file"      "/a/b"     "/file"                  0
+         *    "../../../file"   "/a/b"     "/file"                  0
+         *    "../.."           "/a/b"     "/"                      0
+         *    "file"            "/"        "/file"                  0
+         *    "./file"          "/"        "/file"                  0
+         *    "./"              "/"        "/"                      0
+         *    "/file"           "/a/b"     "/file"                  0
+         *    "/file"           NULL       "/file"                  0
+         *    "sub/../file"     "/a/b"     "/a/b/sub/../file"       0
+         *    "file"            NULL       unchanged                -EINVAL
+         *
+         * A relative base is made absolute using the current working directory. With cwd="/work",
+         * path="../file" and base="a/b" return *ret="/work/a/file" and 0. If "/a/b" is a host symlink to
+         * "/", the first example still returns "/a/b/file" because the prefix is not looked up.
+         */
         if (!path_is_absolute(path)) {
-                _cleanup_free_ char *root_abs = NULL;
+                _cleanup_free_ char *base_abs = NULL;
 
-                r = empty_or_root_harder_to_null(&root);
-                if (r < 0 && r != -ENOENT)
-                        return r;
-
-                /* If the dir_fd points to the root directory, chaseat() always returns an absolute path. */
-                if (empty_or_root(root))
+                if (isempty(base))
                         return -EINVAL;
 
-                r = path_make_absolute_cwd(root, &root_abs);
+                r = path_make_absolute_cwd(base, &base_abs);
                 if (r < 0)
                         return r;
 
-                root = path_simplify(root_abs);
+                path_simplify(base_abs);
 
-                q = path_join(root, path + (path[0] == '.' && IN_SET(path[1], '/', '\0')));
+                const char *suffix;
+                while ((suffix = path_startswith(path, ".."))) {
+                        char *slash = strrchr(base_abs, '/');
+                        assert(slash);
+                        if (slash == base_abs)
+                                slash[1] = 0;
+                        else
+                                *slash = 0;
+                        path = suffix;
+                }
+
+                path += path[0] == '.' && IN_SET(path[1], '/', '\0');
+                q = path_join(base_abs, streq(base_abs, "/") ? skip_leading_slash(path) : path);
         } else
                 q = strdup(path);
         if (!q)
@@ -959,19 +1036,27 @@ int chaseat_prefix_root(const char *path, const char *root, char **ret) {
         return 0;
 }
 
-int chase_extract_filename(const char *path, const char *root, char **ret) {
+int chase_split_prefix_filename(const char *path, const char *root, char **ret_dir, char **ret_filename) {
+        _cleanup_free_ char *d = NULL, *f = NULL;
+        const char *suffix = path;
         int r;
 
-        /* This is similar to path_extract_filename(), but takes root directory.
-         * The result should be consistent with chase() with CHASE_EXTRACT_FILENAME. */
+        /* CHASE_PARENT returns the resolved directory itself for paths without a final filename. The
+         * filename must be "." relative to that fd, and the directory path must retain a trailing "..".
+         *
+         *    path           root       ret_dir        ret_filename
+         *    "sub/file"     NULL       "sub"          "file"
+         *    "file"         NULL       "."            "file"
+         *    "."            NULL       "."            "."
+         *    ".."           NULL       ".."           "."
+         *    "/image/file"  "/image"   "/image"       "file"
+         *    "/image"       "/image"   "/image"       "."
+         */
 
         assert(path);
-        assert(ret);
+        assert(ret_dir || ret_filename);
 
         if (isempty(path))
-                return -EINVAL;
-
-        if (!path_is_absolute(path))
                 return -EINVAL;
 
         r = empty_or_root_harder_to_null(&root);
@@ -985,18 +1070,43 @@ int chase_extract_filename(const char *path, const char *root, char **ret) {
                 if (r < 0)
                         return r;
 
-                path = path_startswith(path, root_abs);
-                if (!path)
+                suffix = path_startswith(path, root_abs);
+                if (!suffix)
                         return -EINVAL;
         }
 
-        if (!isempty(path)) {
-                r = path_extract_filename(path, ret);
-                if (r != -EADDRNOTAVAIL)
+        if (empty_or_root(suffix) || path_equal(suffix, ".") || path_equal(last_path_component(suffix), "..")) {
+                if (ret_dir) {
+                        d = strdup(path);
+                        if (!d)
+                                return -ENOMEM;
+                }
+
+                if (ret_filename) {
+                        f = strdup(".");
+                        if (!f)
+                                return -ENOMEM;
+                }
+
+                r = 0;
+        } else {
+                r = path_split_prefix_filename(path, ret_dir ? &d : NULL, &f);
+                if (r < 0)
                         return r;
+
+                if (ret_dir && !d) {
+                        d = strdup(".");
+                        if (!d)
+                                return -ENOMEM;
+                }
         }
 
-        return strdup_to(ret, ".");
+        if (ret_dir)
+                *ret_dir = TAKE_PTR(d);
+        if (ret_filename)
+                *ret_filename = TAKE_PTR(f);
+
+        return r;
 }
 
 int chase_and_open(
@@ -1017,7 +1127,7 @@ int chase_and_open(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, /* xopen_flags= */ 0);
 
-        r = chase(path, root, (CHASE_PARENT|chase_flags)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chase(path, root, (CHASE_PARENT|chase_flags)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
         assert(path_fd >= 0);
@@ -1028,7 +1138,7 @@ int chase_and_open(
                          * p — use it directly without redundant extraction. */
                         open_name = p;
                 else {
-                        r = chase_extract_filename(p, root, &fname);
+                        r = chase_split_prefix_filename(p, root, /* ret_dir= */ NULL, &fname);
                         if (r < 0)
                                 return r;
                         open_name = fname;
@@ -1189,7 +1299,7 @@ int chase_and_unlink(const char *path, const char *root, ChaseFlags chase_flags,
         if (fd < 0)
                 return fd;
 
-        r = path_extract_filename(p, &fname);
+        r = chase_split_prefix_filename(p, root, /* ret_dir= */ NULL, &fname);
         if (r < 0)
                 return r;
 
@@ -1233,7 +1343,7 @@ int chase_and_openat(
                 /* Shortcut this call if none of the special features of this call are requested */
                 return chase_xopenat(dir_fd, path, chase_flags, open_flags, /* xopen_flags= */ 0);
 
-        r = chaseat(root_fd, dir_fd, path, (chase_flags|CHASE_PARENT)&~CHASE_MUST_BE_REGULAR, &p, &path_fd);
+        r = chaseat(root_fd, dir_fd, path, (chase_flags|CHASE_PARENT)&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
         if (r < 0)
                 return r;
 
@@ -1241,12 +1351,12 @@ int chase_and_openat(
                 if (FLAGS_SET(chase_flags, CHASE_EXTRACT_FILENAME))
                         /* chaseat() with CHASE_EXTRACT_FILENAME already returns just the filename in
                          * p — use it directly without redundant extraction. */
-                        open_name = p;
+                        open_name = path_equal(p, ".") ? NULL : p;
                 else {
-                        r = path_extract_filename(p, &fname);
-                        if (r < 0 && r != -EADDRNOTAVAIL)
+                        r = chase_split_prefix_filename(p, /* root= */ NULL, /* ret_dir= */ NULL, &fname);
+                        if (r < 0)
                                 return r;
-                        open_name = fname;
+                        open_name = path_equal(fname, ".") ? NULL : fname;
                 }
         }
 
@@ -1405,7 +1515,7 @@ int chase_and_unlinkat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         if (fd < 0)
                 return fd;
 
-        r = path_extract_filename(p, &fname);
+        r = chase_split_prefix_filename(p, /* root= */ NULL, /* ret_dir= */ NULL, &fname);
         if (r < 0)
                 return r;
 

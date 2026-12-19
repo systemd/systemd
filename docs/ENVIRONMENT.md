@@ -251,6 +251,13 @@ All tools:
   or whenever they change if it wants to integrate with `systemd-logind`'s
   APIs.
 
+* `$SYSTEMD_SEAT_UEVENTS_TIMEOUT_SEC` — specifies the maximum time
+  `systemd-logind` waits for `systemd-udevd` to process the uevents it
+  triggers when the active session of a seat changes, before it resumes the
+  devices of the active session anyway. If no time unit is specified, assumes
+  seconds. The usual other units are understood, too (us, ms, s, min, h, d, w,
+  month, y). If it is not set, the built-in default of 30 seconds is used.
+
 `systemd-udevd` and sd-device library:
 
 * `$NET_NAMING_SCHEME=` — if set, takes a network naming scheme (i.e. one of
@@ -402,6 +409,15 @@ All tools:
 * `$SYSTEMD_RESOLVED_SYNTHESIZE_HOSTNAME` — if set to "0", `systemd-resolved`
   won't synthesize A/AAAA/PTR RRs for the system hostname on either regular nor
   reverse lookups.
+
+* `$SYSTEMD_RESOLVED_DNSSD_SERVICES_MAX` — takes a positive integer. Defaults
+  to 1024. Limits the number of DNS-SD services that `systemd-resolved` may
+  register, including both the ones loaded from `*.dnssd` files and the ones
+  registered at runtime.
+
+* `$SYSTEMD_RESOLVED_DNSSD_TXT_RECORDS_MAX` — takes a positive integer.
+  Defaults to 16. Limits the number of TXT records of a DNS-SD service, both
+  loaded from `*.dnssd` files and registered at runtime.
 
 `systemd-sysext`:
 
@@ -579,6 +595,16 @@ disk images with `--image=` or similar:
   modules (.so). This is useful for debugging token modules: set this
   environment variable to the build directory and you are set. This variable
   is only supported when systemd is compiled in developer mode.
+
+Tools that use a TPM2, such as `systemd-cryptsetup`, `systemd-cryptenroll`,
+`systemd-pcrlock` and the libcryptsetup TPM2 token plugin:
+
+* `$SYSTEMD_TPM2_DEVICE` – selects the TPM2 to use when none is given
+  explicitly, in place of the auto-detected TPM2 device node. Takes either a
+  device node path such as `/dev/tpmrm1`, or a TCTI driver name and its
+  configuration separated by a colon, for example `swtpm:path=/run/swtpm/sock`
+  for a software TPM. If set to the empty string, the TCTI selection logic of
+  tpm2-tss is used.
 
 Various tools that read passwords from the TTY, such as `systemd-cryptenroll`,
 `systemd-dissect` and `homectl`:

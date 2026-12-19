@@ -70,7 +70,7 @@ mkdir -p /var/lib/machines
 mount --bind "$(mktemp --tmpdir=/var/tmp -d)" /var/lib/machines
 
 testcase_sanity() {
-    local template root image uuid tmpdir
+    local template root image uuid tmpdir output
 
     tmpdir="$(mktemp -d)"
     template="$(mktemp -d /tmp/nspawn-template.XXX)"
@@ -86,6 +86,14 @@ testcase_sanity() {
 
     systemd-nspawn --help --no-pager
     systemd-nspawn --version
+
+    # Explicit invalid container-side veth names must be rejected instead of
+    # silently replaced with the host-side name.
+    if output=$(SYSTEMD_LOG_TARGET=console systemd-nspawn --network-veth-extra=host0:bad/name --directory=/nonexistent 2>&1); then
+        echo >&2 "invalid --network-veth-extra= container interface name was accepted"
+        return 1
+    fi
+    assert_in "Failed to parse --network-veth-extra= parameter" "$output"
 
     # --template=
     root="$(mktemp -u -d /var/lib/machines/TEST-13-NSPAWN.sanity.XXX)"
@@ -294,6 +302,27 @@ EOF
                    --tmpfs=/var:rw,nosuid,noexec \
                    bash -xec 'touch /var/nope'
     test ! -e "$root/var/nope"
+    # --tmpfs with --private-users and uid/gid options
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --private-users=pick \
+                   --tmpfs=/test:rw,nosuid,noexec,uid=1000,gid=1000 \
+                   bash -xec '[[ "$(stat -c %u /test)" == 1000 ]] && [[ "$(stat -c %g /test)" == 1000 ]]'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --private-users=pick \
+                   --tmpfs=/test:rw,nosuid,noexec,uid=1000 \
+                   bash -xec '[[ "$(stat -c %u:%g /test)" == "1000:0" ]]'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --private-users=pick \
+                   --tmpfs=/test:rw,nosuid,noexec,gid=1000 \
+                   bash -xec '[[ "$(stat -c %u:%g /test)" == "0:1000" ]]'
+    (! systemd-nspawn --register=no \
+                      --directory="$root" \
+                      --private-users=65536:1 \
+                      --tmpfs=/test:rw,nosuid,noexec,uid=1 \
+                      true)
     # --overlay=
     systemd-nspawn --register=no \
                    --directory="$root" \
@@ -397,6 +426,29 @@ EOF
     (! systemd-nspawn --volatile="")
     (! systemd-nspawn --volatile=-1)
     (! systemd-nspawn --rlimit==)
+}
+
+testcase_restrict_address_families() {
+    local root
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.restrict-af.XXX)"
+    create_dummy_container "$root"
+
+    # ip(8) needs an AF_NETLINK socket.
+    (! systemd-nspawn --register=no --directory="$root" --restrict-address-families='AF_UNIX AF_INET' ip link show lo)
+
+    # An empty RestrictAddressFamilies= in a .nspawn file overrides the command line with --settings=override.
+    mkdir -p /run/systemd/nspawn/
+    echo -ne "[Exec]\nRestrictAddressFamilies=\n" >/run/systemd/nspawn/restrict-af.nspawn
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --machine=restrict-af \
+                   --settings=override \
+                   --restrict-address-families='AF_UNIX AF_INET' \
+                   ip link show lo
+    rm -f /run/systemd/nspawn/restrict-af.nspawn
+
+    rm -fr "$root"
 }
 
 testcase_check_default_inaccessible_paths() {
@@ -845,6 +897,104 @@ testcase_norbind() {
     rm -fr "$root" /tmp/binddir/
 }
 
+testcase_pivot_root() {
+    local root out
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.pivot-root.XXX)"
+    create_dummy_container "$root"
+    create_dummy_container "$root/sub"
+    touch "$root/outer-marker" "$root/sub/inner-marker"
+    mkdir -p "$root/sub/oldroot" "$root/sub/old"
+
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/sub:/oldroot \
+                   bash -xec 'test -e /inner-marker; test -e /oldroot/outer-marker'
+
+    # Symlinks in the paths must be resolved within the container tree, and never escape it
+    ln -s / "$root/escape"
+    ln -s / "$root/sub/oldlink"
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub \
+                   bash -xec 'test -e /inner-marker; test ! -e /outer-marker'
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/escape/sub:/oldlink/old \
+                   bash -xec 'test -e /inner-marker; test -e /old/outer-marker'
+    # Same for relative symlinks that try to climb out via ".."
+    ln -s ../../.. "$root/up"
+    ln -s .. "$root/sub/uplink"
+    systemd-nspawn --register=no \
+                   --directory="$root" \
+                   --pivot-root=/up/sub:/uplink/old \
+                   bash -xec 'test -e /inner-marker; test -e /old/outer-marker'
+
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/nonexistent true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/nonexistent" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/nonexistent true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to resolve '/nonexistent' below '/sub'" "$out"
+    # Both must be directories
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/outer-marker true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/outer-marker" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/inner-marker true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to resolve '/inner-marker' below '/sub'" "$out"
+    # The old root must not be the new root itself
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/ true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "resolves to the new root directory" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub:/oldlink true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "resolves to the new root directory" "$out"
+    # None of the pivots above, successful or refused, may leave the temporary directory behind. Note
+    # that the refusals all happen before it is created, so this does not cover cleanup after a failure
+    # once the new root is mounted there, which cannot easily be triggered from here.
+    (! ls -d /tmp/nspawn-pivot-* 2>/dev/null)
+
+    # The /usr/ check in non-boot mode must look at the new root too
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/sub/oldroot true 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Directory .*/sub/oldroot doesn't look like it has an OS tree" "$out"
+
+    # The OS tree check in --boot mode must look at the new root within the container tree too
+    mkdir -p "$root/noos/usr"
+    ln -s "$root/sub" "$root/hostlink"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/noos --boot 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "os-release file is missing" "$out"
+    if out="$(SYSTEMD_LOG_TARGET=console systemd-nspawn --register=no --directory="$root" --pivot-root=/hostlink --boot 2>&1)"; then
+        echo "$out"
+        exit 1
+    fi
+    assert_in "Failed to open directory .*/hostlink" "$out"
+
+    rm -fr "$root"
+}
+
 rootidmap_cleanup() {
     local dir="${1:?}"
 
@@ -982,8 +1132,14 @@ testcase_socket_activation() {
     # https://github.com/systemd/systemd/issues/43764
     local root entrypoint socket1 socket2 nspawn
 
+    if ! dummy_container_has /usr/bin/test-fdstore; then
+        echo "test-fdstore is not available in the container template, skipping the test..."
+        return 0
+    fi
+
     root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.socket-activation.XXX)"
     create_dummy_container "$root"
+
     entrypoint="$root/entrypoint.sh"
     socket1="/run/TEST-13-NSPAWN-socket-activation-1.sock"
     socket2="/run/TEST-13-NSPAWN-socket-activation-2.sock"
@@ -1643,6 +1799,16 @@ testcase_unpriv_dir() {
 
     assert_eq "$(run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-users=managed --private-network bash -c 'echo foobar')" "foobar"
     assert_eq "$(run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network bash -c 'echo foobar')" "foobar"
+
+    # The OS tree checks must also work if the foreign-owned root directory isn't accessible to the
+    # unprivileged user, both for /usr/ (non-boot) and os-release (--boot)
+    chmod 0700 "$root"
+    assert_eq "$(run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network bash -c 'echo foobar')" "foobar"
+    run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network --boot
+    rm -f "$root/etc/os-release" "$root/usr/lib/os-release"
+    (! run0 --pipe -u testuser systemd-nspawn --pipe --register=no -D "$root" --private-network --boot)
+    run0 --pipe -u testuser --setenv=SYSTEMD_NSPAWN_CHECK_OS_RELEASE=0 \
+        systemd-nspawn --pipe --register=no -D "$root" --private-network --boot
     chown root:root "$root/.."
 
     rm -rf "$root"

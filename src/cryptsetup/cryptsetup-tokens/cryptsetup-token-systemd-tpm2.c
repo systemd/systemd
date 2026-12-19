@@ -70,7 +70,8 @@ _public_ int cryptsetup_token_open_pin(
         assert(ret_password);
         assert(ret_password_len);
 
-        r = DLOPEN_CRYPTSETUP(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED);
+        CRYPTSETUP_NOTE(SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 
@@ -116,8 +117,13 @@ _public_ int cryptsetup_token_open_pin(
                         &srk,
                         &pcrlock_nv,
                         &flags);
-        if (r < 0)
-                return log_debug_open_error(cd, token, r);
+        if (r == -ENOMEM)
+                return r;
+        if (r < 0) {
+                /* Remap to -EPERM so libcryptsetup keeps iterating past a malformed token. */
+                (void) crypt_log_debug_errno(cd, r, "Token %d: failed to parse TPM2 token data: %m", token);
+                return -EPERM;
+        }
 
         if (params.search_pcr_mask != UINT32_MAX && hash_pcr_mask != params.search_pcr_mask) {
                 /* Remap to -EPERM so libcryptsetup keeps iterating to the next token. */
@@ -208,7 +214,7 @@ _public_ void cryptsetup_token_dump(
 
         assert(json);
 
-        if (DLOPEN_CRYPTSETUP(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED) < 0)
+        if (dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false) < 0)
                 return;
 
         r = sd_json_parse(json, SD_JSON_PARSE_MUST_BE_OBJECT, &v, /* reterr_line= */ NULL, /* reterr_column= */ NULL);
@@ -300,7 +306,7 @@ _public_ int cryptsetup_token_validate(
 
         assert(json);
 
-        r = DLOPEN_CRYPTSETUP(LOG_DEBUG, SD_ELF_NOTE_DLOPEN_PRIORITY_REQUIRED);
+        r = dlopen_cryptsetup_full(LOG_DEBUG, /* set_logging= */ false);
         if (r < 0)
                 return r;
 

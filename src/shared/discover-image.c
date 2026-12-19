@@ -914,7 +914,7 @@ int image_find(RuntimeScope scope,
                         if (r < 0)
                                 return r;
 
-                        r = chaseat_prefix_root(chased_path, root, &resolved_file);
+                        r = chaseat_make_absolute(chased_path, root, &resolved_file);
                         if (r < 0)
                                 return r;
 
@@ -1128,7 +1128,7 @@ int image_discover(
                         if (r < 0)
                                 return r;
 
-                        r = chaseat_prefix_root(chased_path, root, &resolved_file);
+                        r = chaseat_make_absolute(chased_path, root, &resolved_file);
                         if (r < 0)
                                 return r;
 
@@ -2427,7 +2427,7 @@ int image_name_lock(
         return make_lock_file(p, operation, ret);
 }
 
-bool image_in_search_path(
+int image_in_search_path(
                 RuntimeScope scope,
                 ImageClass class,
                 const char *root,
@@ -2445,16 +2445,18 @@ bool image_in_search_path(
         if (r < 0)
                 return r;
 
-        STRV_FOREACH(path, search) {
-                const char *p, *q;
-                size_t k;
+        /* The directories in the search path are relative to the root directory, while the image path
+         * starts with the root directory. */
+        const char *q = image;
+        if (!empty_or_root(root)) {
+                q = path_startswith_full(image, root, PATH_STARTSWITH_RETURN_LEADING_SLASH);
+                if (!q)
+                        return false;
+        }
 
-                if (!empty_or_root(root)) {
-                        q = path_startswith(*path, root);
-                        if (!q)
-                                continue;
-                } else
-                        q = *path;
+        STRV_FOREACH(path, search) {
+                const char *p;
+                size_t k;
 
                 p = path_startswith(q, *path);
                 if (!p)
@@ -2561,6 +2563,18 @@ int image_root_pick(
 
         *ret = TAKE_PTR(s);
         return 0;
+}
+
+bool image_root_is_standard(ImageClass c, const char *path) {
+        assert(c >= 0);
+        assert(c < _IMAGE_CLASS_MAX);
+        assert(path);
+
+        /* Returns true if the specified path is the persistent or the runtime image directory of the
+         * specified image class, as used by the system. Only a syntactic comparison is done, i.e. symlinks
+         * are not resolved. */
+
+        return PATH_IN_SET(path, image_root_to_string(c), image_root_runtime_to_string(c));
 }
 
 BUS_DEFINE_PROPERTY_GET(bus_property_get_image_is_read_only, "b", Image, (int) image_is_read_only);

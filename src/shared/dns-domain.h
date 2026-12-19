@@ -54,6 +54,7 @@ extern const struct hash_ops dns_name_hash_ops_free;
 int dns_name_between(const char *a, const char *b, const char *c);
 int dns_name_equal(const char *x, const char *y);
 int dns_name_endswith(const char *name, const char *suffix);
+int dns_name_endswith_strict(const char *name, const char *suffix);
 int dns_name_startswith(const char *name, const char *prefix);
 
 int dns_name_change_suffix(const char *name, const char *old_suffix, const char *new_suffix, char **ret);
@@ -68,7 +69,10 @@ int dns_name_to_wire_format(const char *domain, uint8_t *buffer, size_t len, boo
 int dns_name_from_wire_format(const uint8_t **data, size_t *len, char **ret);
 
 bool dns_srv_type_is_valid(const char *name);
-bool dnssd_srv_type_is_valid(const char *name);
+bool dnssd_srv_type_is_valid_full(const char *name, bool strict);
+static inline bool dnssd_srv_type_is_valid(const char *name) {
+        return dnssd_srv_type_is_valid_full(name, /* strict= */ false);
+}
 bool dns_service_name_is_valid(const char *name);
 bool dns_subtype_name_is_valid(const char *name);
 

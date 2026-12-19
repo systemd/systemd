@@ -1,0 +1,10 @@
+{
+    "type": "devicetree",
+    "name": "Microsoft Surface Pro 11th Edition (LCD)",
+    "compatible": "microsoft,denali-lcd",
+    "hwids": [
+        "26f0f85f-48fb-5d0b-b671-9e70dc8e83d5",
+        "dac465e6-ddc3-5777-a3f7-a0ce47d41e1d",
+        "3ae5702b-a1d9-50d5-83d8-4aa34e371123"
+    ]
+}

@@ -1191,7 +1191,7 @@ EOF
 }
 
 testcase_verity() {
-    local defs imgs output
+    local defs imgs output sig_start sig_size join_defs join_output join_roothash join_sig_start join_sig_size
 
     defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
     imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
@@ -1306,6 +1306,96 @@ EOF
                    --join-signature "$offline_drh:$imgs/offline.roothash.p7s" \
                    --certificate "$defs/verity.crt" \
                    "$imgs/offline"
+
+    # A type-only verity signature partition (e.g. an empty B slot) must remain empty when a
+    # joined signature is supplied, since it has no data/hash siblings to sign.
+    mkdir "$defs/empty-sig"
+    tee "$defs/empty-sig/10-sig.conf" <<EOF
+[Partition]
+Type=root-${architecture}-verity-sig
+SplitName=-
+EOF
+    systemd-repart --offline="$OFFLINE" \
+                   --definitions="$defs/empty-sig" \
+                   --seed="$seed" \
+                   --dry-run=no \
+                   --empty=create \
+                   --size=auto \
+                   --join-signature="$offline_drh:$imgs/offline.roothash.p7s" \
+                   --certificate="$defs/verity.crt" \
+                   "$imgs/empty-sig-joined"
+
+    output=$(sfdisk --json "$imgs/empty-sig-joined")
+    sig_start=$(jq -r '.partitiontable.partitions[0].start * .partitiontable.sectorsize' <<<"$output")
+    sig_size=$(jq -r '.partitiontable.partitions[0].size * .partitiontable.sectorsize' <<<"$output")
+    cmp --bytes="$sig_size" \
+        --ignore-initial=0:"$sig_start" \
+        /dev/zero "$imgs/empty-sig-joined"
+
+    # Join a signature into an existing image with a deferred Verity=signature partition
+    # that uses a custom partition type.
+    join_defs="$imgs/join-defs"
+    mkdir "$join_defs"
+
+    tee "$join_defs/verity-data.conf" <<EOF
+[Partition]
+Type=root-${architecture}
+CopyFiles=${defs}
+Verity=data
+VerityMatchKey=root
+Minimize=guess
+EOF
+
+    tee "$join_defs/verity-hash.conf" <<EOF
+[Partition]
+Type=root-${architecture}-verity
+Verity=hash
+VerityMatchKey=root
+Minimize=yes
+EOF
+
+    tee "$join_defs/verity-sig.conf" <<EOF
+[Partition]
+Type=linux-generic
+Verity=signature
+VerityMatchKey=root
+EOF
+
+    output=$(systemd-repart --offline="$OFFLINE" \
+                            --definitions="$join_defs" \
+                            --seed="$seed" \
+                            --dry-run=no \
+                            --empty=create \
+                            --size=auto \
+                            --json=pretty \
+                            --defer-partitions=linux-generic \
+                            "$imgs/join-source")
+
+    join_roothash=$(jq -r ".[] | select(.type == \"root-${architecture}\") | .roothash" <<<"$output")
+
+    echo -n "$join_roothash" | \
+        openssl smime -sign -in /dev/stdin \
+                      -inkey "$defs/verity.key" \
+                      -signer "$defs/verity.crt" \
+                      -noattr -binary -outform der \
+                      -out "$imgs/join.roothash.p7s"
+
+    # Exercise the inline base64 form of --join-signature.
+    join_output=$(systemd-repart --offline="$OFFLINE" \
+                                  --definitions="$join_defs" \
+                                  --seed="$seed" \
+                                  --dry-run=no \
+                                  --json=pretty \
+                                  --join-signature="$join_roothash:base64:$(base64 -w0 "$imgs/join.roothash.p7s")" \
+                                  --certificate="$defs/verity.crt" \
+                                  "$imgs/join-source")
+
+    assert_eq "$join_roothash" "$(jq -r ".[] | select(.type == \"linux-generic\") | .roothash" <<<"$join_output")"
+    join_sig_start=$(jq -r '.[] | select(.type == "linux-generic") | .offset' <<<"$join_output")
+    join_sig_size=$(jq -r '.[] | select(.type == "linux-generic") | .raw_size' <<<"$join_output")
+    dd if="$imgs/join-source" iflag=skip_bytes,count_bytes skip="$join_sig_start" count="$join_sig_size" status=none |
+        tr -d '\000' |
+        jq -e --arg roothash "$join_roothash" '.rootHash == $roothash and (.signature | type == "string" and length > 0)' >/dev/null
 
     # Check that we can dissect, mount and unmount a repart verity image. (and that the image UUID is deterministic)
 
@@ -2020,6 +2110,135 @@ EOF
     output=$(sfdisk -d "$image")
     assert_in "${image}1 : start=        2048, size=      284632, type=${xbootldr_guid}" "$output"
     assert_in "${image}2 : start=      286680, size=      532480, type=${esp_guid}" "$output"
+}
+
+testcase_fallback_partitions_copy_files() {
+    local workdir defs image root output
+
+    if ! command -v mtype >/dev/null; then
+        echo "Skipping fallback partition copy test, mtools is not installed."
+        return 0
+    fi
+
+    workdir="$(mktemp --directory /var/tmp/test-repart.fallback-copy.XXXXXXXXXX)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '${workdir:?}'" RETURN
+
+    defs="$workdir/defs"
+    image="$workdir/image.raw"
+    root="$workdir/root"
+    mkdir -p "$defs" "$root/efi/EFI/BOOT" "$root/boot/EFI/Linux"
+    echo bootloader >"$root/efi/EFI/BOOT/loader.efi"
+    echo kernel >"$root/boot/EFI/Linux/kernel.efi"
+
+    tee "$defs/10-esp.conf" <<EOF
+[Partition]
+Type=esp
+Format=vfat
+CopyFiles=/efi:/
+SizeMinBytes=10M
+SplitName=esp
+EOF
+
+    tee "$defs/20-xbootldr.conf" <<EOF
+[Partition]
+Type=xbootldr
+Format=vfat
+CopyFiles=/boot:/
+SizeMinBytes=100M
+SupplementFor=10-esp
+EOF
+
+    # Neither definition has subvolumes, but both CopyFiles= entries must survive the merge.
+    systemd-repart --offline="$OFFLINE" \
+                   --root="$root" \
+                   --definitions="$defs" \
+                   --empty=create \
+                   --size=auto \
+                   --dry-run=no \
+                   --split=yes \
+                   "$image"
+
+    output="$(sfdisk --json "$image")"
+    assert_eq "$(jq '.partitiontable.partitions | length' <<<"$output")" 1
+    assert_eq "$(jq -r '.partitiontable.partitions[0].type' <<<"$output")" "$esp_guid"
+    assert_eq "$(env MTOOLS_SKIP_CHECK=1 mtype -i "$workdir/image.esp.raw" ::/EFI/BOOT/loader.efi)" \
+        bootloader
+    assert_eq "$(env MTOOLS_SKIP_CHECK=1 mtype -i "$workdir/image.esp.raw" ::/EFI/Linux/kernel.efi)" \
+        kernel
+}
+
+testcase_fallback_partitions_subvolumes() {
+    local workdir defs image root output version
+
+    if ! command -v btrfs >/dev/null || ! command -v mkfs.btrfs >/dev/null; then
+        echo "Skipping fallback partition subvolume test, btrfs-progs is not installed."
+        return 0
+    fi
+
+    version="$(btrfs --version)"
+    version="${version%%$'\n'*}"
+    if [[ "$OFFLINE" == "yes" ]] && \
+        ! systemd-analyze compare-versions "${version#btrfs-progs }" ge v6.12; then
+        echo "Skipping offline fallback partition subvolume test, btrfs-progs is older than v6.12."
+        return 0
+    fi
+
+    if systemd-detect-virt --quiet --container; then
+        echo "Skipping fallback partition subvolume test, mounting images requires loop devices."
+        return 0
+    fi
+
+    workdir="$(mktemp --directory /var/tmp/test-repart.fallback-subvolumes.XXXXXXXXXX)"
+    # shellcheck disable=SC2064
+    trap "rm -rf '${workdir:?}'" RETURN
+
+    defs="$workdir/defs"
+    image="$workdir/image.raw"
+    root="$workdir/root"
+    mkdir -p "$defs" "$root/source/from-target" "$root/source/from-supplement" "$root/extra"
+    echo target >"$root/source/from-target/file"
+    echo supplement >"$root/source/from-supplement/file"
+    echo extra >"$root/extra/extra-file"
+
+    tee "$defs/10-root.conf" <<EOF
+[Partition]
+Type=root
+Format=btrfs
+CopyFiles=/source:/
+Subvolumes=/from-target
+SizeMinBytes=256M
+EOF
+
+    tee "$defs/20-supplement.conf" <<EOF
+[Partition]
+Type=linux-generic
+Format=btrfs
+CopyFiles=/extra:/
+Subvolumes=/from-supplement
+SupplementFor=10-root
+EOF
+
+    # Both path and source-inode maps have entries from each definition when copying /source.
+    systemd-repart --offline="$OFFLINE" \
+                   --root="$root" \
+                   --definitions="$defs" \
+                   --empty=create \
+                   --size=auto \
+                   --dry-run=no \
+                   "$image"
+
+    output="$(sfdisk --json "$image")"
+    assert_eq "$(jq '.partitiontable.partitions | length' <<<"$output")" 1
+    assert_eq "$(jq -r '.partitiontable.partitions[0].type' <<<"$output")" "$root_guid"
+    # shellcheck disable=SC2016
+    systemd-dissect --read-only --with "$image" bash -eux -c '
+        btrfs subvolume show from-target
+        btrfs subvolume show from-supplement
+        cmp "$1/source/from-target/file" from-target/file
+        cmp "$1/source/from-supplement/file" from-supplement/file
+        cmp "$1/extra/extra-file" extra-file
+    ' bash "$root"
 }
 
 testcase_btrfs() {

@@ -1519,6 +1519,16 @@ static int path_set_acls(
         return r;
 }
 
+static void fcaps_patch_update(FCapsPatch *patch, uint64_t caps, bool raise) {
+        assert(patch);
+
+        patch->mask |= caps;
+        if (raise)
+                patch->set |= caps;
+        else
+                patch->set &= ~caps;
+}
+
 static int capability_vfs_from_string(const char *s, FCapsUpdate *ret) {
         FCapsUpdate set = {
                 .rootuid = UID_INVALID,
@@ -1554,9 +1564,6 @@ static int capability_vfs_from_string(const char *s, FCapsUpdate *ret) {
                 } else {
                         uint64_t caps = 0;
 
-                        if (!in_charset(value, "eip"))
-                                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Failed to parse value '%s': %m", value);
-
                         if (STR_IN_SET(keys, "all", ""))
                                 caps = all_capabilities();
                         else
@@ -1578,31 +1585,40 @@ static int capability_vfs_from_string(const char *s, FCapsUpdate *ret) {
                                         }
                                 }
 
-                        if (sep == '=') {
-                                set.permitted.mask |= caps;
-                                set.inheritable.mask |= caps;
-                                set.effective.mask |= caps;
-                        }
-                        if (IN_SET(sep, '=', '+')) {
-                                if (strchr(value, 'p'))
-                                        set.permitted.set |= caps;
-                                if (strchr(value, 'i'))
-                                        set.inheritable.set |= caps;
-                                if (strchr(value, 'e'))
-                                        set.effective.set |= caps;
-                        } else {
-                                if (strchr(value, 'p')) {
-                                        set.permitted.mask |= caps;
-                                        set.permitted.set &= ~caps;
+                        /* A clause may contain several "<operator><flags>" actions, e.g. "cap_setuid+p-i",
+                         * which are applied in order, see cap_text_formats(7). As with cap_from_text(),
+                         * only the first action may use '=', and further actions need a list of
+                         * capabilities. '+' and '-' need at least one flag, '=' alone lowers the listed
+                         * capabilities in all sets. */
+                        for (const char *a = value;;) {
+                                size_t n = strspn(a, "eip");
+                                bool eff = memchr(a, 'e', n);
+                                bool inh = memchr(a, 'i', n);
+                                bool perm = memchr(a, 'p', n);
+                                const char *end = a + n;
+
+                                if (!IN_SET(*end, '\0', '+', '-') || (n == 0 && sep != '=') ||
+                                    (*end && isempty(keys)))
+                                        return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
+                                                               "Failed to parse value '%s': %m", value);
+
+                                if (sep == '=') {
+                                        fcaps_patch_update(&set.effective, caps, eff);
+                                        fcaps_patch_update(&set.inheritable, caps, inh);
+                                        fcaps_patch_update(&set.permitted, caps, perm);
+                                } else {
+                                        if (eff)
+                                                fcaps_patch_update(&set.effective, caps, sep == '+');
+                                        if (inh)
+                                                fcaps_patch_update(&set.inheritable, caps, sep == '+');
+                                        if (perm)
+                                                fcaps_patch_update(&set.permitted, caps, sep == '+');
                                 }
-                                if (strchr(value, 'i')) {
-                                        set.inheritable.mask |= caps;
-                                        set.inheritable.set &= ~caps;
-                                }
-                                if (strchr(value, 'e')) {
-                                        set.effective.mask |= caps;
-                                        set.effective.set &= ~caps;
-                                }
+
+                                if (!*end)
+                                        break;
+                                sep = *end;
+                                a = end + 1;
                         }
                 }
         }
@@ -2204,6 +2220,8 @@ static int truncate_file(
 static int copy_files(Context *c, Item *i) {
         _cleanup_close_ int dfd = -EBADF, fd = -EBADF;
         _cleanup_free_ char *bn = NULL;
+        uid_t uid = i->uid_set ? i->uid : UID_INVALID;
+        gid_t gid = i->gid_set ? i->gid : GID_INVALID;
         struct stat st, a;
         int r;
 
@@ -2221,10 +2239,21 @@ static int copy_files(Context *c, Item *i) {
         if (dfd < 0)
                 return dfd;
 
+        /* Without CAP_CHOWN we can't keep the source's ownership, so make the copy ours. */
+        r = have_effective_cap(CAP_CHOWN);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to check if we have enough privileges: %m");
+        if (r == 0) {
+                if (!uid_is_valid(uid))
+                        uid = getuid();
+                if (!gid_is_valid(gid))
+                        gid = getgid();
+        }
+
         r = copy_tree_at(AT_FDCWD, i->argument,
                          dfd, bn,
-                         i->uid_set ? i->uid : UID_INVALID,
-                         i->gid_set ? i->gid : GID_INVALID,
+                         uid,
+                         gid,
                          COPY_REFLINK | ((i->append_or_force) ? COPY_MERGE : COPY_MERGE_EMPTY) | COPY_MAC_CREATE | COPY_HARDLINKS,
                          NULL, NULL);
 
@@ -4676,7 +4705,9 @@ static int read_config_file(
         assert(fn);
 
         r = conf_file_read(arg_root, (const char**) config_dirs, fn,
-                           parse_line, c, ignore_enoent, invalid_config);
+                           parse_line, c,
+                           ignore_enoent ? CONF_FILE_READ_IGNORE_ENOENT : 0,
+                           invalid_config);
         if (r <= 0)
                 return r;
 
