@@ -48,9 +48,11 @@
 #include "signal-util.h"
 #include "socket-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "syslog-util.h"
 #include "time-util.h"
 #include "unit-def.h"
+#include "unit-name.h"
 
 int bus_parse_unit_info(sd_bus_message *message, UnitInfo *u) {
         assert(message);
@@ -71,6 +73,59 @@ int bus_parse_unit_info(sd_bus_message *message, UnitInfo *u) {
                         &u->job_id,
                         &u->job_type,
                         &u->job_path);
+}
+
+int bus_list_running_template_instances(sd_bus *bus, const char *template, sd_bus_error *reterr_error, char ***ret) {
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL, *reply = NULL;
+        _cleanup_strv_free_ char **instances = NULL;
+        _cleanup_free_ char *pattern = NULL;
+        int r;
+
+        assert(bus);
+        assert(template);
+        assert(ret);
+
+        r = unit_name_replace_instance_full(template, "*", /* accept_glob= */ true, &pattern);
+        if (r < 0)
+                return r;
+
+        r = bus_message_new_method_call(bus, &m, bus_systemd_mgr, "ListUnitsByPatterns");
+        if (r < 0)
+                return r;
+
+        /* The service manager treats a unit in one of the listed states as running or about to run. */
+        r = sd_bus_message_append_strv(m, STRV_MAKE("active", "activating", "reloading", "refreshing"));
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append_strv(m, STRV_MAKE(pattern));
+        if (r < 0)
+                return r;
+
+        r = sd_bus_call(bus, m, /* usec= */ 0, reterr_error, &reply);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_enter_container(reply, SD_BUS_TYPE_ARRAY, "(ssssssouso)");
+        if (r < 0)
+                return r;
+
+        for (;;) {
+                UnitInfo u;
+
+                r = bus_parse_unit_info(reply, &u);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        break;
+
+                r = strv_extend(&instances, u.id);
+                if (r < 0)
+                        return r;
+        }
+
+        *ret = TAKE_PTR(instances);
+        return 0;
 }
 
 static int warn_deprecated(_unused_ sd_bus_message *m, const char *field, const char *eq) {
