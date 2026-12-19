@@ -462,6 +462,44 @@ static void print_tree(char **l) {
                 print_subtree("", "/", l);
 }
 
+/* Like sd_bus_call_method(), but honours --auto-start= */
+static int call_method(
+                sd_bus *bus,
+                const char *destination,
+                const char *path,
+                const char *interface,
+                const char *member,
+                sd_bus_error *reterr_error,
+                sd_bus_message **ret_reply,
+                const char *types, ...) {
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        int r;
+
+        r = sd_bus_message_new_method_call(bus, &m, destination, path, interface, member);
+        if (r < 0)
+                goto fail;
+
+        r = sd_bus_message_set_auto_start(m, arg_auto_start);
+        if (r < 0)
+                goto fail;
+
+        if (types) {
+                va_list ap;
+
+                va_start(ap, types);
+                r = sd_bus_message_appendv(m, types, ap);
+                va_end(ap);
+                if (r < 0)
+                        goto fail;
+        }
+
+        return sd_bus_call(bus, m, /* usec= */ 0, reterr_error, ret_reply);
+
+fail:
+        return sd_bus_error_set_errno(reterr_error, r);
+}
+
 static int on_path(const char *path, void *userdata) {
         Set *paths = ASSERT_PTR(userdata);
         int r;
@@ -483,9 +521,9 @@ static int find_nodes(sd_bus *bus, const char *service, const char *path, Set *p
         const char *xml;
         int r;
 
-        r = sd_bus_call_method(bus, service, path,
-                               "org.freedesktop.DBus.Introspectable", "Introspect",
-                               &error, &reply, /* types= */ NULL);
+        r = call_method(bus, service, path,
+                        "org.freedesktop.DBus.Introspectable", "Introspect",
+                        &error, &reply, /* types= */ NULL);
         if (r < 0) {
                 notify_bus_error(&error);
                 printf("%sFailed to introspect object %s of service %s: %s%s\n",
@@ -1034,9 +1072,9 @@ static int verb_introspect(int argc, char *argv[], uintptr_t _data, void *userda
         if (!members)
                 return log_oom();
 
-        r = sd_bus_call_method(bus, argv[1], argv[2],
-                               "org.freedesktop.DBus.Introspectable", "Introspect",
-                               &error, &reply_xml, /* types= */ NULL);
+        r = call_method(bus, argv[1], argv[2],
+                        "org.freedesktop.DBus.Introspectable", "Introspect",
+                        &error, &reply_xml, /* types= */ NULL);
         if (r < 0) {
                 notify_bus_error(&error);
                 return log_error_errno(r, "Failed to introspect object %s of service %s: %s",
@@ -1072,9 +1110,9 @@ static int verb_introspect(int argc, char *argv[], uintptr_t _data, void *userda
                 if (argv[3] && !streq(argv[3], m->interface))
                         continue;
 
-                r = sd_bus_call_method(bus, argv[1], argv[2],
-                                       "org.freedesktop.DBus.Properties", "GetAll",
-                                       &error, &reply, "s", m->interface);
+                r = call_method(bus, argv[1], argv[2],
+                                "org.freedesktop.DBus.Properties", "GetAll",
+                                &error, &reply, "s", m->interface);
                 if (r < 0) {
                         notify_bus_error(&error);
                         return log_error_errno(r, "Failed to get all properties on interface %s: %s",
@@ -1933,9 +1971,9 @@ static int verb_get_property(int argc, char *argv[], uintptr_t _data, void *user
         STRV_FOREACH(i, argv + 4) {
                 _cleanup_(sd_bus_message_unrefp) sd_bus_message *reply = NULL;
 
-                r = sd_bus_call_method(bus, argv[1], argv[2],
-                                       "org.freedesktop.DBus.Properties", "Get",
-                                       &error, &reply, "ss", argv[3], *i);
+                r = call_method(bus, argv[1], argv[2],
+                                "org.freedesktop.DBus.Properties", "Get",
+                                &error, &reply, "ss", argv[3], *i);
                 if (r < 0) {
                         notify_bus_error(&error);
                         return log_error_errno(r, "Failed to get property %s on interface %s: %s",
@@ -2045,6 +2083,10 @@ static int verb_set_property(int argc, char *argv[], uintptr_t _data, void *user
 
         r = sd_bus_message_new_method_call(bus, &m, argv[1], argv[2],
                                            "org.freedesktop.DBus.Properties", "Set");
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        r = sd_bus_message_set_auto_start(m, arg_auto_start);
         if (r < 0)
                 return bus_log_create_error(r);
 
