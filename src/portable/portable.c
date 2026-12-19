@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "sd-bus.h"
+#include "sd-json.h"
 #include "sd-messages.h"
 #include "sd-varlink.h"
 
@@ -32,6 +33,7 @@
 #include "image-policy.h"
 #include "install.h"
 #include "iovec-util.h"
+#include "json-util.h"
 #include "libmount-util.h"
 #include "log-context.h"
 #include "log.h"
@@ -57,11 +59,6 @@
 #include "uid-classification.h"
 #include "unit-name.h"
 #include "vpick.h"
-
-/* Markers used in the first line of our 20-portable.conf unit file drop-in to determine, that a) the unit file was
- * dropped there by the portable service logic and b) for which image it was dropped there. */
-#define PORTABLE_DROPIN_MARKER_BEGIN "# Drop-in created for image '"
-#define PORTABLE_DROPIN_MARKER_END "', do not edit."
 
 static bool prefix_match(const char *unit, const char *prefix) {
         const char *p;
@@ -1398,6 +1395,43 @@ static int make_marker_text(const char *image_path, OrderedHashmap *extension_im
         return 0;
 }
 
+static int make_parameters_text(char **matches, const char *profile, PortableFlags flags, char **ret_text) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        _cleanup_free_ char *json = NULL;
+        const char *copy_mode;
+        char *text;
+        int r;
+
+        assert(ret_text);
+
+        copy_mode = FLAGS_SET(flags, PORTABLE_PREFER_COPY)     ? "copy" :
+                    FLAGS_SET(flags, PORTABLE_PREFER_SYMLINK)  ? "symlink" :
+                    FLAGS_SET(flags, PORTABLE_MIXED_COPY_LINK) ? "mixed" : NULL;
+
+        r = sd_json_buildo(
+                        &v,
+                        SD_JSON_BUILD_PAIR_STRV("matches", matches),
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("profile", profile),
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("copyMode", copy_mode),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("forceAttach", FLAGS_SET(flags, PORTABLE_FORCE_ATTACH)),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("forceExtension", FLAGS_SET(flags, PORTABLE_FORCE_EXTENSION)),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("pinProtection", FLAGS_SET(flags, PORTABLE_PIN_PROTECTION)));
+        if (r < 0)
+                return r;
+
+        /* Without formatting flags the JSON text contains no newline, so it fits into one comment line. */
+        r = sd_json_variant_format(v, /* flags= */ 0, &json);
+        if (r < 0)
+                return r;
+
+        text = strjoin(PORTABLE_DROPIN_PARAMETERS_PREFIX, json, "\n");
+        if (!text)
+                return -ENOMEM;
+
+        *ret_text = text;
+        return 0;
+}
+
 static int append_release_log_fields(
                 char **text,
                 const PortableMetadata *release,
@@ -1474,12 +1508,14 @@ static int install_chroot_dropin(
                 const PortableMetadata *m,
                 const PortableMetadata *os_release,
                 const char *dropin_dir,
+                char **matches,
+                const char *profile,
                 PortableFlags flags,
                 char **ret_dropin,
                 PortableChange **changes,
                 size_t *n_changes) {
 
-        _cleanup_free_ char *text = NULL, *dropin = NULL;
+        _cleanup_free_ char *text = NULL, *parameters = NULL, *dropin = NULL;
         int r;
 
         assert(image_path);
@@ -1493,6 +1529,13 @@ static int install_chroot_dropin(
         r = make_marker_text(image_path, extension_images, &text);
         if (r < 0)
                 return log_debug_errno(r, "Failed to generate marker string for portable drop-in: %m");
+
+        r = make_parameters_text(matches, profile, flags, &parameters);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to generate parameters string for portable drop-in: %m");
+
+        if (!strextend(&text, parameters))
+                return -ENOMEM;
 
         if (endswith(m->name, ".service")) {
                 const char *root_type;
@@ -1713,6 +1756,7 @@ static int attach_unit_file(
                 const ImagePolicy *pinned_ext_image_policy,
                 const PortableMetadata *m,
                 const PortableMetadata *os_release,
+                char **matches,
                 const char *profile,
                 PortableFlags flags,
                 PortableChange **changes,
@@ -1766,6 +1810,8 @@ static int attach_unit_file(
                         m,
                         os_release,
                         dropin_dir,
+                        matches,
+                        profile,
                         flags,
                         &chroot_dropin,
                         changes,
@@ -2228,6 +2274,7 @@ int portable_attach(
                                 pinned_ext_image_policy,
                                 item,
                                 os_release,
+                                matches,
                                 profile,
                                 flags,
                                 changes,
@@ -2330,9 +2377,10 @@ static int test_chroot_dropin(
                 const char *fname,
                 const char *name_or_path,
                 char **extension_image_paths,
-                char **ret_marker) {
+                char **ret_marker,
+                char **ret_parameters) {
 
-        _cleanup_free_ char *line = NULL, *marker = NULL;
+        _cleanup_free_ char *line = NULL, *marker = NULL, *parameters = NULL;
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_close_ int fd = -EBADF;
         const char *p, *e, *k;
@@ -2373,6 +2421,22 @@ static int test_chroot_dropin(
         if (!marker)
                 return -ENOMEM;
 
+        if (ret_parameters) {
+                _cleanup_free_ char *second = NULL;
+
+                r = read_line(f, LONG_LINE_MAX, &second);
+                if (r < 0)
+                        return log_debug_errno(r, "Failed to read from %s/%s: %m", where, p);
+
+                /* A drop-in that was written before the parameters were recorded has no such line. */
+                e = startswith(strempty(second), PORTABLE_DROPIN_PARAMETERS_PREFIX);
+                if (e) {
+                        parameters = strdup(e);
+                        if (!parameters)
+                                return -ENOMEM;
+                }
+        }
+
         if (!name_or_path)
                 r = true;
         else
@@ -2382,6 +2446,8 @@ static int test_chroot_dropin(
 
         if (ret_marker)
                 *ret_marker = TAKE_PTR(marker);
+        if (ret_parameters)
+                *ret_parameters = TAKE_PTR(parameters);
 
         return r;
 }
@@ -2469,7 +2535,7 @@ int portable_detach(
                 if (set_contains(unit_files, unit_name))
                         continue;
 
-                r = test_chroot_dropin(d, where, unit_name, name_or_path, extension_image_paths, &marker);
+                r = test_chroot_dropin(d, where, unit_name, name_or_path, extension_image_paths, &marker, /* ret_parameters= */ NULL);
                 if (r < 0)
                         return r;
                 if (r == 0)
@@ -2670,7 +2736,7 @@ static int portable_get_state_internal(
                                 return log_debug_errno(r, "Failed to check if '%s/%s' exists: %m", where, unit_name);
                 }
 
-                r = test_chroot_dropin(d, where, unit_name, name_or_path, extension_image_paths, /* ret_marker= */ NULL);
+                r = test_chroot_dropin(d, where, unit_name, name_or_path, extension_image_paths, /* ret_marker= */ NULL, /* ret_parameters= */ NULL);
                 if (r < 0)
                         return r;
                 if (r == 0)
@@ -2740,6 +2806,267 @@ int portable_get_state(
         }
 
         *ret = state;
+        return 0;
+}
+
+PortableAttachment* portable_attachment_free(PortableAttachment *a) {
+        if (!a)
+                return NULL;
+
+        strv_free(a->images);
+        strv_free(a->matches);
+        free(a->profile);
+        free(a->parameters);
+        return mfree(a);
+}
+
+void portable_attachment_free_many(PortableAttachment **attachments, size_t n) {
+        FOREACH_ARRAY(a, attachments, n)
+                portable_attachment_free(*a);
+
+        free(attachments);
+}
+
+DEFINE_PRIVATE_HASH_OPS_FULL(
+                portable_attachment_hash_ops,
+                char, string_hash_func, string_compare_func, free,
+                PortableAttachment, portable_attachment_free);
+
+static int portable_attachment_new_from_marker(const char *marker, PortableFlags flags, PortableAttachment **ret) {
+        _cleanup_(portable_attachment_freep) PortableAttachment *a = NULL;
+        int r;
+
+        assert(marker);
+        assert(ret);
+
+        a = new(PortableAttachment, 1);
+        if (!a)
+                return -ENOMEM;
+
+        *a = (PortableAttachment) {
+                .flags = flags,
+        };
+
+        /* make_marker_text() escapes the colons in the image paths with xescape(). */
+        for (const char *p = marker;;) {
+                _cleanup_free_ char *image = NULL;
+
+                r = extract_first_word(&p, &image, ":", EXTRACT_CUNESCAPE|EXTRACT_DONT_COALESCE_SEPARATORS);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        break;
+
+                if (!path_is_absolute(image) || !path_is_valid(image))
+                        return -EINVAL;
+
+                r = strv_consume(&a->images, TAKE_PTR(image));
+                if (r < 0)
+                        return r;
+        }
+
+        if (strv_isempty(a->images))
+                return -EINVAL;
+
+        *ret = TAKE_PTR(a);
+        return 0;
+}
+
+typedef struct AttachParameters {
+        char **matches;
+        char *profile;
+        const char *copy_mode;
+        bool force_attach;
+        bool force_extension;
+        bool pin_protection;
+} AttachParameters;
+
+static void attach_parameters_done(AttachParameters *p) {
+        assert(p);
+
+        strv_free(p->matches);
+        free(p->profile);
+}
+
+static int portable_attachment_parse_parameters(PortableAttachment *a, const char *json) {
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "matches",        SD_JSON_VARIANT_ARRAY,   sd_json_dispatch_strv,         offsetof(AttachParameters, matches),         0 },
+                { "profile",        SD_JSON_VARIANT_STRING,  sd_json_dispatch_string,       offsetof(AttachParameters, profile),         0 },
+                { "copyMode",       SD_JSON_VARIANT_STRING,  sd_json_dispatch_const_string, offsetof(AttachParameters, copy_mode),       0 },
+                { "forceAttach",    SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool,      offsetof(AttachParameters, force_attach),    0 },
+                { "forceExtension", SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool,      offsetof(AttachParameters, force_extension), 0 },
+                { "pinProtection",  SD_JSON_VARIANT_BOOLEAN, sd_json_dispatch_stdbool,      offsetof(AttachParameters, pin_protection),  0 },
+                {}
+        };
+
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        _cleanup_(attach_parameters_done) AttachParameters p = {};
+        PortableFlags flags = 0;
+        int r;
+
+        assert(a);
+        assert(json);
+
+        r = sd_json_parse(json, /* flags= */ 0, &v, /* reterr_line= */ NULL, /* reterr_column= */ NULL);
+        if (r < 0)
+                return r;
+
+        r = sd_json_dispatch(v, dispatch_table, SD_JSON_ALLOW_EXTENSIONS, &p);
+        if (r < 0)
+                return r;
+
+        if (streq_ptr(p.copy_mode, "copy"))
+                flags |= PORTABLE_PREFER_COPY;
+        else if (streq_ptr(p.copy_mode, "symlink"))
+                flags |= PORTABLE_PREFER_SYMLINK;
+        else if (streq_ptr(p.copy_mode, "mixed"))
+                flags |= PORTABLE_MIXED_COPY_LINK;
+        else if (p.copy_mode)
+                return -EINVAL;
+
+        SET_FLAG(flags, PORTABLE_FORCE_ATTACH, p.force_attach);
+        SET_FLAG(flags, PORTABLE_FORCE_EXTENSION, p.force_extension);
+        SET_FLAG(flags, PORTABLE_PIN_PROTECTION, p.pin_protection);
+
+        strv_free_and_replace(a->matches, p.matches);
+        free_and_replace(a->profile, p.profile);
+        a->flags |= flags;
+        a->has_parameters = true;
+        return 0;
+}
+
+static int portable_list_attachments_in(
+                const char *where,
+                PortableFlags flags,
+                PortableAttachment ***attachments,
+                size_t *n_attachments) {
+
+        _cleanup_hashmap_free_ Hashmap *by_marker = NULL;
+        _cleanup_closedir_ DIR *d = NULL;
+        PortableAttachment *a;
+        int r;
+
+        assert(where);
+        assert(attachments);
+        assert(n_attachments);
+
+        d = opendir(where);
+        if (!d) {
+                if (errno == ENOENT)
+                        return 0;
+
+                return log_debug_errno(errno, "Failed to open '%s' directory: %m", where);
+        }
+
+        FOREACH_DIRENT(de, d, return log_debug_errno(errno, "Failed to enumerate '%s' directory: %m", where)) {
+                _cleanup_free_ char *unit_name = NULL, *marker = NULL, *parameters = NULL;
+                bool dropin;
+
+                r = portable_attached_dirent_name(de, &unit_name, &dropin);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        continue;
+
+                /* Each attached unit has a drop-in directory, also if its unit file was removed when the
+                 * unit was disabled. Enumerating the drop-in directories hence finds each unit once. */
+                if (!dropin)
+                        continue;
+
+                r = test_chroot_dropin(
+                                d,
+                                where,
+                                unit_name,
+                                /* name_or_path= */ NULL,
+                                /* extension_image_paths= */ NULL,
+                                &marker,
+                                &parameters);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        continue;
+
+                a = hashmap_get(by_marker, marker);
+                if (!a) {
+                        _cleanup_(portable_attachment_freep) PortableAttachment *n = NULL;
+
+                        r = portable_attachment_new_from_marker(marker, flags, &n);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0) {
+                                log_debug_errno(r, "Failed to parse image list '%s' of unit '%s', ignoring: %m", marker, unit_name);
+                                continue;
+                        }
+
+                        r = hashmap_ensure_put(&by_marker, &portable_attachment_hash_ops, marker, n);
+                        if (r < 0)
+                                return r;
+
+                        TAKE_PTR(marker);
+                        a = TAKE_PTR(n);
+                }
+
+                /* All units of an attach operation have the same parameters. The parameters differ if the
+                 * same image was attached more than once, for example with different unit file matches. */
+                if (!parameters || (a->parameters && !streq(a->parameters, parameters)))
+                        a->parameters_differ = true;
+                else if (!a->parameters) {
+                        r = portable_attachment_parse_parameters(a, parameters);
+                        if (r == -ENOMEM)
+                                return r;
+                        if (r < 0)
+                                log_debug_errno(r, "Failed to parse attach parameters of unit '%s', ignoring: %m", unit_name);
+
+                        /* The text is also stored if it cannot be parsed, so that the drop-ins of the
+                         * other units are compared with it. */
+                        a->parameters = TAKE_PTR(parameters);
+                }
+        }
+
+        if (!GREEDY_REALLOC(*attachments, *n_attachments + hashmap_size(by_marker)))
+                return -ENOMEM;
+
+        for (;;) {
+                _cleanup_free_ void *marker = NULL;
+
+                a = hashmap_steal_first_key_and_value(by_marker, &marker);
+                if (!a)
+                        break;
+
+                (*attachments)[(*n_attachments)++] = a;
+        }
+
+        return 0;
+}
+
+/* portable_list_attachments() enumerates the attached units, and groups them by the images they were
+ * attached from. */
+int portable_list_attachments(RuntimeScope scope, PortableAttachment ***ret, size_t *ret_n) {
+        _cleanup_(lookup_paths_done) LookupPaths paths = {};
+        PortableAttachment **attachments = NULL;
+        size_t n_attachments = 0;
+        int r;
+
+        assert(scope < _RUNTIME_SCOPE_MAX);
+        assert(ret);
+        assert(ret_n);
+
+        CLEANUP_ARRAY(attachments, n_attachments, portable_attachment_free_many);
+
+        r = lookup_paths_init(&paths, scope, /* flags= */ 0, /* root_dir= */ NULL);
+        if (r < 0)
+                return r;
+
+        r = portable_list_attachments_in(paths.persistent_attached, /* flags= */ 0, &attachments, &n_attachments);
+        if (r < 0)
+                return r;
+
+        r = portable_list_attachments_in(paths.runtime_attached, PORTABLE_RUNTIME, &attachments, &n_attachments);
+        if (r < 0)
+                return r;
+
+        *ret = TAKE_PTR(attachments);
+        *ret_n = n_attachments;
         return 0;
 }
 

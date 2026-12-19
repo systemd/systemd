@@ -31,6 +31,7 @@ typedef struct UnitInfo {
 } UnitInfo;
 
 int bus_parse_unit_info(sd_bus_message *message, UnitInfo *u);
+int bus_list_running_template_instances(sd_bus *bus, const char *template, char ***ret, sd_bus_error *reterr_error);
 
 int bus_append_unit_property_assignment(sd_bus_message *m, UnitType t, const char *assignment);
 int bus_append_unit_property_assignment_many(sd_bus_message *m, UnitType t, char * const *l);
