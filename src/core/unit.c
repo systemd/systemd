@@ -4596,6 +4596,23 @@ int unit_patch_contexts(Unit *u) {
                 if (ec->protect_clock)
                         ec->capability_bounding_set &= ~((UINT64_C(1) << CAP_SYS_TIME) | (UINT64_C(1) << CAP_WAKE_ALARM));
 
+                /* If not explicitly configured, default PrivateTmp= to a disconnected tmpfs when a
+                 * root file system is configured: the root tree does not necessarily provide usable
+                 * /tmp/ and /var/tmp/ directories, for example when it is read-only or they do not
+                 * exist at all. This matches what nspawn does for containers. This only applies if a
+                 * mount namespace is set up for the unit anyway: a root directory that is entered
+                 * with a plain chroot() shall keep working without one. Otherwise, keep defaulting to
+                 * no private /tmp/ and /var/tmp/. Explicitly configured PrivateTmp= is honoured
+                 * as-is, including PrivateTmp=no. */
+                if (ec->private_tmp < 0) {
+                        /* Resolve to "no" first, exec_needs_mount_namespace() checks the setting, too. */
+                        ec->private_tmp = PRIVATE_TMP_NO;
+
+                        if (exec_context_with_rootfs(ec) &&
+                            exec_needs_mount_namespace(ec, /* params= */ NULL))
+                                ec->private_tmp = PRIVATE_TMP_DISCONNECTED;
+                }
+
                 if (ec->dynamic_user) {
                         if (!ec->user) {
                                 r = user_from_unit_name(u, &ec->user);
