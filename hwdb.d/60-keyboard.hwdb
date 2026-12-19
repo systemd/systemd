@@ -230,6 +230,11 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnPredatorPHN16-71:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnPredatorPHN16-72:*
  KEYBOARD_KEY_66=micmute                                # Microphone mute button
 
+# Predator PHN16-73
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnPredatorPHN16-73:*
+ KEYBOARD_KEY_66=micmute                                # Microphone mute button
+ KEYBOARD_KEY_f5=prog1                                  # PredatorSense button
+
 # Nitro AN515-47
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnAcer*:pnNitro*AN*515-47:pvr*
  KEYBOARD_KEY_66=micmute                                # Microphone mute button
