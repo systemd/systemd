@@ -1587,6 +1587,20 @@ systemd-run --wait --pipe -p RootDirectory=/tmp/img \
     -p ReadOnlyPaths=/hoge -- bash -xec 'test -w /hoge'
 rm -rf /tmp/img/hoge
 
+# PrivateTmp= defaults to disconnected when a root is configured, and an explicit
+# PrivateTmp=no keeps using the root's own /tmp/.
+mkdir -p /tmp/img/tmp
+touch /tmp/img/tmp/keepme
+systemd-run --wait --pipe -p RootDirectory=/tmp/img \
+    bash -xec 'touch /tmp/works && [[ ! -e /tmp/keepme ]]'
+systemd-run --wait --pipe -p RootDirectory=/tmp/img -p PrivateTmp=no \
+    bash -xec '[[ -e /tmp/keepme ]]'
+# The default does not apply if the root directory is entered with a plain chroot(), i.e.
+# without a mount namespace.
+systemd-run --wait --pipe -p RootDirectory=/tmp/img -p MountAPIVFS=no \
+    bash -xec '[[ -e /tmp/keepme ]]'
+rm -rf /tmp/img/tmp
+
 systemd-dissect --mtree /tmp/img >/dev/null
 systemd-dissect --list /tmp/img >/dev/null
 

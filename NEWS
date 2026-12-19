@@ -77,6 +77,16 @@ CHANGES WITH 264 in spe:
           and hence inherit the mount flags used there, nor to generic options
           such as TemporaryFileSystem=, whose defaults are unchanged.
 
+        * PrivateTmp= now defaults to disconnected when one of RootDirectory=,
+          RootImage=, RootDirectoryFileDescriptor=, or RootMStack= is
+          configured: the root directory or image does not necessarily provide
+          usable /tmp/ and /var/tmp/ directories, for example when it is
+          read-only. This does not apply to units that are otherwise run
+          without a mount namespace, i.e. that combine RootDirectory= with
+          MountAPIVFS=no and use no other setting that requires one.
+          Explicitly configured PrivateTmp=, including PrivateTmp=no,
+          continues to be honoured as-is.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements

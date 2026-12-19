@@ -561,9 +561,10 @@ fi
 
 # Tests for RootDirectory= pointing at the host root, and for RootDirectoryFileDescriptor=
 # RootDirectory=/ must be treated like any other root directory: with an implied
-# MountAPIVFS=yes, /run/ is a private tmpfs (not the host's) with the log sockets bound into it.
-rootdir_check='[[ "$(stat -fc %T /run)" == tmpfs ]] && [[ ! -e /run/test-07-rootdir-marker ]] && [[ -S /run/systemd/journal/socket ]]'
-touch /run/test-07-rootdir-marker
+# MountAPIVFS=yes, /run/ is a private tmpfs (not the host's) with the log sockets bound into it,
+# and PrivateTmp= defaults to disconnected, hence /tmp/ is not the host's either.
+rootdir_check='[[ "$(stat -fc %T /run)" == tmpfs ]] && [[ ! -e /run/test-07-rootdir-marker ]] && [[ ! -e /tmp/test-07-rootdir-marker ]] && [[ -S /run/systemd/journal/socket ]]'
+touch /run/test-07-rootdir-marker /tmp/test-07-rootdir-marker
 ln -s / /test-07-rootdir-symlink
 
 systemd-run --wait --pipe -p RootDirectory=/ bash -xec "$rootdir_check"
@@ -573,6 +574,9 @@ systemd-run --wait --pipe -p RootDirectory=/test-07-rootdir-symlink bash -xec "$
 systemd-run --wait --pipe --root-directory=/ bash -xec "$rootdir_check"
 systemd-run --wait --pipe --root-directory=/test-07-rootdir-symlink bash -xec "$rootdir_check"
 
+# With an explicit PrivateTmp=no, the host's /tmp/ is used as-is.
+systemd-run --wait --pipe -p RootDirectory=/ -p PrivateTmp=no bash -xec '[[ -e /tmp/test-07-rootdir-marker ]]'
+
 # Combined with ProtectSystem=strict: everything below / is read-only, except for
 # the private /run/ tmpfs. Skipped in coverage builds, where ProtectSystem= is
 # forced off by a drop-in that overrides the transient setting.
@@ -581,7 +585,7 @@ if [[ -z "${COVERAGE_BUILD_DIR:-}" ]]; then
         bash -xec '! test -w /etc && test -w /run'
 fi
 
-rm -f /run/test-07-rootdir-marker /test-07-rootdir-symlink
+rm -f /run/test-07-rootdir-marker /tmp/test-07-rootdir-marker /test-07-rootdir-symlink
 
 # Check that the exec and noexec attributes are propagated to the mounts below.
 systemd-run --wait --pipe \
