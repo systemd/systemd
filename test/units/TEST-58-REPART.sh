@@ -3808,7 +3808,7 @@ assert '0' in d.get('keyslots', []), 'keyslot not in second token: {}'.format(d)
 }
 
 testcase_fstab_crypttab_in_repart() {
-    local defs imgs root volume
+    local defs imgs root volume minimize loop
 
     defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
     imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
@@ -3819,10 +3819,14 @@ testcase_fstab_crypttab_in_repart() {
 
     echo "*** testcase for including fstab/crypttab into repart created volume ***"
 
-    volume="test-repart-fstab-crypttab-$RANDOM"
+    mkdir -p "$root/etc" "$imgs/mount"
+    touch "$imgs/empty-password"
 
-    mkdir -p "$root/etc"
-    tee "$defs/root.conf" <<EOF
+    # With Minimize= the file systems are populated early, the generated files must be included nevertheless
+    for minimize in off guess; do
+        volume="test-repart-fstab-crypttab-$RANDOM"
+
+        tee "$defs/root.conf" <<EOF
 [Partition]
 Type=linux-generic
 Format=ext4
@@ -3830,43 +3834,43 @@ CopyFiles=/etc
 Encrypt=key-file
 EncryptedVolume=$volume
 MountPoint=/mnt/volume
+Minimize=$minimize
 EOF
 
-    systemd-repart --pretty=yes \
-                   --definitions "$defs" \
-                   --empty=create \
-                   --size=100M \
-                   --seed="$seed" \
-                   --dry-run=no \
-                   --offline="$OFFLINE" \
-                   --generate-fstab="/etc/fstab" \
-                   --generate-crypttab="/etc/crypttab" \
-                   --root="$root" \
-                   "$imgs/fstabcrypttabrepart.img"
+        systemd-repart --pretty=yes \
+                       --definitions "$defs" \
+                       --empty=create \
+                       --size=100M \
+                       --seed="$seed" \
+                       --dry-run=no \
+                       --offline="$OFFLINE" \
+                       --generate-fstab="/etc/fstab" \
+                       --generate-crypttab="/etc/crypttab" \
+                       --root="$root" \
+                       "$imgs/fstabcrypttabrepart.img"
 
-    loop="$(losetup -P --show --find "$imgs/fstabcrypttabrepart.img")"
-    udevadm wait --timeout="$UDEVADM_WAIT_TIMEOUT" --settle "${loop:?}p1"
+        loop="$(losetup -P --show --find "$imgs/fstabcrypttabrepart.img")"
+        udevadm wait --timeout="$UDEVADM_WAIT_TIMEOUT" --settle "${loop:?}p1"
 
-    touch "$imgs/empty-password"
+        systemd-cryptsetup attach "$volume" "${loop}p1" "$imgs/empty-password"
 
-    mkdir -p "$imgs/mount"
+        mount -t ext4 "/dev/mapper/$volume" "$imgs/mount"
 
-    systemd-cryptsetup attach "$volume" "${loop}p1" "$imgs/empty-password"
+        echo "Testing /etc/fstab presence"
+        test -f "$imgs/mount/etc/fstab"
+        grep -q "/mnt/volume" "$imgs/mount/etc/fstab"
 
-    mount -t ext4 "/dev/mapper/$volume" "$imgs/mount"
+        echo "Testing /etc/crypttab presence"
+        test -f "$imgs/mount/etc/crypttab"
+        grep -q "$volume" "$imgs/mount/etc/crypttab"
 
-    echo "Testing /etc/fstab presence"
-    test -f "$imgs/mount/etc/fstab"
-    grep -q "/mnt/volume" "$imgs/mount/etc/fstab"
+        umount "$imgs/mount"
+        systemd-cryptsetup detach "$volume"
 
-    echo "Testing /etc/crypttab presence"
-    test -f "$imgs/mount/etc/crypttab"
-    grep -q "$volume" "$imgs/mount/etc/crypttab"
+        losetup -d "$loop"
 
-    umount "$imgs/mount"
-    systemd-cryptsetup detach "$volume"
-
-    losetup -d "$loop"
+        rm "$root/etc/fstab" "$root/etc/crypttab" "$imgs/fstabcrypttabrepart.img"
+    done
 }
 
 testcase_generate_fstab_dry_run() {
@@ -3896,6 +3900,88 @@ EOF
                    -
 
     test ! -e "$root/etc/fstab"
+}
+
+testcase_generate_fstab_crypttab_no_space() {
+    local defs imgs output append
+
+    defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
+    imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$defs' '$imgs'" RETURN
+    chmod 0755 "$defs"
+
+    echo "*** testcase for rolling back fstab/crypttab when partitions don't fit ***"
+
+    tee "$defs/root.conf" <<EOF
+[Partition]
+Type=linux-generic
+Format=ext4
+SizeMinBytes=100M
+Encrypt=key-file
+EncryptedVolume=test-repart-no-space
+MountPoint=/mnt/volume
+EOF
+
+    # Newly created files are removed again
+    output="$( (! systemd-repart --pretty=yes \
+                                 --definitions "$defs" \
+                                 --empty=create \
+                                 --size=10M \
+                                 --seed="$seed" \
+                                 --dry-run=no \
+                                 --offline="$OFFLINE" \
+                                 --generate-fstab="$imgs/fstab" \
+                                 --generate-crypttab="$imgs/crypttab" \
+                                 "$imgs/no-space.img") 2>&1)"
+    assert_in "Can't fit requested partitions" "$output"
+
+    test ! -e "$imgs/fstab"
+    test ! -e "$imgs/crypttab"
+
+    # A replaced fstab is restored, including its metadata
+    echo "UUID=11111111-2222-3333-4444-555555555555 /precious ext4 defaults 0 2" >"$imgs/fstab.orig"
+    chmod 0604 "$imgs/fstab.orig"
+    chown 1:1 "$imgs/fstab.orig"
+
+    for append in auto replace; do
+        cp -a "$imgs/fstab.orig" "$imgs/fstab"
+
+        output="$( (! systemd-repart --pretty=yes \
+                                     --definitions "$defs" \
+                                     --empty=create \
+                                     --size=10M \
+                                     --seed="$seed" \
+                                     --dry-run=no \
+                                     --offline="$OFFLINE" \
+                                     --append-fstab="$append" \
+                                     --generate-fstab="$imgs/fstab" \
+                                     --generate-crypttab="$imgs/crypttab" \
+                                     "$imgs/no-space.img") 2>&1)"
+        assert_in "Can't fit requested partitions" "$output"
+
+        cmp "$imgs/fstab.orig" "$imgs/fstab"
+        assert_eq "$(stat -c '%a %u %g' "$imgs/fstab")" "604 1 1"
+        test ! -e "$imgs/crypttab"
+    done
+
+    # A pre-existing crypttab is never replaced, and must not be removed either
+    echo "precious" >"$imgs/crypttab"
+    output="$( (! systemd-repart --pretty=yes \
+                                 --definitions "$defs" \
+                                 --empty=create \
+                                 --size=200M \
+                                 --seed="$seed" \
+                                 --dry-run=no \
+                                 --offline="$OFFLINE" \
+                                 --append-fstab=replace \
+                                 --generate-fstab="$imgs/fstab" \
+                                 --generate-crypttab="$imgs/crypttab" \
+                                 "$imgs/no-space.img") 2>&1)"
+    assert_in "Failed to link temporary file to $imgs/crypttab" "$output"
+
+    assert_eq "$(cat "$imgs/crypttab")" "precious"
+    cmp "$imgs/fstab.orig" "$imgs/fstab"
 }
 
 testcase_encrypted_volume_empty_name() {
