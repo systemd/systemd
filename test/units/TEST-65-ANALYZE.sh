@@ -436,7 +436,8 @@ SYSTEMD_LOG_LEVEL=info systemd-analyze security --offline=yes --json=short /tmp/
 check_device_exposure() {
     SYSTEMD_LOG_LEVEL=info systemd-analyze security --offline=yes --json=short \
         --security-policy=/tmp/rtc-policy.json /tmp/rtc.service |
-        jq -e --argjson expected "$1" 'any(.[]; .json_field == "DeviceAllow" and (.exposure | tonumber) == $expected)' >/dev/null
+        jq -e --argjson expected "$1" 'any(.[]; .json_field == "DeviceAllow" and (.exposure | tonumber) == $expected and
+            ($expected != 2 or (.description | startswith("Service has a minimal device ACL plus RTC read permission: "))))' >/dev/null
 }
 
 for policy in closed strict; do
