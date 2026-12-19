@@ -457,6 +457,19 @@ EOF
     echo 'DeviceAllow=' >>/tmp/rtc.service
     echo 'DeviceAllow=/dev/sda r' >>/tmp/rtc.service
     check_device_exposure 5
+    echo 'ProtectClock=no' >>/tmp/rtc.service
+    for node in /dev/rtc /dev/rtc0 /dev/rtc12; do
+        echo 'DeviceAllow=' >>/tmp/rtc.service
+        echo "DeviceAllow=$node r" >>/tmp/rtc.service
+        check_device_exposure 2
+        echo 'DeviceAllow=char-rtc r' >>/tmp/rtc.service
+        check_device_exposure 2
+        echo "DeviceAllow=$node rw" >>/tmp/rtc.service
+        check_device_exposure 5
+    done
+    echo 'DeviceAllow=' >>/tmp/rtc.service
+    echo 'DeviceAllow=/dev/rtc0extra r' >>/tmp/rtc.service
+    check_device_exposure 5
 done
 rm /tmp/rtc.service /tmp/rtc-policy.json
 

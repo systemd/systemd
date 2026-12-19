@@ -722,11 +722,18 @@ static int assess_ip_address_allow(
 static bool device_allow_only_rtc_read(const SecurityInfo *info) {
         assert(info);
 
-        /* Score the ACL independently of ProtectClock=, which is assessed separately.
-         * Explicit grants can duplicate the implied read-only RTC entry. */
-        STRV_FOREACH(device, info->device_allow)
-                if (!streq(*device, "char-rtc:r"))
+        /* ProtectClock= may add char-rtc:r alongside broader grants. Check every entry. */
+        STRV_FOREACH(device, info->device_allow) {
+                const char *p;
+
+                if (streq(*device, "char-rtc:r"))
+                        continue;
+
+                /* Accept /dev/rtc and /dev/rtcN with read-only access. */
+                p = startswith(*device, "/dev/rtc");
+                if (!p || !streq(p + strspn(p, DIGITS), ":r"))
                         return false;
+        }
 
         return true;
 }
