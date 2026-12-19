@@ -649,6 +649,7 @@ static char** sanitize_environment(char **l) {
                         "REMOTE_ADDR",
                         "REMOTE_PORT",
                         "RUNTIME_DIRECTORY",
+                        "SERVICE_RESTART",
                         "SERVICE_RESULT",
                         "STATE_DIRECTORY",
                         "SYSTEMD_EXEC_PID",

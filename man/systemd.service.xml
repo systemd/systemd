@@ -574,7 +574,9 @@
 
         <para>Service restart requests are implemented as stop operations followed by start operations. This
         means that <varname>ExecStop=</varname> and <varname>ExecStopPost=</varname> are executed during a
-        service restart operation.</para>
+        service restart operation. The <varname>$SERVICE_RESTART</varname> environment variable indicates
+        whether the service is expected to be started again, see
+        <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry>.</para>
 
         <para>It is recommended to use this setting for commands that communicate with the service requesting
         clean termination. For post-mortem clean-up steps use <varname>ExecStopPost=</varname> instead.
