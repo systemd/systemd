@@ -456,6 +456,7 @@ int manager_setup_varlink_server(Manager *m) {
                         "io.systemd.Unit.EnqueueJob", vl_method_enqueue_unit_job,
                         "io.systemd.Unit.SetProperties", vl_method_set_unit_properties,
                         "io.systemd.Unit.StartTransient", vl_method_start_transient_unit,
+                        "io.systemd.Unit.Kill", vl_method_kill_unit,
                         "io.systemd.service.Ping", varlink_method_ping,
                         "io.systemd.service.GetEnvironment", varlink_method_get_environment);
         if (r < 0)
