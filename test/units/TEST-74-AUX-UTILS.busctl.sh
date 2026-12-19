@@ -105,6 +105,18 @@ busctl get-property -j \
                     org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
                     KExecWatchdogUSec | jq -e '.data == 666'
 
+# --auto-start=no must not activate a stopped service
+if command -v hostnamectl >/dev/null; then
+    systemctl stop --job-mode=replace-irreversibly systemd-hostnamed.service
+    systemctl reset-failed systemd-hostnamed.service || :
+    (! busctl get-property --auto-start=no org.freedesktop.hostname1 /org/freedesktop/hostname1 \
+                           org.freedesktop.hostname1 Hostname)
+    (! busctl introspect --auto-start=no org.freedesktop.hostname1 /org/freedesktop/hostname1)
+    (! busctl tree --auto-start=no org.freedesktop.hostname1)
+    (! systemctl is-active systemd-hostnamed.service)
+    busctl get-property org.freedesktop.hostname1 /org/freedesktop/hostname1 org.freedesktop.hostname1 Hostname
+fi
+
 (! busctl status org.freedesktop.systemd2)
 (! busctl tree org.freedesktop.systemd2)
 (! busctl introspect org.freedesktop.systemd1)
