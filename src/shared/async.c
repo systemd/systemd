@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "async.h"
+#include "async-pool.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "log.h"
@@ -56,12 +57,14 @@ int asynchronous_fsync(int fd, PidRef *ret_pid) {
         return 0;
 }
 
-/* We encode the fd to close in the userdata pointer as an unsigned value. The highest bit indicates whether
- * we need to fork again */
-#define NEED_DOUBLE_FORK (1U << (sizeof(unsigned) * 8 - 1))
+typedef struct CloseArgs {
+        const int *fds;
+        size_t n_fds;
+        bool double_fork;
+} CloseArgs;
 
 static int close_func(void *p) {
-        unsigned v = PTR_TO_UINT(p);
+        CloseArgs *args = p;
 
         (void) proc_set_comm("(sd-close)");
 
@@ -69,40 +72,44 @@ static int close_func(void *p) {
          *       children memory allocation is not allowed, since glibc does not release malloc mutexes in
          *       clone() 💣 */
 
-        if (v & NEED_DOUBLE_FORK) {
+        if (args->double_fork) {
                 pid_t pid;
 
-                v &= ~NEED_DOUBLE_FORK;
+                /* We only modify our own copy-on-write copy here. */
+                args->double_fork = false;
 
                 /* This inner child will be reparented to the subreaper/PID 1. Here we turn on SIGCHLD, so
                  * that the reaper knows when it's time to reap. */
-                pid = clone_with_nested_stack(close_func, SIGCHLD|CLONE_FILES, UINT_TO_PTR(v));
+                pid = clone_with_nested_stack(close_func, SIGCHLD|CLONE_FILES, args);
                 if (pid >= 0)
                         return 0;
         }
 
-        close((int) v); /* no assert() here, we are in the child and the result would be eaten up anyway */
+        /* no assert() here, we are in the child and the result would be eaten up anyway */
+        FOREACH_ARRAY(fd, args->fds, args->n_fds)
+                if (*fd >= 0)
+                        (void) close(*fd);
+
         return 0;
 }
 
-int asynchronous_close(int fd) {
-        unsigned v;
+void asynchronous_close_many_unpooled(const int fds[], size_t n_fds) {
+        CloseArgs args = {
+                .fds = fds,
+                .n_fds = n_fds,
+        };
         pid_t pid;
         int r;
 
-        /* This is supposed to behave similar to safe_close(), but actually invoke close() asynchronously, so
-         * that it will never block. Ideally the kernel would have an API for this, but it doesn't, so we
-         * work around it, and hide this as a far away as we can.
-         *
-         * It is important to us that we don't use threads (via glibc pthread) in PID 1, hence we'll do a
-         * minimal subprocess instead which shares our fd table via CLONE_FILES. */
+        /* Closes all specified fds asynchronously from a single child process. The child operates on a
+         * copy-on-write copy of our memory, hence the array may live on the caller's stack. */
 
-        if (fd < 0)
-                return -EBADF; /* already invalid */
+        assert(fds || n_fds == 0);
+
+        if (n_fds == 0)
+                return;
 
         PROTECT_ERRNO;
-
-        v = (unsigned) fd;
 
         /* We want to fork off a process that is automatically reaped. For that we'd usually double-fork. But
          * we can optimize this a bit: if we are PID 1 or a subreaper anyway (the systemd service manager
@@ -111,33 +118,49 @@ int asynchronous_close(int fd) {
         r = is_reaper_process();
         if (r < 0)
                 log_debug_errno(r, "Cannot determine if we are a reaper process, assuming we are not: %m");
-        if (r <= 0)
-                v |= NEED_DOUBLE_FORK;
+        args.double_fork = r <= 0;
 
-        pid = clone_with_nested_stack(close_func, CLONE_FILES | ((v & NEED_DOUBLE_FORK) ? 0 : SIGCHLD), UINT_TO_PTR(v));
+        pid = clone_with_nested_stack(close_func, CLONE_FILES | (args.double_fork ? 0 : SIGCHLD), &args);
         if (pid < 0)
-                safe_close(fd); /* local fallback */
-        else if (v & NEED_DOUBLE_FORK) {
+                close_many(fds, n_fds); /* local fallback */
+        else if (args.double_fork) {
+                siginfo_t si;
 
                 /* Reap the intermediate child. Key here is that we specify __WCLONE, since we didn't ask for
                  * any signal to be sent to us on process exit, and otherwise waitid() would refuse waiting
-                 * then.
-                 *
-                 * We usually prefer calling waitid(), but before kernel 4.7 it didn't support __WCLONE while
-                 * waitpid() did. Hence let's use waitpid() here, it's good enough for our purposes here. */
+                 * then. */
                 for (;;)
-                        if (waitpid(pid, NULL, __WCLONE) >= 0 || errno != EINTR)
+                        if (waitid(P_PID, pid, &si, WEXITED|__WCLONE) >= 0 || errno != EINTR)
                                 break;
         }
-
-        return -EBADF; /* return an invalidated fd */
 }
 
 void asynchronous_close_many(const int fds[], size_t n_fds) {
+        size_t done;
+
         assert(fds || n_fds == 0);
 
-        FOREACH_ARRAY(i, fds, n_fds)
-                asynchronous_close(*i);
+        PROTECT_ERRNO;
+
+        done = async_pool_submit_close(async_pool_get_default(), fds, n_fds);
+        asynchronous_close_many_unpooled(fds + done, n_fds - done);
+}
+
+int asynchronous_close(int fd) {
+        /* This is supposed to behave similar to safe_close(), but actually invoke close() asynchronously, so
+         * that it will never block. Ideally the kernel would have an API for this, but it doesn't, so we
+         * work around it, and hide this as a far away as we can.
+         *
+         * It is important to us that we don't use threads (via glibc pthread) in PID 1, hence we'll hand
+         * the fd to a worker of the default AsyncPool if there is one, or else to a minimal subprocess.
+         * Both share our fd table via CLONE_FILES. */
+
+        if (fd < 0)
+                return -EBADF; /* already invalid */
+
+        asynchronous_close_many(&fd, 1);
+
+        return -EBADF; /* return an invalidated fd */
 }
 
 int asynchronous_rm_rf(const char *p, RemoveFlags flags) {

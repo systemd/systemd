@@ -64,6 +64,7 @@ simple_tests += files(
         'test-argv-util.c',
         'test-arphrd-util.c',
         'test-ask-password-agent.c',
+        'test-async-pool.c',
         'test-audit-util.c',
         'test-barrier.c',
         'test-binfmt-util.c',
