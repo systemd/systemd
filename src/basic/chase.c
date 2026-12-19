@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <linux/magic.h>
+#include <threads.h>
 #include <unistd.h>
 
 #include "sd-messages.h"
@@ -14,7 +16,10 @@
 #include "fs-util.h"
 #include "glyph-util.h"
 #include "log.h"
+#include "mountpoint-util.h"
 #include "path-util.h"
+#include "random-util.h"
+#include "siphash24.h"
 #include "stat-util.h"
 #include "string-util.h"
 #include "strv.h"
@@ -72,16 +77,6 @@ static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
                         /* optional_mask= */ 0,
                         /* mandatory_attributes= */ 0,
                         ret);
-}
-
-static int chase_statx_is_root(const struct statx *stx, const struct statx *root_stx) {
-        assert(stx);
-        assert(root_stx);
-
-        if (!statx_inode_same(stx, root_stx))
-                return false;
-
-        return statx_mount_same(stx, root_stx);
 }
 
 static bool chase_trailing_slash(const char *path) {
@@ -509,14 +504,17 @@ static int chase_frames_rest(const ChaseFrames *f, char **ret) {
         return 0;
 }
 
-/* What statx_inode_same() and statx_mount_same() look at, i.e. what identifies a directory */
+/* What statx_inode_same() and statx_mount_same() look at, and the hash of the file handle if we have one, i.e. what
+ * identifies a directory */
 typedef struct ChaseInode {
         uint64_t ino;
         uint64_t mnt_id;
+        uint64_t handle;
         uint32_t dev_major;
         uint32_t dev_minor;
         uint32_t mask;
         uint16_t mode;
+        bool has_handle;
 } ChaseInode;
 
 static ChaseInode chase_inode_from_statx(const struct statx *stx) {
@@ -547,6 +545,117 @@ static bool chase_inode_same(const ChaseInode *i, const struct statx *stx) {
 
         /* statx_mount_same() returns -ENODATA without mount ids, which counts as the same mount */
         return statx_inode_same(stx, &a) && statx_mount_same(stx, &a);
+}
+
+/* The file handles we looked up during a walk, see chase_handle() */
+typedef struct ChaseHandles {
+        int root;               /* > 0 if root_handle is the root's, 0 if it has none, < 0 if we didn't look yet */
+        uint64_t root_handle;
+
+        /* The file system that refused to give us a handle last, so that we don't keep asking it */
+        bool refused;
+        uint32_t refused_dev_major;
+        uint32_t refused_dev_minor;
+} ChaseHandles;
+
+static int chase_handle(int fd, const struct statx *stx, ChaseHandles *h, uint64_t *ret) {
+        static thread_local bool have_fid = true, have_handles = true, have_key = false;
+        static thread_local uint8_t key[16];
+        union {
+                struct file_handle handle;
+                uint8_t space[offsetof(struct file_handle, f_handle) + ORIGINAL_MAX_HANDLE_SZ];
+        } fh;
+        int mnt_id, r;
+
+        assert(fd >= 0);
+        assert(stx);
+        assert(h);
+        assert(ret);
+
+        /* Unlike the inode number, the file handle of a directory isn't given to another one when it goes away, if
+         * the file system has generation numbers, and a FUSE server can't change it. Returns 0 if there's none. */
+
+        if (!have_handles ||
+            (h->refused && h->refused_dev_major == stx->stx_dev_major && h->refused_dev_minor == stx->stx_dev_minor))
+                return 0;
+
+        for (;;) {
+                fh.handle.handle_bytes = ORIGINAL_MAX_HANDLE_SZ;
+                r = RET_NERRNO(name_to_handle_at(fd, "", &fh.handle, &mnt_id, AT_EMPTY_PATH|(have_fid ? AT_HANDLE_FID : 0)));
+                if (r >= 0)
+                        break;
+
+                if (r == -EINVAL && have_fid) {
+                        have_fid = false; /* AT_HANDLE_FID needs kernel 6.5 */
+                        continue;
+                }
+                if (r == -ENOSYS || ERRNO_IS_NEG_PRIVILEGE(r)) {
+                        have_handles = false; /* blocked by seccomp */
+                        return 0;
+                }
+                if (is_name_to_handle_at_fatal_error(r))
+                        return r;
+
+                /* Not supported by the file system, or an autofs mount that wasn't triggered */
+                h->refused = true;
+                h->refused_dev_major = stx->stx_dev_major;
+                h->refused_dev_minor = stx->stx_dev_minor;
+                return 0;
+        }
+
+        /* A FUSE server picks the handles of its inodes, hence use a key it can't know, or it could find two handles
+         * with the same hash */
+        if (!have_key) {
+                random_bytes(key, sizeof(key));
+                have_key = true;
+        }
+
+        *ret = siphash24(&fh.handle, offsetof(struct file_handle, f_handle) + fh.handle.handle_bytes, key);
+        return 1;
+}
+
+static int chase_is_root(int fd, const struct statx *stx, int root_fd, const struct statx *root_stx, ChaseHandles *h) {
+        uint64_t handle;
+        int r;
+
+        assert(fd >= 0);
+        assert(stx);
+        assert(root_fd >= 0);
+        assert(root_stx);
+        assert(h);
+
+        /* Both are open, hence their mount ids can't be another directory's, and neither can their file handles if
+         * the file system has generation numbers. Their inode numbers can, and FUSE servers make them up. */
+
+        if (stx->stx_dev_major != root_stx->stx_dev_major || stx->stx_dev_minor != root_stx->stx_dev_minor)
+                return false;
+
+        r = statx_mount_same(stx, root_stx);
+        if (r == 0)
+                return false;
+
+        /* A mount has one root, and the kernel rather than the file system tells whether we are at it */
+        if (r > 0 &&
+            FLAGS_SET(stx->stx_attributes_mask & root_stx->stx_attributes_mask, STATX_ATTR_MOUNT_ROOT) &&
+            FLAGS_SET(root_stx->stx_attributes, STATX_ATTR_MOUNT_ROOT))
+                return FLAGS_SET(stx->stx_attributes, STATX_ATTR_MOUNT_ROOT);
+
+        if (h->root < 0) {
+                r = chase_handle(root_fd, root_stx, h, &h->root_handle);
+                if (r < 0)
+                        return r;
+
+                h->root = r;
+        }
+        if (h->root > 0) {
+                r = chase_handle(fd, stx, h, &handle);
+                if (r < 0)
+                        return r;
+                if (r > 0)
+                        return handle == h->root_handle;
+        }
+
+        return statx_inode_same(stx, root_stx);
 }
 
 /* The directories we descended from, to return to on "..". Under a root boundary we keep fds to the first
@@ -599,9 +708,9 @@ static void chase_levels_done(ChaseLevels *l) {
         l->size = CHASE_LEVELS_INLINE;
 }
 
-static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, size_t done_len) {
+static int chase_levels_push(ChaseLevels *l, int fd, const ChaseInode *inode, size_t done_len) {
         assert(l);
-        assert(stx);
+        assert(inode);
 
         /* Takes ownership of fd, also on failure */
         if (l->n >= l->size) {
@@ -627,7 +736,7 @@ static int chase_levels_push(ChaseLevels *l, int fd, const struct statx *stx, si
 
         chase_levels_get(l)[l->n++] = (ChaseLevel) {
                 .fd = fd,
-                .inode = chase_inode_from_statx(stx),
+                .inode = *inode,
                 .done_len = done_len,
         };
 
@@ -645,12 +754,20 @@ static void chase_done_truncate(char *done, size_t *done_len, size_t len) {
         done[len] = 0;
 }
 
-static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags flags, struct statx *ret_stx) {
+static int chase_open_dotdot(
+                int fd,
+                ChaseLevel *up,
+                bool boundary,
+                ChaseHandles *handles,
+                ChaseFlags flags,
+                struct statx *ret_stx) {
+
         _cleanup_close_ int fd_parent = -EBADF;
         bool held = up && up->fd >= 0;
         int r;
 
         assert(fd >= 0);
+        assert(handles);
         assert(ret_stx);
 
         /* Under a root boundary we go back to the directory we came from, rather than to what ".." refers to now:
@@ -668,9 +785,24 @@ static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags f
         if (r < 0)
                 return r;
 
-        if (boundary && up && !held && !chase_inode_same(&up->inode, ret_stx))
-                return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
-                                       "\"..\" doesn't lead back to the directory we came from, refusing.");
+        if (boundary && up && !held) {
+                bool same = chase_inode_same(&up->inode, ret_stx);
+
+                /* The inode number might be another directory's by now, see chase_handle() */
+                if (same && up->inode.has_handle) {
+                        uint64_t handle;
+
+                        r = chase_handle(fd_parent, ret_stx, handles, &handle);
+                        if (r < 0)
+                                return r;
+
+                        same = r > 0 && handle == up->inode.handle;
+                }
+
+                if (!same)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EAGAIN),
+                                               "\"..\" doesn't lead back to the directory we came from, refusing.");
+        }
 
         return TAKE_FD(fd_parent);
 }
@@ -898,6 +1030,9 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
          * needed when there is an actual chroot boundary — with root_fd == XAT_FDROOT the boundary
          * check in the .. loop below is skipped and root_stx is never consulted. */
         struct statx root_stx;
+        ChaseHandles handles = {
+                .root = -1,
+        };
         if (root_fd != XAT_FDROOT) {
                 if (root_fd == dir_fd)
                         root_stx = stx;
@@ -962,7 +1097,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (levels.n == 0 && root_fd != XAT_FDROOT) {
                                 bool is_root = root_fd == dir_fd && empty_or_root(done);
                                 if (!is_root) {
-                                        r = chase_statx_is_root(&stx, &root_stx);
+                                        r = chase_is_root(fd, &stx, root_fd, &root_stx, &handles);
                                         if (r < 0)
                                                 return r;
 
@@ -978,7 +1113,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         ChaseLevel *up = chase_levels_top(&levels);
                         bool held = up && up->fd >= 0;
 
-                        fd_parent = chase_open_dotdot(fd, up, root_fd != XAT_FDROOT, flags, &stx_parent);
+                        fd_parent = chase_open_dotdot(fd, up, root_fd != XAT_FDROOT, &handles, flags, &stx_parent);
                         if (fd_parent < 0)
                                 return fd_parent;
 
@@ -1052,7 +1187,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                  * The root directory must also remain inside the root boundary. */
                                 bool stay = empty_or_root(done) || path_equal(last_path_component(done), "..");
                                 if (!stay && root_fd != XAT_FDROOT) {
-                                        r = chase_statx_is_root(&stx_parent, &root_stx);
+                                        r = chase_is_root(fd_parent, &stx_parent, root_fd, &root_stx, &handles);
                                         if (r < 0)
                                                 return r;
 
@@ -1067,6 +1202,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                                 fd_grandparent = chase_open_dotdot(fd_parent,
                                                                    chase_levels_top(&levels),
                                                                    root_fd != XAT_FDROOT,
+                                                                   &handles,
                                                                    flags,
                                                                    &stx_grandparent);
                                 if (fd_grandparent < 0)
@@ -1248,7 +1384,17 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                 /* And iterate again, but go one directory further down. */
                 bool hold = root_fd != XAT_FDROOT && levels.n < CHASE_LEVEL_FDS_MAX;
-                r = chase_levels_push(&levels, hold ? TAKE_FD(fd) : -EBADF, &stx, len);
+                ChaseInode inode = chase_inode_from_statx(&stx);
+                if (root_fd != XAT_FDROOT && !hold) {
+                        /* We don't keep it open, hence its inode number might be given to another directory */
+                        r = chase_handle(fd, &stx, &handles, &inode.handle);
+                        if (r < 0)
+                                return r;
+
+                        inode.has_handle = r > 0;
+                }
+
+                r = chase_levels_push(&levels, hold ? TAKE_FD(fd) : -EBADF, &inode, len);
                 if (r < 0)
                         return r;
 
