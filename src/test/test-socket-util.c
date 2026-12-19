@@ -919,6 +919,36 @@ TEST(getpeerpidref) {
         ASSERT_TRUE(!pidref_equal(&pidref0, &pidref_pid1));
 }
 
+TEST(getpeerpidref_reaped) {
+        _cleanup_close_pair_ int transport[2] = EBADF_PAIR;
+        _cleanup_(pidref_done) PidRef child = PIDREF_NULL, peer = PIDREF_NULL;
+        int r;
+
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, transport));
+
+        r = ASSERT_OK(pidref_safe_fork("(peer)", FORK_LOG, &child));
+        if (r == 0) {
+                /* Create the socket pair in the child so that SO_PEERCRED refers to it. */
+                int pair[2];
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pair));
+                ASSERT_OK_ZERO(send_one_fd(transport[1], pair[0], MSG_DONTWAIT));
+                _exit(EXIT_SUCCESS);
+        }
+
+        ASSERT_OK_ZERO(pidref_wait_for_terminate_and_check("(peer)", &child, WAIT_LOG));
+        _cleanup_close_ int fd = ASSERT_OK(receive_one_fd(transport[0], MSG_DONTWAIT));
+
+        _cleanup_close_ int pidfd = getpeerpidfd(fd);
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(pidfd) || IN_SET(pidfd, -EINVAL, -ESRCH))
+                return (void) log_tests_skipped_errno(pidfd, "SO_PEERPIDFD for reaped peers not supported");
+        ASSERT_OK(pidfd);
+
+        ASSERT_OK(getpeerpidref(fd, &peer));
+        ASSERT_OK(peer.fd);
+        ASSERT_TRUE(pidref_equal(&peer, &child));
+        ASSERT_ERROR(pidref_verify(&peer), ESRCH);
+}
+
 typedef struct SocketpairThread {
         int sync_fd;
         int *fd;

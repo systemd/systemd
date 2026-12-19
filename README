@@ -84,7 +84,8 @@ REQUIREMENTS:
                                 FSCONFIG_SET_FD support for overlayfs layers
                      ≥ 6.16 for coredump pattern '%F' (pidfd) specifier and SO_PASSRIGHTS,
                                 PIDFD_INFO_COREDUMP by ioctl(PIDFD_GET_INFO)
-                     ≥ 6.17 for coredump socket pattern ('@@' prefix)
+                     ≥ 6.17 for coredump socket pattern ('@@' prefix) and SCM_PIDFD
+                                for reaped processes
                      ≥ 6.19 for PIDFD_INFO_SUPPORTED_MASK and PIDFD_INFO_COREDUMP_SIGNAL
                      ≥ 7.0 for the .dm-verity keyring provisioned by systemd-keyring-setup
                      ≥ 7.1 for PIDFD_INFO_COREDUMP_CODE
