@@ -52,3 +52,29 @@ test "$(stat -c %U:%G /tmp/Z/d1)" = "daemon:daemon"
 test "$(stat -c %U:%G /tmp/Z/d1/d11)" = "daemon:daemon"
 test "$(stat -c %U:%G /tmp/Z/d1/f11)" = "daemon:daemon"
 test "$(stat -c %U:%G /tmp/Z/d1/d11/f111)" = "daemon:daemon"
+
+deep=/tmp/Z/deep
+mkdir "$deep"
+
+p=$deep
+for ((i = 1; i <= 257; i++)); do
+        p="$p/d"
+        mkdir "$p"
+
+        if ((i == 256)); then
+                shallow=$p
+        elif ((i == 257)); then
+                beyond=$p
+        fi
+done
+
+if systemd-tmpfiles --create - <<EOF
+Z     $deep    0755 daemon daemon - -
+EOF
+then
+        echo "systemd-tmpfiles unexpectedly accepted an excessively deep tree" >&2
+        exit 1
+fi
+
+test "$(stat -c %U:%G "$shallow")" = "daemon:daemon"
+test "$(stat -c %U:%G "$beyond")" = "root:root"

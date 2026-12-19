@@ -12,6 +12,7 @@
 #include "stdio-util.h"
 #include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 static void test_specifier_escape_one(const char *a, const char *b) {
         _cleanup_free_ char *x = NULL;
@@ -173,7 +174,10 @@ TEST(specifiers_assorted) {
 TEST(specifiers_missing_data_ok) {
         _cleanup_free_ char *resolved = NULL;
 
-        ASSERT_OK_ZERO_ERRNO(setenv("SYSTEMD_OS_RELEASE", "/dev/null", 1));
+        _cleanup_(unlink_tempfilep) char empty[] = "/tmp/test-specifier.XXXXXX";
+        ASSERT_OK(write_tmpfile(empty, ""));
+
+        ASSERT_OK_ZERO_ERRNO(setenv("SYSTEMD_OS_RELEASE", empty, 1));
         ASSERT_OK(specifier_printf("%A-%B-%M-%o-%w-%W", SIZE_MAX, specifier_table, /* root= */ NULL, /* userdata= */ NULL, &resolved));
         ASSERT_STREQ(resolved, "-----");
 
