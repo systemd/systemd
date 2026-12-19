@@ -1523,6 +1523,20 @@ TEST(chaseat_deep_path) {
         test_chaseat_one(XAT_FDROOT, tfd, down_up, /* flags= */ 0, ".", tfd);
 }
 
+TEST(chaseat_mount_root) {
+        _cleanup_close_ int proc_fd = -EBADF, sys_fd = -EBADF;
+
+        if (path_is_fs_type("/proc", PROC_SUPER_MAGIC) <= 0)
+                return (void) log_tests_skipped("/proc is not mounted");
+
+        proc_fd = ASSERT_OK(xopenat(AT_FDCWD, "/proc", O_PATH|O_DIRECTORY));
+        sys_fd = ASSERT_OK(xopenat(proc_fd, "sys", O_PATH|O_DIRECTORY));
+
+        /* /proc is the root of a mount: the first ".." leaves /proc/sys, the second one stays at /proc */
+        test_chaseat_one(proc_fd, sys_fd, "..", /* flags= */ 0, "..", proc_fd);
+        test_chaseat_one(proc_fd, sys_fd, "../..", /* flags= */ 0, "..", proc_fd);
+}
+
 TEST(chaseat_symlink_safe) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF, u_fd = -EBADF, w_fd = -EBADF;
