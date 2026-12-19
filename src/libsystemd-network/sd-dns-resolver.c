@@ -172,6 +172,12 @@ int dns_resolver_transports_to_strv(sd_dns_alpn_flags transports, char ***ret) {
         return 0;
 }
 
+/* Whether a SvcParamKey is understood for DNR service parameters. Kept in one place so the mandatory
+ * handling and the switch in dnr_parse_svc_params() cannot drift apart. */
+static bool dnr_svc_param_key_is_supported(uint16_t key) {
+        return IN_SET(key, DNS_SVC_PARAM_KEY_ALPN, DNS_SVC_PARAM_KEY_PORT, DNS_SVC_PARAM_KEY_DOHPATH);
+}
+
 int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *resolver) {
         size_t offset = 0;
         int r;
@@ -183,8 +189,10 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
         uint16_t port = 0;
         _cleanup_free_ char *dohpath = NULL;
         bool alpn = false;
+        bool unsupported_mandatory = false;
+        const uint8_t *mand_next = NULL, *mand_end = NULL;
 
-        uint16_t lastkey = 0;
+        int lastkey = -1; /* sentinel: key 0 (mandatory) is a valid first key */
         while (offset < len) {
                 if (offset + 4 > len)
                         return -EBADMSG;
@@ -202,15 +210,46 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
                 if (offset + plen > len)
                         return -EBADMSG;
 
+                /* RFC9460 § 2.4.3: every key listed in "mandatory" must also appear as a SvcParam.
+                 * Both lists are strictly increasing and "mandatory" comes first, so consume the
+                 * mandatory list with a pointer while the SvcParams are walked. */
+                while (mand_next < mand_end) {
+                        uint16_t need = unaligned_read_be16(mand_next);
+
+                        if (need == key) {
+                                mand_next += sizeof(uint16_t); /* matched */
+                                break;
+                        }
+                        if (need > key)
+                                break; /* may match a later SvcParam */
+
+                        return -EBADMSG; /* a listed key was skipped */
+                }
+
                 switch (key) {
-                /* Mandatory keys must be understood by the client, otherwise the record should be discarded.
-                 * Automatic mandatory keys must not appear in the mandatory parameter, so these are all
-                 * supplementary. We don't understand any supplementary keys, so if the mandatory parameter
-                 * is present, we cannot use this record. */
-                case DNS_SVC_PARAM_KEY_MANDATORY:
-                        if (plen > 0)
+                case DNS_SVC_PARAM_KEY_MANDATORY: {
+                        /* RFC9460 § 8: the value is a non-empty list of SvcParamKeys in strictly increasing
+                         * order, and "mandatory" itself MUST NOT be listed. If any listed key is not
+                         * supported, the record is incompatible and must be ignored, but it is not malformed. */
+                        if (plen == 0 || plen % sizeof(uint16_t) != 0)
                                 return -EBADMSG;
+
+                        uint16_t last = DNS_SVC_PARAM_KEY_MANDATORY;
+                        for (size_t poff = offset; poff < offset + plen; poff += sizeof(uint16_t)) {
+                                uint16_t mkey = unaligned_read_be16(&option[poff]);
+                                /* Starting at key 0 also rejects "mandatory" listing itself. */
+                                if (mkey <= last)
+                                        return -EBADMSG;
+                                last = mkey;
+
+                                if (!dnr_svc_param_key_is_supported(mkey))
+                                        unsupported_mandatory = true;
+                        }
+
+                        mand_next = option + offset;
+                        mand_end = mand_next + plen;
                         break;
+                }
 
                 case DNS_SVC_PARAM_KEY_ALPN:
                         if (plen == 0)
@@ -271,6 +310,14 @@ int dnr_parse_svc_params(const uint8_t *option, size_t len, sd_dns_resolver *res
         }
         if (offset != len)
                 return -EBADMSG;
+
+        /* RFC9460 § 2.4.3: a listed key not consumed above never appeared. */
+        if (mand_next < mand_end)
+                return -EBADMSG;
+
+        /* RFC9460 § 8: incompatible records are ignored, not treated as malformed. */
+        if (unsupported_mandatory)
+                return 0;
 
         /* DNR cannot be used without alpn */
         if (!alpn)

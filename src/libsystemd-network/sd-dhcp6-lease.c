@@ -505,19 +505,22 @@ static int dhcp6_lease_add_dnr(sd_dhcp6_lease *lease, const uint8_t *optval, siz
 
         for (size_t i = 0; i < n_addrs; i++) {
                 union in_addr_union addr = {.in6 = addrs[i]};
-                /* RFC9463 § 6.2 client MUST discard multicast and host loopback addresses */
+                /* RFC9463 § 4.2: the client MUST silently discard multicast and host loopback addresses */
                 if (in_addr_is_multicast(AF_INET6, &addr) ||
                     in_addr_is_localhost(AF_INET6, &addr))
-                        return -EBADMSG;
-                res.addrs[i] = addr;
+                        continue;
+                res.addrs[res.n_addrs++] = addr;
         }
-        res.n_addrs = n_addrs;
+        if (res.n_addrs == 0)
+                return 0;
         res.family = AF_INET6;
 
         /* svc params */
         r = dnr_parse_svc_params(optval + offset, optlen-offset, &res);
         if (r < 0)
                 return r;
+        if (r == 0) /* Unusable or incompatible record: discard this instance, but keep the lease. */
+                return 0;
 
         /* Append this resolver */
         if (!GREEDY_REALLOC(lease->dnr, lease->n_dnr+1))
@@ -1052,10 +1055,12 @@ static int dhcp6_lease_parse_message(
 
                 case SD_DHCP6_OPTION_V6_DNR:
                         r = dhcp6_lease_add_dnr(lease, optval, optlen);
+                        if (r == -ENOMEM)
+                                return log_oom_debug();
                         if (r < 0)
-                                return log_dhcp6_client_errno(client, r, "Failed to parse DNR option, ignoring: %m");
-                        if (r == 0)
-                                log_dhcp6_client(client, "Received ADN-only DNRv6 option, ignoring.");
+                                log_dhcp6_client_errno(client, r, "Failed to parse DNR option, ignoring: %m");
+                        else if (r == 0)
+                                log_dhcp6_client(client, "Received DNRv6 option without usable resolver, ignoring.");
 
                         break;
 
