@@ -35,6 +35,16 @@ PID1_CONTEXT="$(ps -h -o label 1)"
 # The same label should be attached to all PID 1's journal messages
 journalctl -q -b -p info -n 5 --grep . _SELINUX_CONTEXT="$PID1_CONTEXT"
 
+# If PID 1 loaded the policy, it ended up in the init label either via setcon() or, with the
+# userspace_initial_context policy capability, because the kernel already put it there
+if journalctl -q -b --grep 'Successfully loaded SELinux policy' >/dev/null; then
+    if [[ "$(cat /sys/fs/selinux/policy_capabilities/userspace_initial_context 2>/dev/null)" == 1 ]]; then
+        journalctl -q -b --grep 'Already running in init label' >/dev/null
+    else
+        journalctl -q -b --grep 'Successfully switched to calculated init label' >/dev/null
+    fi
+fi
+
 # Check context on a couple of arbitrarily-selected files/directories
 [[ "$(stat --printf %C /run/systemd/journal/)" =~ ^system_u:object_r:(syslogd_runtime_t|syslogd_var_run_t)(:s0)?$ ]]
 [[ "$(stat --printf %C /run/systemd/notify)" =~ ^system_u:object_r:(init_runtime_t|init_var_run_t)(:s0)?$ ]]
