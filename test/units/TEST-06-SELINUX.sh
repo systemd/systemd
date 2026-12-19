@@ -35,6 +35,14 @@ PID1_CONTEXT="$(ps -h -o label 1)"
 # The same label should be attached to all PID 1's journal messages
 journalctl -q -b -p info -n 5 --grep . _SELINUX_CONTEXT="$PID1_CONTEXT"
 
+# If PID 1 loaded the policy, it ended up in the init label: either it switched to it, or it was
+# already running in it (with the userspace_initial_context policy capability, or after switching
+# root, when executing systemd again transitioned it). Either way, there should be no warning.
+if journalctl -q -b -t systemd --grep 'Successfully loaded SELinux policy' >/dev/null; then
+    journalctl -q -b -t systemd --grep 'Already running in init label|Successfully switched to calculated init label' >/dev/null
+    (! journalctl -q -b -t systemd --grep 'Failed to transition into init label' >/dev/null)
+fi
+
 # Check context on a couple of arbitrarily-selected files/directories
 [[ "$(stat --printf %C /run/systemd/journal/)" =~ ^system_u:object_r:(syslogd_runtime_t|syslogd_var_run_t)(:s0)?$ ]]
 [[ "$(stat --printf %C /run/systemd/notify)" =~ ^system_u:object_r:(init_runtime_t|init_var_run_t)(:s0)?$ ]]
