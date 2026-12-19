@@ -10,7 +10,7 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-18 05:02+0000\n"
+"PO-Revision-Date: 2026-12-19 02:57+0000\n"
 "Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
@@ -856,45 +856,47 @@ msgstr "Asesteb yettwasuter akken ad tkecmeḍ ɣer usenneftaɣ adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:42
 msgid "Acquire a shell in a local container"
-msgstr ""
+msgstr "Awi-d shell deg unagbar adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:43
 msgid "Authentication is required to acquire a shell in a local container."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad d-tawiḍ shell deg unagbar adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:53
 msgid "Acquire a shell on the local host"
-msgstr ""
+msgstr "Awi-d shell deg usenneftaɣ adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:54
 msgid "Authentication is required to acquire a shell on the local host."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad d-tawiḍ shell deg usenneftaɣ adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:64
 msgid "Acquire a pseudo TTY in a local container"
-msgstr ""
+msgstr "Awi-d azun-ixf deg unagbar adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:65
 msgid ""
 "Authentication is required to acquire a pseudo TTY in a local container."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad d-tawiḍ azun-ixf deg unagbar adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:74
 msgid "Acquire a pseudo TTY on the local host"
-msgstr ""
+msgstr "Awi-d azun-ixf deg usenneftaɣ adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:75
 msgid "Authentication is required to acquire a pseudo TTY on the local host."
-msgstr ""
+msgstr "Asesteb yettwasuter akken ad d-tawiḍ azun-ixf deg usenneftaɣ adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:84
 msgid "Manage local virtual machines and containers"
-msgstr ""
+msgstr "Sefrek timacinin tuhlisin d yinagbaren idiganen"
 
 #: src/machine/org.freedesktop.machine1.policy:85
 msgid ""
 "Authentication is required to manage local virtual machines and containers."
 msgstr ""
+"Asesteb yettwasuter akken ad tesferkeḍ timacinin tuhlisin d yinagbaren "
+"idiganen."
 
 #: src/machine/org.freedesktop.machine1.policy:95
 msgid "Inspect local virtual machines and containers"
