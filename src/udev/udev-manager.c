@@ -132,7 +132,6 @@ Worker* worker_free(Worker *worker) {
         return mfree(worker);
 }
 
-DEFINE_TRIVIAL_CLEANUP_FUNC(Worker*, worker_free);
 DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
                 worker_hash_op,
                 PidRef,
@@ -747,7 +746,7 @@ static int on_requeue_locked_events(sd_event_source *s, uint64_t usec, void *use
         return 1;
 }
 
-static int manager_requeue_locked_events(Manager *manager) {
+int manager_requeue_locked_events(Manager *manager) {
         usec_t now_usec = 0;
         int r;
 
@@ -1136,7 +1135,7 @@ static int manager_start_device_monitor(Manager *manager) {
         return 0;
 }
 
-static int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
+int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *userdata) {
         Manager *manager = ASSERT_PTR(userdata);
         int r;
 
@@ -1206,7 +1205,8 @@ static int on_worker_notify(sd_event_source *s, int fd, uint32_t revents, void *
                 r = event_enter_locked(event, strv_find_startswith(l, "WHOLE_DISK="));
                 if (r < 0) {
                         (void) device_add_errno(event->dev, r);
-                        (void) device_broadcast_on_error(event->dev, manager->monitor);
+                        if (!manager->test_mode)
+                                (void) device_broadcast_on_error(event->dev, manager->monitor);
                 } else
                         TAKE_PTR(event);
         }
@@ -1253,7 +1253,7 @@ int manager_create_queue_file(Manager *manager) {
 
         assert(manager);
 
-        if (manager->queue_file_created)
+        if (manager->queue_file_created || manager->test_mode)
                 return 0;
 
         r = touch("/run/udev/queue");
@@ -1266,6 +1266,9 @@ int manager_create_queue_file(Manager *manager) {
 
 static int manager_unlink_queue_file(Manager *manager) {
         assert(manager);
+
+        if (manager->test_mode)
+                return 0;
 
         if (manager->events)
                 return 0; /* There are queued events. */
