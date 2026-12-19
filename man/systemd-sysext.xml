@@ -416,6 +416,33 @@
       </varlistentry>
 
       <varlistentry>
+        <term><filename>uuid</filename></term>
+
+        <listitem><para>The file system UUID of the <literal>overlayfs</literal> file system, as reported by
+        the <constant>FS_IOC_GETFSUUID</constant> ioctl, formatted as UUID string. Like the
+        <filename>dev</filename> file this is used to determine whether the metadata directory belongs to
+        the currently mounted <literal>overlayfs</literal> instance, but unlike device numbers UUIDs are
+        not quickly reused after the file system is unmounted. (Except if the hierarchy is merged in a
+        persistent writable mode, see <option>--mutable=</option> below: in that case
+        <literal>overlayfs</literal> stores the UUID in the upper directory, and reuses it whenever it is
+        mounted again.) This file is not created if the kernel does not report a UUID for the
+        <literal>overlayfs</literal> file system.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><filename>backing_uuid</filename></term>
+
+        <listitem><para>The file system UUID of the file system backing the original, underlying
+        hierarchy, as reported by the <constant>FS_IOC_GETFSUUID</constant> ioctl, formatted as UUID
+        string. This file is not created if the file system of the underlying hierarchy does not report a
+        UUID.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><filename>origin</filename></term>
 
         <listitem><para>A JSON object describing the merged extensions (paths, Verity root hashes or other
