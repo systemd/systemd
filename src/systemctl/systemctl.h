@@ -77,6 +77,7 @@ extern char *arg_image;
 extern usec_t arg_when;
 extern bool arg_stdin;
 extern const char *arg_reboot_argument;
+extern bool arg_apply_offline_update;
 extern char *arg_kernel_cmdline;
 extern char *arg_reuse_kernel_cmdline;
 extern enum action arg_action;
