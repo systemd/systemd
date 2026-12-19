@@ -36,6 +36,41 @@ static inline bool uapi16_contents_has_literal(const Uapi16Contents *c) {
         return c->literal.iov_base;
 }
 
+static inline bool uapi16_contents_is_range(const Uapi16Contents *c, uint64_t file_size) {
+        /* Whether a file of the specified size (UINT64_MAX if not known) is (or might be) only a part of the
+         * decoded source, i.e. the range [offset, offset+size) of it, as the specification defines it. This
+         * is also the case if the size of the source is not known, as it might be larger than the file. If
+         * the size of the file is not known, it extends to the end of the source. */
+        return c->offset != 0 ||
+                (file_size != UINT64_MAX && c->original_size != file_size);
+}
+
+/* Whether systemd-pull and systemd-import can decode the specified "encoding" of a source */
+bool uapi16_encoding_is_supported(const char *encoding);
+
+/* Appends the systemd-pull options that select and verify the part of the source that makes up a file */
+int uapi16_contents_pull_options(
+                const Uapi16Contents *c,
+                const struct iovec *file_sha256,  /* NULL or unset if not known */
+                uint64_t file_size,               /* UINT64_MAX if not known */
+                char ***options);
+
+/* Appends the systemd-import options that select and verify the part of encoded inline data that makes up
+ * a file */
+int uapi16_contents_import_options(
+                const Uapi16Contents *c,
+                const struct iovec *file_sha256,  /* NULL or unset if not known */
+                uint64_t file_size,               /* UINT64_MAX if not known */
+                char ***options);
+
+/* Checks inline data, and cuts out the part that makes up a file, if not encoded */
+int uapi16_contents_extract_literal(
+                const Uapi16Contents *c,
+                const char *name,
+                const struct iovec *file_sha256,  /* NULL or unset if not known */
+                uint64_t file_size,               /* UINT64_MAX if not known */
+                struct iovec *ret);
+
 /* An extended attribute in the "user" namespace */
 typedef struct Uapi16Xattr {
         char *name;          /* The attribute name, without the "user." prefix */
@@ -213,6 +248,9 @@ void uapi16_xattr_array_free(Uapi16Xattr *x, size_t n);
 
 /* Sorts the array by name, and refuses duplicates with -ENOTUNIQ */
 int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n);
+
+/* Looks up an attribute by name (without the "user." prefix) in an array sorted with the above */
+const Uapi16Xattr* uapi16_xattr_array_find(const Uapi16Xattr *x, size_t n, const char *name);
 
 /* Builds the "extendedAttributes" field from a list of "user" namespace xattrs */
 int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **ret);

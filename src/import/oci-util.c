@@ -17,6 +17,7 @@
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
+#include "web-util.h"
 
 bool oci_image_is_valid(const char *n) {
         bool slash = true;
@@ -199,17 +200,19 @@ int oci_ref_normalize(char **protocol, char **registry, char **image, char **tag
          *   defaults to "latest".
          */
 
+        /* Note that the drop-in file names use an older escaping scheme (lowercase hex digits, "~" escaped
+         * too), which we keep for compatibility with existing files. */
         _cleanup_free_ char *fn = NULL;
         if (*registry) {
                 /* If a registry is specified, we'll always respect it, and use it as only search key */
-                _cleanup_free_ char *e = urlescape(*registry);
+                _cleanup_free_ char *e = urlescape_full(*registry, URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE);
                 if (!e)
                         return -ENOMEM;
 
                 fn = strjoin("registry.", e, ".oci-registry");
         } else {
                 /* If no registry is specified, let's go by image name */
-                _cleanup_free_ char *e = urlescape(*image);
+                _cleanup_free_ char *e = urlescape_full(*image, URL_ESCAPE_TILDE|URL_ESCAPE_LOWERCASE);
                 if (!e)
                         return -ENOMEM;
 
@@ -410,26 +413,3 @@ static const char *const go_arch_table[_ARCHITECTURE_MAX] = {
 };
 
 DEFINE_STRING_TABLE_LOOKUP_FROM_STRING(go_arch, Architecture);
-
-char* urlescape(const char *s) {
-        POINTER_MAY_BE_NULL(s);
-        size_t l = strlen_ptr(s);
-
-        _cleanup_free_ char *t = new(char, l * 3 + 1);
-        if (!t)
-                return NULL;
-
-        char *p = t;
-        for (; s && *s; s++) {
-                if (strchr(ALPHANUMERICAL ".-_", *s))
-                        *(p++) = *s;
-                else {
-                        *(p++) = '%';
-                        *(p++) = hexchar((uint8_t) *s >> 4);
-                        *(p++) = hexchar((uint8_t) *s & 15);
-                }
-        }
-
-        *p = 0;
-        return TAKE_PTR(t);
-}
