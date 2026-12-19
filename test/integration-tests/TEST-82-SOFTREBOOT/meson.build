@@ -15,5 +15,6 @@ integration_tests += [
                 'cmdline' : ['systemd.set_credential=kernelcmdlinecred:uff'],
                 'storage' : 'persistent',
                 'vm' : true,
+                'firmware' : 'auto',
         },
 ]

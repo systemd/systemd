@@ -468,22 +468,34 @@ static int verb_set(int argc, char *argv[], uintptr_t data, void *userdata) {
         if (r < 0)
                 return r;
 
+        struct {
+                uint64_t kexec_count, soft_reboots_count;
+        } counts = {};
         static const sd_json_dispatch_field dispatch_table[] = {
-                { "KExecCount", SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint64, 0, 0 },
+                { "KExecCount", SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint64,
+                  voffsetof(counts, kexec_count), 0 },
+                { "SoftRebootsCount", SD_JSON_VARIANT_UNSIGNED, sd_json_dispatch_uint64,
+                  voffsetof(counts, soft_reboots_count), 0 },
                 {},
         };
-        uint64_t kexec_count = 0;
 
         r = sd_json_dispatch(
                         sd_json_variant_by_key(reply, "runtime"),
                         dispatch_table,
                         SD_JSON_LOG|SD_JSON_ALLOW_EXTENSIONS,
-                        &kexec_count);
+                        &counts);
         if (r < 0)
                 return r;
 
-        if (kexec_count > 0) {
+        if (counts.kexec_count > 0) {
                 log_info("System was booted via kexec, skipping boot entry marking.");
+                return 0;
+        }
+
+        /* Soft-reboot does not invoke the EFI loader again, so LoaderBootCountPath still refers to the
+         * previous physical boot. The referenced boot entry may already have been renamed or removed. */
+        if (counts.soft_reboots_count > 0 && status == STATUS_GOOD) {
+                log_info("System was soft-rebooted, skipping marking this boot as good.");
                 return 0;
         }
 
