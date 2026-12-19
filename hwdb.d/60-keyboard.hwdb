@@ -357,6 +357,16 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svn*BenQ*:pn*Joybook*R22*:*
  KEYBOARD_KEY_6e=wlan
 
 ###########################################################
+# BTC
+###########################################################
+
+# 9019URF USB Multimedia Cordless Kit (046e:5250)
+# Left Shift also emits KEY_102ND (HID usage 0x64) shortly before
+# the Shift itself, typing a stray character instead of shifting.
+evdev:input:b0003v046Ep5250*
+ KEYBOARD_KEY_70064=unknown
+
+###########################################################
 # Casper
 ###########################################################
 
