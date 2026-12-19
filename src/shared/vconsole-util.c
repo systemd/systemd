@@ -27,6 +27,28 @@ static bool startswith_comma(const char *s, const char *prefix) {
         return IN_SET(*s, ',', '\0');
 }
 
+static bool variants_match(char * const *ours, char * const *theirs, size_t n, bool reversed) {
+        size_t n_ours = strv_length(ours), n_theirs = strv_length(theirs);
+
+        /* Compares the variants of the first n layouts. A list that is shorter than that is padded with
+         * empty variants. If reversed is true, the layouts of the map entry matched ours in reverse
+         * order, hence walk its variants backwards. If the map entry has more layouts than were matched,
+         * it must not specify variants for them. */
+
+        for (size_t i = 0; i < n; i++) {
+                size_t j = reversed ? n - 1 - i : i;
+
+                if (!streq(i < n_ours ? ours[i] : "", j < n_theirs ? theirs[j] : ""))
+                        return false;
+        }
+
+        for (size_t j = n; j < n_theirs; j++)
+                if (!isempty(theirs[j]))
+                        return false;
+
+        return true;
+}
+
 static const char* systemd_kbd_model_map(void) {
         const char* s;
 
@@ -420,6 +442,7 @@ int find_legacy_keymap(const X11Context *xc, char **ret) {
         const char *map;
         _cleanup_fclose_ FILE *f = NULL;
         _cleanup_free_ char *new_keymap = NULL;
+        _cleanup_strv_free_ char **variants = NULL;
         unsigned best_matching = 0;
         int r;
 
@@ -431,9 +454,17 @@ int find_legacy_keymap(const X11Context *xc, char **ret) {
         if (!f)
                 return -errno;
 
+        if (!isempty(xc->variant)) {
+                r = strv_split_full(&variants, xc->variant, ",", EXTRACT_DONT_COALESCE_SEPARATORS);
+                if (r < 0)
+                        return r;
+        }
+
         for (unsigned n = 0;;) {
-                _cleanup_strv_free_ char **a = NULL;
+                _cleanup_strv_free_ char **a = NULL, **b = NULL;
                 unsigned matching = 0;
+                size_t n_matched;
+                bool reversed = false;
 
                 r = read_next_mapping(map, 5, UINT_MAX, f, &n, &a);
                 if (r < 0)
@@ -441,24 +472,30 @@ int find_legacy_keymap(const X11Context *xc, char **ret) {
                 if (r == 0)
                         break;
 
+                r = strv_split_full(&b, a[1], ",", /* flags= */ 0);
+                if (r < 0)
+                        return r;
+
+                /* The number of our layouts that the entry matches, starting from the first one. Only the
+                 * variants of those layouts are compared below. */
+                n_matched = strv_length(b);
+
                 /* Determine how well matching this entry is */
                 if (streq(xc->layout, a[1]))
                         /* If we got an exact match, this is the best */
                         matching = 10;
                 else {
                         /* see if we get an exact match with the order reversed */
-                        _cleanup_strv_free_ char **b = NULL;
                         _cleanup_free_ char *c = NULL;
-                        r = strv_split_full(&b, a[1], ",", /* flags= */ 0);
-                        if (r < 0)
-                                return r;
+
                         strv_reverse(b);
                         c = strv_join(b, ",");
                         if (!c)
                                 return log_oom();
-                        if (streq(xc->layout, c))
+                        if (streq(xc->layout, c)) {
                                 matching = 9;
-                        else {
+                                reversed = true;
+                        } else {
                                 /* We have multiple X layouts, look for an
                                  * entry that matches our key with everything
                                  * but the first layout stripped off. */
@@ -472,8 +509,10 @@ int find_legacy_keymap(const X11Context *xc, char **ret) {
                                         x = strdupcspn(a[1], ",");
                                         if (!x)
                                                 return -ENOMEM;
-                                        if (startswith_comma(xc->layout, x))
+                                        if (startswith_comma(xc->layout, x)) {
                                                 matching = 1;
+                                                n_matched = 1;
+                                        }
                                 }
                         }
                 }
@@ -482,7 +521,15 @@ int find_legacy_keymap(const X11Context *xc, char **ret) {
                         if (isempty(xc->model) || streq_ptr(xc->model, a[2])) {
                                 matching++;
 
-                                if (streq_ptr(xc->variant, a[3]) || ((isempty(xc->variant) || streq_skip_trailing_chars(xc->variant, "", ",")) && streq(a[3], "-"))) {
+                                _cleanup_strv_free_ char **v = NULL;
+
+                                if (!streq(a[3], "-")) {
+                                        r = strv_split_full(&v, a[3], ",", EXTRACT_DONT_COALESCE_SEPARATORS);
+                                        if (r < 0)
+                                                return r;
+                                }
+
+                                if (variants_match(variants, v, n_matched, reversed)) {
                                         matching++;
 
                                         if (streq_ptr(xc->options, a[4]))
