@@ -230,18 +230,49 @@ struct sd_varlink_interface {
                 .fields = { __VA_ARGS__ __VA_OPT__(,) {}},              \
         }
 
+/* Interfaces are additionally recorded in a linker section */
+#if defined(__clang__)
+#define _SD_VARLINK_INTERFACE_SECTION_NO_SANITIZE \
+        __attribute__((__no_sanitize_address__))
+#else
+#define _SD_VARLINK_INTERFACE_SECTION_NO_SANITIZE
+#endif
+
+/* "retain" keeps the section from being garbage collected. It needs SHF_GNU_RETAIN, which
+ * binutils only understands since 2.36, and compilers that lack it only warn, so the build
+ * system checks for it. */
+#if defined(HAVE_ATTRIBUTE_RETAIN) && HAVE_ATTRIBUTE_RETAIN
+#define _SD_VARLINK_INTERFACE_SECTION_RETAIN __attribute__((__retain__))
+#else
+#define _SD_VARLINK_INTERFACE_SECTION_RETAIN
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define _SD_VARLINK_INTERFACE_SECTION(_name)                            \
+        __attribute__((section("SYSTEMD_VARLINK_INTERFACES"), used,     \
+                       aligned(sizeof(void *))))                        \
+        _SD_VARLINK_INTERFACE_SECTION_RETAIN                            \
+        _SD_VARLINK_INTERFACE_SECTION_NO_SANITIZE                       \
+        static const sd_varlink_interface * const                       \
+                _vl_interface_ptr_ ## _name = &vl_interface_ ## _name
+#else
+#define _SD_VARLINK_INTERFACE_SECTION(_name)
+#endif
+
 #define SD_VARLINK_DEFINE_INTERFACE(_name, _full_name, ...)             \
         const sd_varlink_interface vl_interface_ ## _name = {           \
                 .name = (_full_name),                                   \
                 .symbols = { __VA_ARGS__ __VA_OPT__(,) NULL},           \
-        }
+        };                                                              \
+        _SD_VARLINK_INTERFACE_SECTION(_name)
 
 #define SD_VARLINK_DEFINE_INTERFACE_FULL(_name, _full_name, _flags, ...) \
         const sd_varlink_interface vl_interface_ ## _name = {           \
                 .name = (_full_name),                                   \
                 .interface_flags = (_flags),                            \
                 .symbols = { __VA_ARGS__ __VA_OPT__(,) NULL},           \
-        }
+        };                                                              \
+        _SD_VARLINK_INTERFACE_SECTION(_name)
 #endif
 
 #define SD_VARLINK_SYMBOL_COMMENT(text)                                 \

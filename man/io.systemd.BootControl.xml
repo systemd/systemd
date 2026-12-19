@@ -1,0 +1,271 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.BootControl" conditional='HAVE_BLKID'
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.BootControl</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.BootControl</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.BootControl</refname>
+    <refpurpose>Boot Loader control APIs</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.BootControl</interfacename> exposes the functionality of
+    <citerefentry><refentrytitle>bootctl</refentrytitle><manvolnum>1</manvolnum></citerefentry> as a
+    Varlink service.
+    <citerefentry><refentrytitle>bootctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>
+    serves it on the <filename>/run/systemd/io.systemd.BootControl</filename> socket.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Security</title>
+
+    <para>Operations modify the ESP/XBOOTLDR partitions or EFI variables and hence require
+    appropriate privileges; the socket validates that the caller is authorized before executing
+    them. Failures are reported with dedicated errors: <varname>NoESPFound</varname> when no EFI
+    system partition exists, <varname>NoDollarBootFound</varname> when no suitable boot loader is
+    found, <varname>InvalidKernelImage</varname> when a linked file is not a valid UKI/kernel
+    image, <varname>NoSuchBootEntry</varname> and <varname>BootEntryTokenUnavailable</varname> for
+    boot entry/token problems, and <varname>RebootToFirmwareNotSupported</varname> when the
+    firmware lacks the "reboot into firmware" capability.</para>
+
+  </refsect1>
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.BootControl">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.BootControl
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntryType(
+	type1,
+	type2,
+	loader,
+	auto
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntrySource(
+	esp,
+	xbootldr
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Operation(
+	new,
+	update
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntryTokenType(
+	machine_id,
+	os_image_id,
+	os_id,
+	literal,
+	auto
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntryAddon(
+	globalAddon: ?string,
+	localAddon: ?string,
+	options: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntryExtraFile(
+	filename: string,
+	fileDescriptor: ?int,
+	data: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BootEntry(
+	type: BootEntryType,
+	source: BootEntrySource,
+	id: ?string,
+	path: ?string,
+	root: ?string,
+	title: ?string,
+	showTitle: ?string,
+	sortKey: ?string,
+	version: ?string,
+	uname: ?string,
+	machineId: ?string,
+	architecture: ?string,
+	options: ?string,
+	linux: ?string,
+	efi: ?string,
+	efiNextBoot: ?string,
+	uki: ?string,
+	profile: ?int,
+	initrd: ?[]string,
+	devicetree: ?string,
+	devicetreeOverlay: ?[]string,
+	isReported: bool,
+	triesLeft: ?int,
+	triesDone: ?int,
+	isDefault: ?bool,
+	isSelected: ?bool,
+	addons: ?[]BootEntryAddon,
+	extras: ?[]string,
+	cmdline: ?string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> ListBootEntries() -&gt; (
+	entry: BootEntry
+)
+
+<emphasis role="varlink-keyword">method</emphasis> SetRebootToFirmware(
+	state: bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> GetRebootToFirmware() -&gt; (
+	state: bool
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Install(
+	operation: Operation,
+	graceful: ?bool,
+	rootFileDescriptor: ?int,
+	rootDirectory: ?string,
+	espPath: ?string,
+	xbootldrPath: ?string,
+	bootEntryTokenType: ?BootEntryTokenType,
+	makeEntryDirectory: ?bool,
+	touchVariables: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Unlink(
+	rootFileDescriptor: ?int,
+	rootDirectory: ?string,
+	espPath: ?string,
+	xbootldrPath: ?string,
+	bootEntryTokenType: ?BootEntryTokenType,
+	id: ?string,
+	oldest: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Link(
+	rootFileDescriptor: ?int,
+	rootDirectory: ?string,
+	espPath: ?string,
+	xbootldrPath: ?string,
+	bootEntryTokenType: ?BootEntryTokenType,
+	entryTitle: ?string,
+	entryVersion: ?string,
+	entryCommit: ?int,
+	kernelFilename: string,
+	kernelFileDescriptor: int,
+	extraFiles: ?[]BootEntryExtraFile,
+	triesLeft: ?int,
+	keepFree: ?int
+) -&gt; (
+	ids: []string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> LinkAuto(
+	rootFileDescriptor: ?int,
+	rootDirectory: ?string,
+	espPath: ?string,
+	xbootldrPath: ?string,
+	bootEntryTokenType: ?BootEntryTokenType,
+	entryTitle: ?string,
+	entryVersion: ?string,
+	entryCommit: ?int,
+	triesLeft: ?int,
+	keepFree: ?int
+) -&gt; (
+	ids: []string
+)
+
+<emphasis role="varlink-keyword">error</emphasis> RebootToFirmwareNotSupported()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchBootEntry()
+
+<emphasis role="varlink-keyword">error</emphasis> NoESPFound()
+
+<emphasis role="varlink-keyword">error</emphasis> NoDollarBootFound()
+
+<emphasis role="varlink-keyword">error</emphasis> BootEntryTokenUnavailable()
+
+<emphasis role="varlink-keyword">error</emphasis> InvalidKernelImage()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.BootControl"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntryType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntrySource"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Operation"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntryTokenType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntryAddon"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntryExtraFile"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BootEntry"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="ListBootEntries()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetRebootToFirmware()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="GetRebootToFirmware()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Install()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Unlink()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Link()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="LinkAuto()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="RebootToFirmwareNotSupported"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchBootEntry"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoESPFound"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoDollarBootFound"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="BootEntryTokenUnavailable"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="InvalidKernelImage"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>BootEntryType</literal>: The type of a boot entry</para></listitem><listitem><para><literal>type1</literal>: Boot Loader Specification Type #1 entries (.conf files)</para></listitem><listitem><para><literal>type2</literal>: Boot Loader Specification Type #2 entries (UKIs)</para></listitem><listitem><para><literal>loader</literal>: Additional entries reported by boot loader</para></listitem><listitem><para><literal>auto</literal>: Automatically generated entries</para></listitem><listitem><para><literal>BootEntrySource</literal>: The source of a boot entry</para></listitem><listitem><para><literal>esp</literal>: Boot entry found in EFI system partition (ESP)</para></listitem><listitem><para><literal>xbootldr</literal>: Boot entry found in XBOOTLDR partition</para></listitem><listitem><para><literal>Operation</literal>: The operation to execute</para></listitem><listitem><para><literal>new</literal>: Install the boot loader afresh, creating everything it needs</para></listitem><listitem><para><literal>update</literal>: Just update existing boot loader binaries</para></listitem><listitem><para><literal>BootEntryTokenType</literal>: The boot entry token type to use.</para></listitem><listitem><para><literal>machine_id</literal>: Pick identifiers for type #1 boot entries based on /etc/machine-id</para></listitem><listitem><para><literal>os_image_id</literal>: Pick identifiers for type #1 boot entries based on the IMAGE_ID= field from /etc/os-release</para></listitem><listitem><para><literal>os_id</literal>: Pick identifiers for type #1 boot entries based on the ID= field from /etc/os-release</para></listitem><listitem><para><literal>literal</literal>: Pick identifiers for type #1 boot entries based on a manually chosen string</para></listitem><listitem><para><literal>auto</literal>: Choose automatically how to pick identifiers for type #1 boot entries</para></listitem><listitem><para><literal>BootEntryAddon</literal>: A structure encapsulating an addon of a boot entry</para></listitem><listitem><para><literal>globalAddon</literal>: The location of the global addon.</para></listitem><listitem><para><literal>localAddon</literal>: The location of the local addon.</para></listitem><listitem><para><literal>options</literal>: The command line options by the addon.</para></listitem><listitem><para><literal>BootEntryExtraFile</literal>: An additional file to install</para></listitem><listitem><para><literal>filename</literal>: The name of the extra file</para></listitem><listitem><para><literal>fileDescriptor</literal>: Index into array of file descriptors, pointing to a file descriptor referencing the extra file to copy in. Either this or the 'data' field below must be set – not both, not neither.</para></listitem><listitem><para><literal>data</literal>: Literal data to place in the extra file.</para></listitem><listitem><para><literal>BootEntry</literal>: A structure encapsulating a boot entry</para></listitem><listitem><para><literal>source</literal>: The source of the entry</para></listitem><listitem><para><literal>id</literal>: The string identifier of the entry</para></listitem><listitem><para><literal>path</literal>: Path to the primary definition file for the entry</para></listitem><listitem><para><literal>root</literal>: Directory path of the file system root the entry was found on</para></listitem><listitem><para><literal>title</literal>: The entry's title string</para></listitem><listitem><para><literal>showTitle</literal>: The possibly mangled/augmented title to show for the entry</para></listitem><listitem><para><literal>sortKey</literal>: An explicitly configured sorting key for the enry</para></listitem><listitem><para><literal>version</literal>: The version of the entry</para></listitem><listitem><para><literal>uname</literal>: The kernel version from the UKI's .uname section</para></listitem><listitem><para><literal>machineId</literal>: Machine ID of the OS installation belonging to the entry, if known</para></listitem><listitem><para><literal>architecture</literal>: EFI architecture name for this entry</para></listitem><listitem><para><literal>options</literal>: Command line options to pass to the invoked kernel or EFI binary</para></listitem><listitem><para><literal>linux</literal>: Path to the Linux kernel to invoke, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>efi</literal>: Path to the EFI binary to invoke, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>efiNextBoot</literal>: Path to the EFI binary to invoke via the firmware's BootNext mechanism, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>uki</literal>: Path to an UKI EFI binary to invoke, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>profile</literal>: An UKI profile index to invoke. If not specified defaults to the first profile.</para></listitem><listitem><para><literal>initrd</literal>: Path to the initrd image to pass to the invoked kernel, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>devicetree</literal>: Devicetree file to pass to the invoked kernel, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>devicetreeOverlay</literal>: Devicetree overlay file to pass to the invoked kernel, relative to the root directory of the file system containing the entry file</para></listitem><listitem><para><literal>isReported</literal>: Indicates whether the boot loader reported this entry on the current boot</para></listitem><listitem><para><literal>triesLeft</literal>: Indicates the number of tries left for this boot entry before it is assumed to be not working.</para></listitem><listitem><para><literal>triesDone</literal>: Indicates the number of unsuccessful tries already made for this boot entry.</para></listitem><listitem><para><literal>isDefault</literal>: Indicates whether this entry is the default entry.</para></listitem><listitem><para><literal>isSelected</literal>: Indicates whether this entry has been booted.</para></listitem><listitem><para><literal>addons</literal>: Addon images of the entry.</para></listitem><listitem><para><literal>extras</literal>: Extra files associated with the entry.</para></listitem><listitem><para><literal>cmdline</literal>: Command line options of the entry.</para></listitem><listitem><para><literal>ListBootEntries()</literal>: Enumerates boot entries. Method call must be called with 'more' flag set. Each response returns one entry. If no entries are defined returns the NoSuchBootEntry error.</para></listitem><listitem><para><literal>entry</literal>: A boot menu entry structure</para></listitem><listitem><para><literal>SetRebootToFirmware()</literal>: Sets the reboot-to-firmware-UI flag of the firmware, if this concept exists. Returns the RebootToFirmwareNotSupported error if not.</para></listitem><listitem><para><literal>state</literal>: The new value of the reboot-to-firmware-UI flag</para></listitem><listitem><para><literal>GetRebootToFirmware()</literal>: Gets the current state of the reboot-to-firmware-UI flag of the firmware, if this concept exists. Returns the RebootToFirmwareNotSupported error if not.</para></listitem><listitem><para><literal>state</literal>: The current state of the reboot-to-firmware-UI flag</para></listitem><listitem><para><literal>Install()</literal>: Install the boot loader on the ESP.</para></listitem><listitem><para><literal>operation</literal>: Operation, either 'new' or 'update'</para></listitem><listitem><para><literal>graceful</literal>: If true, continue on various failures</para></listitem><listitem><para><literal>rootFileDescriptor</literal>: Index into array of file descriptors passed along with this message, pointing to file descriptor to root file system to operate on</para></listitem><listitem><para><literal>rootDirectory</literal>: Root directory to operate relative to. If both this and rootFileDescriptor is specified, this is purely informational. If only this is specified, it is what will be used.</para></listitem><listitem><para><literal>espPath</literal>: Path to the EFI System Partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the ESP is auto-discovered.</para></listitem><listitem><para><literal>xbootldrPath</literal>: Path to the XBOOTLDR partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the XBOOTLDR partition is auto-discovered.</para></listitem><listitem><para><literal>bootEntryTokenType</literal>: Selects how to identify boot entries</para></listitem><listitem><para><literal>makeEntryDirectory</literal>: Whether to create the '$BOOT/ENTRY-TOKEN/' directory for Boot Loader Specification Type #1 snippets. If not specified this is decided automatically.</para></listitem><listitem><para><literal>touchVariables</literal>: If true the boot loader will be registered in an EFI boot entry via EFI variables, otherwise this is omitted</para></listitem><listitem><para><literal>Unlink()</literal>: Unlink a boot menu item</para></listitem><listitem><para><literal>rootFileDescriptor</literal>: Index into array of file descriptors passed along with this message, pointing to file descriptor to root file system to operate on</para></listitem><listitem><para><literal>rootDirectory</literal>: Root directory to operate relative to. If both this and rootFileDescriptor is specified, this is purely informational. If only this is specified, it is what will be used.</para></listitem><listitem><para><literal>espPath</literal>: Path to the EFI System Partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the ESP is auto-discovered.</para></listitem><listitem><para><literal>xbootldrPath</literal>: Path to the XBOOTLDR partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the XBOOTLDR partition is auto-discovered.</para></listitem><listitem><para><literal>bootEntryTokenType</literal>: Selects how to identify boot entries</para></listitem><listitem><para><literal>id</literal>: The ID of the boot loader entry to remove.</para></listitem><listitem><para><literal>oldest</literal>: If true, remove the oldest entry.</para></listitem><listitem><para><literal>Link()</literal>: Install a kernel as boot menu item</para></listitem><listitem><para><literal>rootFileDescriptor</literal>: Index into array of file descriptors passed along with this message, pointing to file descriptor to root file system to operate on</para></listitem><listitem><para><literal>rootDirectory</literal>: Root directory to operate relative to. If both this and rootFileDescriptor is specified, this is purely informational. If only this is specified, it is what will be used.</para></listitem><listitem><para><literal>espPath</literal>: Path to the EFI System Partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the ESP is auto-discovered.</para></listitem><listitem><para><literal>xbootldrPath</literal>: Path to the XBOOTLDR partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the XBOOTLDR partition is auto-discovered.</para></listitem><listitem><para><literal>bootEntryTokenType</literal>: Selects how to identify boot entries</para></listitem><listitem><para><literal>entryTitle</literal>: The entry title for the newly created boot menu entry</para></listitem><listitem><para><literal>entryVersion</literal>: The entry version for the newly created boot menu entry</para></listitem><listitem><para><literal>entryCommit</literal>: The commit number for the newly created boot menu entry</para></listitem><listitem><para><literal>kernelFilename</literal>: Target filename for the kernel image (UKI) in the $BOOT partition</para></listitem><listitem><para><literal>kernelFileDescriptor</literal>: Index into array of file descriptors passed along with this message, pointing to file descriptor to the kernel image to copy</para></listitem><listitem><para><literal>extraFiles</literal>: An array of 'extra' files for this entry, i.e. credentials, confexts, sysexts, addons.</para></listitem><listitem><para><literal>triesLeft</literal>: What to set the triesLeft counter of the boot menu entry to initially.</para></listitem><listitem><para><literal>keepFree</literal>: How much space to always keep free on ESP/XBOOTLDR. Defaults to 1 MiB</para></listitem><listitem><para><literal>ids</literal>: The IDs of the created boot loader entries.</para></listitem><listitem><para><literal>LinkAuto()</literal>: Like Link(), but automatically discovers the UKI and extra resources staged below /var/lib/systemd/uki/</para></listitem><listitem><para><literal>rootFileDescriptor</literal>: Index into array of file descriptors passed along with this message, pointing to file descriptor to root file system to operate on</para></listitem><listitem><para><literal>rootDirectory</literal>: Root directory to operate relative to. If both this and rootFileDescriptor is specified, this is purely informational. If only this is specified, it is what will be used.</para></listitem><listitem><para><literal>espPath</literal>: Path to the EFI System Partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the ESP is auto-discovered.</para></listitem><listitem><para><literal>xbootldrPath</literal>: Path to the XBOOTLDR partition mount point, resolved relative to rootDirectory/rootFileDescriptor if either is set. If not specified the XBOOTLDR partition is auto-discovered.</para></listitem><listitem><para><literal>bootEntryTokenType</literal>: Selects how to identify boot entries</para></listitem><listitem><para><literal>entryTitle</literal>: The entry title for the newly created boot menu entry</para></listitem><listitem><para><literal>entryVersion</literal>: The entry version for the newly created boot menu entry</para></listitem><listitem><para><literal>entryCommit</literal>: The commit number for the newly created boot menu entry</para></listitem><listitem><para><literal>triesLeft</literal>: What to set the triesLeft counter of the boot menu entry to initially.</para></listitem><listitem><para><literal>keepFree</literal>: How much space to always keep free on ESP/XBOOTLDR. Defaults to 1 MiB</para></listitem><listitem><para><literal>ids</literal>: The IDs of the created boot loader entries.</para></listitem><listitem><para><literal>RebootToFirmwareNotSupported</literal>: SetRebootToFirmware() and GetRebootToFirmware() return this if the firmware does not actually support the reboot-to-firmware-UI concept.</para></listitem><listitem><para><literal>NoSuchBootEntry</literal>: No boot entry defined.</para></listitem><listitem><para><literal>NoESPFound</literal>: No EFI System Partition (ESP) found.</para></listitem><listitem><para><literal>NoDollarBootFound</literal>: Neither ESP nor XBOOTLDR found, hence no $BOOT location identified.</para></listitem><listitem><para><literal>BootEntryTokenUnavailable</literal>: The selected boot entry token could not be determined.</para></listitem><listitem><para><literal>InvalidKernelImage</literal>: The specified kernel image is not valid.</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+    <example>
+      <title>List boot entries known to the boot loader</title>
+
+      <programlisting>$ varlinkctl call /run/systemd/io.systemd.BootControl \
+    io.systemd.BootControl.ListBootEntries '{}'</programlisting>
+    </example>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.BootControl interface was added in version 255.</para><para><varname>BootEntry</varname>, <varname>BootEntryType</varname>, <function>GetRebootToFirmware()</function>, <function>ListBootEntries()</function>, <varname>RebootToFirmwareNotSupported</varname>, and <function>SetRebootToFirmware()</function> were added in version 255.</para><para><varname>NoSuchBootEntry</varname> was added in version 257.</para><para><varname>BootEntryAddon</varname>, and <varname>BootEntrySource</varname> were added in version 258.</para><para><varname>BootEntryTokenType</varname>, <varname>BootEntryTokenUnavailable</varname>, <function>Install()</function>, <varname>NoESPFound</varname>, and <varname>Operation</varname> were added in version 260.</para><para><varname>BootEntryExtraFile</varname>, <varname>InvalidKernelImage</varname>, <function>Link()</function>, <varname>NoDollarBootFound</varname>, and <function>Unlink()</function> were added in version 261.</para><para><function>LinkAuto()</function> was added in version 262.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>

@@ -1,0 +1,329 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Machine" conditional='ENABLE_MACHINED'
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Machine</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Machine</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Machine</refname>
+    <refpurpose>Query and manage machines</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Machine</interfacename> is served by
+    <citerefentry><refentrytitle>systemd-machined.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/machine/io.systemd.Machine</filename> socket.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Machine">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Machine
+
+<emphasis role="varlink-keyword">type</emphasis> MachineClass(
+	container,
+	vm,
+	host
+)
+
+<emphasis role="varlink-keyword">type</emphasis> KillWhom(
+	leader,
+	supervisor,
+	all
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AcquireMetadata(
+	no,
+	yes,
+	graceful
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MachineOpenMode(
+	tty,
+	login,
+	shell
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcessId(
+	pid: int,
+	pidfdId: ?int,
+	bootId: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Timestamp(
+	realtime: ?int,
+	monotonic: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Address(
+	ifindex: ?int,
+	family: int,
+	address: []int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Register(
+	name: string,
+	id: ?string,
+	service: ?string,
+	class: MachineClass,
+	leader: ?int,
+	leaderProcessId: ?ProcessId,
+	supervisor: ?int,
+	supervisorProcessId: ?ProcessId,
+	rootDirectory: ?string,
+	ifIndices: ?[]int,
+	vSockCid: ?int,
+	sshAddress: ?string,
+	sshPrivateKeyPath: ?string,
+	controlAddress: ?string,
+	allocateUnit: ?bool,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Unregister(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Terminate(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Kill(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	whom: ?KillWhom,
+	signal: int
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> List(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	acquireMetadata: ?AcquireMetadata
+) -&gt; (
+	name: string,
+	id: ?string,
+	service: ?string,
+	class: MachineClass,
+	leader: ?ProcessId,
+	supervisor: ?ProcessId,
+	rootDirectory: ?string,
+	unit: ?string,
+	timestamp: ?Timestamp,
+	vSockCid: ?int,
+	sshAddress: ?string,
+	sshPrivateKeyPath: ?string,
+	controlAddress: ?string,
+	addresses: ?[]Address,
+	OSRelease: ?[]string,
+	UIDShift: ?int,
+	subgroup: ?string,
+	UID: ?int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Open(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	mode: MachineOpenMode,
+	user: ?string,
+	path: ?string,
+	args: ?[]string,
+	environment: ?[]string
+) -&gt; (
+	ptyFileDescriptor: int,
+	ptyPath: string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> MapFrom(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	uid: ?int,
+	gid: ?int
+) -&gt; (
+	uid: ?int,
+	gid: ?int
+)
+
+<emphasis role="varlink-keyword">method</emphasis> MapTo(
+	uid: ?int,
+	gid: ?int
+) -&gt; (
+	uid: ?int,
+	gid: ?int,
+	machineName: ?string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> BindMount(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	source: string,
+	destination: ?string,
+	readOnly: ?bool,
+	mkdir: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> CopyFrom(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	source: string,
+	destination: ?string,
+	replace: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> CopyTo(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool,
+	source: string,
+	destination: ?string,
+	replace: ?bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> OpenRootDirectory(
+	name: ?string,
+	pid: ?ProcessId,
+	allowInteractiveAuthentication: ?bool
+) -&gt; (
+	fileDescriptor: int
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchMachine()
+
+<emphasis role="varlink-keyword">error</emphasis> MachineExists()
+
+<emphasis role="varlink-keyword">error</emphasis> NoPrivateNetworking()
+
+<emphasis role="varlink-keyword">error</emphasis> NoOSReleaseInformation()
+
+<emphasis role="varlink-keyword">error</emphasis> NoUIDShift()
+
+<emphasis role="varlink-keyword">error</emphasis> NotAvailable()
+
+<emphasis role="varlink-keyword">error</emphasis> NotSupported()
+
+<emphasis role="varlink-keyword">error</emphasis> NoIPC()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchUser()
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchGroup()
+
+<emphasis role="varlink-keyword">error</emphasis> UserInHostRange()
+
+<emphasis role="varlink-keyword">error</emphasis> GroupInHostRange()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Machine"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MachineClass"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="KillWhom"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AcquireMetadata"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MachineOpenMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcessId"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Timestamp"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Address"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Register()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Unregister()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Terminate()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Kill()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="List()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Open()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="MapFrom()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="MapTo()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="BindMount()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="CopyFrom()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="CopyTo()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="OpenRootDirectory()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchMachine"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="MachineExists"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoPrivateNetworking"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoOSReleaseInformation"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoUIDShift"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NotAvailable"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NotSupported"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoIPC"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchUser"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchGroup"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UserInHostRange"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="GroupInHostRange"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>MachineClass</literal>: The class of a machine</para></listitem><listitem><para><literal>KillWhom</literal>: What to send a signal to in a machine</para></listitem><listitem><para><literal>AcquireMetadata</literal>: A enum field allowing to gracefully get metadata</para></listitem><listitem><para><literal>no</literal>: Do not include metadata in the output</para></listitem><listitem><para><literal>yes</literal>: Include metadata in the output</para></listitem><listitem><para><literal>graceful</literal>: Include metadata in the output, but gracefully eat up errors</para></listitem><listitem><para><literal>MachineOpenMode</literal>: A enum field which defines way to open TTY for a machine</para></listitem><listitem><para><literal>tty</literal>: This mode allocates a pseudo TTY in the container and returns a file descriptor and its path. This is equivalent to transitioning into the container and invoking posix_openpt(3).</para></listitem><listitem><para><literal>login</literal>: This mode allocates a pseudo TTY in the container and ensures that a getty login prompt of the container is running on the other end. It returns the file descriptor of the PTY and the PTY path. This is useful for acquiring a pty with a login prompt from the container.</para></listitem><listitem><para><literal>shell</literal>: This mode allocates a pseudo TTY in the container, as the specified user, and invokes the executable at the specified path with a list of arguments (starting from argv[0]) and an environment block. It then returns the file descriptor of the PTY and the PTY path.</para></listitem><listitem><para><literal>ProcessId</literal>: An object for referencing UNIX processes</para></listitem><listitem><para><literal>pid</literal>: Numeric UNIX PID value</para></listitem><listitem><para><literal>pidfdId</literal>: 64bit inode number of pidfd if known</para></listitem><listitem><para><literal>bootId</literal>: Boot ID of the system the inode number belongs to</para></listitem><listitem><para><literal>Timestamp</literal>: A timestamp object consisting of both CLOCK_REALTIME and CLOCK_MONOTONIC timestamps</para></listitem><listitem><para><literal>realtime</literal>: Timestamp in µs in the CLOCK_REALTIME clock (wallclock)</para></listitem><listitem><para><literal>monotonic</literal>: Timestamp in µs in the CLOCK_MONOTONIC clock</para></listitem><listitem><para><literal>Address</literal>: An address object</para></listitem><listitem><para><literal>leader</literal>: The leader PID as simple positive integer.</para></listitem><listitem><para><literal>leaderProcessId</literal>: The leader PID as ProcessId structure. If both the leader and leaderProcessId parameters are specified they must reference the same process. Typically one would only specify one or the other however. It's generally recommended to specify leaderProcessId as it references a process in a robust way without risk of identifier recycling.</para></listitem><listitem><para><literal>supervisor</literal>: The supervisor PID as simple positive integer. Deprecated and ignored: the supervisor is now always derived from the caller's socket (kept for backward compatibility).</para></listitem><listitem><para><literal>supervisorProcessId</literal>: The supervisor PID as ProcessId structure. Deprecated and ignored: the supervisor is now always derived from the caller's socket (kept for backward compatibility).</para></listitem><listitem><para><literal>controlAddress</literal>: Varlink socket address for direct machine control. The server at this address is expected to implement io.systemd.MachineInstance and optionally io.systemd.VirtualMachineInstance.</para></listitem><listitem><para><literal>allocateUnit</literal>: Controls whether to allocate a scope unit for the machine to register. If false, the client already took care of that and registered a service/scope specific to the machine.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>Terminate()</literal>: Terminate machine, killing its processes</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>Kill()</literal>: Send a UNIX signal to the machine's processes</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>whom</literal>: Identifier that specifies what precisely to send the signal to (either 'leader', 'supervisor', or 'all').</para></listitem><listitem><para><literal>signal</literal>: Numeric UNIX signal integer.</para></listitem><listitem><para><literal>List()</literal>: List running machines</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>acquireMetadata</literal>: If 'yes' the output will include machine metadata fields such as 'Addresses', 'OSRelease', and 'UIDShift'. If 'graceful' it's equal to true but gracefully eats up errors</para></listitem><listitem><para><literal>name</literal>: Name of the machine</para></listitem><listitem><para><literal>id</literal>: 128bit ID identifying this machine, formatted in hexadecimal</para></listitem><listitem><para><literal>service</literal>: Name of the software that registered this machine</para></listitem><listitem><para><literal>class</literal>: The class of this machine</para></listitem><listitem><para><literal>leader</literal>: Leader process PID of this machine</para></listitem><listitem><para><literal>supervisor</literal>: Supervisor process PID of this machine</para></listitem><listitem><para><literal>rootDirectory</literal>: Root directory of this machine, if known, relative to host file system</para></listitem><listitem><para><literal>unit</literal>: The service manager unit this machine resides in</para></listitem><listitem><para><literal>timestamp</literal>: Timestamp when the machine was activated</para></listitem><listitem><para><literal>vSockCid</literal>: AF_VSOCK CID of the machine if known and applicable</para></listitem><listitem><para><literal>sshAddress</literal>: SSH address to connect to</para></listitem><listitem><para><literal>sshPrivateKeyPath</literal>: Path to private SSH key</para></listitem><listitem><para><literal>controlAddress</literal>: Varlink socket address for direct machine control, implementing io.systemd.MachineInstance and optionally further interfaces</para></listitem><listitem><para><literal>addresses</literal>: List of addresses of the machine</para></listitem><listitem><para><literal>OSRelease</literal>: OS release information of the machine. It contains an array of key value pairs read from the os-release(5) file in the image.</para></listitem><listitem><para><literal>UIDShift</literal>: Return the base UID/GID of the machine</para></listitem><listitem><para><literal>subgroup</literal>: Subcgroup path of the machine, relative to the unit's cgroup path</para></listitem><listitem><para><literal>UID</literal>: Numeric UNIX UID of the user who registered the machine</para></listitem><listitem><para><literal>Open()</literal>: Allocates a pseudo TTY in the container in various modes</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>mode</literal>: There are three possible values: 'tty', 'login', and 'shell'. Please see description for each of the modes.</para></listitem><listitem><para><literal>user</literal>: See description of mode='shell'. Valid only when mode='shell'</para></listitem><listitem><para><literal>path</literal>: See description of mode='shell'. Valid only when mode='shell'</para></listitem><listitem><para><literal>args</literal>: See description of mode='shell'. Valid only when mode='shell'</para></listitem><listitem><para><literal>environment</literal>: See description of mode='shell'. Valid only when mode='shell'</para></listitem><listitem><para><literal>ptyFileDescriptor</literal>: File descriptor of the allocated pseudo TTY</para></listitem><listitem><para><literal>ptyPath</literal>: Path to the allocated pseudo TTY</para></listitem><listitem><para><literal>MapFrom()</literal>: Maps given machine's UID/GID to host's UID/GID</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>uid</literal>: UID in the machine to map to host UID</para></listitem><listitem><para><literal>gid</literal>: GID in the machine to map to host GID</para></listitem><listitem><para><literal>uid</literal>: Mapped UID</para></listitem><listitem><para><literal>gid</literal>: Mapped GID</para></listitem><listitem><para><literal>MapTo()</literal>: Maps given host's UID/GID to a machine and corresponding UID/GID</para></listitem><listitem><para><literal>uid</literal>: Host UID to map to machine UID</para></listitem><listitem><para><literal>gid</literal>: Host GID to map to machine GID</para></listitem><listitem><para><literal>uid</literal>: Mapped UID</para></listitem><listitem><para><literal>gid</literal>: Mapped GID</para></listitem><listitem><para><literal>machineName</literal>: Machine's name which owns mapped UID/GID</para></listitem><listitem><para><literal>BindMount()</literal>: Bind mounts a file or directory from the host into the container</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>source</literal>: The source directory/file on the host. The path must be absolute.</para></listitem><listitem><para><literal>destination</literal>: The destination directory/file in the container. The path must be absolute. If null, it's equal to 'source'</para></listitem><listitem><para><literal>readOnly</literal>: If true, the bind mount shall be read-only</para></listitem><listitem><para><literal>mkdir</literal>: The destination mount point shall be created first, if it is missing</para></listitem><listitem><para><literal>CopyFrom()</literal>: Copy files or directories from a container into the host</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>source</literal>: The absolute path to source directory/file in the container</para></listitem><listitem><para><literal>destination</literal>: The absolute path to destination directory/file on the host. If null, it's equal to 'source'.</para></listitem><listitem><para><literal>replace</literal>: If true the destination will be replaced</para></listitem><listitem><para><literal>CopyTo()</literal>: Copy files or directories from the host into a container</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>source</literal>: The absolute path to source directory/file on the host</para></listitem><listitem><para><literal>destination</literal>: The absolute path to destination directory/file in the container. If null, it's equal to 'source'</para></listitem><listitem><para><literal>replace</literal>: If true the destination will be replaced</para></listitem><listitem><para><literal>OpenRootDirectory()</literal>: Opens machine's root directory</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a machine.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a machine. Special value 0 means to take pid of the machine the caller is part of.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>fileDescriptor</literal>: File descriptor of opened root directory</para></listitem><listitem><para><literal>NoSuchMachine</literal>: No matching machine currently running</para></listitem><listitem><para><literal>NoPrivateNetworking</literal>: Machine does not use private networking</para></listitem><listitem><para><literal>NoOSReleaseInformation</literal>: Machine does not contain OS release information</para></listitem><listitem><para><literal>NoUIDShift</literal>: Machine uses a complex UID/GID mapping, cannot determine shift</para></listitem><listitem><para><literal>NotAvailable</literal>: Requested information is not available</para></listitem><listitem><para><literal>NotSupported</literal>: Requested operation is not supported</para></listitem><listitem><para><literal>NoIPC</literal>: There is no IPC service (such as system bus or varlink) in the container</para></listitem><listitem><para><literal>NoSuchUser</literal>: No such user</para></listitem><listitem><para><literal>NoSuchGroup</literal>: No such group</para></listitem><listitem><para><literal>UserInHostRange</literal>: User belongs to host UID range</para></listitem><listitem><para><literal>GroupInHostRange</literal>: Group belongs to host GID range</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Machine</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Machine.Register '{}'</screen>
+    invokes its <function>Register()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Machine interface was added in version 246.</para><para><function>Register()</function> was added in version 246.</para><para><varname>MachineExists</varname> was added in version 256.</para><para><varname>AcquireMetadata</varname>, <varname>Address</varname>, <function>Kill()</function>, <function>List()</function>, <varname>MachineOpenMode</varname>, <varname>NoIPC</varname>, <varname>NoOSReleaseInformation</varname>, <varname>NoPrivateNetworking</varname>, <varname>NoSuchMachine</varname>, <varname>NoUIDShift</varname>, <varname>NotAvailable</varname>, <varname>NotSupported</varname>, <function>Open()</function>, <varname>ProcessId</varname>, <function>Terminate()</function>, <varname>Timestamp</varname>, and <function>Unregister()</function> were added in version 257.</para><para><function>BindMount()</function>, <function>CopyFrom()</function>, <function>CopyTo()</function>, <varname>GroupInHostRange</varname>, <function>MapFrom()</function>, <function>MapTo()</function>, <varname>NoSuchGroup</varname>, <varname>NoSuchUser</varname>, <function>OpenRootDirectory()</function>, and <varname>UserInHostRange</varname> were added in version 258.</para><para><varname>KillWhom</varname>, and <varname>MachineClass</varname> were added in version 261.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>

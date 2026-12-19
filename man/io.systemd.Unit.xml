@@ -1,0 +1,1751 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Unit"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Unit</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Unit</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Unit</refname>
+    <refpurpose>Query and manage units</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Unit</interfacename> is part of the systemd Varlink API. This is
+    underdocumented, a contribution is welcome to expand this description.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Unit">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Unit
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupDevicePolicy(
+	auto,
+	closed,
+	strict
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ManagedOOMMode(
+	auto,
+	kill
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ManagedOOMPreference(
+	none,
+	avoid,
+	omit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupPressureWatch(
+	no,
+	yes,
+	auto,
+	skip
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupController(
+	cpu,
+	cpuacct,
+	cpuset,
+	io,
+	blkio,
+	memory,
+	devices,
+	pids,
+	bpf_firewall,
+	bpf_devices,
+	bpf_foreign,
+	bpf_socket_bind,
+	bpf_restrict_network_interfaces,
+	bpf_bind_network_interface
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CPUSetPartition(
+	member,
+	root,
+	isolated
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecInputType(
+	null,
+	tty,
+	tty_force,
+	tty_fail,
+	tty_graceful,
+	socket,
+	fd,
+	data,
+	file,
+	broker,
+	broker_log
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecOutputType(
+	inherit,
+	null,
+	tty,
+	kmsg,
+	kmsg_console,
+	journal,
+	journal_console,
+	socket,
+	fd,
+	file,
+	append,
+	truncate,
+	broker,
+	broker_log
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecUtmpMode(
+	init,
+	login,
+	user
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecPreserveMode(
+	no,
+	yes,
+	restart,
+	on_success
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecKeyringMode(
+	inherit,
+	private,
+	shared
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MemoryTHP(
+	inherit,
+	disable,
+	madvise,
+	system
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProtectProc(
+	default,
+	noaccess,
+	invisible,
+	ptraceable
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcSubset(
+	all,
+	pid
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProtectSystem(
+	no,
+	yes,
+	full,
+	strict
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProtectHome(
+	no,
+	yes,
+	read_only,
+	tmpfs
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PrivateTmp(
+	no,
+	connected,
+	disconnected
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PrivateUsers(
+	no,
+	self,
+	identity,
+	full,
+	managed
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProtectHostname(
+	no,
+	yes,
+	private
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProtectControlGroups(
+	no,
+	yes,
+	private,
+	strict
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PrivatePIDs(
+	no,
+	yes
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PrivateBPF(
+	no,
+	yes
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CPUSchedulingPolicy(
+	other,
+	batch,
+	idle,
+	fifo,
+	ext,
+	rr
+)
+
+<emphasis role="varlink-keyword">type</emphasis> IOSchedulingClass(
+	none,
+	realtime,
+	best_effort,
+	idle
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NUMAPolicy(
+	default,
+	preferred,
+	bind,
+	interleave,
+	local,
+	preferred_many,
+	weighted_interleave
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MountPropagationFlag(
+	shared,
+	slave,
+	private
+)
+
+<emphasis role="varlink-keyword">type</emphasis> KillMode(
+	control_group,
+	process,
+	mixed,
+	none
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AutomountResult(
+	success,
+	resources,
+	start_limit_hit,
+	mount_start_limit_hit,
+	unmounted
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MountResult(
+	success,
+	resources,
+	timeout,
+	exit_code,
+	signal,
+	core_dump,
+	start_limit_hit,
+	protocol
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathType(
+	PathExists,
+	PathExistsGlob,
+	DirectoryNotEmpty,
+	PathChanged,
+	PathModified
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathResult(
+	success,
+	resources,
+	start_limit_hit,
+	unit_start_limit_hit,
+	trigger_limit_hit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> OOMPolicy(
+	continue,
+	stop,
+	kill
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ScopeResult(
+	success,
+	resources,
+	timeout,
+	oom_kill
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketBindIPv6Only(
+	default,
+	both,
+	ipv6_only
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketTimestamping(
+	off,
+	us,
+	ns
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketDeferTrigger(
+	no,
+	yes,
+	patient
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketResult(
+	success,
+	resources,
+	timeout,
+	exit_code,
+	signal,
+	core_dump,
+	start_limit_hit,
+	trigger_limit_hit,
+	service_start_limit_hit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SwapResult(
+	success,
+	resources,
+	timeout,
+	exit_code,
+	signal,
+	core_dump,
+	start_limit_hit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TimerBase(
+	OnActiveUSec,
+	OnBootUSec,
+	OnStartupUSec,
+	OnUnitActiveUSec,
+	OnUnitInactiveUSec,
+	OnCalendar
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TimerResult(
+	success,
+	resources,
+	start_limit_hit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CollectMode(
+	inactive,
+	inactive_or_failed
+)
+
+<emphasis role="varlink-keyword">type</emphasis> EmergencyAction(
+	none,
+	exit,
+	exit_force,
+	reboot,
+	reboot_force,
+	reboot_immediate,
+	poweroff,
+	poweroff_force,
+	poweroff_immediate,
+	soft_reboot,
+	soft_reboot_force,
+	kexec,
+	kexec_force,
+	halt,
+	halt_force,
+	halt_immediate
+)
+
+<emphasis role="varlink-keyword">type</emphasis> NotifyAccess(
+	none,
+	all,
+	exec,
+	main
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceExitType(
+	main,
+	cgroup
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceRestart(
+	no,
+	on_success,
+	on_failure,
+	on_abnormal,
+	on_watchdog,
+	on_abort,
+	always
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceRestartMode(
+	normal,
+	direct,
+	debug
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceResult(
+	success,
+	resources,
+	protocol,
+	timeout,
+	exit_code,
+	signal,
+	core_dump,
+	watchdog,
+	start_limit_hit,
+	oom_kill,
+	exec_condition
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceTimeoutFailureMode(
+	terminate,
+	abort,
+	kill
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceType(
+	simple,
+	exec,
+	forking,
+	oneshot,
+	dbus,
+	notify,
+	notify_reload,
+	idle
+)
+
+<emphasis role="varlink-keyword">type</emphasis> JobMode(
+	fail,
+	lenient,
+	replace,
+	replace_irreversibly,
+	isolate,
+	flush,
+	ignore_dependencies,
+	ignore_requirements,
+	triggering,
+	restart_dependencies
+)
+
+<emphasis role="varlink-keyword">type</emphasis> JobType(
+	start,
+	verify_active,
+	stop,
+	reload,
+	reload_or_start,
+	restart,
+	try_restart,
+	try_reload,
+	nop
+)
+
+<emphasis role="varlink-keyword">type</emphasis> JobState(
+	waiting,
+	running,
+	finished
+)
+
+<emphasis role="varlink-keyword">type</emphasis> JobResult(
+	done,
+	canceled,
+	timeout,
+	failed,
+	dependency,
+	skipped,
+	invalid,
+	assert,
+	unsupported,
+	collected,
+	once,
+	frozen,
+	concurrency
+)
+
+<emphasis role="varlink-keyword">type</emphasis> RateLimit(
+	intervalUSec: ?int,
+	burst: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Condition(
+	type: string,
+	trigger: bool,
+	negate: bool,
+	parameter: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> UnitContext(
+	Type: ?string,
+	ID: string,
+	Names: ?[]string,
+	Description: ?string,
+	Documentation: ?[]string,
+	Tags: ?[]string,
+	Wants: ?[]string,
+	WantedBy: ?[]string,
+	Requires: ?[]string,
+	RequiredBy: ?[]string,
+	Requisite: ?[]string,
+	RequisiteOf: ?[]string,
+	BindsTo: ?[]string,
+	BoundBy: ?[]string,
+	PartOf: ?[]string,
+	ConsistsOf: ?[]string,
+	Upholds: ?[]string,
+	UpheldBy: ?[]string,
+	Conflicts: ?[]string,
+	ConflictedBy: ?[]string,
+	Before: ?[]string,
+	After: ?[]string,
+	OnFailure: ?[]string,
+	OnFailureOf: ?[]string,
+	OnSuccess: ?[]string,
+	OnSuccessOf: ?[]string,
+	PropagatesReloadTo: ?[]string,
+	ReloadPropagatedFrom: ?[]string,
+	PropagatesStopTo: ?[]string,
+	StopPropagatedFrom: ?[]string,
+	JoinsNamespaceOf: ?[]string,
+	RequiresMountsFor: ?[]string,
+	WantsMountsFor: ?[]string,
+	OnSuccessJobMode: ?JobMode,
+	OnFailureJobMode: ?JobMode,
+	IgnoreOnIsolate: ?bool,
+	StopWhenUnneeded: ?bool,
+	RefuseManualStart: ?bool,
+	RefuseManualStop: ?bool,
+	AllowIsolate: ?bool,
+	DefaultDependencies: ?bool,
+	SurviveFinalKillSignal: ?bool,
+	CollectMode: ?CollectMode,
+	FailureAction: ?EmergencyAction,
+	SuccessAction: ?EmergencyAction,
+	FailureActionExitStatus: ?int,
+	SuccessActionExitStatus: ?int,
+	JobTimeoutUSec: ?int,
+	JobRunningTimeoutUSec: ?int,
+	JobTimeoutAction: ?EmergencyAction,
+	JobTimeoutRebootArgument: ?string,
+	StartLimit: ?RateLimit,
+	StartLimitAction: ?EmergencyAction,
+	RebootArgument: ?string,
+	SourcePath: ?string,
+	Conditions: ?[]Condition,
+	Asserts: ?[]Condition,
+	Triggers: ?[]string,
+	TriggeredBy: ?[]string,
+	AccessSELinuxContext: ?string,
+	FragmentPath: ?string,
+	DropInPaths: ?[]string,
+	UnitFilePreset: ?string,
+	Transient: ?bool,
+	Perpetual: ?bool,
+	DebugInvocation: ?bool,
+	CGroup: ?CGroupContext,
+	Exec: ?ExecContext,
+	Kill: ?KillContext,
+	Service: ?ServiceContext,
+	Automount: ?AutomountContext,
+	Mount: ?MountContext,
+	Path: ?PathContext,
+	Scope: ?ScopeContext,
+	Socket: ?SocketContext,
+	Swap: ?SwapContext,
+	Timer: ?TimerContext
+)
+
+<emphasis role="varlink-keyword">type</emphasis> UnitRuntime(
+	Following: ?string,
+	LoadState: string,
+	ActiveState: string,
+	FreezerState: string,
+	SubState: string,
+	UnitFileState: ?string,
+	StateChangeTimestamp: ?Timestamp,
+	ActiveEnterTimestamp: ?Timestamp,
+	ActiveExitTimestamp: ?Timestamp,
+	InactiveEnterTimestamp: ?Timestamp,
+	InactiveExitTimestamp: ?Timestamp,
+	CanStart: bool,
+	CanStop: bool,
+	CanReload: bool,
+	CanIsolate: bool,
+	CanClean: ?[]string,
+	CanFreeze: bool,
+	CanLiveMount: bool,
+	JobId: ?int,
+	NeedDaemonReload: bool,
+	ConditionResult: bool,
+	AssertResult: bool,
+	ConditionTimestamp: ?Timestamp,
+	AssertTimestamp: ?Timestamp,
+	InvocationID: ?string,
+	Markers: ?[]string,
+	ActivationDetails: ?[]ActivationDetails,
+	CGroup: ?CGroupRuntime,
+	Automount: ?AutomountRuntime,
+	Mount: ?MountRuntime,
+	Path: ?PathRuntime,
+	Scope: ?ScopeRuntime,
+	Service: ?ServiceRuntime,
+	Socket: ?SocketRuntime,
+	Swap: ?SwapRuntime,
+	Timer: ?TimerRuntime
+)
+
+<emphasis role="varlink-keyword">type</emphasis> UnitProperties(
+	Markers: ?[]string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Timestamp(
+	realtime: ?int,
+	monotonic: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ActivationDetails(
+	type: string,
+	name: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ProcessId(
+	pid: int,
+	pidfdId: ?int,
+	bootId: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupTasksMax(
+	value: int,
+	scale: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupIODeviceWeight(
+	path: string,
+	weight: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupIODeviceLimit(
+	path: string,
+	limit: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupIODeviceLatency(
+	path: string,
+	targetUSec: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupAddressPrefix(
+	family: int,
+	address: []int,
+	prefixLength: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupSocketBind(
+	family: int,
+	protocol: string,
+	numberOfPorts: int,
+	minimumPort: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupRestrictNetworkInterfaces(
+	isAllowList: bool,
+	interfaces: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupNFTSet(
+	source: string,
+	protocol: string,
+	table: string,
+	set: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupBPFProgram(
+	attachType: string,
+	path: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupDeviceAllow(
+	path: string,
+	permissions: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupContext(
+	Slice: ?string,
+	CPUWeight: ?int,
+	StartupCPUWeight: ?int,
+	CPUQuotaPerSecUSec: ?int,
+	CPUQuotaPeriodUSec: ?int,
+	AllowedCPUs: ?[]int,
+	StartupAllowedCPUs: ?[]int,
+	CPUSetPartition: ?CPUSetPartition,
+	MemoryAccounting: ?bool,
+	MemoryMin: ?int,
+	MemoryMinScale: ?float,
+	MemoryLow: ?int,
+	MemoryLowScale: ?float,
+	StartupMemoryLow: ?int,
+	MemoryHigh: ?int,
+	MemoryHighScale: ?float,
+	StartupMemoryHigh: ?int,
+	MemoryMax: ?int,
+	MemoryMaxScale: ?float,
+	StartupMemoryMax: ?int,
+	MemorySwapMax: ?int,
+	MemorySwapMaxScale: ?float,
+	StartupMemorySwapMax: ?int,
+	MemoryZSwapMax: ?int,
+	MemoryZSwapMaxScale: ?float,
+	StartupMemoryZSwapMax: ?int,
+	MemoryZSwapWriteback: ?bool,
+	AllowedMemoryNodes: ?[]int,
+	StartupAllowedMemoryNodes: ?[]int,
+	TasksAccounting: ?bool,
+	TasksMax: ?CGroupTasksMax,
+	TasksMaxScale: ?float,
+	IOAccounting: ?bool,
+	IOWeight: ?int,
+	StartupIOWeight: ?int,
+	IODeviceWeight: ?[]CGroupIODeviceWeight,
+	IOReadBandwidthMax: ?[]CGroupIODeviceLimit,
+	IOWriteBandwidthMax: ?[]CGroupIODeviceLimit,
+	IOReadIOPSMax: ?[]CGroupIODeviceLimit,
+	IOWriteIOPSMax: ?[]CGroupIODeviceLimit,
+	IODeviceLatencyTargetUSec: ?[]CGroupIODeviceLatency,
+	IPAccounting: ?bool,
+	IPAddressAllow: ?[]CGroupAddressPrefix,
+	IPAddressDeny: ?[]CGroupAddressPrefix,
+	SocketBindAllow: ?[]CGroupSocketBind,
+	SocketBindDeny: ?[]CGroupSocketBind,
+	RestrictNetworkInterfaces: ?CGroupRestrictNetworkInterfaces,
+	BindNetworkInterface: ?string,
+	NFTSet: ?[]CGroupNFTSet,
+	IPIngressFilterPath: ?[]string,
+	IPEgressFilterPath: ?[]string,
+	BPFProgram: ?[]CGroupBPFProgram,
+	DeviceAllow: ?[]CGroupDeviceAllow,
+	DevicePolicy: ?CGroupDevicePolicy,
+	Delegate: ?bool,
+	DelegateSubgroup: ?string,
+	DelegateControllers: ?[]CGroupController,
+	DisableControllers: ?[]CGroupController,
+	ManagedOOMSwap: ?ManagedOOMMode,
+	ManagedOOMMemoryPressure: ?ManagedOOMMode,
+	ManagedOOMMemoryPressureLimit: ?int,
+	ManagedOOMMemoryPressureDurationUSec: ?int,
+	ManagedOOMPreference: ?ManagedOOMPreference,
+	OOMRules: ?[]string,
+	MemoryPressureWatch: ?CGroupPressureWatch,
+	MemoryPressureThresholdUSec: ?int,
+	CPUPressureWatch: ?CGroupPressureWatch,
+	CPUPressureThresholdUSec: ?int,
+	IOPressureWatch: ?CGroupPressureWatch,
+	IOPressureThresholdUSec: ?int,
+	CoredumpReceive: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupRuntime(
+	ID: ?int,
+	Path: ?string,
+	MemoryCurrent: ?int,
+	MemoryPeak: ?int,
+	MemorySwapCurrent: ?int,
+	MemorySwapPeak: ?int,
+	MemoryZSwapCurrent: ?int,
+	MemoryAvailable: ?int,
+	EffectiveMemoryMax: ?int,
+	EffectiveMemoryHigh: ?int,
+	EffectiveMemoryNodes: ?[]int,
+	CPUUsageNSec: ?int,
+	EffectiveCPUs: ?[]int,
+	TasksCurrent: ?int,
+	EffectiveTasksMax: ?int,
+	IPIngressBytes: ?int,
+	IPIngressPackets: ?int,
+	IPEgressBytes: ?int,
+	IPEgressPackets: ?int,
+	IOReadBytes: ?int,
+	IOReadOperations: ?int,
+	IOWriteBytes: ?int,
+	IOWriteOperations: ?int,
+	OOMKills: ?int,
+	ManagedOOMKills: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> WorkingDirectory(
+	path: ?string,
+	home: ?bool,
+	missingOK: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PartitionMountOptions(
+	partitionDesignator: string,
+	options: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> BindPath(
+	source: string,
+	destination: string,
+	ignoreEnoent: bool,
+	options: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MountImage(
+	source: string,
+	destination: string,
+	ignoreEnoent: bool,
+	mountOptions: ?[]PartitionMountOptions
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExtensionImage(
+	source: string,
+	ignoreEnoent: bool,
+	mountOptions: ?[]PartitionMountOptions
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SELinuxContext(
+	ignore: bool,
+	context: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AppArmorProfile(
+	ignore: bool,
+	profile: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SmackProcessLabel(
+	ignore: bool,
+	label: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceLimit(
+	soft: ?int,
+	hard: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceLimitTable(
+	CPU: ?ResourceLimit,
+	FSIZE: ?ResourceLimit,
+	DATA: ?ResourceLimit,
+	STACK: ?ResourceLimit,
+	CORE: ?ResourceLimit,
+	RSS: ?ResourceLimit,
+	NOFILE: ?ResourceLimit,
+	AS: ?ResourceLimit,
+	NPROC: ?ResourceLimit,
+	MEMLOCK: ?ResourceLimit,
+	LOCKS: ?ResourceLimit,
+	SIGPENDING: ?ResourceLimit,
+	MSGQUEUE: ?ResourceLimit,
+	NICE: ?ResourceLimit,
+	RTPRIO: ?ResourceLimit,
+	RTTIME: ?ResourceLimit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CPUAffinity(
+	affinity: []int,
+	fromNUMA: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecDirectoryQuota(
+	accounting: bool,
+	enforce: bool,
+	quotaAbsolute: int,
+	quotaScale: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecDirectoryPath(
+	path: string,
+	symlinks: ?[]string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecDirectory(
+	paths: []ExecDirectoryPath,
+	mode: int,
+	quota: ExecDirectoryQuota
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TemporaryFilesystem(
+	path: string,
+	options: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AddressFamilyList(
+	isAllowList: bool,
+	addressFamilies: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> FilesystemList(
+	isAllowList: bool,
+	filesystems: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> IOUringOperationList(
+	isAllowList: bool,
+	operations: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SystemCallList(
+	isAllowList: bool,
+	systemCalls: []string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> EnvironmentFile(
+	path: string,
+	graceful: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LogFilterPattern(
+	isAllowList: bool,
+	pattern: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LoadCredential(
+	id: string,
+	path: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ImportCredential(
+	glob: string,
+	rename: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SetCredential(
+	id: string,
+	value: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecContext(
+	ExecSearchPath: ?string,
+	WorkingDirectory: ?WorkingDirectory,
+	RootDirectory: ?string,
+	RootImage: ?string,
+	RootMStack: ?string,
+	RootImageOptions: ?[]PartitionMountOptions,
+	RootEphemeral: ?bool,
+	RootHash: ?string,
+	RootHashPath: ?string,
+	RootHashSignature: ?string,
+	RootHashSignaturePath: ?string,
+	RootVerity: ?string,
+	RootImagePolicy: ?string,
+	MountImagePolicy: ?string,
+	ExtensionImagePolicy: ?string,
+	MountAPIVFS: ?string,
+	BindLogSockets: ?bool,
+	ProtectProc: ?ProtectProc,
+	ProcSubset: ?ProcSubset,
+	BindPaths: ?[]BindPath,
+	BindReadOnlyPaths: ?[]BindPath,
+	MountImages: ?[]MountImage,
+	ExtensionImages: ?[]ExtensionImage,
+	ExtensionDirectories: ?[]string,
+	User: ?string,
+	Group: ?string,
+	DynamicUser: ?bool,
+	SupplementaryGroups: ?[]string,
+	SetLoginEnvironment: ?bool,
+	PAMName: ?string,
+	CapabilityBoundingSet: ?[]string,
+	AmbientCapabilities: ?[]string,
+	NoNewPrivileges: ?bool,
+	SecureBits: ?[]string,
+	SELinuxContext: ?SELinuxContext,
+	AppArmorProfile: ?AppArmorProfile,
+	SmackProcessLabel: ?SmackProcessLabel,
+	Limits: ?ResourceLimitTable,
+	UMask: ?int,
+	CoredumpFilter: ?int,
+	KeyringMode: ?ExecKeyringMode,
+	OOMScoreAdjust: ?int,
+	TimerSlackNSec: ?int,
+	Personality: ?string,
+	IgnoreSIGPIPE: ?bool,
+	Nice: ?int,
+	CPUSchedulingPolicy: ?CPUSchedulingPolicy,
+	CPUSchedulingPriority: ?int,
+	CPUSchedulingResetOnFork: ?bool,
+	CPUAffinity: ?CPUAffinity,
+	NUMAPolicy: ?NUMAPolicy,
+	NUMAMask: ?[]int,
+	IOSchedulingClass: ?IOSchedulingClass,
+	IOSchedulingPriority: ?int,
+	MemoryKSM: ?bool,
+	MemoryTHP: ?MemoryTHP,
+	ProtectSystem: ?ProtectSystem,
+	ProtectHome: ?ProtectHome,
+	RuntimeDirectory: ?ExecDirectory,
+	StateDirectory: ?ExecDirectory,
+	CacheDirectory: ?ExecDirectory,
+	LogsDirectory: ?ExecDirectory,
+	ConfigurationDirectory: ?ExecDirectory,
+	RuntimeDirectoryPreserve: ?ExecPreserveMode,
+	TimeoutCleanUSec: ?int,
+	ReadWritePaths: ?[]string,
+	ReadOnlyPaths: ?[]string,
+	InaccessiblePaths: ?[]string,
+	ExecPaths: ?[]string,
+	NoExecPaths: ?[]string,
+	TemporaryFileSystem: ?[]TemporaryFilesystem,
+	PrivateTmp: ?PrivateTmp,
+	PrivateDevices: ?string,
+	PrivateNetwork: ?string,
+	NetworkNamespacePath: ?string,
+	PrivateIPC: ?string,
+	IPCNamespacePath: ?string,
+	PrivatePIDs: ?PrivatePIDs,
+	PrivateUsers: ?PrivateUsers,
+	UserNamespacePath: ?string,
+	ProtectHostname: ?ProtectHostname,
+	ProtectClock: ?string,
+	ProtectKernelTunables: ?string,
+	ProtectKernelModules: ?string,
+	ProtectKernelLogs: ?string,
+	ProtectControlGroups: ?ProtectControlGroups,
+	RestrictAddressFamilies: ?AddressFamilyList,
+	RestrictFilesystems: ?FilesystemList,
+	IOUringFilter: ?IOUringOperationList,
+	RestrictNamespaces: ?[]string,
+	DelegateNamespaces: ?[]string,
+	PrivatePBF: ?PrivateBPF,
+	BPFDelegateCommands: ?string,
+	BPFDelegateMaps: ?string,
+	BPFDelegatePrograms: ?string,
+	BPFDelegateAttachments: ?string,
+	LockPersonality: ?bool,
+	MemoryDenyWriteExecute: ?bool,
+	RestrictRealtime: ?bool,
+	RestrictSUIDSGID: ?bool,
+	RemoveIPC: ?bool,
+	PrivateMounts: ?bool,
+	MountFlags: ?MountPropagationFlag,
+	SystemCallFilter: ?SystemCallList,
+	SystemCallErrorNumber: ?string,
+	SystemCallArchitectures: ?[]string,
+	SystemCallLog: ?SystemCallList,
+	Environment: ?[]string,
+	EnvironmentFiles: ?[]EnvironmentFile,
+	PassEnvironment: ?[]string,
+	UnsetEnvironment: ?[]string,
+	StandardInput: ?ExecInputType,
+	StandardOutput: ?ExecOutputType,
+	StandardError: ?ExecOutputType,
+	StandardInputFileDescriptorName: ?string,
+	StandardOutputFileDescriptorName: ?string,
+	StandardErrorFileDescriptorName: ?string,
+	StandardInputData: ?string,
+	LogLevelMax: ?string,
+	LogExtraFields: ?[]string,
+	LogRateLimit: ?RateLimit,
+	LogFilterPatterns: ?[]LogFilterPattern,
+	LogNamespace: ?string,
+	SyslogIdentifier: ?string,
+	SyslogFacility: ?string,
+	SyslogLevel: ?string,
+	SyslogLevelPrefix: ?bool,
+	TTYPath: ?string,
+	TTYReset: ?bool,
+	TTYVHangup: ?bool,
+	TTYRows: ?int,
+	TTYColumns: ?int,
+	TTYVTDisallocate: ?bool,
+	LoadCredential: ?[]LoadCredential,
+	LoadCredentialEncrypted: ?[]LoadCredential,
+	ImportCredential: ?[]ImportCredential,
+	SetCredential: ?[]SetCredential,
+	SetCredentialEncrypted: ?[]SetCredential,
+	UtmpIdentifier: ?string,
+	UtmpMode: ?ExecUtmpMode
+)
+
+<emphasis role="varlink-keyword">type</emphasis> KillContext(
+	KillMode: ?KillMode,
+	KillSignal: ?string,
+	RestartKillSignal: ?string,
+	SendSIGHUP: ?bool,
+	SendSIGKILL: ?bool,
+	FinalKillSignal: ?string,
+	WatchdogSignal: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AutomountContext(
+	Where: ?string,
+	ExtraOptions: ?string,
+	DirectoryMode: ?int,
+	TimeoutIdleUSec: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> AutomountRuntime(
+	Result: AutomountResult
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecCommand(
+	path: string,
+	arguments: ?[]string,
+	ignoreFailure: ?bool,
+	privileged: ?bool,
+	noSetuid: ?bool,
+	noEnvExpand: ?bool,
+	viaShell: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecCommandStatus(
+	PID: ProcessId,
+	StartTimestamp: ?Timestamp,
+	ExitTimestamp: ?Timestamp,
+	HandoffTimestamp: ?Timestamp,
+	Code: ?int,
+	Status: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MountContext(
+	What: ?string,
+	Where: ?string,
+	Type: ?string,
+	Options: ?string,
+	SloppyOptions: ?bool,
+	LazyUnmount: ?bool,
+	ReadWriteOnly: ?bool,
+	ForceUnmount: ?bool,
+	DirectoryMode: ?int,
+	TimeoutUSec: ?int,
+	ExecMount: ?ExecCommand,
+	ExecUnmount: ?ExecCommand,
+	ExecRemount: ?ExecCommand
+)
+
+<emphasis role="varlink-keyword">type</emphasis> MountRuntime(
+	ControlPID: ?ProcessId,
+	Result: MountResult,
+	ReloadResult: MountResult,
+	CleanResult: MountResult,
+	UID: ?int,
+	GID: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathSpec(
+	type: PathType,
+	path: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathContext(
+	Paths: ?[]PathSpec,
+	Unit: ?string,
+	MakeDirectory: ?bool,
+	DirectoryMode: ?int,
+	TriggerLimit: ?RateLimit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> PathRuntime(
+	Result: PathResult
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ScopeContext(
+	OOMPolicy: ?OOMPolicy,
+	RuntimeMaxUSec: ?int,
+	RuntimeRandomizedExtraUSec: ?int,
+	TimeoutStopUSec: ?int,
+	PIDs: ?[]ProcessId
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ScopeRuntime(
+	Result: ScopeResult
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketListen(
+	type: string,
+	address: string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketContext(
+	Listen: ?[]SocketListen,
+	SocketProtocol: ?string,
+	BindIPv6Only: ?SocketBindIPv6Only,
+	Backlog: ?int,
+	BindToDevice: ?string,
+	SocketUser: ?string,
+	SocketGroup: ?string,
+	SocketMode: ?int,
+	DirectoryMode: ?int,
+	Accept: ?bool,
+	Writable: ?bool,
+	FlushPending: ?bool,
+	MaxConnections: ?int,
+	MaxConnectionsPerSource: ?int,
+	KeepAlive: ?bool,
+	KeepAliveTimeUSec: ?int,
+	KeepAliveIntervalUSec: ?int,
+	KeepAliveProbes: ?int,
+	NoDelay: ?bool,
+	Priority: ?int,
+	DeferAcceptUSec: ?int,
+	ReceiveBuffer: ?int,
+	SendBuffer: ?int,
+	IPTOS: ?int,
+	IPTTL: ?int,
+	Mark: ?int,
+	ReusePort: ?bool,
+	SmackLabel: ?string,
+	SmackLabelIPIn: ?string,
+	SmackLabelIPOut: ?string,
+	SELinuxContextFromNet: ?bool,
+	PipeSize: ?int,
+	MessageQueueMaxMessages: ?int,
+	MessageQueueMessageSize: ?int,
+	FreeBind: ?bool,
+	Transparent: ?bool,
+	Broadcast: ?bool,
+	PassCredentials: ?bool,
+	PassPIDFD: ?bool,
+	PassSecurity: ?bool,
+	PassPacketInfo: ?bool,
+	AcceptFileDescriptors: ?bool,
+	Timestamping: ?SocketTimestamping,
+	TCPCongestion: ?string,
+	ExecStartPre: ?[]ExecCommand,
+	ExecStartPost: ?[]ExecCommand,
+	ExecStopPre: ?[]ExecCommand,
+	ExecStopPost: ?[]ExecCommand,
+	TimeoutUSec: ?int,
+	RemoveOnStop: ?bool,
+	Symlinks: ?[]string,
+	FileDescriptorName: ?string,
+	TriggerLimit: ?RateLimit,
+	PollLimit: ?RateLimit,
+	DeferTrigger: ?SocketDeferTrigger,
+	DeferTriggerMaxUSec: ?int,
+	PassFileDescriptorsToExec: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SocketRuntime(
+	ControlPID: ?ProcessId,
+	Result: SocketResult,
+	CleanResult: SocketResult,
+	NConnections: ?int,
+	NAccepted: ?int,
+	NRefused: ?int,
+	UID: ?int,
+	GID: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SwapContext(
+	What: string,
+	Priority: ?int,
+	Options: ?string,
+	TimeoutUSec: ?int,
+	ExecActivate: ?ExecCommand,
+	ExecDeactivate: ?ExecCommand
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SwapRuntime(
+	ControlPID: ?ProcessId,
+	Result: SwapResult,
+	CleanResult: SwapResult,
+	UID: ?int,
+	GID: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TimerSpec(
+	base: TimerBase,
+	usec: ?int,
+	calendar: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TimerContext(
+	Timers: ?[]TimerSpec,
+	Unit: ?string,
+	OnClockChange: ?bool,
+	OnTimezoneChange: ?bool,
+	AccuracyUSec: ?int,
+	RandomizedDelayUSec: ?int,
+	RandomizedOffsetUSec: ?int,
+	FixedRandomDelay: ?bool,
+	Persistent: ?bool,
+	WakeSystem: ?bool,
+	RemainAfterElapse: ?bool,
+	DeferReactivation: ?bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> TimerRuntime(
+	Result: TimerResult,
+	NextElapseUSecRealtime: ?int,
+	NextElapseUSecMonotonic: ?int,
+	LastTriggerUSec: ?Timestamp
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExitStatusSet(
+	statuses: ?[]int,
+	signals: ?[]string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> OpenFile(
+	path: string,
+	fileDescriptorName: string,
+	flags: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceContext(
+	Type: ?ServiceType,
+	StandardInputFileDescriptor: ?int,
+	StandardOutputFileDescriptor: ?int,
+	StandardErrorFileDescriptor: ?int,
+	ExitType: ?ServiceExitType,
+	Restart: ?ServiceRestart,
+	RestartMode: ?ServiceRestartMode,
+	PIDFile: ?string,
+	RestartUSec: ?int,
+	RestartSteps: ?int,
+	RestartMaxDelayUSec: ?int,
+	RestartRandomizedDelayUSec: ?int,
+	TimeoutStartUSec: ?int,
+	TimeoutStopUSec: ?int,
+	TimeoutStartFailureMode: ?ServiceTimeoutFailureMode,
+	TimeoutStopFailureMode: ?ServiceTimeoutFailureMode,
+	RuntimeMaxUSec: ?int,
+	RuntimeRandomizedExtraUSec: ?int,
+	WatchdogUSec: ?int,
+	RemainAfterExit: ?bool,
+	RootDirectoryStartOnly: ?bool,
+	GuessMainPID: ?bool,
+	SuccessExitStatus: ?ExitStatusSet,
+	RestartPreventExitStatus: ?ExitStatusSet,
+	RestartForceExitStatus: ?ExitStatusSet,
+	BusName: ?string,
+	NotifyAccess: ?NotifyAccess,
+	FileDescriptorStoreMax: ?int,
+	FileDescriptorStorePreserve: ?ExecPreserveMode,
+	USBFunctionDescriptors: ?string,
+	USBFunctionStrings: ?string,
+	OOMPolicy: ?OOMPolicy,
+	OpenFile: ?[]OpenFile,
+	ExtraFileDescriptorNames: ?[]string,
+	ReloadSignal: ?string,
+	RefreshOnReload: ?[]string,
+	ExecCondition: ?[]ExecCommand,
+	ExecStart: ?[]ExecCommand,
+	ExecStartPre: ?[]ExecCommand,
+	ExecStartPost: ?[]ExecCommand,
+	ExecReload: ?[]ExecCommand,
+	ExecReloadPost: ?[]ExecCommand,
+	ExecStop: ?[]ExecCommand,
+	ExecStopPost: ?[]ExecCommand
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ServiceRuntime(
+	MainPID: ?ProcessId,
+	ControlPID: ?ProcessId,
+	StatusText: ?string,
+	StatusErrno: ?int,
+	StatusBusError: ?string,
+	StatusVarlinkError: ?string,
+	Result: ServiceResult,
+	ReloadResult: ServiceResult,
+	CleanResult: ServiceResult,
+	LiveMountResult: ServiceResult,
+	NFileDescriptorStore: ?int,
+	NRestarts: ?int,
+	RestartUSecNext: ?int,
+	TimeoutAbortUSec: ?int,
+	ExecMain: ?ExecCommandStatus,
+	ExecConditionStatus: ?[]ExecCommandStatus,
+	ExecStartPreStatus: ?[]ExecCommandStatus,
+	ExecStartStatus: ?[]ExecCommandStatus,
+	ExecStartPostStatus: ?[]ExecCommandStatus,
+	ExecReloadStatus: ?[]ExecCommandStatus,
+	ExecReloadPostStatus: ?[]ExecCommandStatus,
+	ExecStopStatus: ?[]ExecCommandStatus,
+	ExecStopPostStatus: ?[]ExecCommandStatus,
+	UID: ?int,
+	GID: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Job(
+	Id: int,
+	Unit: ?string,
+	JobType: JobType,
+	State: ?JobState,
+	Result: ?JobResult,
+	ActivationDetails: ?[string]string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> List(
+	name: ?string,
+	pid: ?ProcessId,
+	cgroup: ?string,
+	invocationID: ?string
+) -&gt; (
+	context: UnitContext,
+	runtime: UnitRuntime
+)
+
+<emphasis role="varlink-keyword">method</emphasis> EnqueueJob(
+	names: []string,
+	jobType: JobType,
+	mode: ?JobMode,
+	notifyJobChanges: ?bool,
+	notifyUnitChanges: ?bool
+) -&gt; (
+	context: ?UnitContext,
+	runtime: ?UnitRuntime,
+	job: ?Job
+)
+
+<emphasis role="varlink-keyword">method</emphasis> SetProperties(
+	name: string,
+	runtime: bool,
+	properties: UnitProperties
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> StartTransient(
+	context: UnitContext,
+	mode: ?JobMode,
+	notifyJobChanges: ?bool,
+	notifyUnitChanges: ?bool
+) -&gt; (
+	context: ?UnitContext,
+	runtime: ?UnitRuntime,
+	job: ?Job
+)
+
+<emphasis role="varlink-keyword">error</emphasis> NoSuchUnit(
+	parameter: ?string
+)
+
+<emphasis role="varlink-keyword">error</emphasis> UnitMasked()
+
+<emphasis role="varlink-keyword">error</emphasis> UnitError()
+
+<emphasis role="varlink-keyword">error</emphasis> PropertyNotSupported(
+	property: ?string
+)
+
+<emphasis role="varlink-keyword">error</emphasis> OnlyByDependency()
+
+<emphasis role="varlink-keyword">error</emphasis> DBusShuttingDown()
+
+<emphasis role="varlink-keyword">error</emphasis> UnitExists()
+
+<emphasis role="varlink-keyword">error</emphasis> UnitTypeNotSupported()
+
+<emphasis role="varlink-keyword">error</emphasis> BadUnitSetting()
+
+<emphasis role="varlink-keyword">error</emphasis> AlreadyBeingWatched()
+
+<emphasis role="varlink-keyword">error</emphasis> ProcessIdUnknown()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Unit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupDevicePolicy"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ManagedOOMMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ManagedOOMPreference"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupPressureWatch"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupController"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CPUSetPartition"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecInputType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecOutputType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecUtmpMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecPreserveMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecKeyringMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MemoryTHP"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProtectProc"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcSubset"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProtectSystem"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProtectHome"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PrivateTmp"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PrivateUsers"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProtectHostname"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProtectControlGroups"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PrivatePIDs"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PrivateBPF"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CPUSchedulingPolicy"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="IOSchedulingClass"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NUMAPolicy"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MountPropagationFlag"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="KillMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AutomountResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MountResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="OOMPolicy"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ScopeResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketBindIPv6Only"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketTimestamping"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketDeferTrigger"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SwapResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TimerBase"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TimerResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CollectMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="EmergencyAction"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="NotifyAccess"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceExitType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceRestart"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceRestartMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceTimeoutFailureMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="JobMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="JobType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="JobState"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="JobResult"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="RateLimit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Condition"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="UnitContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="UnitRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="UnitProperties"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Timestamp"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ActivationDetails"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ProcessId"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupTasksMax"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupIODeviceWeight"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupIODeviceLimit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupIODeviceLatency"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupAddressPrefix"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupSocketBind"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupRestrictNetworkInterfaces"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupNFTSet"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupBPFProgram"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupDeviceAllow"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="WorkingDirectory"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PartitionMountOptions"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="BindPath"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MountImage"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExtensionImage"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SELinuxContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AppArmorProfile"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SmackProcessLabel"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceLimit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceLimitTable"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CPUAffinity"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecDirectoryQuota"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecDirectoryPath"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecDirectory"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TemporaryFilesystem"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AddressFamilyList"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="FilesystemList"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="IOUringOperationList"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SystemCallList"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="EnvironmentFile"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LogFilterPattern"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LoadCredential"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ImportCredential"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SetCredential"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="KillContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AutomountContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="AutomountRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecCommand"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecCommandStatus"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MountContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="MountRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathSpec"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="PathRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ScopeContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ScopeRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketListen"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SocketRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SwapContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SwapRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TimerSpec"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TimerContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="TimerRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExitStatusSet"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="OpenFile"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ServiceRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Job"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="List()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="EnqueueJob()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetProperties()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="StartTransient()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="NoSuchUnit"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UnitMasked"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UnitError"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="PropertyNotSupported"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="OnlyByDependency"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="DBusShuttingDown"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UnitExists"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="UnitTypeNotSupported"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="BadUnitSetting"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="AlreadyBeingWatched"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ProcessIdUnknown"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>ServiceType</literal>: Service type</para></listitem><listitem><para><literal>notify_reload</literal>: Like notify, but also implements a reload protocol via SIGHUP.</para></listitem><listitem><para><literal>JobMode</literal>: Job mode</para></listitem><listitem><para><literal>JobType</literal>: Job type (defined in io.systemd.Job)</para></listitem><listitem><para><literal>JobState</literal>: Job state (defined in io.systemd.Job)</para></listitem><listitem><para><literal>JobResult</literal>: Job result (defined in io.systemd.Job)</para></listitem><listitem><para><literal>intervalUSec</literal>: The ratelimit interval</para></listitem><listitem><para><literal>burst</literal>: The ratelimit burst</para></listitem><listitem><para><literal>Condition</literal>: An object to represent a unit's conditions</para></listitem><listitem><para><literal>type</literal>: The condition type</para></listitem><listitem><para><literal>trigger</literal>: Whether the condition is a triggering condition</para></listitem><listitem><para><literal>negate</literal>: Whether the result of the condition is negated</para></listitem><listitem><para><literal>parameter</literal>: The parameter passed to the condition</para></listitem><listitem><para><literal>UnitContext</literal>: An object to represent a unit's context</para></listitem><listitem><para><literal>Type</literal>: The unit type</para></listitem><listitem><para><literal>ID</literal>: The unit ID</para></listitem><listitem><para><literal>Names</literal>: The aliases of this unit</para></listitem><listitem><para><literal>Description</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Description=</para></listitem><listitem><para><literal>Documentation</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Documentation=</para></listitem><listitem><para><literal>Tags</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Tags=</para></listitem><listitem><para><literal>Wants</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Wants=</para></listitem><listitem><para><literal>WantedBy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#WantedBy=</para></listitem><listitem><para><literal>Requires</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Requires=</para></listitem><listitem><para><literal>RequiredBy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#WantedBy=</para></listitem><listitem><para><literal>Requisite</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Requisite=</para></listitem><listitem><para><literal>RequisiteOf</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Requisite=</para></listitem><listitem><para><literal>BindsTo</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#BindsTo=</para></listitem><listitem><para><literal>BoundBy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#BindsTo=</para></listitem><listitem><para><literal>PartOf</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PartOf=</para></listitem><listitem><para><literal>ConsistsOf</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PartOf=</para></listitem><listitem><para><literal>Upholds</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Upholds=</para></listitem><listitem><para><literal>UpheldBy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#WantedBy=</para></listitem><listitem><para><literal>Conflicts</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Conflicts=</para></listitem><listitem><para><literal>ConflictedBy</literal>: The ConflictedBy= dependencies of this unit</para></listitem><listitem><para><literal>Before</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Before=</para></listitem><listitem><para><literal>After</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#Before=</para></listitem><listitem><para><literal>OnFailure</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#OnFailure=</para></listitem><listitem><para><literal>OnFailureOf</literal>: The OnFailureOf= dependencies of this unit</para></listitem><listitem><para><literal>OnSuccess</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#OnSuccess=</para></listitem><listitem><para><literal>OnSuccessOf</literal>: The OnSuccessOf= dependencies of this unit</para></listitem><listitem><para><literal>PropagatesReloadTo</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PropagatesReloadTo=</para></listitem><listitem><para><literal>ReloadPropagatedFrom</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PropagatesReloadTo=</para></listitem><listitem><para><literal>PropagatesStopTo</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PropagatesStopTo=</para></listitem><listitem><para><literal>StopPropagatedFrom</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#PropagatesStopTo=</para></listitem><listitem><para><literal>JoinsNamespaceOf</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#JoinsNamespaceOf=</para></listitem><listitem><para><literal>RequiresMountsFor</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#RequiresMountsFor=</para></listitem><listitem><para><literal>WantsMountsFor</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#WantsMountsFor=</para></listitem><listitem><para><literal>OnSuccessJobMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#OnSuccessJobMode=</para></listitem><listitem><para><literal>OnFailureJobMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#OnSuccessJobMode=</para></listitem><listitem><para><literal>IgnoreOnIsolate</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#IgnoreOnIsolate=</para></listitem><listitem><para><literal>StopWhenUnneeded</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#StopWhenUnneeded=</para></listitem><listitem><para><literal>RefuseManualStart</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#RefuseManualStart=</para></listitem><listitem><para><literal>RefuseManualStop</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#RefuseManualStart=</para></listitem><listitem><para><literal>AllowIsolate</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#AllowIsolate=</para></listitem><listitem><para><literal>DefaultDependencies</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#DefaultDependencies=</para></listitem><listitem><para><literal>SurviveFinalKillSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#SurviveFinalKillSignal=</para></listitem><listitem><para><literal>CollectMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#CollectMode=</para></listitem><listitem><para><literal>FailureAction</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#FailureAction=</para></listitem><listitem><para><literal>SuccessAction</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#FailureAction=</para></listitem><listitem><para><literal>FailureActionExitStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#FailureActionExitStatus=</para></listitem><listitem><para><literal>SuccessActionExitStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#FailureActionExitStatus=</para></listitem><listitem><para><literal>JobTimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#JobTimeoutSec=</para></listitem><listitem><para><literal>JobRunningTimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#JobTimeoutSec=</para></listitem><listitem><para><literal>JobTimeoutAction</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#JobTimeoutAction=</para></listitem><listitem><para><literal>JobTimeoutRebootArgument</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#JobTimeoutAction=</para></listitem><listitem><para><literal>StartLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#StartLimitIntervalSec=interval</para></listitem><listitem><para><literal>StartLimitAction</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#StartLimitIntervalSec=interval</para></listitem><listitem><para><literal>RebootArgument</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#RebootArgument=</para></listitem><listitem><para><literal>SourcePath</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.unit.html#SourcePath=</para></listitem><listitem><para><literal>Conditions</literal>: The conditions of this unit</para></listitem><listitem><para><literal>Asserts</literal>: The asserts of this unit</para></listitem><listitem><para><literal>Triggers</literal>: The Triggers= dependencies of this unit</para></listitem><listitem><para><literal>TriggeredBy</literal>: The TriggeredBy= dependencies of this unit</para></listitem><listitem><para><literal>AccessSELinuxContext</literal>: The SELinux context that is used to control access to the unit</para></listitem><listitem><para><literal>FragmentPath</literal>: The unit file path this unit was read from</para></listitem><listitem><para><literal>DropInPaths</literal>: The paths from which drop-in files were read for this unit</para></listitem><listitem><para><literal>UnitFilePreset</literal>: The unit file preset for this unit</para></listitem><listitem><para><literal>Transient</literal>: Whether this unit is transient</para></listitem><listitem><para><literal>Perpetual</literal>: Whether this unit is perpetual</para></listitem><listitem><para><literal>DebugInvocation</literal>: When true, logs about this unit will be at debug level regardless of other log level settings</para></listitem><listitem><para><literal>CGroup</literal>: The cgroup context of the unit</para></listitem><listitem><para><literal>Exec</literal>: The exec context of the unit</para></listitem><listitem><para><literal>Kill</literal>: The kill context of the unit</para></listitem><listitem><para><literal>Service</literal>: The service context of the unit (only for .service units)</para></listitem><listitem><para><literal>Automount</literal>: The automount context of the unit</para></listitem><listitem><para><literal>Mount</literal>: The mount context of the unit</para></listitem><listitem><para><literal>Path</literal>: The path context of the unit</para></listitem><listitem><para><literal>Scope</literal>: The scope context of the unit</para></listitem><listitem><para><literal>Socket</literal>: The socket context of the unit</para></listitem><listitem><para><literal>Swap</literal>: The swap context of the unit</para></listitem><listitem><para><literal>Timer</literal>: The timer context of the unit</para></listitem><listitem><para><literal>UnitRuntime</literal>: An object to represent a unit's runtime information</para></listitem><listitem><para><literal>Following</literal>: If not empty, the field contains the name of another unit that this unit follows in state</para></listitem><listitem><para><literal>LoadState</literal>: Reflects whether the configuration file of this unit has been loaded</para></listitem><listitem><para><literal>ActiveState</literal>: Reflects whether the unit is currently active or not</para></listitem><listitem><para><literal>FreezerState</literal>: Reflects whether the unit is currently frozen or not</para></listitem><listitem><para><literal>SubState</literal>: Reflect more fine-grained state that is unit-type-specific</para></listitem><listitem><para><literal>UnitFileState</literal>: Reflects the install state of the unit file</para></listitem><listitem><para><literal>StateChangeTimestamp</literal>: Timestamp when the firmware first began execution</para></listitem><listitem><para><literal>ActiveEnterTimestamp</literal>: Timestamp when the unit entered active state</para></listitem><listitem><para><literal>ActiveExitTimestamp</literal>: Timestamp when the unit exited active state</para></listitem><listitem><para><literal>InactiveEnterTimestamp</literal>: Timestamp when the unit entered inactive state</para></listitem><listitem><para><literal>InactiveExitTimestamp</literal>: Timestamp when the unit exited inactive state</para></listitem><listitem><para><literal>CanStart</literal>: Reflects whether the unit can be started or not</para></listitem><listitem><para><literal>CanStop</literal>: Reflects whether the unit can be stopped or not</para></listitem><listitem><para><literal>CanReload</literal>: Reflects whether the unit can be reloaded or not</para></listitem><listitem><para><literal>CanIsolate</literal>: Reflects whether the unit may be started in isolation mode</para></listitem><listitem><para><literal>CanClean</literal>: Returns which unit resources can be cleaned up</para></listitem><listitem><para><literal>CanFreeze</literal>: Whether the unit supports the freeze operation</para></listitem><listitem><para><literal>CanLiveMount</literal>: Whether the unit supports live mounting</para></listitem><listitem><para><literal>JobId</literal>: The job ID of the job currently scheduled or being executed for this unit, if there is any.</para></listitem><listitem><para><literal>NeedDaemonReload</literal>: Whether the configuration file this unit is loaded from (i.e. FragmentPath or SourcePath) has changed since the configuration was read and hence whether a configuration reload is recommended</para></listitem><listitem><para><literal>ConditionResult</literal>: Condition result of the last time the configured conditions of this unit were checked</para></listitem><listitem><para><literal>AssertResult</literal>: Assert result of the last time the configured asserts of this unit were checked</para></listitem><listitem><para><literal>ConditionTimestamp</literal>: The last time the configured conditions of the unit have been checked</para></listitem><listitem><para><literal>AssertTimestamp</literal>: The last time the configured asserts of the unit have been checked</para></listitem><listitem><para><literal>InvocationID</literal>: Current invocation ID</para></listitem><listitem><para><literal>Markers</literal>: Reflects whether the unit has been marked for reload, restart, etc.</para></listitem><listitem><para><literal>ActivationDetails</literal>: Provides details about why a unit was activated</para></listitem><listitem><para><literal>CGroup</literal>: The cgroup runtime of the unit</para></listitem><listitem><para><literal>Automount</literal>: The automount runtime of the unit</para></listitem><listitem><para><literal>Mount</literal>: The mount runtime of the unit</para></listitem><listitem><para><literal>Path</literal>: The path runtime of the unit</para></listitem><listitem><para><literal>Scope</literal>: The scope runtime of the unit</para></listitem><listitem><para><literal>Service</literal>: The service runtime of the unit</para></listitem><listitem><para><literal>Socket</literal>: The socket runtime of the unit</para></listitem><listitem><para><literal>Swap</literal>: The swap runtime of the unit</para></listitem><listitem><para><literal>Timer</literal>: The timer runtime of the unit</para></listitem><listitem><para><literal>UnitProperties</literal>: Configuration and mutable runtime state that can be changed on an existing unit</para></listitem><listitem><para><literal>Markers</literal>: Replace markers, or use '+'/'-' prefixes to add/remove them. An empty array clears all markers.</para></listitem><listitem><para><literal>Timestamp</literal>: A timestamp object consisting of both CLOCK_REALTIME and CLOCK_MONOTONIC timestamps</para></listitem><listitem><para><literal>realtime</literal>: Timestamp in µs in the CLOCK_REALTIME clock (wallclock)</para></listitem><listitem><para><literal>monotonic</literal>: Timestamp in µs in the CLOCK_MONOTONIC clock</para></listitem><listitem><para><literal>ActivationDetails</literal>: An object to represent a unit's activation details</para></listitem><listitem><para><literal>type</literal>: Trigger unit type</para></listitem><listitem><para><literal>name</literal>: Trigger unit name</para></listitem><listitem><para><literal>ProcessId</literal>: An object for referencing UNIX processes</para></listitem><listitem><para><literal>pid</literal>: Numeric UNIX PID value</para></listitem><listitem><para><literal>pidfdId</literal>: 64bit inode number of pidfd if known</para></listitem><listitem><para><literal>bootId</literal>: Boot ID of the system the inode number belongs to</para></listitem><listitem><para><literal>value</literal>: The maximum amount of tasks</para></listitem><listitem><para><literal>scale</literal>: The scaling factor. If non-zero, the limit is value/scale of the system's maximum number of tasks. Zero or null means value is an absolute task count</para></listitem><listitem><para><literal>path</literal>: The device path</para></listitem><listitem><para><literal>weight</literal>: The device IO weight</para></listitem><listitem><para><literal>path</literal>: The device path</para></listitem><listitem><para><literal>limit</literal>: The device IO limit</para></listitem><listitem><para><literal>path</literal>: The device path</para></listitem><listitem><para><literal>targetUSec</literal>: The device target latency</para></listitem><listitem><para><literal>family</literal>: The address family</para></listitem><listitem><para><literal>address</literal>: The address</para></listitem><listitem><para><literal>prefixLength</literal>: The address prefix length</para></listitem><listitem><para><literal>family</literal>: The address family</para></listitem><listitem><para><literal>protocol</literal>: The address protocol</para></listitem><listitem><para><literal>numberOfPorts</literal>: The number of ports</para></listitem><listitem><para><literal>minimumPort</literal>: The minimum port</para></listitem><listitem><para><literal>isAllowList</literal>: Whether this is an allow list</para></listitem><listitem><para><literal>interfaces</literal>: The list of interfaces</para></listitem><listitem><para><literal>source</literal>: The source of this NFT set</para></listitem><listitem><para><literal>protocol</literal>: The NFT protocol for this NFT set</para></listitem><listitem><para><literal>table</literal>: The NFT table associated with this NFT set</para></listitem><listitem><para><literal>set</literal>: The name of the NFT set</para></listitem><listitem><para><literal>attachType</literal>: The BPF program attach type</para></listitem><listitem><para><literal>path</literal>: The path to the BPF program</para></listitem><listitem><para><literal>path</literal>: The device path</para></listitem><listitem><para><literal>permissions</literal>: The device permissions</para></listitem><listitem><para><literal>CGroupContext</literal>: CGroup context of a unit</para></listitem><listitem><para><literal>Slice</literal>: Slice of the CGroup</para></listitem><listitem><para><literal>CPUWeight</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUWeight=weight</para></listitem><listitem><para><literal>StartupCPUWeight</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUWeight=weight</para></listitem><listitem><para><literal>CPUQuotaPerSecUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUQuota=</para></listitem><listitem><para><literal>CPUQuotaPeriodUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUQuotaPeriodSec=</para></listitem><listitem><para><literal>AllowedCPUs</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#AllowedCPUs=</para></listitem><listitem><para><literal>StartupAllowedCPUs</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#AllowedCPUs=</para></listitem><listitem><para><literal>CPUSetPartition</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUSetPartition=</para></listitem><listitem><para><literal>MemoryAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryAccounting=</para></listitem><listitem><para><literal>MemoryMin</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryMin=bytes,%20MemoryLow=bytes</para></listitem><listitem><para><literal>MemoryMinScale</literal>: Relative form of MemoryMin, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>MemoryLow</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryMin=bytes,%20MemoryLow=bytes</para></listitem><listitem><para><literal>MemoryLowScale</literal>: Relative form of MemoryLow, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>StartupMemoryLow</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryMin=bytes,%20MemoryLow=bytes</para></listitem><listitem><para><literal>MemoryHigh</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryHigh=bytes</para></listitem><listitem><para><literal>MemoryHighScale</literal>: Relative form of MemoryHigh, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>StartupMemoryHigh</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryHigh=bytes</para></listitem><listitem><para><literal>MemoryMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryMax=bytes</para></listitem><listitem><para><literal>MemoryMaxScale</literal>: Relative form of MemoryMax, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>StartupMemoryMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryMax=bytes</para></listitem><listitem><para><literal>MemorySwapMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemorySwapMax=bytes</para></listitem><listitem><para><literal>MemorySwapMaxScale</literal>: Relative form of MemorySwapMax, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>StartupMemorySwapMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemorySwapMax=bytes</para></listitem><listitem><para><literal>MemoryZSwapMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryZSwapMax=bytes</para></listitem><listitem><para><literal>MemoryZSwapMaxScale</literal>: Relative form of MemoryZSwapMax, as a fraction of physical memory, normalized so that 1.0 means 100%. Input only: resolved to absolute bytes, output always uses the absolute form; the two forms may not be combined.</para></listitem><listitem><para><literal>StartupMemoryZSwapMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryZSwapMax=bytes</para></listitem><listitem><para><literal>MemoryZSwapWriteback</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryZSwapWriteback=</para></listitem><listitem><para><literal>AllowedMemoryNodes</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#AllowedMemoryNodes=</para></listitem><listitem><para><literal>StartupAllowedMemoryNodes</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#AllowedMemoryNodes=</para></listitem><listitem><para><literal>TasksAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#TasksAccounting=</para></listitem><listitem><para><literal>TasksMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#TasksMax=N</para></listitem><listitem><para><literal>TasksMaxScale</literal>: Relative form of TasksMax, as a fraction of the system maximum, normalized so that 1.0 means 100%. Input only: resolved into TasksMax, which always carries the result; the two forms may not be combined.</para></listitem><listitem><para><literal>IOAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOAccounting=</para></listitem><listitem><para><literal>IOWeight</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOWeight=weight</para></listitem><listitem><para><literal>StartupIOWeight</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOWeight=weight</para></listitem><listitem><para><literal>IODeviceWeight</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IODeviceWeight=device%20weight</para></listitem><listitem><para><literal>IOReadBandwidthMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOReadBandwidthMax=device%20bytes</para></listitem><listitem><para><literal>IOWriteBandwidthMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOReadBandwidthMax=device%20bytes</para></listitem><listitem><para><literal>IOReadIOPSMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOReadIOPSMax=device%20IOPS</para></listitem><listitem><para><literal>IOWriteIOPSMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOReadIOPSMax=device%20IOPS</para></listitem><listitem><para><literal>IODeviceLatencyTargetUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IODeviceLatencyTargetSec=device%20target</para></listitem><listitem><para><literal>IPAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IPAccounting=</para></listitem><listitem><para><literal>IPAddressAllow</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IPAddressAllow=ADDRESS%5B/PREFIXLENGTH%5D%E2%80%A6</para></listitem><listitem><para><literal>IPAddressDeny</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IPAddressAllow=ADDRESS%5B/PREFIXLENGTH%5D%E2%80%A6</para></listitem><listitem><para><literal>SocketBindAllow</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#SocketBindAllow=bind-rule</para></listitem><listitem><para><literal>SocketBindDeny</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#SocketBindAllow=bind-rule</para></listitem><listitem><para><literal>RestrictNetworkInterfaces</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#RestrictNetworkInterfaces=</para></listitem><listitem><para><literal>BindNetworkInterface</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#BindNetworkInterface=</para></listitem><listitem><para><literal>NFTSet</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#NFTSet=family:table:set</para></listitem><listitem><para><literal>IPIngressFilterPath</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IPIngressFilterPath=BPF_FS_PROGRAM_PATH</para></listitem><listitem><para><literal>IPEgressFilterPath</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IPIngressFilterPath=BPF_FS_PROGRAM_PATH</para></listitem><listitem><para><literal>BPFProgram</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#BPFProgram=type:program-path</para></listitem><listitem><para><literal>DeviceAllow</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#DeviceAllow=</para></listitem><listitem><para><literal>DevicePolicy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#DevicePolicy=auto%7Cclosed%7Cstrict</para></listitem><listitem><para><literal>Delegate</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#Delegate=</para></listitem><listitem><para><literal>DelegateSubgroup</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#DelegateSubgroup=</para></listitem><listitem><para><literal>DelegateControllers</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#DisableControllers=</para></listitem><listitem><para><literal>DisableControllers</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#DisableControllers=</para></listitem><listitem><para><literal>ManagedOOMSwap</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#ManagedOOMSwap=auto%7Ckill</para></listitem><listitem><para><literal>ManagedOOMMemoryPressure</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#ManagedOOMSwap=auto%7Ckill</para></listitem><listitem><para><literal>ManagedOOMMemoryPressureLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#ManagedOOMMemoryPressureLimit=</para></listitem><listitem><para><literal>ManagedOOMMemoryPressureDurationUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#ManagedOOMMemoryPressureDurationSec=</para></listitem><listitem><para><literal>ManagedOOMPreference</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#ManagedOOMPreference=none%7Cavoid%7Comit</para></listitem><listitem><para><literal>OOMRules</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#OOMRules=</para></listitem><listitem><para><literal>MemoryPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryPressureWatch=</para></listitem><listitem><para><literal>MemoryPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#MemoryPressureThresholdSec=</para></listitem><listitem><para><literal>CPUPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUPressureWatch=</para></listitem><listitem><para><literal>CPUPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#CPUPressureThresholdSec=</para></listitem><listitem><para><literal>IOPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOPressureWatch=</para></listitem><listitem><para><literal>IOPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.resource-control.html#IOPressureThresholdSec=</para></listitem><listitem><para><literal>CoredumpReceive</literal>: Reflects whether to forward coredumps for processes that crash within this cgroup</para></listitem><listitem><para><literal>CGroupRuntime</literal>: CGroup runtime of a unit</para></listitem><listitem><para><literal>ID</literal>: ID of the CGroup</para></listitem><listitem><para><literal>Path</literal>: Path of the CGroup</para></listitem><listitem><para><literal>MemoryCurrent</literal>: The current amount of memory used by the cgroup, in bytes</para></listitem><listitem><para><literal>MemoryPeak</literal>: The peak amount of memory used by the cgroup since its creation, in bytes</para></listitem><listitem><para><literal>MemorySwapCurrent</literal>: The current amount of swap space used by the cgroup, in bytes</para></listitem><listitem><para><literal>MemorySwapPeak</literal>: The peak amount of swap space used by the cgroup since its creation, in bytes</para></listitem><listitem><para><literal>MemoryZSwapCurrent</literal>: The current amount of zswap space used by the cgroup, in bytes</para></listitem><listitem><para><literal>MemoryAvailable</literal>: The available memory for the cgroup, in bytes.</para></listitem><listitem><para><literal>EffectiveMemoryMax</literal>: The effective maximum amount of memory allowed for the cgroup, in bytes</para></listitem><listitem><para><literal>EffectiveMemoryHigh</literal>: The effective high watermark for memory usage by the cgroup, in bytes</para></listitem><listitem><para><literal>EffectiveMemoryNodes</literal>: Memory NUMA nodes that the cgroup is allowed to use</para></listitem><listitem><para><literal>CPUUsageNSec</literal>: The total CPU usage time in nanoseconds (ns) for the cgroup</para></listitem><listitem><para><literal>EffectiveCPUs</literal>: NUMA nodes that the cgroup is allowed to use</para></listitem><listitem><para><literal>TasksCurrent</literal>: The current number of tasks (i.e., processes or threads) running within the cgroup</para></listitem><listitem><para><literal>EffectiveTasksMax</literal>: The maximum number of tasks that the cgroup is allowed to run concurrently</para></listitem><listitem><para><literal>IPIngressBytes</literal>: The total number of bytes received by the cgroup's IP stack</para></listitem><listitem><para><literal>IPIngressPackets</literal>: The total number of incoming packets received by the cgroup's IP stack</para></listitem><listitem><para><literal>IPEgressBytes</literal>: iThe total number of bytes sent by the cgroup's IP stack</para></listitem><listitem><para><literal>IPEgressPackets</literal>: The total number of outgoing packets sent by the cgroup's IP stack</para></listitem><listitem><para><literal>IOReadBytes</literal>: The total number of bytes read from block devices by the cgroup</para></listitem><listitem><para><literal>IOReadOperations</literal>: The total number of read operations performed on block devices by the cgroup</para></listitem><listitem><para><literal>IOWriteBytes</literal>: The total number of bytes written to block devices by the cgroup</para></listitem><listitem><para><literal>IOWriteOperations</literal>: The total number of write operations performed on block devices by the cgroup</para></listitem><listitem><para><literal>OOMKills</literal>: The number of processes of this unit killed by the kernel OOM killer</para></listitem><listitem><para><literal>ManagedOOMKills</literal>: The number of processes of this unit killed by systemd-oomd</para></listitem><listitem><para><literal>path</literal>: The path to the working directory. Mutually exclusive with 'home'</para></listitem><listitem><para><literal>home</literal>: If true, use the configured user's home directory as the working directory. Mutually exclusive with 'path'</para></listitem><listitem><para><literal>missingOK</literal>: Whether the path to the working directory is allowed to not exist</para></listitem><listitem><para><literal>partitionDesignator</literal>: The partition designator to which the options apply</para></listitem><listitem><para><literal>options</literal>: The mount options for this partition</para></listitem><listitem><para><literal>source</literal>: The mount source path</para></listitem><listitem><para><literal>destination</literal>: The mount destination path</para></listitem><listitem><para><literal>ignoreEnoent</literal>: Whether a missing source path should be ignored</para></listitem><listitem><para><literal>options</literal>: Mount options</para></listitem><listitem><para><literal>source</literal>: The path to the image to mount</para></listitem><listitem><para><literal>destination</literal>: The destination path where to mount the image</para></listitem><listitem><para><literal>ignoreEnoent</literal>: Whether failure to find the image is considered fatal</para></listitem><listitem><para><literal>mountOptions</literal>: The mount options to use for the partitions of the image</para></listitem><listitem><para><literal>source</literal>: The path to the extension image</para></listitem><listitem><para><literal>ignoreEnoent</literal>: Whether failure to find the extension image is considered fatal</para></listitem><listitem><para><literal>mountOptions</literal>: The mount options to use for the partitions of the extension image</para></listitem><listitem><para><literal>ignore</literal>: Whether failure to set the SELinux context is ignored</para></listitem><listitem><para><literal>context</literal>: The SELinux context</para></listitem><listitem><para><literal>ignore</literal>: Whether failure to configure the apparmor profile will be ignored</para></listitem><listitem><para><literal>profile</literal>: The AppArmor profile</para></listitem><listitem><para><literal>ignore</literal>: Whether failure to configure the smack process label will be ignored</para></listitem><listitem><para><literal>label</literal>: The smack process label</para></listitem><listitem><para><literal>soft</literal>: The soft resource limit. RLIM_INFINITY is mapped to unset value</para></listitem><listitem><para><literal>hard</literal>: The hard resource limit. RLIM_INFINITY is mapped to unset value</para></listitem><listitem><para><literal>CPU</literal>: See setrlimit(2) for details</para></listitem><listitem><para><literal>affinity</literal>: CPU affinity of the executed processes</para></listitem><listitem><para><literal>fromNUMA</literal>: CPU affinity from NUMA</para></listitem><listitem><para><literal>accounting</literal>: Whether the quota is accounted</para></listitem><listitem><para><literal>enforce</literal>: Whether the quota is enforced</para></listitem><listitem><para><literal>quotaAbsolute</literal>: The absolute quota in bytes</para></listitem><listitem><para><literal>quotaScale</literal>: The scaling factor for the quota</para></listitem><listitem><para><literal>path</literal>: The path to the directory</para></listitem><listitem><para><literal>symlinks</literal>: A list of symlinks pointing to the directory</para></listitem><listitem><para><literal>paths</literal>: Exec directory paths</para></listitem><listitem><para><literal>mode</literal>: The access mode of the directory</para></listitem><listitem><para><literal>quota</literal>: The quota for the directory</para></listitem><listitem><para><literal>path</literal>: The destination path where the temporary filesystem should be mounted</para></listitem><listitem><para><literal>options</literal>: The mount options for the temporary filesystem</para></listitem><listitem><para><literal>isAllowList</literal>: Whether the list of address families is an allow list</para></listitem><listitem><para><literal>addressFamilies</literal>: The list of address families</para></listitem><listitem><para><literal>isAllowList</literal>: Whether the list of filesystems is an allow list</para></listitem><listitem><para><literal>filesystems</literal>: The list of filesystems</para></listitem><listitem><para><literal>isAllowList</literal>: Whether the list of io_uring operations is an allow list</para></listitem><listitem><para><literal>operations</literal>: The list of io_uring operations</para></listitem><listitem><para><literal>isAllowList</literal>: Whether the list of system calls is an allow list</para></listitem><listitem><para><literal>systemCalls</literal>: The list of system calls</para></listitem><listitem><para><literal>path</literal>: The path to the environment file</para></listitem><listitem><para><literal>graceful</literal>: Whether failure to read the environment file is fatal or not</para></listitem><listitem><para><literal>isAllowList</literal>: Whether this pattern is an allow pattern</para></listitem><listitem><para><literal>pattern</literal>: The filtering pattern</para></listitem><listitem><para><literal>id</literal>: The credential ID</para></listitem><listitem><para><literal>path</literal>: The credential path</para></listitem><listitem><para><literal>glob</literal>: The glob pattern to find credentials</para></listitem><listitem><para><literal>rename</literal>: The rename pattern to which matching credentials should be renamed</para></listitem><listitem><para><literal>id</literal>: The credential ID</para></listitem><listitem><para><literal>value</literal>: The credential value encoded in base64</para></listitem><listitem><para><literal>ExecContext</literal>: Exec context of a unit</para></listitem><listitem><para><literal>ExecSearchPath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ExecSearchPath=</para></listitem><listitem><para><literal>WorkingDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#WorkingDirectory=</para></listitem><listitem><para><literal>RootDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootDirectory=</para></listitem><listitem><para><literal>RootImage</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootImage=</para></listitem><listitem><para><literal>RootMStack</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootMStack=</para></listitem><listitem><para><literal>RootImageOptions</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootImageOptions=</para></listitem><listitem><para><literal>RootEphemeral</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootEphemeral=</para></listitem><listitem><para><literal>RootHash</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootHash=</para></listitem><listitem><para><literal>RootHashPath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootHash=</para></listitem><listitem><para><literal>RootHashSignature</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootHashSignature=</para></listitem><listitem><para><literal>RootHashSignaturePath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootHashSignature=</para></listitem><listitem><para><literal>RootVerity</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootVerity=</para></listitem><listitem><para><literal>RootImagePolicy</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootImagePolicy=</para></listitem><listitem><para><literal>MountImagePolicy</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootImagePolicy=</para></listitem><listitem><para><literal>ExtensionImagePolicy</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RootImagePolicy=</para></listitem><listitem><para><literal>MountAPIVFS</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MountAPIVFS=</para></listitem><listitem><para><literal>BindLogSockets</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BindLogSockets=</para></listitem><listitem><para><literal>ProtectProc</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectProc=</para></listitem><listitem><para><literal>ProcSubset</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProcSubset=</para></listitem><listitem><para><literal>BindPaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BindPaths=</para></listitem><listitem><para><literal>BindReadOnlyPaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BindPaths=</para></listitem><listitem><para><literal>MountImages</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MountImages=</para></listitem><listitem><para><literal>ExtensionImages</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ExtensionImages=</para></listitem><listitem><para><literal>ExtensionDirectories</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ExtensionDirectories=</para></listitem><listitem><para><literal>User</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#User=</para></listitem><listitem><para><literal>Group</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#User=</para></listitem><listitem><para><literal>DynamicUser</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#DynamicUser=</para></listitem><listitem><para><literal>SupplementaryGroups</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SupplementaryGroups=</para></listitem><listitem><para><literal>SetLoginEnvironment</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SetLoginEnvironment=</para></listitem><listitem><para><literal>PAMName</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PAMName=</para></listitem><listitem><para><literal>CapabilityBoundingSet</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CapabilityBoundingSet=</para></listitem><listitem><para><literal>AmbientCapabilities</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#AmbientCapabilities=</para></listitem><listitem><para><literal>NoNewPrivileges</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#NoNewPrivileges=</para></listitem><listitem><para><literal>SecureBits</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SecureBits=</para></listitem><listitem><para><literal>SELinuxContext</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SELinuxContext=</para></listitem><listitem><para><literal>AppArmorProfile</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#AppArmorProfile=</para></listitem><listitem><para><literal>SmackProcessLabel</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SmackProcessLabel=</para></listitem><listitem><para><literal>Limits</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LimitCPU=</para></listitem><listitem><para><literal>UMask</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#UMask=</para></listitem><listitem><para><literal>CoredumpFilter</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CoredumpFilter=</para></listitem><listitem><para><literal>KeyringMode</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#KeyringMode=</para></listitem><listitem><para><literal>OOMScoreAdjust</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#OOMScoreAdjust=</para></listitem><listitem><para><literal>TimerSlackNSec</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TimerSlackNSec=</para></listitem><listitem><para><literal>Personality</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#Personality=</para></listitem><listitem><para><literal>IgnoreSIGPIPE</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#IgnoreSIGPIPE=</para></listitem><listitem><para><literal>Nice</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#Nice=</para></listitem><listitem><para><literal>CPUSchedulingPolicy</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CPUSchedulingPolicy=</para></listitem><listitem><para><literal>CPUSchedulingPriority</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CPUSchedulingPriority=</para></listitem><listitem><para><literal>CPUSchedulingResetOnFork</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CPUSchedulingResetOnFork=</para></listitem><listitem><para><literal>CPUAffinity</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#CPUAffinity=</para></listitem><listitem><para><literal>NUMAPolicy</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#NUMAPolicy=</para></listitem><listitem><para><literal>NUMAMask</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#NUMAMask=</para></listitem><listitem><para><literal>IOSchedulingClass</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#IOSchedulingClass=</para></listitem><listitem><para><literal>IOSchedulingPriority</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#IOSchedulingPriority=</para></listitem><listitem><para><literal>MemoryKSM</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MemoryKSM=</para></listitem><listitem><para><literal>MemoryTHP</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MemoryTHP=</para></listitem><listitem><para><literal>ProtectSystem</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectSystem=</para></listitem><listitem><para><literal>ProtectHome</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectHome=</para></listitem><listitem><para><literal>RuntimeDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectory=</para></listitem><listitem><para><literal>StateDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectory=</para></listitem><listitem><para><literal>CacheDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectory=</para></listitem><listitem><para><literal>LogsDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectory=</para></listitem><listitem><para><literal>ConfigurationDirectory</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectory=</para></listitem><listitem><para><literal>RuntimeDirectoryPreserve</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RuntimeDirectoryPreserve=</para></listitem><listitem><para><literal>TimeoutCleanUSec</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TimeoutCleanSec=</para></listitem><listitem><para><literal>ReadWritePaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ReadWritePaths=</para></listitem><listitem><para><literal>ReadOnlyPaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ReadWritePaths=</para></listitem><listitem><para><literal>InaccessiblePaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ReadWritePaths=</para></listitem><listitem><para><literal>ExecPaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ReadWritePaths=</para></listitem><listitem><para><literal>NoExecPaths</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ReadWritePaths=</para></listitem><listitem><para><literal>TemporaryFileSystem</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TemporaryFileSystem=</para></listitem><listitem><para><literal>PrivateTmp</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateTmp=</para></listitem><listitem><para><literal>PrivateDevices</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateDevices=</para></listitem><listitem><para><literal>PrivateNetwork</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateNetwork=</para></listitem><listitem><para><literal>NetworkNamespacePath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#NetworkNamespacePath=</para></listitem><listitem><para><literal>PrivateIPC</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateIPC=</para></listitem><listitem><para><literal>IPCNamespacePath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#IPCNamespacePath=</para></listitem><listitem><para><literal>PrivatePIDs</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivatePIDs=</para></listitem><listitem><para><literal>PrivateUsers</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateUsers=</para></listitem><listitem><para><literal>UserNamespacePath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#UserNamespacePath=</para></listitem><listitem><para><literal>ProtectHostname</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectHostname=</para></listitem><listitem><para><literal>ProtectClock</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectClock=</para></listitem><listitem><para><literal>ProtectKernelTunables</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectKernelTunables=</para></listitem><listitem><para><literal>ProtectKernelModules</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectKernelModules=</para></listitem><listitem><para><literal>ProtectKernelLogs</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectKernelLogs=</para></listitem><listitem><para><literal>ProtectControlGroups</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ProtectControlGroups=</para></listitem><listitem><para><literal>RestrictAddressFamilies</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RestrictAddressFamilies=</para></listitem><listitem><para><literal>RestrictFilesystems</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RestrictFileSystems=</para></listitem><listitem><para><literal>IOUringFilter</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#IOUringFilter=</para></listitem><listitem><para><literal>RestrictNamespaces</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RestrictNamespaces=</para></listitem><listitem><para><literal>DelegateNamespaces</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#DelegateNamespaces=</para></listitem><listitem><para><literal>PrivatePBF</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivatePBF=</para></listitem><listitem><para><literal>BPFDelegateCommands</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BPFDelegateCommands=</para></listitem><listitem><para><literal>BPFDelegateMaps</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BPFDelegateMaps=</para></listitem><listitem><para><literal>BPFDelegatePrograms</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BPFDelegatePrograms=</para></listitem><listitem><para><literal>BPFDelegateAttachments</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#BPFDelegateAttachments=</para></listitem><listitem><para><literal>LockPersonality</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LockPersonality=</para></listitem><listitem><para><literal>MemoryDenyWriteExecute</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MemoryDenyWriteExecute=</para></listitem><listitem><para><literal>RestrictRealtime</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RestrictRealtime=</para></listitem><listitem><para><literal>RestrictSUIDSGID</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#RestrictSUIDSGID=</para></listitem><listitem><para><literal>RemoveIPC</literal>: Whether to remove all System V and POSIX IPC objects owned by the user and group this unit runs under</para></listitem><listitem><para><literal>PrivateMounts</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PrivateMounts=</para></listitem><listitem><para><literal>MountFlags</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#MountFlags=</para></listitem><listitem><para><literal>SystemCallFilter</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SystemCallFilter=</para></listitem><listitem><para><literal>SystemCallErrorNumber</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SystemCallErrorNumber=</para></listitem><listitem><para><literal>SystemCallArchitectures</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SystemCallArchitectures=</para></listitem><listitem><para><literal>SystemCallLog</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SystemCallLog=</para></listitem><listitem><para><literal>Environment</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#Environment=</para></listitem><listitem><para><literal>EnvironmentFiles</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#EnvironmentFile=</para></listitem><listitem><para><literal>PassEnvironment</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#PassEnvironment=</para></listitem><listitem><para><literal>UnsetEnvironment</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#UnsetEnvironment=</para></listitem><listitem><para><literal>StandardInput</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#StandardInput=</para></listitem><listitem><para><literal>StandardOutput</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#StandardOutput=</para></listitem><listitem><para><literal>StandardError</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#StandardError=</para></listitem><listitem><para><literal>StandardInputFileDescriptorName</literal>: The file descriptor name to connect standard input to</para></listitem><listitem><para><literal>StandardOutputFileDescriptorName</literal>: The file descriptor name to connect standard output to</para></listitem><listitem><para><literal>StandardErrorFileDescriptorName</literal>: The file descriptor name to connect standard error to</para></listitem><listitem><para><literal>StandardInputData</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#StandardInputText=</para></listitem><listitem><para><literal>LogLevelMax</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LogLevelMax=</para></listitem><listitem><para><literal>LogExtraFields</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.exec.html#LogExtraFields=
+Additional journal fields as UTF-8 NAME=VALUE strings. At unit creation, entries are appended to existing fields; an empty array clears them.</para></listitem><listitem><para><literal>LogRateLimit</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LogRateLimitIntervalSec=</para></listitem><listitem><para><literal>LogFilterPatterns</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LogFilterPatterns=</para></listitem><listitem><para><literal>LogNamespace</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LogNamespace=</para></listitem><listitem><para><literal>SyslogIdentifier</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SyslogIdentifier=</para></listitem><listitem><para><literal>SyslogFacility</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SyslogFacility=</para></listitem><listitem><para><literal>SyslogLevel</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SyslogLevel=</para></listitem><listitem><para><literal>SyslogLevelPrefix</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SyslogLevelPrefix=</para></listitem><listitem><para><literal>TTYPath</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYPath=</para></listitem><listitem><para><literal>TTYReset</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYReset=</para></listitem><listitem><para><literal>TTYVHangup</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYVHangup=</para></listitem><listitem><para><literal>TTYRows</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYRows=</para></listitem><listitem><para><literal>TTYColumns</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYRows=</para></listitem><listitem><para><literal>TTYVTDisallocate</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#TTYVTDisallocate=</para></listitem><listitem><para><literal>LoadCredential</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LoadCredential=ID:PATH</para></listitem><listitem><para><literal>LoadCredentialEncrypted</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#LoadCredential=ID:PATH</para></listitem><listitem><para><literal>ImportCredential</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#ImportCredential=GLOB</para></listitem><listitem><para><literal>SetCredential</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SetCredential=ID:VALUE</para></listitem><listitem><para><literal>SetCredentialEncrypted</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#SetCredential=ID:VALUE</para></listitem><listitem><para><literal>UtmpIdentifier</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#UtmpIdentifier=</para></listitem><listitem><para><literal>UtmpMode</literal>: https://www.freedesktop.org/software/systemd/man263systemd.exec.html#UtmpMode=</para></listitem><listitem><para><literal>KillMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#KillMode=</para></listitem><listitem><para><literal>KillSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#KillSignal=</para></listitem><listitem><para><literal>RestartKillSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#RestartKillSignal=</para></listitem><listitem><para><literal>SendSIGHUP</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#SendSIGHUP=</para></listitem><listitem><para><literal>SendSIGKILL</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#SendSIGKILL=</para></listitem><listitem><para><literal>FinalKillSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#FinalKillSignal=</para></listitem><listitem><para><literal>WatchdogSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.kill.html#WatchdogSignal=</para></listitem><listitem><para><literal>Where</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.automount.html#Where=</para></listitem><listitem><para><literal>ExtraOptions</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.automount.html#ExtraOptions=</para></listitem><listitem><para><literal>DirectoryMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.automount.html#DirectoryMode=</para></listitem><listitem><para><literal>TimeoutIdleUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.automount.html#TimeoutIdleSec=</para></listitem><listitem><para><literal>Result</literal>: Result of automount operation</para></listitem><listitem><para><literal>path</literal>: Path</para></listitem><listitem><para><literal>arguments</literal>: Arguments</para></listitem><listitem><para><literal>ignoreFailure</literal>: Ignore failure of the command</para></listitem><listitem><para><literal>privileged</literal>: Run with full privileges</para></listitem><listitem><para><literal>noSetuid</literal>: Skip setuid handling</para></listitem><listitem><para><literal>noEnvExpand</literal>: Skip environment variable expansion</para></listitem><listitem><para><literal>viaShell</literal>: Run via shell</para></listitem><listitem><para><literal>PID</literal>: Process ID</para></listitem><listitem><para><literal>StartTimestamp</literal>: Timestamp when the process started</para></listitem><listitem><para><literal>ExitTimestamp</literal>: Timestamp when the process exited</para></listitem><listitem><para><literal>HandoffTimestamp</literal>: Timestamp when the process was handed off to the executor</para></listitem><listitem><para><literal>Code</literal>: Termination reason (si_code): CLD_EXITED, CLD_KILLED, CLD_DUMPED</para></listitem><listitem><para><literal>Status</literal>: Exit code or signal number (si_status), meaning depends on Code</para></listitem><listitem><para><literal>What</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#What=</para></listitem><listitem><para><literal>Where</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#Where=</para></listitem><listitem><para><literal>Type</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#Type=</para></listitem><listitem><para><literal>Options</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#Options=</para></listitem><listitem><para><literal>SloppyOptions</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#SloppyOptions=</para></listitem><listitem><para><literal>LazyUnmount</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#LazyUnmount=</para></listitem><listitem><para><literal>ReadWriteOnly</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#ReadWriteOnly=</para></listitem><listitem><para><literal>ForceUnmount</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#ForceUnmount=</para></listitem><listitem><para><literal>DirectoryMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#DirectoryMode=</para></listitem><listitem><para><literal>TimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.mount.html#TimeoutSec=</para></listitem><listitem><para><literal>ExecMount</literal>: Mount command</para></listitem><listitem><para><literal>ExecUnmount</literal>: Unmount command</para></listitem><listitem><para><literal>ExecRemount</literal>: Remount command</para></listitem><listitem><para><literal>ControlPID</literal>: PID of the current mount/remount/etc process running</para></listitem><listitem><para><literal>Result</literal>: Result of mount operation</para></listitem><listitem><para><literal>ReloadResult</literal>: Result of remount operation</para></listitem><listitem><para><literal>CleanResult</literal>: Result of cleaning operation</para></listitem><listitem><para><literal>UID</literal>: Reference UID</para></listitem><listitem><para><literal>GID</literal>: Reference GID</para></listitem><listitem><para><literal>type</literal>: Path spec type</para></listitem><listitem><para><literal>path</literal>: Path</para></listitem><listitem><para><literal>Paths</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.path.html#PathExists=</para></listitem><listitem><para><literal>Unit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.path.html#Unit=</para></listitem><listitem><para><literal>MakeDirectory</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.path.html#MakeDirectory=</para></listitem><listitem><para><literal>DirectoryMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.path.html#DirectoryMode=</para></listitem><listitem><para><literal>TriggerLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.path.html#TriggerLimitIntervalSec=</para></listitem><listitem><para><literal>Result</literal>: Result of path operation</para></listitem><listitem><para><literal>OOMPolicy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.scope.html#OOMPolicy=</para></listitem><listitem><para><literal>RuntimeMaxUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.scope.html#RuntimeMaxSec=</para></listitem><listitem><para><literal>RuntimeRandomizedExtraUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.scope.html#RuntimeRandomizedExtraSec=</para></listitem><listitem><para><literal>TimeoutStopUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.scope.html#TimeoutStopSec=</para></listitem><listitem><para><literal>PIDs</literal>: Array of processes to move into the new scope. Required at unit creation time via StartTransient().</para></listitem><listitem><para><literal>Result</literal>: Result of scope operation</para></listitem><listitem><para><literal>type</literal>: Socket type</para></listitem><listitem><para><literal>address</literal>: Socket address</para></listitem><listitem><para><literal>Listen</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ListenStream=</para></listitem><listitem><para><literal>SocketProtocol</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SocketProtocol=</para></listitem><listitem><para><literal>BindIPv6Only</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#BindIPv6Only=</para></listitem><listitem><para><literal>Backlog</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Backlog=</para></listitem><listitem><para><literal>BindToDevice</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#BindToDevice=</para></listitem><listitem><para><literal>SocketUser</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SocketUser=</para></listitem><listitem><para><literal>SocketGroup</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SocketUser=</para></listitem><listitem><para><literal>SocketMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SocketMode=</para></listitem><listitem><para><literal>DirectoryMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#DirectoryMode=</para></listitem><listitem><para><literal>Accept</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Accept=</para></listitem><listitem><para><literal>Writable</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Writable=</para></listitem><listitem><para><literal>FlushPending</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#FlushPending=</para></listitem><listitem><para><literal>MaxConnections</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#MaxConnections=</para></listitem><listitem><para><literal>MaxConnectionsPerSource</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#MaxConnectionsPerSource=</para></listitem><listitem><para><literal>KeepAlive</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#KeepAlive=</para></listitem><listitem><para><literal>KeepAliveTimeUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#KeepAliveTimeSec=</para></listitem><listitem><para><literal>KeepAliveIntervalUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#KeepAliveIntervalSec=</para></listitem><listitem><para><literal>KeepAliveProbes</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#KeepAliveProbes=</para></listitem><listitem><para><literal>NoDelay</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#NoDelay=</para></listitem><listitem><para><literal>Priority</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Priority=</para></listitem><listitem><para><literal>DeferAcceptUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#DeferAcceptSec=</para></listitem><listitem><para><literal>ReceiveBuffer</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ReceiveBuffer=</para></listitem><listitem><para><literal>SendBuffer</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SendBuffer=</para></listitem><listitem><para><literal>IPTOS</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#IPTOS=</para></listitem><listitem><para><literal>IPTTL</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#IPTTL=</para></listitem><listitem><para><literal>Mark</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Mark=</para></listitem><listitem><para><literal>ReusePort</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ReusePort=</para></listitem><listitem><para><literal>SmackLabel</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SmackLabel=</para></listitem><listitem><para><literal>SmackLabelIPIn</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SmackLabelIPIn=</para></listitem><listitem><para><literal>SmackLabelIPOut</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SmackLabelIPOut=</para></listitem><listitem><para><literal>SELinuxContextFromNet</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#SELinuxContextFromNet=</para></listitem><listitem><para><literal>PipeSize</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PipeSize=</para></listitem><listitem><para><literal>MessageQueueMaxMessages</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#MessageQueueMaxMessages=</para></listitem><listitem><para><literal>MessageQueueMessageSize</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#MessageQueueMessageSize=</para></listitem><listitem><para><literal>FreeBind</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#FreeBind=</para></listitem><listitem><para><literal>Transparent</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Transparent=</para></listitem><listitem><para><literal>Broadcast</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Broadcast=</para></listitem><listitem><para><literal>PassCredentials</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PassCredentials=</para></listitem><listitem><para><literal>PassPIDFD</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PassPIDFD=</para></listitem><listitem><para><literal>PassSecurity</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PassSecurity=</para></listitem><listitem><para><literal>PassPacketInfo</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PassPacketInfo=</para></listitem><listitem><para><literal>AcceptFileDescriptors</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#AcceptFileDescriptors=</para></listitem><listitem><para><literal>Timestamping</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Timestamping=</para></listitem><listitem><para><literal>TCPCongestion</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#TCPCongestion=</para></listitem><listitem><para><literal>ExecStartPre</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ExecStartPre=</para></listitem><listitem><para><literal>ExecStartPost</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ExecStartPost=</para></listitem><listitem><para><literal>ExecStopPre</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ExecStopPre=</para></listitem><listitem><para><literal>ExecStopPost</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#ExecStopPost=</para></listitem><listitem><para><literal>TimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#TimeoutSec=</para></listitem><listitem><para><literal>RemoveOnStop</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#RemoveOnStop=</para></listitem><listitem><para><literal>Symlinks</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#Symlinks=</para></listitem><listitem><para><literal>FileDescriptorName</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#FileDescriptorName=</para></listitem><listitem><para><literal>TriggerLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#TriggerLimitIntervalSec=</para></listitem><listitem><para><literal>PollLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PollLimitIntervalSec=</para></listitem><listitem><para><literal>DeferTrigger</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#DeferTrigger=</para></listitem><listitem><para><literal>DeferTriggerMaxUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#DeferTriggerMaxSec=</para></listitem><listitem><para><literal>PassFileDescriptorsToExec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.socket.html#PassFileDescriptorsToExec=</para></listitem><listitem><para><literal>ControlPID</literal>: PID of the current socket control process</para></listitem><listitem><para><literal>Result</literal>: Result of socket operation</para></listitem><listitem><para><literal>CleanResult</literal>: Result of cleaning operation</para></listitem><listitem><para><literal>NConnections</literal>: Number of current connections</para></listitem><listitem><para><literal>NAccepted</literal>: Number of accepted connections</para></listitem><listitem><para><literal>NRefused</literal>: Number of refused connections</para></listitem><listitem><para><literal>UID</literal>: Reference UID</para></listitem><listitem><para><literal>GID</literal>: Reference GID</para></listitem><listitem><para><literal>What</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.swap.html#What=</para></listitem><listitem><para><literal>Priority</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.swap.html#Priority=</para></listitem><listitem><para><literal>Options</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.swap.html#Options=</para></listitem><listitem><para><literal>TimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.swap.html#TimeoutSec=</para></listitem><listitem><para><literal>ExecActivate</literal>: Activate command</para></listitem><listitem><para><literal>ExecDeactivate</literal>: Deactivate command</para></listitem><listitem><para><literal>ControlPID</literal>: PID of the current swap control process</para></listitem><listitem><para><literal>Result</literal>: Result of swap operation</para></listitem><listitem><para><literal>CleanResult</literal>: Result of cleaning operation</para></listitem><listitem><para><literal>UID</literal>: Reference UID</para></listitem><listitem><para><literal>GID</literal>: Reference GID</para></listitem><listitem><para><literal>base</literal>: Timer base type</para></listitem><listitem><para><literal>usec</literal>: Timer value in microseconds (for monotonic timers)</para></listitem><listitem><para><literal>calendar</literal>: Calendar specification string (for calendar timers)</para></listitem><listitem><para><literal>Timers</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#OnActiveSec=</para></listitem><listitem><para><literal>Unit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#Unit=</para></listitem><listitem><para><literal>OnClockChange</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#OnClockChange=</para></listitem><listitem><para><literal>OnTimezoneChange</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#OnClockChange=</para></listitem><listitem><para><literal>AccuracyUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#AccuracySec=</para></listitem><listitem><para><literal>RandomizedDelayUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#RandomizedDelaySec=</para></listitem><listitem><para><literal>RandomizedOffsetUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#RandomizedOffsetSec=</para></listitem><listitem><para><literal>FixedRandomDelay</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#FixedRandomDelay=</para></listitem><listitem><para><literal>Persistent</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#Persistent=</para></listitem><listitem><para><literal>WakeSystem</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#WakeSystem=</para></listitem><listitem><para><literal>RemainAfterElapse</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#RemainAfterElapse=</para></listitem><listitem><para><literal>DeferReactivation</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.timer.html#DeferReactivation=</para></listitem><listitem><para><literal>Result</literal>: Result of timer operation</para></listitem><listitem><para><literal>NextElapseUSecRealtime</literal>: Next elapse time in realtime clock</para></listitem><listitem><para><literal>NextElapseUSecMonotonic</literal>: Next elapse time in monotonic clock</para></listitem><listitem><para><literal>LastTriggerUSec</literal>: Last time the timer triggered</para></listitem><listitem><para><literal>statuses</literal>: Exit status codes</para></listitem><listitem><para><literal>signals</literal>: Signal names</para></listitem><listitem><para><literal>path</literal>: Path to the file to open</para></listitem><listitem><para><literal>fileDescriptorName</literal>: Name for the file descriptor</para></listitem><listitem><para><literal>flags</literal>: Open file flags</para></listitem><listitem><para><literal>ServiceContext</literal>: Service-specific context</para></listitem><listitem><para><literal>Type</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#Type=</para></listitem><listitem><para><literal>StandardInputFileDescriptor</literal>: Index of a file descriptor passed along with the method call to connect to the service's standard input. Only settable at unit creation time via StartTransient(); never set in unit descriptions returned by List().</para></listitem><listitem><para><literal>StandardOutputFileDescriptor</literal>: Index of a file descriptor passed along with the method call to connect to the service's standard output. Only settable at unit creation time via StartTransient().</para></listitem><listitem><para><literal>StandardErrorFileDescriptor</literal>: Index of a file descriptor passed along with the method call to connect to the service's standard error. Only settable at unit creation time via StartTransient().</para></listitem><listitem><para><literal>ExitType</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExitType=</para></listitem><listitem><para><literal>Restart</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#Restart=</para></listitem><listitem><para><literal>RestartMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartMode=</para></listitem><listitem><para><literal>PIDFile</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#PIDFile=</para></listitem><listitem><para><literal>RestartUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartSec=</para></listitem><listitem><para><literal>RestartSteps</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartSteps=</para></listitem><listitem><para><literal>RestartMaxDelayUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartMaxDelaySec=</para></listitem><listitem><para><literal>RestartRandomizedDelayUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartRandomizedDelaySec=</para></listitem><listitem><para><literal>TimeoutStartUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#TimeoutStartSec=</para></listitem><listitem><para><literal>TimeoutStopUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#TimeoutStopSec=</para></listitem><listitem><para><literal>TimeoutStartFailureMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#TimeoutStartFailureMode=</para></listitem><listitem><para><literal>TimeoutStopFailureMode</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#TimeoutStopFailureMode=</para></listitem><listitem><para><literal>RuntimeMaxUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RuntimeMaxSec=</para></listitem><listitem><para><literal>RuntimeRandomizedExtraUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RuntimeRandomizedExtraSec=</para></listitem><listitem><para><literal>WatchdogUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#WatchdogSec=</para></listitem><listitem><para><literal>RemainAfterExit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RemainAfterExit=</para></listitem><listitem><para><literal>RootDirectoryStartOnly</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RootDirectoryStartOnly=</para></listitem><listitem><para><literal>GuessMainPID</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#GuessMainPID=</para></listitem><listitem><para><literal>SuccessExitStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#SuccessExitStatus=</para></listitem><listitem><para><literal>RestartPreventExitStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartPreventExitStatus=</para></listitem><listitem><para><literal>RestartForceExitStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RestartForceExitStatus=</para></listitem><listitem><para><literal>BusName</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#BusName=</para></listitem><listitem><para><literal>NotifyAccess</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#NotifyAccess=</para></listitem><listitem><para><literal>FileDescriptorStoreMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#FileDescriptorStoreMax=</para></listitem><listitem><para><literal>FileDescriptorStorePreserve</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#FileDescriptorStorePreserve=</para></listitem><listitem><para><literal>USBFunctionDescriptors</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#USBFunctionDescriptors=</para></listitem><listitem><para><literal>USBFunctionStrings</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#USBFunctionStrings=</para></listitem><listitem><para><literal>OOMPolicy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#OOMPolicy=</para></listitem><listitem><para><literal>OpenFile</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#OpenFile=</para></listitem><listitem><para><literal>ExtraFileDescriptorNames</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExtraFileDescriptorNames=</para></listitem><listitem><para><literal>ReloadSignal</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ReloadSignal=</para></listitem><listitem><para><literal>RefreshOnReload</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#RefreshOnReload=</para></listitem><listitem><para><literal>ExecCondition</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecCondition=</para></listitem><listitem><para><literal>ExecStart</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecStart=</para></listitem><listitem><para><literal>ExecStartPre</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecStartPre=</para></listitem><listitem><para><literal>ExecStartPost</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecStartPost=</para></listitem><listitem><para><literal>ExecReload</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecReload=</para></listitem><listitem><para><literal>ExecReloadPost</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecReloadPost=</para></listitem><listitem><para><literal>ExecStop</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecStop=</para></listitem><listitem><para><literal>ExecStopPost</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd.service.html#ExecStopPost=</para></listitem><listitem><para><literal>MainPID</literal>: Main process PID</para></listitem><listitem><para><literal>ControlPID</literal>: Control process PID</para></listitem><listitem><para><literal>StatusText</literal>: Status text set by the service</para></listitem><listitem><para><literal>StatusErrno</literal>: Status errno set by the service</para></listitem><listitem><para><literal>StatusBusError</literal>: Status D-Bus error set by the service</para></listitem><listitem><para><literal>StatusVarlinkError</literal>: Status Varlink error set by the service</para></listitem><listitem><para><literal>Result</literal>: Result of service operation</para></listitem><listitem><para><literal>ReloadResult</literal>: Result of reload operation</para></listitem><listitem><para><literal>CleanResult</literal>: Result of cleaning operation</para></listitem><listitem><para><literal>LiveMountResult</literal>: Result of live mount operation</para></listitem><listitem><para><literal>NFileDescriptorStore</literal>: Number of file descriptors in the store</para></listitem><listitem><para><literal>NRestarts</literal>: Number of restarts</para></listitem><listitem><para><literal>RestartUSecNext</literal>: Next restart delay</para></listitem><listitem><para><literal>TimeoutAbortUSec</literal>: Timeout for abort</para></listitem><listitem><para><literal>ExecMain</literal>: Main process execution status</para></listitem><listitem><para><literal>ExecConditionStatus</literal>: Execution status of ExecCondition commands</para></listitem><listitem><para><literal>ExecStartPreStatus</literal>: Execution status of ExecStartPre commands</para></listitem><listitem><para><literal>ExecStartStatus</literal>: Execution status of ExecStart commands</para></listitem><listitem><para><literal>ExecStartPostStatus</literal>: Execution status of ExecStartPost commands</para></listitem><listitem><para><literal>ExecReloadStatus</literal>: Execution status of ExecReload commands</para></listitem><listitem><para><literal>ExecReloadPostStatus</literal>: Execution status of ExecReloadPost commands</para></listitem><listitem><para><literal>ExecStopStatus</literal>: Execution status of ExecStop commands</para></listitem><listitem><para><literal>ExecStopPostStatus</literal>: Execution status of ExecStopPost commands</para></listitem><listitem><para><literal>UID</literal>: Reference UID</para></listitem><listitem><para><literal>GID</literal>: Reference GID</para></listitem><listitem><para><literal>Job</literal>: A job object (defined in io.systemd.Job)</para></listitem><listitem><para><literal>Id</literal>: The numeric job ID</para></listitem><listitem><para><literal>Unit</literal>: The unit name this job operates on</para></listitem><listitem><para><literal>JobType</literal>: The job type</para></listitem><listitem><para><literal>State</literal>: Current job state. 'finished' indicates the job has completed; in that case Result is also set.</para></listitem><listitem><para><literal>Result</literal>: Job result. Only set once the job has reached the 'finished' state.</para></listitem><listitem><para><literal>ActivationDetails</literal>: Activation details describing what triggered this job, as key-value pairs</para></listitem><listitem><para><literal>List()</literal>: List units</para></listitem><listitem><para><literal>name</literal>: If non-null the name of a unit.</para></listitem><listitem><para><literal>pid</literal>: If non-null the PID of a unit. Special value 0 means to take pid of the caller.</para></listitem><listitem><para><literal>cgroup</literal>: If non-null the cgroup of a unit</para></listitem><listitem><para><literal>invocationID</literal>: If non-null the invocation ID of a unit</para></listitem><listitem><para><literal>context</literal>: Configuration of the unit</para></listitem><listitem><para><literal>runtime</literal>: Runtime information of the unit</para></listitem><listitem><para><literal>EnqueueJob()</literal>: Enqueue jobs for one or more units</para></listitem><listitem><para><literal>names</literal>: Unit names. Jobs are enqueued atomically. Multiple names require 'more' and receive one reply per job. Merged jobs may yield fewer replies; correlate by the unit name in each job.</para></listitem><listitem><para><literal>jobType</literal>: The job type to enqueue.</para></listitem><listitem><para><literal>mode</literal>: Job mode. Defaults to replace.</para></listitem><listitem><para><literal>notifyJobChanges</literal>: If true, stream job state change notifications. Defaults to false. Requires 'more' and a single unit name.</para></listitem><listitem><para><literal>notifyUnitChanges</literal>: If true, stream unit runtime notifications on state changes. Defaults to false. Requires 'more' and a single unit name.</para></listitem><listitem><para><literal>context</literal>: Unit context. Set in the final reply.</para></listitem><listitem><para><literal>runtime</literal>: Unit runtime state. Set in the final reply and in intermediate streaming notifications when notifyUnitChanges is true.</para></listitem><listitem><para><literal>job</literal>: The job that was enqueued. Always set in the final streaming reply; also included in intermediate streaming notifications when notifyJobChanges is true.</para></listitem><listitem><para><literal>SetProperties()</literal>: Set unit properties</para></listitem><listitem><para><literal>name</literal>: The name of the unit to operate on.</para></listitem><listitem><para><literal>runtime</literal>: Whether to apply the change ephemerally or persistently. Currently only true is supported.</para></listitem><listitem><para><literal>properties</literal>: The runtime properties to set.</para></listitem><listitem><para><literal>StartTransient()</literal>: Create a transient unit and start it</para></listitem><listitem><para><literal>context</literal>: Unit context. Must include ID (the unit name). Only the subset of fields settable at creation time is accepted; supplying any other field returns PropertyNotSupported.</para></listitem><listitem><para><literal>mode</literal>: Job mode. Defaults to replace.</para></listitem><listitem><para><literal>notifyJobChanges</literal>: If true and 'more' is set, stream job state change notifications. Defaults to false.</para></listitem><listitem><para><literal>notifyUnitChanges</literal>: If true and 'more' is set, stream unit runtime notifications on state changes. Defaults to false.</para></listitem><listitem><para><literal>context</literal>: Unit context. Set in the final reply.</para></listitem><listitem><para><literal>runtime</literal>: Unit runtime state. Set in the final reply and in intermediate streaming notifications when notifyUnitChanges is true.</para></listitem><listitem><para><literal>job</literal>: The job that was enqueued. Always set in the final streaming reply; also included in intermediate streaming notifications when notifyJobChanges is true.</para></listitem><listitem><para><literal>NoSuchUnit</literal>: No matching unit found</para></listitem><listitem><para><literal>UnitMasked</literal>: The unit is masked</para></listitem><listitem><para><literal>UnitError</literal>: Unit is in a fatal error state</para></listitem><listitem><para><literal>PropertyNotSupported</literal>: The named property cannot be set (via SetProperties() or at creation time via StartTransient())</para></listitem><listitem><para><literal>OnlyByDependency</literal>: Job for the unit may only be enqueued by dependencies</para></listitem><listitem><para><literal>DBusShuttingDown</literal>: A unit that requires D-Bus cannot be started as D-Bus is shutting down</para></listitem><listitem><para><literal>UnitExists</literal>: A unit with this name already exists</para></listitem><listitem><para><literal>UnitTypeNotSupported</literal>: This unit type does not support transient units</para></listitem><listitem><para><literal>BadUnitSetting</literal>: The unit file content contains invalid settings</para></listitem><listitem><para><literal>AlreadyBeingWatched</literal>: The job or unit is already being watched by another streaming connection</para></listitem><listitem><para><literal>ProcessIdUnknown</literal>: The specified process could not be found</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Unit</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Unit.List '{}'</screen>
+    invokes its <function>List()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Unit interface was added in version 258.</para><para><varname>ActivationDetails</varname>, <varname>CGroupAddressPrefix</varname>, <varname>CGroupBPFProgram</varname>, <varname>CGroupContext</varname>, <varname>CGroupDeviceAllow</varname>, <varname>CGroupIODeviceLatency</varname>, <varname>CGroupIODeviceLimit</varname>, <varname>CGroupIODeviceWeight</varname>, <varname>CGroupNFTSet</varname>, <varname>CGroupRestrictNetworkInterfaces</varname>, <varname>CGroupRuntime</varname>, <varname>CGroupSocketBind</varname>, <varname>CGroupTasksMax</varname>, <varname>Condition</varname>, <function>List()</function>, <varname>NoSuchUnit</varname>, <varname>ProcessId</varname>, <varname>RateLimit</varname>, <varname>Timestamp</varname>, <varname>UnitContext</varname>, and <varname>UnitRuntime</varname> were added in version 258.</para><para><varname>AddressFamilyList</varname>, <varname>AppArmorProfile</varname>, <varname>BindPath</varname>, <varname>CPUAffinity</varname>, <varname>EnvironmentFile</varname>, <varname>ExecContext</varname>, <varname>ExecDirectory</varname>, <varname>ExecDirectoryPath</varname>, <varname>ExecDirectoryQuota</varname>, <varname>ExtensionImage</varname>, <varname>FilesystemList</varname>, <varname>ImportCredential</varname>, <varname>LoadCredential</varname>, <varname>LogFilterPattern</varname>, <varname>MountImage</varname>, <varname>PartitionMountOptions</varname>, <varname>ResourceLimit</varname>, <varname>ResourceLimitTable</varname>, <varname>SELinuxContext</varname>, <varname>SetCredential</varname>, <varname>SmackProcessLabel</varname>, <varname>SystemCallList</varname>, <varname>TemporaryFilesystem</varname>, and <varname>WorkingDirectory</varname> were added in version 259.</para><para><varname>DBusShuttingDown</varname>, <varname>OnlyByDependency</varname>, <varname>PropertyNotSupported</varname>, <function>SetProperties()</function>, <varname>UnitError</varname>, and <varname>UnitMasked</varname> were added in version 260.</para><para><varname>AutomountContext</varname>, <varname>AutomountResult</varname>, <varname>AutomountRuntime</varname>, <varname>BadUnitSetting</varname>, <varname>CGroupController</varname>, <varname>CGroupDevicePolicy</varname>, <varname>CGroupPressureWatch</varname>, <varname>CPUSchedulingPolicy</varname>, <varname>CPUSetPartition</varname>, <varname>CollectMode</varname>, <varname>EmergencyAction</varname>, <varname>ExecCommand</varname>, <varname>ExecCommandStatus</varname>, <varname>ExecInputType</varname>, <varname>ExecKeyringMode</varname>, <varname>ExecOutputType</varname>, <varname>ExecPreserveMode</varname>, <varname>ExecUtmpMode</varname>, <varname>ExitStatusSet</varname>, <varname>IOSchedulingClass</varname>, <varname>Job</varname>, <varname>JobMode</varname>, <varname>JobResult</varname>, <varname>JobState</varname>, <varname>JobType</varname>, <varname>KillContext</varname>, <varname>KillMode</varname>, <varname>ManagedOOMMode</varname>, <varname>ManagedOOMPreference</varname>, <varname>MemoryTHP</varname>, <varname>MountContext</varname>, <varname>MountPropagationFlag</varname>, <varname>MountResult</varname>, <varname>MountRuntime</varname>, <varname>NUMAPolicy</varname>, <varname>NotifyAccess</varname>, <varname>OOMPolicy</varname>, <varname>OpenFile</varname>, <varname>PathContext</varname>, <varname>PathResult</varname>, <varname>PathRuntime</varname>, <varname>PathSpec</varname>, <varname>PathType</varname>, <varname>PrivateBPF</varname>, <varname>PrivatePIDs</varname>, <varname>PrivateTmp</varname>, <varname>PrivateUsers</varname>, <varname>ProcSubset</varname>, <varname>ProtectControlGroups</varname>, <varname>ProtectHome</varname>, <varname>ProtectHostname</varname>, <varname>ProtectProc</varname>, <varname>ProtectSystem</varname>, <varname>ScopeContext</varname>, <varname>ScopeResult</varname>, <varname>ScopeRuntime</varname>, <varname>ServiceContext</varname>, <varname>ServiceExitType</varname>, <varname>ServiceRestart</varname>, <varname>ServiceRestartMode</varname>, <varname>ServiceResult</varname>, <varname>ServiceRuntime</varname>, <varname>ServiceTimeoutFailureMode</varname>, <varname>ServiceType</varname>, <varname>SocketBindIPv6Only</varname>, <varname>SocketContext</varname>, <varname>SocketDeferTrigger</varname>, <varname>SocketListen</varname>, <varname>SocketResult</varname>, <varname>SocketRuntime</varname>, <varname>SocketTimestamping</varname>, <function>StartTransient()</function>, <varname>SwapContext</varname>, <varname>SwapResult</varname>, <varname>SwapRuntime</varname>, <varname>TimerBase</varname>, <varname>TimerContext</varname>, <varname>TimerResult</varname>, <varname>TimerRuntime</varname>, <varname>TimerSpec</varname>, <varname>UnitExists</varname>, and <varname>UnitTypeNotSupported</varname> were added in version 261.</para><para><varname>AlreadyBeingWatched</varname>, <function>EnqueueJob()</function>, <varname>IOUringOperationList</varname>, <varname>ProcessIdUnknown</varname>, and <varname>UnitProperties</varname> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>

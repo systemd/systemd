@@ -1,0 +1,209 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Resolve.Link" conditional='ENABLE_RESOLVE'
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Resolve.Link</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Resolve.Link</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Resolve.Link</refname>
+    <refpurpose>Configure the DNS settings of a link</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Resolve.Link</interfacename> is the per-link half of
+    <citerefentry><refentrytitle>io.systemd.Resolve</refentrytitle><manvolnum>5</manvolnum></citerefentry>:
+    a network configuration manager pushes the DNS configuration of a link to the resolver.
+    <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    applies the settings to the resolver state of the link.
+    <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    applies them to the link configuration and saves them, so a later restart of networkd restores
+    them.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Security</title>
+
+    <para>The interface is served by
+    <citerefentry><refentrytitle>systemd-resolved.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/resolve/io.systemd.Resolve</filename> socket and by
+    <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    on the <filename>/run/systemd/netif/io.systemd.Network</filename> socket; both are
+    world-connectable (<constant>SocketMode=0666</constant>). Both methods authenticate through
+    polkit, and interactive authentication is requested when the caller sets
+    <varname>allowInteractiveAuthentication</varname>; the resolver uses the actions
+    <varname>org.freedesktop.resolve1.set-dns-servers</varname> and
+    <varname>org.freedesktop.resolve1.set-domains</varname>, networkd the corresponding
+    <varname>org.freedesktop.network1.set-dns-servers</varname> and
+    <varname>org.freedesktop.network1.set-domains</varname> actions. In practice the caller of the
+    resolver's copy is
+    <citerefentry><refentrytitle>systemd-networkd.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+    which forwards the DNS configuration it learned from the network.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Resolve.Link">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Resolve.Link
+
+<emphasis role="varlink-keyword">type</emphasis> ResolveSupport(
+	no,
+	yes,
+	resolve
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSOverTLSMode(
+	no,
+	yes,
+	opportunistic
+)
+
+<emphasis role="varlink-keyword">type</emphasis> DNSServerContext(
+	address: []int,
+	family: int,
+	port: ?int,
+	ifindex: ?int,
+	name: ?string
+)
+
+<emphasis role="varlink-keyword">type</emphasis> SearchDomainContext(
+	name: string,
+	routeOnly: ?bool
+)
+
+<emphasis role="varlink-keyword">method</emphasis> SetDNS(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	servers: []DNSServerContext
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetDomains(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	searchDomains: []SearchDomainContext
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetDNSSECNegativeTrustAnchors(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	negativeTrustAnchors: []string
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetDNSDefaultRoute(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	defaultRoute: bool
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetLLMNR(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	llmnr: ResolveSupport
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetMulticastDNS(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	mDNS: ResolveSupport
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetDNSOverTLS(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	dnsOverTLS: ?DNSOverTLSMode
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SetDNSSEC(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int,
+	dnssec: ?string
+) -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> RevertDNS(
+	allowInteractiveAuthentication: ?bool,
+	ifindex: int
+) -&gt; ()
+
+<emphasis role="varlink-keyword">error</emphasis> ManagedByNetworkd()
+
+<emphasis role="varlink-keyword">error</emphasis> IsLoopback()
+
+<emphasis role="varlink-keyword">error</emphasis> InterfaceNotReady()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Resolve.Link"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResolveSupport"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSOverTLSMode"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="DNSServerContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="SearchDomainContext"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDNS()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDomains()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDNSSECNegativeTrustAnchors()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDNSDefaultRoute()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetLLMNR()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetMulticastDNS()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDNSOverTLS()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SetDNSSEC()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="RevertDNS()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="ManagedByNetworkd"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="IsLoopback"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="InterfaceNotReady"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>ResolveSupport</literal>: Whether the protocol is enabled.</para></listitem><listitem><para><literal>no</literal>: The protocol is disabled.</para></listitem><listitem><para><literal>yes</literal>: The protocol is enabled.</para></listitem><listitem><para><literal>resolve</literal>: The protocol is used only for resolving.</para></listitem><listitem><para><literal>DNSOverTLSMode</literal>: The mode of DNSOverTLS.</para></listitem><listitem><para><literal>no</literal>: DNSOverTLS is disabled.</para></listitem><listitem><para><literal>yes</literal>: DNSOverTLS is enabled.</para></listitem><listitem><para><literal>opportunistic</literal>: Try to use DNSOverTLS, but disabled when the server does not support it.</para></listitem><listitem><para><literal>DNSServerContext</literal>: DNS server configuration input.</para></listitem><listitem><para><literal>address</literal>: IPv4 or IPv6 address of the server.</para></listitem><listitem><para><literal>family</literal>: Address family of the server, one of AF_INET or AF_INET6.</para></listitem><listitem><para><literal>port</literal>: Port number of the server.</para></listitem><listitem><para><literal>ifindex</literal>: Interface index for which this server is configured.</para></listitem><listitem><para><literal>name</literal>: Server Name Indication (SNI) of the server.</para></listitem><listitem><para><literal>SearchDomainContext</literal>: Search domain configuration input.</para></listitem><listitem><para><literal>name</literal>: DNS search or route domain name</para></listitem><listitem><para><literal>routeOnly</literal>: Indicates if this is a routing-only domain.</para></listitem><listitem><para><literal>SetDNS()</literal>: Set the per-link DNS server list.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>servers</literal>: DNS servers to configure on the link</para></listitem><listitem><para><literal>SetDomains()</literal>: Set the per-link search domain list.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>searchDomains</literal>: DNS search or route domains to configure on the link.</para></listitem><listitem><para><literal>SetDNSSECNegativeTrustAnchors()</literal>: Set the per-link DNSSEC negative trust anchors.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>negativeTrustAnchors</literal>: DNSSEC negative trust anchors to configure on the link</para></listitem><listitem><para><literal>SetDNSDefaultRoute()</literal>: Set the per-link DNS default route setting.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>defaultRoute</literal>: Whether this link can be used as a default route for DNS lookups.</para></listitem><listitem><para><literal>SetLLMNR()</literal>: Set the per-link LLMNR mode.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>llmnr</literal>: LLMNR mode to configure on the link.</para></listitem><listitem><para><literal>SetMulticastDNS()</literal>: Set the per-link MulticastDNS mode.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>mDNS</literal>: MulticastDNS mode to configure on the link.</para></listitem><listitem><para><literal>SetDNSOverTLS()</literal>: Set the per-link DNS-over-TLS mode.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>dnsOverTLS</literal>: DNSOverTLS mode to configure on the link. Passing null resets to the default.</para></listitem><listitem><para><literal>SetDNSSEC()</literal>: Set the per-link DNSSEC mode.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>dnssec</literal>: DNSSEC mode to configure on the link. Passing null resets to the default.</para></listitem><listitem><para><literal>RevertDNS()</literal>: Revert per-link DNS settings.</para></listitem><listitem><para><literal>allowInteractiveAuthentication</literal>: Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false.</para></listitem><listitem><para><literal>ifindex</literal>: Index of the interface to configure.</para></listitem><listitem><para><literal>ManagedByNetworkd</literal>: The specified interface is managed by systemd-networkd. The request should be re-directed to systemd-networkd.</para></listitem><listitem><para><literal>IsLoopback</literal>: The specified interface is a loopback interface, and cannot be configured.</para></listitem><listitem><para><literal>InterfaceNotReady</literal>: The specified interface is not ready yet, e.g. its name is not known. The request should be retried later.</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Resolve.Link</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Resolve.Link.SetDNS \
+    '{"ifindex": 2, "servers": [{"address": [127, 0, 0, 1], "family": 2, "port": 53}]}'</screen>
+    invokes its <function>SetDNS()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Resolve.Link interface was added in version 263.</para><para><varname>DNSOverTLSMode</varname>, <varname>DNSServerContext</varname>, <varname>InterfaceNotReady</varname>, <varname>IsLoopback</varname>, <varname>ManagedByNetworkd</varname>, <varname>ResolveSupport</varname>, <function>RevertDNS()</function>, <varname>SearchDomainContext</varname>, <function>SetDNS()</function>, <function>SetDNSDefaultRoute()</function>, <function>SetDNSOverTLS()</function>, <function>SetDNSSEC()</function>, <function>SetDNSSECNegativeTrustAnchors()</function>, <function>SetDomains()</function>, <function>SetLLMNR()</function>, and <function>SetMulticastDNS()</function> were added in version 263.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
