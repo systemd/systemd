@@ -326,9 +326,169 @@ testcase_preserve_state() {
     check_freezer_state "$unit" "frozen"
     echo "[ OK ]"
 
+    echo -n "  - thaw of inner service while frozen from outside: "
+    echo 1 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    # The service is held frozen by the slice, so the thaw can't succeed. The kernel thaws synchronously,
+    # hence there is nothing to wait for either: the request must fail right away rather than hang.
+    local rc=0
+    timeout 10 systemctl thaw "$unit" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+    check_freezer_state "$slice" "running"
+    check_freezer_state "$unit" "frozen"
+    check_cgroup_state "$slice/$unit" 1
+    # As the thaw was canceled, the service must stay frozen after the slice is thawed.
+    echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    check_freezer_state "$unit" "frozen"
+    check_cgroup_state "$slice/$unit" 1
+    echo "[ OK ]"
+
     systemctl thaw "$unit"
+    check_freezer_state "$unit" "running"
+    check_cgroup_state "$slice/$unit" 0
     systemctl stop "$unit"
     systemctl stop "$slice"
+
+    echo
+}
+
+testcase_canceled_thaw() {
+    local slice="qux.slice"
+    local subslice="qux-sub.slice"
+    local unit="quux.service"
+    local wd_unit="quux-wd.service"
+    local rc
+
+    echo "Test that a canceled thaw restores the previous state:"
+
+    echo -n "  - thaw of a slice frozen from outside, with children frozen by parent: "
+    systemd-run --unit "$unit" --slice "$subslice" sleep 3600 >/dev/null 2>&1
+    systemctl freeze "$subslice"
+    check_freezer_state "$subslice" "frozen"
+    check_freezer_state "$unit" "frozen-by-parent"
+    echo 1 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    rc=0
+    timeout 10 systemctl thaw "$subslice" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+    check_freezer_state "$subslice" "frozen"
+    check_freezer_state "$unit" "frozen-by-parent"
+    # Both must stay frozen after the outer slice is thawed.
+    echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    check_freezer_state "$subslice" "frozen"
+    check_freezer_state "$unit" "frozen-by-parent"
+    check_cgroup_state "$slice/$subslice/$unit" 1
+    # And thaw normally.
+    systemctl thaw "$subslice"
+    check_freezer_state "$subslice" "running"
+    check_freezer_state "$unit" "running"
+    check_cgroup_state "$slice/$subslice/$unit" 0
+    echo "[ OK ]"
+
+    echo -n "  - thaw of a running unit frozen from outside: "
+    # The unit is frozen behind our back, so the thaw goes the "fixing up" path. Since the slice is frozen
+    # from outside too, the thaw is canceled. We never froze the unit, so it must not end up frozen.
+    echo 1 >/sys/fs/cgroup/"$slice"/"$subslice"/"$unit"/cgroup.freeze
+    echo 1 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    rc=0
+    timeout 10 systemctl thaw "$unit" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+    check_freezer_state "$unit" "running"
+    echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    check_freezer_state "$unit" "running"
+    check_cgroup_state "$slice/$subslice/$unit" 0
+    systemctl stop "$unit"
+    echo "[ OK ]"
+
+    echo -n "  - watchdog of a frozen service after a canceled thaw: "
+    systemd-run --unit "$wd_unit" --slice "$slice" --property WatchdogSec=4s --property Type=notify \
+        bash -c 'systemd-notify --ready; while true; do systemd-notify WATCHDOG=1; sleep 1; done'
+    systemctl freeze "$wd_unit"
+    check_freezer_state "$wd_unit" "frozen"
+    echo 1 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    rc=0
+    timeout 10 systemctl thaw "$wd_unit" || rc=$?
+    [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+    check_freezer_state "$wd_unit" "frozen"
+    echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    # The service is still frozen and can't ping, but it must not be killed by the watchdog.
+    sleep 6
+    systemctl is-active "$wd_unit"
+    check_freezer_state "$wd_unit" "frozen"
+    systemctl thaw "$wd_unit"
+    check_freezer_state "$wd_unit" "running"
+    sleep 6
+    systemctl is-active "$wd_unit"
+    systemctl stop "$wd_unit"
+    echo "[ OK ]"
+
+    systemctl stop "$subslice" "$slice"
+
+    echo
+}
+
+testcase_freeze_in_progress() {
+    local unit="freeze-in-progress.service"
+    local mnt fuse_fd freeze_pid state
+
+    if [[ ! -c /dev/fuse ]]; then
+        echo "/dev/fuse is not available, skipping the test case"
+        return 0
+    fi
+
+    echo "Test that a freeze still in progress is not considered done:"
+
+    # Mount a FUSE file system with no server behind it: any access to it hangs until the connection is
+    # aborted. A process waiting for a FUSE request can't be frozen, so the unit stays "freezing".
+    mnt="$(mktemp -d)"
+    exec {fuse_fd}<>/dev/fuse
+    mount -i -t fuse -o "fd=$fuse_fd,rootmode=40000,user_id=0,group_id=0" fuse-test "$mnt"
+
+    systemd-run --unit "$unit" bash -c "stat '$mnt/foo'; exec sleep infinity" {fuse_fd}>&-
+    # Wait until stat is stuck in the kernel.
+    timeout 10 bash -c "until sed 's|.*|/proc/&/status|' /sys/fs/cgroup/system.slice/$unit/cgroup.procs | xargs grep -h '^State:' | grep 'disk sleep' >/dev/null; do sleep .2; done"
+
+    # The pending FreezeUnit() reply doesn't survive daemon-reload/reexec, so don't wait for it, and
+    # check FreezerState instead. Close the FUSE fd in the child, as closing it below must abort the
+    # connection.
+    systemctl freeze "$unit" {fuse_fd}>&- &
+    freeze_pid=$!
+
+    timeout 10 bash -c "until [[ \"\$(systemctl show '$unit' --property FreezerState --value)\" == freezing ]]; do sleep .2; done"
+    sleep 1
+    state="$(systemctl show "$unit" --property FreezerState --value)"
+    if [[ "$state" != "freezing" ]]; then
+        # The kernel managed to freeze a process waiting for FUSE, so we can't test this here.
+        echo "unit is $state rather than freezing, skipping the test case"
+        exec {fuse_fd}>&-
+    else
+        echo -n "  - daemon-reload while freezing: "
+        systemctl daemon-reload
+        [[ "$(systemctl show "$unit" --property FreezerState --value)" == "freezing" ]]
+        check_cgroup_state "$unit" 0
+        echo "[ OK ]"
+
+        echo -n "  - daemon-reexec while freezing: "
+        systemctl daemon-reexec
+        [[ "$(systemctl show "$unit" --property FreezerState --value)" == "freezing" ]]
+        check_cgroup_state "$unit" 0
+        echo "[ OK ]"
+
+        echo -n "  - freeze completes once the process is unblocked: "
+        # Closing the last fd of the FUSE connection aborts it, the pending request fails, and the
+        # process can be frozen. The unit must notice that, even though it was reexecuted meanwhile.
+        exec {fuse_fd}>&-
+        check_freezer_state "$unit" "frozen"
+        check_cgroup_state "$unit" 1
+        echo "[ OK ]"
+    fi
+
+    kill "$freeze_pid" 2>/dev/null || :
+    wait "$freeze_pid" || :
+
+    systemctl thaw "$unit"
+    check_freezer_state "$unit" "running"
+    systemctl stop "$unit"
+    umount -l "$mnt"
+    rmdir "$mnt"
 
     echo
 }
