@@ -379,6 +379,9 @@ static void serialize_domains(FILE *f, const char *field, OrderedSet *domains) {
         bool space = false;
         const char *domain;
 
+        assert(f);
+        assert(field);
+
         if (ordered_set_isempty(domains))
                 return;
 
