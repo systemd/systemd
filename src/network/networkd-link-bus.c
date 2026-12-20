@@ -18,6 +18,7 @@
 #include "networkd-link.h"
 #include "networkd-link-bus.h"
 #include "networkd-manager.h"
+#include "networkd-ntp.h"
 #include "networkd-speed-meter.h"
 #include "networkd-state-file.h"
 #include "ordered-set.h"
@@ -79,11 +80,11 @@ int bus_link_method_set_ntp_servers(sd_bus_message *message, void *userdata, sd_
                 return r;
 
         STRV_FOREACH(i, ntp) {
-                r = dns_name_is_valid_or_address(*i);
+                r = ntp_server_normalize(i);
+                if (r == -EINVAL)
+                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid NTP server: %s", *i);
                 if (r < 0)
                         return r;
-                if (r == 0)
-                        return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid NTP server: %s", *i);
         }
 
         r = bus_verify_polkit_async(
