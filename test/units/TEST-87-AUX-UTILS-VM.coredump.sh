@@ -215,6 +215,52 @@ coredumpctl info --json=short "$CORE_TEST_TID_BIN" |
             any(.[]; (.CommandLine | endswith(" thread")) and
                      .TID != .PID and .ThreadName == "test-tid-thread")'
 
+# Even with external storage enabled, bpf-only must never save an ELF core. On kernels or builds
+# without capture support, bpf-first must still produce the ordinary core and bpf-only just metadata.
+(
+    ulimit -c unlimited
+    conf=/run/systemd/coredump.conf.d/99-backtrace.conf
+    trap 'rm -f "$conf"; maybe_reload_coredumpd' EXIT
+    for mode in bpf-only bpf-first; do
+        printf '[Coredump]\nBacktraceMode=%s\nStorage=external\n' "$mode" >"$conf"
+        maybe_reload_coredumpd
+        "$CORE_TEST_TID_BIN" thread &
+        pid=$!
+        rc=0
+        wait "$pid" || rc=$?
+        assert_eq "$rc" 134
+        timeout 30 bash -c "until coredumpctl -q info $pid; do sleep .2; done"
+        journalctl -b -o json "COREDUMP_PID=$pid" "COREDUMP_EXE=$CORE_TEST_TID_BIN" |
+            jq -se --arg mode "$mode" '
+                any(.[]; .COREDUMP_TID as $tid |
+                    $tid != .COREDUMP_PID and .COREDUMP_THREAD_NAME == "test-tid-thread" and
+                    (if has("COREDUMP_FILENAME") then $mode == "bpf-first"
+                     elif has("COREDUMP_BPF_FRAMES") then
+                         (.COREDUMP_BPF_FRAMES | tonumber) >= (if $mode == "bpf-first" then 2 else 1 end) and
+                         (.MESSAGE | contains("Stack trace of thread " + $tid + ":"))
+                     else $mode == "bpf-only" end) and
+                    (has("COREDUMP") | not))'
+
+        # Once capture works, exercise a frame larger than the stack snapshot. The frame pointer
+        # walk should reach the thread entry point and its caller, even without debug symbols.
+        if [[ $mode == bpf-only ]] && journalctl -b -o json "COREDUMP_PID=$pid" "COREDUMP_EXE=$CORE_TEST_TID_BIN" |
+            jq -se 'any(.[]; (.COREDUMP_BPF_FRAMES | tonumber?) >= 2)'; then
+            stack_bin=/usr/lib/systemd/tests/unit-tests/manual/test-coredump-stacktrace
+            "$stack_bin" thread &
+            pid=$!
+            rc=0
+            wait "$pid" || rc=$?
+            assert_eq "$rc" 139
+            timeout 30 bash -c "until coredumpctl -q info $pid; do sleep .2; done"
+            journalctl -b -o json "COREDUMP_PID=$pid" "COREDUMP_EXE=$stack_bin" |
+                jq -se 'any(.[];
+                    .COREDUMP_TID != .COREDUMP_PID and (.COREDUMP_BPF_FRAMES | tonumber) >= 6 and
+                    (.MESSAGE | contains("[BPF stack trace incomplete]")) and
+                    (has("COREDUMP_FILENAME") or has("COREDUMP") | not))'
+        fi
+    done
+)
+
 # Test cases for Coredump ID
 LATEST_ID=$(coredumpctl list -1 --json=short "$CORE_TEST_BIN" | jq -r '.[0].id')
 [[ -n "$LATEST_ID" ]]

@@ -68,6 +68,9 @@ executables += [
                 'import' : ['systemd-coredump'],
                 'type' : 'manual',
         },
+        test_template + {
+                'sources' : files('test-coredump-worker.c', 'coredump-worker.c', 'coredump-context.c'),
+        },
 ]
 
 if install_sysconfdir_samples
