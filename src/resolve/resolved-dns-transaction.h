@@ -155,6 +155,7 @@ int dns_transaction_stream_new(
                 DnsStream **ret);
 
 int dns_transaction_go(DnsTransaction *t);
+int dns_transaction_handle_udp_error(DnsTransaction *t, int error);
 
 bool dns_icmp_error_is_ignorable(int error);
 
