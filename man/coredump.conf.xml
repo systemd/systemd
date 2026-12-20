@@ -72,6 +72,41 @@
     <variablelist class='config-directives'>
 
       <varlistentry>
+        <term><varname>BacktraceMode=</varname></term>
+
+        <listitem><para>Controls how <command>systemd-coredump</command> obtains a backtrace. Takes
+        <literal>core</literal> (the default), <literal>bpf-first</literal>, or <literal>bpf-only</literal>.</para>
+
+        <para>With <literal>core</literal>, process the kernel's ELF core dump according to
+        <varname>Storage=</varname> and <varname>ProcessSizeMax=</varname> below.</para>
+
+        <para>With <literal>bpf-first</literal>, first try to log a backtrace of the crashing thread from
+        a BPF snapshot. Skip the core dump if the journal socket accepts a report with the crashing frame
+        and at least one caller within two seconds, even if the trace is incomplete or lacks function
+        names. Otherwise use the usual core dump path. Crashes eligible for forwarding with
+        <varname>CoredumpReceive=yes</varname> follow the usual forwarding path. A timeout during
+        submission may result in two journal entries.</para>
+
+        <para>With <literal>bpf-only</literal>, never save a core dump, even temporarily, or forward one
+        to a container. Log the backtrace on the host if possible. If unwinding fails, the report may
+        contain only the program counter or just crash metadata. If the helper fails or exceeds the
+        deadline before submitting the report, there may be no entry in <command>coredumpctl</command>.</para>
+
+        <para>Both BPF modes honor the process's soft <constant>RLIMIT_CORE</constant> limit. If it is
+        smaller than one memory page, for example with <varname>LimitCORE=0</varname>, neither a BPF
+        backtrace nor the saved program counter is reported. The <varname>Storage=</varname> and
+        <varname>ProcessSizeMax=</varname> settings apply only to ELF core dumps.</para>
+
+        <para>Capturing a snapshot requires the kernel core dump socket and a build with BPF and elfutils
+        support. With the legacy pipe handler, <literal>bpf-first</literal> behaves like <literal>core</literal>
+        and <literal>bpf-only</literal> discards the core stream and logs only metadata. See
+        <citerefentry><refentrytitle>systemd-coredump</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        for details.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>Storage=</varname></term>
 
         <listitem><para>Controls where to store cores. One of <literal>none</literal>,
@@ -86,7 +121,7 @@
         <citerefentry><refentrytitle>journald.conf</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
         When cores are stored externally, they will be compressed by default, see below.</para>
 
-        <para>Note that in order to process a coredump (i.e. extract a stack trace) the core must be written
+        <para>To extract a stack trace from an ELF core dump, the core must be written
         to disk first. Thus, unless <varname>ProcessSizeMax=</varname> is set to 0 (see below), the core will
         be written to <filename>/var/lib/systemd/coredump/</filename> either way (under a temporary filename,
         or even in an unlinked file), <varname>Storage=</varname> thus only controls whether to leave it
@@ -115,7 +150,8 @@
         to 1G on 32-bit systems, 32G on 64-bit systems.</para>
 
         <para>Setting <varname>Storage=none</varname> and <varname>ProcessSizeMax=0</varname>
-        disables all coredump handling except for a log entry.</para>
+        disables local storage and processing of the ELF core. The journal entry may still include a
+        backtrace from a BPF snapshot if enabled with <varname>BacktraceMode=</varname>.</para>
 
         <xi:include href="version-info.xml" xpointer="v215"/>
         </listitem>

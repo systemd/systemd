@@ -6,6 +6,7 @@
 #include "coredump-context.h"
 #include "coredump-receive.h"
 #include "coredump-submit.h"
+#include "fd-util.h"
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
 #include "log.h"
@@ -140,6 +141,12 @@ int coredump_receive(int fd) {
         r = coredump_context_parse_iovw(&context);
         if (r < 0)
                 return r;
+
+        if (config.backtrace_mode == COREDUMP_BACKTRACE_BPF_ONLY) {
+                /* The sender might use a different configuration. Enforce our local policy too. */
+                context.mount_tree_fd = safe_close(context.mount_tree_fd);
+                return coredump_submit_bpf(&config, &context);
+        }
 
         return coredump_submit(&config, &context);
 }

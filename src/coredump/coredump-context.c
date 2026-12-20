@@ -17,6 +17,7 @@
 #include "hostname-util.h"
 #include "iovec-wrapper.h"
 #include "log.h"
+#include "memory-util.h"
 #include "memstream-util.h"
 #include "namespace-util.h"
 #include "parse-util.h"
@@ -63,6 +64,7 @@ void coredump_context_done(CoredumpContext *context) {
         free(context->unit);
         free(context->auxv);
         free(context->thread_name);
+        erase_and_free(context->bpf_sample);
         safe_close(context->mount_tree_fd);
         iovw_done_free(&context->iovw);
         safe_close(context->input_fd);
@@ -361,7 +363,9 @@ int coredump_context_build_iovw(CoredumpContext *context) {
                 (void) iovw_put_string_field(&context->iovw, "COREDUMP_FORWARDED=", "1");
 
         (void) iovw_put_string_field(&context->iovw, "PRIORITY=", STRINGIFY(LOG_CRIT));
-        (void) iovw_put_string_field(&context->iovw, "MESSAGE_ID=", SD_MESSAGE_COREDUMP_STR);
+        r = iovw_put_string_field(&context->iovw, "MESSAGE_ID=", SD_MESSAGE_COREDUMP_STR);
+        if (r < 0)
+                return log_error_errno(r, "Failed to add MESSAGE_ID= field: %m");
 
         /* Now that we have parsed info from /proc/ ensure the pidfd is still valid before continuing. */
         r = pidref_verify(&context->pidref);
@@ -369,19 +373,6 @@ int coredump_context_build_iovw(CoredumpContext *context) {
                 return log_error_errno(r, "PIDFD validation failed: %m");
 
         return 0;
-}
-
-static void coredump_context_check_pidns(CoredumpContext *context) {
-        int r;
-
-        assert(context);
-        assert(pidref_is_set(&context->pidref));
-
-        r = pidref_in_same_namespace(/* pid1= */ NULL, &context->pidref, NAMESPACE_PID);
-        if (r < 0)
-                log_debug_errno(r, "Failed to check pidns of crashing process, ignoring: %m");
-
-        context->same_pidns = r != 0;
 }
 
 static int get_crashing_tid(pid_t pid, PidRef *ret) {
@@ -793,7 +784,6 @@ int coredump_context_parse_iovw(CoredumpContext *context) {
                                                "Mandatory argument %s not received on socket.",
                                                metadata_field_to_string(i));
 
-        coredump_context_check_pidns(context);
         return 0;
 }
 
@@ -819,7 +809,6 @@ int coredump_context_parse_from_argv(CoredumpContext *context, int argc, char **
                         return r;
         }
 
-        coredump_context_check_pidns(context);
         return coredump_context_parse_from_procfs(context);
 }
 
@@ -896,6 +885,5 @@ int coredump_context_parse_from_peer(CoredumpContext *context) {
         else
                 context->hostname = TAKE_PTR(h);
 
-        coredump_context_check_pidns(context);
         return coredump_context_parse_from_procfs(context);
 }
