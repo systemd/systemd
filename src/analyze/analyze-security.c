@@ -101,6 +101,7 @@ typedef struct SecurityInfo {
         bool delegate;
         char *device_policy;
         char **device_allow;
+        bool device_allow_other;
 
         Set *system_call_architectures;
 
@@ -742,8 +743,13 @@ static int assess_device_allow(
                         if (!join)
                                 return log_oom();
 
-                        d = strjoin("Service has a device ACL with some special devices: ", join);
-                        b = 5;
+                        if (!info->device_allow_other) {
+                                d = strjoin("Service has a minimal device ACL plus RTC read permission: ", join);
+                                b = 2;
+                        } else {
+                                d = strjoin("Service has a device ACL with some special devices: ", join);
+                                b = 5;
+                        }
                 } else {
                         d = strdup("Service has a minimal device ACL");
                         b = 0;
@@ -2278,6 +2284,24 @@ static int property_read_ip_filters(
         return 0;
 }
 
+static int security_info_add_device_allow(SecurityInfo *info, const char *path, const char *permissions) {
+        const char *p;
+
+        assert(info);
+        assert(path);
+        assert(permissions);
+
+        /* Score the declared ACL, not individual ioctls: even an RTC opened for reading
+         * can set alarms. Keep the exception limited to the grant implied by ProtectClock=
+         * and its per-device equivalents. */
+        p = startswith(path, "/dev/rtc");
+        if (!streq(permissions, "r") ||
+            !(streq(path, "char-rtc") || (p && p[strspn(p, DIGITS)] == 0)))
+                info->device_allow_other = true;
+
+        return strv_extendf(&info->device_allow, "%s:%s", path, permissions);
+}
+
 static int property_read_device_allow(
                 sd_bus *bus,
                 const char *member,
@@ -2305,7 +2329,7 @@ static int property_read_device_allow(
                 if (r == 0)
                         break;
 
-                r = strv_extendf(&info->device_allow, "%s:%s", name, policy);
+                r = security_info_add_device_allow(info, name, policy);
                 if (r < 0)
                         return r;
         }
@@ -2667,10 +2691,7 @@ static int get_security_info(Unit *u, ExecContext *c, CGroupContext *g, RuntimeS
                 info->ip_filters_custom_egress = !strv_isempty(g->ip_filters_egress);
 
                 LIST_FOREACH(device_allow, a, g->device_allow)
-                        if (strv_extendf(&info->device_allow,
-                                         "%s:%s",
-                                         a->path,
-                                         cgroup_device_permissions_to_string(a->permissions)) < 0)
+                        if (security_info_add_device_allow(info, a->path, cgroup_device_permissions_to_string(a->permissions)) < 0)
                                 return log_oom();
         }
 
