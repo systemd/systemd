@@ -385,6 +385,118 @@ TEST(dns_transaction_process_reply_do_cached_auxiliary) {
         ASSERT_NULL(dns_transaction_gc(aux));
 }
 
+static void transaction_cache_stale(TransactionEnv *env, DnsTransaction *t) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        DnsResourceKey *key = dns_transaction_key(t);
+
+        env->manager.stale_retention_usec = USEC_PER_HOUR;
+        rr = dns_resource_record_new(key);
+        ASSERT_NOT_NULL(rr);
+        rr->a.in_addr.s_addr = htobe32(0xc0000203);
+        rr->ttl = 60;
+        rr->expiry = 0; /* Expire immediately, without sleeping through the TTL. */
+
+        ASSERT_OK(dns_answer_add_extend(&answer, rr, /* ifindex= */ 0, DNS_ANSWER_CACHEABLE, /* rrsig= */ NULL));
+        ASSERT_OK(dns_cache_put(&env->scope->cache, DNS_CACHE_MODE_YES, DNS_PROTOCOL_DNS, key,
+                                DNS_RCODE_SUCCESS, answer, /* full_packet= */ NULL, /* query_flags= */ 0,
+                                DNSSEC_UNSIGNED, UINT32_MAX, AF_INET, &env->server->address,
+                                env->manager.stale_retention_usec));
+        ASSERT_EQ(dns_cache_size(&env->scope->cache), 1U);
+        ASSERT_EQ(dns_cache_lookup(&env->scope->cache, key, SD_RESOLVED_NO_STALE,
+                                   NULL, NULL, NULL, NULL, NULL), 0);
+}
+
+TEST(dns_transaction_udp_connection_refused) {
+        static const struct {
+                bool cached;
+                usec_t retention;
+                uint64_t flags;
+                bool success;
+        } cases[] = {
+                { true,  USEC_PER_HOUR, 0,                    true  },
+                { false, USEC_PER_HOUR, 0,                    false },
+                { true,  0,             0,                    false },
+                { true,  USEC_PER_HOUR, SD_RESOLVED_NO_STALE, false },
+                { true,  USEC_PER_HOUR, SD_RESOLVED_NO_CACHE, false },
+        };
+
+        FOREACH_ELEMENT(c, cases) {
+                _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+                _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+                DnsTransaction *t;
+
+                transaction_env_setup(&env, DNSSEC_NO);
+                transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+                if (c->cached)
+                        transaction_cache_stale(&env, t);
+                env.manager.stale_retention_usec = c->retention;
+                t->query_flags |= c->flags;
+
+                ASSERT_OK(dns_transaction_handle_udp_error(t, -ECONNREFUSED));
+                ASSERT_EQ(env.manager.n_failure_responses_total, 0U);
+                ASSERT_EQ(env.manager.n_failure_responses_served_stale_total, 0U);
+                ASSERT_EQ(env.manager.n_timeouts_total, 0U);
+                ASSERT_EQ(env.manager.n_timeouts_served_stale_total, 0U);
+                ASSERT_EQ(t->n_attempts, 1U);
+                if (c->success) {
+                        ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+                        ASSERT_EQ(t->answer_source, DNS_TRANSACTION_CACHE);
+                        ASSERT_EQ(dns_answer_size(t->answer), 1U);
+                } else {
+                        ASSERT_EQ(t->state, DNS_TRANSACTION_ERRNO);
+                        ASSERT_EQ(t->answer_errno, ECONNREFUSED);
+                }
+
+                t->block_gc--;
+                ASSERT_NULL(dns_transaction_gc(t));
+        }
+}
+
+TEST(dns_transaction_udp_connection_refused_next_server) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        union in_addr_union address = { .in.s_addr = htobe32(0xc0000204) };
+        DnsServer *second;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+        transaction_cache_stale(&env, t);
+        manager_set_dns_server(&env.manager, env.server);
+        ASSERT_OK(dns_server_new(&env.manager, &second, DNS_SERVER_SYSTEM, /* link= */ NULL,
+                                 /* delegate= */ NULL, AF_INET, &address, 53, /* ifindex= */ 0,
+                                 /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+
+        /* The normal retry switches servers, then stops because the test manager has no links. */
+        ASSERT_OK(dns_transaction_handle_udp_error(t, -ECONNREFUSED));
+        ASSERT_PTR_EQ(env.manager.current_dns_server, second);
+        ASSERT_EQ(t->state, DNS_TRANSACTION_NETWORK_DOWN);
+
+        dns_server_unlink(second);
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
+TEST(dns_transaction_dns_refused) {
+        _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+        _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+        DnsTransaction *t;
+
+        transaction_env_setup(&env, DNSSEC_NO);
+        transaction_setup_sent(&env, DNS_SERVER_FEATURE_LEVEL_UDP, /* bypass_do= */ -1, &t, &reply);
+        transaction_cache_stale(&env, t);
+        DNS_PACKET_HEADER(reply)->flags |= htobe16(DNS_RCODE_REFUSED);
+        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+        ASSERT_EQ(t->state, DNS_TRANSACTION_RCODE_FAILURE);
+        ASSERT_EQ(t->answer_rcode, DNS_RCODE_REFUSED);
+        ASSERT_EQ(env.manager.n_failure_responses_total, 1U);
+        ASSERT_EQ(env.manager.n_failure_responses_served_stale_total, 0U);
+
+        t->block_gc--;
+        ASSERT_NULL(dns_transaction_gc(t));
+}
+
 TEST(dns_transaction_process_reply_wrong_protocol) {
         _cleanup_(transaction_env_teardown) TransactionEnv env = {};
         _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
