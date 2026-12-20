@@ -91,6 +91,12 @@ CHANGES WITH 264 in spe:
           definitions via the new org.freedesktop.sysupdate1.NoTransfers
           D-Bus error.
 
+        Changes in the system and service manager:
+
+        * The system service manager now accepts SystemCallFilter=,
+          SystemCallLog= and SystemCallErrorNumber= directives to filter or log
+          system calls globally.
+
         Changes in libsystemd:
 
         * sd-varlink-idl.h gained SD_VARLINK_OBSOLETE, which may be used like
