@@ -20,7 +20,9 @@
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "resolved-mdns.h"
 #include "socket-util.h"
+#include "stdio-util.h"
 #include "tests.h"
 
 typedef struct ScopeEnv {
@@ -30,6 +32,8 @@ typedef struct ScopeEnv {
         int sockets[2];
 } ScopeEnv;
 
+static int mdns_family = AF_UNSPEC;
+
 /* Wrap the libc boundary: LTO can resolve calls to the internal manager_send() before linker wrapping. */
 /* NOLINTNEXTLINE(misc-use-internal-linkage) */
 _public_ ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags);
@@ -38,15 +42,15 @@ _public_ ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags)
 _public_ ssize_t __wrap___sendmsg64(int fd, const struct msghdr *message, int flags);
 
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *message, int flags) {
-        const struct sockaddr_in *destination;
+        unsigned port;
 
         assert(message);
 
-        destination = message->msg_name;
-
+        const struct sockaddr *destination = message->msg_name;
         ASSERT_NOT_NULL(destination);
-        ASSERT_EQ(destination->sin_family, AF_INET);
-        ASSERT_EQ(be16toh(destination->sin_port), LLMNR_PORT);
+        ASSERT_OK(sockaddr_port(destination, &port));
+        ASSERT_EQ(destination->sa_family, mdns_family == AF_UNSPEC ? AF_INET : mdns_family);
+        ASSERT_EQ(port, (unsigned) (mdns_family == AF_UNSPEC ? LLMNR_PORT : MDNS_PORT));
         ASSERT_EQ(message->msg_iovlen, (typeof(message->msg_iovlen)) 1);
 
         /* Preserve the datagram bytes, but deliver them only to the local socketpair. */
@@ -68,11 +72,12 @@ static void scope_env_setup(ScopeEnv *env, DnsProtocol protocol) {
         ASSERT_OK(xsocketpair(AF_UNIX, SOCK_DGRAM|SOCK_NONBLOCK, /* protocol= */ 0, env->sockets));
         env->manager.llmnr_ipv4_udp_fd = env->sockets[0];
         env->manager.mdns_ipv4_fd = env->sockets[0];
+        env->manager.mdns_ipv6_fd = env->sockets[0];
         ASSERT_OK(sd_event_new(&env->manager.event));
         env->link = (Link) { .manager = &env->manager, .ifindex = 1 };
 
         /* Not created via dns_scope_new(), as multicast scopes require a link and would join the multicast
-         * groups on real sockets. Only what dns_scope_check_conflicts() needs is set up here. */
+         * groups on real sockets. */
         env->scope = (DnsScope) {
                 .manager = &env->manager,
                 .link = &env->link,
@@ -304,6 +309,181 @@ TEST(dns_scope_check_conflicts_mdns_own_record) {
         ASSERT_TRUE(t->probing);
         ASSERT_TRUE(ordered_hashmap_isempty(env.scope.conflict_queue));
         ASSERT_NULL(env.scope.conflict_event_source);
+}
+
+static DnsTransaction* start_mdns_query(
+                ScopeEnv *env,
+                uint16_t class,
+                uint16_t type,
+                const char *name,
+                uint64_t flags) {
+
+        _cleanup_(dns_resource_key_unrefp) DnsResourceKey *key = NULL;
+        DnsTransaction *t;
+
+        key = dns_resource_key_new(class, type, name);
+        ASSERT_NOT_NULL(key);
+        ASSERT_OK(dns_transaction_new(&t, &env->scope, key, /* bypass= */ NULL, SD_RESOLVED_MDNS|flags));
+
+        /* Schedule the initial jitter. The next call builds and sends the query. */
+        ASSERT_OK_POSITIVE(dns_transaction_go(t));
+        return t;
+}
+
+/* Check the datagrams on the socketpair, including TC and the sections allowed on continuations. */
+static DnsAnswer* send_mdns_query(ScopeEnv *env, DnsTransaction *t, unsigned qd, unsigned an, unsigned ns) {
+        _cleanup_(dns_answer_unrefp) DnsAnswer *records = NULL;
+        unsigned remaining = an;
+
+        mdns_family = env->scope.family;
+        ASSERT_OK_POSITIVE(dns_transaction_go(t));
+        mdns_family = AF_UNSPEC;
+
+        for (bool first = true;; first = false) {
+                _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
+
+                ASSERT_OK(dns_packet_new(&p, DNS_PROTOCOL_MDNS, env->link.mtu, env->link.mtu));
+                ssize_t n = ASSERT_OK_ERRNO(recv(env->sockets[1], DNS_PACKET_DATA(p), p->allocated, MSG_TRUNC));
+                ASSERT_GE(n, (ssize_t) DNS_PACKET_HEADER_SIZE);
+                ASSERT_LE((size_t) n + udp_header_size(env->scope.family), env->link.mtu);
+                p->size = (size_t) n;
+                ASSERT_OK(dns_packet_extract(p));
+                ASSERT_EQ(DNS_PACKET_QR(p), 0);
+                ASSERT_EQ(DNS_PACKET_QDCOUNT(p), first ? qd : 0U);
+                ASSERT_EQ(DNS_PACKET_NSCOUNT(p), first ? ns : 0U);
+                ASSERT_EQ(DNS_PACKET_ARCOUNT(p), 0);
+                if (first)
+                        ASSERT_OK_POSITIVE(dns_question_contains_key(p->question, t->key));
+                else
+                        ASSERT_GT(DNS_PACKET_ANCOUNT(p), 0);
+                ASSERT_LE(DNS_PACKET_ANCOUNT(p), remaining);
+                remaining -= DNS_PACKET_ANCOUNT(p);
+                ASSERT_EQ(DNS_PACKET_TC(p), remaining > 0);
+                ASSERT_OK(dns_answer_extend(&records, p->answer));
+                if (remaining == 0)
+                        break;
+        }
+        assert_no_packet(env);
+        ASSERT_EQ(dns_answer_size(records), an + ns);
+        return TAKE_PTR(records);
+}
+
+static void cache_ptr(ScopeEnv *env, const char *name, const char *target) {
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *rr = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        union in_addr_union owner = { .in.s_addr = htobe32(0xc0000201) };
+
+        rr = dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_PTR, name);
+        ASSERT_NOT_NULL(rr);
+        rr->ptr.name = strdup(target);
+        ASSERT_NOT_NULL(rr->ptr.name);
+        rr->ttl = 3600;
+        ASSERT_OK(dns_answer_add_extend(&answer, rr, 1, DNS_ANSWER_CACHEABLE|DNS_ANSWER_SHARED_OWNER,
+                                        /* rrsig= */ NULL));
+        ASSERT_OK(dns_cache_put(&env->scope.cache, DNS_CACHE_MODE_YES, DNS_PROTOCOL_MDNS, /* key= */ NULL,
+                                DNS_RCODE_SUCCESS, answer, /* full_packet= */ NULL, /* query_flags= */ 0,
+                                DNSSEC_UNSIGNED, /* nsec_ttl= */ UINT32_MAX, AF_INET, &owner,
+                                /* stale_retention_usec= */ 0));
+}
+
+TEST(mdns_known_answers_mtu) {
+        int family;
+
+        FOREACH_ARGUMENT(family, AF_INET, AF_INET6) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                DnsTransaction *t;
+                DnsResourceRecord *rr;
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                env.scope.family = family;
+                env.link.mtu = 1500;
+                for (unsigned i = 0; i < 64; i++) {
+                        char target[64];
+
+                        xsprintf(target, "web-server-%03u._http._tcp.local", i);
+                        cache_ptr(&env, "_http._tcp.local", target);
+                }
+
+                t = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "142.2.168.192.in-addr.arpa",
+                                     family == AF_INET ? 0 : SD_RESOLVED_NO_CACHE);
+                ASSERT_NULL(send_mdns_query(&env, t, 1, /* an= */ 0, /* ns= */ 0));
+                dns_transaction_free(t);
+
+                cache_ptr(&env, "_ipp._tcp.local", "printer._ipp._tcp.local");
+                t = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_HTTP._tcp.local",
+                                     SD_RESOLVED_NO_CACHE|SD_RESOLVED_QUERY_CONTINUOUS);
+                _cleanup_(dns_answer_unrefp) DnsAnswer *answer = send_mdns_query(&env, t, 1, 64, /* ns= */ 0);
+                /* 34 bytes for the question and header, then 29 bytes per compressed PTR. */
+                ASSERT_EQ(DNS_PACKET_ANCOUNT(t->sent), family == AF_INET ? 49 : 48);
+                ASSERT_NOT_NULL(t->sent->more);
+                ASSERT_NULL(t->sent->more->more);
+                DNS_ANSWER_FOREACH(rr, answer)
+                        ASSERT_OK_POSITIVE(dns_resource_key_equal(rr->key, t->key));
+        }
+}
+
+TEST(mdns_known_answers_single) {
+        uint16_t class;
+
+        FOREACH_ARGUMENT(class, DNS_CLASS_ANY, DNS_CLASS_IN) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                const char *name = "_http._tcp.local";
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                env.link.mtu = 1500;
+                cache_ptr(&env, name, "web._http._tcp.local");
+                DnsTransaction *t = start_mdns_query(&env, class, DNS_TYPE_PTR, name,
+                                                     SD_RESOLVED_NO_CACHE|SD_RESOLVED_QUERY_CONTINUOUS);
+                dns_answer_unref(send_mdns_query(&env, t, 1, class == DNS_CLASS_IN, /* ns= */ 0));
+                ASSERT_NULL(t->sent->more);
+        }
+}
+
+TEST(mdns_known_answers_oversized) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        const char *name = "_http._tcp.local";
+
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+        /* Each short PTR fits alone, but not alongside the question. */
+        env.link.mtu = udp_header_size(AF_INET) + 57;
+        cache_ptr(&env, name, "web-server-001._http._tcp.local");
+        cache_ptr(&env, name, "this-instance-is-too-large._http._tcp.local");
+        cache_ptr(&env, name, "web-server-002._http._tcp.local");
+
+        DnsTransaction *t = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, name,
+                                             SD_RESOLVED_NO_CACHE|SD_RESOLVED_QUERY_CONTINUOUS);
+        dns_answer_unref(send_mdns_query(&env, t, 1, 2, /* ns= */ 0));
+        ASSERT_EQ(DNS_PACKET_ANCOUNT(t->sent), 0);
+}
+
+TEST(mdns_known_answers_coalesced) {
+        bool fits;
+
+        FOREACH_ARGUMENT(fits, false, true) {
+                _cleanup_(scope_env_teardown) ScopeEnv env = {};
+                _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *own = a_rr("host.local", 0xc0000201);
+                uint64_t flags = SD_RESOLVED_NO_CACHE|SD_RESOLVED_QUERY_CONTINUOUS;
+
+                scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+                env.link.mtu = udp_header_size(AF_INET) + (fits ? 80 : 60);
+                ASSERT_OK(dns_zone_put(&env.scope.zone, &env.scope, own, /* probe= */ false));
+                cache_ptr(&env, "_http._tcp.local", "web._http._tcp.local");
+                cache_ptr(&env, "_ipp._tcp.local", "printer._ipp._tcp.local");
+
+                /* The probe and its authority record are considered last. */
+                DnsTransaction *probe = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_ANY, "host.local",
+                                                        SD_RESOLVED_NO_ZONE);
+                DnsTransaction *ipp = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_ipp._tcp.local", flags);
+                DnsTransaction *http = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_http._tcp.local", flags);
+                _cleanup_(dns_answer_unrefp) DnsAnswer *answer = send_mdns_query(&env, http, fits ? 3 : 2, 2, fits);
+                ASSERT_OK_POSITIVE(dns_answer_match_key(answer, http->key, /* ret_flags= */ NULL));
+                ASSERT_OK_POSITIVE(dns_answer_match_key(answer, ipp->key, /* ret_flags= */ NULL));
+                if (!fits) {
+                        answer = dns_answer_unref(answer);
+                        answer = send_mdns_query(&env, probe, 1, /* an= */ 0, 1);
+                }
+                ASSERT_TRUE(dns_answer_contains(answer, own));
+        }
 }
 
 /* A service whose records failed to render, e.g. after a hostname change made its name too long, has none:
