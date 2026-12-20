@@ -336,7 +336,10 @@ testcase_preserve_state() {
     check_freezer_state "$slice" "running"
     check_freezer_state "$unit" "frozen"
     check_cgroup_state "$slice/$unit" 1
+    # As the thaw was canceled, the service must stay frozen after the slice is thawed.
     echo 0 >/sys/fs/cgroup/"$slice"/cgroup.freeze
+    check_freezer_state "$unit" "frozen"
+    check_cgroup_state "$slice/$unit" 1
     echo "[ OK ]"
 
     systemctl thaw "$unit"

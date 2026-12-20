@@ -3255,8 +3255,18 @@ static int unit_check_cgroup_events(Unit *u) {
                 FreezerState kernel = streq(values[1], "0") ? FREEZER_RUNNING : FREEZER_FROZEN;
 
                 if (kernel == freezer_state_objective(u->freezer_state) ||
-                    !unit_cgroup_freezer_in_progress(u, crt))
+                    !unit_cgroup_freezer_in_progress(u, crt)) {
+                        /* A thaw can only be canceled by a frozen ancestor, as the kernel thaws
+                         * synchronously. The unit stays frozen, so restore cgroup.freeze, or else it
+                         * would be thawed along with the ancestor, behind our back. */
+                        if (u->freezer_state == FREEZER_THAWING && kernel == FREEZER_FROZEN) {
+                                r = cg_set_attribute(crt->cgroup_path, "cgroup.freeze", "1");
+                                if (r < 0)
+                                        log_unit_warning_errno(u, r, "Failed to restore cgroup.freeze after canceled thaw, ignoring: %m");
+                        }
+
                         unit_freezer_complete(u, kernel);
+                }
         }
 
         free_many_charp(values, ELEMENTSOF(values));
