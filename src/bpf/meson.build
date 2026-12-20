@@ -332,11 +332,21 @@ endif
 conf.set10('HAVE_LSM_INTEGRITY_TYPE', have_lsm_integrity_type)
 
 conf.set10('ENABLE_SYSCTL_BPF', conf.get('HAVE_VMLINUX_H') == 1 and libbpf.version().version_compare('>= 0.7'))
+conf.set10('ENABLE_COREDUMP_BPF', conf.get('ENABLE_COREDUMP') == 1 and conf.get('BPF_FRAMEWORK') == 1 and
+           conf.get('HAVE_ELFUTILS') == 1 and
+           host_machine.cpu_family() in ['aarch64', 'x86_64'] and cc.sizeof('long') == 8 and
+           libbpf.version().version_compare('>= 0.5') and
+           cc.has_header_symbol('linux/bpf.h', 'BPF_MAP_TYPE_TASK_STORAGE'))
 
 bpf_programs = [
         {
                 'source' : files('bind-iface.bpf.c'),
                 'condition' : 'BPF_FRAMEWORK',
+        },
+        {
+                'source' : files('coredump.bpf.c'),
+                'condition' : 'ENABLE_COREDUMP_BPF',
+                'depend_files' : files('coredump-api.bpf.h'),
         },
         {
                 'source' : files('restrict-fsaccess.bpf.c'),

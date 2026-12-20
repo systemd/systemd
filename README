@@ -41,6 +41,7 @@ REQUIREMENTS:
                      ≥ 4.15 for cgroup-bpf device hook and cpu controller in cgroup v2
                      ≥ 4.17 for cgroup-bpf socket address hooks, /sys/power/resume_offset,
                                 and FRA_PROTOCOL attribute for fib rules
+                     ≥ 4.18 for the bpf_get_stack() helper
                      ≥ 4.20 for PSI (used by systemd-oomd)
                      ≥ 5.1 for SO_BINDTOIFINDEX
                      ≥ 5.2 for cgroup freezer and new mount API
@@ -87,7 +88,7 @@ REQUIREMENTS:
                      ≥ 6.17 for coredump socket pattern ('@@' prefix)
                      ≥ 6.19 for PIDFD_INFO_SUPPORTED_MASK and PIDFD_INFO_COREDUMP_SIGNAL
                      ≥ 7.0 for the .dm-verity keyring provisioned by systemd-keyring-setup
-                     ≥ 7.1 for PIDFD_INFO_COREDUMP_CODE
+                     ≥ 7.1 for PIDFD_INFO_COREDUMP_CODE and the coredump tracepoint
                      ≥ 7.4 for SO_PEERPIDFD_THREAD
 
         ✅ systemd utilizes several new kernel APIs, but will fall back gracefully
