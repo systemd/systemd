@@ -3255,8 +3255,23 @@ static int unit_check_cgroup_events(Unit *u) {
                 FreezerState kernel = streq(values[1], "0") ? FREEZER_RUNNING : FREEZER_FROZEN;
 
                 if (kernel == freezer_state_objective(u->freezer_state) ||
-                    !unit_cgroup_freezer_in_progress(u, crt))
+                    !unit_cgroup_freezer_in_progress(u, crt)) {
+                        /* A thaw can only be canceled by a frozen ancestor, as the kernel thaws
+                         * synchronously. The unit goes back to the state it was in before the thaw. If it
+                         * was frozen by us, restore cgroup.freeze, or else it would be thawed along with
+                         * the ancestor, behind our back. */
+                        if (u->freezer_state == FREEZER_THAWING && kernel == FREEZER_FROZEN &&
+                            u->freezer_thaw_origin >= 0 &&
+                            freezer_state_objective(u->freezer_thaw_origin) == FREEZER_FROZEN) {
+                                r = cg_set_attribute(crt->cgroup_path, "cgroup.freeze", "1");
+                                if (r < 0) {
+                                        log_unit_warning_errno(u, r, "Failed to restore cgroup.freeze after canceled thaw, ignoring: %m");
+                                        u->freezer_thaw_origin = _FREEZER_STATE_INVALID;
+                                }
+                        }
+
                         unit_freezer_complete(u, kernel);
+                }
         }
 
         free_many_charp(values, ELEMENTSOF(values));
@@ -4229,6 +4244,10 @@ int unit_cgroup_freezer_action(Unit *u, FreezerAction action) {
         r = write_string_file(path, one_zero(objective == FREEZER_FROZEN), WRITE_STRING_FILE_DISABLE_BUFFER);
         if (r < 0)
                 return r;
+
+        /* Remember where a thaw started from, to go back there if it is canceled. */
+        if (objective == FREEZER_RUNNING)
+                u->freezer_thaw_origin = u->freezer_state;
 
 finish:
         if (action_in_progress)

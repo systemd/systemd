@@ -117,6 +117,7 @@ Unit* unit_new(Manager *m, size_t size) {
         u->job_running_timeout = USEC_INFINITY;
         u->ref_uid = UID_INVALID;
         u->ref_gid = GID_INVALID;
+        u->freezer_thaw_origin = _FREEZER_STATE_INVALID;
 
         u->failure_action_exit_status = u->success_action_exit_status = -1;
 
@@ -6760,6 +6761,9 @@ void unit_set_freezer_state(Unit *u, FreezerState state) {
         assert(state >= 0);
         assert(state < _FREEZER_STATE_MAX);
 
+        if (state != FREEZER_THAWING)
+                u->freezer_thaw_origin = _FREEZER_STATE_INVALID;
+
         if (u->freezer_state == state)
                 return;
 
@@ -6772,6 +6776,7 @@ void unit_set_freezer_state(Unit *u, FreezerState state) {
 }
 
 void unit_freezer_complete(Unit *u, FreezerState kernel_state) {
+        FreezerState state;
         bool expected;
 
         assert(u);
@@ -6779,7 +6784,15 @@ void unit_freezer_complete(Unit *u, FreezerState kernel_state) {
 
         expected = IN_SET(u->freezer_state, FREEZER_RUNNING, FREEZER_THAWING) == (kernel_state == FREEZER_RUNNING);
 
-        unit_set_freezer_state(u, expected ? freezer_state_finish(u->freezer_state) : kernel_state);
+        if (expected)
+                state = freezer_state_finish(u->freezer_state);
+        else if (u->freezer_state == FREEZER_THAWING && u->freezer_thaw_origin >= 0)
+                /* A canceled thaw: go back to the state the unit was in before. */
+                state = freezer_state_finish(u->freezer_thaw_origin);
+        else
+                state = kernel_state;
+
+        unit_set_freezer_state(u, state);
         log_unit_info(u, "Unit now %s.", u->freezer_state == FREEZER_RUNNING ? "thawed" :
                                          freezer_state_to_string(u->freezer_state));
 
