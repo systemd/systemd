@@ -207,6 +207,10 @@ int manager_serialize(
         bus_track_serialize(m->subscribed, f, "subscribed");
         (void) serialize_strv(f, "subscribed", m->subscribed_as_strv);
 
+        (void) serialize_item(f, "global-syscall-archs", m->applied_syscall_archs);
+        (void) serialize_item(f, "global-syscall-filter", m->applied_syscall_filter);
+        (void) serialize_item(f, "global-syscall-log", m->applied_syscall_log);
+
         /* The held back JobRemoved signals stay around on daemon-reload (in contrast to reexec), hence only
          * pass them along if we'll go away. */
         if (m->objective != MANAGER_RELOAD)
@@ -598,6 +602,54 @@ static void deserialize_restrict_fsaccess(Manager *m, const char *l, FDSet *fds)
         close_and_replace(m->restrict_fsaccess_bss_map_fd, fd);
 }
 
+static int manager_deserialize_early_loop(FILE *f, char **applied_syscall_archs, char **applied_syscall_filter, char **applied_syscall_log) {
+        int r;
+        for (;;) {
+                _cleanup_free_ char *l = NULL;
+                const char *val;
+
+                r = deserialize_read_line(f, &l);
+                if (r < 0)
+                        return r;
+                if (r == 0) /* eof or end marker */
+                        break;
+
+                if ((val = startswith(l, "global-syscall-archs="))) {
+                        r = free_and_strdup(applied_syscall_archs, val);
+                        if (r < 0)
+                                return r;
+                } else if ((val = startswith(l, "global-syscall-filter="))) {
+                        r = free_and_strdup(applied_syscall_filter, val);
+                        if (r < 0)
+                                return r;
+                } else if ((val = startswith(l, "global-syscall-log="))) {
+                        r = free_and_strdup(applied_syscall_log, val);
+                        if (r < 0)
+                                return r;
+                }
+        }
+
+        return 0;
+}
+
+int manager_deserialize_early(FILE *f, char **applied_syscall_archs, char **applied_syscall_filter, char **applied_syscall_log) {
+        off_t offset;
+        int r;
+
+        assert(f);
+
+        offset = ftello(f);
+        if (offset < 0)
+                return log_error_errno(errno, "Failed to determine early serialization offset: %m");
+
+        r = manager_deserialize_early_loop(f, applied_syscall_archs, applied_syscall_filter, applied_syscall_log);
+
+        if (fseeko(f, offset, SEEK_SET) < 0)
+                return log_error_errno(errno, "Failed to reset early serialization offset: %m");
+
+        return r;
+}
+
 int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
         int r;
 
@@ -929,7 +981,9 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                                 ManagerTimestamp target = map_timestamp_serialization(m->previous_objective, q);
                                 if (target >= 0)
                                         (void) deserialize_dual_timestamp(val, m->timestamps + target);
-                        } else if (!STARTSWITH_SET(l, "kdbus-fd=", "honor-device-enumeration=", "ready-sent=", "cgroups-agent-fd=")) /* ignore deprecated values */
+                        } else if (!STARTSWITH_SET(l, "kdbus-fd=", "honor-device-enumeration=", "ready-sent=", "cgroups-agent-fd=",
+                                                   "global-syscall-archs=", "global-syscall-filter=", "global-syscall-log="))
+                                /* ignore early-parsed and deprecated values */
                                 log_notice("Unknown serialization item '%s', ignoring.", l);
                 }
         }
