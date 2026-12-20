@@ -2111,10 +2111,10 @@ static int mdns_make_dummy_packet(
 
                         r = dns_packet_append_zone(p, t, dns_transaction_key(other), /* nscount= */ NULL);
                         /* Leave the other transaction scheduled if its question and probe records
-                         * would push the first packet over the link MTU. */
+                         * would push the first packet over the link MTU. Later questions may still fit. */
                         if (r == -EMSGSIZE || (r >= 0 && p->size > max_size)) {
                                 dns_packet_truncate(p, saved_packet_size);
-                                break;
+                                continue;
                         }
                         if (r < 0)
                                 return r;

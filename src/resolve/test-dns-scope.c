@@ -470,15 +470,23 @@ TEST(mdns_known_answers_coalesced) {
                 cache_ptr(&env, "_http._tcp.local", "web._http._tcp.local");
                 cache_ptr(&env, "_ipp._tcp.local", "printer._ipp._tcp.local");
 
-                /* The probe and its authority record are considered last. */
+                /* Transactions are prepended. Try the probe before IPP so that even when the probe
+                 * does not fit, the smaller IPP question should still be included. */
+                DnsTransaction *ipp = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_ipp._tcp.local", flags);
                 DnsTransaction *probe = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_ANY, "host.local",
                                                         SD_RESOLVED_NO_ZONE);
-                DnsTransaction *ipp = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_ipp._tcp.local", flags);
                 DnsTransaction *http = start_mdns_query(&env, DNS_CLASS_IN, DNS_TYPE_PTR, "_http._tcp.local", flags);
                 _cleanup_(dns_answer_unrefp) DnsAnswer *answer = send_mdns_query(&env, http, fits ? 3 : 2, 2, fits);
                 ASSERT_OK_POSITIVE(dns_answer_match_key(answer, http->key, /* ret_flags= */ NULL));
                 ASSERT_OK_POSITIVE(dns_answer_match_key(answer, ipp->key, /* ret_flags= */ NULL));
-                if (!fits) {
+                if (fits) {
+                        /* The authority record only needs space in the first packet. */
+                        ASSERT_NOT_NULL(http->sent->more);
+                        ASSERT_NULL(http->sent->more->more);
+                } else {
+                        ASSERT_EQ(probe->state, DNS_TRANSACTION_PENDING);
+                        ASSERT_EQ(probe->n_attempts, 0U);
+                        ASSERT_NOT_NULL(probe->timeout_event_source);
                         answer = dns_answer_unref(answer);
                         answer = send_mdns_query(&env, probe, 1, /* an= */ 0, 1);
                 }
