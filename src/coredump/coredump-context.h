@@ -70,6 +70,7 @@ struct CoredumpContext {
         bool forwarded;
         int input_fd;
         int mount_tree_fd;
+        CoredumpBPFSample *bpf_sample;
         struct iovec_wrapper iovw;
         int credentials_safe; /* tristate, determined locally by coredump_context_check_credentials() */
 };

@@ -17,6 +17,7 @@
 #include "hostname-util.h"
 #include "iovec-wrapper.h"
 #include "log.h"
+#include "memory-util.h"
 #include "memstream-util.h"
 #include "namespace-util.h"
 #include "parse-util.h"
@@ -63,6 +64,7 @@ void coredump_context_done(CoredumpContext *context) {
         free(context->unit);
         free(context->auxv);
         free(context->thread_name);
+        erase_and_free(context->bpf_sample);
         safe_close(context->mount_tree_fd);
         iovw_done_free(&context->iovw);
         safe_close(context->input_fd);

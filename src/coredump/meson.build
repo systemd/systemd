@@ -7,6 +7,7 @@ endif
 systemd_coredump_sources = files(
         'coredump.c',
         'coredump-backtrace.c',
+        'coredump-bpf.c',
         'coredump-config.c',
         'coredump-context.c',
         'coredump-kernel-helper.c',
@@ -52,7 +53,9 @@ executables += [
                 'dependencies' : [
                         common_dependencies,
                         libacl_cflags,
+                        libbpf_cflags,
                 ],
+                'bpf_programs' : ['coredump'],
         },
         executable_template + {
                 'name' : 'coredumpctl',
