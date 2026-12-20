@@ -22,6 +22,19 @@ static const char* const coredump_storage_table[_COREDUMP_STORAGE_MAX] = {
 DEFINE_PRIVATE_STRING_TABLE_LOOKUP(coredump_storage, CoredumpStorage);
 DEFINE_CONFIG_PARSE_ENUM(config_parse_coredump_storage, coredump_storage, CoredumpStorage);
 
+static const char* const backtrace_mode_table[_COREDUMP_BACKTRACE_MAX] = {
+        [COREDUMP_BACKTRACE_CORE]      = "core",
+        [COREDUMP_BACKTRACE_BPF_FIRST] = "bpf-first",
+        [COREDUMP_BACKTRACE_BPF_ONLY]  = "bpf-only",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP(backtrace_mode, CoredumpBacktraceMode);
+DEFINE_CONFIG_PARSE_ENUM_WITH_DEFAULT(
+                config_parse_backtrace_mode,
+                backtrace_mode,
+                CoredumpBacktraceMode,
+                COREDUMP_BACKTRACE_CORE);
+
 int coredump_parse_config(CoredumpConfig *config) {
         int r;
 
@@ -52,6 +65,7 @@ int coredump_parse_config(CoredumpConfig *config) {
         }
 
         log_debug("Selected storage '%s'.", coredump_storage_to_string(config->storage));
+        log_debug("Selected backtrace mode '%s'.", backtrace_mode_to_string(config->backtrace_mode));
         log_debug("Selected compression %s.", yes_no(config->compress));
 
         return 0;

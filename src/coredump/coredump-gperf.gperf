@@ -19,6 +19,7 @@ struct ConfigPerfItem;
 %includes
 %%
 Coredump.Storage,         config_parse_coredump_storage,    0,                      offsetof(CoredumpConfig, storage)
+Coredump.BacktraceMode,   config_parse_backtrace_mode,      0,                      offsetof(CoredumpConfig, backtrace_mode)
 Coredump.Compress,        config_parse_bool,                0,                      offsetof(CoredumpConfig, compress)
 Coredump.ProcessSizeMax,  config_parse_iec_uint64,          0,                      offsetof(CoredumpConfig, process_size_max)
 Coredump.ExternalSizeMax, config_parse_iec_uint64_infinity, 0,                      offsetof(CoredumpConfig, external_size_max)

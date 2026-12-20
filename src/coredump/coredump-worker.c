@@ -1,25 +1,36 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <linux/coredump.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "sd-event.h"
 
+#include "coredump-bpf.h"
+#include "coredump-config.h"
 #include "coredump-context.h"
 #include "coredump-send.h"
 #include "coredump-submit.h"
 #include "coredump-worker.h"
 #include "errno-util.h"
+#include "event-util.h"
 #include "fd-util.h"
 #include "format-util.h"
 #include "log.h"
+#include "memory-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "signal-util.h"
 #include "socket-util.h"
+#include "time-util.h"
 
 #define COREDUMP_REQ_SIZE_MAX 4096u
+#define COREDUMP_BPF_TIMEOUT_USEC (2 * USEC_PER_SEC)
 
 typedef enum CoredumpHandshakeState {
         COREDUMP_HANDSHAKE_WAITING_REQUEST,
+        COREDUMP_HANDSHAKE_WAITING_REPORT,
         COREDUMP_HANDSHAKE_SENDING_ACK,
         COREDUMP_HANDSHAKE_WAITING_MARKER,
         COREDUMP_HANDSHAKE_DONE,
@@ -28,9 +39,130 @@ typedef enum CoredumpHandshakeState {
 } CoredumpHandshakeState;
 
 typedef struct HandshakeContext {
+        const CoredumpConfig *config;
+        CoredumpContext *context;
+        int bpf_map_fd;
+        sd_event_source *socket;
+        PidRef helper;
+        usec_t deadline;
         CoredumpHandshakeState state;
-        struct coredump_req req;
+        struct coredump_ack ack;
 } HandshakeContext;
+
+static void handshake_context_done(HandshakeContext *hc) {
+        assert(hc);
+
+        if (pidref_is_set(&hc->helper)) {
+                /* The handshake may have been cancelled before we could send an ACK. Otherwise the
+                 * helper was already signalled. Reap it if possible without delaying core processing. */
+                if (hc->state == COREDUMP_HANDSHAKE_WAITING_REPORT)
+                        (void) pidref_kill(&hc->helper, SIGKILL);
+                (void) waitpid(hc->helper.pid, NULL, WNOHANG);
+                pidref_done(&hc->helper);
+        }
+        sd_event_source_unref(hc->socket);
+        safe_close(hc->bpf_map_fd);
+}
+
+static int handshake_prepare_ack(HandshakeContext *hc, bool reported) {
+        int r;
+
+        assert(hc);
+        assert(IN_SET(hc->state, COREDUMP_HANDSHAKE_WAITING_REQUEST, COREDUMP_HANDSHAKE_WAITING_REPORT));
+
+        /* Commit to a single reply before arming EPOLLOUT. In bpf-only the captured snapshot itself
+         * counts as a dump, even when the journal didn't accept the report. */
+        if (hc->config->backtrace_mode == COREDUMP_BACKTRACE_BPF_ONLY)
+                hc->ack.mask = hc->context->bpf_sample ? COREDUMP_USERSPACE : COREDUMP_REJECT;
+        else
+                hc->ack.mask = reported ? COREDUMP_USERSPACE : COREDUMP_KERNEL | COREDUMP_WAIT;
+
+        hc->state = COREDUMP_HANDSHAKE_SENDING_ACK;
+        r = sd_event_source_set_io_events(hc->socket, EPOLLOUT);
+        if (r < 0)
+                return sd_event_exit(sd_event_source_get_event(hc->socket), r);
+
+        return 0;
+}
+
+static int on_report_timeout(sd_event_source *s, uint64_t usec, void *userdata) {
+        HandshakeContext *hc = ASSERT_PTR(userdata);
+
+        if (hc->state != COREDUMP_HANDSHAKE_WAITING_REPORT)
+                return 0;
+
+        /* The helper may be stuck in filesystem IO. Do not wait for it to exit before replying. */
+        (void) pidref_kill(&hc->helper, SIGKILL);
+        return handshake_prepare_ack(hc, /* reported= */ false);
+}
+
+static int on_report_exit(sd_event_source *s, const siginfo_t *si, void *userdata) {
+        HandshakeContext *hc = ASSERT_PTR(userdata);
+
+        assert(si);
+
+        pidref_done(&hc->helper);
+        if (hc->state != COREDUMP_HANDSHAKE_WAITING_REPORT)
+                return 0;
+
+        /* The timer and the child can become ready together. Check the clock again, independently
+         * of which callback the event loop dispatched first. */
+        return handshake_prepare_ack(hc, si->si_code == CLD_EXITED && si->si_status == EXIT_SUCCESS &&
+                                         now(CLOCK_MONOTONIC) < hc->deadline);
+}
+
+static int start_report(HandshakeContext *hc) {
+        int r;
+
+        assert(hc);
+        assert(hc->bpf_map_fd < 0);
+
+        sd_event *event = sd_event_source_get_event(hc->socket);
+        CoredumpContext *context = hc->context;
+
+        r = sd_event_add_time(event, /* ret= */ NULL, CLOCK_MONOTONIC, hc->deadline, /* accuracy= */ 1,
+                              on_report_timeout, hc);
+        if (r < 0)
+                return r;
+
+        r = sd_event_source_set_io_events(hc->socket, /* events= */ 0);
+        if (r < 0)
+                return r;
+
+        r = pidref_safe_fork_full(
+                        "(sd-bpf-report)",
+                        /* stdio_fds= */ NULL,
+                        (int[]) { context->pidref.fd, context->tidref.fd }, context->tidref.fd >= 0 ? 2 : 1,
+                        FORK_DEATHSIG_SIGKILL|FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG,
+                        &hc->helper);
+        if (r < 0)
+                return r;
+        if (r == 0) {
+                /* Only the worker may answer the kernel. Do potentially blocking work, including
+                 * routing and privilege changes, on a private copy of the crash metadata. */
+                context->input_fd = -EBADF;
+                CoredumpConfig config = *hc->config;
+                if (context->bpf_sample && coredump_should_forward(context, /* ret_leader= */ NULL) != 0) {
+                        if (config.backtrace_mode == COREDUMP_BACKTRACE_BPF_FIRST)
+                                _exit(EXIT_FAILURE); /* Must forward, or could not determine the destination. */
+
+                        /* Never use CoredumpReceive=yes to access files in the container. */
+                        config.enter_namespace = false;
+                }
+
+                r = coredump_submit_bpf(&config, context);
+                _exit(r < 0 ? EXIT_FAILURE : EXIT_SUCCESS);
+        }
+
+        r = event_add_child_pidref(event, /* ret= */ NULL, &hc->helper, WEXITED, on_report_exit, hc);
+        if (r < 0) {
+                (void) pidref_kill(&hc->helper, SIGKILL);
+                return r;
+        }
+
+        hc->state = COREDUMP_HANDSHAKE_WAITING_REPORT;
+        return 0;
+}
 
 static int handshake_process_request(HandshakeContext *hc, sd_event_source *s, int fd, uint32_t revents) {
         int r;
@@ -90,15 +222,27 @@ static int handshake_process_request(HandshakeContext *hc, sd_event_source *s, i
                                        "Received coredump request with insufficient flags (%"PRIx64").",
                                        (uint64_t) req.req.mask);
 
-        hc->req = req.req;
+        hc->ack.size = MIN(sizeof(hc->ack), req.req.size_ack);
 
-        log_debug("Received coredump request, sending coredump ack.");
-        hc->state = COREDUMP_HANDSHAKE_SENDING_ACK;
+        CoredumpBacktraceMode mode = hc->config->backtrace_mode;
+        if (mode == COREDUMP_BACKTRACE_CORE ||
+            (mode == COREDUMP_BACKTRACE_BPF_FIRST && coredump_context_is_journald(hc->context)))
+                return handshake_prepare_ack(hc, /* reported= */ false);
 
-        r = sd_event_source_set_io_events(s, EPOLLOUT);
+        hc->deadline = usec_add(now(CLOCK_MONOTONIC), COREDUMP_BPF_TIMEOUT_USEC);
+
+        /* Honor RLIMIT_CORE just as save_external_coredump() does, even for a saved PC alone. */
+        if (hc->context->rlimit >= page_size())
+                hc->context->bpf_sample = coredump_bpf_take_sample(hc->bpf_map_fd, hc->context);
+        hc->bpf_map_fd = safe_close(hc->bpf_map_fd);
+
+        if ((mode == COREDUMP_BACKTRACE_BPF_FIRST && !hc->context->bpf_sample) ||
+            now(CLOCK_MONOTONIC) >= hc->deadline)
+                return handshake_prepare_ack(hc, /* reported= */ false);
+
+        r = start_report(hc);
         if (r < 0)
-                return log_debug_errno(r, "Failed to set IO events: %m");
-
+                return handshake_prepare_ack(hc, /* reported= */ false);
         return 0;
 }
 
@@ -111,22 +255,16 @@ static int handshake_send_ack(HandshakeContext *hc, sd_event_source *s, int fd, 
         assert(fd >= 0);
         assert(FLAGS_SET(revents, EPOLLOUT));
 
-        struct coredump_ack ack = {
-                /* send the full coredump_ack structure if we can, but never more than what the kernel actually supports */
-                .size = MIN(sizeof(struct coredump_ack), hc->req.size_ack),
-                .mask = COREDUMP_KERNEL | COREDUMP_WAIT,
-        };
-
-        ssize_t n = send(fd, &ack, ack.size, MSG_NOSIGNAL);
+        ssize_t n = send(fd, &hc->ack, hc->ack.size, MSG_NOSIGNAL);
         if (n < 0) {
                 if (ERRNO_IS_TRANSIENT(errno))
                         return 0;
                 return log_debug_errno(errno, "Failed to send coredump ack: %m");
         }
-        if ((size_t) n != ack.size)
+        if ((size_t) n != hc->ack.size)
                 return log_debug_errno(SYNTHETIC_ERRNO(ESTALE),
                                        "Sent size does not match with the size of coredump ack (%zi != %"PRIu32").",
-                                       n, ack.size);
+                                       n, hc->ack.size);
 
         log_debug("Sent coredump ack, waiting for marker.");
         hc->state = COREDUMP_HANDSHAKE_WAITING_MARKER;
@@ -157,7 +295,7 @@ static int handshake_process_marker(HandshakeContext *hc, sd_event_source *s, in
 
         switch (mark) {
         case COREDUMP_MARK_REQACK:
-                log_debug("Sent coredump ack message is accepted, reading coredump data.");
+                log_debug("Coredump ack accepted (mask=%"PRIx64").", (uint64_t) hc->ack.mask);
                 hc->state = COREDUMP_HANDSHAKE_DONE;
                 return 1;
         case COREDUMP_MARK_MINSIZE:
@@ -185,7 +323,9 @@ static int on_handshake_io(sd_event_source *s, int fd, uint32_t revents, void *u
         assert(s);
         assert(fd >= 0);
 
-        if (revents & (EPOLLHUP|EPOLLERR)) {
+        /* After USERSPACE and REJECT the kernel can close immediately after queuing the marker. */
+        if ((revents & (EPOLLHUP|EPOLLERR)) &&
+            !(hc->state == COREDUMP_HANDSHAKE_WAITING_MARKER && (revents & EPOLLIN))) {
                 log_debug("Received EPOLLHUP and/or EPOLLERR.");
                 return sd_event_exit(sd_event_source_get_event(s), -EIO);
         }
@@ -209,19 +349,26 @@ static int on_handshake_io(sd_event_source *s, int fd, uint32_t revents, void *u
         return 0;
 }
 
-static int coredump_handshake(CoredumpContext *context) {
+int coredump_handshake(const CoredumpConfig *config, CoredumpContext *context, int bpf_map_fd) {
         int r;
 
+        assert(config);
         assert(context);
         assert(context->input_fd >= 0);
 
         _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_(handshake_context_done) HandshakeContext hc = {
+                .config = config,
+                .context = context,
+                .bpf_map_fd = TAKE_FD(bpf_map_fd),
+                .helper = PIDREF_NULL,
+        };
+
         r = sd_event_new(&e);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate sd-event object: %m");
 
-        HandshakeContext hc = {};
-        r = sd_event_add_io(e, /* ret= */ NULL, context->input_fd, EPOLLIN, on_handshake_io, &hc);
+        r = sd_event_add_io(e, &hc.socket, context->input_fd, EPOLLIN, on_handshake_io, &hc);
         if (r < 0)
                 return log_error_errno(r, "Failed to add IO event source for kernel coredump socket: %m");
 
@@ -238,16 +385,17 @@ static int coredump_handshake(CoredumpContext *context) {
         if (hc.state != COREDUMP_HANDSHAKE_DONE) /* Maybe received SIGTERM/SIGINT. */
                 return log_error_errno(SYNTHETIC_ERRNO(EIO), "Processing coredump request is cancelled.");
 
-        return 0;
+        return hc.ack.mask;
 }
 
-int coredump_worker(const CoredumpConfig *config, int coredump_fd, usec_t timestamp) {
+int coredump_worker(const CoredumpConfig *config, int coredump_fd, int bpf_map_fd, usec_t timestamp) {
+        _cleanup_close_ int map_fd = TAKE_FD(bpf_map_fd);
         int r;
 
         assert(config);
         assert(coredump_fd >= 0);
 
-        /* This invalidates the input file descriptor even on failure. */
+        /* This invalidates both input file descriptors even on failure. */
 
         LogTarget saved_target = _LOG_TARGET_INVALID;
         if (!log_on_console()) {
@@ -276,9 +424,11 @@ int coredump_worker(const CoredumpConfig *config, int coredump_fd, usec_t timest
                  context.pidref.pid, context.comm, context.uid, context.signo,
                  signal_to_string(context.signo));
 
-        r = coredump_handshake(&context);
+        r = coredump_handshake(config, &context, TAKE_FD(map_fd));
         if (r < 0)
                 return r;
+        if (!FLAGS_SET(r, COREDUMP_KERNEL))
+                return 0;
 
         (void) fd_nonblock(context.input_fd, /* nonblock= */ false);
 
