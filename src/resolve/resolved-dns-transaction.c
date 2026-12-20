@@ -26,6 +26,7 @@
 #include "resolved-link.h"
 #include "resolved-llmnr.h"
 #include "resolved-manager.h"
+#include "resolved-mdns.h"
 #include "resolved-socket-graveyard.h"
 #include "resolved-timeouts.h"
 #include "set.h"
@@ -2042,7 +2043,12 @@ static int dns_packet_append_zone(DnsPacket *p, DnsTransaction *t, DnsResourceKe
         return dns_packet_append_answer(p, answer, nscount);
 }
 
-static int mdns_make_dummy_packet(DnsTransaction *t, DnsPacket **ret_packet, Set **ret_keys) {
+static int mdns_make_dummy_packet(
+                DnsTransaction *t,
+                size_t max_size,
+                DnsPacket **ret_packet,
+                Set **ret_keys) {
+
         _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL;
         _cleanup_set_free_ Set *keys = NULL;
         bool add_known_answers = false;
@@ -2104,7 +2110,9 @@ static int mdns_make_dummy_packet(DnsTransaction *t, DnsPacket **ret_packet, Set
                                 return r;
 
                         r = dns_packet_append_zone(p, t, dns_transaction_key(other), /* nscount= */ NULL);
-                        if (r == -EMSGSIZE) {
+                        /* Leave the other transaction scheduled if its question and probe records
+                         * would push the first packet over the link MTU. */
+                        if (r == -EMSGSIZE || (r >= 0 && p->size > max_size)) {
                                 dns_packet_truncate(p, saved_packet_size);
                                 break;
                         }
@@ -2139,13 +2147,6 @@ static int mdns_make_dummy_packet(DnsTransaction *t, DnsPacket **ret_packet, Set
 
         DNS_PACKET_HEADER(p)->qdcount = htobe16(qdcount);
 
-        /* Append known answers section if we're asking for any shared record */
-        if (add_known_answers) {
-                r = dns_cache_export_shared_to_packet(&t->scope->cache, p, ts, /* max_rr= */ 0);
-                if (r < 0)
-                        return r;
-        }
-
         *ret_packet = TAKE_PTR(p);
         *ret_keys = TAKE_PTR(keys);
         return add_known_answers;
@@ -2154,6 +2155,7 @@ static int mdns_make_dummy_packet(DnsTransaction *t, DnsPacket **ret_packet, Set
 static int dns_transaction_make_packet_mdns(DnsTransaction *t) {
         _cleanup_(dns_packet_unrefp) DnsPacket *p = NULL, *dummy = NULL;
         _cleanup_set_free_ Set *keys = NULL;
+        size_t max_size, fragmented_max;
         bool add_known_answers;
         DnsResourceKey *k;
         unsigned c;
@@ -2165,9 +2167,11 @@ static int dns_transaction_make_packet_mdns(DnsTransaction *t) {
         /* Discard any previously prepared packet, so we can start over and coalesce again */
         t->sent = dns_packet_unref(t->sent);
 
-        /* First, create a dummy packet to calculate the number of known answers to be appended in the first packet. */
+        mdns_announcement_max_sizes(t->scope->family, t->scope->link->mtu, &max_size, &fragmented_max);
+
+        /* First, create a dummy packet to measure the questions and authority records together. */
         for (;;) {
-                r = mdns_make_dummy_packet(t, &dummy, &keys);
+                r = mdns_make_dummy_packet(t, max_size, &dummy, &keys);
                 if (r == -EAGAIN)
                         continue;
                 if (r < 0)
@@ -2198,7 +2202,9 @@ static int dns_transaction_make_packet_mdns(DnsTransaction *t) {
 
                 assert_se(sd_event_now(t->scope->manager->event, CLOCK_BOOTTIME, &ts) >= 0);
 
-                r = dns_cache_export_shared_to_packet(&t->scope->cache, p, ts, be16toh(DNS_PACKET_HEADER(dummy)->ancount));
+                /* Reserve room for the authority section in the first packet only. */
+                r = dns_cache_export_shared_to_packet(&t->scope->cache, p, keys, ts,
+                                                      LESS_BY(dummy->size, p->size), max_size);
                 if (r < 0)
                         return r;
         }
