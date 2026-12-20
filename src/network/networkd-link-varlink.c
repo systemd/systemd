@@ -10,6 +10,7 @@
 #include "json-util.h"
 #include "networkd-dhcp4.h"
 #include "networkd-dhcp6.h"
+#include "networkd-dns.h"
 #include "networkd-json.h"
 #include "networkd-link.h"
 #include "networkd-link-varlink.h"
@@ -426,7 +427,7 @@ int vl_method_link_set_dnssec_negative_trust_anchors(sd_varlink *vlink, sd_json_
                 return log_oom();
 
         STRV_FOREACH(a, c->negative_trust_anchors) {
-                r = set_put_strdup_full(&ns, &dns_name_hash_ops_free, *a);
+                r = dnssec_negative_trust_anchor_add(&ns, *a);
                 if (r < 0)
                         return r;
         }
