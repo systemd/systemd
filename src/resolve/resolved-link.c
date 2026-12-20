@@ -1256,6 +1256,18 @@ static bool link_needs_save(Link *l) {
         return false;
 }
 
+static void link_save_dns_name(FILE *f, const char *name) {
+        assert(f);
+        assert(name);
+
+        /* Protect DNS label escapes from parse_env_file(). Keep them intact when splitting the list, too. */
+        for (const char *p = name; *p; p++) {
+                if (*p == '\\')
+                        fputc('\\', f);
+                fputc(*p, f);
+        }
+}
+
 int link_save_user(Link *l) {
         _cleanup_(unlink_and_freep) char *temp_path = NULL;
         _cleanup_fclose_ FILE *f = NULL;
@@ -1329,7 +1341,7 @@ int link_save_user(Link *l) {
                         if (domain->route_only)
                                 fputc('~', f);
 
-                        fputs(DNS_SEARCH_DOMAIN_NAME(domain), f);
+                        link_save_dns_name(f, DNS_SEARCH_DOMAIN_NAME(domain));
                 }
                 fputc('\n', f);
         }
@@ -1344,7 +1356,7 @@ int link_save_user(Link *l) {
                         if (space)
                                 fputc(' ', f);
 
-                        fputs(nta, f);
+                        link_save_dns_name(f, nta);
                         space = true;
                 }
                 fputc('\n', f);
@@ -1451,7 +1463,7 @@ int link_load_user(Link *l) {
                 const char *n;
                 bool is_route;
 
-                r = extract_first_word(&p, &word, /* separators= */ NULL, /* flags= */ 0);
+                r = extract_first_word(&p, &word, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
                 if (r < 0)
                         goto fail;
                 if (r == 0)
@@ -1476,7 +1488,7 @@ int link_load_user(Link *l) {
                         goto fail;
                 }
 
-                r = set_put_strsplit(ns, ntas, /* separators= */ NULL, /* flags= */ 0);
+                r = set_put_strsplit(ns, ntas, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
                 if (r < 0)
                         goto fail;
 
