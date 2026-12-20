@@ -5436,6 +5436,14 @@ static int service_dispatch_watchdog(sd_event_source *source, usec_t usec, void 
 
         watchdog_usec = service_get_watchdog_usec(s);
 
+        /* A frozen service can't send keep-alive pings. The watchdog is reset once it is thawed. This may
+         * happen if the watchdog was reset when a thaw was started, and the thaw was then canceled. */
+        if (freezer_state_objective(UNIT(s)->freezer_state) != FREEZER_RUNNING) {
+                log_unit_debug(UNIT(s), "Service is currently %s, ignoring watchdog timeout.",
+                               freezer_state_to_string(UNIT(s)->freezer_state));
+                return 0;
+        }
+
         if (UNIT(s)->manager->service_watchdogs) {
                 log_unit_error(UNIT(s), "Watchdog timeout (limit %s)!",
                                FORMAT_TIMESPAN(watchdog_usec, 1));
