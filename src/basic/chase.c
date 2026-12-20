@@ -42,6 +42,8 @@
          CHASE_PROHIBIT_SYMLINKS |                      \
          CHASE_PARENT |                                 \
          CHASE_MKDIR_0755 |                             \
+         CHASE_MKDIR_0700 |                             \
+         CHASE_MKDIR_LABEL |                            \
          CHASE_MAX_MODE |                               \
          CHASE_NO_SYNC |                                \
          CHASE_MUST_BE_REGULAR_FS)
@@ -54,6 +56,19 @@
 
 /* How many fds to the directories we came from to keep at most, see ChaseLevel */
 #define CHASE_LEVEL_FDS_MAX 64U
+
+static mode_t chase_mkdir_flags_to_mode(ChaseFlags flags) {
+        /* Returns the access mode to create missing directories with, or 0 if we shall not create any */
+
+        assert(!FLAGS_SET(flags, CHASE_MKDIR_0755|CHASE_MKDIR_0700));
+
+        if (FLAGS_SET(flags, CHASE_MKDIR_0755))
+                return 0755;
+        if (FLAGS_SET(flags, CHASE_MKDIR_0700))
+                return 0700;
+
+        return 0;
+}
 
 static int chase_statx(int fd, ChaseFlags chase_flags, struct statx *ret) {
         int statx_flags = 0;
@@ -244,7 +259,7 @@ static int chase_openat2(int root_fd, int dir_fd, const char *path, ChaseFlags c
         return TAKE_FD(fd);
 }
 
-int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, int open_flags, XOpenFlags xopen_flags) {
+int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, int open_flags, XOpenFlags xopen_flags, LabelContext *label_context) {
         /* An empty name reopens the directory, which open(2) refuses to create */
         if (isempty(path) && FLAGS_SET(open_flags, O_CREAT))
                 return -EISDIR;
@@ -263,7 +278,21 @@ int chase_xopenat(int dir_fd, const char *path, ChaseFlags chase_flags, int open
         if (FLAGS_SET(chase_flags, CHASE_TRIGGER_AUTOFS) && FLAGS_SET(open_flags, O_PATH))
                 xopen_flags |= XO_TRIGGER_AUTOMOUNT;
 
-        return xopenat_full(dir_fd, path, open_flags, xopen_flags, MODE_INVALID);
+        /* If we are asked to create the final directory, use the same access mode and labelling as for
+         * the intermediary ones created by CHASE_MKDIR_0755/CHASE_MKDIR_0700. Regular files are not
+         * affected. */
+        mode_t mode = MODE_INVALID;
+        if (FLAGS_SET(open_flags, O_CREAT|O_DIRECTORY)) {
+                mode_t m = chase_mkdir_flags_to_mode(chase_flags);
+                if (m != 0) {
+                        mode = m;
+
+                        if (FLAGS_SET(chase_flags, CHASE_MKDIR_LABEL))
+                                xopen_flags |= XO_LABEL;
+                }
+        }
+
+        return xopenat_full_label(dir_fd, path, open_flags, xopen_flags, mode, label_context);
 }
 
 static bool uid_unsafe_transition(uid_t a, uid_t b) {
@@ -598,7 +627,15 @@ static int chase_open_dotdot(int fd, ChaseLevel *up, bool boundary, ChaseFlags f
         return TAKE_FD(fd_parent);
 }
 
-int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **ret_path, int *ret_fd) {
+int chaseat_full(
+                int root_fd,
+                int dir_fd,
+                const char *path,
+                ChaseFlags flags,
+                LabelContext *label_context,
+                char **ret_path,
+                int *ret_fd) {
+
         int r;
 
         assert(!FLAGS_SET(flags, CHASE_PREFIX_ROOT));
@@ -742,6 +779,14 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
         if (FLAGS_SET(flags, CHASE_PARENT))
                 flags |= CHASE_MUST_BE_DIRECTORY;
 
+        /* Asking for two different access modes for created directories makes no sense */
+        if (FLAGS_SET(flags, CHASE_MKDIR_0755|CHASE_MKDIR_0700))
+                return -EINVAL;
+
+        /* Labelling only applies to directories we create */
+        if (FLAGS_SET(flags, CHASE_MKDIR_LABEL) && chase_mkdir_flags_to_mode(flags) == 0)
+                return -EINVAL;
+
         /* If multiple flags are set now, fail immediately */
         if (FLAGS_SET(flags, CHASE_MUST_BE_DIRECTORY) + FLAGS_SET(flags, CHASE_MUST_BE_REGULAR) + FLAGS_SET(flags, CHASE_MUST_BE_SOCKET) > 1)
                 return -EBADSLT;
@@ -765,7 +810,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                  * are requested: open the target directly via xopenat_full() which applies any MUST_BE_*
                  * verification and automount triggering for us. */
 
-                r = chase_xopenat(dir_fd, path, flags, O_PATH, /* xopen_flags= */ 0);
+                r = chase_xopenat(dir_fd, path, flags, O_PATH, /* xopen_flags= */ 0, label_context);
                 if (r < 0)
                         return r;
 
@@ -1022,7 +1067,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         if (r != -ENOENT)
                                 return r;
-                        if ((flags & (CHASE_MKDIR_0755|CHASE_PARENT|CHASE_NONEXISTENT)) == 0)
+                        if ((flags & (CHASE_MKDIR_0755|CHASE_MKDIR_0700|CHASE_PARENT|CHASE_NONEXISTENT)) == 0)
                                 return -ENOENT;
 
                         r = chase_frames_rest(&frames, &todo);
@@ -1032,14 +1077,20 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
                         if (!isempty(todo) && !path_is_safe(todo)) /* Refuse parent/mkdir handling if suffix contains ".." or something weird */
                                 return -ENOENT;
 
-                        if (FLAGS_SET(flags, CHASE_MKDIR_0755) && (!last || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
+                        mode_t mkdir_mode = chase_mkdir_flags_to_mode(flags);
+                        if (mkdir_mode != 0 && (!last || !(flags & (CHASE_PARENT|CHASE_NONEXISTENT)))) {
                                 /* Not in the target of a dangling symlink, unless asked to */
                                 if (!FLAGS_SET(flags, CHASE_MKDIR_DANGLING) &&
                                     chase_frames_in_symlink(&frames))
                                         return log_dangling_symlink(fd, first, path, flags);
 
-                                child = xopenat_full(fd, first, O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH,
-                                                     FLAGS_SET(flags, CHASE_MKDIR_0755_LABEL) ? XO_LABEL : 0, 0755);
+                                child = xopenat_full_label(
+                                                fd,
+                                                first,
+                                                O_DIRECTORY|O_CREAT|O_EXCL|O_NOFOLLOW|O_PATH,
+                                                FLAGS_SET(flags, CHASE_MKDIR_LABEL) ? XO_LABEL : 0,
+                                                mkdir_mode,
+                                                label_context);
                                 if (child < 0)
                                         return child;
                         } else if (FLAGS_SET(flags, CHASE_PARENT) && last) {
@@ -1548,7 +1599,7 @@ int chase_and_open(
         if (empty_or_root(root) && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
             !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
-                return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH);
+                return chase_xopenat(AT_FDCWD, path, chase_flags, open_flags, XO_EMPTY_PATH, /* label_context= */ NULL);
 
         /* The type of the last component is checked when opening it. Like open(), O_CREAT|O_EXCL doesn't
          * follow a symlink there, and O_CREAT through a dangling one is refused in the walk itself. */
@@ -1586,7 +1637,7 @@ int chase_and_open(
                 }
         }
 
-        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH, /* label_context= */ NULL);
         if (fd < 0)
                 return fd;
 
@@ -1738,7 +1789,7 @@ int chase_and_unlink(const char *path, const char *root, ChaseFlags chase_flags,
         int r;
 
         assert(path);
-        assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_PARENT|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_DIRECTORY|CHASE_EXTRACT_FILENAME|CHASE_MKDIR_0755)));
+        assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_PARENT|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_DIRECTORY|CHASE_EXTRACT_FILENAME|CHASE_MKDIR_0755|CHASE_MKDIR_0700|CHASE_MKDIR_LABEL)));
 
         fd = chase_and_open(path, root, chase_flags|CHASE_PARENT|CHASE_NOFOLLOW, O_PATH|O_DIRECTORY, &p);
         if (fd < 0)
@@ -1770,12 +1821,13 @@ int chase_and_open_parent(const char *path, const char *root, ChaseFlags chase_f
         return pfd;
 }
 
-int chase_and_openat(
+int chase_and_openat_full(
                 int root_fd,
                 int dir_fd,
                 const char *path,
                 ChaseFlags chase_flags,
                 int open_flags,
+                LabelContext *label_context,
                 char **ret_path) {
 
         _cleanup_close_ int path_fd = -EBADF;
@@ -1798,7 +1850,7 @@ int chase_and_openat(
         if (root_fd == XAT_FDROOT && dir_fd == AT_FDCWD && !ret_path && (chase_flags & CHASE_NO_SHORTCUT_MASK) == 0 &&
             !chase_nofollow_trailing_slash(path, chase_flags))
                 /* Shortcut this call if none of the special features of this call are requested */
-                return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH);
+                return chase_xopenat(dir_fd, path, chase_flags, open_flags, XO_EMPTY_PATH, label_context);
 
         /* Like open(), O_CREAT|O_EXCL doesn't follow a symlink at the end, and O_CREAT through a dangling
          * one is refused in the walk itself */
@@ -1809,7 +1861,7 @@ int chase_and_openat(
                 flags |= CHASE_NOFOLLOW;
         else if (FLAGS_SET(open_flags, O_CREAT) && !FLAGS_SET(chase_flags, CHASE_PARENT))
                 flags |= CHASE_REFUSE_DANGLING;
-        r = chaseat(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), &p, &path_fd);
+        r = chaseat_full(root_fd, dir_fd, path, flags&~(CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_REGULAR_FS), label_context, &p, &path_fd);
         if (r < 0)
                 return r;
 
@@ -1837,7 +1889,7 @@ int chase_and_openat(
                 }
         }
 
-        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH);
+        _cleanup_close_ int fd = chase_xopenat(path_fd, open_name, chase_flags, open_flags|O_NOFOLLOW, XO_EMPTY_PATH, label_context);
         if (fd < 0)
                 return fd;
 
@@ -1990,7 +2042,7 @@ int chase_and_unlinkat(int root_fd, int dir_fd, const char *path, ChaseFlags cha
         int r;
 
         assert(path);
-        assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_PARENT|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_DIRECTORY|CHASE_EXTRACT_FILENAME|CHASE_MKDIR_0755)));
+        assert(!(chase_flags & (CHASE_NONEXISTENT|CHASE_STEP|CHASE_PARENT|CHASE_MUST_BE_SOCKET|CHASE_MUST_BE_REGULAR|CHASE_MUST_BE_DIRECTORY|CHASE_EXTRACT_FILENAME|CHASE_MKDIR_0755|CHASE_MKDIR_0700|CHASE_MKDIR_LABEL)));
 
         fd = chase_and_openat(root_fd, dir_fd, path, chase_flags|CHASE_PARENT|CHASE_NOFOLLOW, O_PATH|O_DIRECTORY, &p);
         if (fd < 0)
