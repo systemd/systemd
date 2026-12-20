@@ -479,9 +479,42 @@ static int link_update_dnssec_mode(Link *l) {
         return 0;
 }
 
+int link_put_dnssec_negative_trust_anchor(Set **ntas, const char *name) {
+        char *normalized;
+        int r;
+
+        assert(ntas);
+        assert(name);
+
+        r = dns_name_normalize(name, /* flags= */ 0, &normalized);
+        if (r < 0)
+                return r;
+
+        return set_ensure_consume(ntas, &dns_name_hash_ops_free, normalized);
+}
+
+int link_set_dnssec_negative_trust_anchors(Link *l, char * const *ntas) {
+        _cleanup_set_free_ Set *ns = NULL;
+        int r;
+
+        assert(l);
+
+        STRV_FOREACH(nta, ntas) {
+                r = link_put_dnssec_negative_trust_anchor(&ns, *nta);
+                if (r == -EINVAL) {
+                        log_link_debug_errno(l, r, "Invalid negative trust anchor '%s', ignoring: %m", *nta);
+                        continue;
+                }
+                if (r < 0)
+                        return r;
+        }
+
+        set_free_and_replace(l->dnssec_negative_trust_anchors, ns);
+        return 0;
+}
+
 static int link_update_dnssec_negative_trust_anchors(Link *l) {
         _cleanup_strv_free_ char **ntas = NULL;
-        _cleanup_set_free_ Set *ns = NULL;
         int r;
 
         assert(l);
@@ -494,12 +527,7 @@ static int link_update_dnssec_negative_trust_anchors(Link *l) {
         if (r < 0)
                 return r;
 
-        r = set_put_strdupv_full(&ns, &dns_name_hash_ops_free, ntas);
-        if (r < 0)
-                return r;
-
-        l->dnssec_negative_trust_anchors = TAKE_PTR(ns);
-        return 0;
+        return link_set_dnssec_negative_trust_anchors(l, ntas);
 }
 
 static int link_update_search_domain_one(Link *l, const char *name, bool route_only) {
@@ -1256,6 +1284,18 @@ static bool link_needs_save(Link *l) {
         return false;
 }
 
+static void link_save_dns_name(FILE *f, const char *name) {
+        assert(f);
+        assert(name);
+
+        /* Protect DNS label escapes from parse_env_file(). Keep them intact when splitting the list, too. */
+        for (const char *p = name; *p; p++) {
+                if (*p == '\\')
+                        fputc('\\', f);
+                fputc(*p, f);
+        }
+}
+
 int link_save_user(Link *l) {
         _cleanup_(unlink_and_freep) char *temp_path = NULL;
         _cleanup_fclose_ FILE *f = NULL;
@@ -1329,7 +1369,7 @@ int link_save_user(Link *l) {
                         if (domain->route_only)
                                 fputc('~', f);
 
-                        fputs(DNS_SEARCH_DOMAIN_NAME(domain), f);
+                        link_save_dns_name(f, DNS_SEARCH_DOMAIN_NAME(domain));
                 }
                 fputc('\n', f);
         }
@@ -1340,11 +1380,10 @@ int link_save_user(Link *l) {
 
                 fputs("NTAS=", f);
                 SET_FOREACH(nta, l->dnssec_negative_trust_anchors) {
-
                         if (space)
                                 fputc(' ', f);
 
-                        fputs(nta, f);
+                        link_save_dns_name(f, nta);
                         space = true;
                 }
                 fputc('\n', f);
@@ -1451,7 +1490,7 @@ int link_load_user(Link *l) {
                 const char *n;
                 bool is_route;
 
-                r = extract_first_word(&p, &word, /* separators= */ NULL, /* flags= */ 0);
+                r = extract_first_word(&p, &word, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
                 if (r < 0)
                         goto fail;
                 if (r == 0)
@@ -1468,19 +1507,15 @@ int link_load_user(Link *l) {
         }
 
         if (ntas) {
-                _cleanup_set_free_ Set *ns = NULL;
+                _cleanup_strv_free_ char **names = NULL;
 
-                ns = set_new(&dns_name_hash_ops_free);
-                if (!ns) {
-                        r = -ENOMEM;
-                        goto fail;
-                }
-
-                r = set_put_strsplit(ns, ntas, /* separators= */ NULL, /* flags= */ 0);
+                r = strv_split_full(&names, ntas, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
                 if (r < 0)
                         goto fail;
 
-                l->dnssec_negative_trust_anchors = TAKE_PTR(ns);
+                r = link_set_dnssec_negative_trust_anchors(l, names);
+                if (r < 0)
+                        goto fail;
         }
 
         return 0;

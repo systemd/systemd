@@ -119,5 +119,7 @@ bool link_negative_trust_anchor_lookup(Link *l, const char *name);
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(Link*, link_free);
 
+int link_put_dnssec_negative_trust_anchor(Set **ntas, const char *name);
+int link_set_dnssec_negative_trust_anchors(Link *l, char * const *ntas);
 int link_set_dns_servers(Link *l, struct in_addr_full **dns, size_t n_dns, ResolveConfigSource source);
 int link_set_search_domains(Link *l, char * const *domains, ResolveConfigSource source);

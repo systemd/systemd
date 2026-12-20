@@ -591,14 +591,10 @@ int bus_link_method_set_dnssec_negative_trust_anchors(sd_bus_message *message, v
                 return sd_bus_error_set(error, SD_BUS_ERROR_LIMITS_EXCEEDED, "Too many negative trust anchors per link");
 
         STRV_FOREACH(i, ntas) {
-                r = dns_name_is_valid(*i);
-                if (r < 0)
-                        return r;
-                if (r == 0)
+                r = link_put_dnssec_negative_trust_anchor(&ns, *i);
+                if (r == -EINVAL)
                         return sd_bus_error_setf(error, SD_BUS_ERROR_INVALID_ARGS,
                                                  "Invalid negative trust anchor domain: %s", *i);
-
-                r = set_put_strdup_full(&ns, &dns_name_hash_ops_free, *i);
                 if (r < 0)
                         return r;
 

@@ -1654,7 +1654,7 @@ static int vl_method_link_set_dnssec_negative_trust_anchors(sd_varlink *link, sd
         _cleanup_set_free_ Set *ns = NULL;
         _cleanup_free_ char *list = NULL;
         STRV_FOREACH(a, c->negative_trust_anchors) {
-                r = set_put_strdup_full(&ns, &dns_name_hash_ops_free, *a);
+                r = link_put_dnssec_negative_trust_anchor(&ns, *a);
                 if (r < 0)
                         return r;
 
