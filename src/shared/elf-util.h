@@ -20,3 +20,31 @@ int parse_elf_object(
                 char **ret,
                 sd_json_variant **ret_package_metadata,
                 sd_json_variant **ret_dlopen_metadata);
+
+#if ENABLE_COREDUMP_BPF
+typedef struct ElfStackMapping {
+        uint64_t start, end;
+        dev_t device;
+        ino_t inode;
+        bool executable;
+} ElfStackMapping;
+
+typedef struct ElfStackSnapshot {
+        pid_t pid;
+        pid_t tid;
+        uint64_t pc;
+        const uint64_t *registers; /* In DWARF register order. */
+        unsigned n_registers;
+        uint64_t stack_address;
+        const uint8_t *stack;
+        size_t stack_size;
+        const uint64_t *frames; /* Frame pointer chain, starting at pc. */
+        size_t n_frames;
+        FILE *maps;
+        const ElfStackMapping *mappings;
+        size_t n_mappings;
+} ElfStackSnapshot;
+
+/* Return the number of recovered frames, including the saved PC. */
+int parse_elf_stack(const char *root, const ElfStackSnapshot *snapshot, char **ret, bool *ret_incomplete);
+#endif
