@@ -2,11 +2,11 @@
 
 #include <fcntl.h>
 #include <linux/bpf.h>
-#include <sys/bpf.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
 #include "bpf-program.h"
+#include "bpf-util.h"
 #include "errno-util.h"
 #include "escape.h"
 #include "extract-word.h"
@@ -14,7 +14,6 @@
 #include "fdset.h"
 #include "fs-util.h"
 #include "log.h"
-#include "memory-util.h"
 #include "parse-util.h"
 #include "path-util.h"
 #include "serialize.h"
@@ -47,30 +46,30 @@ DEFINE_STRING_TABLE_LOOKUP(bpf_cgroup_attach_type, int);
 
 DEFINE_HASH_OPS_WITH_KEY_DESTRUCTOR(bpf_program_hash_ops, void, trivial_hash_func, trivial_compare_func, bpf_program_free);
 
+#if HAVE_LIBBPF
 int bpf_program_supported(void) {
         static int cached = 0;
+        int r;
 
         if (cached != 0)
                 return cached;
 
-        /* This checks whether the bpf() system call works for us and whether the kernel supports attaching
-         * BPF programs to cgroups. */
+        /* This checks whether we can use libbpf, whether the bpf() system call works for us and whether the
+         * kernel supports attaching BPF programs to cgroups. */
 
-        /* Clang and GCC (>=15) do not 0-pad with structured initialization, causing the kernel to reject the
-         * bpf_attr as invalid. See: https://github.com/torvalds/linux/blob/v5.9/kernel/bpf/syscall.c#L65
-         * Hence, we cannot use structured initialization here, and need to clear the structure with zero
-         * explicitly before use. */
-        union bpf_attr attr;
+        r = dlopen_bpf(LOG_DEBUG);
+        if (r < 0)
+                return cached = r;
 
         /* First, check whether we may create BPF objects at all, by creating a trivial map. (This is subject to
          * the same restrictions for unprivileged users as loading BPF_PROG_TYPE_CGROUP_SKB programs.) */
-        zero(attr);
-        attr.map_type = BPF_MAP_TYPE_ARRAY;
-        attr.key_size = sizeof(uint32_t);
-        attr.value_size = sizeof(uint32_t);
-        attr.max_entries = 1;
-
-        _cleanup_close_ int map_fd = bpf(BPF_MAP_CREATE, &attr, sizeof(attr));
+        _cleanup_close_ int map_fd = compat_bpf_map_create(
+                        BPF_MAP_TYPE_ARRAY,
+                        /* map_name= */ NULL,
+                        /* key_size= */ sizeof(uint32_t),
+                        /* value_size= */ sizeof(uint32_t),
+                        /* max_entries= */ 1,
+                        /* opts= */ NULL);
         if (map_fd < 0)
                 return cached = log_debug_errno(errno, "Can't create BPF map, assuming BPF is not supported: %m");
 
@@ -84,14 +83,11 @@ int bpf_program_supported(void) {
          *
          * The check seems also important when we are running with sanitizers. With sanitizers (at least with
          * LLVM v20), the following check and other bpf() calls fails even if the kernel supports BPF. To
-         * avoid unexpected fail when running with sanitizers, let's explicitly check if bpf() syscall works. */
+         * avoid unexpected fail when running with sanitizers, let's explicitly check if bpf() syscall works.
+         *
+         * BPF_CGROUP_INET_EGRESS is supported since kernel v4.10 (0e33661de493db325435d565a4a722120ae4cbf3). */
 
-        zero(attr);
-        attr.attach_type = BPF_CGROUP_INET_EGRESS; /* since kernel v4.10 (0e33661de493db325435d565a4a722120ae4cbf3) */
-        attr.target_fd = -EBADF;
-        attr.attach_bpf_fd = -EBADF;
-
-        if (bpf(BPF_PROG_DETACH, &attr, sizeof(attr)) < 0) {
+        if (sym_bpf_prog_detach2(/* prog_fd= */ -EBADF, /* attachable_fd= */ -EBADF, BPF_CGROUP_INET_EGRESS) < 0) {
                 if (errno == EBADF) /* YAY! */
                         return cached = true;
 
@@ -102,86 +98,38 @@ int bpf_program_supported(void) {
                                         "Wut? Kernel accepted our invalid BPF_PROG_DETACH call? Something is weird, assuming BPF is broken and hence not supported.");
 }
 
-BPFProgram *bpf_program_free(BPFProgram *p) {
-        if (!p)
-                return NULL;
-        /* Unfortunately, the kernel currently doesn't implicitly detach BPF programs from their cgroups when the last
-         * fd to the BPF program is closed. This has nasty side-effects since this means that abnormally terminated
-         * programs that attached one of their BPF programs to a cgroup will leave this program pinned for good with
-         * zero chance of recovery, until the cgroup is removed. This is particularly problematic if the cgroup in
-         * question is the root cgroup (or any other cgroup belonging to a service that cannot be restarted during
-         * operation, such as dbus), as the memory for the BPF program can only be reclaimed through a reboot. To
-         * counter this, we track closely to which cgroup a program was attached to and will detach it on our own
-         * whenever we close the BPF fd. */
-        (void) bpf_program_cgroup_detach(p);
-
-        safe_close(p->kernel_fd);
-        free(p->attached_path);
-
-        return mfree(p);
-}
-
- /* struct bpf_prog_info info must be initialized since its value is both input and output
-  * for BPF_OBJ_GET_INFO_BY_FD syscall. */
-static int bpf_program_get_info_by_fd(int prog_fd, struct bpf_prog_info *info, uint32_t info_len) {
-        union bpf_attr attr;
-
-        /* Explicitly memset to zero since some compilers may produce non-zero-initialized padding when
-         * structured initialization is used.
-         * Refer to https://github.com/systemd/systemd/issues/18164
-         */
-        zero(attr);
-        attr.info.bpf_fd = prog_fd;
-        attr.info.info_len = info_len;
-        attr.info.info = PTR_TO_UINT64(info);
-
-        return RET_NERRNO(bpf(BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)));
-}
-
-static int bpf_program_load_from_bpf_fs(BPFProgram *p, const char *path) {
-        union bpf_attr attr;
-
-        assert(p);
-        assert(p->kernel_fd < 0);
-
-        zero(attr);
-        attr.pathname = PTR_TO_UINT64(path);
-
-        p->kernel_fd = bpf(BPF_OBJ_GET, &attr, sizeof(attr));
-        if (p->kernel_fd < 0)
-                return -errno;
-
-        return 0;
-}
-
 int bpf_program_new_from_bpffs_path(const char *path, BPFProgram **ret) {
         _cleanup_(bpf_program_freep) BPFProgram *p = NULL;
+        _cleanup_close_ int fd = -EBADF;
         int r;
 
         assert(path);
         assert(ret);
+
+        r = dlopen_bpf(LOG_DEBUG);
+        if (r < 0)
+                return r;
+
+        fd = sym_bpf_obj_get(path);
+        if (fd < 0)
+                return -errno;
 
         p = new(BPFProgram, 1);
         if (!p)
                 return -ENOMEM;
 
         *p = (BPFProgram) {
-                .kernel_fd = -EBADF,
+                .kernel_fd = TAKE_FD(fd),
         };
 
-        r = bpf_program_load_from_bpf_fs(p, path);
-        if (r < 0)
-                return r;
-
         *ret = TAKE_PTR(p);
-
         return 0;
 }
 
 int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_t flags) {
         _cleanup_free_ char *copy = NULL;
         _cleanup_close_ int fd = -EBADF;
-        union bpf_attr attr;
+        int r;
 
         assert(p);
         assert(p->kernel_fd >= 0);
@@ -211,6 +159,10 @@ int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_
                         return 0;
         }
 
+        r = dlopen_bpf(LOG_DEBUG);
+        if (r < 0)
+                return r;
+
         copy = strdup(path);
         if (!copy)
                 return -ENOMEM;
@@ -219,13 +171,7 @@ int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_
         if (fd < 0)
                 return fd;
 
-        zero(attr);
-        attr.attach_type = type;
-        attr.target_fd = fd;
-        attr.attach_bpf_fd = p->kernel_fd;
-        attr.attach_flags = flags;
-
-        if (bpf(BPF_PROG_ATTACH, &attr, sizeof(attr)) < 0)
+        if (sym_bpf_prog_attach(p->kernel_fd, fd, type, flags) < 0)
                 return -errno;
 
         free_and_replace(p->attached_path, copy);
@@ -237,6 +183,7 @@ int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_
 
 int bpf_program_cgroup_detach(BPFProgram *p) {
         _cleanup_close_ int fd = -EBADF;
+        int r;
 
         assert(p);
 
@@ -252,14 +199,13 @@ int bpf_program_cgroup_detach(BPFProgram *p) {
                  * implicitly by the removal, hence don't complain */
 
         } else {
-                union bpf_attr attr;
+                r = dlopen_bpf(LOG_DEBUG);
+                if (r < 0)
+                        return r;
 
-                zero(attr);
-                attr.attach_type = p->attached_type;
-                attr.target_fd = fd;
-                attr.attach_bpf_fd = p->kernel_fd;
-
-                if (bpf(BPF_PROG_DETACH, &attr, sizeof(attr)) < 0)
+                /* If the program is not attached to the cgroup anymore (e.g. because the cgroup was removed
+                 * and created again since), there's nothing to detach either */
+                if (sym_bpf_prog_detach2(p->kernel_fd, fd, p->attached_type) < 0 && errno != ENOENT)
                         return -errno;
         }
 
@@ -270,18 +216,112 @@ int bpf_program_cgroup_detach(BPFProgram *p) {
 
 int bpf_program_get_id_by_fd(int prog_fd, uint32_t *ret_id) {
         struct bpf_prog_info info = {};
+        uint32_t info_len = sizeof(info);
         int r;
 
+        assert(prog_fd >= 0);
         assert(ret_id);
 
-        r = bpf_program_get_info_by_fd(prog_fd, &info, sizeof(info));
+        r = dlopen_bpf(LOG_DEBUG);
         if (r < 0)
                 return r;
 
-        *ret_id = info.id;
+        if (sym_bpf_obj_get_info_by_fd(prog_fd, &info, &info_len) < 0)
+                return -errno;
 
+        *ret_id = info.id;
         return 0;
-};
+}
+
+#else /* ! HAVE_LIBBPF */
+int bpf_program_supported(void) {
+        return false;
+}
+
+int bpf_program_new_from_bpffs_path(const char *path, BPFProgram **ret) {
+        return -EOPNOTSUPP;
+}
+
+int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_t flags) {
+        return -EOPNOTSUPP;
+}
+
+int bpf_program_cgroup_detach(BPFProgram *p) {
+        assert(p);
+
+        if (!p->attached_path)
+                return -EUNATCH;
+
+        return -EOPNOTSUPP;
+}
+
+int bpf_program_get_id_by_fd(int prog_fd, uint32_t *ret_id) {
+        return -EOPNOTSUPP;
+}
+#endif
+
+BPFProgram *bpf_program_free(BPFProgram *p) {
+        if (!p)
+                return NULL;
+        /* Unfortunately, the kernel currently doesn't implicitly detach BPF programs from their cgroups when the last
+         * fd to the BPF program is closed. This has nasty side-effects since this means that abnormally terminated
+         * programs that attached one of their BPF programs to a cgroup will leave this program pinned for good with
+         * zero chance of recovery, until the cgroup is removed. This is particularly problematic if the cgroup in
+         * question is the root cgroup (or any other cgroup belonging to a service that cannot be restarted during
+         * operation, such as dbus), as the memory for the BPF program can only be reclaimed through a reboot. To
+         * counter this, we track closely to which cgroup a program was attached to and will detach it on our own
+         * whenever we close the BPF fd. */
+        (void) bpf_program_cgroup_detach(p);
+
+        safe_close(p->kernel_fd);
+        free(p->attached_path);
+
+        return mfree(p);
+}
+
+int bpf_program_detach_and_free(BPFProgram **p) {
+        int r;
+
+        assert(p);
+
+        /* Like bpf_program_free(), but if detaching fails (e.g. because libbpf is not available), keeps the
+         * program, so that we don't lose track of an attachment that remains in effect. */
+
+        if (!*p)
+                return 0;
+
+        r = bpf_program_cgroup_detach(*p);
+        if (r < 0 && r != -EUNATCH)
+                return r;
+
+        *p = bpf_program_free(*p);
+        return 0;
+}
+
+int bpf_program_detach_and_free_set(Set **set) {
+        BPFProgram *p;
+        int r, ret = 0;
+
+        assert(set);
+
+        /* Same as above, but for a set of programs. Returns the first error, if any program had to be kept. */
+
+        SET_FOREACH(p, *set) {
+                r = bpf_program_cgroup_detach(p);
+                if (r < 0 && r != -EUNATCH) {
+                        RET_GATHER(ret, r);
+                        continue;
+                }
+
+                assert_se(set_remove(*set, p) == p);
+                bpf_program_free(p);
+        }
+
+        if (set_isempty(*set))
+                *set = set_free(*set);
+
+        return ret;
+}
 
 int bpf_program_serialize_attachment(
                 FILE *f,
