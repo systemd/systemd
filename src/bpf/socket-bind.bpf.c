@@ -1,11 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-/* The SPDX header above is actually correct in claiming this was
- * LGPL-2.1-or-later, because it is. Since the kernel doesn't consider that
- * compatible with GPL we will claim this to be GPL however, which should be
- * fine given that LGPL-2.1-or-later downgrades to GPL if needed.
- */
-
 #include "socket-bind-api.bpf.h"
 /* <linux/types.h> must precede <bpf/bpf_helpers.h> due to
  * <bpf/bpf_helpers.h> does not depend from type header by design.
@@ -111,4 +105,4 @@ int sd_bind6(struct bpf_sock_addr *ctx) {
         return bind_socket(ctx);
 }
 
-char _license[] SEC("license") = "GPL";
+char _license[] SEC("license") = "LGPL-2.1-or-later";
