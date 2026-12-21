@@ -7,6 +7,7 @@
 #include "chase.h"
 #include "conf-files.h"
 #include "dropin.h"
+#include "errno-util.h"
 #include "escape.h"
 #include "fileio.h"
 #include "log.h"
@@ -124,6 +125,13 @@ static int unit_file_add_dir(
         assert(path);
 
         /* This adds [original_root]/path to dirs, if it exists. */
+
+        /* Most candidate drop-in directories don't exist. chase() resolves a path one component at a time
+         * (openat() + fstat() + close() for each component), while access() lets the kernel do the whole
+         * walk in a single syscall. Only take the shortcut if the path is missing, everything else
+         * (including other errors) goes through chase() as before. */
+        if (empty_or_root(original_root) && RET_NERRNO(access(path, F_OK)) == -ENOENT)
+                return 0;
 
         r = chase(path, original_root, /* flags= */ 0, &chased, /* ret_fd= */ NULL);
         if (r == -ENOENT) /* Ignore -ENOENT, after all most units won't have a drop-in dir. */
