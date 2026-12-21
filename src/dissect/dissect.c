@@ -1959,7 +1959,7 @@ static int run(int argc, char *argv[]) {
                                 &arg_image,
                                 pick_filter_image_raw,
                                 ELEMENTSOF(pick_filter_image_raw),
-                                PICK_ARCHITECTURE|PICK_TRIES,
+                                PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO,
                                 /* ret_result= */ NULL);
                 if (r < 0)
                         return r;
@@ -1970,7 +1970,7 @@ static int run(int argc, char *argv[]) {
                                 &arg_root,
                                 pick_filter_image_dir,
                                 ELEMENTSOF(pick_filter_image_dir),
-                                PICK_ARCHITECTURE|PICK_TRIES,
+                                PICK_ARCHITECTURE|PICK_TRIES|PICK_UAPI16_MANIFEST_AUTO,
                                 /* ret_result= */ NULL);
                 if (r < 0)
                         return r;

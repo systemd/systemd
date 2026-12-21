@@ -139,6 +139,43 @@
       <listitem><para><filename><replaceable>NAME</replaceable>_<replaceable>VERSION</replaceable>_<replaceable>ARCHITECTURE</replaceable>+<replaceable>LEFT</replaceable><replaceable>.SUFFIX</replaceable></filename></para></listitem>
       <listitem><para><filename><replaceable>NAME</replaceable>_<replaceable>VERSION</replaceable>_<replaceable>ARCHITECTURE</replaceable>+<replaceable>LEFT</replaceable>-<replaceable>DONE</replaceable><replaceable>.SUFFIX</replaceable></filename></para></listitem>
     </itemizedlist>
+
+    <para>Optionally (and only if enabled by the tool or setting making use of the <literal>.v/</literal>
+    logic, e.g. via <option>--manifest=</option> of
+    <citerefentry><refentrytitle>systemd-vpick</refentrytitle><manvolnum>1</manvolnum></citerefentry>), a
+    UAPI.16 manifest file <filename>Uapi16Manifest</filename> placed inside the <literal>.v/</literal>
+    directory may be used to enumerate the entries, in place of the directory listing. This is primarily
+    useful on file systems such as FAT that cannot carry extended attributes: the manifest may define
+    <literal>user.uapi.match_…</literal> extended attributes for its entries, which are then used instead of
+    the ones of the inodes. If a manifest is used, only the entries listed in it are considered, and the
+    actual directory contents are entirely ignored, except for the files of the entries listed in the
+    manifest. This is the case regardless of whether the manifest declares itself complete (via its
+    <literal>complete</literal> field) or not: files in the directory that the manifest does not list are
+    never considered. The file names listed in the manifest are subject to the same rules as described
+    above. Entries that are not direct children of the directory, are neither regular files nor directories,
+    or are marked invalid are ignored. The contents of regular file entries must be stored, complete and
+    unencoded, in the file of the entry's own name in the <literal>.v/</literal> directory: entries may list
+    additional sources in their <literal>contents</literal> field (for example URLs), but one of them must
+    refer to that file, or none may be listed at all. Entries whose contents are only available elsewhere
+    (in files of other names, via URLs, as literal data, encoded, or as sections of files) are ignored.
+    Directory entries are always looked up by their name, since their <literal>contents</literal> field
+    refers to a sub-manifest instead. Manifest signatures are not checked. Image discovery (as used by e.g.
+    <citerefentry><refentrytitle>systemd-sysext</refentrytitle><manvolnum>8</manvolnum></citerefentry> and
+    <citerefentry><refentrytitle>systemd-portabled.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>)
+    and the <varname>RootImage=</varname>, <varname>RootDirectory=</varname>, <varname>RootMStack=</varname>,
+    <varname>ExtensionImages=</varname> and <varname>ExtensionDirectories=</varname> settings of
+    <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry>, as well
+    as the <option>--image=</option>, <option>--directory=</option>, <option>--mstack=</option> and
+    <option>--template=</option> switches of
+    <citerefentry><refentrytitle>systemd-nspawn</refentrytitle><manvolnum>1</manvolnum></citerefentry> and
+    the image or directory arguments of
+    <citerefentry><refentrytitle>systemd-dissect</refentrytitle><manvolnum>1</manvolnum></citerefentry> make
+    use of the manifest automatically if the <literal>.v/</literal> directory is located on a FAT or exFAT
+    file system.</para>
+
+    <para>To keep resource usage bounded, the pick is refused as a whole if more than 65536 entries are
+    encountered while enumerating the contents of a <literal>.v/</literal> directory, either in its directory
+    listing or in its manifest.</para>
   </refsect1>
 
   <refsect1>
