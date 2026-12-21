@@ -7,13 +7,14 @@
 #include <threads.h>
 #include <unistd.h>
 
+#include "alloc-util.h"
 #include "confidential-virt.h"
 #include "errno-util.h"                                 /* IWYU pragma: keep */
 #include "fd-util.h"
 #include "fileio.h"                                     /* IWYU pragma: keep */
 #include "fs-util.h"
 #include "log.h"
-#include "parse-util.h"                                 /* IWYU pragma: keep */
+#include "parse-util.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "utf8.h"
@@ -282,6 +283,46 @@ ConfidentialVirtualization detect_confidential_virtualization(void) {
                 cached_found = detect_confidential_virtualization_impl();
 
         return cached_found;
+}
+
+bool detect_svsm_vtpm(void) {
+        _cleanup_free_ char *s = NULL;
+        unsigned vmpl;
+        int r;
+
+        if (access("/sys/bus/platform/devices/tpm-svsm", F_OK) < 0) {
+                if (errno != ENOENT)
+                        log_debug_errno(errno, "Failed to check for SVSM vTPM device, assuming none: %m");
+                return false;
+        }
+
+        r = read_one_line_file("/sys/devices/system/cpu/sev/vmpl", &s);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to read SEV VMPL, assuming no SVSM vTPM: %m");
+                return false;
+        }
+
+        r = safe_atou(s, &vmpl);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to parse SEV VMPL '%s', assuming no SVSM vTPM: %m", s);
+                return false;
+        }
+
+        return vmpl > 0;
+}
+
+bool detect_coco_trusted_runtime_measurement(void) {
+        switch (detect_confidential_virtualization()) {
+
+        case CONFIDENTIAL_VIRTUALIZATION_TDX:
+                return true;
+
+        case CONFIDENTIAL_VIRTUALIZATION_SEV_SNP:
+                return detect_svsm_vtpm();
+
+        default:
+                return false;
+        }
 }
 
 static const char *const confidential_virtualization_table[_CONFIDENTIAL_VIRTUALIZATION_MAX] = {

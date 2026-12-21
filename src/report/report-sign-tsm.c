@@ -3,6 +3,7 @@
 #include "sd-json.h"
 #include "sd-varlink.h"
 
+#include "confidential-virt.h"
 #include "iovec-util.h"
 #include "json-util.h"
 #include "log.h"
@@ -44,8 +45,19 @@ static int vl_method_sign(
                 {}
         };
 
+        /* Pin the manifest version, so that its format can't change under verifiers. */
+        static const TsmReportOptions svsm_vtpm_options = {
+                .service_provider = TSM_SERVICE_PROVIDER_SVSM,
+                .service_guid = TSM_SVSM_SERVICE_VTPM,
+                .service_guid_set = true,
+                .service_manifest_version = 0,
+                .service_manifest_version_set = true,
+        };
+        static const TsmReportOptions plain_options = {};
+
         _cleanup_(sign_parameters_done) SignParameters sp = {};
         _cleanup_(tsm_report_freep) TsmReport *report = NULL;
+        const TsmReportOptions *options;
         int r;
 
         assert(link);
@@ -62,13 +74,19 @@ static int vl_method_sign(
         uint8_t report_data[TSM_REPORT_DATA_SIZE] = {};
         memcpy(report_data, sp.digest.iov_base, sp.digest.iov_len);
 
-        r = tsm_report_acquire(&IOVEC_MAKE(report_data, sizeof report_data), /* options= */ NULL, &report);
+        /* With an SVSM vTPM, request its service report, which binds the vTPM EK to the SNP report. Don't
+         * fall back to a plain report if that fails, as that would silently drop the binding. */
+        options = detect_svsm_vtpm() ? &svsm_vtpm_options : &plain_options;
+        r = tsm_report_acquire(&IOVEC_MAKE(report_data, sizeof report_data), options, &report);
         if (IN_SET(r, -EOPNOTSUPP, -ENXIO))
                 /* Returning an error will fail the whole report signing, so we return
                  * no signature instead which will be ignored by the aggregator. */
                 return sd_varlink_replybo(link, SD_JSON_BUILD_PAIR_EMPTY_ARRAY("data"));
         if (r < 0)
                 return log_error_errno(r, "Failed to acquire TSM report: %m");
+
+        /* tsm_report_acquire() refuses service reports without a manifest. */
+        assert(!options->service_provider || iovec_is_set(&report->manifestblob));
 
         return sd_varlink_replybo(
                         link,
@@ -80,7 +98,13 @@ static int vl_method_sign(
                                                                         SD_JSON_BUILD_PAIR_CONDITION(iovec_is_set(&report->auxblob),
                                                                                         "auxblob", JSON_BUILD_IOVEC_BASE64(&report->auxblob)),
                                                                         SD_JSON_BUILD_PAIR_CONDITION(iovec_is_set(&report->manifestblob),
-                                                                                        "manifestblob", JSON_BUILD_IOVEC_BASE64(&report->manifestblob))))));
+                                                                                        "manifestblob", JSON_BUILD_IOVEC_BASE64(&report->manifestblob)),
+                                                                        SD_JSON_BUILD_PAIR_CONDITION(!!options->service_provider,
+                                                                                        "serviceProvider", SD_JSON_BUILD_STRING(options->service_provider)),
+                                                                        SD_JSON_BUILD_PAIR_CONDITION(options->service_guid_set,
+                                                                                        "serviceGuid", SD_JSON_BUILD_UUID(options->service_guid)),
+                                                                        SD_JSON_BUILD_PAIR_CONDITION(options->service_manifest_version_set,
+                                                                                        "serviceManifestVersion", SD_JSON_BUILD_UNSIGNED(options->service_manifest_version))))));
 }
 
 int report_server_setup(sd_varlink_server *server) {

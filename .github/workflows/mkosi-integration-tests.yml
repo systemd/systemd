@@ -34,7 +34,7 @@ on:
       libc:
         type: string
       coco:
-        description: Set to 1 to boot nspawn tests from a directory image and bind /var/lib/snp-certs into the tests
+        description: Set to 1 to build with the coco profile, boot nspawn tests from a directory image and bind /var/lib/snp-certs into the tests
         type: string
       tests:
         description: Space-separated names of the integration tests to run, all if empty
@@ -122,6 +122,14 @@ jobs:
 
           [Distribution]
           Mirror=https://cdn.opensuse.org/
+          EOF
+          fi
+
+          if [ "${{ inputs.coco || 0 }}" = 1 ]; then
+              tee -a mkosi/mkosi.local.conf <<EOF
+
+          [Config]
+          Profiles=coco
           EOF
           fi
 
