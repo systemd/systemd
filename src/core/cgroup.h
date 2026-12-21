@@ -292,21 +292,19 @@ typedef struct CGroupRuntime {
         /* BPF link of the device controller BPF program */
         int bpf_device_control_link_fd;
 
-        /* Device controller program attached by older versions without BPF links, which we got passed via
-         * deserialization. It is detached once its replacement is attached. */
-        BPFProgram *legacy_bpf_device_control_installed;
-
         /* IP BPF Firewalling/accounting */
         int ip_accounting_ingress_map_fd;
         int ip_accounting_egress_map_fd;
         uint64_t ip_accounting_extra[_CGROUP_IP_ACCOUNTING_METRIC_MAX];
 
-        int ipv4_allow_map_fd;
-        int ipv6_allow_map_fd;
-        int ipv4_deny_map_fd;
-        int ipv6_deny_map_fd;
-        BPFProgram *ip_bpf_ingress, *ip_bpf_ingress_installed;
-        BPFProgram *ip_bpf_egress, *ip_bpf_egress_installed;
+        /* The compiled but not yet attached firewall programs, and the BPF links of the attached ones */
+        int ip_bpf_ingress_prog_fd, ip_bpf_egress_prog_fd;
+        int ip_bpf_ingress_link_fd, ip_bpf_egress_link_fd;
+
+        /* Device controller and firewall programs attached by older versions without BPF links, which we
+         * got passed via deserialization. They are detached once their replacements are attached. */
+        BPFProgram *legacy_bpf_device_control_installed;
+        Set *legacy_ip_bpf_installed;
 
         Set *ip_bpf_custom_ingress;
         Set *ip_bpf_custom_ingress_installed;
