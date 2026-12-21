@@ -609,6 +609,7 @@ executables += [
                 'sources' : files('test-varlink-idl-machine.c'),
                 'import' : ['systemd-machined'],
                 'conditions' : ['ENABLE_MACHINED'],
+                'dependencies' : libseccomp_cflags,
         },
         test_template + {
                 'sources' : files('test-varlink-idl-login.c'),
@@ -647,6 +648,7 @@ executables += [
         },
         core_test_template + {
                 'sources' : files('test-bpf-foreign-programs.c'),
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-bpf-restrict-fs.c'),
@@ -698,6 +700,7 @@ executables += [
         },
         core_test_template + {
                 'sources' : files('test-exec-directory.c'),
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-execute.c'),
@@ -748,9 +751,11 @@ executables += [
         core_test_template + {
                 'sources' : files('test-socket-bind.c'),
                 'conditions' : ['BPF_FRAMEWORK'],
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-tables.c'),
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-unit-name.c'),
@@ -765,9 +770,11 @@ executables += [
         },
         core_test_template + {
                 'sources' : files('test-varlink-idl-manager.c'),
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-varlink-idl-unit.c'),
+                'dependencies' : libseccomp_cflags,
         },
         core_test_template + {
                 'sources' : files('test-watch-pid.c'),

@@ -21,6 +21,8 @@
 #include "signal-util.h"
 #include "string-table.h"
 
+static int io_uring_bpf_filter_supported_cached = -1;
+
 static const char* const io_uring_op_table[IORING_OP_LAST] = {
         [IORING_OP_NOP]              = "nop",
         [IORING_OP_READV]            = "readv",
@@ -179,14 +181,18 @@ static int register_bpf_filter(int op, const struct sock_filter *insns, size_t n
         return RET_NERRNO(syscall(__NR_io_uring_register, /* fd= */ -1, IORING_REGISTER_BPF_FILTER, &reg, /* nr_args= */ 1));
 }
 
+/* Reset the cache after changes to global system call filter */
+void io_uring_bpf_filter_reset_supported_cache(void) {
+        io_uring_bpf_filter_supported_cached = -1;
+}
+
 int io_uring_bpf_filter_supported(void) {
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
-        static int cached = -1;
         siginfo_t si;
         int r;
 
-        if (cached >= 0)
-                return cached;
+        if (io_uring_bpf_filter_supported_cached >= 0)
+                return io_uring_bpf_filter_supported_cached;
 
         /* A seccomp filter of an outer service manager or container manager can kill the process on
          * io_uring_register(). We probe in a child process, so that only the child gets killed. */
@@ -224,12 +230,12 @@ int io_uring_bpf_filter_supported(void) {
                 return r;
         if (IN_SET(si.si_code, CLD_KILLED, CLD_DUMPED) && si.si_status == SIGSYS) {
                 log_debug("io_uring_register() killed the probe process, assuming that io_uring BPF filters are not supported.");
-                return (cached = false);
+                return (io_uring_bpf_filter_supported_cached = false);
         }
         if (si.si_code != CLD_EXITED)
                 return log_debug_errno(SYNTHETIC_ERRNO(EPROTO), "io_uring probe terminated by signal %s.", signal_to_string(si.si_status));
 
-        return (cached = si.si_status == EXIT_SUCCESS);
+        return (io_uring_bpf_filter_supported_cached = si.si_status == EXIT_SUCCESS);
 }
 
 static const struct sock_filter deny_insns[] = {

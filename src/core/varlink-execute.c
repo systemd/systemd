@@ -577,7 +577,7 @@ static int syscall_filter_build_json(sd_json_variant **ret, const char *name, vo
 
         return sd_json_buildo(
                         ret,
-                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->syscall_allow_list),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->syscall_filter_context.allow_list),
                         SD_JSON_BUILD_PAIR_STRV("systemCalls", l));
 }
 
@@ -587,12 +587,12 @@ static int syscall_error_number_build_json(sd_json_variant **ret, const char *na
         assert(ret);
         assert(name);
 
-        if (c->syscall_errno == 0) {
+        if (c->syscall_filter_context.filter_errno == 0) {
                 *ret = NULL;
                 return 0;
         }
 
-        return sd_json_variant_new_string(ret, ERRNO_NAME(c->syscall_errno));
+        return sd_json_variant_new_string(ret, ERRNO_NAME(c->syscall_filter_context.filter_errno));
 }
 
 static int syscall_archs_build_json(sd_json_variant **ret, const char *name, void *userdata) {
@@ -632,7 +632,7 @@ static int syscall_log_build_json(sd_json_variant **ret, const char *name, void 
 
         return sd_json_buildo(
                         ret,
-                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->syscall_allow_list),
+                        SD_JSON_BUILD_PAIR_BOOLEAN("isAllowList", c->syscall_filter_context.log_allow_list),
                         SD_JSON_BUILD_PAIR_STRV("systemCalls", l));
 }
 
