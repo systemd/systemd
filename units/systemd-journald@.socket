@@ -19,6 +19,7 @@ ListenDatagram=/run/systemd/journal.%i/socket
 ListenDatagram=/run/systemd/journal.%i/dev-log
 SocketMode=0666
 PassCredentials=yes
+PassPIDFD=yes
 PassSecurity=yes
 ReceiveBuffer=8M
 SendBuffer=8M
