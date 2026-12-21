@@ -1413,7 +1413,7 @@ static void cgroup_apply_bind_network_interface(Unit *u) {
 }
 
 static int cgroup_apply_devices(Unit *u) {
-        _cleanup_(bpf_program_freep) BPFProgram *prog = NULL;
+        _cleanup_(bpf_devices_allow_list_done) BPFDeviceAllowList allow_list = {};
         CGroupContext *c;
         CGroupDevicePolicy policy;
         int r;
@@ -1426,62 +1426,58 @@ static int cgroup_apply_devices(Unit *u) {
 
         policy = c->device_policy;
 
-        r = bpf_devices_cgroup_init(&prog, policy, c->device_allow);
-        if (r < 0)
-                return log_unit_warning_errno(u, r, "Failed to initialize device control bpf program: %m");
+        /* With the "auto" policy and no explicit allow list, we don't install a device filter at all */
+        bool enabled = policy != CGROUP_DEVICE_POLICY_AUTO || c->device_allow;
 
-        bool allow_list_static = policy == CGROUP_DEVICE_POLICY_CLOSED ||
-                (policy == CGROUP_DEVICE_POLICY_AUTO && c->device_allow);
-
-        bool any = false;
-        if (allow_list_static) {
-                r = bpf_devices_allow_list_static(prog, crt->cgroup_path);
-                if (r > 0)
-                        any = true;
-        }
-
-        LIST_FOREACH(device_allow, a, c->device_allow) {
-                const char *val;
-
-                if (a->permissions == 0)
-                        continue;
-
-                if (path_startswith(a->path, "/dev/"))
-                        r = bpf_devices_allow_list_device(prog, crt->cgroup_path, a->path, a->permissions);
-                else if ((val = startswith(a->path, "block-")))
-                        r = bpf_devices_allow_list_major(prog, crt->cgroup_path, val, 'b', a->permissions);
-                else if ((val = startswith(a->path, "char-")))
-                        r = bpf_devices_allow_list_major(prog, crt->cgroup_path, val, 'c', a->permissions);
-                else {
-                        log_unit_debug(u, "Ignoring device '%s' while writing cgroup attribute.", a->path);
-                        continue;
+        if (enabled) {
+                if (bpf_devices_supported() <= 0) {
+                        emit_bpf_devices_warning(u);
+                        return -EOPNOTSUPP;
                 }
 
-                if (r > 0)
-                        any = true;
+                /* With "auto" we only get here if there's an allow list */
+                if (IN_SET(policy, CGROUP_DEVICE_POLICY_CLOSED, CGROUP_DEVICE_POLICY_AUTO)) {
+                        r = bpf_devices_allow_list_static(&allow_list);
+                        if (r == -ENOMEM)
+                                return r;
+                }
+
+                LIST_FOREACH(device_allow, a, c->device_allow) {
+                        const char *val;
+
+                        if (a->permissions == 0)
+                                continue;
+
+                        if (path_startswith(a->path, "/dev/"))
+                                r = bpf_devices_allow_list_device(&allow_list, a->path, a->permissions);
+                        else if ((val = startswith(a->path, "block-")))
+                                r = bpf_devices_allow_list_major(&allow_list, val, 'b', a->permissions);
+                        else if ((val = startswith(a->path, "char-")))
+                                r = bpf_devices_allow_list_major(&allow_list, val, 'c', a->permissions);
+                        else {
+                                log_unit_debug(u, "Ignoring device '%s' while writing cgroup attribute.", a->path);
+                                continue;
+                        }
+                        if (r == -ENOMEM)
+                                return r;
+                }
+
+                if (allow_list.n_rules == 0)
+                        log_unit_warning(u, "No devices matched by device filter.");
         }
 
-        if (prog && !any) {
-                log_unit_warning(u, "No devices matched by device filter.");
+        r = bpf_devices_install(enabled ? &allow_list : NULL, crt->cgroup_path, &crt->bpf_device_control_link_fd);
+        if (r < 0)
+                return log_unit_warning_errno(u, r, "Failed to install device ACL, keeping the previous one in place, if there is any: %m");
 
-                /* The kernel verifier would reject a program we would build with the normal intro and outro
-                   but no allow-listing rules (outro would contain an unreachable instruction for successful
-                   return). */
-                policy = CGROUP_DEVICE_POLICY_STRICT;
-        }
+        /* Detach the program installed by an older version, now that the new one is in place, or if no ACL
+         * is needed anymore. If that fails (e.g. because libbpf is not available), keep track of it, so
+         * that we can try again later. */
+        r = bpf_program_detach_and_free(&crt->legacy_bpf_device_control_installed);
+        if (r < 0)
+                return log_unit_warning_errno(u, r, "Failed to detach the device ACL attached by a previous version of the service manager, keeping it in place: %m");
 
-        r = bpf_devices_apply_policy(&prog, policy, any, crt->cgroup_path, &crt->bpf_device_control_installed);
-        if (r < 0) {
-                static bool warned = false;
-
-                log_full_errno(warned ? LOG_DEBUG : LOG_WARNING, r,
-                               "Unit %s configures device ACL, but the local system doesn't seem to support the BPF-based device controller.\n"
-                               "Proceeding WITHOUT applying ACL (all devices will be accessible)!\n"
-                               "(This warning is only shown for the first loaded unit using device ACL.)", u->id);
-
-                warned = true;
-        }
-        return r;
+        return 0;
 }
 
 static void set_io_weight(Unit *u, uint64_t weight) {
@@ -1909,8 +1905,12 @@ CGroupMask unit_get_target_mask(Unit *u) {
 
         own_mask = unit_get_own_mask(u);
 
+        if (own_mask & CGROUP_MASK_BPF_DEVICES & ~u->manager->cgroup_supported)
+                emit_bpf_devices_warning(u);
         if (own_mask & CGROUP_MASK_BPF_FIREWALL & ~u->manager->cgroup_supported)
                 emit_bpf_firewall_warning(u);
+        if (own_mask & CGROUP_MASK_BPF_FOREIGN & ~u->manager->cgroup_supported)
+                emit_bpf_foreign_warning(u);
 
         mask = own_mask | unit_get_members_mask(u) | unit_get_siblings_mask(u);
 
@@ -2899,7 +2899,12 @@ void unit_prune_cgroup(Unit *u) {
         crt->cgroup_realized_mask = 0;
         crt->cgroup_enabled_mask = 0;
 
-        crt->bpf_device_control_installed = bpf_program_free(crt->bpf_device_control_installed);
+        crt->bpf_device_control_link_fd = safe_close(crt->bpf_device_control_link_fd);
+        crt->legacy_bpf_device_control_installed = bpf_program_free(crt->legacy_bpf_device_control_installed);
+
+        /* The IP firewall is left attached: sockets may outlive the cgroup (e.g. if passed to some other
+         * service or kept in the fdstore), and must remain subject to it. The kernel detaches it once the
+         * cgroup is released. */
 }
 
 int unit_search_main_pid(Unit *u, PidRef *ret) {
@@ -3270,7 +3275,9 @@ static int cg_bpf_mask_supported(CGroupMask *ret) {
 
         assert(ret);
 
-        /* BPF-based firewall, device access control, and pinned foreign prog */
+        /* BPF-based firewall, device access control and pinned foreign prog. Our own firewall and device
+         * control programs are checked for separately, per unit: custom programs can be attached without
+         * them, and if we cannot build them, we keep what was attached before in place. */
         if (bpf_program_supported() > 0)
                 mask |= CGROUP_MASK_BPF_FIREWALL |
                         CGROUP_MASK_BPF_DEVICES |
@@ -4227,13 +4234,15 @@ CGroupRuntime* cgroup_runtime_new(void) {
                 .cgroup_control_inotify_wd = -1,
                 .cgroup_memory_inotify_wd = -1,
 
+                .bpf_device_control_link_fd = -EBADF,
+
                 .ip_accounting_ingress_map_fd = -EBADF,
                 .ip_accounting_egress_map_fd = -EBADF,
 
-                .ipv4_allow_map_fd = -EBADF,
-                .ipv6_allow_map_fd = -EBADF,
-                .ipv4_deny_map_fd = -EBADF,
-                .ipv6_deny_map_fd = -EBADF,
+                .ip_bpf_ingress_prog_fd = -EBADF,
+                .ip_bpf_egress_prog_fd = -EBADF,
+                .ip_bpf_ingress_link_fd = -EBADF,
+                .ip_bpf_egress_link_fd = -EBADF,
 
                 .initial_bind_network_interface_link_fd = -EBADF,
 
@@ -4261,7 +4270,8 @@ CGroupRuntime* cgroup_runtime_free(CGroupRuntime *crt) {
 #endif
         hashmap_free(crt->bpf_foreign_by_key);
 
-        bpf_program_free(crt->bpf_device_control_installed);
+        safe_close(crt->bpf_device_control_link_fd);
+        bpf_program_free(crt->legacy_bpf_device_control_installed);
 
 #if BPF_FRAMEWORK
         bpf_link_free(crt->restrict_ifaces_ingress_bpf_link);
@@ -4386,9 +4396,13 @@ int cgroup_runtime_serialize(Unit *u, FILE *f, FDSet *fds) {
 
         (void) bpf_socket_bind_serialize(u, f, fds);
 
-        (void) bpf_program_serialize_attachment(f, fds, "ip-bpf-ingress-installed", crt->ip_bpf_ingress_installed);
-        (void) bpf_program_serialize_attachment(f, fds, "ip-bpf-egress-installed", crt->ip_bpf_egress_installed);
-        (void) bpf_program_serialize_attachment(f, fds, "bpf-device-control-installed", crt->bpf_device_control_installed);
+        (void) serialize_fd(f, fds, "ip-bpf-ingress-link-fd", crt->ip_bpf_ingress_link_fd);
+        (void) serialize_fd(f, fds, "ip-bpf-egress-link-fd", crt->ip_bpf_egress_link_fd);
+        (void) serialize_fd(f, fds, "bpf-device-control-link-fd", crt->bpf_device_control_link_fd);
+
+        /* Pass on the programs attached by older versions we haven't replaced yet */
+        (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-legacy-installed", crt->legacy_ip_bpf_installed);
+        (void) bpf_program_serialize_attachment(f, fds, "bpf-device-control-installed", crt->legacy_bpf_device_control_installed);
         (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-custom-ingress-installed", crt->ip_bpf_custom_ingress_installed);
         (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-custom-egress-installed", crt->ip_bpf_custom_egress_installed);
 
@@ -4500,21 +4514,20 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
 
         if (STR_IN_SET(key,
                        "bpf-device-control-installed",
-                       "ip-bpf-ingress-installed", "ip-bpf-egress-installed",
+                       "ip-bpf-ingress-installed", "ip-bpf-egress-installed", "ip-bpf-legacy-installed",
                        "ip-bpf-custom-ingress-installed", "ip-bpf-custom-egress-installed")) {
 
                 CGroupRuntime *crt = unit_setup_cgroup_runtime(u);
                 if (!crt)
                         log_oom_debug();
                 else {
+                        /* Programs attached by older versions, which didn't use BPF links yet for the
+                         * device controller and the IP firewall. */
                         if (streq(key, "bpf-device-control-installed"))
-                                (void) bpf_program_deserialize_attachment(value, fds, &crt->bpf_device_control_installed);
+                                (void) bpf_program_deserialize_attachment(value, fds, &crt->legacy_bpf_device_control_installed);
 
-                        if (streq(key, "ip-bpf-ingress-installed"))
-                                (void) bpf_program_deserialize_attachment(value, fds, &crt->ip_bpf_ingress_installed);
-
-                        if (streq(key, "ip-bpf-egress-installed"))
-                                (void) bpf_program_deserialize_attachment(value, fds, &crt->ip_bpf_egress_installed);
+                        if (STR_IN_SET(key, "ip-bpf-ingress-installed", "ip-bpf-egress-installed", "ip-bpf-legacy-installed"))
+                                (void) bpf_program_deserialize_attachment_set(value, fds, &crt->legacy_ip_bpf_installed);
 
                         if (streq(key, "ip-bpf-custom-ingress-installed"))
                                 (void) bpf_program_deserialize_attachment_set(value, fds, &crt->ip_bpf_custom_ingress_installed);
@@ -4528,6 +4541,25 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
 
         /* We keep the previous bpf link fds stashed until we reattach anew, to close the window where
          * the cgroup restrictions would otherwise be lifted. */
+
+        if (STR_IN_SET(key, "ip-bpf-ingress-link-fd", "ip-bpf-egress-link-fd", "bpf-device-control-link-fd")) {
+                _cleanup_close_ int fd = -EBADF;
+
+                fd = deserialize_fd(fds, value);
+                if (fd >= 0) {
+                        CGroupRuntime *crt = unit_setup_cgroup_runtime(u);
+                        if (!crt)
+                                log_oom_debug();
+                        else if (streq(key, "ip-bpf-ingress-link-fd"))
+                                close_and_replace(crt->ip_bpf_ingress_link_fd, fd);
+                        else if (streq(key, "ip-bpf-egress-link-fd"))
+                                close_and_replace(crt->ip_bpf_egress_link_fd, fd);
+                        else
+                                close_and_replace(crt->bpf_device_control_link_fd, fd);
+                }
+
+                return 1;
+        }
 
         if (STR_IN_SET(key, "ipv4-socket-bind-bpf-link-fd", "ipv6-socket-bind-bpf-link-fd")) {
                 _cleanup_close_ int fd = -EBADF;

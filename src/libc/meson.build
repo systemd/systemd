@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
 libc_wrapper_sources = files(
-        'bpf.c',
         'epoll.c',
         'fcntl.c',
         'ioprio.c',

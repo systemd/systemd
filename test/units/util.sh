@@ -757,6 +757,19 @@ start_bound_service() {
     assert_wc_l "/tmp/testsleep-reload-${name}.txt" 0
 }
 
+unit_bpf_link_count() {(
+    set +x
+    local unit=${1:?} fd id n=0
+
+    # Counts the BPF links PID 1 holds for the cgroup of the specified unit
+    id="$(systemctl show -P ControlGroupId "$unit")"
+    # PID 1 might close any of its fds meanwhile
+    for fd in /proc/1/fdinfo/*; do
+        grep -qx "cgroup_id:[[:space:]]*$id" "$fd" 2>/dev/null && n=$((n + 1))
+    done
+    echo "$n"
+)}
+
 get_invocation_id() {
     local unit=${1:?}
 
