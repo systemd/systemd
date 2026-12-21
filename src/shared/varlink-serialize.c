@@ -228,6 +228,21 @@ int varlink_serialize_connection_id(sd_varlink *link, const char *key, FILE *f) 
         return serialize_item(f, key, id);
 }
 
+void varlink_server_close_connections(sd_varlink_server *s) {
+        if (!s)
+                return;
+
+        /* Closes all connections of the server, for example after they have been serialized while the
+         * server itself stays around. sd_varlink_close() unlinks the connection from the server, and the
+         * disconnect callback might change the list arbitrarily, hence start from the beginning after each
+         * one. This cannot fail, which matters since the caller must not end up with both the original and
+         * the deserialized connection objects on the same sockets. */
+
+        while (s->connections)
+                /* Everything that is linked to a server is still open, hence this always unlinks it */
+                assert_se(sd_varlink_close(s->connections) > 0);
+}
+
 bool varlink_server_contains_socket(sd_varlink_server *s, const char *address) {
         int r;
 

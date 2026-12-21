@@ -99,3 +99,4 @@ UNIT
 systemctl daemon-reload
 
 check_manager_call_pending_across daemon-reexec
+check_manager_call_pending_across daemon-reload
