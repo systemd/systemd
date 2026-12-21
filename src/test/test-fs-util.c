@@ -913,6 +913,46 @@ TEST(openat_report_new_sticky) {
         ASSERT_OK(fd = openat_report_new(tfd, "regular", O_RDWR, 0666, /* ret_newly_created= */ NULL));
 }
 
+TEST(openat2_harder) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+        int r;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_PATH, &t));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "a", 0755));
+
+        r = openat2_harder(tfd, "a", &(struct open_how) { .flags = O_PATH|O_CLOEXEC });
+        if (r == -ENOSYS || ERRNO_IS_NEG_PRIVILEGE(r))
+                return (void) log_tests_skipped_errno(r, "openat2() not available");
+        fd = ASSERT_OK(r);
+        ASSERT_OK_POSITIVE(inode_same_at(tfd, "a", fd, /* fileb= */ NULL, AT_EMPTY_PATH));
+        fd = safe_close(fd);
+
+        /* ".." doesn't leave the root */
+        fd = ASSERT_OK(openat2_harder(tfd, "a/../../..", &(struct open_how) {
+                                .flags = O_PATH|O_CLOEXEC,
+                                .resolve = RESOLVE_IN_ROOT,
+                        }));
+        ASSERT_OK_POSITIVE(inode_same_at(tfd, /* filea= */ NULL, fd, /* fileb= */ NULL, AT_EMPTY_PATH));
+        fd = safe_close(fd);
+
+        /* Other errors than EAGAIN are returned right away */
+        ASSERT_ERROR(openat2_harder(tfd, "missing", &(struct open_how) { .flags = O_PATH|O_CLOEXEC }), ENOENT);
+        ASSERT_ERROR(openat2_harder(tfd, "a/../..", &(struct open_how) {
+                                .flags = O_PATH|O_CLOEXEC,
+                                .resolve = RESOLVE_BENEATH,
+                        }), EXDEV);
+
+        /* So is EAGAIN with RESOLVE_CACHED, an O_CREAT open can't be done from the cache */
+        r = openat2_harder(tfd, "b", &(struct open_how) {
+                                .flags = O_CREAT|O_WRONLY|O_CLOEXEC,
+                                .mode = 0644,
+                                .resolve = RESOLVE_CACHED,
+                        });
+        if (r != -EINVAL) /* RESOLVE_CACHED needs kernel 5.12 */
+                ASSERT_ERROR(r, EAGAIN);
+}
+
 TEST(xopenat_full) {
         _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
         _cleanup_close_ int tfd = -EBADF, fd = -EBADF, fd2 = -EBADF;
