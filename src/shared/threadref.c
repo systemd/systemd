@@ -3,10 +3,13 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include "sd-json.h"
+
 #include "alloc-util.h"
 #include "errno-util.h"
 #include "format-util.h"
 #include "io-util.h"
+#include "json-util.h"
 #include "log.h"
 #include "pidfd-util.h"
 #include "process-util.h"
@@ -176,6 +179,50 @@ int threadref_set(ThreadRef *t, const PidRef *process, pid_t tid) {
         return 0;
 }
 
+int threadref_set_from_thread(ThreadRef *t, const PidRef *thread) {
+        _cleanup_(threadref_done) ThreadRef n = THREADREF_NULL;
+        pid_t tgid;
+        int r;
+
+        assert(t);
+
+        if (!pidref_is_set(thread))
+                return -ESRCH;
+        if (pidref_is_remote(thread))
+                return -EREMOTE;
+        if (!pidref_is_thread(thread))
+                return -EBADR;
+
+        r = pidref_get_tgid(thread, &tgid);
+        if (r == -ESRCH)
+                return -ENXIO;
+        if (r < 0)
+                return r;
+
+        /* As long as the thread exists, the process exists too (if only as zombie, if the main thread
+         * exited), hence if we cannot pin the process the thread is gone. */
+        r = pidref_set_pid(&n.process, tgid);
+        if (r == -ESRCH)
+                return -ENXIO;
+        if (r < 0)
+                return r;
+
+        r = pidref_copy(thread, &n.thread);
+        if (r < 0)
+                return r;
+
+        /* Now make sure that neither the thread nor the process got recycled in the meantime, see
+         * threadref_verify(). If the process is gone, the thread is gone too. */
+        r = threadref_verify(&n);
+        if (r == -ESRCH)
+                return -ENXIO;
+        if (r < 0)
+                return r;
+
+        *t = TAKE_THREADREF(n);
+        return 0;
+}
+
 void threadref_done(ThreadRef *t) {
         assert(t);
 
@@ -243,5 +290,111 @@ int threadref_copy(const ThreadRef *t, ThreadRef *ret) {
                 return r;
 
         *ret = TAKE_THREADREF(n);
+        return 0;
+}
+
+int json_variant_new_threadref(sd_json_variant **ret, ThreadRef *t) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *process = NULL, *thread = NULL;
+        int r;
+
+        assert(ret);
+
+        if (!threadref_is_set(t))
+                return sd_json_variant_new_null(ret);
+
+        r = json_variant_new_pidref(&process, &t->process);
+        if (r < 0)
+                return r;
+
+        r = json_variant_new_pidref_full(&thread, &t->thread, PIDREF_REFUSE_PROCESS);
+        if (r < 0)
+                return r;
+
+        return sd_json_buildo(
+                        ret,
+                        SD_JSON_BUILD_PAIR_VARIANT("process", process),
+                        SD_JSON_BUILD_PAIR_VARIANT("thread", thread));
+}
+
+int json_dispatch_threadref(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        ThreadRef *t = ASSERT_PTR(userdata);
+        int r;
+
+        assert(variant);
+
+        /* Turns a ThreadId JSON object back into a ThreadRef, i.e. the reverse of
+         * json_variant_new_threadref() above. The process part is optional, and if not specified derived
+         * from the thread (which requires the thread to be local and alive). Both parts are dispatched like
+         * json_dispatch_pidref() does, see there. If SD_JSON_STRICT is set this additionally verifies that
+         * the thread is part of the process, and returns -ESRCH if the process is gone, and -ENXIO if the
+         * thread is gone or not part of the process. */
+
+        if (sd_json_variant_is_null(variant)) {
+                threadref_done(t);
+                return 0;
+        }
+
+        struct {
+                sd_json_variant *process, *thread;
+        } v = {};
+
+        /* Note that sd_json_dispatch() returns -ENXIO if a mandatory field is missing, which we'd confuse
+         * with a thread that doesn't exist. Hence both fields are optional here (and the PID triplets are
+         * dispatched separately below, with -ENXIO turned into -EINVAL), and the thread is checked for
+         * explicitly. */
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "process", _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_variant_noref, voffsetof(v, process), SD_JSON_NULLABLE },
+                { "thread",  _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_variant_noref, voffsetof(v, thread),  SD_JSON_NULLABLE },
+                {}
+        };
+
+        if (!sd_json_variant_is_object(variant))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not a thread object.", strna(name));
+
+        r = sd_json_dispatch(variant, dispatch_table, flags, &v);
+        if (r < 0)
+                return r == -ENXIO ? -EINVAL : r;
+
+        if (!v.thread || sd_json_variant_is_null(v.thread))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' does not reference a thread.", strna(name));
+
+        _cleanup_(pidref_done) PidRef process = PIDREF_NULL, thread = PIDREF_NULL;
+        if (v.process) {
+                r = json_dispatch_pidref_full("process", v.process, flags, PIDREF_REFUSE_THREAD, &process);
+                if (r < 0)
+                        return r == -ENXIO ? -EINVAL : r;
+        }
+
+        r = json_dispatch_pidref_full("thread", v.thread, flags, PIDREF_REFUSE_PROCESS, &thread);
+        if (r == -ESRCH) {
+                /* The thread is gone. If the process was specified, report -ESRCH if that's gone too */
+                if (!pidref_is_set(&process))
+                        return -ENXIO;
+
+                return thread_gone(&process);
+        }
+        if (r < 0)
+                return r == -ENXIO ? -EINVAL : r;
+
+        _cleanup_(threadref_done) ThreadRef n = THREADREF_NULL;
+        if (!pidref_is_set(&process)) {
+                r = threadref_set_from_thread(&n, &thread);
+                if (r < 0)
+                        return json_log(variant, flags, r, "Failed to determine process of thread referenced in JSON field '%s': %m", strna(name));
+        } else {
+                n = (ThreadRef) {
+                        .process = TAKE_PIDREF(process),
+                        .thread = TAKE_PIDREF(thread),
+                };
+
+                if (FLAGS_SET(flags, SD_JSON_STRICT)) {
+                        r = threadref_verify(&n);
+                        if (r < 0)
+                                return json_log(variant, flags, r, "Thread referenced in JSON field '%s' is not valid: %m", strna(name));
+                }
+        }
+
+        threadref_done(t);
+        *t = TAKE_THREADREF(n);
         return 0;
 }

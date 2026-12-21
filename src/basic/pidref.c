@@ -454,6 +454,52 @@ int pidref_sigqueue(const PidRef *pidref, int sig, int value) {
         return -ESRCH;
 }
 
+int pidref_get_tgid(const PidRef *pidref, pid_t *ret) {
+        pid_t tgid;
+        int r;
+
+        assert(ret);
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+        /* If we have a pidfd, we can just ask the kernel */
+        if (pidref->fd >= 0) {
+                struct pidfd_info info = { .mask = PIDFD_INFO_PID };
+
+                r = pidfd_get_info(pidref->fd, &info);
+                if (r >= 0) {
+                        assert(FLAGS_SET(info.mask, PIDFD_INFO_PID));
+                        *ret = (pid_t) info.tgid;
+                        return 0;
+                }
+                if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                        return r;
+        }
+
+        /* Otherwise, check via procfs, and verify afterwards that the PID or TID was not recycled in the
+         * meantime (if we have a pidfd, that is) */
+        _cleanup_free_ char *s = NULL;
+        r = procfs_file_get_field(pidref_get_pid_or_tid(pidref), "status", "Tgid", &s);
+        if (r == -ENOENT)
+                return -ESRCH;
+        if (r < 0)
+                return r;
+
+        r = parse_pid(s, &tgid);
+        if (r < 0)
+                return r;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
+
+        *ret = tgid;
+        return 0;
+}
+
 int pidref_verify(const PidRef *pidref) {
         int r;
 

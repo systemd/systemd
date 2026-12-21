@@ -400,6 +400,24 @@ TEST(pidref_thread_comm) {
         ASSERT_OK(pidref_get_comm(&other_thread, &other_thread_comm));
         ASSERT_STREQ(other_thread_comm, "pidrefthread");
 
+        /* All of them belong to our thread group, with and without pidfd */
+        pid_t tgid;
+        ASSERT_OK(pidref_get_tgid(&self, &tgid));
+        ASSERT_EQ(tgid, getpid_cached());
+        ASSERT_OK(pidref_get_tgid(&main_thread, &tgid));
+        ASSERT_EQ(tgid, getpid_cached());
+        ASSERT_OK(pidref_get_tgid(&other_thread, &tgid));
+        ASSERT_EQ(tgid, getpid_cached());
+        other_thread.fd = safe_close(other_thread.fd);
+        ASSERT_OK(pidref_get_tgid(&other_thread, &tgid));
+        ASSERT_EQ(tgid, getpid_cached());
+
+        /* A process PidRef wrongly initialized from the TID of a thread other than the main thread (which
+         * the kernel refuses to allocate a pidfd for) is recognizable as such */
+        ASSERT_OK(pidref_get_tgid(&PIDREF_MAKE_FROM_PID(tid), &tgid));
+        ASSERT_EQ(tgid, getpid_cached());
+        ASSERT_NE(tgid, tid);
+
         ct.quit_pipe[1] = safe_close(ct.quit_pipe[1]);
         ASSERT_EQ(pthread_join(thread, /* retval= */ NULL), 0);
         safe_close_pair(ct.tid_pipe);
@@ -407,6 +425,22 @@ TEST(pidref_thread_comm) {
         free(ct.process_comm);
         free(ct.main_thread_comm);
         free(ct.own_comm);
+
+        /* Once the thread is gone, this fails. Note that pthread_join() returns as soon as the kernel cleared
+         * the TID, which happens slightly before the thread is fully gone, hence wait a bit. The thread
+         * pidfd has been closed above, hence this exercises the procfs fallback. */
+        int r;
+        for (usec_t end = usec_add(now(CLOCK_MONOTONIC), 10 * USEC_PER_SEC);;) {
+                r = pidref_get_tgid(&other_thread, &tgid);
+                if (r < 0 || now(CLOCK_MONOTONIC) > end)
+                        break;
+
+                usleep_safe(10 * USEC_PER_MSEC);
+        }
+        ASSERT_ERROR(r, ESRCH);
+
+        /* An unset PidRef fails the same way */
+        ASSERT_ERROR(pidref_get_tgid(&PIDREF_NULL, &tgid), ESRCH);
 }
 
 TEST(pidref_wait_for_terminate_timeout) {
