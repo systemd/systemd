@@ -1337,6 +1337,36 @@ TEST(readlinkat_malloc) {
         q = mfree(q);
 }
 
+TEST(readlinkat_append) {
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_close_ int tfd = -EBADF, fd = -EBADF;
+        _cleanup_free_ char *buf = NULL;
+        size_t n = 0;
+
+        tfd = ASSERT_OK(mkdtemp_open(/* template= */ NULL, O_PATH, &t));
+        ASSERT_OK_ERRNO(symlinkat("target", tfd, "a"));
+        ASSERT_OK_ERRNO(symlinkat("other/target", tfd, "b"));
+        ASSERT_OK_ERRNO(mkdirat(tfd, "dir", 0755));
+
+        /* Targets go one after the other, each NUL-terminated if the caller keeps the NUL */
+        ASSERT_OK(readlinkat_append(tfd, "a", &buf, &n));
+        ASSERT_EQ(n, STRLEN("target"));
+        ASSERT_STREQ(buf, "target");
+        n++;
+
+        fd = ASSERT_OK(xopenat(tfd, "b", O_PATH|O_NOFOLLOW));
+        ASSERT_OK(readlinkat_append(fd, "", &buf, &n));
+        ASSERT_EQ(n, STRLEN("target") + 1 + STRLEN("other/target"));
+        ASSERT_STREQ(buf, "target");
+        ASSERT_STREQ(buf + STRLEN("target") + 1, "other/target");
+
+        /* Failures leave the buffer and the length alone */
+        ASSERT_ERROR(readlinkat_append(tfd, "dir", &buf, &n), EINVAL);
+        ASSERT_ERROR(readlinkat_append(tfd, "missing", &buf, &n), ENOENT);
+        ASSERT_EQ(n, STRLEN("target") + 1 + STRLEN("other/target"));
+        ASSERT_STREQ(buf + STRLEN("target") + 1, "other/target");
+}
+
 TEST(xat_fdroot) {
         _cleanup_free_ char *p = NULL;
         ASSERT_OK(fd_get_path(XAT_FDROOT, &p));
