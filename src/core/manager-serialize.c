@@ -262,6 +262,10 @@ int manager_serialize(
         if (r < 0)
                 return r;
 
+        r = serialize_fd(f, fds, "restrict-thread-exec-link", m->restrict_thread_exec_link_fd);
+        if (r < 0)
+                return r;
+
         (void) fputc('\n', f);
 
         HASHMAP_FOREACH_KEY(u, t, m->units) {
@@ -880,7 +884,14 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
 
                 } else if (startswith(l, "restrict-fsaccess-"))
                         deserialize_restrict_fsaccess(m, l, fds);
-                else if ((val = startswith(l, "dump-ratelimit=")))
+                else if ((val = startswith(l, "restrict-thread-exec-link="))) {
+                        int fd;
+
+                        fd = deserialize_fd(fds, val);
+                        if (fd >= 0)
+                                close_and_replace(m->restrict_thread_exec_link_fd, fd);
+
+                } else if ((val = startswith(l, "dump-ratelimit=")))
                         deserialize_ratelimit(&m->dump_ratelimit, "dump-ratelimit", val);
                 else if ((val = startswith(l, "reload-reexec-ratelimit=")))
                         deserialize_ratelimit(&m->reload_reexec_ratelimit, "reload-reexec-ratelimit", val);

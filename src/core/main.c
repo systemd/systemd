@@ -24,6 +24,7 @@
 #include "architecture.h"
 #include "argv-util.h"
 #include "bpf-restrict-fsaccess.h"
+#include "bpf-restrict-thread-exec.h"
 #include "build.h"
 #include "bus-error.h"
 #include "capability-util.h"
@@ -170,6 +171,7 @@ static bool arg_no_new_privs;
 static int arg_protect_system;
 static int arg_secure_bits;
 static RestrictFileSystemAccess arg_restrict_filesystem_access;
+static bool arg_restrict_thread_exec;
 static nsec_t arg_timer_slack_nsec;
 static Set* arg_syscall_archs;
 static FILE* arg_serialization;
@@ -627,6 +629,14 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 } else
                         arg_restrict_filesystem_access = RESTRICT_FILESYSTEM_ACCESS_EXEC;
 
+        } else if (proc_cmdline_key_streq(key, "systemd.restrict_thread_exec")) {
+
+                r = value ? parse_boolean(value) : true;
+                if (r < 0)
+                        log_warning_errno(r, "Failed to parse systemd.restrict_thread_exec= argument '%s', ignoring: %m", value);
+                else
+                        arg_restrict_thread_exec = r;
+
         } else if (streq(key, "quiet") && !value) {
 
                 if (arg_show_status == _SHOW_STATUS_INVALID)
@@ -859,6 +869,7 @@ static int parse_config_file(void) {
                 { "Manager", "NoNewPrivileges",                   config_parse_bool,                  0,                        &arg_no_new_privs                                      },
                 { "Manager", "ProtectSystem",                     config_parse_protect_system_pid1,   0,                        &arg_protect_system                                    },
                 { "Manager", "RestrictFileSystemAccess",         config_parse_restrict_filesystem_access, 0,                   &arg_restrict_filesystem_access                         },
+                { "Manager", "RestrictThreadExec",                config_parse_bool,                  0,                        &arg_restrict_thread_exec                              },
                 { "Manager", "SecureBits",                        config_parse_exec_secure_bits,      0,                        &arg_secure_bits                                       },
 #if HAVE_SECCOMP
                 { "Manager", "SystemCallArchitectures",           config_parse_syscall_archs,         0,                        &arg_syscall_archs                                     },
@@ -1016,6 +1027,7 @@ static void set_manager_settings(Manager *m) {
         manager_set_show_status(m, arg_show_status, "command line");
         m->status_unit_format = arg_status_unit_format;
         m->restrict_filesystem_access = arg_restrict_filesystem_access;
+        m->restrict_thread_exec = arg_restrict_thread_exec;
 }
 
 static int redirect_telinit(char *argv[], char **args) {
@@ -2490,6 +2502,8 @@ static int invoke_main_loop(
                                 log_warning_errno(r, "Failed to set secure bits%s, ignoring: %m",
                                                   secure_bits_error_hint(r));
 
+                        (void) bpf_restrict_thread_exec_setup(m);
+
                         if (saved_log_level >= 0)
                                 manager_override_log_level(m, saved_log_level);
                         if (saved_log_target >= 0)
@@ -3080,6 +3094,7 @@ static void reset_arguments(void) {
         arg_protect_system = -1;
         arg_secure_bits = -1;
         arg_restrict_filesystem_access = RESTRICT_FILESYSTEM_ACCESS_NO;
+        arg_restrict_thread_exec = false;
         arg_timer_slack_nsec = NSEC_INFINITY;
 
         arg_syscall_archs = set_free(arg_syscall_archs);
