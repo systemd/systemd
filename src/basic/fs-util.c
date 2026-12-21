@@ -1258,6 +1258,26 @@ int openat_report_new(int dirfd, const char *pathname, int flags, mode_t mode, b
         }
 }
 
+/* How often to call openat2() when it keeps failing with EAGAIN */
+#define OPENAT2_TRIES 8U
+
+int openat2_harder(int dir_fd, const char *path, const struct open_how *how) {
+        assert(dir_fd >= 0 || dir_fd == AT_FDCWD);
+        assert(path);
+        assert(how);
+
+        /* With RESOLVE_BENEATH and RESOLVE_IN_ROOT the kernel fails a ".." lookup with EAGAIN if a mount or
+         * rename anywhere in the system raced with it. That happens a lot while a mount tree is set up, hence
+         * retry a few times. With RESOLVE_CACHED EAGAIN means the lookup can't be done from the cache, retrying
+         * doesn't help with that. */
+
+        for (unsigned n_tries = 1;; n_tries++) {
+                int fd = RET_NERRNO(openat2(dir_fd, path, how, sizeof(*how)));
+                if (fd != -EAGAIN || FLAGS_SET(how->resolve, RESOLVE_CACHED) || n_tries >= OPENAT2_TRIES)
+                        return fd;
+        }
+}
+
 static int openat_with_automount(int dir_fd, const char *path, int open_flags, mode_t mode) {
         /* When XO_TRIGGER_AUTOMOUNT is set we want to trigger automounts on the path. open() with O_PATH
          * does not do that, so we use open_tree() without OPEN_TREE_CLONE which is equivalent to open() with
