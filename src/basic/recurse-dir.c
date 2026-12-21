@@ -200,6 +200,77 @@ int readdir_all_at(int fd, const char *path, RecurseDirFlags flags, DirectoryEnt
         return readdir_all(dir_fd, flags & ~RECURSE_DIR_REOPEN, ret);
 }
 
+typedef struct RecurseDirFrame {
+        int fd;                 /* Not owned for the top-level directory */
+        DirectoryEntries *de;
+        size_t idx;             /* Next entry to process */
+        size_t path_len;        /* Length of the path of this directory in the path buffer */
+        struct statx sx;        /* Passed along with RECURSE_DIR_LEAVE */
+} RecurseDirFrame;
+
+static void recurse_dir_frame_array_free(RecurseDirFrame *frames, size_t n) {
+        FOREACH_ARRAY(f, frames, n) {
+                if (f != frames) /* The top-level directory fd belongs to the caller */
+                        safe_close(f->fd);
+
+                free(f->de);
+        }
+
+        free(frames);
+}
+
+static int recurse_dir_handle_skip(int r, RecurseDirFrame *cur) {
+        assert(cur);
+
+        /* Acts on what the callback returned for an event that can't ask for an unlink. Returns 0 to go on
+         * with the next entry, and any other value to end the iteration with it. */
+
+        if (r == RECURSE_DIR_LEAVE_DIRECTORY) {
+                cur->idx = cur->de->n_entries;
+                return 0;
+        }
+
+        if (!IN_SET(r, RECURSE_DIR_SKIP_ENTRY, RECURSE_DIR_CONTINUE))
+                return r;
+
+        return 0;
+}
+
+static int recurse_dir_handle_result(
+                int r,
+                RecurseDirFrame *cur,
+                const struct dirent *i,
+                const char *p,
+                int *subdir_fd,
+                int *inode_fd) {
+
+        assert(cur);
+        assert(i);
+        assert(subdir_fd);
+        assert(inode_fd);
+
+        /* Same, but for the result for an entry, which may also ask to unlink it */
+
+        if (IN_SET(r, RECURSE_DIR_UNLINK, RECURSE_DIR_UNLINK_GRACEFUL)) {
+                int f = *subdir_fd >= 0 ? AT_REMOVEDIR : 0;
+
+                /* Close inodes before we try to delete them */
+                *subdir_fd = safe_close(*subdir_fd);
+                *inode_fd = safe_close(*inode_fd);
+
+                if (unlinkat(cur->fd, i->d_name, f) < 0) {
+                        if (r != RECURSE_DIR_UNLINK_GRACEFUL)
+                                return -errno;
+
+                        log_debug_errno(errno, "Unable to remove '%s', ignoring: %m", p);
+                }
+
+                return 0;
+        }
+
+        return recurse_dir_handle_skip(r, cur);
+}
+
 int recurse_dir(
                 int dir_fd,
                 const char *path,
@@ -209,9 +280,13 @@ int recurse_dir(
                 recurse_dir_func_t func,
                 void *userdata) {
 
-        _cleanup_free_ DirectoryEntries *de = NULL;
+        RecurseDirFrame *frames = NULL;
+        size_t n_frames = 0;
+        _cleanup_free_ char *p = NULL;
         struct statx root_sx;
         int r;
+
+        CLEANUP_ARRAY(frames, n_frames, recurse_dir_frame_array_free);
 
         assert(dir_fd >= 0);
         assert(func);
@@ -246,18 +321,61 @@ int recurse_dir(
                         return r;
         }
 
+        /* Instead of recursing, keep a stack of the directories we are in, and one buffer for the paths */
+        p = strdup(strempty(path));
+        if (!p)
+                return -ENOMEM;
+
+        if (!GREEDY_REALLOC(frames, 1))
+                return -ENOMEM;
+
+        frames[n_frames++] = (RecurseDirFrame) {
+                .fd = dir_fd,
+                .path_len = strlen(p),
+        };
+
         /* Mask out RECURSE_DIR_ENSURE_TYPE so we can do it ourselves and avoid an extra statx() call. */
-        r = readdir_all(dir_fd, flags & ~RECURSE_DIR_ENSURE_TYPE, &de);
+        r = readdir_all(dir_fd, flags & ~RECURSE_DIR_ENSURE_TYPE, &frames[0].de);
         if (r < 0)
                 return r;
 
-        FOREACH_ARRAY(entry, de->entries, de->n_entries) {
-                struct dirent *i = *entry;
+        for (;;) {
                 _cleanup_close_ int inode_fd = -EBADF, subdir_fd = -EBADF;
-                _cleanup_free_ char *joined = NULL;
+                RecurseDirFrame *cur = frames + n_frames - 1;
+                struct dirent *i;
                 struct statx sx;
                 bool sx_valid = false;
-                const char *p;
+
+                if (cur->idx >= cur->de->n_entries) {
+                        if (n_frames == 1)
+                                break;
+
+                        /* We are done with this directory, return to its parent and leave it there */
+                        subdir_fd = TAKE_FD(cur->fd);
+                        sx = cur->sx;
+                        p[cur->path_len] = 0;
+                        cur->de = mfree(cur->de);
+                        n_frames--;
+                        cur--;
+
+                        i = cur->de->entries[cur->idx - 1];
+
+                        r = func(RECURSE_DIR_LEAVE,
+                                 p,
+                                 cur->fd,
+                                 subdir_fd,
+                                 i,
+                                 statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
+                                 userdata);
+
+                        r = recurse_dir_handle_result(r, cur, i, p, &subdir_fd, &inode_fd);
+                        if (r != 0)
+                                return r;
+
+                        continue;
+                }
+
+                i = cur->de->entries[cur->idx++];
 
                 /* For each directory entry we'll do one of the following:
                  *
@@ -266,17 +384,14 @@ int recurse_dir(
                  * 3) Otherwise, we'll statx() the directory entry via the directory fd we are currently looking at (if requested)
                  */
 
-                if (path) {
-                        joined = path_join(path, i->d_name);
-                        if (!joined)
-                                return -ENOMEM;
-
-                        p = joined;
-                } else
-                        p = i->d_name;
+                /* Append the name to the path of the directory */
+                size_t n = cur->path_len;
+                r = path_buffer_append(&p, &n, i->d_name);
+                if (r < 0)
+                        return r;
 
                 if (IN_SET(i->d_type, DT_UNKNOWN, DT_DIR)) {
-                        subdir_fd = xopenat(dir_fd, i->d_name, O_DIRECTORY|O_NOFOLLOW);
+                        subdir_fd = xopenat(cur->fd, i->d_name, O_DIRECTORY|O_NOFOLLOW);
                         if (subdir_fd < 0) {
                                 if (subdir_fd == -ENOENT) /* Vanished by now, go for next file immediately */
                                         continue;
@@ -289,14 +404,13 @@ int recurse_dir(
 
                                         r = func(RECURSE_DIR_SKIP_OPEN_DIR_ERROR_BASE - subdir_fd,
                                                  p,
-                                                 dir_fd,
+                                                 cur->fd,
                                                  /* inode_fd= */ -EBADF,
                                                  i,
                                                  /* sx= */ NULL,
                                                  userdata);
-                                        if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                                break;
-                                        if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                        r = recurse_dir_handle_skip(r, cur);
+                                        if (r != 0)
                                                 return r;
 
                                         continue;
@@ -322,7 +436,7 @@ int recurse_dir(
 
                         if (flags & RECURSE_DIR_INODE_FD) {
 
-                                inode_fd = xopenat(dir_fd, i->d_name, O_PATH|O_NOFOLLOW);
+                                inode_fd = xopenat(cur->fd, i->d_name, O_PATH|O_NOFOLLOW);
                                 if (inode_fd < 0) {
                                         if (inode_fd == -ENOENT) /* Vanished by now, go for next file immediately */
                                                 continue;
@@ -333,14 +447,13 @@ int recurse_dir(
 
                                         r = func(RECURSE_DIR_SKIP_OPEN_INODE_ERROR_BASE - inode_fd,
                                                  p,
-                                                 dir_fd,
+                                                 cur->fd,
                                                  /* inode_fd= */ -EBADF,
                                                  i,
                                                  /* sx= */ NULL,
                                                  userdata);
-                                        if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                                break;
-                                        if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                        r = recurse_dir_handle_skip(r, cur);
+                                        if (r != 0)
                                                 return r;
 
                                         continue;
@@ -371,7 +484,7 @@ int recurse_dir(
 
                         } else if (statx_mask != 0 || (i->d_type == DT_UNKNOWN && (flags & RECURSE_DIR_ENSURE_TYPE))) {
 
-                                if (statx(dir_fd, i->d_name, AT_SYMLINK_NOFOLLOW, statx_mask | STATX_TYPE, &sx) < 0) {
+                                if (statx(cur->fd, i->d_name, AT_SYMLINK_NOFOLLOW, statx_mask | STATX_TYPE, &sx) < 0) {
                                         if (errno == ENOENT) /* Vanished by now? Go for next file immediately */
                                                 continue;
 
@@ -381,14 +494,13 @@ int recurse_dir(
 
                                         r = func(RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE + errno,
                                                  p,
-                                                 dir_fd,
+                                                 cur->fd,
                                                  /* inode_fd= */ -EBADF,
                                                  i,
                                                  /* sx= */ NULL,
                                                  userdata);
-                                        if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                                break;
-                                        if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                        r = recurse_dir_handle_skip(r, cur);
+                                        if (r != 0)
                                                 return r;
 
                                         continue;
@@ -411,14 +523,13 @@ int recurse_dir(
 
                                         r = func(RECURSE_DIR_SKIP_STAT_INODE_ERROR_BASE + EISDIR,
                                                  p,
-                                                 dir_fd,
+                                                 cur->fd,
                                                  /* inode_fd= */ -EBADF,
                                                  i,
                                                  /* sx= */ NULL,
                                                  userdata);
-                                        if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                                break;
-                                        if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                        r = recurse_dir_handle_skip(r, cur);
+                                        if (r != 0)
                                                 return r;
 
                                         continue;
@@ -444,7 +555,7 @@ int recurse_dir(
                                 if (sx_valid && FLAGS_SET(sx.stx_attributes_mask, STATX_ATTR_MOUNT_ROOT))
                                         is_mount = FLAGS_SET(sx.stx_attributes, STATX_ATTR_MOUNT_ROOT);
                                 else {
-                                        r = is_mount_point_at(dir_fd, i->d_name, /* flags= */ 0);
+                                        r = is_mount_point_at(cur->fd, i->d_name, /* flags= */ 0);
                                         if (r < 0)
                                                 log_debug_errno(r, "Failed to determine whether %s is a submount, assuming not: %m", p);
 
@@ -454,33 +565,31 @@ int recurse_dir(
                                 if (is_mount) {
                                         r = func(RECURSE_DIR_SKIP_MOUNT,
                                                  p,
-                                                 dir_fd,
+                                                 cur->fd,
                                                  subdir_fd,
                                                  i,
                                                  statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
                                                  userdata);
-                                        if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                                break;
-                                        if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                        r = recurse_dir_handle_skip(r, cur);
+                                        if (r != 0)
                                                 return r;
 
                                         continue;
                                 }
                         }
 
-                        if (n_depth_max <= 1) {
+                        if (n_frames >= n_depth_max) {
                                 /* When we reached max depth, generate a special event */
 
                                 r = func(RECURSE_DIR_SKIP_DEPTH,
                                          p,
-                                         dir_fd,
+                                         cur->fd,
                                          subdir_fd,
                                          i,
                                          statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
                                          userdata);
-                                if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                                        break;
-                                if (!IN_SET(r, RECURSE_DIR_CONTINUE, RECURSE_DIR_SKIP_ENTRY))
+                                r = recurse_dir_handle_skip(r, cur);
+                                if (r != 0)
                                         return r;
 
                                 continue;
@@ -488,57 +597,42 @@ int recurse_dir(
 
                         r = func(RECURSE_DIR_ENTER,
                                  p,
-                                 dir_fd,
+                                 cur->fd,
                                  subdir_fd,
                                  i,
                                  statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
                                  userdata);
                         if (r == RECURSE_DIR_CONTINUE) {
-                                r = recurse_dir(subdir_fd,
-                                                p,
-                                                statx_mask,
-                                                n_depth_max - 1,
-                                                flags & ~RECURSE_DIR_TOPLEVEL, /* we already called the callback for this entry */
-                                                func,
-                                                userdata);
-                                if (r != 0)
+                                /* Descend, RECURSE_DIR_LEAVE is generated once we are done with it */
+                                if (!GREEDY_REALLOC(frames, n_frames + 1))
+                                        return -ENOMEM;
+
+                                cur = frames + n_frames++;
+                                *cur = (RecurseDirFrame) {
+                                        .fd = TAKE_FD(subdir_fd),
+                                        .path_len = n,
+                                };
+                                if (statx_mask != 0)
+                                        cur->sx = sx;
+
+                                r = readdir_all(cur->fd, flags & ~RECURSE_DIR_ENSURE_TYPE, &cur->de);
+                                if (r < 0)
                                         return r;
 
-                                r = func(RECURSE_DIR_LEAVE,
-                                         p,
-                                         dir_fd,
-                                         subdir_fd,
-                                         i,
-                                         statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
-                                         userdata);
+                                continue;
                         }
                 } else
                         /* Non-directory inode */
                         r = func(RECURSE_DIR_ENTRY,
                                  p,
-                                 dir_fd,
+                                 cur->fd,
                                  inode_fd,
                                  i,
                                  statx_mask != 0 ? &sx : NULL, /* only pass sx if user asked for it */
                                  userdata);
 
-                if (r == RECURSE_DIR_LEAVE_DIRECTORY)
-                        break;
-
-                if (IN_SET(r, RECURSE_DIR_UNLINK, RECURSE_DIR_UNLINK_GRACEFUL)) {
-                        int f = subdir_fd >= 0 ? AT_REMOVEDIR : 0;
-
-                        /* Close inodes before we try to delete them */
-                        subdir_fd = safe_close(subdir_fd);
-                        inode_fd = safe_close(inode_fd);
-
-                        if (unlinkat(dir_fd, i->d_name, f) < 0) {
-                                if (r != RECURSE_DIR_UNLINK_GRACEFUL)
-                                        return -errno;
-
-                                log_debug_errno(errno, "Unable to remove '%s', ignoring: %m", p);
-                        }
-                } else if (!IN_SET(r, RECURSE_DIR_SKIP_ENTRY, RECURSE_DIR_CONTINUE))
+                r = recurse_dir_handle_result(r, cur, i, p, &subdir_fd, &inode_fd);
+                if (r != 0)
                         return r;
         }
 

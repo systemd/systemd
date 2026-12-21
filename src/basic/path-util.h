@@ -70,6 +70,9 @@ char* path_extend_internal(char **x, ...);
 #define path_extend(x, ...) path_extend_internal(x, __VA_ARGS__, POINTER_MAX)
 #define path_join(...) path_extend_internal(NULL, __VA_ARGS__, POINTER_MAX)
 
+int path_buffer_appendn(char **buf, size_t *len, const char *name, size_t n);
+int path_buffer_append(char **buf, size_t *len, const char *name);
+
 char* skip_leading_slash(const char *p) _pure_;
 
 typedef enum PathSimplifyFlags {
