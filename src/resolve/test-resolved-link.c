@@ -5,14 +5,21 @@
 #include "sd-event.h"
 #include "sd-netlink.h"
 
+#include "alloc-util.h"
+#include "dns-domain.h"
 #include "dns-packet.h"
 #include "netlink-internal.h"
+#include "path-util.h"
 #include "resolved-dns-scope.h"
+#include "resolved-dns-search-domain.h"
 #include "resolved-dns-server.h"
 #include "resolved-dns-transport-dns.h"
 #include "resolved-link.h"
 #include "resolved-manager.h"
+#include "rm-rf.h"
+#include "set.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 DEFINE_TRIVIAL_CLEANUP_FUNC(LinkAddress*, link_address_free);
 
@@ -26,6 +33,45 @@ TEST(link_new) {
 
         ASSERT_OK(link_new(&manager, &link, 1));
         ASSERT_NOT_NULL(link);
+}
+
+/* ================================================================
+ * link_save_user() / link_load_user()
+ * ================================================================ */
+
+TEST(link_user_dns_names) {
+        _cleanup_(rm_rf_physical_and_freep) char *dir = NULL;
+        Manager manager = {};
+        DnsSearchDomain *d;
+
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &dir));
+        _cleanup_free_ char *path = ASSERT_NOT_NULL(path_join(dir, "link"));
+        Link link = { .manager = &manager, .ifindex = 1, .state_file = path };
+
+        /* A literal dot in one label must not turn into a label separator on reload. */
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "a.b"));
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "c\\\\d"));
+        ASSERT_OK(dns_search_domain_new(&manager, &d, DNS_SEARCH_DOMAIN_LINK, &link, /* delegate= */ NULL, "a\\.b"));
+        d->route_only = true;
+        ASSERT_OK(set_put_strdup_full(&link.dnssec_negative_trust_anchors, &dns_name_hash_ops_free, "a\\.b"));
+        ASSERT_OK(set_put_strdup_full(&link.dnssec_negative_trust_anchors, &dns_name_hash_ops_free, "c\\032d"));
+
+        ASSERT_OK(link_save_user(&link));
+        link_flush_settings(&link);
+        ASSERT_OK(link_load_user(&link));
+
+        ASSERT_EQ(link.n_search_domains, 3U);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "a.b", &d));
+        ASSERT_FALSE(d->route_only);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "c\\\\d", &d));
+        ASSERT_FALSE(d->route_only);
+        ASSERT_OK_POSITIVE(dns_search_domain_find(link.search_domains, "a\\.b", &d));
+        ASSERT_TRUE(d->route_only);
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "a\\.b"));
+        ASSERT_FALSE(set_contains(link.dnssec_negative_trust_anchors, "a.b"));
+        ASSERT_TRUE(set_contains(link.dnssec_negative_trust_anchors, "c\\032d"));
+
+        link_flush_settings(&link);
 }
 
 /* ================================================================
