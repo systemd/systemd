@@ -311,6 +311,9 @@ typedef enum CmsgPidRefFlags {
          * PID-only PidRef (i.e. referring to a PID that might have been recycled already) instead of
          * failing */
         CMSG_PIDREF_ALLOW_PID_ONLY = 1 << 0,
+        /* If SCM_PIDFD is absent, try pidfd_open() on the PID from SCM_CREDENTIALS. This is racy
+         * and must not be used for authentication. */
+        CMSG_PIDREF_TRY_PIDFD_OPEN = 1 << 1,
 } CmsgPidRefFlags;
 
 int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref, struct ucred *ret_ucred);

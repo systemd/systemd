@@ -965,20 +965,25 @@ int getpeerpidref(int fd, PidRef *ret) {
         assert(fd >= 0);
         assert(ret);
 
-        int pidfd = getpeerpidfd(fd);
-        if (pidfd < 0) {
-                if (!ERRNO_IS_NEG_NOT_SUPPORTED(pidfd))
-                        return pidfd;
+        _cleanup_close_ int pidfd = getpeerpidfd(fd);
+        if (pidfd < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(pidfd))
+                return pidfd;
 
-                struct ucred ucred;
-                r = getpeercred(fd, &ucred);
-                if (r < 0)
-                        return r;
+        /* Since Linux 6.17, SO_PEERPIDFD can return a stale pidfd for a reaped peer. We can't
+         * recover the PID from it anymore, but SO_PEERCRED still reports the original PID. */
+        struct ucred ucred;
+        r = getpeercred(fd, &ucred);
+        if (r < 0)
+                return r;
 
+        if (pidfd < 0)
                 return pidref_set_pid(ret, ucred.pid);
-        }
 
-        return pidref_set_pidfd_consume(ret, pidfd);
+        *ret = (PidRef) {
+                .pid = ucred.pid,
+                .fd = TAKE_FD(pidfd),
+        };
+        return 0;
 }
 
 ssize_t send_one_fd_iov_sa(
@@ -2218,21 +2223,25 @@ int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref
 
         /* From here on we cannot fail anymore, hence it's now safe to modify the message */
 
-        bool have_pidfd = pidfd && *pidfd >= 0;
-
-        if (ret_pidref) {
-                if (have_pidfd)
-                        *ret_pidref = (PidRef) {
-                                .pid = ucred->pid,
-                                .fd = TAKE_FD(*pidfd),
-                        };
-                else
-                        *ret_pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
-        } else if (have_pidfd)
-                *pidfd = safe_close(*pidfd);
-
         if (ret_ucred)
                 *ret_ucred = *ucred;
+
+        /* If we are asked to fallback to pidfd_open, do so now and return if it succeeds */
+        if (ret_pidref && !pidfd && !FLAGS_SET(mh->msg_flags, MSG_CTRUNC) &&
+            FLAGS_SET(flags, CMSG_PIDREF_TRY_PIDFD_OPEN)) {
+                int r = pidref_set_pid(ret_pidref, ucred->pid);
+                if (r >= 0)
+                        return ret_pidref->fd >= 0;
+        }
+
+        bool have_pidfd = pidfd && *pidfd >= 0;
+        if (ret_pidref)
+                *ret_pidref = (PidRef) {
+                        .pid = ucred->pid,
+                        .fd = have_pidfd ? TAKE_FD(*pidfd) : -EBADF,
+                };
+        else if (have_pidfd)
+                *pidfd = safe_close(*pidfd);
 
         return ret_pidref && have_pidfd;
 }

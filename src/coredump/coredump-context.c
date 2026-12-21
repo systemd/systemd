@@ -567,7 +567,7 @@ static int coredump_context_parse_from_procfs(CoredumpContext *context) {
                         log_warning_errno(r, "Failed to get comm for thread "PID_FMT", ignoring: %m", context->tidref.pid);
         }
 
-        r = get_process_exe(pid, &context->exe);
+        r = pidref_get_exe(&context->pidref, &context->exe);
         if (r < 0)
                 log_warning_errno(r, "Failed to get EXE, ignoring: %m");
 

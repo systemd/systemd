@@ -32,7 +32,8 @@ void manager_forward_console(
                 int priority,
                 const char *identifier,
                 const char *message,
-                const struct ucred *ucred) {
+                const struct ucred *ucred,
+                const PidRef *pidref) {
 
         struct iovec iovec[7];
         struct timespec ts;
@@ -61,10 +62,8 @@ void manager_forward_console(
 
         /* Second: identifier and PID */
         if (ucred) {
-                if (!identifier) {
-                        (void) pid_get_comm(ucred->pid, &ident_buf);
+                if (!identifier && pidref_get_comm(pidref, &ident_buf) >= 0)
                         identifier = ident_buf;
-                }
 
                 xsprintf(header_pid, "["PID_FMT"]: ", ucred->pid);
 
