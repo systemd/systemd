@@ -647,7 +647,11 @@ executables += [
         },
         core_test_template + {
                 'sources' : files('test-bpf-firewall.c'),
-                'dependencies' : common_test_dependencies,
+                'dependencies' : [
+                        common_test_dependencies,
+                        libbpf_cflags,
+                ],
+                'bpf_programs' : ['cgroup-trivial'],
         },
         core_test_template + {
                 'sources' : files('test-bpf-foreign-programs.c'),

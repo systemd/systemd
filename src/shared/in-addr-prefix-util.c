@@ -204,12 +204,6 @@ int in_addr_prefixes_merge(Set **dest, Set *src) {
         return 0;
 }
 
-bool in_addr_prefixes_is_any(Set *prefixes) {
-        return
-                set_contains(prefixes, &IN_ADDR_PREFIX_IPV4_ANY) &&
-                set_contains(prefixes, &IN_ADDR_PREFIX_IPV6_ANY);
-}
-
 int config_parse_in_addr_prefixes(
                 const char *unit,
                 const char *filename,
