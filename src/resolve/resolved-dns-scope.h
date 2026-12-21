@@ -111,11 +111,23 @@ bool dns_scope_name_wants_search_domain(DnsScope *s, const char *name);
 bool dns_scope_network_good(DnsScope *s);
 
 int dns_scope_ifindex(DnsScope *s);
+
+/* The first mDNS scope at or after 's' in the manager's scope list, NULL if there is none. */
+DnsScope* dns_scope_first_mdns(DnsScope *s);
+
+/* Iterate over the mDNS scopes in a scope list, usually the manager's, which holds both families of
+ * every link. Not safe against the body freeing the current scope. */
+#define FOREACH_MDNS_SCOPE(scope, head)                                 \
+        for (DnsScope *scope = dns_scope_first_mdns(head);              \
+             scope;                                                     \
+             scope = dns_scope_first_mdns(scope->scopes_next))
+
 const char* dns_scope_ifname(DnsScope *s);
 
+void dns_scope_withdraw_rrs(DnsScope *scope, DnsAnswer *candidates);
 int dns_scope_announce(DnsScope *scope, bool goodbye);
-int dns_scope_send_goodbye(DnsScope *scope, DnsAnswer *answer);
 
+void dns_scope_add_dnssd_registered_service(DnsScope *scope, DnssdRegisteredService *service);
 int dns_scope_add_dnssd_registered_services(DnsScope *scope);
 int dns_scope_remove_dnssd_registered_services(DnsScope *scope);
 
