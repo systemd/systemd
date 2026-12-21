@@ -3637,11 +3637,15 @@ static int dnssec_validate_records(
                                                           source,
                                                           rrsig->rrsig.signer,
                                                           &authenticated);
+                        if (r < 0)
+                                return r;
 
                         /* Unless the NSEC proof showed that the key really doesn't exist something is off. */
-                        if (r == 0)
+                        if (r == 0) {
+                                log_debug("Positive wildcard proof failed for %s, no covering NSEC/NSEC3 RR found in response.",
+                                          strna(dns_resource_record_to_string(rr)));
                                 result = DNSSEC_INVALID;
-                        else {
+                        } else {
                                 r = dns_answer_move_by_key(
                                                 validated,
                                                 &t->answer,
