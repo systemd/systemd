@@ -1587,6 +1587,18 @@ boot  efi  exitrd  init  lib32	libx32	media	    opt  root  sbin  sys  usr  vmlin
       </varlistentry>
 
       <varlistentry>
+        <term><option>--fail-on-warning</option></term>
+
+        <listitem><para>With <command>security --offline=yes</command>, return a non-zero exit status if
+        loading a unit file produces a syntax warning or error, for example because a misspelled directive
+        was ignored. The security report is still generated for units that can be loaded. By default,
+        syntax warnings alone do not affect the exit status. This option raises the log level to at least
+        <constant>warning</constant> during analysis.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><option>--threshold=<replaceable>NUMBER</replaceable></option></term>
 
         <listitem><para>With <command>security</command>, allow the user to set a custom value

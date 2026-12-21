@@ -427,6 +427,19 @@ systemd-analyze security --offline=true /tmp/testfile.service
 # Ensure we print the list of ACLs, see https://github.com/systemd/systemd/issues/23185
 systemd-analyze security --offline=true /tmp/testfile.service | grep -F "/dev/sda" >/dev/null
 
+# An ignored hardening directive should fail strict offline checks even below the threshold (#23860).
+cat >/tmp/warn.service <<EOF
+[Service]
+ExecStart=/usr/bin/true
+ProtectSytem=strict
+EOF
+systemd-analyze security --offline=yes /tmp/warn.service
+assert_rc 1 systemd-analyze security --offline=yes --fail-on-warning /tmp/warn.service
+SYSTEMD_LOG_LEVEL=err assert_rc 1 systemd-analyze security --offline=yes --fail-on-warning /tmp/warn.service
+sed -i s/ProtectSytem/ProtectSystem/ /tmp/warn.service
+systemd-analyze security --offline=yes --fail-on-warning /tmp/warn.service
+rm /tmp/warn.service
+
 # Make sure that running generators under systemd-analyze verify works.
 # Note: sd-analyze spawns generators in a sandbox which makes gcov unhapy, so temporarily override
 #       $GCOV_PREFIX to make it skip generating any coverage reports

@@ -21,6 +21,7 @@
 #include "fileio.h"
 #include "format-table.h"
 #include "in-addr-prefix-util.h"
+#include "log.h"
 #include "manager.h"
 #include "mkdir.h"
 #include "nulstr-util.h"
@@ -2703,6 +2704,13 @@ static int offline_security_check(Unit *u,
         return assess(info, overview_table, flags, threshold, policy, pager_flags, json_format_flags);
 }
 
+static void record_syntax_warning(const char *unit, int level, void *userdata) {
+        bool *warned = ASSERT_PTR(userdata);
+
+        if (unit && LOG_PRI(level) <= LOG_WARNING)
+                *warned = true;
+}
+
 static int offline_security_checks(
                 char **filenames,
                 sd_json_variant *policy,
@@ -2750,6 +2758,12 @@ static int offline_security_checks(
                 if (r < 0)
                         return log_oom();
         }
+
+        bool warned = false;
+        _unused_ _cleanup_(clear_log_syntax_callback) dummy_t dummy;
+
+        if (arg_fail_on_warning)
+                set_log_syntax_callback(record_syntax_warning, &warned);
 
         log_debug("Loading remaining units from the command line...");
 
@@ -2803,6 +2817,10 @@ static int offline_security_checks(
 
         for (size_t i = 0; i < count; i++)
                 RET_GATHER(r, offline_security_check(units[i], scope, threshold, policy, pager_flags, json_format_flags));
+
+        /* Still emit the report, even when an ignored directive should fail the check. */
+        if (warned)
+                RET_GATHER(r, -ENOTRECOVERABLE);
 
         return r;
 }
@@ -2966,7 +2984,12 @@ int verb_security(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 }
         }
 
-        return analyze_security(
+        /* log_syntax() filters messages before calling the syntax callback. */
+        int saved_level = log_get_max_level();
+        if (arg_fail_on_warning && saved_level < LOG_WARNING)
+                log_set_max_level(LOG_WARNING);
+
+        r = analyze_security(
                         bus,
                         strv_skip(argv, 1),
                         policy,
@@ -2980,4 +3003,8 @@ int verb_security(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         arg_json_format_flags,
                         arg_pager_flags,
                         /* flags= */ 0);
+        if (arg_fail_on_warning && saved_level < LOG_WARNING)
+                log_set_max_level(saved_level);
+
+        return r;
 }
