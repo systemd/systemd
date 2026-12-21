@@ -2,7 +2,6 @@
 
 #include <fcntl.h>
 #include <linux/bpf.h>
-#include <linux/bpf_insn.h>
 #include <sys/bpf.h>
 #include <unistd.h>
 
@@ -50,36 +49,33 @@ DEFINE_HASH_OPS_WITH_KEY_DESTRUCTOR(bpf_program_hash_ops, void, trivial_hash_fun
 
 int bpf_program_supported(void) {
         static int cached = 0;
-        int r;
 
         if (cached != 0)
                 return cached;
 
-        /* Currently, we only use the following three types:
-         * - BPF_PROG_TYPE_CGROUP_SKB, supported since kernel v4.10 (0e33661de493db325435d565a4a722120ae4cbf3),
-         * - BPF_PROG_TYPE_CGROUP_DEVICE, supported since kernel v4.15 (ebc614f687369f9df99828572b1d85a7c2de3d92),
-         * - BPF_PROG_TYPE_CGROUP_SOCK_ADDR, supported since kernel v4.17 (4fbac77d2d092b475dda9eea66da674369665427).
-         * As our baseline on the kernel is v5.4, it is enough to check if one BPF program can be created and loaded. */
+        /* This checks whether the bpf() system call works for us and whether the kernel supports attaching
+         * BPF programs to cgroups. */
 
-        _cleanup_(bpf_program_freep) BPFProgram *program = NULL;
-        r = bpf_program_new(BPF_PROG_TYPE_CGROUP_SKB, /* prog_name= */ NULL, &program);
-        if (r < 0)
-                return cached = log_debug_errno(r, "Can't allocate CGROUP SKB BPF program, assuming BPF is not supported: %m");
+        /* Clang and GCC (>=15) do not 0-pad with structured initialization, causing the kernel to reject the
+         * bpf_attr as invalid. See: https://github.com/torvalds/linux/blob/v5.9/kernel/bpf/syscall.c#L65
+         * Hence, we cannot use structured initialization here, and need to clear the structure with zero
+         * explicitly before use. */
+        union bpf_attr attr;
 
-        static const struct bpf_insn trivial[] = {
-                BPF_MOV64_IMM(BPF_REG_0, 1),
-                BPF_EXIT_INSN()
-        };
-        r = bpf_program_add_instructions(program, trivial, ELEMENTSOF(trivial));
-        if (r < 0)
-                return cached = log_debug_errno(r, "Can't add trivial instructions to CGROUP SKB BPF program, assuming BPF is not supported: %m");
+        /* First, check whether we may create BPF objects at all, by creating a trivial map. (This is subject to
+         * the same restrictions for unprivileged users as loading BPF_PROG_TYPE_CGROUP_SKB programs.) */
+        zero(attr);
+        attr.map_type = BPF_MAP_TYPE_ARRAY;
+        attr.key_size = sizeof(uint32_t);
+        attr.value_size = sizeof(uint32_t);
+        attr.max_entries = 1;
 
-        r = bpf_program_load_kernel(program, /* log_buf= */ NULL, /* log_size= */ 0);
-        if (r < 0)
-                return cached = log_debug_errno(r, "Can't load kernel CGROUP SKB BPF program, assuming BPF is not supported: %m");
+        _cleanup_close_ int map_fd = bpf(BPF_MAP_CREATE, &attr, sizeof(attr));
+        if (map_fd < 0)
+                return cached = log_debug_errno(errno, "Can't create BPF map, assuming BPF is not supported: %m");
 
-        /* Unfortunately the kernel allows us to create BPF_PROG_TYPE_CGROUP_SKB (maybe also other types)
-         * programs even when CONFIG_CGROUP_BPF is turned off at kernel compilation time. This sucks of course:
+        /* Unfortunately the kernel allows us to create BPF objects, including BPF_PROG_TYPE_CGROUP_SKB
+         * programs, even when CONFIG_CGROUP_BPF is turned off at kernel compilation time. This sucks of course:
          * why does it allow us to create a cgroup BPF program if we can't do a thing with it later?
          *
          * We detect this case by issuing the BPF_PROG_DETACH bpf() call with invalid file descriptors: if
@@ -90,11 +86,6 @@ int bpf_program_supported(void) {
          * LLVM v20), the following check and other bpf() calls fails even if the kernel supports BPF. To
          * avoid unexpected fail when running with sanitizers, let's explicitly check if bpf() syscall works. */
 
-        /* Clang and GCC (>=15) do not 0-pad with structured initialization, causing the kernel to reject the
-         * bpf_attr as invalid. See: https://github.com/torvalds/linux/blob/v5.9/kernel/bpf/syscall.c#L65
-         * Hence, we cannot use structured initialization here, and need to clear the structure with zero
-         * explicitly before use. */
-        union bpf_attr attr;
         zero(attr);
         attr.attach_type = BPF_CGROUP_INET_EGRESS; /* since kernel v4.10 (0e33661de493db325435d565a4a722120ae4cbf3) */
         attr.target_fd = -EBADF;
@@ -125,8 +116,6 @@ BPFProgram *bpf_program_free(BPFProgram *p) {
         (void) bpf_program_cgroup_detach(p);
 
         safe_close(p->kernel_fd);
-        free(p->prog_name);
-        free(p->instructions);
         free(p->attached_path);
 
         return mfree(p);
@@ -149,122 +138,11 @@ static int bpf_program_get_info_by_fd(int prog_fd, struct bpf_prog_info *info, u
         return RET_NERRNO(bpf(BPF_OBJ_GET_INFO_BY_FD, &attr, sizeof(attr)));
 }
 
-int bpf_program_new(uint32_t prog_type, const char *prog_name, BPFProgram **ret) {
-        _cleanup_(bpf_program_freep) BPFProgram *p = NULL;
-        _cleanup_free_ char *name = NULL;
-
-        assert(ret);
-
-        if (prog_name) {
-                if (strlen(prog_name) >= BPF_OBJ_NAME_LEN)
-                        return -ENAMETOOLONG;
-
-                name = strdup(prog_name);
-                if (!name)
-                        return -ENOMEM;
-        }
-
-        p = new(BPFProgram, 1);
-        if (!p)
-                return -ENOMEM;
-
-        *p = (BPFProgram) {
-                .prog_type = prog_type,
-                .kernel_fd = -EBADF,
-                .prog_name = TAKE_PTR(name),
-        };
-
-        *ret = TAKE_PTR(p);
-
-        return 0;
-}
-
-int bpf_program_new_from_bpffs_path(const char *path, BPFProgram **ret) {
-        _cleanup_(bpf_program_freep) BPFProgram *p = NULL;
-        struct bpf_prog_info info = {};
-        int r;
-
-        assert(path);
-        assert(ret);
-
-        p = new(BPFProgram, 1);
-        if (!p)
-                return -ENOMEM;
-
-        *p = (BPFProgram) {
-                .prog_type = BPF_PROG_TYPE_UNSPEC,
-                .kernel_fd = -EBADF,
-        };
-
-        r = bpf_program_load_from_bpf_fs(p, path);
-        if (r < 0)
-                return r;
-
-        r = bpf_program_get_info_by_fd(p->kernel_fd, &info, sizeof(info));
-        if (r < 0)
-                return r;
-
-        p->prog_type = info.type;
-        *ret = TAKE_PTR(p);
-
-        return 0;
-}
-
-int bpf_program_add_instructions(BPFProgram *p, const struct bpf_insn *instructions, size_t count) {
-
-        assert(p);
-
-        if (p->kernel_fd >= 0) /* don't allow modification after we uploaded things to the kernel */
-                return -EBUSY;
-
-        if (!GREEDY_REALLOC(p->instructions, p->n_instructions + count))
-                return -ENOMEM;
-
-        memcpy(p->instructions + p->n_instructions, instructions, sizeof(struct bpf_insn) * count);
-        p->n_instructions += count;
-
-        return 0;
-}
-
-int bpf_program_load_kernel(BPFProgram *p, char *log_buf, size_t log_size) {
+static int bpf_program_load_from_bpf_fs(BPFProgram *p, const char *path) {
         union bpf_attr attr;
 
         assert(p);
-
-        if (p->kernel_fd >= 0) { /* make this idempotent */
-                memzero(log_buf, log_size);
-                return 0;
-        }
-
-        // FIXME: Clang doesn't 0-pad with structured initialization, causing
-        // the kernel to reject the bpf_attr as invalid. See:
-        // https://github.com/torvalds/linux/blob/v5.9/kernel/bpf/syscall.c#L65
-        // Ideally it should behave like GCC, so that we can remove these workarounds.
-        zero(attr);
-        attr.prog_type = p->prog_type;
-        attr.insns = PTR_TO_UINT64(p->instructions);
-        attr.insn_cnt = p->n_instructions;
-        attr.license = PTR_TO_UINT64("GPL");
-        attr.log_buf = PTR_TO_UINT64(log_buf);
-        attr.log_level = !!log_buf;
-        attr.log_size = log_size;
-        if (p->prog_name)
-                strncpy(attr.prog_name, p->prog_name, BPF_OBJ_NAME_LEN - 1);
-
-        p->kernel_fd = bpf(BPF_PROG_LOAD, &attr, sizeof(attr));
-        if (p->kernel_fd < 0)
-                return -errno;
-
-        return 0;
-}
-
-int bpf_program_load_from_bpf_fs(BPFProgram *p, const char *path) {
-        union bpf_attr attr;
-
-        assert(p);
-
-        if (p->kernel_fd >= 0) /* don't overwrite an assembled or loaded program */
-                return -EBUSY;
+        assert(p->kernel_fd < 0);
 
         zero(attr);
         attr.pathname = PTR_TO_UINT64(path);
@@ -276,13 +154,37 @@ int bpf_program_load_from_bpf_fs(BPFProgram *p, const char *path) {
         return 0;
 }
 
+int bpf_program_new_from_bpffs_path(const char *path, BPFProgram **ret) {
+        _cleanup_(bpf_program_freep) BPFProgram *p = NULL;
+        int r;
+
+        assert(path);
+        assert(ret);
+
+        p = new(BPFProgram, 1);
+        if (!p)
+                return -ENOMEM;
+
+        *p = (BPFProgram) {
+                .kernel_fd = -EBADF,
+        };
+
+        r = bpf_program_load_from_bpf_fs(p, path);
+        if (r < 0)
+                return r;
+
+        *ret = TAKE_PTR(p);
+
+        return 0;
+}
+
 int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_t flags) {
         _cleanup_free_ char *copy = NULL;
         _cleanup_close_ int fd = -EBADF;
         union bpf_attr attr;
-        int r;
 
         assert(p);
+        assert(p->kernel_fd >= 0);
         assert(type >= 0);
         assert(path);
 
@@ -308,11 +210,6 @@ int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_
                 if (flags != BPF_F_ALLOW_OVERRIDE)
                         return 0;
         }
-
-        /* Ensure we have a kernel object for this. */
-        r = bpf_program_load_kernel(p, /* log_buf= */ NULL, /* log_size= */ 0);
-        if (r < 0)
-                return r;
 
         copy = strdup(path);
         if (!copy)
@@ -369,66 +266,6 @@ int bpf_program_cgroup_detach(BPFProgram *p) {
         p->attached_path = mfree(p->attached_path);
 
         return 0;
-}
-
-int bpf_map_new(
-                const char *name,
-                enum bpf_map_type type,
-                size_t key_size,
-                size_t value_size,
-                size_t max_entries,
-                uint32_t flags) {
-
-        union bpf_attr attr;
-        const char *n = name;
-
-        zero(attr);
-        attr.map_type = type;
-        attr.key_size = key_size;
-        attr.value_size = value_size;
-        attr.max_entries = max_entries;
-        attr.map_flags = flags;
-
-        /* The map name is primarily informational for debugging purposes, and typically too short
-         * to carry the full unit name, hence we employ a trivial lossy escaping to make it fit
-         * (truncation + only alphanumerical, "." and "_" are allowed as per
-         * https://docs.kernel.org/bpf/maps.html#usage-notes) */
-        for (size_t i = 0; i < sizeof(attr.map_name) - 1 && *n; i++, n++)
-                attr.map_name[i] = strchr(ALPHANUMERICAL ".", *n) ? *n : '_';
-
-        return RET_NERRNO(bpf(BPF_MAP_CREATE, &attr, sizeof(attr)));
-}
-
-int bpf_map_update_element(int fd, const void *key, void *value) {
-        union bpf_attr attr;
-
-        zero(attr);
-        attr.map_fd = fd;
-        attr.key = PTR_TO_UINT64(key);
-        attr.value = PTR_TO_UINT64(value);
-
-        return RET_NERRNO(bpf(BPF_MAP_UPDATE_ELEM, &attr, sizeof(attr)));
-}
-
-int bpf_map_lookup_element(int fd, const void *key, void *value) {
-        union bpf_attr attr;
-
-        zero(attr);
-        attr.map_fd = fd;
-        attr.key = PTR_TO_UINT64(key);
-        attr.value = PTR_TO_UINT64(value);
-
-        return RET_NERRNO(bpf(BPF_MAP_LOOKUP_ELEM, &attr, sizeof(attr)));
-}
-
-int bpf_program_pin(int prog_fd, const char *bpffs_path) {
-        union bpf_attr attr;
-
-        zero(attr);
-        attr.pathname = PTR_TO_UINT64((void *) bpffs_path);
-        attr.bpf_fd = prog_fd;
-
-        return RET_NERRNO(bpf(BPF_OBJ_PIN, &attr, sizeof(attr)));
 }
 
 int bpf_program_get_id_by_fd(int prog_fd, uint32_t *ret_id) {
@@ -553,7 +390,6 @@ int bpf_program_deserialize_attachment(const char *v, FDSet *fds, BPFProgram **b
 
         *p = (BPFProgram) {
                 .kernel_fd = TAKE_FD(fd),
-                .prog_type = BPF_PROG_TYPE_UNSPEC,
                 .attached_path = TAKE_PTR(unescaped),
                 .attached_type = at,
         };
