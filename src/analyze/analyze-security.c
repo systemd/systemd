@@ -2285,8 +2285,6 @@ static int property_read_ip_filters(
 }
 
 static int security_info_add_device_allow(SecurityInfo *info, const char *path, const char *permissions) {
-        const char *p;
-
         assert(info);
         assert(path);
         assert(permissions);
@@ -2294,10 +2292,16 @@ static int security_info_add_device_allow(SecurityInfo *info, const char *path, 
         /* Score the declared ACL, not individual ioctls: even an RTC opened for reading
          * can set alarms. Keep the exception limited to the grant implied by ProtectClock=
          * and its per-device equivalents. */
-        p = startswith(path, "/dev/rtc");
-        if (!streq(permissions, "r") ||
-            !(streq(path, "char-rtc") || (p && p[strspn(p, DIGITS)] == 0)))
+        if (!streq(permissions, "r"))
                 info->device_allow_other = true;
+        else if (!info->device_allow_other && !streq(path, "char-rtc")) {
+                const char *p = path_startswith(path, "/dev/");
+
+                if (p)
+                        p = startswith(p, "rtc");
+                if (!p || !in_charset(p, DIGITS))
+                        info->device_allow_other = true;
+        }
 
         return strv_extendf(&info->device_allow, "%s:%s", path, permissions);
 }
