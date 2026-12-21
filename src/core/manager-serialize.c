@@ -5,6 +5,7 @@
 
 #include "alloc-util.h"
 #include "bpf-restrict-fsaccess.h"
+#include "bus-polkit.h"
 #include "dbus.h"
 #include "dbus-job.h"
 #include "dynamic-user.h"
@@ -248,6 +249,10 @@ int manager_serialize(
                 r = varlink_serialize_connection_id(m->pending_reload_message_vl, "varlink-pending-reload-connection", f);
                 if (r < 0)
                         log_warning_errno(r, "Failed to serialize varlink connection of pending reload, ignoring: %m");
+
+                r = varlink_polkit_registry_serialize(m->polkit_registry, "varlink-polkit-connection", f);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to serialize varlink connections waiting for polkit, ignoring: %m");
 
                 /* In the user manager this is a client connection to systemd-oomd, which we'll establish
                  * anew. */
@@ -854,6 +859,18 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                                 sd_varlink_unref(m->pending_reload_message_vl);
                                 m->pending_reload_message_vl = sd_varlink_ref(link);
                         }
+
+                } else if ((val = startswith(l, "varlink-polkit-connection="))) {
+                        sd_varlink *link;
+
+                        if (manager_varlink_claim_connection(m, val, /* flags= */ 0, &link) < 0)
+                                continue;
+
+                        /* The polkit query was not passed on, hence dispatch the method call again, which
+                         * starts a new one */
+                        r = varlink_polkit_dispatch_again(link);
+                        if (r < 0)
+                                log_warning_errno(r, "Failed to pick up varlink connection '%s' waiting for polkit, ignoring: %m", val);
 
                 } else if ((val = startswith(l, "managed-oom-varlink-connection="))) {
                         sd_varlink *link;
