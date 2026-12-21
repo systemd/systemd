@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <linux/bpf.h>
-#include <linux/bpf_insn.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "bpf-program.h"
+#include "bpf-util.h"
+#include "errno-util.h"
 #include "load-fragment.h"
 #include "manager.h"
 #include "process-util.h"
@@ -16,6 +17,42 @@
 #include "tests.h"
 #include "unit.h"
 #include "virt.h"
+
+#if BPF_FRAMEWORK
+#include "cgroup-trivial-skel.h"
+
+static struct cgroup_trivial_bpf *cgroup_trivial_bpf_free(struct cgroup_trivial_bpf *obj) {
+        cgroup_trivial_bpf__destroy(obj);
+        return NULL;
+}
+
+DEFINE_TRIVIAL_CLEANUP_FUNC(struct cgroup_trivial_bpf *, cgroup_trivial_bpf_free);
+
+static int pin_trivial_program(enum bpf_prog_type prog_type, const char *bpffs_path) {
+        _cleanup_(cgroup_trivial_bpf_freep) struct cgroup_trivial_bpf *obj = NULL;
+
+        /* Load a new instance each time, so that each pinned program is a separate one */
+        obj = cgroup_trivial_bpf__open_and_load();
+        if (!obj)
+                return -errno;
+
+        switch (prog_type) {
+
+        case BPF_PROG_TYPE_CGROUP_SKB:
+                return RET_NERRNO(sym_bpf_obj_pin(sym_bpf_program__fd(obj->progs.sd_trivial_skb), bpffs_path));
+
+        case BPF_PROG_TYPE_CGROUP_SOCK:
+                return RET_NERRNO(sym_bpf_obj_pin(sym_bpf_program__fd(obj->progs.sd_trivial_sock), bpffs_path));
+
+        default:
+                assert_not_reached();
+        }
+}
+#else
+static int pin_trivial_program(enum bpf_prog_type prog_type, const char *bpffs_path) {
+        return -EOPNOTSUPP;
+}
+#endif
 
 struct Test {
         const char *option_name;
@@ -143,34 +180,16 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(char **, unlink_paths_and_free);
 
 static int pin_programs(Unit *u, CGroupContext *cc, const Test *test_suite, size_t test_suite_size, char ***paths_ret) {
         _cleanup_(unlink_paths_and_freep) char **bpffs_paths = NULL;
-        static const struct bpf_insn trivial[] = {
-                BPF_MOV64_IMM(BPF_REG_0, 0),
-                BPF_EXIT_INSN()
-        };
-        char log_buf[0xffff];
         int r;
 
         ASSERT_NOT_NULL(paths_ret);
 
         for (size_t i = 0; i < test_suite_size; i++) {
-                _cleanup_(bpf_program_freep) BPFProgram *prog = NULL;
                 _cleanup_free_ char *str = NULL;
 
                 r = bpf_foreign_test_to_string(test_suite[i].attach_type, test_suite[i].bpffs_path, &str);
                 if (r < 0)
                         return log_error_errno(r, "Failed to convert program to string");
-
-                r = bpf_program_new(test_suite[i].prog_type, "sd_trivial", &prog);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to create program '%s'", str);
-
-                r = bpf_program_add_instructions(prog, trivial, ELEMENTSOF(trivial));
-                if (r < 0)
-                        return log_error_errno(r, "Failed to add trivial instructions for '%s'", str);
-
-                r = bpf_program_load_kernel(prog, log_buf, ELEMENTSOF(log_buf));
-                if (r < 0)
-                        return log_error_errno(r, "Failed to load BPF program '%s'", str);
 
                 if (strv_contains(bpffs_paths, test_suite[i].bpffs_path))
                         continue;
@@ -179,9 +198,9 @@ static int pin_programs(Unit *u, CGroupContext *cc, const Test *test_suite, size
                 if (r < 0)
                         return log_error_errno(r, "Failed to put path into a vector: %m");
 
-                r = bpf_program_pin(prog->kernel_fd, test_suite[i].bpffs_path);
+                r = pin_trivial_program(test_suite[i].prog_type, test_suite[i].bpffs_path);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to pin BPF program '%s'", str);
+                        return log_error_errno(r, "Failed to pin BPF program '%s': %m", str);
         }
 
         *paths_ret = TAKE_PTR(bpffs_paths);
@@ -317,6 +336,9 @@ static int intro(void) {
         r = bpf_program_supported();
         if (r < 0)
                 return log_tests_skipped_errno(r, "BPF programs not supported");
+
+        if (!BPF_FRAMEWORK)
+                return log_tests_skipped("BPF programs built from source code are not supported");
 
         ASSERT_OK(getrlimit(RLIMIT_MEMLOCK, &rl));
         rl.rlim_cur = rl.rlim_max = MAX(rl.rlim_max, CAN_MEMLOCK_SIZE);
