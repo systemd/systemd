@@ -119,6 +119,7 @@
 #include "user-util.h"
 #include "utf8.h"
 #include "varlink.h"
+#include "varlink-unit.h"
 #include "verbs.h"
 #include "version.h"
 #include "virt.h"
@@ -1358,6 +1359,10 @@ static int prepare_reexecute(
         r = fdset_cloexec(fds, false);
         if (r < 0)
                 return log_error_errno(r, "Failed to disable O_CLOEXEC for serialization fds: %m");
+
+        /* The varlink connections have been passed on, hence don't send anything on them anymore while we
+         * tear down jobs and units */
+        varlink_unit_detach_all_clients(m);
 
         *ret_f = TAKE_PTR(f);
         *ret_fds = TAKE_PTR(fds);
