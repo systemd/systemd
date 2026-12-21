@@ -26,6 +26,7 @@
 #include "strv.h"
 #include "unit-name.h"
 #include "unit.h"
+#include "varlink.h"
 #include "varlink-automount.h"
 #include "varlink-cgroup.h"
 #include "varlink-common.h"
@@ -705,146 +706,34 @@ void varlink_job_send_removed_signal(Job *j) {
         }
 }
 
-typedef struct VarlinkJobClient {
-        sd_varlink *varlink;
-        bool notify_job_changes;
-        bool notify_unit_changes;
-} VarlinkJobClient;
-
-static VarlinkJobClient* varlink_job_client_free(VarlinkJobClient *w) {
-        if (!w)
-                return NULL;
-
-        sd_varlink_unref(w->varlink);
-        return mfree(w);
-}
-
-DEFINE_TRIVIAL_CLEANUP_FUNC(VarlinkJobClient*, varlink_job_client_free);
-DEFINE_PRIVATE_HASH_OPS_WITH_VALUE_DESTRUCTOR(
-                varlink_job_client_hash_ops,
-                void, trivial_hash_func, trivial_compare_func,
-                VarlinkJobClient, varlink_job_client_free);
-
-int varlink_job_stash_client_full(
-                Manager *m,
-                uint32_t job_id,
-                sd_varlink *link,
-                bool notify_job_changes,
-                bool notify_unit_changes) {
-
-        int r;
-
-        assert(m);
-        assert(link);
-
-        _cleanup_(varlink_job_client_freep) VarlinkJobClient *w = new(VarlinkJobClient, 1);
-        if (!w)
-                return -ENOMEM;
-
-        *w = (VarlinkJobClient) {
-                .varlink = sd_varlink_ref(link),
-                .notify_job_changes = notify_job_changes,
-                .notify_unit_changes = notify_unit_changes,
-        };
-
-        r = hashmap_ensure_put(&m->stashed_varlink_job_clients, &varlink_job_client_hash_ops, UINT32_TO_PTR(job_id), w);
-        if (r < 0)
-                return r;
-
-        assert(r > 0);
-        TAKE_PTR(w);
-        return 0;
-}
-
-void varlink_job_stash_client(Job *j) {
-        _cleanup_(sd_varlink_unrefp) sd_varlink *link = NULL;
-        int r;
+void varlink_job_coldplug(Job *j) {
+        sd_varlink *link;
 
         assert(j);
         assert(j->manager);
         assert(j->unit);
 
-        /* The connection outlives the reload but the job doesn't, hence keep it by job id for job_coldplug().
-         * On reexecution the connection is serialized instead, see job_serialize(). */
-        if (!j->varlink)
+        /* Picks up the connection of a deserialized job. If the job doesn't survive until here, the
+         * connection is not claimed, and hence disconnected once coldplugging is complete, see
+         * manager_coldplug(). */
+
+        _cleanup_free_ char *id = TAKE_PTR(j->deserialized_varlink_connection);
+        bool notify_unit_changes = j->deserialized_varlink_notify_unit_changes;
+        j->deserialized_varlink_notify_unit_changes = false;
+
+        if (!id)
                 return;
 
-        r = varlink_job_stash_client_full(
-                        j->manager,
-                        j->id,
-                        j->varlink,
-                        j->varlink_notify_job_changes,
-                        j->unit->varlink_unit_change == j->varlink);
-        if (r < 0) {
-                log_unit_warning_errno(j->unit, r, "Failed to stash varlink client of job %" PRIu32 ", sending error reply: %m", j->id);
-                link = sd_varlink_ref(j->varlink);
-                varlink_job_detach_client(j);
-                varlink_error_or_close(link, r);
+        if (manager_varlink_claim_connection(j->manager, id, /* flags= */ 0, &link) < 0) {
+                j->varlink_notify_job_changes = false;
+                return;
         }
-}
-
-void varlink_job_unstash_client(Job *j) {
-        assert(j);
-        assert(j->manager);
-        assert(j->unit);
-
-        _cleanup_(varlink_job_client_freep) VarlinkJobClient *w = NULL;
-
-        w = hashmap_remove(j->manager->stashed_varlink_job_clients, UINT32_TO_PTR(j->id));
-        if (!w)
-                return;
 
         assert(!j->varlink);
+        j->varlink = sd_varlink_ref(link);
 
-        j->varlink = sd_varlink_ref(w->varlink);
-        j->varlink_notify_job_changes = w->notify_job_changes;
-
-        if (w->notify_unit_changes && !j->unit->varlink_unit_change)
-                j->unit->varlink_unit_change = sd_varlink_ref(w->varlink);
-}
-
-void varlink_job_drop_stashed_client(Manager *m, sd_varlink *link) {
-        VarlinkJobClient *w;
-        void *id;
-
-        assert(m);
-        assert(link);
-
-        HASHMAP_FOREACH_KEY(w, id, m->stashed_varlink_job_clients)
-                if (w->varlink == link) {
-                        varlink_job_client_free(hashmap_remove(m->stashed_varlink_job_clients, id));
-                        break;
-                }
-}
-
-void varlink_job_flush_stashed_clients(Manager *m) {
-        VarlinkJobClient *w;
-        void *id;
-
-        assert(m);
-
-        /* Closing a connection invokes vl_disconnect(), which removes entries from the manager's stash. */
-        _cleanup_hashmap_free_ Hashmap *clients = TAKE_PTR(m->stashed_varlink_job_clients);
-
-        /* Jobs aren't guaranteed to come back after a reload, e.g. when coldplug cancels them */
-        HASHMAP_FOREACH_KEY(w, id, clients) {
-                const char *k;
-                Unit *u;
-
-                log_info("Job %" PRIu32 " did not survive the reload, cancelling its varlink client.", PTR_TO_UINT32(id));
-
-                HASHMAP_FOREACH_KEY(u, k, m->units) {
-                        if (k != u->id)
-                                continue;
-
-                        if (u->varlink_unit_change == w->varlink) {
-                                u->varlink_unit_change = sd_varlink_unref(u->varlink_unit_change);
-                                break;
-                        }
-                }
-
-                varlink_error_or_close(w->varlink, ECANCELED);
-        }
+        if (notify_unit_changes && !j->unit->varlink_unit_change)
+                j->unit->varlink_unit_change = sd_varlink_ref(link);
 }
 
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_job_mode, JobMode, job_mode_from_string);

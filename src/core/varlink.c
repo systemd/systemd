@@ -2,6 +2,7 @@
 
 #include "sd-varlink.h"
 
+#include "bus-polkit.h"
 #include "constants.h"
 #include "errno-util.h"
 #include "format-util.h"
@@ -405,7 +406,9 @@ static void vl_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata
                         break;
                 }
 
-        varlink_job_drop_stashed_client(m, link);
+        /* A polkit query of this connection is pointless now. On reload the method call is passed on and
+         * dispatched again, which starts a new query. */
+        varlink_polkit_registry_forget(m->polkit_registry, link);
 }
 
 int manager_setup_varlink_server(Manager *m) {
@@ -650,7 +653,6 @@ void manager_varlink_done(Manager *m) {
 
         m->pending_reload_message_vl = sd_varlink_unref(m->pending_reload_message_vl);
         m->pending_reexecute_message_vl = sd_varlink_unref(m->pending_reexecute_message_vl);
-        m->stashed_varlink_job_clients = hashmap_free(m->stashed_varlink_job_clients);
 
         m->varlink_server = sd_varlink_server_unref(m->varlink_server);
         m->managed_oom_varlink = sd_varlink_close_unref(m->managed_oom_varlink);
@@ -701,19 +703,30 @@ int manager_varlink_claim_connection(Manager *m, const char *id, sd_varlink_serv
         assert(id);
         assert(ret);
 
-        /* Picks up a connection with a pending method call that was passed to us across reexecution. The
-         * callers handle failure gracefully, but we log about it here. */
+        /* Picks up a connection with a pending method call that was passed on across reexecution or
+         * reload. The callers handle failure gracefully, but we log about it here. */
 
         if (!m->varlink_server)
                 return log_warning_errno(SYNTHETIC_ERRNO(ESRCH), "Varlink server not set up, cannot claim connection '%s'.", id);
 
         r = sd_varlink_server_claim_connection(m->varlink_server, id, flags, ret);
         if (r == -ESRCH) /* Expected, the connection might have been closed before serialization */
-                return log_debug_errno(r, "Varlink connection '%s' not passed on across reexecution, ignoring.", id);
+                return log_debug_errno(r, "Varlink connection '%s' not passed on, ignoring.", id);
         if (r < 0)
                 return log_warning_errno(r, "Failed to claim varlink connection '%s', ignoring: %m", id);
 
         return 0;
+}
+
+void manager_varlink_close_connections(Manager *m) {
+        assert(m);
+
+        /* On reload the varlink servers stay around, but their connections are passed on via the
+         * serialization like on reexecution, and deserialized again. Hence close the original connections
+         * once they have been serialized, so that we don't end up with each connection twice. */
+
+        varlink_server_close_connections(m->varlink_server);
+        varlink_server_close_connections(m->metrics_varlink_server);
 }
 
 void manager_varlink_disconnect_unclaimed(Manager *m) {
