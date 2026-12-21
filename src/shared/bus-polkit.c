@@ -16,6 +16,7 @@
 #include "pidref.h"
 #include "string-util.h"
 #include "strv.h"
+#include "varlink-serialize.h"
 #include "varlink-util.h"
 
 static int bus_message_check_good_user(sd_bus_message *m, uid_t good_user, bool *ret_admin) {
@@ -1033,6 +1034,13 @@ int varlink_verify_polkit_async_full(
                 q->registry = *registry;
         }
 
+        /* The query can't be passed on if the varlink server is serialized, but the method call can: it is
+         * dispatched again after deserialization, which starts a new query, see
+         * varlink_polkit_registry_serialize(). */
+        r = sd_varlink_set_serialize_pending(link, true);
+        if (r < 0)
+                return r;
+
         r = sd_bus_call_async(bus, &q->slot, pk, async_polkit_callback, q, /* usec= */ 0);
         if (r < 0)
                 return r;
@@ -1052,6 +1060,69 @@ int varlink_verify_polkit_async_full(
                 *ret_admin = admin;
         return 1;
 #endif
+}
+
+int varlink_polkit_registry_serialize(Hashmap *registry, const char *key, FILE *f) {
+        assert(key);
+        assert(f);
+
+        /* Writes out the identifiers of the varlink connections whose method call waits for a polkit reply,
+         * so that the method calls can be picked up again after the varlink server has been serialized and
+         * deserialized, via varlink_polkit_dispatch_again(). The polkit queries themselves are not
+         * passed on: the method calls are dispatched again instead, which starts new queries. Queries for
+         * bus method calls are not covered, as bus connections are not passed on. */
+
+#if ENABLE_POLKIT
+        AsyncPolkitQuery *q;
+        HASHMAP_FOREACH(q, registry) {
+                /* Skip queries polkit replied to already: their method call has been dispatched again,
+                 * which the varlink connection serialization takes care of. */
+                if (!q->link || !q->slot)
+                        continue;
+
+                int r = varlink_serialize_connection_id(q->link, key, f);
+                if (r < 0)
+                        return r;
+        }
+#endif
+
+        return 0;
+}
+
+void varlink_polkit_registry_forget(Hashmap *registry, sd_varlink *link) {
+        assert(link);
+
+        /* Drops the polkit query of a varlink connection that went away, for example after it has been
+         * serialized and closed. This cancels the query, unless the pending defer event of an earlier
+         * polkit reply still holds a reference, in which case it goes away when that event fires. */
+
+#if ENABLE_POLKIT
+        AsyncPolkitQuery *q = hashmap_remove(registry, link);
+        if (!q)
+                return;
+
+        q->registry = NULL;
+        async_polkit_query_unref(q);
+#endif
+}
+
+int varlink_polkit_dispatch_again(sd_varlink *link) {
+        int r;
+
+        assert(link);
+
+        /* Takes a method call that was waiting for a polkit reply when it was serialized by
+         * varlink_polkit_registry_serialize(), and which the caller claimed again after deserialization,
+         * and dispatches it again, so that its method handler starts a new polkit query. */
+
+        r = sd_varlink_dispatch_again(link);
+        if (r < 0) {
+                /* Nobody would answer the method call otherwise */
+                (void) sd_varlink_close(link);
+                return r;
+        }
+
+        return 0;
 }
 
 bool varlink_has_polkit_action(sd_varlink *link, const char *action, const char **details, Hashmap **registry, bool *ret_admin) {
