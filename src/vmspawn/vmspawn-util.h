@@ -130,6 +130,7 @@ typedef struct OvmfConfig {
         char *device;
         char *mode;
         char **features;
+        char **interface_types;
 } OvmfConfig;
 
 static inline const char* ovmf_config_format(const OvmfConfig *c) {
@@ -141,6 +142,13 @@ static inline const char* ovmf_config_vars_format(const OvmfConfig *c) {
 }
 
 bool ovmf_config_is_stateless(const OvmfConfig *config);
+/* Whether the firmware runs a Secure VM Service Module (SVSM) below the guest: a component of an AMD SEV-SNP
+ * guest that runs at a more privileged VMPL than the guest OS and provides services such as a vTPM to it,
+ * e.g. COCONUT-SVSM. */
+bool ovmf_config_is_svsm(const OvmfConfig *config);
+/* Whether the firmware is an Independent Guest Virtual Machine (IGVM) file, a format that describes the
+ * complete initial state of a (confidential) guest, which QEMU loads via an igvm-cfg object. */
+bool ovmf_config_is_igvm(const OvmfConfig *config);
 bool ovmf_config_has_feature(const OvmfConfig *config, const char *feature);
 
 static inline bool ovmf_config_has_host_uefi_vars(const OvmfConfig *c) {
@@ -178,6 +186,8 @@ typedef enum FindOvmfConfigFlags {
                                          * template, or firmware with a template for a host-side UEFI
                                          * variable store */
         FIND_OVMF_REQUIRE_RAW = 1 << 1, /* skip non-raw firmware executables (-bios can't load qcow2) */
+        FIND_OVMF_SVSM        = 1 << 2, /* only select firmware with the "svsm" interface type */
+        FIND_OVMF_NO_SVSM     = 1 << 3, /* skip firmware with the "svsm" interface type */
 } FindOvmfConfigFlags;
 
 int list_eligible_ovmf_config(Set *features_include, Set *features_exclude, FindOvmfConfigFlags flags, char ***ret_eligible, OvmfConfig **ret_first, sd_json_variant **ret_first_json);
