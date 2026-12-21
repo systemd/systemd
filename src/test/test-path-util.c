@@ -652,6 +652,46 @@ TEST(path_extend) {
         ASSERT_STREQ(p, "/foo");
 }
 
+TEST(path_buffer_append) {
+        _cleanup_free_ char *p = NULL;
+        size_t n = 0;
+
+        ASSERT_OK(path_buffer_append(&p, &n, "foo"));
+        ASSERT_STREQ(p, "foo");
+        ASSERT_EQ(n, 3U);
+
+        ASSERT_OK(path_buffer_append(&p, &n, "bar"));
+        ASSERT_STREQ(p, "foo/bar");
+        ASSERT_EQ(n, 7U);
+
+        /* Appending at the length of a parent replaces what came after it */
+        n = 3;
+        ASSERT_OK(path_buffer_append(&p, &n, "quux"));
+        ASSERT_STREQ(p, "foo/quux");
+        ASSERT_EQ(n, 8U);
+
+        /* Like path_extend(), no extra slash */
+        ASSERT_OK(path_buffer_append(&p, &n, "/abs"));
+        ASSERT_STREQ(p, "foo/quux/abs");
+        ASSERT_EQ(n, 12U);
+
+        ASSERT_OK(free_and_strdup(&p, "/"));
+        n = 1;
+        ASSERT_OK(path_buffer_append(&p, &n, "foo"));
+        ASSERT_STREQ(p, "/foo");
+        ASSERT_EQ(n, 4U);
+
+        ASSERT_OK(path_buffer_appendn(&p, &n, "barbaz", 3));
+        ASSERT_STREQ(p, "/foo/bar");
+        ASSERT_EQ(n, 8U);
+
+        /* An empty name only truncates */
+        n = 4;
+        ASSERT_OK(path_buffer_appendn(&p, &n, /* name= */ NULL, 0));
+        ASSERT_STREQ(p, "/foo");
+        ASSERT_EQ(n, 4U);
+}
+
 TEST(fsck_exists) {
         /* Ensure we use a sane default for PATH. */
         ASSERT_OK_ZERO_ERRNO(unsetenv("PATH"));
