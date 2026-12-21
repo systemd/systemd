@@ -15,6 +15,7 @@
 #include "resolve-util.h"
 #include "resolved-dns-cache.h"
 #include "resolved-dns-dnssec.h"
+#include "set.h"
 #include "string-util.h"
 #include "time-util.h"
 
@@ -1350,17 +1351,24 @@ int dns_cache_check_conflicts(DnsCache *cache, DnsResourceRecord *rr, int owner_
         return 1;
 }
 
-int dns_cache_export_shared_to_packet(DnsCache *cache, DnsPacket *p, usec_t ts, unsigned max_rr) {
-        unsigned ancount = 0;
-        DnsCacheItem *i;
+int dns_cache_export_shared_to_packet(
+                DnsCache *cache,
+                DnsPacket *p,
+                Set *keys,
+                usec_t ts,
+                size_t reserve,
+                size_t max_size) {
+
+        DnsResourceKey *key;
         int r;
 
         assert(cache);
         assert(p);
         assert(p->protocol == DNS_PROTOCOL_MDNS);
 
-        HASHMAP_FOREACH(i, cache->by_key)
-                LIST_FOREACH(by_key, j, i) {
+        /* Use exact questions only. Like dns_cache_lookup(), leave ANY lookups to the network. */
+        SET_FOREACH(key, keys)
+                LIST_FOREACH(by_key, j, (DnsCacheItem*) hashmap_get(cache->by_key, key)) {
                         if (!j->rr)
                                 continue;
 
@@ -1376,48 +1384,40 @@ int dns_cache_export_shared_to_packet(DnsCache *cache, DnsPacket *p, usec_t ts, 
                         if (usec_sub_unsigned(j->until, ts) < j->rr->ttl * USEC_PER_SEC / 2)
                                 continue;
 
-                        if (max_rr > 0 && ancount >= max_rr) {
-                                DNS_PACKET_HEADER(p)->ancount = htobe16(ancount);
-                                ancount = 0;
-
-                                r = dns_packet_new_query(&p->more, p->protocol, /* min_alloc_dsize= */ 0, /* dnssec_checking_disabled= */ true);
-                                if (r < 0)
-                                        return r;
-
-                                p = p->more;
-
-                                max_rr = UINT_MAX;
+                        size_t start;
+                        r = dns_packet_append_rr(p, j->rr, /* flags= */ 0, &start, /* rdata_start= */ NULL);
+                        if (r >= 0 && p->size > LESS_BY(max_size, reserve)) {
+                                dns_packet_truncate(p, start);
+                                r = -EMSGSIZE;
                         }
-
-                        r = dns_packet_append_rr(p, j->rr, /* flags= */ 0, /* start= */ NULL, /* rdata_start= */ NULL);
                         if (r == -EMSGSIZE) {
-                                if (max_rr == 0)
-                                        /* If max_rr == 0, do not allocate more packets. */
-                                        goto finalize;
+                                _cleanup_(dns_packet_unrefp) DnsPacket *next = NULL;
 
-                                /* If we're unable to stuff all known answers into the given packet, allocate
-                                 * a new one, push the RR into that one and link it to the current one. */
-
-                                DNS_PACKET_HEADER(p)->ancount = htobe16(ancount);
-                                ancount = 0;
-
-                                r = dns_packet_new_query(&p->more, p->protocol, /* min_alloc_dsize= */ 0, /* dnssec_checking_disabled= */ true);
+                                /* RFC 6762 section 7.2: continue without questions. The first packet may
+                                 * have no room for even one known answer. */
+                                r = dns_packet_new(&next, DNS_PROTOCOL_MDNS, /* min_alloc_dsize= */ 0, max_size);
                                 if (r < 0)
                                         return r;
 
-                                /* continue with new packet */
-                                p = p->more;
-                                r = dns_packet_append_rr(p, j->rr, /* flags= */ 0, /* start= */ NULL, /* rdata_start= */ NULL);
-                        }
+                                r = dns_packet_append_rr(next, j->rr, /* flags= */ 0,
+                                                         /* start= */ NULL, /* rdata_start= */ NULL);
+                                if (r == -EMSGSIZE) {
+                                        /* RFC 6762 section 17 recommends fragmentation for responders.
+                                         * As a querier we can simply let the peer repeat this answer. */
+                                        log_debug_errno(r, "Skipping known answer too large for an mDNS query: %m");
+                                        continue;
+                                }
+                                if (r < 0)
+                                        return r;
 
-                        if (r < 0)
+                                p->more = TAKE_PTR(next);
+                                p = p->more;
+                                reserve = 0;
+                        } else if (r < 0)
                                 return r;
 
-                        ancount++;
+                        DNS_PACKET_HEADER(p)->ancount = htobe16(DNS_PACKET_ANCOUNT(p) + 1);
                 }
-
-finalize:
-        DNS_PACKET_HEADER(p)->ancount = htobe16(ancount);
 
         return 0;
 }
