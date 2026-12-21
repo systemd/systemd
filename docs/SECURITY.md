@@ -19,6 +19,10 @@ Those conditions should be backed by publicly accessible information (ideally, a
 If you fall into one of those categories and wish to be subscribed,
 contact the maintainers or submit a **[subscription request](https://www.redhat.com/mailman/listinfo/systemd-security)**.
 
+The [triaging process](/SECURITY_TRIAGING) (including but not limited to: CVEs, disclosures, embargoes) is
+defined by the maintainers team. Reporters and participants agree to abide by this process at all times in
+order to maintain access.
+
 # Requirements for a Valid Report
 
 - Please ensure the issue is reproducible on main.
