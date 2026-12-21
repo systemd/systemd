@@ -87,6 +87,15 @@ void uapi16_object_done(Uapi16Object *o) {
         uapi16_object_xattrs_done(o);
 }
 
+void uapi16_object_done_many(Uapi16Object *objects, size_t n) {
+        assert(objects || n == 0);
+
+        /* Releases the fields of all objects in the array, but not the array itself */
+
+        FOREACH_ARRAY(o, objects, n)
+                uapi16_object_done(o);
+}
+
 int uapi16_object_check_validity(Uapi16Object *o) {
         assert(o);
 
@@ -103,6 +112,36 @@ int uapi16_object_check_validity(Uapi16Object *o) {
                 return -EHWPOISON;
 
         return 0;
+}
+
+bool uapi16_object_is_plain_file(const Uapi16Object *o) {
+        assert(o);
+
+        /* Returns true if the complete contents of the object are available as they are, i.e. without having
+         * to decode them, and without having to extract a section of a larger file, in the file named after
+         * the object itself, relative to the manifest's location. That's the case if no sources are listed,
+         * or if one of the "contents" entries refers to the object's own name (either explicitly, or by
+         * having no file, URL or literal data, which according to the specification refers to the object's
+         * name too), is not encoded, starts at offset zero, and has a size matching the object's (if both
+         * are declared). */
+
+        if (o->n_contents == 0)
+                return true;
+
+        FOREACH_ARRAY(c, o->contents, o->n_contents) {
+                if (c->file ? !streq(c->file, o->name) : (c->url || uapi16_contents_has_literal(c)))
+                        continue;
+
+                if (c->encoding || c->offset != 0)
+                        continue;
+
+                if (c->original_size != UINT64_MAX && o->size != UINT64_MAX && c->original_size != o->size)
+                        continue;
+
+                return true;
+        }
+
+        return false;
 }
 
 bool uapi16_name_is_valid(const char *s) {
@@ -409,6 +448,35 @@ static int json_dispatch_order(const char *name, sd_json_variant *variant, sd_js
         if (*o < 0) {
                 json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown order '%s', ignoring.", sd_json_variant_string(variant));
                 *o = _UAPI16_ORDER_UNKNOWN;
+        }
+
+        return 0;
+}
+
+static const char* const uapi16_complete_table[_UAPI16_COMPLETE_MAX] = {
+        [UAPI16_COMPLETE_YES]    = "yes",
+        [UAPI16_COMPLETE_NO_DIR] = "no-dir",
+        [UAPI16_COMPLETE_NO]     = "no",
+};
+
+DEFINE_STRING_TABLE_LOOKUP(uapi16_complete, Uapi16Complete);
+
+static int json_dispatch_complete(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        Uapi16Complete *c = ASSERT_PTR(userdata);
+
+        if (sd_json_variant_is_null(variant)) {
+                *c = _UAPI16_COMPLETE_INVALID;
+                return 0;
+        }
+
+        if (!sd_json_variant_is_string(variant))
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' is not a string.", strna(name));
+
+        /* The specification requires treating unknown values like "no" */
+        *c = uapi16_complete_from_string(sd_json_variant_string(variant));
+        if (*c < 0) {
+                json_log(variant, flags|SD_JSON_DEBUG, 0, "Unknown completeness '%s', treating like 'no'.", sd_json_variant_string(variant));
+                *c = UAPI16_COMPLETE_NO;
         }
 
         return 0;
@@ -1002,6 +1070,11 @@ static int uapi16_object_validate(sd_json_variant *v, sd_json_dispatch_flags_t f
             o->type != S_IFREG)
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "GPT partition fields are not permitted on inode type '%s', refusing.", t);
 
+        /* Sub-manifests may only be referenced by directories below the root, the root directory's
+         * entries are listed in the manifest itself */
+        if (o->n_contents > 0 && is_root)
+                return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'contents' is not permitted on the root object, refusing.");
+
         if (o->gpt_disk_uuid_set && !is_root)
                 return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'gptDiskUuid' is only permitted on the root object, refusing.");
 
@@ -1166,6 +1239,7 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
                 { "mediaType",             SD_JSON_VARIANT_STRING,        sd_json_dispatch_string,           offsetof(Uapi16Object, media_type),       SD_JSON_NULLABLE },
                 { "features",              SD_JSON_VARIANT_ARRAY,         json_dispatch_features,            offsetof(Uapi16Object, features),         SD_JSON_NULLABLE },
                 { "order",                 SD_JSON_VARIANT_STRING,        json_dispatch_order,               offsetof(Uapi16Object, order),            SD_JSON_NULLABLE },
+                { "complete",              SD_JSON_VARIANT_STRING,        json_dispatch_complete,            offsetof(Uapi16Object, complete),         SD_JSON_NULLABLE },
                 { "type",                  SD_JSON_VARIANT_STRING,        json_dispatch_inode_type,          offsetof(Uapi16Object, type),             SD_JSON_NULLABLE },
                 { "size",                  _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uint64,           offsetof(Uapi16Object, size),             0                },
                 { "mode",                  _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_access_mode,         offsetof(Uapi16Object, mode),             0                },
@@ -1247,6 +1321,9 @@ int dispatch_uapi16_object(sd_json_variant *v, const Uapi16Object *root, sd_json
 
                 if (object.order != _UAPI16_ORDER_INVALID)
                         return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'order' is only permitted on the root object, refusing.");
+
+                if (object.complete >= 0)
+                        return json_log(v, flags, SYNTHETIC_ERRNO(EBADMSG), "Field 'complete' is only permitted on the root object, refusing.");
 
                 /* Inherit the manifest's features, so that users of the object know what it records */
                 assert(root->features >= 0);
@@ -1776,6 +1853,7 @@ static int uapi16_signature_verifier_finish(Uapi16SignatureVerifier *v, const Ua
 static int uapi16_manifest_next_record(
                 FILE *f,
                 struct iovec *buffer,
+                int log_level,
                 sd_json_variant **ret,
                 size_t *ret_bytes) {
 
@@ -1801,7 +1879,7 @@ static int uapi16_manifest_next_record(
                         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
                         r = json_seq_extract(&p, &l, SD_JSON_PARSE_MUST_BE_OBJECT, eof, &v);
                         if (r < 0)
-                                return log_error_errno(r, "Failed to parse JSON-SEQ record: %m");
+                                return log_full_errno(log_level, r, "Failed to parse JSON-SEQ record: %m");
                         if (r > 0) {
                                 *ret = TAKE_PTR(v);
                                 *ret_bytes = buffer->iov_len - l;
@@ -1816,7 +1894,7 @@ static int uapi16_manifest_next_record(
                 }
 
                 if (buffer->iov_len >= UAPI16_RECORD_SIZE_MAX)
-                        return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "JSON-SEQ record too large, refusing.");
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(E2BIG), "JSON-SEQ record too large, refusing.");
 
                 if (!GREEDY_REALLOC(*(uint8_t**) &buffer->iov_base, buffer->iov_len + UAPI16_RECORD_READ_CHUNK))
                         return log_oom();
@@ -1825,7 +1903,7 @@ static int uapi16_manifest_next_record(
                 size_t k = fread((uint8_t*) buffer->iov_base + buffer->iov_len, 1, UAPI16_RECORD_READ_CHUNK, f);
                 if (k == 0) {
                         if (ferror(f))
-                                return log_error_errno(errno_or_else(EIO), "Failed to read from manifest: %m");
+                                return log_full_errno(log_level, errno_or_else(EIO), "Failed to read from manifest: %m");
 
                         eof = true;
                         continue;
@@ -1838,7 +1916,8 @@ static int uapi16_manifest_next_record(
 typedef struct Uapi16Placement {
         char **dirs;          /* The directories still open, i.e. whose entries may still follow */
         size_t n_dirs;
-        char *previous_name;  /* Only tracked if the manifest declares an ordering */
+        char *previous_name;  /* The name of the previous file object … */
+        bool previous_is_dir; /* … and whether it is a directory */
 } Uapi16Placement;
 
 static void uapi16_placement_done(Uapi16Placement *p) {
@@ -1849,7 +1928,39 @@ static void uapi16_placement_done(Uapi16Placement *p) {
         p->previous_name = mfree(p->previous_name);
 }
 
-static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, const Uapi16Object *o) {
+int uapi16_directories_between(const char *top, const char *parent, char ***ret) {
+        int r;
+
+        assert(parent);
+        assert(ret);
+
+        const char *rest = top ? path_startswith(parent, top) : parent;
+        if (!rest)
+                return -EINVAL;
+
+        _cleanup_strv_free_ char **l = NULL;
+        size_t n = 0;
+        for (const char *q = rest;;) {
+                const char *e;
+                r = path_find_first_component(&q, /* accept_dot_dot= */ false, &e);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        break;
+
+                char *d = strndup(parent, e + r - parent);
+                if (!d)
+                        return -ENOMEM;
+
+                if (strv_consume_with_size(&l, &n, d) < 0)
+                        return -ENOMEM;
+        }
+
+        *ret = TAKE_PTR(l);
+        return 0;
+}
+
+static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, const Uapi16Object *o, int log_level) {
         int r;
 
         assert(p);
@@ -1862,34 +1973,70 @@ static int uapi16_placement_check(Uapi16Placement *p, const Uapi16Object *root, 
          * directories that are still open. If the manifest declares the code point ordering, also check
          * that the names strictly increase, which also refuses names listed twice. As names are normalized,
          * path_compare() implements the code point ordering of the specification: it compares component by
-         * component, byte by byte, and orders a component before others it is a prefix of. */
+         * component, byte by byte, and orders a component before others it is a prefix of.
+         *
+         * If the manifest declares itself not complete ("no" or "no-dir"), the file objects of the
+         * directories other file objects are located in may be missing (and for "no-dir" must be, except
+         * for the root). Such directories are opened implicitly, i.e. put on the stack when the first file
+         * object below them is read. Note that without the code point ordering declared we cannot detect
+         * all misplaced file objects of such manifests without remembering all names: an implicitly opened
+         * directory that is reopened later on, or that has the name of a non-directory file object listed
+         * earlier (but not immediately before) goes unnoticed. */
 
-        if (root->order == UAPI16_ORDER_CODEPOINT) {
-                if (p->previous_name && path_compare(p->previous_name, o->name) >= 0)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
-                                               "Manifest declares code point ordering, but file object '%s' does not sort after '%s', refusing.",
-                                               o->name, p->previous_name);
+        Uapi16Complete complete = root->complete >= 0 ? root->complete : UAPI16_COMPLETE_YES;
 
-                r = free_and_strdup(&p->previous_name, o->name);
-                if (r < 0)
-                        return log_oom();
-        }
+        if (complete == UAPI16_COMPLETE_NO_DIR && o->type == S_IFDIR)
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                      "Manifest declares to lack all directory file objects, but lists directory '%s', refusing.",
+                                      o->name);
+
+        if (root->order == UAPI16_ORDER_CODEPOINT &&
+            p->previous_name &&
+            path_compare(p->previous_name, o->name) >= 0)
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                      "Manifest declares code point ordering, but file object '%s' does not sort after '%s', refusing.",
+                                      o->name, p->previous_name);
+
+        /* File objects cannot be located below a non-directory. (For complete manifests the stack check
+         * below catches that too.) */
+        if (p->previous_name && !p->previous_is_dir && path_startswith(o->name, p->previous_name))
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                      "File object '%s' is located below non-directory file object '%s', refusing.",
+                                      o->name, p->previous_name);
+
+        r = free_and_strdup(&p->previous_name, o->name);
+        if (r < 0)
+                return log_oom();
+        p->previous_is_dir = o->type == S_IFDIR;
 
         _cleanup_free_ char *parent = NULL;
         r = path_extract_directory(o->name, &parent);
         if (r < 0 && r != -EDESTADDRREQ) /* EDESTADDRREQ → in the root directory */
-                return log_error_errno(r, "Failed to extract directory of '%s': %m", o->name);
+                return log_full_errno(log_level, r, "Failed to extract directory of '%s': %m", o->name);
 
-        /* Close all directories the object is not located in */
-        while (p->n_dirs > 0 && !streq_ptr(p->dirs[p->n_dirs - 1], parent)) {
+        /* Close all directories the object is not located in, directly or indirectly */
+        while (p->n_dirs > 0 && !(parent && path_startswith(parent, p->dirs[p->n_dirs - 1]))) {
                 p->n_dirs--;
                 p->dirs[p->n_dirs] = mfree(p->dirs[p->n_dirs]);
         }
 
-        if (parent && p->n_dirs == 0)
-                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
-                                       "File object '%s' is not listed right after the directory it is located in, refusing.",
-                                       o->name);
+        if (parent && !streq_ptr(p->n_dirs > 0 ? p->dirs[p->n_dirs - 1] : NULL, parent)) {
+                if (complete == UAPI16_COMPLETE_YES)
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                              "File object '%s' is not listed right after the directory it is located in, refusing.",
+                                              o->name);
+
+                /* Open the directories whose file objects are missing implicitly, one by one, from the
+                 * innermost one still open down to the one the object is located in */
+                _cleanup_strv_free_ char **implicit = NULL;
+                r = uapi16_directories_between(p->n_dirs > 0 ? p->dirs[p->n_dirs - 1] : NULL, parent, &implicit);
+                if (r < 0)
+                        return log_full_errno(log_level, r, "Failed to determine directories '%s' is located in: %m", o->name);
+
+                STRV_FOREACH(d, implicit)
+                        if (strv_extend_with_size(&p->dirs, &p->n_dirs, *d) < 0)
+                                return log_oom();
+        }
 
         if (o->type == S_IFDIR && strv_extend_with_size(&p->dirs, &p->n_dirs, o->name) < 0)
                 return log_oom();
@@ -1901,6 +2048,7 @@ int uapi16_manifest_read(
                 FILE *f,
                 X509 *const *certificates,
                 size_t n_certificates,
+                int log_level,
                 uapi16_object_handler_t handler,
                 void *userdata) {
 
@@ -1909,6 +2057,11 @@ int uapi16_manifest_read(
         assert(f);
         assert(certificates || n_certificates == 0);
         assert(handler);
+
+        /* JSON dispatching can only log at LOG_DEBUG, LOG_WARNING or LOG_ERR, hence pick whichever is closest */
+        sd_json_dispatch_flags_t json_flags = SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG|
+                (log_level >= LOG_INFO ? SD_JSON_DEBUG :
+                 log_level >= LOG_WARNING ? SD_JSON_WARNING : 0);
 
         _cleanup_(uapi16_signature_verifier_freep) Uapi16SignatureVerifier *verifier = NULL;
         if (n_certificates > 0) {
@@ -1926,24 +2079,24 @@ int uapi16_manifest_read(
         for (;; n_objects++) {
                 _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
                 size_t bytes = 0;
-                r = uapi16_manifest_next_record(f, &buffer, &v, &bytes);
+                r = uapi16_manifest_next_record(f, &buffer, log_level, &v, &bytes);
                 if (r < 0)
                         return r;
                 if (r == 0)
                         break;
 
                 if (trailer_seen)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG), "Manifest contains data after trailer object, refusing.");
 
                 const char *mt = NULL;
                 r = uapi16_object_media_type(v, &mt);
                 if (r < 0)
-                        return log_error_errno(r, "Manifest object %zu has a 'mediaType' field that is not a string, refusing.", n_objects);
+                        return log_full_errno(log_level, r, "Manifest object %zu has a 'mediaType' field that is not a string, refusing.", n_objects);
 
                 if (n_objects == 0) {
                         /* First object must be of manifest media type */
                         if (!streq_ptr(mt, UAPI16_MANIFEST_MEDIA_TYPE))
-                                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "First object of manifest is not a file object of the manifest media type, refusing.");
+                                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG), "First object of manifest is not a file object of the manifest media type, refusing.");
                 } else if (mt && !streq(mt, UAPI16_MANIFEST_MEDIA_TYPE)) {
                         /* File objects usually carry no media type at all. Signature objects end the list of
                          * file objects: file objects after them are not covered by the signature, and hence
@@ -1954,7 +2107,7 @@ int uapi16_manifest_read(
                                 trailer_seen = true;
                         else if (streq(mt, UAPI16_SIGNATURE_MEDIA_TYPE)) {
                                 _cleanup_(uapi16_signature_done) Uapi16Signature sig = UAPI16_SIGNATURE_NULL;
-                                r = dispatch_uapi16_signature_object(v, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, &sig);
+                                r = dispatch_uapi16_signature_object(v, json_flags, &sig);
                                 if (r < 0)
                                         return r;
 
@@ -2007,7 +2160,7 @@ int uapi16_manifest_read(
                 }
 
                 if (signature_seen)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains file object after signature object, refusing.");
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG), "Manifest contains file object after signature object, refusing.");
 
                 if (verifier) {
                         r = uapi16_signature_verifier_feed(verifier, buffer.iov_base, bytes);
@@ -2021,12 +2174,12 @@ int uapi16_manifest_read(
                  * properties that govern the other objects */
                 _cleanup_(uapi16_object_done) Uapi16Object object = UAPI16_OBJECT_NULL;
                 Uapi16Object *o = n_objects == 0 ? &root : &object;
-                r = dispatch_uapi16_object(v, n_objects == 0 ? NULL : &root, SD_JSON_ALLOW_EXTENSIONS|SD_JSON_LOG, o);
+                r = dispatch_uapi16_object(v, n_objects == 0 ? NULL : &root, json_flags, o);
                 if (r < 0)
                         return r;
 
                 if (n_objects > 0) {
-                        r = uapi16_placement_check(&placement, &root, o);
+                        r = uapi16_placement_check(&placement, &root, o, log_level);
                         if (r < 0)
                                 return r;
                 }
@@ -2037,21 +2190,21 @@ int uapi16_manifest_read(
         }
 
         if (n_objects == 0)
-                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest contains no objects, refusing.");
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG), "Manifest contains no objects, refusing.");
         if (!trailer_seen)
-                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Manifest lacks trailer object, file is incomplete, refusing.");
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG), "Manifest lacks trailer object, file is incomplete, refusing.");
 
         if (verifier && !signature_verified) {
                 if (signature_supported_seen)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
-                                               "No signature in manifest verified against the specified certificates, refusing.");
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                              "No signature in manifest verified against the specified certificates, refusing.");
                 if (unsupported_mechanism)
-                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
-                                               "Manifest only carries signatures of unsupported mechanisms (e.g. '%s'), but PKCS#7 signature verification requested, refusing.",
-                                               unsupported_mechanism);
+                        return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                              "Manifest only carries signatures of unsupported mechanisms (e.g. '%s'), but PKCS#7 signature verification requested, refusing.",
+                                              unsupported_mechanism);
 
-                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG),
-                                       "Manifest carries no signature, but signature verification requested, refusing.");
+                return log_full_errno(log_level, SYNTHETIC_ERRNO(EBADMSG),
+                                      "Manifest carries no signature, but signature verification requested, refusing.");
         }
 
         return 0;
