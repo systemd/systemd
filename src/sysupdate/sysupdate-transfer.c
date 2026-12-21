@@ -27,6 +27,7 @@
 #include "install-file.h"
 #include "json-util.h"
 #include "iovec-util.h"
+#include "manifest-util.h"
 #include "memory-util.h"
 #include "notify-recv.h"
 #include "parse-helpers.h"
@@ -109,6 +110,7 @@ Transfer* transfer_new(Context *ctx) {
                 .target.type = _RESOURCE_TYPE_INVALID,
                 .target.pin_fd = -EBADF,
                 .target.manifest_format = _MANIFEST_FORMAT_INVALID,
+                .write_manifest = _MANIFEST_FORMAT_INVALID,
                 .remove_temporary = -1,
                 .mode = MODE_INVALID,
                 .tries_left = UINT64_MAX,
@@ -413,6 +415,8 @@ static int config_parse_resource_path(
 static DEFINE_CONFIG_PARSE_ENUM(config_parse_resource_type, resource_type, ResourceType);
 static DEFINE_CONFIG_PARSE_ENUM_WITH_DEFAULT(config_parse_resource_manifest_format, manifest_format, ManifestFormat,
                                              MANIFEST_FORMAT_SHA256SUMS);
+static DEFINE_CONFIG_PARSE_ENUM_WITH_DEFAULT(config_parse_write_manifest, manifest_format, ManifestFormat,
+                                             _MANIFEST_FORMAT_INVALID);
 
 static DEFINE_CONFIG_PARSE_ENUM_WITH_DEFAULT(config_parse_resource_path_relto, path_relative_to, PathRelativeTo,
                                              PATH_RELATIVE_TO_ROOT);
@@ -628,6 +632,22 @@ static int transfer_finalize(Transfer *t, const char *origin, unsigned line, Has
                                   "Target type '%s' is incompatible with source type '%s', refusing.",
                                   resource_type_to_string(t->target.type), resource_type_to_string(t->source.type));
 
+        /* We can only maintain manifests of files, and only in UAPI.16 format. (Note that in contrast to the
+         * source side, the target side manifest format defaults to "none".) Note that WriteManifest= (and the
+         * "writeManifest" field of provider definitions) deliberately takes the generic ManifestFormat enum,
+         * even though only UAPI.16 is supported for now, so that support for other formats can be added
+         * later without changing the configuration syntax or the Varlink interface. */
+        if (t->write_manifest >= 0) {
+                if (t->write_manifest != MANIFEST_FORMAT_UAPI16)
+                        return log_syntax(NULL, LOG_ERR, origin, line, SYNTHETIC_ERRNO(EINVAL),
+                                          "Manifest format '%s' not supported for WriteManifest=, refusing.",
+                                          manifest_format_to_string(t->write_manifest));
+
+                if (t->target.type != RESOURCE_REGULAR_FILE)
+                        return log_syntax(NULL, LOG_ERR, origin, line, SYNTHETIC_ERRNO(EINVAL),
+                                          "WriteManifest= in the [Target] section is only supported for regular-file targets, refusing.");
+        }
+
         /* Partitions carry no extended attributes */
         if (t->target.type == RESOURCE_PARTITION && resource_xattr_match_mask(&t->target) != 0)
                 return log_syntax(NULL, LOG_ERR, origin, line, SYNTHETIC_ERRNO(EINVAL),
@@ -750,6 +770,7 @@ int transfer_read_definition(Transfer *t, const char *path, const char **dirs, H
                 { "Target",      "MatchPattern",            config_parse_resource_pattern,             MATCH_PATTERN_TARGET, &t->target.patterns         },
                 { "Target",      "MatchPartitionType",      config_parse_resource_ptype,               0,                    &t->target                  },
                 { "Target",      "MatchXAttr",              config_parse_bool,                         0,                    &t->target.match_xattr      },
+                { "Target",      "WriteManifest",           config_parse_write_manifest,               0,                    &t->write_manifest          },
                 { "Target",      "PartitionUUID",           config_parse_partition_uuid,               0,                    t                           },
                 { "Target",      "PartitionFlags",          config_parse_partition_flags,              0,                    t                           },
                 { "Target",      "PartitionNoAuto",         config_parse_tristate,                     0,                    &t->no_auto                 },
@@ -1007,6 +1028,7 @@ static int dispatch_transfer_target(const char *name, sd_json_variant *variant, 
                 { "removeTemporary",         SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_tristate, offsetof(Transfer, remove_temporary),        SD_JSON_NULLABLE },
                 { "currentSymlink",          SD_JSON_VARIANT_STRING,        dispatch_current_symlink,  offsetof(Transfer, current_symlink),         SD_JSON_NULLABLE },
                 { "matchXAttr",              SD_JSON_VARIANT_BOOLEAN,       sd_json_dispatch_stdbool,  offsetof(Transfer, target.match_xattr),      SD_JSON_NULLABLE },
+                { "writeManifest",           SD_JSON_VARIANT_STRING,        dispatch_manifest_format,  offsetof(Transfer, write_manifest),          SD_JSON_NULLABLE },
                 {},
         };
 
@@ -1345,6 +1367,8 @@ int transfer_vacuum(
                 count++;
         }
 
+        /* Note that the manifest is not updated here, but by the caller, which decides how to deal with
+         * failures to do so */
         return count;
 }
 
@@ -1367,7 +1391,7 @@ static void compile_pattern_fields(
                 .partition_uuid_set = t->partition_uuid_set || i->metadata.partition_uuid_set,
                 .partition_flags = t->partition_flags_set ? t->partition_flags : i->metadata.partition_flags,
                 .partition_flags_set = t->partition_flags_set || i->metadata.partition_flags_set,
-                .mtime = RESOURCE_IS_TAR(i->resource->type) ? USEC_INFINITY : i->metadata.mtime,
+                .mtime_nsec = RESOURCE_IS_TAR(i->resource->type) ? NSEC_INFINITY : i->metadata.mtime_nsec,
                 .mode = t->mode != MODE_INVALID ? t->mode : (RESOURCE_IS_TAR(i->resource->type) ? MODE_INVALID : i->metadata.mode),
                 .size = i->metadata.size,
                 .tries_done = t->tries_done != UINT64_MAX ? t->tries_done :
@@ -2289,10 +2313,10 @@ int transfer_acquire_instance(Transfer *t, Instance *i, InstanceMetadata *f, Tra
                 }
 
                 /* Apply file attributes if set */
-                if (f->mtime != USEC_INFINITY) {
+                if (f->mtime_nsec != NSEC_INFINITY) {
                         struct timespec ts;
 
-                        timespec_store(&ts, f->mtime);
+                        timespec_store_nsec(&ts, f->mtime_nsec);
 
                         if (futimens(t->staging_fd, (struct timespec[2]) { ts, ts }) < 0)
                                 return log_error_errno(errno, "Failed to adjust mtime of '%s': %m", t->temporary_partial_path);
