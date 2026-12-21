@@ -282,17 +282,12 @@ int manager_serialize(
         return 0;
 }
 
-static int manager_collect_serialized_unit_names(FILE *f, Set **ret) {
+static int manager_collect_serialized_unit_names_loop(FILE *f, Set **ret) {
         _cleanup_set_free_ Set *serialized_units = NULL;
-        off_t offset;
         int r;
 
         assert(f);
         assert(ret);
-
-        offset = ftello(f);
-        if (offset < 0)
-                return log_error_errno(errno, "Failed to determine serialization offset: %m");
 
         for (;;) {
                 _cleanup_free_ char *line = NULL;
@@ -311,6 +306,26 @@ static int manager_collect_serialized_unit_names(FILE *f, Set **ret) {
                 if (r < 0)
                         return r;
         }
+
+        *ret = TAKE_PTR(serialized_units);
+        return 0;
+}
+
+static int manager_collect_serialized_unit_names(FILE *f, Set **ret) {
+        off_t offset;
+        _cleanup_set_free_ Set *serialized_units = NULL;
+        int r;
+
+        assert(f);
+        assert(ret);
+
+        offset = ftello(f);
+        if (offset < 0)
+                return log_error_errno(errno, "Failed to determine serialization offset: %m");
+
+        r = manager_collect_serialized_unit_names_loop(f, &serialized_units);
+        if (r < 0)
+                return r;
 
         if (fseeko(f, offset, SEEK_SET) < 0)
                 return log_error_errno(errno, "Failed to reset serialization offset: %m");
