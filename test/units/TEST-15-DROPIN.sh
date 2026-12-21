@@ -708,6 +708,7 @@ EOF
     touch /tmp/TEST-15-DROPIN-test15-a-dropin-directory-regular
     ln -s /tmp/TEST-15-DROPIN-test15-a-dropin-directory-regular /usr/lib/systemd/system/test15-a.service.d
     check_ok test15-a Description hogehoge
+    check_ok test15-a NeedDaemonReload no
 
     clear_units test15-a.service
 }
