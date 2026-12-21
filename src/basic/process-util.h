@@ -134,10 +134,6 @@ bool sched_priority_is_valid(int policy, int priority);
 
 #define PID_AUTOMATIC ((pid_t) INT_MIN) /* special value indicating "acquire pid from connection peer" */
 
-static inline bool pid_is_valid(pid_t p) {
-        return p > 0;
-}
-
 static inline bool pid_is_automatic(pid_t p) {
         return p == PID_AUTOMATIC;
 }
@@ -233,6 +229,11 @@ int get_oom_score_adjust(int *ret);
 #define TASKS_MAX 4194303U
 
 assert_cc(TASKS_MAX <= (unsigned long) PID_T_MAX);
+
+static inline bool pid_is_valid(pid_t p) {
+        /* Note that this refuses PIDs with PIDREF_THREAD_MARKER set too, since they are above TASKS_MAX */
+        return p > 0 && (unsigned long) p <= TASKS_MAX;
+}
 
 int setpriority_closest(int priority);
 

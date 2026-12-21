@@ -147,7 +147,7 @@ int pidref_get_comm(const PidRef *pid, char **ret) {
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        r = pid_get_comm(pid->pid, &comm);
+        r = pid_get_comm(pidref_get_pid_or_tid(pid), &comm); /* Works for threads too */
         if (r < 0)
                 return r;
 
@@ -296,7 +296,7 @@ int pidref_get_cmdline(const PidRef *pid, size_t max_columns, ProcessCmdlineFlag
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        r = pid_get_cmdline(pid->pid, max_columns, flags, &s);
+        r = pid_get_cmdline(pidref_get_pid_or_tid(pid), max_columns, flags, &s);
         if (r < 0)
                 return r;
 
@@ -341,7 +341,7 @@ int pidref_get_cmdline_strv(const PidRef *pid, ProcessCmdlineFlags flags, char *
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        r = pid_get_cmdline_strv(pid->pid, flags, &args);
+        r = pid_get_cmdline_strv(pidref_get_pid_or_tid(pid), flags, &args);
         if (r < 0)
                 return r;
 
@@ -432,7 +432,7 @@ int pidref_is_kernel_thread(const PidRef *pid) {
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        result = pid_is_kernel_thread(pid->pid);
+        result = pid_is_kernel_thread(pidref_get_pid_or_tid(pid));
         if (result < 0)
                 return result;
 
@@ -534,7 +534,7 @@ int pidref_get_uid(const PidRef *pid, uid_t *ret) {
         }
 
         uid_t uid;
-        r = pid_get_uid(pid->pid, &uid);
+        r = pid_get_uid(pidref_get_pid_or_tid(pid), &uid);
         if (r < 0)
                 return r;
 
@@ -579,7 +579,7 @@ static int pidref_get_status_credentials(const PidRef *pidref, struct pidfd_info
          * from /proc/PID/status and initializes the pidfd_info structure from them. */
 
         _cleanup_fclose_ FILE *f = NULL;
-        r = fopen_unlocked(procfs_file_alloca(pidref->pid, "status"), "re", &f);
+        r = fopen_unlocked(procfs_file_alloca(pidref_get_pid_or_tid(pidref), "status"), "re", &f);
         if (r == -ENOENT)
                 return proc_mounted() == 0 ? -ENOSYS : -ESRCH;
         if (r < 0)
@@ -811,6 +811,10 @@ int pidref_get_ppid(const PidRef *pidref, pid_t *ret) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
+        /* Threads have no parent process of their own */
+        if (pidref_is_thread(pidref))
+                return -EBADR;
+
         if (pidref->fd >= 0) {
                 r = pidfd_get_ppid(pidref->fd, ret);
                 if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
@@ -934,7 +938,7 @@ int pidref_get_start_time(const PidRef *pid, usec_t *ret) {
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        r = pid_get_start_time(pid->pid, ret ? &t : NULL);
+        r = pid_get_start_time(pidref_get_pid_or_tid(pid), ret ? &t : NULL);
         if (r < 0)
                 return r;
 
@@ -992,7 +996,7 @@ static int pidref_has_sigmask(const PidRef *pidref, int sig, const char *field_n
         if (!SIGNAL_VALID(sig))
                 return -EINVAL;
 
-        r = pid_get_sigmask(pidref->pid, field_name, &mask);
+        r = pid_get_sigmask(pidref_get_pid_or_tid(pidref), field_name, &mask);
         if (r < 0)
                 return r;
 
@@ -1032,6 +1036,8 @@ int pidref_wait_for_terminate_and_check(const char *name, PidRef *pidref, WaitFl
                 return -ESRCH;
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
+        if (pidref_is_thread(pidref)) /* Threads cannot be waited for */
+                return -EBADR;
         if (pidref->pid == 1 || pidref_is_self(pidref))
                 return -ECHILD;
 
@@ -1138,6 +1144,9 @@ int pidref_is_my_child(PidRef *pid) {
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
+        if (pidref_is_thread(pid)) /* Threads are not children */
+                return -EBADR;
+
         if (pid->pid == 1 || pidref_is_self(pid))
                 return false;
 
@@ -1161,6 +1170,9 @@ int pidref_is_unwaited(PidRef *pid) {
 
         if (pidref_is_remote(pid))
                 return -EREMOTE;
+
+        if (pidref_is_thread(pid)) /* Threads cannot be waited for, hence are never unwaited */
+                return -EBADR;
 
         if (pid->pid == 1 || pidref_is_self(pid))
                 return true;
@@ -1214,7 +1226,7 @@ int pidref_is_alive(const PidRef *pidref) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
-        result = pid_is_alive(pidref->pid);
+        result = pid_is_alive(pidref_get_pid_or_tid(pidref));
         if (result < 0) {
                 assert(result != -ESRCH);
                 return result;
@@ -1259,8 +1271,9 @@ int pidref_from_same_root_fs(PidRef *a, PidRef *b) {
         if (pidref_equal(a, b))
                 return true;
 
-        const char *roota = procfs_file_alloca(a->pid, "root");
-        const char *rootb = procfs_file_alloca(b->pid, "root");
+        /* Threads may have their own root (via unshare(CLONE_FS)), hence threads are fine here too */
+        const char *roota = procfs_file_alloca(pidref_get_pid_or_tid(a), "root");
+        const char *rootb = procfs_file_alloca(pidref_get_pid_or_tid(b), "root");
 
         int result = inode_same(roota, rootb, /* flags= */ 0);
         if (result == -ENOENT)

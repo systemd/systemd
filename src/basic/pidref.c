@@ -40,7 +40,7 @@ int pidref_acquire_pidfd_id(PidRef *pidref) {
         if (r < 0) {
                 if (!ERRNO_IS_NEG_NOT_SUPPORTED(r))
                         log_debug_errno(r, "Failed to get inode number of pidfd for pid " PID_FMT ": %m",
-                                        pidref->pid);
+                                        pidref_get_pid_or_tid(pidref));
                 return r;
         }
 
@@ -91,24 +91,35 @@ bool pidref_equal(PidRef *a, PidRef *b) {
         return a->fd_id == b->fd_id;
 }
 
-int pidref_set_pid_full(PidRef *pidref, pid_t pid, unsigned flags) {
+int pidref_set_pid_full(PidRef *pidref, pid_t pid, PidRefFlags flags) {
         uint64_t pidfdid = 0;
         int fd;
 
         assert(pidref);
+        assert(!FLAGS_SET(flags, PIDREF_REFUSE_THREAD|PIDREF_REFUSE_PROCESS));
 
-        if (pid < 0)
+        /* Refuse PIDs with the thread marker set: no such PID or TID can exist, and we don't want PIDs
+         * received from elsewhere to be silently turned into thread PidRefs. Use PIDREF_REFUSE_PROCESS
+         * instead. */
+        if (pid < 0 || FLAGS_SET(pid, PIDREF_THREAD_MARKER))
                 return -ESRCH;
+
+        bool thread = FLAGS_SET(flags, PIDREF_REFUSE_PROCESS);
+
         if (pid == 0) {
-                pid = getpid_cached();
-                (void) pidfd_get_inode_id_self_cached(&pidfdid);
+                if (thread)
+                        pid = gettid();
+                else {
+                        pid = getpid_cached();
+                        (void) pidfd_get_inode_id_self_cached(&pidfdid);
+                }
         }
 
-        fd = pidfd_open(pid, flags);
+        fd = pidfd_open(pid, thread ? PIDFD_THREAD : 0);
         if (fd < 0) {
                 /* Graceful fallback in case the kernel is out of fds.
                  * The PIDFD_THREAD flag is supported since kernel v6.9 (64bef697d33b75fc06c5789b3f8108680271529f). */
-                if (!(ERRNO_IS_RESOURCE(errno) || (errno == EINVAL && FLAGS_SET(flags, PIDFD_THREAD))))
+                if (!(ERRNO_IS_RESOURCE(errno) || (errno == EINVAL && thread)))
                         return log_debug_errno(errno, "Failed to open pidfd for pid " PID_FMT ": %m", pid);
 
                 fd = -EBADF;
@@ -116,7 +127,7 @@ int pidref_set_pid_full(PidRef *pidref, pid_t pid, unsigned flags) {
 
         *pidref = (PidRef) {
                 .fd = fd,
-                .pid = pid,
+                .pid = thread ? pid | PIDREF_THREAD_MARKER : pid,
                 .fd_id = pidfdid,
         };
 
@@ -150,7 +161,36 @@ int pidref_set_pid_and_pidfd_id(
         return 0;
 }
 
-int pidref_set_pidstr_full(PidRef *pidref, const char *pid, unsigned flags) {
+static int pidfd_get_pid_with_marker(int fd, PidRefFlags flags, pid_t *ret) {
+        pid_t pid;
+        int r;
+
+        assert(fd >= 0);
+        assert(!FLAGS_SET(flags, PIDREF_REFUSE_THREAD|PIDREF_REFUSE_PROCESS));
+        assert(ret);
+
+        /* Like pidfd_get_pid(), but sets PIDREF_THREAD_MARKER in the returned PID if the pidfd refers to a
+         * thread, i.e. was allocated with PIDFD_THREAD (which the kernel stores in the file flags). Thread
+         * pidfds are refused with -EBADR if PIDREF_REFUSE_THREAD is specified in flags, process pidfds if
+         * PIDREF_REFUSE_PROCESS is specified. */
+
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0)
+                return -errno;
+
+        bool thread = FLAGS_SET(fl, PIDFD_THREAD);
+        if (FLAGS_SET(flags, thread ? PIDREF_REFUSE_THREAD : PIDREF_REFUSE_PROCESS))
+                return -EBADR;
+
+        r = pidfd_get_pid(fd, &pid);
+        if (r < 0)
+                return r;
+
+        *ret = thread ? pid | PIDREF_THREAD_MARKER : pid;
+        return 0;
+}
+
+int pidref_set_pidstr_full(PidRef *pidref, const char *pid, PidRefFlags flags) {
         pid_t nr;
         int r;
 
@@ -163,7 +203,7 @@ int pidref_set_pidstr_full(PidRef *pidref, const char *pid, unsigned flags) {
         return pidref_set_pid_full(pidref, nr, flags);
 }
 
-int pidref_set_pidfd(PidRef *pidref, int fd) {
+int pidref_set_pidfd_full(PidRef *pidref, int fd, PidRefFlags flags) {
         int r;
 
         assert(pidref);
@@ -179,7 +219,7 @@ int pidref_set_pidfd(PidRef *pidref, int fd) {
                         return -errno;
 
                 /* Graceful fallback if we are out of fds */
-                r = pidfd_get_pid(fd, &pid);
+                r = pidfd_get_pid_with_marker(fd, flags, &pid);
                 if (r < 0)
                         return r;
 
@@ -187,10 +227,10 @@ int pidref_set_pidfd(PidRef *pidref, int fd) {
                 return 0;
         }
 
-        return pidref_set_pidfd_consume(pidref, fd_copy);
+        return pidref_set_pidfd_consume_full(pidref, fd_copy, flags);
 }
 
-int pidref_set_pidfd_take(PidRef *pidref, int fd) {
+int pidref_set_pidfd_take_full(PidRef *pidref, int fd, PidRefFlags flags) {
         pid_t pid;
         int r;
 
@@ -199,7 +239,7 @@ int pidref_set_pidfd_take(PidRef *pidref, int fd) {
         if (fd < 0)
                 return -EBADF;
 
-        r = pidfd_get_pid(fd, &pid);
+        r = pidfd_get_pid_with_marker(fd, flags, &pid);
         if (r < 0)
                 return r;
 
@@ -211,10 +251,10 @@ int pidref_set_pidfd_take(PidRef *pidref, int fd) {
         return 0;
 }
 
-int pidref_set_pidfd_consume(PidRef *pidref, int fd) {
+int pidref_set_pidfd_consume_full(PidRef *pidref, int fd, PidRefFlags flags) {
         int r;
 
-        r = pidref_set_pidfd_take(pidref, fd);
+        r = pidref_set_pidfd_take_full(pidref, fd, flags);
         if (r < 0)
                 safe_close(fd);
 
@@ -353,8 +393,14 @@ int pidref_kill(const PidRef *pidref, int sig) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
+        /* Note that for thread pidfds pidfd_send_signal() sends a thread-directed signal */
         if (pidref->fd >= 0)
                 return RET_NERRNO(pidfd_send_signal(pidref->fd, sig, /* info= */ NULL, /* flags= */ 0));
+
+        /* Without a pidfd we cannot direct the signal at a specific thread, since kill() would send it to
+         * the whole thread group, and tgkill() needs the PID of the process, which we don't know. */
+        if (pidref_is_thread(pidref))
+                return -ENOMEDIUM;
 
         if (pidref->pid > 0)
                 return RET_NERRNO(kill(pidref->pid, sig));
@@ -399,6 +445,9 @@ int pidref_sigqueue(const PidRef *pidref, int sig, int value) {
                 return RET_NERRNO(pidfd_send_signal(pidref->fd, sig, &si, /* flags= */ 0));
         }
 
+        if (pidref_is_thread(pidref)) /* See pidref_kill() */
+                return -ENOMEDIUM;
+
         if (pidref->pid > 0)
                 return RET_NERRNO(sigqueue(pidref->pid, sig, (const union sigval) { .sival_int = value }));
 
@@ -418,13 +467,16 @@ int pidref_verify(const PidRef *pidref) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
-        if (pidref->pid == 1)
+        /* Works for both processes and threads, the pidfd of a thread refers to its TID */
+        pid_t pid = pidref_get_pid_or_tid(pidref);
+
+        if (pid == 1)
                 return 1; /* PID 1 can never go away, hence never be recycled to a different process → return 1 */
 
         if (pidref->fd < 0)
                 return 0; /* If we don't have a pidfd we cannot validate it, hence we assume it's all OK → return 0 */
 
-        r = pidfd_verify_pid(pidref->fd, pidref->pid);
+        r = pidfd_verify_pid(pidref->fd, pid);
         if (r < 0)
                 return r;
 
@@ -436,6 +488,10 @@ bool pidref_is_self(PidRef *pidref) {
                 return false;
 
         if (pidref_is_remote(pidref))
+                return false;
+
+        /* We are a process, not a thread */
+        if (pidref_is_thread(pidref))
                 return false;
 
         if (pidref->pid != getpid_cached())
@@ -466,6 +522,10 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
 
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
+
+        /* Threads cannot be waited for */
+        if (pidref_is_thread(pidref))
+                return -EBADR;
 
         if (pidref->pid == 1 || pidref_is_self(pidref))
                 return -ECHILD;

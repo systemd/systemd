@@ -552,7 +552,7 @@ int pidref_getrlimit(const PidRef *pid, int resource, struct rlimit *ret) {
         if (pidref_is_remote(pid))
                 return -EREMOTE;
 
-        r = pid_getrlimit(pid->pid, resource, &rl);
+        r = pid_getrlimit(pidref_get_pid_or_tid(pid), resource, &rl);
         if (r < 0) {
                 /* If the process is gone, say so, regardless which error we got. (The procfs fallback in
                  * pid_getrlimit() reports -EPERM in that case.) */
