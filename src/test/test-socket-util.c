@@ -1257,6 +1257,29 @@ TEST(cmsg_get_pidref) {
                         ASSERT_EQ(*CMSG_TYPED_DATA(cmsg, int), error);
                 }
         }
+
+        /* Only a genuinely absent SCM_PIDFD permits opening a pidfd by PID, not a kernel error,
+         * an already consumed descriptor, or truncated control data. */
+        CmsgPidRefFlags flags = CMSG_PIDREF_ALLOW_PID_ONLY|CMSG_PIDREF_TRY_PIDFD_OPEN;
+        _cleanup_(pidref_done) PidRef sender = PIDREF_NULL;
+        int error;
+        FOREACH_ARGUMENT(error, -ESRCH, -EMFILE, -EBADF) {
+                *CMSG_TYPED_DATA(cmsg, int) = error;
+                ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, flags, &sender, /* ret_ucred= */ NULL));
+                ASSERT_LT(sender.fd, 0);
+        }
+
+        m.mh.msg_controllen = CMSG_SPACE(sizeof(struct ucred));
+        m.mh.msg_flags = MSG_CTRUNC;
+        ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, flags, &sender, /* ret_ucred= */ NULL));
+        ASSERT_LT(sender.fd, 0);
+
+        m.mh.msg_flags = 0;
+        ASSERT_OK_ZERO(cmsg_get_pidref(&m.mh, CMSG_PIDREF_ALLOW_PID_ONLY, &sender, /* ret_ucred= */ NULL));
+        ASSERT_LT(sender.fd, 0);
+        ASSERT_OK_POSITIVE(cmsg_get_pidref(&m.mh, flags, &sender, /* ret_ucred= */ NULL));
+        ASSERT_EQ(sender.pid, getpid_cached());
+        ASSERT_OK_POSITIVE(pidref_verify(&sender));
 }
 
 static bool passrights_supported(void) {
