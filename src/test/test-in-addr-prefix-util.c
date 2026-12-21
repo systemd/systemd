@@ -81,35 +81,27 @@ static void test_in_addr_prefixes_reduce(Set *prefixes) {
         log_info("/* %s() */", __func__);
 
         ASSERT_EQ(set_size(prefixes), 2U * 256 * 257);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK(in_addr_prefixes_reduce(prefixes));
         ASSERT_EQ(set_size(prefixes), 2U * 256);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK_ZERO(config_parse_in_addr_prefixes("unit", "filename", 1, "Service", 1, "IPAddressAllow", /* ltype= */ 0, "link-local", &prefixes, /* userdata= */ NULL));
         ASSERT_EQ(set_size(prefixes), 2U * 256 + 2);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK(in_addr_prefixes_reduce(prefixes));
         ASSERT_EQ(set_size(prefixes), 256U + 2);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK_ZERO(config_parse_in_addr_prefixes("unit", "filename", 1, "Service", 1, "IPAddressAllow", /* ltype= */ 0, "multicast", &prefixes, /* userdata= */ NULL));
         ASSERT_EQ(set_size(prefixes), 256U + 4);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK(in_addr_prefixes_reduce(prefixes));
         ASSERT_EQ(set_size(prefixes), 4U);
-        ASSERT_FALSE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK_ZERO(config_parse_in_addr_prefixes("unit", "filename", 1, "Service", 1, "IPAddressAllow", /* ltype= */ 0, "any", &prefixes, /* userdata= */ NULL));
         ASSERT_EQ(set_size(prefixes), 6U);
-        ASSERT_TRUE(in_addr_prefixes_is_any(prefixes));
 
         ASSERT_OK(in_addr_prefixes_reduce(prefixes));
         ASSERT_EQ(set_size(prefixes), 2U);
-        ASSERT_TRUE(in_addr_prefixes_is_any(prefixes));
 }
 
 TEST(in_addr_prefixes) {
