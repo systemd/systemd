@@ -575,6 +575,9 @@ typedef struct Manager {
 
         /* Original ambient capabilities when we were initialized */
         uint64_t saved_ambient_set;
+
+        /* Global seccomp filter state */
+        char *applied_syscall_archs;
 } Manager;
 
 static inline usec_t manager_default_timeout_abort_usec(Manager *m) {

@@ -1828,6 +1828,7 @@ Manager* manager_free(Manager *m) {
 
         safe_close(m->executor_fd);
 
+        free(m->applied_syscall_archs);
         return mfree(m);
 }
 

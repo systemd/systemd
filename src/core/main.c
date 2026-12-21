@@ -172,6 +172,7 @@ static int arg_secure_bits;
 static RestrictFileSystemAccess arg_restrict_filesystem_access;
 static nsec_t arg_timer_slack_nsec;
 static Set* arg_syscall_archs;
+static char *arg_applied_syscall_archs;
 static FILE* arg_serialization;
 static FILE* arg_luo_serialization;
 static sd_id128_t arg_machine_id;
@@ -1479,16 +1480,55 @@ static int bump_rlimit_memlock(const struct rlimit *saved_rlimit) {
         return 0;
 }
 
-static int enforce_syscall_archs(Set *archs) {
 #if HAVE_SECCOMP
+static int syscall_archs_state_new(Set *archs, char **ret) {
+        _cleanup_strv_free_ char **items = NULL;
+        void *id;
         int r;
 
-        if (!is_seccomp_available())
+        assert(archs);
+        assert(ret);
+
+        SET_FOREACH(id, archs) {
+                r = strv_extendf(&items, "%" PRIu32, PTR_TO_UINT32(id) - 1);
+                if (r < 0)
+                        return r;
+        }
+
+        items = strv_sort(items);
+
+        char *joined = strv_join(items, ",");
+        if (!joined)
+                return -ENOMEM;
+        *ret = joined;
+        return 0;
+}
+#endif
+
+static int enforce_syscall_archs(Set *archs) {
+#if HAVE_SECCOMP
+        _cleanup_free_ char *state = NULL;
+        int r;
+
+        if (!is_seccomp_available() || set_isempty(archs))
+                return 0;
+
+        r = syscall_archs_state_new(archs, &state);
+        if (r < 0)
+                return r;
+
+        /* seccomp filters survive execve() and cannot be removed. If the config we just parsed is identical
+         * to what the previous PID 1 instance installed (and whose effects we inherited), don't stack
+         * another copy on daemon-reexec / switch-root / soft-reboot: every stacked layer is another BPF
+         * program evaluated on every syscall of every process on the system. */
+        if (arg_applied_syscall_archs && streq(state, arg_applied_syscall_archs))
                 return 0;
 
         r = seccomp_restrict_archs(arg_syscall_archs);
         if (r < 0)
                 return log_error_errno(r, "Failed to enforce system call architecture restriction: %m");
+
+        free_and_replace(arg_applied_syscall_archs, state);
 #endif
         return 0;
 }
@@ -2861,6 +2901,12 @@ static int initialize_runtime(
                         log_warning_errno(r, "Failed to adjust timer slack, ignoring: %m");
         }
 
+        if (arg_serialization) {
+                r = manager_deserialize_early(arg_serialization, &arg_applied_syscall_archs);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to deserialize early, ignoring: %m");
+        }
+
         if (arg_syscall_archs) {
                 r = enforce_syscall_archs(arg_syscall_archs);
                 if (r < 0) {
@@ -3924,6 +3970,7 @@ static int run_systemd(int argc, char *argv[]) {
         manager_set_first_boot(m, first_boot);
         manager_set_switching_root(m, arg_switched_root);
 
+        m->applied_syscall_archs = TAKE_PTR(arg_applied_syscall_archs);
         /* Remember whether we should queue the default job */
         queue_default_job = !arg_serialization || arg_switched_root;
 
