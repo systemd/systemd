@@ -42,6 +42,7 @@ struct io_uring_sqe;
 struct iovec;
 struct mount_attr;
 struct msghdr;
+struct open_how;
 struct passwd;
 struct pidfd_info;
 struct pollfd;
