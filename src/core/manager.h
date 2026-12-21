@@ -578,6 +578,8 @@ typedef struct Manager {
 
         /* Global seccomp filter state */
         char *applied_syscall_archs;
+        char *applied_syscall_filter;
+        char *applied_syscall_log;
 } Manager;
 
 static inline usec_t manager_default_timeout_abort_usec(Manager *m) {
