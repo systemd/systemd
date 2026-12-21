@@ -228,6 +228,43 @@ int varlink_serialize_connection_id(sd_varlink *link, const char *key, FILE *f) 
         return serialize_item(f, key, id);
 }
 
+static bool varlink_server_should_close(sd_varlink *v, bool only_pending) {
+        return !only_pending || sd_varlink_wants_reply(v) > 0;
+}
+
+int varlink_server_close_connections(sd_varlink_server *s, bool only_pending) {
+        size_t n_links = 0, k = 0;
+
+        if (!s)
+                return 0;
+
+        /* Closes all connections of the server, for example after they have been serialized while the
+         * server itself stays around. If only_pending is true, only closes connections with a method call
+         * waiting for a reply. sd_varlink_close() unlinks the connection from the server, and the disconnect
+         * callback might change the list arbitrarily, hence first collect the connections to close, taking a
+         * reference on each, and then close them. */
+
+        LIST_FOREACH(connections, v, s->connections)
+                if (varlink_server_should_close(v, only_pending))
+                        n_links++;
+        if (n_links == 0)
+                return 0;
+
+        _cleanup_free_ sd_varlink **links = new(sd_varlink*, n_links);
+        if (!links)
+                return -ENOMEM;
+
+        LIST_FOREACH(connections, v, s->connections)
+                if (varlink_server_should_close(v, only_pending))
+                        links[k++] = sd_varlink_ref(v);
+        assert(k == n_links);
+
+        FOREACH_ARRAY(i, links, n_links)
+                sd_varlink_close_unref(*i);
+
+        return 0;
+}
+
 bool varlink_server_contains_socket(sd_varlink_server *s, const char *address) {
         int r;
 

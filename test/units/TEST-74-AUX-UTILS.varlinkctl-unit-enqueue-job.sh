@@ -9,13 +9,13 @@ set -o pipefail
 . "$(dirname "$0")"/util.sh
 
 at_exit() {
-    systemctl stop varlink-test-enqueue{,-2}.service varlink-test-slow.service varlink-test-reexec.service 2>/dev/null || true
+    systemctl stop varlink-test-enqueue{,-2}.service varlink-test-slow.service varlink-test-re{exec,load}.service 2>/dev/null || true
     if [[ -n ${watcher_pid:-} ]]; then
         kill "$watcher_pid" 2>/dev/null || true
         wait "$watcher_pid" 2>/dev/null || true
     fi
-    rm -f /run/systemd/system/varlink-test-enqueue{,-2}.service /run/systemd/system/varlink-test-slow.service /run/systemd/system/varlink-test-reexec.service
-    rm -f /tmp/enqueue-notifications.json
+    rm -f /run/systemd/system/varlink-test-enqueue{,-2}.service /run/systemd/system/varlink-test-slow.service /run/systemd/system/varlink-test-re{exec,load}.service
+    rm -f /tmp/enqueue-notifications.json /run/varlink-test-reload.go
     systemctl daemon-reload
 }
 
@@ -161,6 +161,56 @@ UNIT
     timeout 60 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}'
     timeout 60 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
     systemctl is-active varlink-test-reexec.service
+}
+
+testcase_reload_while_streaming() {
+    trap at_exit EXIT
+
+    # The service manager passes the varlink connection across reloads the same way as across
+    # reexecution, hence the streaming client must still get the final reply afterwards, as well as the
+    # status update sent after the reload as a plain unit notification.
+    cat >/run/systemd/system/varlink-test-reload.service <<UNIT
+[Service]
+Type=notify
+NotifyAccess=all
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'systemctl daemon-reload; systemd-notify --status=after-reload; sleep 1; systemd-notify --ready'
+UNIT
+    systemctl daemon-reload
+
+    result=$(timeout 60 varlinkctl call --more /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob \
+        '{"names": ["varlink-test-reload.service"], "jobType": "start", "notifyJobChanges": true, "notifyUnitChanges": true}')
+    printf '%s' "$result" | jq --seq --slurp -e 'any(.[]; .job.Result == "done")' >/dev/null
+    printf '%s' "$result" | jq --seq --slurp -e 'any(.[]; .runtime.Service.StatusText == "after-reload" and (has("job") | not))' >/dev/null
+    systemctl is-active varlink-test-reload.service
+
+    # Reloading via varlink while another client streams a job: both get their replies. The service only
+    # becomes ready once we tell it to, so that the job is still pending during both reloads.
+    systemctl stop varlink-test-reload.service
+    rm -f /run/varlink-test-reload.go
+    cat >/run/systemd/system/varlink-test-reload.service <<UNIT
+[Service]
+Type=notify
+NotifyAccess=all
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'until test -e /run/varlink-test-reload.go; do sleep 0.1; done; systemd-notify --ready'
+UNIT
+    systemctl daemon-reload
+    timeout 60 varlinkctl call --more /run/systemd/io.systemd.Manager io.systemd.Unit.EnqueueJob \
+        '{"names": ["varlink-test-reload.service"], "jobType": "start", "notifyJobChanges": true}' >/tmp/enqueue-notifications.json &
+    watcher_pid=$!
+    timeout 10 bash -c 'until systemctl show -P ActiveState varlink-test-reload.service | grep activating >/dev/null; do sleep 0.1; done'
+    timeout 60 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
+    timeout 60 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
+    # The job is still pending, and its client still waiting for the final reply
+    [[ "$(systemctl show -P ActiveState varlink-test-reload.service)" == "activating" ]]
+    kill -0 "$watcher_pid"
+    touch /run/varlink-test-reload.go
+    wait "$watcher_pid"
+    watcher_pid=
+    jq --seq --slurp -e 'any(.[]; .job.Result == "done")' </tmp/enqueue-notifications.json >/dev/null
+    systemctl is-active varlink-test-reload.service
+    rm -f /run/varlink-test-reload.go
 }
 
 slow_client_at_exit() {

@@ -19,6 +19,7 @@
 #include "string-util.h"
 #include "tests.h"
 #include "time-util.h"
+#include "varlink-serialize.h"
 
 #if ENABLE_POLKIT
 
@@ -168,6 +169,12 @@ static void test_serialize_one(bool same_server) {
 
         sd_varlink *server_link = NULL;
         ASSERT_OK(sd_varlink_server_add_connection(s, varlink_fds[0], &server_link));
+
+        /* Plus an idle connection without any method call */
+        _cleanup_close_pair_ int idle_fds[2] = EBADF_PAIR;
+        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, /* protocol= */ 0, idle_fds));
+        ASSERT_OK(sd_varlink_server_add_connection(s, idle_fds[0], /* ret= */ NULL));
+        TAKE_FD(idle_fds[0]);
         TAKE_FD(varlink_fds[0]);
 
         _cleanup_(sd_varlink_unrefp) sd_varlink *client = NULL;
@@ -213,7 +220,13 @@ static void test_serialize_one(bool same_server) {
                 ASSERT_OK_POSITIVE(sd_event_run(e, 5 * USEC_PER_SEC));
         ASSERT_EQ(n_cancellations, 1U);
         polkit_registry = hashmap_free(polkit_registry);
-        ASSERT_OK(sd_varlink_close(server_link));
+
+        /* Closing only the connections with pending method calls leaves the idle one around, closing all
+         * of them doesn't. The latter is what PID 1 does on reload once the connections are serialized. */
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
+        ASSERT_OK(varlink_server_close_connections(s, /* only_pending= */ true));
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 1U);
+        ASSERT_OK(varlink_server_close_connections(s, /* only_pending= */ false));
         ASSERT_EQ(sd_varlink_server_current_connections(s), 0U);
         if (!same_server) {
                 s = sd_varlink_server_unref(s);
@@ -221,7 +234,7 @@ static void test_serialize_one(bool same_server) {
         }
 
         ASSERT_OK(sd_varlink_server_deserialize(s, data, size, fds, n_fds));
-        ASSERT_EQ(sd_varlink_server_current_connections(s), 1U);
+        ASSERT_EQ(sd_varlink_server_current_connections(s), 2U);
 
         sd_varlink *link;
         ASSERT_ERROR(sd_varlink_server_claim_connection(s, "cookie:4711", /* flags= */ 0, &link), ESRCH);
@@ -237,12 +250,19 @@ static void test_serialize_one(bool same_server) {
         /* The server side of the connection and the server reference each other, hence wait until the
          * server noticed the disconnect */
         client = sd_varlink_close_unref(client);
+        idle_fds[1] = safe_close(idle_fds[1]);
         while (sd_varlink_server_current_connections(s) > 0)
                 ASSERT_OK_POSITIVE(sd_event_run(e, 5 * USEC_PER_SEC));
 
+        /* Dropping the answered query doesn't cancel anything */
+        polkit_registry = hashmap_free(polkit_registry);
+        ASSERT_OK(sd_bus_flush(polkit_bus));
+        while (ASSERT_OK(sd_event_run(e, /* timeout= */ 0)) > 0)
+                ;
+        ASSERT_EQ(n_cancellations, 1U);
+
         held_query = sd_bus_message_unref(held_query);
         held_cancellation_id = mfree(held_cancellation_id);
-        polkit_registry = hashmap_free(polkit_registry);
         polkit_bus = sd_bus_flush_close_unref(polkit_bus);
 }
 

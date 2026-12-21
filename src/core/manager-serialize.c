@@ -232,35 +232,36 @@ int manager_serialize(
         if (r < 0)
                 return r;
 
-        /* We don't destroy the varlink servers on daemon-reload (in contrast to reexec), hence only pass
-         * the connections along if we'll go away. This needs to be after the sockets are serialized,
-         * since the servers are set up when they are deserialized. Anything referencing connections
-         * needs to come after this. Failures are not fatal: the connections are dropped then, as they
-         * were before we started passing them on. */
-        if (m->objective != MANAGER_RELOAD) {
-                r = varlink_server_serialize_connections(m->varlink_server, "varlink-server-connections", f, fds);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to serialize varlink connections, ignoring: %m");
+        /* Pass the connections along, both on reexecution and on reload, where the servers stay around but
+         * the connections are closed after serialization, see manager_varlink_close_connections(). This
+         * needs to be after the sockets are serialized, since on reexecution the servers are set up when
+         * they are deserialized. Anything referencing connections needs to come after this. Failures are
+         * not fatal: on reexecution the connections are dropped then, on reload only the ones with a
+         * pending method call are, see manager_varlink_close_connections(). */
+        r = varlink_server_serialize_connections(m->varlink_server, "varlink-server-connections", f, fds);
+        if (r < 0)
+                log_warning_errno(r, "Failed to serialize varlink connections, ignoring: %m");
+        m->varlink_connections_serialized = r >= 0;
 
-                r = varlink_server_serialize_connections(m->metrics_varlink_server, "varlink-server-metrics-connections", f, fds);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to serialize metrics varlink connections, ignoring: %m");
+        r = varlink_server_serialize_connections(m->metrics_varlink_server, "varlink-server-metrics-connections", f, fds);
+        if (r < 0)
+                log_warning_errno(r, "Failed to serialize metrics varlink connections, ignoring: %m");
+        m->metrics_varlink_connections_serialized = r >= 0;
 
-                r = varlink_serialize_connection_id(m->pending_reload_message_vl, "varlink-pending-reload-connection", f);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to serialize varlink connection of pending reload, ignoring: %m");
+        r = varlink_serialize_connection_id(m->pending_reload_message_vl, "varlink-pending-reload-connection", f);
+        if (r < 0)
+                log_warning_errno(r, "Failed to serialize varlink connection of pending reload, ignoring: %m");
 
-                r = varlink_polkit_registry_serialize(m->polkit_registry, "varlink-polkit-connection", f);
-                if (r < 0)
-                        log_warning_errno(r, "Failed to serialize varlink connections waiting for polkit, ignoring: %m");
+        r = varlink_polkit_registry_serialize(m->polkit_registry, "varlink-polkit-connection", f);
+        if (r < 0)
+                log_warning_errno(r, "Failed to serialize varlink connections waiting for polkit, ignoring: %m");
 
-                /* In the user manager this is a client connection to systemd-oomd, which we'll establish
-                 * anew. */
-                if (MANAGER_IS_SYSTEM(m)) {
-                        r = varlink_serialize_connection_id(m->managed_oom_varlink, "managed-oom-varlink-connection", f);
-                        if (r < 0)
-                                log_warning_errno(r, "Failed to serialize managed OOM varlink connection, ignoring: %m");
-                }
+        /* In the user manager this is a client connection to systemd-oomd, which is not served by our
+         * varlink server, and which we'll establish anew on reexecution, and keep on reload. */
+        if (MANAGER_IS_SYSTEM(m)) {
+                r = varlink_serialize_connection_id(m->managed_oom_varlink, "managed-oom-varlink-connection", f);
+                if (r < 0)
+                        log_warning_errno(r, "Failed to serialize managed OOM varlink connection, ignoring: %m");
         }
 
         r = bpf_restrict_fsaccess_serialize(m, f, fds);
@@ -951,11 +952,5 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                 }
         }
 
-        r = manager_deserialize_units(m, f, fds);
-
-        /* Everything that references varlink connections with pending method calls has been deserialized
-         * now. Disconnect whatever is left, so that the clients don't wait for replies that never come. */
-        manager_varlink_disconnect_unclaimed(m);
-
-        return r;
+        return manager_deserialize_units(m, f, fds);
 }
