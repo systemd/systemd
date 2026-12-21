@@ -10,9 +10,8 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-21 05:41+0000\n"
-"Last-Translator: ButterflyOfFire "
-"<butterflyoffire@users.noreply.translate.fedoraproject.org>\n"
+"PO-Revision-Date: 2026-12-21 21:04+0000\n"
+"Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
 "Language: kab\n"
@@ -901,50 +900,60 @@ msgstr ""
 
 #: src/machine/org.freedesktop.machine1.policy:95
 msgid "Inspect local virtual machines and containers"
-msgstr ""
+msgstr "Sweḍ timacinin tuhlisin d yinegbaren idiganen"
 
 #: src/machine/org.freedesktop.machine1.policy:96
 msgid ""
 "Authentication is required to inspect local virtual machines and containers."
 msgstr ""
+"Asesteb yettwasuter akken ad teswḍeḍ timacinin tuhlisin d yinegbaren "
+"idiganen."
 
 #: src/machine/org.freedesktop.machine1.policy:105
 msgid "Create a local virtual machine or container"
-msgstr ""
+msgstr "Snulfu-d tamacint tuhlist tadigant neɣ anagbar adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:106
 msgid ""
 "Authentication is required to create a local virtual machine or container."
 msgstr ""
+"Asesteb yettwasuter akken ad d-tesnulfuḍ tamacint tuhlist tadigant neɣ "
+"anagbar adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:116
 msgid "Register a local virtual machine or container"
-msgstr ""
+msgstr "Sekles tamacint tuhlist tadigant neɣ anagbar adigan"
 
 #: src/machine/org.freedesktop.machine1.policy:117
 msgid ""
 "Authentication is required to register a local virtual machine or container."
 msgstr ""
+"Asesteb yettwasuter akken ad teskelseḍ tamacint tuhlist tadigant neɣ anagbar "
+"adigan."
 
 #: src/machine/org.freedesktop.machine1.policy:126
 msgid "Manage local virtual machine and container images"
-msgstr ""
+msgstr "Sefrek tugniwin n tmacinin tuhlisin d yinagbaren idiganen"
 
 #: src/machine/org.freedesktop.machine1.policy:127
 msgid ""
 "Authentication is required to manage local virtual machine and container "
 "images."
 msgstr ""
+"Asesteb yettwasuter akken ad tesferkeḍ tugniwin n tmacinin tuhlisin d "
+"yinagbaren idiganen."
 
 #: src/machine/org.freedesktop.machine1.policy:137
 msgid "Inspect local virtual machine and container images"
-msgstr ""
+msgstr "Sweḍ tugniwin tidiganin n tmacinin tuhlisin d yinagbaren"
 
 #: src/machine/org.freedesktop.machine1.policy:138
 msgid ""
 "Authentication is required to inspect local virtual machine and container "
 "images."
 msgstr ""
+"Asesteb yettwasuter akken ad teswḍeḍ tugniwin tidiganin n tmacinin tuhlisin "
+"d yinagbaren."
 
 #: src/network/org.freedesktop.network1.policy:22
 msgid "Set NTP servers"
