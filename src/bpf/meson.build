@@ -352,6 +352,10 @@ bpf_programs = [
                 'condition' : 'BPF_FRAMEWORK',
         },
         {
+                'source' : files('restrict-thread-exec.bpf.c'),
+                'condition' : 'BPF_FRAMEWORK',
+        },
+        {
                 'source' : files('socket-bind.bpf.c'),
                 'condition' : 'BPF_FRAMEWORK',
         },

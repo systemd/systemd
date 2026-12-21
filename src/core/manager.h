@@ -543,6 +543,10 @@ typedef struct Manager {
         /* The link FDs came from an older version, whose .bss layout differs from ours. */
         bool restrict_fsaccess_foreign_bss;
 
+        /* RestrictThreadExec= and the link FD that keeps its BPF LSM program attached */
+        bool restrict_thread_exec;
+        int restrict_thread_exec_link_fd;
+
         /* Allow users to configure a rate limit for Reload()/Reexecute() operations */
         RateLimit reload_reexec_ratelimit;
         /* Dump*() are slow, so always rate limit them to 10 per 10 minutes */

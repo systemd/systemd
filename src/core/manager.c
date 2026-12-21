@@ -22,6 +22,7 @@
 #include "boot-timestamps.h"
 #include "bpf-restrict-fs.h"
 #include "bpf-restrict-fsaccess.h"
+#include "bpf-restrict-thread-exec.h"
 #include "build-path.h"
 #include "bus-common-errors.h"
 #include "bus-error.h"
@@ -970,6 +971,7 @@ int manager_new(RuntimeScope runtime_scope, ManagerTestRunFlags test_run_flags, 
                 .executor_fd = -EBADF,
 
                 .restrict_fsaccess_bss_map_fd = -EBADF,
+                .restrict_thread_exec_link_fd = -EBADF,
         };
 
         FOREACH_ELEMENT(fd, m->restrict_fsaccess_link_fds)
@@ -1825,6 +1827,7 @@ Manager* manager_free(Manager *m) {
 #endif
         close_many(m->restrict_fsaccess_link_fds, ELEMENTSOF(m->restrict_fsaccess_link_fds));
         safe_close(m->restrict_fsaccess_bss_map_fd);
+        safe_close(m->restrict_thread_exec_link_fd);
 
         safe_close(m->executor_fd);
 
@@ -2289,6 +2292,11 @@ int manager_startup(Manager *m, FILE *serialization, FDSet *fds, Hashmap *named_
          * and before clearing switching_root (so we can close the initramfs trust window). This must
          * run after set_manager_settings() has set m->restrict_filesystem_access. */
         r = bpf_restrict_fsaccess_setup(m);
+        if (r < 0)
+                return r;
+
+        /* After deserialization, which hands over the link FD of the previous PID 1. */
+        r = bpf_restrict_thread_exec_setup(m);
         if (r < 0)
                 return r;
 
