@@ -9,6 +9,17 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 
 The procedures that project maintainers should follow when triaging security reports are documented here.
 
+For reporters: the process defined here is not subject to negotiations, in any part, especially with regards
+to publishing, assigning CVEs, etc. Repeatedly attempting to put undue pressure on the maintainers to
+derogate, except or otherwise change this process will be considered hostile behaviour, and continued
+infringements after being warned may result in the offending account(s) being blocked, in order to safeguard
+the wellbeing and productivity of the maintainers team.
+
+For downstream publishers: a Github organization group exists to allow trusted partners to receive
+notifications and view pending embargoed advisories, in order to receive advance notice, view patches and
+coordinate disclosures. Partners may ask to be added to this group, and the maintainers team will decide
+whether to accept the request, based on trust, need, history and other such criterias.
+
 ## Assessing the Report
 
 The first step is to verify whether the issue is real, the provided reproducer works, and it still applies
@@ -72,6 +83,11 @@ for internal backports.
 
 ## Publishing the Advisory
 
+The maintainers team periodically reviews the pending advisories and decides when to publish them.
+All advisories will be handled as part of this fixed process, with no special exception or special handling
+allowed under any circumstances, to keep the process predictable, rational and manageable due to the
+constant influx of new issues from AI tools.
+
 Once the fix is released in a major version, and it also has been backported to all affected and maintained
 stable branches, and corresponding stable releases have been published, the advisory with the details of the
 security boundary being breached can be published. Post a comment first giving advance notice to the
@@ -85,3 +101,5 @@ maintainers team. CVEs trigger a huge amount of automated downstream work that t
 effort from all our partners, and needs to be reserved for serious issues.
 
 If the maintainers team believes a CVE is necessary, it will be assigned through the systemd CNA.
+The decision will be made as part of the periodic process that decides when to publish the advisory,
+as defined above. Again, no exceptions or special handling is allowed under any circumstance.
