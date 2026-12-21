@@ -31,6 +31,7 @@
 #include "errno-util.h"
 #include "label-util.h"
 #include "path-util.h"
+#include "pidref.h"
 #include "selinux-util.h"
 
 #if HAVE_SELINUX
@@ -620,6 +621,37 @@ int mac_selinux_get_our_label(char **ret_label) {
                 return -errno;
         if (!con)
                 return -EOPNOTSUPP;
+
+        *ret_label = TAKE_PTR(con);
+        return 0;
+#else
+        return -EOPNOTSUPP;
+#endif
+}
+
+int pidref_getcon_raw(const PidRef *pidref, char **ret_label) {
+        assert(ret_label);
+
+        if (!pidref_is_set(pidref))
+                return -ESRCH;
+        if (pidref_is_remote(pidref))
+                return -EREMOTE;
+
+#if HAVE_SELINUX
+        _cleanup_freecon_ char *con = NULL;
+        int r;
+
+        if (!mac_selinux_use())
+                return -EOPNOTSUPP;
+
+        if (sym_getpidcon_raw(pidref->pid, &con) < 0)
+                return -errno;
+        if (!con)
+                return -EOPNOTSUPP;
+
+        r = pidref_verify(pidref);
+        if (r < 0)
+                return r;
 
         *ret_label = TAKE_PTR(con);
         return 0;

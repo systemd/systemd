@@ -131,12 +131,12 @@ systemd-tmpfiles --create --prefix /var/log/journal</programlisting>
     operations), these stream connections are not terminated and survive the restart. It is thus safe to
     restart <filename>systemd-journald.service</filename>, but stopping it is not recommended.</para>
 
-    <para>Note that the log record metadata for records transferred via such standard output/error streams reflect the
-    metadata of the peer the stream was originally created for. If the stream connection is passed on to other
-    processes (such as further child processes forked off the main service process), the log records will not reflect
-    their metadata, but will continue to describe the original process. This is different from the other logging
-    transports listed above, which are inherently record based and where the metadata is always associated with the
-    individual record.</para>
+    <para>If multiple processes share a stream, for example when a child inherits its parent's standard
+    output, the journal uses the credentials of the process writing to the stream. When the writer changes
+    in the middle of a line, the journal records the partial line separately with
+    <literal>_LINE_BREAK=pid-change</literal>. The journal tracks writers using process file descriptors
+    (pidfds). If the writer has already exited and no pidfd can be obtained, the journal compares the PIDs
+    supplied with successive writes to detect writer changes.</para>
 
     <para>In addition to the implicit standard output/error logging of services, stream logging is also available
     via the <citerefentry><refentrytitle>systemd-cat</refentrytitle><manvolnum>1</manvolnum></citerefentry> command

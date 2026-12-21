@@ -4,6 +4,7 @@
 
 #include "fd-util.h"
 #include "log.h"
+#include "pidref.h"
 #include "selinux-util.h"
 #include "socket-util.h"
 #include "string-util.h"
@@ -79,6 +80,30 @@ static void test_misc(const char* fname) {
                        r, strnull(label4));
 }
 
+static void test_pidref_getcon_raw(void) {
+        _cleanup_(pidref_done) PidRef self = PIDREF_NULL, other = PIDREF_NULL;
+        _cleanup_freecon_ char *label = NULL, *expected = NULL;
+
+        ASSERT_ERROR(pidref_getcon_raw(&PIDREF_NULL, &label), ESRCH);
+        ASSERT_OK(pidref_set_self(&self));
+        if (!mac_selinux_use()) {
+                ASSERT_ERROR(pidref_getcon_raw(&self, &label), EOPNOTSUPP);
+                return;
+        }
+
+        ASSERT_OK(mac_selinux_get_our_label(&expected));
+        ASSERT_OK(pidref_getcon_raw(&self, &label));
+        ASSERT_STREQ(label, expected);
+
+        ASSERT_OK(pidref_set_parent(&other));
+        if (other.fd >= 0 && other.pid != self.pid) {
+                other.pid = self.pid;
+                char *saved = label;
+                ASSERT_ERROR(pidref_getcon_raw(&other, &label), ESRCH);
+                ASSERT_PTR_EQ(label, saved);
+        }
+}
+
 static void test_create_file_prepare(const char* fname) {
         int r;
 
@@ -100,6 +125,7 @@ int main(int argc, char **argv) {
         test_testing();
         test_loading();
         test_misc(path);
+        test_pidref_getcon_raw();
         test_create_file_prepare(path);
         test_cleanup();
 
