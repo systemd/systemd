@@ -597,6 +597,32 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>RestrictThreadExec=</varname></term>
+
+        <listitem><para>Takes a boolean argument. Defaults to <literal>no</literal>. When enabled, PID 1 loads a
+        BPF LSM program that refuses
+        <citerefentry project='man-pages'><refentrytitle>execve</refentrytitle><manvolnum>2</manvolnum></citerefentry>
+        with <constant>ENOSYS</constant> in every thread except the thread group leader of a process,
+        system-wide. When another thread executes a program, the kernel terminates the remaining threads and
+        the calling thread takes over the PID of the thread group leader, so that its previous thread ID, and
+        PID file descriptors referring to it, no longer refer to it. Programs that execute other programs from
+        secondary threads fail with this setting enabled. Children created via <function>fork()</function>
+        or <function>posix_spawn()</function> are not affected, as they are the thread group leader of a new
+        process, and neither is <function>execveat()</function> with <constant>AT_EXECVE_CHECK</constant>,
+        which executes nothing.</para>
+
+        <para>This requires BPF LSM to be enabled (<literal>lsm=...,bpf</literal>). If the program cannot be
+        loaded, the service manager fails to start.</para>
+
+        <para>This option may also be set via the <varname>systemd.restrict_thread_exec=</varname> kernel
+        command line option, see
+        <citerefentry><refentrytitle>kernel-command-line</refentrytitle><manvolnum>7</manvolnum></citerefentry>.
+        </para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>SecureBits=</varname></term>
 
         <listitem><para>Takes a whitespace-separated list of secure bits to set on the service manager itself,

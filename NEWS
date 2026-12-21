@@ -59,6 +59,16 @@ CHANGES WITH 264 in spe:
           i.e. no search domains, NTP servers, hostname or time zone from the
           untrusted host.
 
+        Changes in the system and service manager:
+
+        * A new RestrictThreadExec= setting in system.conf, also available
+          as systemd.restrict_thread_exec= on the kernel command line, makes
+          PID 1 load a BPF LSM program that refuses execve() in every thread
+          except the thread group leader of a process. When another thread
+          executes a program, the kernel hands it the PID of the thread group
+          leader, so its previous thread ID and PID file descriptors
+          referring to it go stale.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
