@@ -118,6 +118,8 @@ static bool chase_strip_trailing_slash(char *p) {
 }
 
 static int chase_unlinkat(int dir_fd, const char *name, int unlink_flags, const char *path) {
+        int r;
+
         assert(name);
 
         /* With CHASE_PARENT chaseat() leaves the last component to us. Like unlink() and rmdir(), refuse to
@@ -131,7 +133,7 @@ static int chase_unlinkat(int dir_fd, const char *name, int unlink_flags, const 
                         if (e - path >= 2 && e[-1] == '.' && e[-2] == '/')
                                 return -EINVAL;
                 } else {
-                        int r = is_dir_at(dir_fd, name, /* follow= */ false);
+                        r = is_dir_at(dir_fd, name, /* follow= */ false);
                         if (r < 0)
                                 return r;
 
@@ -1116,7 +1118,7 @@ int chaseat(int root_fd, int dir_fd, const char *path, ChaseFlags flags, char **
 
                         /* Like the kernel, require a directory if the target the path ends in ends in a slash,
                          * and keep the slash like one at the end of the path itself */
-                        if (last && ENDSWITH_SET(destination, "/", "/.")) {
+                        if (last && chase_trailing_slash(destination)) {
                                 flags |= CHASE_MUST_BE_DIRECTORY;
                                 if (FLAGS_SET(flags, CHASE_TRAIL_SLASH))
                                         append_trail_slash = true;
