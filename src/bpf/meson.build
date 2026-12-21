@@ -339,6 +339,10 @@ bpf_programs = [
                 'condition' : 'BPF_FRAMEWORK',
         },
         {
+                'source' : files('devices.bpf.c'),
+                'condition' : 'BPF_FRAMEWORK',
+        },
+        {
                 'source' : files('restrict-fsaccess.bpf.c'),
                 'condition' : 'HAVE_LSM_INTEGRITY_TYPE',
                 'depend_files' : vmlinux_h_depend_files,
