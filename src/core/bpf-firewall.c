@@ -111,14 +111,26 @@ static int bpf_firewall_count_access_items(Unit *u, bool allow, AccessItems *ret
 }
 
 void bpf_firewall_detach(Unit *u, CGroupRuntime *crt) {
+        static bool warned = false;
+        int r;
+
         assert(u);
         assert(u->manager);
         assert(crt);
 
-        /* Releasing the links and the programs attached by older versions detaches them */
+        /* Releasing the links detaches them */
         crt->ip_bpf_ingress_link_fd = safe_close(crt->ip_bpf_ingress_link_fd);
         crt->ip_bpf_egress_link_fd = safe_close(crt->ip_bpf_egress_link_fd);
-        crt->legacy_ip_bpf_installed = set_free(crt->legacy_ip_bpf_installed);
+
+        /* The programs attached by older versions have to be detached explicitly. If that fails (e.g.
+         * because libbpf is not available), keep track of them, so that we can try again later. */
+        r = bpf_program_detach_and_free_set(&crt->legacy_ip_bpf_installed);
+        if (r < 0) {
+                /* This is called whenever the firewall is compiled, hence warn only once */
+                log_unit_full_errno(u, warned || MANAGER_IS_TEST_RUN(u->manager) ? LOG_DEBUG : LOG_WARNING, r,
+                                    "bpf-firewall: Failed to detach the IP firewall attached by a previous version of the service manager, keeping it in place: %m");
+                warned = true;
+        }
 }
 
 /* The BPF links of the IP firewall of a cgroup that was released */

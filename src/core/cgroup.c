@@ -1470,8 +1470,13 @@ static int cgroup_apply_devices(Unit *u) {
         if (r < 0)
                 return log_unit_warning_errno(u, r, "Failed to install device ACL, keeping the previous one in place, if there is any: %m");
 
-        /* Detach the program installed by an older version, now that the new one is in place */
-        crt->legacy_bpf_device_control_installed = bpf_program_free(crt->legacy_bpf_device_control_installed);
+        /* Detach the program installed by an older version, now that the new one is in place, or if no ACL
+         * is needed anymore. If that fails (e.g. because libbpf is not available), keep track of it, so
+         * that we can try again later. */
+        r = bpf_program_detach_and_free(&crt->legacy_bpf_device_control_installed);
+        if (r < 0)
+                return log_unit_warning_errno(u, r, "Failed to detach the device ACL attached by a previous version of the service manager, keeping it in place: %m");
+
         return 0;
 }
 
@@ -1900,8 +1905,12 @@ CGroupMask unit_get_target_mask(Unit *u) {
 
         own_mask = unit_get_own_mask(u);
 
+        if (own_mask & CGROUP_MASK_BPF_DEVICES & ~u->manager->cgroup_supported)
+                emit_bpf_devices_warning(u);
         if (own_mask & CGROUP_MASK_BPF_FIREWALL & ~u->manager->cgroup_supported)
                 emit_bpf_firewall_warning(u);
+        if (own_mask & CGROUP_MASK_BPF_FOREIGN & ~u->manager->cgroup_supported)
+                emit_bpf_foreign_warning(u);
 
         mask = own_mask | unit_get_members_mask(u) | unit_get_siblings_mask(u);
 
