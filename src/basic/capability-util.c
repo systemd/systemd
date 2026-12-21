@@ -560,7 +560,7 @@ int pidref_get_capability(const PidRef *pidref, CapabilityQuintet *ret) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
-        const char *path = procfs_file_alloca(pidref->pid, "status");
+        const char *path = procfs_file_alloca(pidref_get_pid_or_tid(pidref), "status");
         _cleanup_fclose_ FILE *f = fopen(path, "re");
         if (!f) {
                 if (errno == ENOENT && proc_mounted() == 0)

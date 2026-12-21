@@ -573,6 +573,10 @@ int json_variant_new_pidref(sd_json_variant **ret, PidRef *pidref) {
         if (!pidref_is_set(pidref))
                 return sd_json_variant_new_null(ret);
 
+        /* The triplet identifies a process, there's no representation for threads */
+        if (pidref_is_thread(pidref))
+                return -EBADR;
+
         if (!pidref_is_remote(pidref)) {
                 r = pidref_acquire_pidfd_id(pidref);
                 if (r < 0 && !ERRNO_IS_NEG_NOT_SUPPORTED(r) && r != -ENOMEDIUM)
@@ -651,7 +655,8 @@ int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dis
                 return 0;
         }
 
-        /* Before casting the 64bit data.pid field to pid_t, let's ensure it fits the pid_t range. */
+        /* Before casting the 64bit data.pid field to pid_t, let's ensure it fits the pid_t range. Note that
+         * pid_is_valid() also refuses values with PIDREF_THREAD_MARKER set, since they are above TASKS_MAX. */
         if (data.pid > PID_T_MAX || !pid_is_valid(data.pid))
                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' does not contain a valid PID.", strna(name));
 

@@ -42,9 +42,10 @@ systemd-notify MAINPID=0
 test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$MAINPID"
 
 # Try to set it to a valid but non-existing PID, which should be ignored. (Note
-# that we set the PID to a value well above any known /proc/sys/kernel/pid_max,
-# which means we can be pretty sure it doesn't exist by coincidence)
-systemd-notify MAINPID=1073741824
+# that we set the PID to the highest PID the kernel might ever assign, which is
+# only reachable if /proc/sys/kernel/pid_max is set to its maximum, which means
+# we can be pretty sure it doesn't exist by coincidence)
+systemd-notify MAINPID=4194303
 test "$(systemctl show -P MainPID TEST-07-PID1.service)" -eq "$MAINPID"
 
 # Change it again to the external PID, without privileges this time. This should be ignored, because the PID is from outside of our cgroup and we lack privileges.

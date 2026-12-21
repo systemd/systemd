@@ -303,10 +303,10 @@ int coredump_send_to_container(CoredumpContext *context) {
 
                 /* Do not leak the TID in the initial PID namespace. */
                 int tidfd = TAKE_FD(context->tidref.fd);
-                pid_t tid = context->tidref.pid;
+                pid_t tid = pidref_get_thread_id(&context->tidref);
                 context->tidref = PIDREF_NULL;
                 if (tidfd >= 0) {
-                        r = pidref_set_pidfd_consume(&context->tidref, tidfd);
+                        r = pidref_set_pidfd_consume_full(&context->tidref, tidfd, PIDREF_REFUSE_PROCESS);
                         if (r < 0)
                                 log_warning_errno(r, "Failed to acquire PidRef of TID ["PID_FMT"], ignoring: %m", tid);
                 }
