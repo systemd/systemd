@@ -110,6 +110,7 @@ typedef enum Glyph Glyph;
 typedef enum ImageClass ImageClass;
 typedef enum JobMode JobMode;
 typedef enum NamespaceEnterFlags NamespaceEnterFlags;
+typedef enum PidRefFlags PidRefFlags;
 typedef enum RuntimeScope RuntimeScope;
 typedef enum StringSafeFlags StringSafeFlags;
 typedef enum TimestampStyle TimestampStyle;

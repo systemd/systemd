@@ -32,6 +32,10 @@ static inline pid_t threadref_get_thread_id(const ThreadRef *t) {
  * part of the process. */
 int threadref_set(ThreadRef *t, const PidRef *process, pid_t tid);
 
+/* Initializes a ThreadRef for the specified thread PidRef, deriving the process it belongs to. Returns -ENXIO
+ * if the thread does not exist (anymore). */
+int threadref_set_from_thread(ThreadRef *t, const PidRef *thread);
+
 void threadref_done(ThreadRef *t);
 int threadref_copy(const ThreadRef *t, ThreadRef *ret);
 
@@ -49,3 +53,8 @@ int threadref_verify(const ThreadRef *t);
 
 /* Reads the name (i.e. the comm field) of the thread, and verifies the result via threadref_verify() */
 int threadref_get_comm(const ThreadRef *t, char **ret);
+
+/* Turns a ThreadRef into a ThreadId JSON object (see varlink-idl-common.c), i.e. a pair of ProcessId
+ * objects, one for the process, one for the thread, and back. */
+int json_variant_new_threadref(sd_json_variant **ret, ThreadRef *t);
+int json_dispatch_threadref(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata);

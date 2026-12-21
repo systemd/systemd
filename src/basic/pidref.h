@@ -197,6 +197,12 @@ static inline void pidref_done_sigkill_nowait(PidRef *pidref) {
 
 int pidref_verify(const PidRef *pidref);
 
+/* Returns the thread group ID, i.e. the PID of the process the referenced process or thread belongs to. For
+ * a process PidRef this is the PID itself, unless the PidRef was initialized from a TID of a thread other
+ * than the main thread without a pidfd, which the kernel would have refused. Returns -ESRCH if the process or
+ * thread is gone. */
+int pidref_get_tgid(const PidRef *pidref, pid_t *ret);
+
 #define TAKE_PIDREF(p) TAKE_GENERIC((p), PidRef, PIDREF_NULL)
 
 struct siphash;

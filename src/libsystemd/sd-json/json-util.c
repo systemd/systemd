@@ -563,18 +563,23 @@ int json_dispatch_versions(const char *name, sd_json_variant *variant, sd_json_d
         return strv_free_and_replace(*s, l);
 }
 
-int json_variant_new_pidref(sd_json_variant **ret, PidRef *pidref) {
+int json_variant_new_pidref_full(sd_json_variant **ret, PidRef *pidref, PidRefFlags flags) {
         sd_id128_t boot_id = SD_ID128_NULL;
         int r;
 
+        assert(!FLAGS_SET(flags, PIDREF_REFUSE_THREAD|PIDREF_REFUSE_PROCESS));
+
         /* Turns a PidRef into a triplet of PID, pidfd inode nr, and the boot ID. The triplet should uniquely
-         * identify the process globally, and be good enough to turn back into a pidfd + PidRef */
+         * identify the process globally, and be good enough to turn back into a pidfd + PidRef. For thread
+         * PidRefs the triplet carries the TID and the inode nr of the thread pidfd instead. Since the triplet
+         * itself does not say whether it refers to a process or a thread, the caller has to declare which
+         * kind of PidRef it expects, via PIDREF_REFUSE_THREAD or PIDREF_REFUSE_PROCESS, and the other kind
+         * is refused with -EBADR. */
 
         if (!pidref_is_set(pidref))
                 return sd_json_variant_new_null(ret);
 
-        /* The triplet identifies a process, there's no representation for threads */
-        if (pidref_is_thread(pidref))
+        if (FLAGS_SET(flags, pidref_is_thread(pidref) ? PIDREF_REFUSE_THREAD : PIDREF_REFUSE_PROCESS))
                 return -EBADR;
 
         if (!pidref_is_remote(pidref)) {
@@ -592,22 +597,37 @@ int json_variant_new_pidref(sd_json_variant **ret, PidRef *pidref) {
 
         return sd_json_buildo(
                         ret,
-                        SD_JSON_BUILD_PAIR_INTEGER("pid", pidref->pid),
+                        SD_JSON_BUILD_PAIR_INTEGER("pid", pidref_get_pid_or_tid(pidref)),
                         SD_JSON_BUILD_PAIR_CONDITION(pidref->fd_id > 0, "pidfdId", SD_JSON_BUILD_UNSIGNED(pidref->fd_id)),
                         SD_JSON_BUILD_PAIR_CONDITION(!sd_id128_is_null(boot_id), "bootId", SD_JSON_BUILD_ID128(boot_id)));
 }
 
-int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
-        PidRef *p = ASSERT_PTR(userdata);
+int json_variant_new_pidref(sd_json_variant **ret, PidRef *pidref) {
+        return json_variant_new_pidref_full(ret, pidref, PIDREF_REFUSE_THREAD);
+}
+
+int json_dispatch_pidref_full(
+                const char *name,
+                sd_json_variant *variant,
+                sd_json_dispatch_flags_t flags,
+                PidRefFlags pidref_flags,
+                PidRef *pidref) {
+
         int r;
 
         assert(variant);
+        assert(pidref);
+        assert(!FLAGS_SET(pidref_flags, PIDREF_REFUSE_THREAD|PIDREF_REFUSE_PROCESS));
 
-        /* Turns a JSON PID triplet back into a PidRef, i.e. the reverse of json_variant_new_pidref()
+        /* Turns a JSON PID triplet back into a PidRef, i.e. the reverse of json_variant_new_pidref_full()
          * above. If SD_JSON_STRICT is set this will acquire a pidfd for the process, and validate that the
          * auxiliary fields match it. Otherwise, this will just store the pid and the pidfd inode number (the
          * latter not if the provided boot id differs from the local one), and not attempt to get a pidfd for
          * it, or authenticate it.
+         *
+         * Since the triplet does not say whether it refers to a process or a thread, it is taken as
+         * referring to a thread if PIDREF_REFUSE_PROCESS is specified, and to a process otherwise, see
+         * pidref_set_pid_full().
          *
          * If SD_JSON_RELAX is specified, a specified but zero/empty PID will be mapped to PIDREF_AUTOMATIC,
          * which is supposed to indicate that the PID shall be automatically derived, typically from the
@@ -616,7 +636,7 @@ int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dis
          * Note that SD_JSON_RELAX and SD_JSON_STRICT can be combined. */
 
         if (sd_json_variant_is_null(variant)) {
-                pidref_done(p);
+                pidref_done(pidref);
                 return 0;
         }
 
@@ -650,8 +670,8 @@ int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dis
 
         /* If SD_JSON_RELAX is set then we'll take a specified but zero field as request for "automatic" PID derivation */
         if ((flags & SD_JSON_RELAX) && data.pid == 0 && data.fd_id == 0 && sd_id128_is_null(data.boot_id)) {
-                pidref_done(p);
-                *p = PIDREF_AUTOMATIC;
+                pidref_done(pidref);
+                *pidref = PIDREF_AUTOMATIC;
                 return 0;
         }
 
@@ -679,24 +699,29 @@ int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dis
                 }
         }
 
+        bool thread = FLAGS_SET(pidref_flags, PIDREF_REFUSE_PROCESS);
         _cleanup_(pidref_done) PidRef np = PIDREF_NULL;
         if (local_boot_id == 0)
                 /* If this is definitely not the local boot ID, then mark the PidRef as remote in the sense of pidref_is_remote() */
                 np = (PidRef) {
-                        .pid = data.pid,
+                        .pid = thread ? (pid_t) data.pid | PIDREF_THREAD_MARKER : (pid_t) data.pid,
                         .fd = -EREMOTE,
                         .fd_id = data.fd_id,
                 };
         else {
                 /* Try to acquire a pidfd if this is or might be a local PID */
-                r = pidref_set_pid(&np, data.pid);
+                r = pidref_set_pid_full(&np, data.pid, pidref_flags);
+                if (r == -ENOENT && !thread && FLAGS_SET(flags, SD_JSON_STRICT))
+                        /* The kernel refuses to allocate a process pidfd for a thread other than the main
+                         * thread with ENOENT (EINVAL on older kernels) */
+                        return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' references a thread, not a process.", strna(name));
                 if (r < 0) {
                         json_log(variant, flags | (FLAGS_SET(flags, SD_JSON_STRICT) ? 0 : SD_JSON_DEBUG), r, "Unable to get fd for PID in JSON field '%s': %m", strna(name));
                         if (FLAGS_SET(flags, SD_JSON_STRICT))
                                 return r;
 
                         /* If the PID is dead or we otherwise can't get a pidfd of it, then store at least the PID number */
-                        np = PIDREF_MAKE_FROM_PID(data.pid);
+                        np = PIDREF_MAKE_FROM_PID(thread ? (pid_t) data.pid | PIDREF_THREAD_MARKER : (pid_t) data.pid);
                 }
 
                 /* If the pidfd inode nr is specified, validate it or at least state */
@@ -716,12 +741,30 @@ int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dis
                                 np.fd_id = data.fd_id;
                         }
                 }
+
+                /* In strict mode, don't trust the sender to tell processes and threads apart: verify that a
+                 * PID that shall refer to a process is a thread group leader, and that a TID that shall
+                 * refer to a thread exists. The kernel checks either when we allocate a pidfd, but we might
+                 * be operating without one. */
+                if (FLAGS_SET(flags, SD_JSON_STRICT)) {
+                        pid_t tgid;
+
+                        r = pidref_get_tgid(&np, &tgid);
+                        if (r < 0)
+                                return json_log(variant, flags, r, "Unable to verify %s referenced in JSON field '%s': %m", thread ? "thread" : "process", strna(name));
+                        if (!thread && tgid != np.pid)
+                                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' references a thread, not a process.", strna(name));
+                }
         }
 
-        pidref_done(p);
-        *p = TAKE_PIDREF(np);
+        pidref_done(pidref);
+        *pidref = TAKE_PIDREF(np);
 
         return 0;
+}
+
+int json_dispatch_pidref(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        return json_dispatch_pidref_full(name, variant, flags, PIDREF_REFUSE_THREAD, ASSERT_PTR(userdata));
 }
 
 int json_dispatch_ifindex(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
