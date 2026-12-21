@@ -3189,6 +3189,65 @@ TEST(wants_reply_null) {
         ASSERT_OK_ZERO(sd_varlink_wants_reply(NULL));
 }
 
+TEST(account_uid_limits) {
+        const uid_t uid = getuid(), other_uid = uid == 1 ? 2 : 1;
+        const sd_varlink_server_flags_t both =
+                SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_ROOT|SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_MYSELF;
+        const struct {
+                sd_varlink_server_flags_t flags;
+                uid_t uid;
+                unsigned limit;
+        } cases[] = {
+                { 0,                                            uid,       1 },
+                { SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_ROOT,    uid,       uid == 0 ? 2 : 1 },
+                { SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_ROOT,    0,         2 },
+                { SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_MYSELF,  uid,       2 },
+                { SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_MYSELF,  0,         uid == 0 ? 2 : 1 },
+                { SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_MYSELF,  other_uid, 1 },
+                { both,                                         uid,       2 },
+                { both,                                         0,         2 },
+                { both,                                         other_uid, 1 },
+        };
+
+        FOREACH_ELEMENT(t, cases) {
+                _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
+                _cleanup_close_pair_ int peers[2] = EBADF_PAIR;
+                sd_varlink *links[2] = {};
+                const struct ucred ucred = {
+                        .pid = getpid(),
+                        .uid = t->uid,
+                        .gid = getgid(),
+                };
+
+                ASSERT_OK(sd_varlink_server_new(&s, SD_VARLINK_SERVER_ACCOUNT_UID|t->flags));
+                ASSERT_OK(sd_varlink_server_set_connections_per_uid_max(s, 1));
+                ASSERT_OK(sd_varlink_server_set_connections_max(s, 2));
+
+                for (unsigned i = 0; i < 3; i++) {
+                        _cleanup_close_pair_ int fds[2] = EBADF_PAIR;
+                        sd_varlink *link = NULL;
+                        int r;
+
+                        ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, fds));
+                        r = sd_varlink_server_add_connection_pair(s, fds[0], fds[0], &ucred, &link);
+                        if (i >= t->limit)
+                                ASSERT_ERROR(r, EPERM);
+                        else {
+                                ASSERT_OK(r);
+                                TAKE_FD(fds[0]);
+                                peers[i] = TAKE_FD(fds[1]);
+                                links[i] = link;
+                        }
+                }
+
+                ASSERT_EQ(sd_varlink_server_current_connections(s), t->limit);
+                FOREACH_ELEMENT(link, links)
+                        if (*link)
+                                ASSERT_OK_POSITIVE(sd_varlink_close(*link));
+                ASSERT_EQ(sd_varlink_server_current_connections(s), 0U);
+        }
+}
+
 TEST(add_connection_failure_cleanup) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
         _cleanup_close_pair_ int fds[2] = EBADF_PAIR;

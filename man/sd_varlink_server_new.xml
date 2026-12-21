@@ -70,6 +70,15 @@
 
       <xi:include href="version-info.xml" xpointer="v264"/></listitem>
 
+      <listitem><para><constant>SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_MYSELF</constant>: when used with
+      <constant>SD_VARLINK_SERVER_ACCOUNT_UID</constant>, connections from the server's own UID are counted
+      but exempt from the per-UID connection limit. The total concurrent connection limit still applies.
+      For servers that run as UID 0 this is equivalent to
+      <constant>SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_ROOT</constant>. If both flags are specified,
+      connections from both UID 0 and the server's own UID are exempt from the per-UID limit.</para>
+
+      <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+
       <listitem><para><constant>SD_VARLINK_SERVER_INHERIT_USERDATA</constant>: if set the user data field for
       incoming connection (i.e. <type>sd_varlink</type>) objects (as settable via
       <function>sd_varlink_set_userdata()</function>) is automatically set to the userdata field of the
