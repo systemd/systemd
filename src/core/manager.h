@@ -513,8 +513,6 @@ typedef struct Manager {
         unsigned notifygen;
 
         sd_varlink_server *varlink_server;
-        /* Varlink clients streaming a job, by job id, carried across a reload since connections can't be serialized */
-        Hashmap *stashed_varlink_job_clients;
         /* When we're a system manager, this object manages the subscription from systemd-oomd to PID1 that's
          * used to report changes in ManagedOOM settings (systemd server - oomd client). When
          * we're a user manager, this object manages the client connection from the user manager to
@@ -522,6 +520,11 @@ typedef struct Manager {
         sd_varlink *managed_oom_varlink;
 
         sd_varlink_server *metrics_varlink_server;
+
+        /* Whether the connections of the two servers above have been serialized successfully, and hence
+         * shall be closed on reload, see manager_varlink_close_connections() */
+        bool varlink_connections_serialized;
+        bool metrics_varlink_connections_serialized;
 
         /* Reference to RestrictFileSystems= BPF program */
         struct restrict_fs_bpf *restrict_fs;
