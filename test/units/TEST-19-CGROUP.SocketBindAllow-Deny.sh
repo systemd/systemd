@@ -16,18 +16,6 @@ fi
 
 UNIT=test19socketbind.service
 
-bpf_links() {(
-    set +x
-    local fd id n=0
-
-    id="$(systemctl show -P ControlGroupId "$UNIT")"
-    # PID 1 might close any of its fds meanwhile
-    for fd in /proc/1/fdinfo/*; do
-        grep -qx "cgroup_id:[[:space:]]*$id" "$fd" 2>/dev/null && n=$((n + 1))
-    done
-    echo "$n"
-)}
-
 at_exit() {
     set +e
 
@@ -47,7 +35,7 @@ RestrictNetworkInterfaces=lo
 EOF
 systemctl daemon-reload
 systemctl start "$UNIT"
-n="$(bpf_links)"
+n="$(unit_bpf_link_count "$UNIT")"
 if [[ "$n" -eq 0 ]]; then
     echo "SocketBindDeny= not supported, skipping."
     exit 77
@@ -58,10 +46,10 @@ fi
 
 # Changing a cgroup attribute realizes the cgroup again
 systemctl set-property --runtime "$UNIT" CPUWeight=50
-assert_eq "$(bpf_links)" "$n"
+assert_eq "$(unit_bpf_link_count "$UNIT")" "$n"
 
 # SocketBindAllow= doesn't realize the cgroup again by itself, CPUWeight= does. The previous program must be
 # gone afterwards, as it would keep denying the bind otherwise.
 systemctl set-property --runtime "$UNIT" SocketBindAllow=tcp:1234 CPUWeight=100
-assert_eq "$(bpf_links)" "$n"
+assert_eq "$(unit_bpf_link_count "$UNIT")" "$n"
 systemctl reload "$UNIT"
