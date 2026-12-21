@@ -339,7 +339,15 @@ bpf_programs = [
                 'condition' : 'BPF_FRAMEWORK',
         },
         {
+                'source' : files('cgroup-trivial.bpf.c'),
+                'condition' : 'BPF_FRAMEWORK',
+        },
+        {
                 'source' : files('devices.bpf.c'),
+                'condition' : 'BPF_FRAMEWORK',
+        },
+        {
+                'source' : files('ip-firewall.bpf.c'),
                 'condition' : 'BPF_FRAMEWORK',
         },
         {
