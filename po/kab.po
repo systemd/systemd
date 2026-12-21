@@ -10,8 +10,9 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-12-19 02:57+0000\n"
-"Last-Translator: Massii Aqvayli <massiin@proton.me>\n"
+"PO-Revision-Date: 2026-12-21 05:41+0000\n"
+"Last-Translator: ButterflyOfFire "
+"<butterflyoffire@users.noreply.translate.fedoraproject.org>\n"
 "Language-Team: Kabyle <https://translate.fedoraproject.org/projects/systemd/"
 "main/kab/>\n"
 "Language: kab\n"
@@ -1301,7 +1302,7 @@ msgstr ""
 
 #: src/timedate/org.freedesktop.timedate1.policy:33
 msgid "Set system timezone"
-msgstr ""
+msgstr "Sbadu tamnaḍt tasragant n unagraw"
 
 #: src/timedate/org.freedesktop.timedate1.policy:34
 msgid "Authentication is required to set the system timezone."
@@ -1383,10 +1384,12 @@ msgid "Please verify user on security token to unlock."
 msgstr ""
 
 #: src/shared/libfido2-util.c:1196
-#, fuzzy, c-format
+#, c-format
 msgid ""
 "Please enter security token PIN (remaining attempts before lock-out: %d):"
-msgstr "Ttxil, sekcem-d tiddest n tɣellist PIN:"
+msgstr ""
+"Ttxil, sekcem-d tiddest n tɣellist PIN (ineɛruḍen i d-yeqqimen uqbel "
+"asewḥel: %d):"
 
 #: src/shared/libfido2-util.c:1207
 msgid "Please enter security token PIN:"
