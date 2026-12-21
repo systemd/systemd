@@ -228,6 +228,29 @@ int varlink_serialize_connection_id(sd_varlink *link, const char *key, FILE *f) 
         return serialize_item(f, key, id);
 }
 
+void varlink_server_close_connections(sd_varlink_server *s) {
+        if (!s)
+                return;
+
+        /* Closes all connections of the server, for example after they have been serialized while the
+         * server itself stays around. Restart the iteration every time, since the disconnect callback might
+         * change the list arbitrarily. */
+
+        for (;;) {
+                sd_varlink *found = NULL;
+
+                LIST_FOREACH(connections, v, s->connections)
+                        if (v->state != VARLINK_DISCONNECTED) {
+                                found = v;
+                                break;
+                        }
+                if (!found)
+                        break;
+
+                (void) sd_varlink_close(found);
+        }
+}
+
 bool varlink_server_contains_socket(sd_varlink_server *s, const char *address) {
         int r;
 
