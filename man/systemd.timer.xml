@@ -222,6 +222,14 @@
         is suspended will cause the system to wake up (under the condition the system's hardware supports
         time-triggered wake-up functionality).</para>
 
+        <para>Note that if a timer unit is updated so that its <varname>OnCalendar=</varname> 
+        expression specifies a time that falls between the timer's last execution 
+        (<varname>InactiveExitTimestamp</varname>) and the current real time, reloading 
+        the configuration (e.g., via <command>systemctl daemon-reload</command>) will 
+        cause the timer to trigger immediately. This is expected catch-up behavior as 
+        systemd recalculates the next elapse time based on the last execution rather 
+        than the current time.</para>
+
         <xi:include href="version-info.xml" xpointer="v197"/></listitem>
       </varlistentry>
 
