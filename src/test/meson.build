@@ -651,6 +651,8 @@ executables += [
         },
         core_test_template + {
                 'sources' : files('test-bpf-foreign-programs.c'),
+                'dependencies' : libbpf_cflags,
+                'bpf_programs' : ['cgroup-trivial'],
         },
         core_test_template + {
                 'sources' : files('test-bpf-restrict-fs.c'),
