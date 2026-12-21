@@ -3,8 +3,8 @@
 
 #include "forward.h"
 
-/* A BPF program loaded by somebody else and pinned to the BPF file system, and its attachment to a cgroup.
- * Programs of our own are built with libbpf and attached via BPF links, see src/bpf/. */
+/* A BPF program loaded by somebody else and pinned to the BPF file system, and its attachment to a cgroup,
+ * managed via libbpf. Programs of our own are built with libbpf and attached via BPF links, see src/bpf/. */
 typedef struct BPFProgram {
         /* The loaded BPF program */
         int kernel_fd;
@@ -16,7 +16,8 @@ typedef struct BPFProgram {
         uint32_t attached_flags;
 } BPFProgram;
 
-/* Checks whether we may use the bpf() system call and the kernel supports cgroup BPF programs */
+/* Checks whether libbpf is available, we may use the bpf() system call and the kernel supports cgroup BPF
+ * programs */
 int bpf_program_supported(void);
 
 int bpf_program_new_from_bpffs_path(const char *path, BPFProgram **ret);
@@ -24,6 +25,8 @@ BPFProgram *bpf_program_free(BPFProgram *p);
 
 int bpf_program_cgroup_attach(BPFProgram *p, int type, const char *path, uint32_t flags);
 int bpf_program_cgroup_detach(BPFProgram *p);
+int bpf_program_detach_and_free(BPFProgram **p);
+int bpf_program_detach_and_free_set(Set **set);
 
 int bpf_program_get_id_by_fd(int prog_fd, uint32_t *ret_id);
 

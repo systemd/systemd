@@ -6049,6 +6049,16 @@ int config_parse_bpf_foreign_program(
         if (r < 0)
                 return log_error_errno(r, "Failed to add foreign BPF program to cgroup context: %m");
 
+        if (bpf_program_supported() <= 0) {
+                static bool warned = false;
+
+                log_syntax(unit, warned ? LOG_DEBUG : LOG_WARNING, filename, line, 0,
+                           "Configures a BPF program (%s=%s), but the local system does not support attaching BPF programs to cgroups, or libbpf is not available. "
+                           "The program will not be attached! (This warning is only shown for the first loaded unit using %s=.)", lvalue, rvalue, lvalue);
+
+                warned = true;
+        }
+
         return 0;
 }
 
