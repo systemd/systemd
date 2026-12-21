@@ -2191,6 +2191,10 @@ static int unit_update_cgroup(
         cgroup_context_apply(u, target_mask, state);
         cgroup_xattr_apply(u);
 
+        /* Only after the new firewall is in place, so that there's no window without any */
+        if (crt->cgroup_id != 0)
+                bpf_firewall_drop_orphaned_links(u->manager, crt->cgroup_id);
+
         /* For most units we expect that pressure monitoring is set up before the unit is started and we
          * won't touch it after. For PID 1 this is different though, because we couldn't possibly do that
          * given that PID 1 runs before init.scope is even set up. Hence, whenever init.scope is realized,
@@ -2892,6 +2896,9 @@ void unit_prune_cgroup(Unit *u) {
 
         crt->bpf_device_control_link_fd = safe_close(crt->bpf_device_control_link_fd);
         crt->legacy_bpf_device_control_installed = bpf_program_free(crt->legacy_bpf_device_control_installed);
+
+        /* In contrast to the above the IP firewall is left attached, for the sockets that outlive the cgroup */
+        bpf_firewall_orphan_links(u->manager, crt);
 }
 
 int unit_search_main_pid(Unit *u, PidRef *ret) {
@@ -3262,9 +3269,9 @@ static int cg_bpf_mask_supported(CGroupMask *ret) {
 
         assert(ret);
 
-        /* BPF-based firewall, device access control and pinned foreign prog. Our own device control
-         * program is checked for separately, per unit: if we cannot build it, we keep what was attached
-         * before in place. */
+        /* BPF-based firewall, device access control and pinned foreign prog. Our own firewall and device
+         * control programs are checked for separately, per unit: custom programs can be attached without
+         * them, and if we cannot build them, we keep what was attached before in place. */
         if (bpf_program_supported() > 0)
                 mask |= CGROUP_MASK_BPF_FIREWALL |
                         CGROUP_MASK_BPF_DEVICES |
@@ -4226,10 +4233,10 @@ CGroupRuntime* cgroup_runtime_new(void) {
                 .ip_accounting_ingress_map_fd = -EBADF,
                 .ip_accounting_egress_map_fd = -EBADF,
 
-                .ipv4_allow_map_fd = -EBADF,
-                .ipv6_allow_map_fd = -EBADF,
-                .ipv4_deny_map_fd = -EBADF,
-                .ipv6_deny_map_fd = -EBADF,
+                .ip_bpf_ingress_prog_fd = -EBADF,
+                .ip_bpf_egress_prog_fd = -EBADF,
+                .ip_bpf_ingress_link_fd = -EBADF,
+                .ip_bpf_egress_link_fd = -EBADF,
 
                 .initial_bind_network_interface_link_fd = -EBADF,
 
@@ -4383,12 +4390,12 @@ int cgroup_runtime_serialize(Unit *u, FILE *f, FDSet *fds) {
 
         (void) bpf_socket_bind_serialize(u, f, fds);
 
-        (void) bpf_program_serialize_attachment(f, fds, "ip-bpf-ingress-installed", crt->ip_bpf_ingress_installed);
-        (void) bpf_program_serialize_attachment(f, fds, "ip-bpf-egress-installed", crt->ip_bpf_egress_installed);
-
+        (void) serialize_fd(f, fds, "ip-bpf-ingress-link-fd", crt->ip_bpf_ingress_link_fd);
+        (void) serialize_fd(f, fds, "ip-bpf-egress-link-fd", crt->ip_bpf_egress_link_fd);
         (void) serialize_fd(f, fds, "bpf-device-control-link-fd", crt->bpf_device_control_link_fd);
 
-        /* Pass on the program attached by an older version we haven't replaced yet */
+        /* Pass on the programs attached by older versions we haven't replaced yet */
+        (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-legacy-installed", crt->legacy_ip_bpf_installed);
         (void) bpf_program_serialize_attachment(f, fds, "bpf-device-control-installed", crt->legacy_bpf_device_control_installed);
         (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-custom-ingress-installed", crt->ip_bpf_custom_ingress_installed);
         (void) bpf_program_serialize_attachment_set(f, fds, "ip-bpf-custom-egress-installed", crt->ip_bpf_custom_egress_installed);
@@ -4501,23 +4508,20 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
 
         if (STR_IN_SET(key,
                        "bpf-device-control-installed",
-                       "ip-bpf-ingress-installed", "ip-bpf-egress-installed",
+                       "ip-bpf-ingress-installed", "ip-bpf-egress-installed", "ip-bpf-legacy-installed",
                        "ip-bpf-custom-ingress-installed", "ip-bpf-custom-egress-installed")) {
 
                 CGroupRuntime *crt = unit_setup_cgroup_runtime(u);
                 if (!crt)
                         log_oom_debug();
                 else {
-                        /* Program attached by older versions, which didn't use BPF links yet for the
-                         * device controller. */
+                        /* Programs attached by older versions, which didn't use BPF links yet for the
+                         * device controller and the IP firewall. */
                         if (streq(key, "bpf-device-control-installed"))
                                 (void) bpf_program_deserialize_attachment(value, fds, &crt->legacy_bpf_device_control_installed);
 
-                        if (streq(key, "ip-bpf-ingress-installed"))
-                                (void) bpf_program_deserialize_attachment(value, fds, &crt->ip_bpf_ingress_installed);
-
-                        if (streq(key, "ip-bpf-egress-installed"))
-                                (void) bpf_program_deserialize_attachment(value, fds, &crt->ip_bpf_egress_installed);
+                        if (STR_IN_SET(key, "ip-bpf-ingress-installed", "ip-bpf-egress-installed", "ip-bpf-legacy-installed"))
+                                (void) bpf_program_deserialize_attachment_set(value, fds, &crt->legacy_ip_bpf_installed);
 
                         if (streq(key, "ip-bpf-custom-ingress-installed"))
                                 (void) bpf_program_deserialize_attachment_set(value, fds, &crt->ip_bpf_custom_ingress_installed);
@@ -4532,7 +4536,7 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
         /* We keep the previous bpf link fds stashed until we reattach anew, to close the window where
          * the cgroup restrictions would otherwise be lifted. */
 
-        if (streq(key, "bpf-device-control-link-fd")) {
+        if (STR_IN_SET(key, "ip-bpf-ingress-link-fd", "ip-bpf-egress-link-fd", "bpf-device-control-link-fd")) {
                 _cleanup_close_ int fd = -EBADF;
 
                 fd = deserialize_fd(fds, value);
@@ -4540,6 +4544,10 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
                         CGroupRuntime *crt = unit_setup_cgroup_runtime(u);
                         if (!crt)
                                 log_oom_debug();
+                        else if (streq(key, "ip-bpf-ingress-link-fd"))
+                                close_and_replace(crt->ip_bpf_ingress_link_fd, fd);
+                        else if (streq(key, "ip-bpf-egress-link-fd"))
+                                close_and_replace(crt->ip_bpf_egress_link_fd, fd);
                         else
                                 close_and_replace(crt->bpf_device_control_link_fd, fd);
                 }
