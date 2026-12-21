@@ -56,6 +56,7 @@ _SD_BEGIN_DECLARATIONS;
 /* Values the service manager might enqueue with SIGTERM (in si_value.sival_int, with si_code set to
  * SI_QUEUE) when stopping a unit, indicating what likely motivates the stop. See systemd.kill(5). */
 #define SD_STOP_MOTIVATION_RESTART           0x1000
+#define SD_STOP_MOTIVATION_AUTO_RESTART      0x100F
 #define SD_STOP_MOTIVATION_SWITCH_ROOT       0x1001
 #define SD_STOP_MOTIVATION_EXIT              0x1002
 #define SD_STOP_MOTIVATION_SOFT_REBOOT       0x1003

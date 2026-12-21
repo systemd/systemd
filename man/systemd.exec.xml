@@ -4830,12 +4830,15 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
           what likely motivates the service being stopped. The service manager does not actually know why a
           stop was requested, but derives this from other jobs that are queued at the same time. It is set
           to <literal>restart</literal> if a restart job is executed for the unit or a start job is queued
-          for it, i.e. if the service is likely to be started again right after being stopped. Note that
-          automatic restarts configured with <varname>Restart=</varname> (see
-          <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>)
-          are not covered: when the main process exits, the stop logic runs before the decision whether to
-          restart the service is made, and no restart job is queued at that point, hence
-          <literal>restart</literal> is not reported in that case. It is set to
+          for it, i.e. if the service is likely to be started again right after being stopped. It is set to
+          <literal>auto-restart</literal> if no such job is queued, but the service is likely to be restarted
+          automatically due to <varname>Restart=</varname> or <varname>RestartForceExitStatus=</varname> (see
+          <citerefentry><refentrytitle>systemd.service</refentrytitle><manvolnum>5</manvolnum></citerefentry>),
+          for example because the main process failed. Note that this is a prediction based on the result of
+          the service known at the time the process is started: the result might still change while the
+          service is being stopped, and the restart might be refused later on, for example because of
+          <varname>StartLimitBurst=</varname>. Also note that <varname>RestartKillSignal=</varname> does not
+          apply to automatic restarts. It is set to
           <literal>switch-root</literal>, <literal>exit</literal>, <literal>soft-reboot</literal>,
           <literal>kexec</literal>, <literal>reboot</literal>, <literal>halt</literal> or
           <literal>poweroff</literal> if a start job is queued for the
@@ -4846,7 +4849,8 @@ StandardInputData=V2XigLJyZSBubyBzdHJhbmdlcnMgdG8gbG92ZQpZb3Uga25vdyB0aGUgcnVsZX
           from the initrd into the host, or if the service manager or the system is going down. If multiple
           of these conditions apply, the most "destructive" one is used, in the order listed here (i.e.
           <literal>poweroff</literal> takes precedence over all others, and any of the other values over
-          <literal>restart</literal>). If none applies the variable is not set.</para>
+          <literal>restart</literal> and <literal>auto-restart</literal>). If none applies the variable is not
+          set.</para>
 
           <para>User service managers exit whenever they are terminated, i.e. both when the user logs out and
           when the system goes down. If the system service manager indicated via the value enqueued with

@@ -642,6 +642,10 @@ typedef struct UnitVTable {
         /* Additionally to UnitActiveState determine whether unit is to be restarted. */
         bool (*will_restart)(Unit *u);
 
+        /* While the unit is being stopped, predicts whether it is going to be restarted automatically once
+         * that is complete, going by the current state. In contrast to will_restart() this is only a guess. */
+        bool (*shall_auto_restart)(Unit *u);
+
         /* Return false when there is a reason to prevent this unit from being gc'ed
          * even though nothing references it and it isn't active in any way. */
         bool (*may_gc)(Unit *u);

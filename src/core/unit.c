@@ -5212,6 +5212,10 @@ StopMotivation unit_stop_motivation(Unit *u) {
              (u->job->type == JOB_START && u->job->state == JOB_WAITING)))
                 return STOP_MOTIVATION_RESTART;
 
+        /* No job suggests that the unit is started again, but the unit's own configuration might */
+        if (UNIT_VTABLE(u)->shall_auto_restart && UNIT_VTABLE(u)->shall_auto_restart(u))
+                return STOP_MOTIVATION_AUTO_RESTART;
+
         return _STOP_MOTIVATION_INVALID;
 }
 

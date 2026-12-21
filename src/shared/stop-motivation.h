@@ -32,6 +32,7 @@ typedef enum StopMotivation {
         STOP_MOTIVATION_FINAL_REBOOT,      /* systemd-shutdown is about to reboot */
         STOP_MOTIVATION_FINAL_HALT,        /* systemd-shutdown is about to halt */
         STOP_MOTIVATION_FINAL_POWEROFF,    /* systemd-shutdown is about to power off */
+        STOP_MOTIVATION_AUTO_RESTART,      /* The unit is likely to be restarted automatically, due to Restart= */
         _STOP_MOTIVATION_MAX,
         _STOP_MOTIVATION_INVALID = -EINVAL, /* No specific motivation known */
 } StopMotivation;

@@ -24,6 +24,7 @@ static const char* const stop_motivation_table[_STOP_MOTIVATION_MAX] = {
         [STOP_MOTIVATION_FINAL_REBOOT]      = "final-reboot",
         [STOP_MOTIVATION_FINAL_HALT]        = "final-halt",
         [STOP_MOTIVATION_FINAL_POWEROFF]    = "final-poweroff",
+        [STOP_MOTIVATION_AUTO_RESTART]      = "auto-restart",
 };
 
 DEFINE_STRING_TABLE_LOOKUP(stop_motivation, StopMotivation);
@@ -46,6 +47,7 @@ ASSERT_PUBLIC_VALUE(FINAL_KEXEC);
 ASSERT_PUBLIC_VALUE(FINAL_REBOOT);
 ASSERT_PUBLIC_VALUE(FINAL_HALT);
 ASSERT_PUBLIC_VALUE(FINAL_POWEROFF);
+ASSERT_PUBLIC_VALUE(AUTO_RESTART);
 #undef ASSERT_PUBLIC_VALUE
 
 int stop_motivation_to_sigqueue_value(StopMotivation m) {

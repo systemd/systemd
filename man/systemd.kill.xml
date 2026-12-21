@@ -123,8 +123,9 @@
         with an integer value indicating the motivation (accessible via the
         <varname>si_value.sival_int</varname> field of the <structname>siginfo_t</structname> structure, with
         <varname>si_code</varname> set to <constant>SI_QUEUE</constant>). The values are:
-        <constant>0x1000</constant> for <literal>restart</literal>, <constant>0x1001</constant> for
-        <literal>switch-root</literal>, <constant>0x1002</constant> for <literal>exit</literal>,
+        <constant>0x1000</constant> for <literal>restart</literal>, <constant>0x100F</constant> for
+        <literal>auto-restart</literal>, <constant>0x1001</constant> for <literal>switch-root</literal>,
+        <constant>0x1002</constant> for <literal>exit</literal>,
         <constant>0x1003</constant> for <literal>soft-reboot</literal>, <constant>0x1004</constant> for
         <literal>kexec</literal>, <constant>0x1005</constant> for <literal>reboot</literal>,
         <constant>0x1006</constant> for <literal>halt</literal>, <constant>0x1007</constant> for

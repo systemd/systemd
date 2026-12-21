@@ -27,6 +27,7 @@
     <refname>SD_INFO</refname>
     <refname>SD_DEBUG</refname>
     <refname>SD_STOP_MOTIVATION_RESTART</refname>
+    <refname>SD_STOP_MOTIVATION_AUTO_RESTART</refname>
     <refname>SD_STOP_MOTIVATION_SWITCH_ROOT</refname>
     <refname>SD_STOP_MOTIVATION_EXIT</refname>
     <refname>SD_STOP_MOTIVATION_SOFT_REBOOT</refname>
@@ -115,6 +116,7 @@
     unit, indicating what likely motivates the stop, are defined as macros:</para>
 
     <programlisting>#define SD_STOP_MOTIVATION_RESTART           0x1000
+#define SD_STOP_MOTIVATION_AUTO_RESTART      0x100F
 #define SD_STOP_MOTIVATION_SWITCH_ROOT       0x1001
 #define SD_STOP_MOTIVATION_EXIT              0x1002
 #define SD_STOP_MOTIVATION_SOFT_REBOOT       0x1003
