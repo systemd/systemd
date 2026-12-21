@@ -2717,6 +2717,7 @@ static int offline_security_checks(
                 RuntimeScope scope,
                 bool check_man,
                 bool run_generators,
+                bool fail_on_warning,
                 unsigned threshold,
                 const char *root,
                 const char *profile,
@@ -2762,7 +2763,7 @@ static int offline_security_checks(
         bool warned = false;
         _unused_ _cleanup_(clear_log_syntax_callback) dummy_t dummy;
 
-        if (arg_fail_on_warning)
+        if (fail_on_warning)
                 set_log_syntax_callback(record_syntax_warning, &warned);
 
         log_debug("Loading remaining units from the command line...");
@@ -2832,6 +2833,7 @@ static int analyze_security(sd_bus *bus,
                      bool check_man,
                      bool run_generators,
                      bool offline,
+                     bool fail_on_warning,
                      unsigned threshold,
                      const char *root,
                      const char *profile,
@@ -2845,7 +2847,7 @@ static int analyze_security(sd_bus *bus,
         assert(!!bus != offline);
 
         if (offline)
-                return offline_security_checks(units, policy, scope, check_man, run_generators, threshold, root, profile, pager_flags, json_format_flags);
+                return offline_security_checks(units, policy, scope, check_man, run_generators, fail_on_warning, threshold, root, profile, pager_flags, json_format_flags);
 
         if (strv_length(units) != 1) {
                 overview_table = table_new("unit", "exposure", "predicate", "happy");
@@ -2984,12 +2986,7 @@ int verb_security(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 }
         }
 
-        /* log_syntax() filters messages before calling the syntax callback. */
-        int saved_level = log_get_max_level();
-        if (arg_fail_on_warning && saved_level < LOG_WARNING)
-                log_set_max_level(LOG_WARNING);
-
-        r = analyze_security(
+        return analyze_security(
                         bus,
                         strv_skip(argv, 1),
                         policy,
@@ -2997,14 +2994,11 @@ int verb_security(int argc, char *argv[], uintptr_t _data, void *userdata) {
                         arg_man,
                         arg_generators,
                         arg_offline,
+                        arg_fail_on_warning,
                         arg_threshold,
                         arg_root,
                         arg_profile,
                         arg_json_format_flags,
                         arg_pager_flags,
                         /* flags= */ 0);
-        if (arg_fail_on_warning && saved_level < LOG_WARNING)
-                log_set_max_level(saved_level);
-
-        return r;
 }
