@@ -107,7 +107,7 @@ libcore_sources = files(
 )
 
 if conf.get('BPF_FRAMEWORK') == 1
-        foreach name : ['socket-bind', 'restrict-fs', 'restrict-ifaces', 'bind-iface']
+        foreach name : ['bind-iface', 'devices', 'restrict-fs', 'restrict-ifaces', 'socket-bind']
                 libcore_sources += bpf_programs_by_name[name]
         endforeach
 endif
