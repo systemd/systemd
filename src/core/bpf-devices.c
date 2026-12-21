@@ -6,8 +6,10 @@
 
 #include "alloc-util.h"
 #include "bpf-devices.h"
+#include "bpf-program.h"
 #include "cgroup.h"
 #include "devnum-util.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
@@ -19,6 +21,7 @@
 #include "stat-util.h"
 #include "string-util.h"
 #include "unit.h"
+#include "virt.h"
 
 /* Ensure the high level flags we use and the low-level BPF flags exposed on the kernel are defined the same way */
 assert_cc((unsigned) BPF_DEVCG_ACC_MKNOD == (unsigned) CGROUP_DEVICE_MKNOD);
@@ -358,21 +361,30 @@ int bpf_devices_install(const BPFDeviceAllowList *l, const char *cgroup_path, in
 void emit_bpf_devices_warning(Unit *u) {
         static bool warned_keep = false, warned_open = false;
         CGroupRuntime *crt;
+        int r;
 
         assert(u);
         assert(u->manager);
 
-        /* Called if the kernel supports cgroup BPF programs, but we cannot build or load our own device
-         * control program (e.g. because libbpf is missing). If a device ACL was attached to the cgroup
-         * before (possibly by an older version of the service manager), we keep it in place, since it is
-         * closer to what is requested than no ACL at all. We warn once for either case, since a unit that
-         * fails open shouldn't go unnoticed just because some other unit kept its ACL. */
+        /* Called if we cannot build or load our own device control program, because the kernel lacks
+         * cgroup BPF support, libbpf is missing, or loading the program fails. If a device ACL was attached
+         * to the cgroup before (possibly by an older version of the service manager), we keep it in place,
+         * since it is closer to what is requested than no ACL at all. We warn once for either case, since a
+         * unit that fails open shouldn't go unnoticed just because some other unit kept its ACL. */
 
         crt = unit_get_cgroup_runtime(u);
         bool keep = crt && (crt->bpf_device_control_link_fd >= 0 || crt->legacy_bpf_device_control_installed);
         bool *warned = keep ? &warned_keep : &warned_open;
 
-        log_unit_full(u, *warned || MANAGER_IS_TEST_RUN(u->manager) ? LOG_DEBUG : LOG_WARNING,
+        if (*warned || MANAGER_IS_TEST_RUN(u->manager))
+                return;
+
+        /* Lacking the privileges for BPF is expected in user managers and containers, hence don't complain
+         * loudly there */
+        r = bpf_program_supported();
+        bool quiet = ERRNO_IS_NEG_PRIVILEGE(r) && (MANAGER_IS_USER(u->manager) || detect_container() > 0);
+
+        log_unit_full(u, quiet ? LOG_DEBUG : LOG_WARNING,
                       "Unit configures device ACL, but the BPF device control program cannot be built or loaded.\n"
                       "%s\n"
                       "(This warning is only shown for the first loaded unit this applies to.)",
