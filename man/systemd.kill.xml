@@ -128,9 +128,9 @@
         <constant>0x1003</constant> for <literal>soft-reboot</literal>, <constant>0x1004</constant> for
         <literal>kexec</literal>, <constant>0x1005</constant> for <literal>reboot</literal>,
         <constant>0x1006</constant> for <literal>halt</literal>, <constant>0x1007</constant> for
-        <literal>poweroff</literal>. These values are also available as
-        <constant>SD_STOP_MOTIVATION_RESTART</constant>, <constant>SD_STOP_MOTIVATION_SWITCH_ROOT</constant>,
-        … in <filename>sd-daemon.h</filename>, see
+        <literal>poweroff</literal>, <constant>0x1008</constant> for <literal>auto-restart</literal>. These
+        values are also available as <constant>SD_STOP_MOTIVATION_RESTART</constant>,
+        <constant>SD_STOP_MOTIVATION_SWITCH_ROOT</constant>, … in <filename>sd-daemon.h</filename>, see
         <citerefentry><refentrytitle>sd-daemon</refentrytitle><manvolnum>3</manvolnum></citerefentry>. See
         the description of <varname>$STOP_MOTIVATION</varname> in
         <citerefentry><refentrytitle>systemd.exec</refentrytitle><manvolnum>5</manvolnum></citerefentry>

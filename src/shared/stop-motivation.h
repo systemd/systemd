@@ -20,6 +20,7 @@ typedef enum StopMotivation {
         STOP_MOTIVATION_REBOOT,
         STOP_MOTIVATION_HALT,
         STOP_MOTIVATION_POWEROFF,
+        STOP_MOTIVATION_AUTO_RESTART, /* The unit is likely to be restarted automatically, due to Restart= */
         _STOP_MOTIVATION_MAX,
         _STOP_MOTIVATION_INVALID = -EINVAL, /* No specific motivation known */
 } StopMotivation;

@@ -34,6 +34,7 @@
     <refname>SD_STOP_MOTIVATION_REBOOT</refname>
     <refname>SD_STOP_MOTIVATION_HALT</refname>
     <refname>SD_STOP_MOTIVATION_POWEROFF</refname>
+    <refname>SD_STOP_MOTIVATION_AUTO_RESTART</refname>
     <refpurpose>APIs for
     new-style daemons</refpurpose>
   </refnamediv>
@@ -114,7 +115,8 @@
 #define SD_STOP_MOTIVATION_KEXEC             0x1004
 #define SD_STOP_MOTIVATION_REBOOT            0x1005
 #define SD_STOP_MOTIVATION_HALT              0x1006
-#define SD_STOP_MOTIVATION_POWEROFF          0x1007</programlisting>
+#define SD_STOP_MOTIVATION_POWEROFF          0x1007
+#define SD_STOP_MOTIVATION_AUTO_RESTART      0x1008</programlisting>
 
     <para>A program receiving <constant>SIGTERM</constant> may compare the
     <varname>si_value.sival_int</varname> field of the <structname>siginfo_t</structname> structure with

@@ -63,6 +63,7 @@ _SD_BEGIN_DECLARATIONS;
 #define SD_STOP_MOTIVATION_REBOOT            0x1005
 #define SD_STOP_MOTIVATION_HALT              0x1006
 #define SD_STOP_MOTIVATION_POWEROFF          0x1007
+#define SD_STOP_MOTIVATION_AUTO_RESTART      0x1008
 
 /*
   Returns how many file descriptors have been passed, or a negative

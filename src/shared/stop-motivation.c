@@ -9,14 +9,15 @@
 #include "string-table.h"
 
 static const char* const stop_motivation_table[_STOP_MOTIVATION_MAX] = {
-        [STOP_MOTIVATION_RESTART]     = "restart",
-        [STOP_MOTIVATION_SWITCH_ROOT] = "switch-root",
-        [STOP_MOTIVATION_EXIT]        = "exit",
-        [STOP_MOTIVATION_SOFT_REBOOT] = "soft-reboot",
-        [STOP_MOTIVATION_KEXEC]       = "kexec",
-        [STOP_MOTIVATION_REBOOT]      = "reboot",
-        [STOP_MOTIVATION_HALT]        = "halt",
-        [STOP_MOTIVATION_POWEROFF]    = "poweroff",
+        [STOP_MOTIVATION_RESTART]      = "restart",
+        [STOP_MOTIVATION_SWITCH_ROOT]  = "switch-root",
+        [STOP_MOTIVATION_EXIT]         = "exit",
+        [STOP_MOTIVATION_SOFT_REBOOT]  = "soft-reboot",
+        [STOP_MOTIVATION_KEXEC]        = "kexec",
+        [STOP_MOTIVATION_REBOOT]       = "reboot",
+        [STOP_MOTIVATION_HALT]         = "halt",
+        [STOP_MOTIVATION_POWEROFF]     = "poweroff",
+        [STOP_MOTIVATION_AUTO_RESTART] = "auto-restart",
 };
 
 DEFINE_STRING_TABLE_LOOKUP(stop_motivation, StopMotivation);
@@ -32,6 +33,7 @@ ASSERT_PUBLIC_VALUE(KEXEC);
 ASSERT_PUBLIC_VALUE(REBOOT);
 ASSERT_PUBLIC_VALUE(HALT);
 ASSERT_PUBLIC_VALUE(POWEROFF);
+ASSERT_PUBLIC_VALUE(AUTO_RESTART);
 #undef ASSERT_PUBLIC_VALUE
 
 int stop_motivation_to_sigqueue_value(StopMotivation m) {
