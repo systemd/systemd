@@ -2860,9 +2860,11 @@ static const BusProperty service_properties[] = {
         { "RuntimeMaxSec",                         bus_append_parse_sec_rename                   },
         { "RuntimeRandomizedExtraSec",             bus_append_parse_sec_rename                   },
         { "WatchdogSec",                           bus_append_parse_sec_rename                   },
+        { "NotifyRateLimitIntervalSec",            bus_append_parse_sec_rename                   },
         { "TimeoutSec",                            bus_append_timeout_sec                        },
         { "FileDescriptorStoreMax",                bus_append_safe_atou                          },
         { "RestartSteps",                          bus_append_safe_atou                          },
+        { "NotifyRateLimitBurst",                  bus_append_safe_atou                          },
         { "ExecCondition",                         bus_append_exec_command                       },
         { "ExecConditionEx",                       bus_append_exec_command                       }, /* compat */
         { "ExecStartPre",                          bus_append_exec_command                       },

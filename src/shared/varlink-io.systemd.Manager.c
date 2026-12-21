@@ -240,12 +240,19 @@ static SD_VARLINK_DEFINE_METHOD(
                 SD_VARLINK_FIELD_COMMENT("New root directory for the soft reboot"),
                 SD_VARLINK_DEFINE_INPUT(root, SD_VARLINK_STRING, SD_VARLINK_NULLABLE));
 
+static SD_VARLINK_DEFINE_METHOD(
+                GetSocketRateLimitMap,
+                SD_VARLINK_FIELD_COMMENT("File descriptor index of the caller's socket rate limit map, keyed by sender cgroup ID"),
+                SD_VARLINK_DEFINE_OUTPUT(mapFileDescriptor, SD_VARLINK_INT, 0));
+
 static SD_VARLINK_DEFINE_ERROR(RateLimitReached);
 
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Manager,
                 "io.systemd.Manager",
                 &vl_method_Describe,
+                SD_VARLINK_SYMBOL_COMMENT("Acquire the calling user's socket rate limit map from the system manager. The caller's user@.service must be starting or running. The map only applies to destination sockets owned by the caller's UID."),
+                &vl_method_GetSocketRateLimitMap,
                 SD_VARLINK_SYMBOL_COMMENT("Reexecute the main manager process"),
                 &vl_method_Reexecute,
                 SD_VARLINK_SYMBOL_COMMENT("Reload the manager configuration"),

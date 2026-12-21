@@ -215,6 +215,12 @@ const char* const systemd_features =
         " -BTF"
 #endif
 
+#if ENABLE_BPF_SOCKET_RATELIMIT
+        " +BPF_SOCKET_RATELIMIT"
+#else
+        " -BPF_SOCKET_RATELIMIT"
+#endif
+
 #if HAVE_XKBCOMMON
         " +XKBCOMMON"
 #else

@@ -930,11 +930,15 @@ TEST(service_properties) {
                         "RuntimeRandomizedExtraSec=30s",
                         "WatchdogSec=30s",
                         "TimeoutSec=90s",
+                        "NotifyRateLimitIntervalSec=1s",
+                        "NotifyRateLimitIntervalSec=0",
 
                         /* Unsigned integer values */
                         "FileDescriptorStoreMax=0",
                         "FileDescriptorStoreMax=9999999",
                         "RestartSteps=10",
+                        "NotifyRateLimitBurst=1000",
+                        "NotifyRateLimitBurst=0",
 
                         /* Exec command properties */
                         "ExecCondition=test -f /etc/myservice.conf",

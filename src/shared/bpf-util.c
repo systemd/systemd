@@ -21,6 +21,7 @@
 
 static DLSYM_PROTOTYPE(libbpf_get_error) = NULL;
 
+DLSYM_PROTOTYPE(bpf_btf_get_fd_by_id) = NULL;
 DLSYM_PROTOTYPE(bpf_create_map) = NULL;
 DLSYM_PROTOTYPE(bpf_link__destroy) = NULL;
 DLSYM_PROTOTYPE(bpf_link__fd) = NULL;
@@ -101,6 +102,7 @@ int dlopen_bpf(int log_level) {
         FOREACH_STRING(soname, "libbpf.so.1", "libbpf.so.0") {
                 r = dlopen_many_sym_or_warn(
                                 &bpf_dl, soname, LOG_DEBUG,
+                                DLSYM_ARG(bpf_btf_get_fd_by_id),
                                 DLSYM_ARG(bpf_link__destroy),
                                 DLSYM_ARG(bpf_link__fd),
                                 DLSYM_ARG(bpf_link__open),

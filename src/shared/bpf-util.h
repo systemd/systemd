@@ -36,6 +36,7 @@ extern struct btf* btf__load_vmlinux_btf(void);
 /* NOLINTEND(readability-redundant-declaration) */
 REENABLE_WARNING;
 
+extern DLSYM_PROTOTYPE(bpf_btf_get_fd_by_id);
 extern DLSYM_PROTOTYPE(bpf_create_map);
 extern DLSYM_PROTOTYPE(bpf_link__destroy);
 extern DLSYM_PROTOTYPE(bpf_link__fd);
