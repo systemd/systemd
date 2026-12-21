@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <stdlib.h>
+#include <unistd.h>
+
+#include "copy.h"
 #include "glyph-util.h"
 #include "kbd-util.h"
 #include "locale-util.h"
+#include "path-util.h"
+#include "rm-rf.h"
 #include "strv.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 
 TEST(get_locales) {
         _cleanup_strv_free_ char **locales = NULL;
@@ -16,6 +23,43 @@ TEST(get_locales) {
                 puts(*p);
                 ASSERT_TRUE(locale_is_valid(*p));
         }
+}
+
+TEST(get_locales_utf8_without_codeset) {
+#if !defined(__GLIBC__)
+        log_tests_skipped("not glibc");
+#elif HAS_FEATURE_ADDRESS_SANITIZER
+        log_tests_skipped("newlocale() of glibc leaks memory when $LOCPATH is set");
+#else
+        _cleanup_(rm_rf_physical_and_freep) char *t = NULL;
+        _cleanup_strv_free_ char **locales = NULL;
+
+        /* Some locales, e.g. mn_MN, only exist as UTF-8 and their name carries no codeset. They must
+         * still be listed even though non-UTF-8 locales are filtered out, but only once if the same locale
+         * also exists with the codeset in its name. Emulate them by copying the compiled C.utf8 locale. */
+
+        if (access("/usr/lib/locale/C.utf8/LC_CTYPE", F_OK) < 0)
+                return (void) log_tests_skipped_errno(errno, "C.utf8 locale not available");
+
+        ASSERT_OK(mkdtemp_malloc(/* template= */ NULL, &t));
+
+        FOREACH_STRING(name, "xx_XX", "xx_XX@mod", "yy_YY", "yy_YY.utf8", "yy_YY@mod", "yy_YY.utf8@mod") {
+                _cleanup_free_ char *p = NULL;
+
+                ASSERT_NOT_NULL(p = path_join(t, name));
+                ASSERT_OK(copy_tree("/usr/lib/locale/C.utf8", p, getuid(), getgid(),
+                                    /* copy_flags= */ 0, /* denylist= */ NULL, /* subvolumes= */ NULL));
+        }
+
+        ASSERT_OK_ERRNO(setenv("SYSTEMD_LOCALE_DIRECTORY", t, /* overwrite= */ true));
+        ASSERT_OK_ERRNO(setenv("LOCPATH", t, /* overwrite= */ true));
+
+        ASSERT_OK(get_locales(&locales));
+        ASSERT_TRUE(strv_equal(locales, STRV_MAKE("xx_XX", "xx_XX@mod", "yy_YY.UTF-8", "yy_YY.UTF-8@mod")));
+
+        ASSERT_OK_ERRNO(unsetenv("SYSTEMD_LOCALE_DIRECTORY"));
+        ASSERT_OK_ERRNO(unsetenv("LOCPATH"));
+#endif
 }
 
 TEST(locale_is_valid) {
