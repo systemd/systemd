@@ -4,6 +4,7 @@
 #include "sd-varlink.h"
 
 #include "alloc-util.h"
+#include "bpf-firewall.h"
 #include "bpf-restrict-fsaccess.h"
 #include "dbus.h"
 #include "dbus-job.h"
@@ -256,6 +257,13 @@ int manager_serialize(
                         if (r < 0)
                                 log_warning_errno(r, "Failed to serialize managed OOM varlink connection, ignoring: %m");
                 }
+        }
+
+        /* These stay around on daemon-reload, too */
+        if (m->objective != MANAGER_RELOAD) {
+                r = bpf_firewall_serialize_orphaned_links(m, f, fds);
+                if (r < 0)
+                        return r;
         }
 
         r = bpf_restrict_fsaccess_serialize(m, f, fds);
@@ -788,7 +796,9 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                         if (r < 0)
                                 log_warning_errno(r, "Failed to parse handoff-timestamp fds: \"%s\", ignoring: %m", val);
 
-                } else if ((val = startswith(l, "dynamic-user=")))
+                } else if ((val = startswith(l, "orphaned-ip-bpf-link=")))
+                        (void) bpf_firewall_deserialize_orphaned_link(m, val, fds);
+                else if ((val = startswith(l, "dynamic-user=")))
                         dynamic_user_deserialize_one(m, val, fds, /* ret= */ NULL);
                 else if ((val = startswith(l, "destroy-ipc-uid=")))
                         manager_deserialize_uid_refs_one(m, val);
