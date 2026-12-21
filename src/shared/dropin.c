@@ -7,6 +7,7 @@
 #include "chase.h"
 #include "conf-files.h"
 #include "dropin.h"
+#include "errno-util.h"
 #include "escape.h"
 #include "fileio.h"
 #include "log.h"
@@ -263,7 +264,14 @@ static int unit_file_add_dir_if_exists(
         if (!path)
                 return log_oom();
 
-        if (unit_path_cache && !set_contains(unit_path_cache, path))
+        /* Most candidate drop-in directories don't exist. Without a cache to tell, check with access()
+         * first: chase() resolves a path one component at a time (openat() + statx() + close() for each
+         * component), while access() lets the kernel do the whole walk in a single syscall. Only take the
+         * shortcut if the path is missing, and leave everything else, including other errors, to chase(). */
+        if (unit_path_cache) {
+                if (!set_contains(unit_path_cache, path))
+                        return 0;
+        } else if (empty_or_root(original_root) && RET_NERRNO(access(path, F_OK)) == -ENOENT)
                 return 0;
 
         return unit_file_add_dir(original_root, path, resolve, dirs);
