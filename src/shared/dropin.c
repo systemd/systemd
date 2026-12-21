@@ -263,7 +263,16 @@ static int unit_file_add_dir_if_exists(
         if (!path)
                 return log_oom();
 
-        if (unit_path_cache && !set_contains(unit_path_cache, path))
+        /* Most candidate drop-in directories don't exist. Without a cache to tell, check that first with
+         * chase_and_access(), which needs a single syscall for it. The chase() in unit_file_add_dir() asks
+         * for the resolved path, hence resolves the path one component at a time (openat() + statx() +
+         * close() for each component). Only take the shortcut if the path is missing, and leave everything
+         * else, including other errors, to chase(). */
+        if (unit_path_cache) {
+                if (!set_contains(unit_path_cache, path))
+                        return 0;
+        } else if (chase_and_access(path, original_root, /* chase_flags= */ 0, F_OK, /* ret_path= */ NULL) ==
+                   -ENOENT)
                 return 0;
 
         return unit_file_add_dir(original_root, path, resolve, dirs);
