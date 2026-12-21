@@ -289,8 +289,12 @@ typedef struct CGroupRuntime {
         int cgroup_control_inotify_wd;
         int cgroup_memory_inotify_wd;
 
-        /* Device Controller BPF program */
-        BPFProgram *bpf_device_control_installed;
+        /* BPF link of the device controller BPF program */
+        int bpf_device_control_link_fd;
+
+        /* Device controller program attached by older versions without BPF links, which we got passed via
+         * deserialization. It is detached once its replacement is attached. */
+        BPFProgram *legacy_bpf_device_control_installed;
 
         /* IP BPF Firewalling/accounting */
         int ip_accounting_ingress_map_fd;
