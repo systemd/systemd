@@ -71,13 +71,27 @@ static int bpf_firewall_count_access_items(Unit *u, bool allow, size_t *ret_n_ip
         return 0;
 }
 
-void bpf_firewall_detach(CGroupRuntime *crt) {
+void bpf_firewall_detach(Unit *u, CGroupRuntime *crt) {
+        static bool warned = false;
+        int r;
+
+        assert(u);
+        assert(u->manager);
         assert(crt);
 
-        /* Releasing the links and the programs attached by older versions detaches them */
+        /* Releasing the links detaches them */
         crt->ip_bpf_ingress_link_fd = safe_close(crt->ip_bpf_ingress_link_fd);
         crt->ip_bpf_egress_link_fd = safe_close(crt->ip_bpf_egress_link_fd);
-        crt->legacy_ip_bpf_installed = set_free(crt->legacy_ip_bpf_installed);
+
+        /* The programs attached by older versions have to be detached explicitly. If that fails (e.g.
+         * because libbpf is not available), keep track of them, so that we can try again later. */
+        r = bpf_program_detach_and_free_set(&crt->legacy_ip_bpf_installed);
+        if (r < 0) {
+                /* This is called whenever the firewall is compiled, hence warn only once */
+                log_unit_full_errno(u, warned || MANAGER_IS_TEST_RUN(u->manager) ? LOG_DEBUG : LOG_WARNING, r,
+                                    "bpf-firewall: Failed to detach the IP firewall attached by a previous version of the service manager, keeping it in place: %m");
+                warned = true;
+        }
 }
 
 static void bpf_firewall_unavailable(Unit *u, CGroupRuntime *crt) {
@@ -318,7 +332,7 @@ int bpf_firewall_compile(Unit *u) {
 
         bool access_enabled = n_ipv4_allow > 0 || n_ipv6_allow > 0 || n_ipv4_deny > 0 || n_ipv6_deny > 0;
         if (!access_enabled && !cc->ip_accounting) {
-                bpf_firewall_detach(crt);
+                bpf_firewall_detach(u, crt);
                 return 0;
         }
 
@@ -486,7 +500,7 @@ int bpf_firewall_compile(Unit *u) {
         if (cc->ip_accounting || n_ipv4_allow > 0 || n_ipv6_allow > 0 || n_ipv4_deny > 0 || n_ipv6_deny > 0)
                 bpf_firewall_unavailable(u, crt);
         else
-                bpf_firewall_detach(crt);
+                bpf_firewall_detach(u, crt);
 
         return 0;
 }

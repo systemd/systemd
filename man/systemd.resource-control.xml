@@ -865,9 +865,10 @@ CPUWeight=20   DisableControllers=cpu              /          \
           </table>
 
           <para>Note that these settings might not be supported on some systems (for example if eBPF control group
-          support is not enabled in the underlying kernel or container manager). These settings will have no effect in
-          that case. If compatibility with such systems is desired it is hence recommended to not exclusively rely on
-          them for IP security.</para>
+          support is not enabled in the underlying kernel or container manager, or if
+          <citerefentry project='mankier'><refentrytitle>libbpf</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+          is not installed). These settings will have no effect in that case. If compatibility with such
+          systems is desired it is hence recommended to not exclusively rely on them for IP security.</para>
 
           <xi:include href="cgroup-sandboxing.xml" xpointer="singular"/>
 
@@ -1170,9 +1171,11 @@ NFTSet=cgroup:inet:filter:my_service user:inet:filter:serviceuser
           one more restricted, depending on the use case.</para>
 
           <para>Note that these settings might not be supported on some systems (for example if eBPF control group
-          support is not enabled in the underlying kernel or container manager). These settings will have no effect in
-          that case. If compatibility with such systems is desired it is hence recommended to attach your filter manually
-          (requires <varname>Delegate=</varname><constant>yes</constant>) instead of using this setting.</para>
+          support is not enabled in the underlying kernel or container manager, or if
+          <citerefentry project='mankier'><refentrytitle>libbpf</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+          is not installed). These settings will have no effect in that case. If compatibility with such
+          systems is desired it is hence recommended to attach your filter manually (requires
+          <varname>Delegate=</varname><constant>yes</constant>) instead of using this setting.</para>
 
           <xi:include href="version-info.xml" xpointer="v243"/>
         </listitem>
@@ -1236,6 +1239,11 @@ NFTSet=cgroup:inet:filter:my_service user:inet:filter:serviceuser
           <para>BPF programs passed with <varname>BPFProgram=</varname> are attached to the cgroup of a unit
           with BPF attach flag <constant>multi</constant>, that allows further attachments of the same
           <replaceable>type</replaceable> within cgroup hierarchy topped by the unit cgroup.</para>
+
+          <para>Note that this setting might not be supported on some systems (for example if eBPF control
+          group support is not enabled in the underlying kernel or container manager, or if
+          <citerefentry project='mankier'><refentrytitle>libbpf</refentrytitle><manvolnum>3</manvolnum></citerefentry>
+          is not installed). The programs are not attached in that case, and a warning is logged.</para>
 
           <para>Examples:<programlisting>BPFProgram=egress:/sys/fs/bpf/egress-hook
 BPFProgram=bind6:/sys/fs/bpf/sock-addr-hook

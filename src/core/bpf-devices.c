@@ -362,21 +362,24 @@ void emit_bpf_devices_warning(Unit *u) {
         assert(u);
         assert(u->manager);
 
-        /* Called if the kernel supports cgroup BPF programs, but we cannot build or load our own device
-         * control program (e.g. because libbpf is missing). If a device ACL was attached to the cgroup
-         * before (possibly by an older version of the service manager), we keep it in place, since it is
-         * closer to what is requested than no ACL at all. We warn once for either case, since a unit that
-         * fails open shouldn't go unnoticed just because some other unit kept its ACL. */
+        /* Called if we cannot build or load our own device control program, because the kernel lacks
+         * cgroup BPF support, libbpf is missing, or loading the program fails. If a device ACL was attached
+         * to the cgroup before (possibly by an older version of the service manager), we keep it in place,
+         * since it is closer to what is requested than no ACL at all. We warn once for either case, since a
+         * unit that fails open shouldn't go unnoticed just because some other unit kept its ACL. */
 
         crt = unit_get_cgroup_runtime(u);
         bool keep = crt && (crt->bpf_device_control_link_fd >= 0 || crt->legacy_bpf_device_control_installed);
         bool *warned = keep ? &warned_keep : &warned_open;
 
-        log_unit_full(u, *warned || MANAGER_IS_TEST_RUN(u->manager) ? LOG_DEBUG : LOG_WARNING,
-                      "Unit configures device ACL, but the BPF device control program cannot be built or loaded.\n"
-                      "%s\n"
-                      "(This warning is only shown for the first loaded unit this applies to.)",
-                      keep ? "Keeping the device ACL attached previously in place." :
-                             "Proceeding WITHOUT applying ACL (all devices will be accessible)!");
+        if (*warned || MANAGER_IS_TEST_RUN(u->manager))
+                return;
+
+        log_unit_warning(u,
+                         "Unit configures device ACL, but the BPF device control program cannot be built or loaded.\n"
+                         "%s\n"
+                         "(This warning is only shown for the first loaded unit this applies to.)",
+                         keep ? "Keeping the device ACL attached previously in place." :
+                                "Proceeding WITHOUT applying ACL (all devices will be accessible)!");
         *warned = true;
 }
