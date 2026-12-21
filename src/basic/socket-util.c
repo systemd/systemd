@@ -2223,21 +2223,25 @@ int cmsg_get_pidref(struct msghdr *mh, CmsgPidRefFlags flags, PidRef *ret_pidref
 
         /* From here on we cannot fail anymore, hence it's now safe to modify the message */
 
-        bool have_pidfd = pidfd && *pidfd >= 0;
-
-        if (ret_pidref) {
-                if (have_pidfd)
-                        *ret_pidref = (PidRef) {
-                                .pid = ucred->pid,
-                                .fd = TAKE_FD(*pidfd),
-                        };
-                else
-                        *ret_pidref = PIDREF_MAKE_FROM_PID(ucred->pid);
-        } else if (have_pidfd)
-                *pidfd = safe_close(*pidfd);
-
         if (ret_ucred)
                 *ret_ucred = *ucred;
+
+        /* If we are asked to fallback to pidfd_open, do so now and return if it succeeds */
+        if (ret_pidref && !pidfd && !FLAGS_SET(mh->msg_flags, MSG_CTRUNC) &&
+            FLAGS_SET(flags, CMSG_PIDREF_TRY_PIDFD_OPEN)) {
+                int r = pidref_set_pid(ret_pidref, ucred->pid);
+                if (r >= 0)
+                        return ret_pidref->fd >= 0;
+        }
+
+        bool have_pidfd = pidfd && *pidfd >= 0;
+        if (ret_pidref)
+                *ret_pidref = (PidRef) {
+                        .pid = ucred->pid,
+                        .fd = have_pidfd ? TAKE_FD(*pidfd) : -EBADF,
+                };
+        else if (have_pidfd)
+                *pidfd = safe_close(*pidfd);
 
         return ret_pidref && have_pidfd;
 }
