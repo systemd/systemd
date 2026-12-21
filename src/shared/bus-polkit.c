@@ -4,6 +4,7 @@
 
 #include "sd-bus.h"
 #include "sd-event.h"
+#include "sd-id128.h"
 
 #include "bus-message.h"
 #include "bus-polkit.h"
@@ -71,6 +72,7 @@ static int bus_message_new_polkit_auth_call_for_bus(
                 const char *action,
                 const char **details,
                 PolkitFlags flags,
+                const char *cancellation_id,
                 sd_bus_message **ret) {
 
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
@@ -103,7 +105,7 @@ static int bus_message_new_polkit_auth_call_for_bus(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), NULL);
+        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), cancellation_id);
         if (r < 0)
                 return r;
 
@@ -144,7 +146,7 @@ int bus_test_polkit(
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *request = NULL, *reply = NULL;
         int authorized = false, challenge = false;
 
-        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, /* flags= */ 0, &request);
+        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, /* flags= */ 0, /* cancellation_id= */ NULL, &request);
         if (r < 0)
                 return r;
 
@@ -209,6 +211,7 @@ typedef struct AsyncPolkitQuery {
         sd_bus *bus;
         sd_bus_message *request;        /* the original bus method call that triggered the polkit auth, NULL in case of varlink */
         sd_bus_slot *slot;
+        sd_id128_t cancellation_id;     /* the cancellation id of the check the slot is waiting for */
         sd_varlink *link;               /* the original varlink method call that triggered the polkit auth, NULL in case of bus */
 
         Hashmap *registry;
@@ -221,11 +224,43 @@ typedef struct AsyncPolkitQuery {
         sd_bus_error error;                                     /* the precise error, in case error_action is set */
 } AsyncPolkitQuery;
 
+static void async_polkit_query_cancel(AsyncPolkitQuery *q) {
+        int r;
+
+        assert(q);
+
+        /* If we lose interest in a check polkit didn't reply to yet, tell polkit about it, so that it
+         * doesn't keep asking the user for authentication on our behalf. This is best effort: we don't
+         * wait for the reply, and if the check completed in the meantime polkit refuses the request. */
+
+        if (!q->slot)
+                return;
+
+        q->slot = sd_bus_slot_unref(q->slot);
+
+        if (!q->bus || sd_id128_is_null(q->cancellation_id))
+                return;
+
+        r = sd_bus_call_method_async(
+                        q->bus,
+                        /* ret_slot= */ NULL,
+                        "org.freedesktop.PolicyKit1",
+                        "/org/freedesktop/PolicyKit1/Authority",
+                        "org.freedesktop.PolicyKit1.Authority",
+                        "CancelCheckAuthorization",
+                        /* callback= */ NULL,
+                        /* userdata= */ NULL,
+                        "s",
+                        SD_ID128_TO_STRING(q->cancellation_id));
+        if (r < 0)
+                log_debug_errno(r, "Failed to cancel polkit authorization check, ignoring: %m");
+}
+
 static AsyncPolkitQuery* async_polkit_query_free(AsyncPolkitQuery *q) {
         if (!q)
                 return NULL;
 
-        sd_bus_slot_unref(q->slot);
+        async_polkit_query_cancel(q);
 
         if (q->registry) {
                 if (q->request)
@@ -674,8 +709,14 @@ int bus_verify_polkit_async_full(
         if (c > 0)
                 flags |= POLKIT_ALLOW_INTERACTIVE;
 
+        /* Identifies the check towards polkit, so that we can cancel it if we lose interest */
+        sd_id128_t cancellation_id;
+        r = sd_id128_randomize(&cancellation_id);
+        if (r < 0)
+                return r;
+
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *pk = NULL;
-        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, flags, &pk);
+        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, flags, SD_ID128_TO_STRING(cancellation_id), &pk);
         if (r < 0)
                 return r;
 
@@ -714,6 +755,8 @@ int bus_verify_polkit_async_full(
         r = sd_bus_call_async(call->bus, &q->slot, pk, async_polkit_callback, q, /* usec= */ 0);
         if (r < 0)
                 return r;
+
+        q->cancellation_id = cancellation_id;
 
         TAKE_PTR(q);
 
@@ -774,6 +817,7 @@ static int bus_message_new_polkit_auth_call_for_varlink(
                 const char *action,
                 const char **details,
                 PolkitFlags flags,
+                const char *cancellation_id,
                 sd_bus_message **ret) {
 
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
@@ -820,7 +864,7 @@ static int bus_message_new_polkit_auth_call_for_varlink(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), NULL);
+        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), cancellation_id);
         if (r < 0)
                 return r;
 
@@ -946,8 +990,14 @@ int varlink_verify_polkit_async_full(
         if (varlink_allow_interactive_authentication(link))
                 flags |= POLKIT_ALLOW_INTERACTIVE;
 
+        /* Identifies the check towards polkit, so that we can cancel it if we lose interest */
+        sd_id128_t cancellation_id;
+        r = sd_id128_randomize(&cancellation_id);
+        if (r < 0)
+                return r;
+
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *pk = NULL;
-        r = bus_message_new_polkit_auth_call_for_varlink(bus, link, action, details, flags, &pk);
+        r = bus_message_new_polkit_auth_call_for_varlink(bus, link, action, details, flags, SD_ID128_TO_STRING(cancellation_id), &pk);
         if (r < 0)
                 return r;
 
@@ -986,6 +1036,8 @@ int varlink_verify_polkit_async_full(
         r = sd_bus_call_async(bus, &q->slot, pk, async_polkit_callback, q, /* usec= */ 0);
         if (r < 0)
                 return r;
+
+        q->cancellation_id = cancellation_id;
 
         TAKE_PTR(q);
 
