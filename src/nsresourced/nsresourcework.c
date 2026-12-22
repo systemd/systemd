@@ -1043,7 +1043,7 @@ static int write_userns(
         if (efd < 0)
                 return log_error_errno(errno, "Failed to allocate eventfd(): %m");
 
-        r = pidref_safe_fork("(sd-userns)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG, &pidref);
+        r = pidref_safe_fork("(sd-userns)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG, &pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
@@ -1162,7 +1162,7 @@ static int write_userns(
          * namespace itself or its parent user namespace, so we have to join the parent user namespace to
          * write the files. */
 
-        r = pidref_safe_fork("(sd-userns)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT, /* ret= */ NULL);
+        r = pidref_safe_fork("(sd-userns)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_WAIT, /* ret= */ NULL);
         if (r < 0)
                 return r;
         if (r == 0) {

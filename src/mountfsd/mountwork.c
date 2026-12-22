@@ -1040,7 +1040,7 @@ static int open_tree_try_drop_idmap_harder(sd_varlink *link, int directory_fd, c
         r = namespace_fork(
                         "(sd-opentreens)",
                         "(sd-opentree)",
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                        FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                         /* pidns_fd= */ -EBADF,
                         mntns_fd,
                         /* netns_fd= */ -EBADF,

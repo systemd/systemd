@@ -1348,7 +1348,7 @@ int machine_copy_from_to_operation(
 
         r = namespace_fork("(sd-copyns)",
                            "(sd-copy)",
-                           FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                           FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                            /* pidns_fd= */ -EBADF,
                            target_mntns_fd,
                            /* netns_fd= */ -EBADF,
@@ -1718,7 +1718,7 @@ int machine_open_root_directory(Machine *machine) {
                 r = namespace_fork(
                                 "(sd-openrootns)",
                                 "(sd-openroot)",
-                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                                FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                                 /* pidns_fd= */  -EBADF,
                                 mntns_fd,
                                 /* netns_fd= */  -EBADF,

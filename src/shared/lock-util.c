@@ -46,7 +46,7 @@ static int lock_in_child(int fd, const char *path, LockType type, int operation,
                         /* stdio_fds= */ NULL,
                         except_fds,
                         ELEMENTSOF(except_fds),
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGKILL,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP,
                         &child);
         if (r < 0)
                 return log_debug_errno(r, "Failed to fork lock worker: %m");

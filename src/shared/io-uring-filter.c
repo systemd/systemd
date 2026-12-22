@@ -190,7 +190,7 @@ int io_uring_bpf_filter_supported(void) {
 
         /* A seccomp filter of an outer service manager or container manager can kill the process on
          * io_uring_register(). We probe in a child process, so that only the child gets killed. */
-        r = pidref_safe_fork("(sd-iouring)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL, &pidref);
+        r = pidref_safe_fork("(sd-iouring)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP, &pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
@@ -198,12 +198,6 @@ int io_uring_bpf_filter_supported(void) {
                  * dump. systemd-coredump then reports the kill as a crash of the probe process. The kernel
                  * writes no core dump for a process that isn't dumpable. */
                 (void) set_dumpable(SUID_DUMP_DISABLE);
-
-                r = proc_set_nnp();
-                if (r < 0) {
-                        log_debug_errno(r, "Failed to set no_new_privs in io_uring probe: %m");
-                        _exit(EXIT_FAILURE);
-                }
 
                 /* The kernel reads the filter from the NULL pointer only after it checked that it supports
                  * task filters and that we may register them. EFAULT thus means that we can register
