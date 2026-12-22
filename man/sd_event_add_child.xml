@@ -170,6 +170,11 @@
     event sources are installed will not be reaped by the event loop
     implementation.</para>
 
+    <para>Child processes that are reaped by the kernel, i.e. that were created with
+    <constant>CLONE_AUTOREAP</constant>, may be watched for <constant>WEXITED</constant> too. In this case
+    the <parameter>handler</parameter> function is invoked after the child process was reaped, and the
+    <structfield>si_uid</structfield> field is not initialized.</para>
+
     <para>If the <parameter>handler</parameter> parameter to <function>sd_event_add_child()</function> is
     <constant>NULL</constant>, and the event source fires, this will be considered a request to exit the
     event loop. In this case, the <parameter>userdata</parameter> parameter, cast to an integer, is passed as
@@ -274,6 +279,13 @@
 
           <listitem><para>A handler is already installed for this child process, or
           <constant>SIGCHLD</constant> is not blocked.</para></listitem>
+
+        </varlistentry>
+
+        <varlistentry>
+          <term><constant>-ESRCH</constant></term>
+
+          <listitem><para>The child process was reaped already.</para></listitem>
 
         </varlistentry>
 
