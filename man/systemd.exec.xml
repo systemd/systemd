@@ -1998,9 +1998,9 @@ BindReadOnlyPaths=/var/lib/systemd</programlisting>
 
         <para>If <literal>disconnected</literal>, the directories will each be backed by a completely new
         tmpfs instance, meaning that the storage is fully disconnected from the host namespace. Each tmpfs
-        instance is mounted with <literal>nodev,strictatime,mode=1777,size=10%,nr_inodes=400k</literal>. The
-        tmpfs instances are not shared with other units even if the <varname>JoinsNamespaceOf=</varname>
-        directive is used.
+        instance is mounted with
+        <literal>nosuid,nodev,strictatime,mode=1777,size=10%,nr_inodes=400k</literal>. The tmpfs instances
+        are not shared with other units even if the <varname>JoinsNamespaceOf=</varname> directive is used.
         If <varname>DefaultDependencies=no</varname> is specified,
         <varname>RequiresMountsFor=/WantsMountsFor=</varname> for <filename>/var/</filename> is not
         specified, and <varname>RootDirectory=/RootImage=</varname> is not specified, then a new tmpfs is

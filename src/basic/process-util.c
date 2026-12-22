@@ -1842,7 +1842,7 @@ int pidref_safe_fork_full(
 
                 /* Optionally, overmount new tmpfs instance on /tmp/. */
                 r = mount_nofollow("tmpfs", "/tmp", "tmpfs",
-                                   MS_NOSUID|MS_NODEV,
+                                   TMP_MOUNT_FLAGS,
                                    "mode=01777" TMPFS_LIMITS_RUN);
                 if (r < 0) {
                         log_full_errno(prio, r, "Failed to overmount /tmp/: %m");

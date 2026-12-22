@@ -7,6 +7,8 @@ ExecStart=bash -x -c 'test ! -f /tmp/test-exec_privatetmp'
 ExecStart=touch /tmp/test-exec_privatetmp_disconnected
 ExecStart=touch /var/tmp/test-exec_privatetmp_disconnected
 ExecStart=bash -x -c 'test x$$TMPDIR = x'
+ExecStart=bash -x -c 'test "$$(awk \'$$5 == "/tmp" { f = $$6 } END { print f }\' /proc/self/mountinfo)" = "rw,nosuid,nodev"'
+ExecStart=bash -x -c 'test "$$(awk \'$$5 == "/var/tmp" { f = $$6 } END { print f }\' /proc/self/mountinfo)" = "rw,nosuid,nodev"'
 Type=oneshot
 ProtectSystem=strict
 PrivateTmp=disconnected

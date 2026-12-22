@@ -793,7 +793,7 @@ static int append_private_tmp_one(
                         .path_const = path,
                         .mode = MOUNT_PRIVATE_TMPFS,
                         .options_const = "mode=1777" NESTED_TMPFS_LIMITS,
-                        .flags = MS_NODEV|MS_STRICTATIME,
+                        .flags = TMP_MOUNT_FLAGS,
                 };
 
         return 0;
