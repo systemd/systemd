@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/oom.h>
 #include <linux/pidfd.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/eventfd.h>
@@ -27,6 +28,7 @@
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fs-util.h"
+#include "io-util.h"
 #include "ioprio-util.h"
 #include "log.h"
 #include "namespace-util.h"
@@ -759,6 +761,97 @@ TEST(deathsig) {
         }
 }
 
+static int fork_nnp_check(ForkFlags flags) {
+        int r;
+
+        r = pidref_safe_fork("(nnp)", FORK_NNP|FORK_LOG|FORK_WAIT|flags, /* ret= */ NULL);
+        if (r == 0) {
+                ASSERT_OK_EQ(prctl_safe(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0), 1);
+                _exit(EXIT_SUCCESS);
+        }
+
+        return r;
+}
+
+TEST(fork_nnp) {
+        ASSERT_OK_POSITIVE(fork_nnp_check(/* flags= */ 0));
+        ASSERT_OK_POSITIVE(fork_nnp_check(FORK_AUTOKILL));
+}
+
+_noreturn_ static void pause_forever(void) {
+        /* Unlike freeze() this keeps our fds open */
+        for (;;)
+                (void) pause();
+}
+
+TEST(fork_autokill) {
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_pair_ int p[2] = EBADF_PAIR;
+        _cleanup_close_ int copy = -EBADF;
+        int r;
+
+        /* Only the child has the write end of the pipe, hence we see POLLHUP once it is dead */
+        ASSERT_OK_ERRNO(pipe2(p, O_CLOEXEC));
+
+        r = ASSERT_OK(pidref_safe_fork("(autokill)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG, &pidref));
+        if (r == 0) {
+                /* The kernel resets PR_SET_PDEATHSIG in this case */
+                if (getuid() == 0 && !userns_has_single_user())
+                        ASSERT_OK_ERRNO(setresuid(1, 1, 1));
+
+                pause_forever();
+        }
+        p[1] = safe_close(p[1]);
+
+        if (!pidref_is_autokill(&pidref)) {
+                pidref_done_sigkill_wait(&pidref);
+                return (void) log_tests_skipped("CLONE_PIDFD_AUTOKILL not supported");
+        }
+
+        ASSERT_OK_ERRNO(copy = fcntl(pidref.fd, F_DUPFD_CLOEXEC, 3));
+        pidref_done(&pidref);
+        ASSERT_OK_ZERO(fd_wait_for_event(p[0], POLLIN, 100 * USEC_PER_MSEC));
+        copy = safe_close(copy);
+        ASSERT_OK_POSITIVE(fd_wait_for_event(p[0], POLLIN, 30 * USEC_PER_SEC));
+
+        /* It's not our child as far as waitid() is concerned */
+        siginfo_t si = {};
+        ASSERT_ERROR_ERRNO(waitid(P_ALL, 0, &si, WEXITED|WNOHANG), ECHILD);
+
+        r = pidref_safe_fork("(autokill-wait)", FORK_AUTOKILL|FORK_NNP|FORK_WAIT, /* ret= */ NULL);
+        if (r == 0)
+                _exit(EXIT_FAILURE);
+        ASSERT_ERROR(r, EPROTO);
+}
+
+TEST(fork_autokill_owner_dies) {
+        _cleanup_(pidref_done) PidRef owner = PIDREF_NULL;
+        _cleanup_close_pair_ int p[2] = EBADF_PAIR;
+        char x;
+        int r;
+
+        ASSERT_OK_ERRNO(pipe2(p, O_CLOEXEC));
+
+        r = ASSERT_OK(pidref_safe_fork("(owner)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG, &owner));
+        if (r == 0) {
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+
+                r = ASSERT_OK(pidref_safe_fork("(autokill)", FORK_AUTOKILL|FORK_NNP|FORK_LOG, &pidref));
+                if (r == 0) {
+                        ASSERT_OK_EQ_ERRNO(write(p[1], "x", 1), 1);
+                        pause_forever();
+                }
+
+                pause_forever();
+        }
+        p[1] = safe_close(p[1]);
+
+        ASSERT_OK_EQ_ERRNO(read(p[0], &x, 1), 1);
+        ASSERT_OK(pidref_kill(&owner, SIGKILL));
+        ASSERT_OK(pidref_wait_for_terminate(&owner, /* ret_si= */ NULL));
+        ASSERT_OK_ZERO_ERRNO(read(p[0], &x, 1));
+}
+
 TEST(pid_to_ptr) {
         ASSERT_EQ(PTR_TO_PID(NULL), 0);
         ASSERT_NULL(PID_TO_PTR(/* pid= */ 0));
@@ -1050,6 +1143,43 @@ TEST(get_process_threads) {
                 ASSERT_OK(r);
                 ASSERT_GE(r, 1);
 
+                _exit(EXIT_SUCCESS);
+        }
+}
+
+TEST(fork_autokill_threads) {
+        int r;
+
+        /* clone3() isn't safe in programs with threads, hence we must not use it there */
+
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(threads)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_WAIT|FORK_LOG,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+                _cleanup_close_pair_ int pfd[2] = EBADF_PAIR;
+                pthread_t t;
+                char x;
+
+                ASSERT_OK(xsocketpair(AF_UNIX, SOCK_STREAM, /* protocol= */ 0, pfd));
+                ASSERT_OK_ZERO_ERRNO(pthread_create(&t, NULL, &dummy_thread, FD_TO_PTR(pfd[0])));
+                ASSERT_OK_EQ_ERRNO(read(pfd[1], &x, 1), 1);
+
+                r = ASSERT_OK(pidref_safe_fork("(autokill)", FORK_AUTOKILL|FORK_LOG, &pidref));
+                if (r == 0) {
+                        DeathSig d;
+
+                        ASSERT_OK(deathsig_save(&d));
+                        _exit(d.signal);
+                }
+
+                ASSERT_FALSE(pidref_is_autokill(&pidref));
+                ASSERT_OK_EQ(pidref_wait_for_terminate_and_check("(autokill)", &pidref, WAIT_LOG), SIGKILL);
+                pidref_done(&pidref);
+
+                ASSERT_OK_EQ_ERRNO(write(pfd[1], &(const char) { 'x' }, 1), 1);
+                ASSERT_OK_ZERO_ERRNO(pthread_join(t, NULL));
                 _exit(EXIT_SUCCESS);
         }
 }
