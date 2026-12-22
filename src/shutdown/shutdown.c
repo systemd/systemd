@@ -388,6 +388,27 @@ static void sleep_until_minimum_uptime(void) {
         }
 }
 
+static int redirect_verb(bool in_container) {
+        const char *verb;
+
+        /* Some operations are not available in all contexts, let's replace them by the closest equivalent early
+         * on, so that all code later on only has to deal with what we are actually going to do. */
+
+        if (in_container && streq(arg_verb, "kexec"))
+                verb = "reboot"; /* We cannot kexec in a container, do a regular reboot instead */
+        else if (!in_container && streq(arg_verb, "exit"))
+                verb = "poweroff"; /* We cannot exit() on the host, power off instead */
+        else
+                return 0;
+
+        log_debug("Operation '%s' is not available here, using '%s' instead.", arg_verb, verb);
+
+        if (free_and_strdup(&arg_verb, verb) < 0)
+                return log_oom();
+
+        return 1;
+}
+
 static int run(int argc, char *argv[]) {
         static const char* const dirs[] = {
                 SYSTEM_SHUTDOWN_PATH,
@@ -450,6 +471,12 @@ static int run(int argc, char *argv[]) {
 
         umask(0022);
 
+        bool in_container = detect_container() > 0;
+
+        r = redirect_verb(in_container);
+        if (r < 0)
+                goto error;
+
         if (streq(arg_verb, "reboot"))
                 cmd = RB_AUTOBOOT;
         else if (streq(arg_verb, "poweroff"))
@@ -459,14 +486,13 @@ static int run(int argc, char *argv[]) {
         else if (streq(arg_verb, "kexec"))
                 cmd = LINUX_REBOOT_CMD_KEXEC;
         else if (streq(arg_verb, "exit"))
-                cmd = RB_POWER_OFF; /* We cannot exit() on the host, fall back to another method. */
+                cmd = RB_POWER_OFF; /* Only in containers, see redirect_verb(). We'll not actually call reboot() then. */
         else {
                 r = log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Unknown action '%s'.", arg_verb);
                 goto error;
         }
 
         (void) cg_get_root_path(&cgroup);
-        bool in_container = detect_container() > 0;
 
         /* If the logging messages are going to KMSG, and if we are not running from a container, then try to
          * update the sysctl kernel.printk current value in order to see "info" messages; This current log
@@ -645,6 +671,7 @@ static int run(int argc, char *argv[]) {
                 r = switch_root_initramfs();
                 if (r >= 0) {
                         argv[0] = (char*) "/shutdown";
+                        argv[1] = arg_verb; /* Always the verb, see parse_argv(). It might have been redirected. */
 
                         (void) setsid();
                         /* Preserve a graphical splash retained across the exitrd handoff. */
@@ -700,18 +727,15 @@ static int run(int argc, char *argv[]) {
         switch (cmd) {
 
         case LINUX_REBOOT_CMD_KEXEC:
-                if (!in_container) {
-                        /* Preserve fd stores via the kernel Live Update Orchestrator before kexec.
-                         * The session fd must stay open until the kexec syscall. */
-                        (void) luo_preserve_fd_stores(luo_serialization, &luo_session_fd);
+                /* Preserve fd stores via the kernel Live Update Orchestrator before kexec.
+                 * The session fd must stay open until the kexec syscall. */
+                (void) luo_preserve_fd_stores(luo_serialization, &luo_session_fd);
 
-                        log_info("Rebooting with kexec.");
+                log_info("Rebooting with kexec.");
 
-                        (void) kexec();
+                (void) kexec();
 
-                        /* If we are still running, then the kexec can't have worked, let's fall through */
-                }
-
+                /* If we are still running, then the kexec can't have worked, let's fall through */
                 cmd = RB_AUTOBOOT;
                 _fallthrough_;
 
