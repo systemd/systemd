@@ -6,6 +6,7 @@
 #include "sd-json.h"
 
 #include "alloc-util.h"
+#include "ansi-color.h"
 #include "binfmt-util.h"
 #include "bpf-link.h"
 #include "bpf-util.h"
@@ -402,10 +403,28 @@ static int apply_file(const char *filename, bool ignore_enoent) {
         return r;
 }
 
-static int cat_config(char **files) {
+static int cat_config(char **files, char **objects) {
+        int r;
+
         pager_open(arg_pager_flags);
 
-        return cat_files(/* file= */ NULL, files, arg_cat_flags);
+        r = cat_files(/* file= */ NULL, files, arg_cat_flags);
+
+        /* A BPF object is not shown itself, but as the rule it registers, under the object's path. */
+        STRV_FOREACH(o, objects) {
+                _cleanup_free_ char *name = NULL, *rule = NULL;
+
+                if (o != objects || !strv_isempty(files))
+                        putc('\n', stdout);
+
+                printf("%s# %s%s\n", ansi_highlight_blue(), *o, ansi_normal());
+
+                RET_GATHER(r, bpf_object_rule(*o, &name, &rule));
+                if (rule)
+                        puts(rule);
+        }
+
+        return r;
 }
 
 static int parse_argv(int argc, char *argv[], char ***ret_args) {
@@ -509,7 +528,7 @@ static int run(int argc, char *argv[]) {
                         return log_error_errno(r, "Failed to enumerate BPF objects: %m");
 
                 if (arg_cat_flags != CAT_CONFIG_OFF)
-                        return cat_config(files);
+                        return cat_config(files, objects);
 
                 r = binfmt_mounted_and_writable_warn();
                 if (r <= 0)
