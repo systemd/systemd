@@ -1337,6 +1337,19 @@ EOF
     echo "$no_sess_rel" | grep NoSuchSession >/dev/null
 }
 
+testcase_varlink_create_session_invalid() {
+    local id uid
+
+    uid=$(id -ru logind-test-user)
+
+    # Extra device access IDs that cannot be part of a udev tag must be refused.
+    for id in '' 'foo bar' 'foo\nbar' 'foo:bar' 'foo/bar' 'foo\\bar' "$(printf 'x%.0s' {1..256})"; do
+        varlinkctl call --graceful=org.varlink.service.InvalidParameter /run/systemd/io.systemd.Login io.systemd.Login.CreateSession \
+            "{\"UID\":$uid,\"Type\":\"unspecified\",\"Class\":\"background\",\"ExtraDeviceAccess\":[\"ok\",\"$id\"]}" \
+            | jq -e '.parameter == "ExtraDeviceAccess"' >/dev/null
+    done
+}
+
 teardown_metrics() (
     set +ex
 
@@ -1442,16 +1455,23 @@ EOF
 }
 
 testcase_restart() {
-    local classes unit c
+    local classes unit c session
 
     classes='user user-early user-incomplete greeter lock-screen background background-light manager manager-early'
 
     for c in $classes; do
         unit="user-sleeper-$c.service"
-        systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS="$c" -u logind-test-user --unit="$unit" sleep infinity
+        systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS="$c" \
+                    --setenv XDG_SESSION_EXTRA_DEVICE_ACCESS='foo:b\ar baz' \
+                    -u logind-test-user --unit="$unit" sleep infinity
     done
 
     systemctl restart systemd-logind
+
+    # The extra device access IDs must survive the restart, except for the invalid one, which pam_systemd drops.
+    # (Pick a class of which there's only one session.)
+    session=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "background-light" { print $1 }')
+    assert_eq "$(loginctl show-session "$session" -P ExtraDeviceAccess)" 'foo baz'
 
     for c in $classes; do
         unit="user-sleeper-$c.service"

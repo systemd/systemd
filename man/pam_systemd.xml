@@ -436,8 +436,10 @@
         <term><varname>$XDG_SESSION_EXTRA_DEVICE_ACCESS</varname></term>
 
         <listitem><para>The set of additional hardware devices that the session shall be granted access to.
-        For every <literal><replaceable>ID</replaceable></literal> in the list, the session is granted
-        access to all devices tagged with <literal>xaccess-<replaceable>ID</replaceable></literal> in udev.</para>
+        Takes a list of IDs, separated by colons or whitespace. IDs may only contain ASCII letters, digits,
+        <literal>-</literal> and <literal>_</literal>, invalid ones are ignored. For every
+        <literal><replaceable>ID</replaceable></literal> in the list, the session is granted access to
+        all devices tagged with <literal>xaccess-<replaceable>ID</replaceable></literal> in udev.</para>
 
         <xi:include href="version-info.xml" xpointer="v260"/></listitem>
       </varlistentry>
