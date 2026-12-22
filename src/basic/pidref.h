@@ -54,6 +54,7 @@ static inline bool pidref_is_set(const PidRef *pidref) {
 }
 
 bool pidref_is_automatic(const PidRef *pidref);
+bool pidref_is_autokill(const PidRef *pidref);
 
 static inline bool pidref_is_set_or_automatic(const PidRef *pidref) {
         return pidref_is_set(pidref) || pidref_is_automatic(pidref);
