@@ -523,6 +523,11 @@ typedef struct Manager {
 
         sd_varlink_server *metrics_varlink_server;
 
+        /* BPF links of the IP firewalls of released cgroups, which might still have open sockets */
+        Hashmap *orphaned_ip_firewalls; /* cgroup ID → OrphanedIPFirewall */
+        sd_event_source *orphaned_ip_firewalls_event_source;
+        usec_t orphaned_ip_firewalls_interval;
+
         /* Reference to RestrictFileSystems= BPF program */
         struct restrict_fs_bpf *restrict_fs;
 

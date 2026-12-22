@@ -10,11 +10,7 @@ set -o pipefail
 SRCDIR=${1?}
 
 for i in *.h */*.h; do
-    if [[ "$i" == bpf_insn.h ]]; then
-        cp "$SRCDIR/samples/bpf/$i" "$i"
-    else
-        cp "$SRCDIR/usr/include/linux/$i" "$i"
-    fi
+    cp "$SRCDIR/usr/include/linux/$i" "$i"
 
     case "$i" in
         auto_dev-ioctl.h)

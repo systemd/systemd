@@ -1768,6 +1768,7 @@ Manager* manager_free(Manager *m) {
         sd_event_source_unref(m->user_lookup_event_source);
         sd_event_source_unref(m->handoff_timestamp_event_source);
         sd_event_source_unref(m->pidref_event_source);
+        sd_event_source_unref(m->orphaned_ip_firewalls_event_source);
         FOREACH_ARRAY(pressure_event_source, m->pressure_event_source, _PRESSURE_RESOURCE_MAX)
                 sd_event_source_unref(*pressure_event_source);
 
@@ -1808,6 +1809,8 @@ Manager* manager_free(Manager *m) {
 
         hashmap_free(m->uid_refs);
         hashmap_free(m->gid_refs);
+
+        hashmap_free(m->orphaned_ip_firewalls);
 
         FOREACH_ARRAY(i, m->prefix, _EXEC_DIRECTORY_TYPE_MAX)
                 free(*i);

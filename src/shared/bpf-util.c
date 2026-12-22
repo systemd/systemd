@@ -26,8 +26,10 @@ DLSYM_PROTOTYPE(bpf_link__destroy) = NULL;
 DLSYM_PROTOTYPE(bpf_link__fd) = NULL;
 DLSYM_PROTOTYPE(bpf_link__open) = NULL;
 DLSYM_PROTOTYPE(bpf_link__pin) = NULL;
+DLSYM_PROTOTYPE(bpf_link_create) = NULL;
 DLSYM_PROTOTYPE(bpf_map__fd) = NULL;
 DLSYM_PROTOTYPE(bpf_map__name) = NULL;
+DLSYM_PROTOTYPE(bpf_map__reuse_fd) = NULL;
 DLSYM_PROTOTYPE(bpf_map__set_inner_map_fd) = NULL;
 DLSYM_PROTOTYPE(bpf_map__set_max_entries) = NULL;
 DLSYM_PROTOTYPE(bpf_map__set_pin_path) = NULL;
@@ -37,7 +39,9 @@ DLSYM_PROTOTYPE(bpf_map_delete_elem) = NULL;
 DLSYM_PROTOTYPE(bpf_map_get_fd_by_id) = NULL;
 DLSYM_PROTOTYPE(bpf_map_lookup_elem) = NULL;
 DLSYM_PROTOTYPE(bpf_map_update_elem) = NULL;
+DLSYM_PROTOTYPE(bpf_obj_get) = NULL;
 DLSYM_PROTOTYPE(bpf_obj_get_info_by_fd) = NULL;
+DLSYM_PROTOTYPE(bpf_obj_pin) = NULL;
 DLSYM_PROTOTYPE(bpf_object__attach_skeleton) = NULL;
 DLSYM_PROTOTYPE(bpf_object__destroy_skeleton) = NULL;
 DLSYM_PROTOTYPE(bpf_object__detach_skeleton) = NULL;
@@ -46,6 +50,8 @@ DLSYM_PROTOTYPE(bpf_object__name) = NULL;
 DLSYM_PROTOTYPE(bpf_object__next_map) = NULL;
 DLSYM_PROTOTYPE(bpf_object__open_skeleton) = NULL;
 DLSYM_PROTOTYPE(bpf_object__pin_maps) = NULL;
+DLSYM_PROTOTYPE(bpf_prog_attach) = NULL;
+DLSYM_PROTOTYPE(bpf_prog_detach2) = NULL;
 DLSYM_PROTOTYPE(bpf_program__attach) = NULL;
 DLSYM_PROTOTYPE(bpf_program__attach_cgroup) = NULL;
 DLSYM_PROTOTYPE(bpf_program__attach_lsm) = NULL;
@@ -105,8 +111,10 @@ int dlopen_bpf(int log_level) {
                                 DLSYM_ARG(bpf_link__fd),
                                 DLSYM_ARG(bpf_link__open),
                                 DLSYM_ARG(bpf_link__pin),
+                                DLSYM_ARG(bpf_link_create),
                                 DLSYM_ARG(bpf_map__fd),
                                 DLSYM_ARG(bpf_map__name),
+                                DLSYM_ARG(bpf_map__reuse_fd),
                                 DLSYM_ARG(bpf_map__set_inner_map_fd),
                                 DLSYM_ARG(bpf_map__set_max_entries),
                                 DLSYM_ARG(bpf_map__set_pin_path),
@@ -115,7 +123,9 @@ int dlopen_bpf(int log_level) {
                                 DLSYM_ARG(bpf_map_get_fd_by_id),
                                 DLSYM_ARG(bpf_map_lookup_elem),
                                 DLSYM_ARG(bpf_map_update_elem),
+                                DLSYM_ARG(bpf_obj_get),
                                 DLSYM_ARG(bpf_obj_get_info_by_fd),
+                                DLSYM_ARG(bpf_obj_pin),
                                 DLSYM_ARG(bpf_object__attach_skeleton),
                                 DLSYM_ARG(bpf_object__destroy_skeleton),
                                 DLSYM_ARG(bpf_object__detach_skeleton),
@@ -123,6 +133,8 @@ int dlopen_bpf(int log_level) {
                                 DLSYM_ARG(bpf_object__name),
                                 DLSYM_ARG(bpf_object__open_skeleton),
                                 DLSYM_ARG(bpf_object__pin_maps),
+                                DLSYM_ARG(bpf_prog_attach),
+                                DLSYM_ARG(bpf_prog_detach2),
 #if MODERN_LIBBPF
                                 DLSYM_ARG(bpf_program__attach),
                                 DLSYM_ARG(bpf_program__attach_cgroup),
