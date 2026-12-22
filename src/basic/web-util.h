@@ -26,3 +26,5 @@ int http_headers_parse(FILE *f, char ***ret);
 int http_headers_format(char * const *headers, char **ret);
 
 int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, uint64_t *ret_total);
+
+char* urlescape(const char *s);

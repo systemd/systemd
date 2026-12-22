@@ -99,6 +99,15 @@ pub fn __enabled(level: c_int) -> bool {
     max_level() >= (level & 7)
 }
 
+/// The build ID of the program this is linked into, `BUILD_ID_REF_SELF` in C. This crate is always linked
+/// statically, hence there is no need to pass this along with the [`Location`].
+pub(crate) fn build_id_ref_self() -> *const sys::BuildIdRef {
+    #[cfg(HAVE_BUILD_ID_SYMBOL)]
+    return (&raw const sys::_elf_note_build_id).cast();
+    #[cfg(not(HAVE_BUILD_ID_SYMBOL))]
+    return ptr::null();
+}
+
 /// Backend of the `log_*!` macros.
 #[doc(hidden)]
 pub fn __log(level: c_int, error: c_int, location: &Location<'_>, args: fmt::Arguments<'_>) {
@@ -127,6 +136,7 @@ pub fn __log(level: c_int, error: c_int, location: &Location<'_>, args: fmt::Arg
             location.file.as_ptr(),
             location.line as c_int,
             location.func.as_ptr(),
+            build_id_ref_self(),
             /* object_field= */ ptr::null(),
             /* object= */ ptr::null(),
             /* extra_field= */ ptr::null(),

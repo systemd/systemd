@@ -20,8 +20,28 @@
         #define assert_se(expr) ({ _likely_(expr) ? VOID_0 : efi_assert(#expr, __FILE__, __LINE__, __func__); })
 #else
 
-_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func);
-_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func);
+/* Define a generic placeholder type for the GNU build ID ELF note. We could define this via the ELF types
+ * from link.h, but we don't want to pull that into all our source files, hence abstract this away here, via
+ * this empty placeholder type. Use the calls from elf-build-id.h to read it. */
+typedef struct BuildIdRef {
+        uint8_t _[0];
+} BuildIdRef;
+
+/* References the build ID of the ELF object this is used in, or NULL if we are built without build IDs, or with
+ * a linker that doesn't understand our linker script. */
+#if HAVE_BUILD_ID_SYMBOL
+/* A linker script ensures this symbol always references the GNU ELF note section of the current ELF object. It's
+ * weak so that we handle it gracefully if the symbol cannot be resolved, for example if our static libraries
+ * are linked without the linker script. It's hidden to disable interposition, i.e. so that it is always resolved
+ * within this ELF object, and never to the symbol of another one. */
+_weak_ _hidden_ extern const BuildIdRef _elf_note_build_id[];
+#  define BUILD_ID_REF_SELF _elf_note_build_id
+#else
+#  define BUILD_ID_REF_SELF ((const BuildIdRef*) NULL)
+#endif
+
+_noreturn_ void log_assert_failed(const char *text, const char *file, int line, const char *func, const BuildIdRef *build_id);
+_noreturn_ void log_assert_failed_unreachable(const char *file, int line, const char *func, const BuildIdRef *build_id);
 
 #ifdef __COVERITY__
 
@@ -57,7 +77,7 @@ static inline int __coverity_check_and_return__(int condition) {
 #define assert_message_se(expr, message)                                \
         do {                                                            \
                 if (_unlikely_(!(expr)))                                \
-                        log_assert_failed(message, PROJECT_FILE, __LINE__, __func__); \
+                        log_assert_failed(message, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF); \
         } while (false)
 
 #endif  /* __COVERITY__ */
@@ -73,7 +93,7 @@ static inline int __coverity_check_and_return__(int condition) {
 #endif
 
 #define assert_not_reached()                                            \
-        log_assert_failed_unreachable(PROJECT_FILE, __LINE__, __func__)
+        log_assert_failed_unreachable(PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF)
 
 #endif
 
