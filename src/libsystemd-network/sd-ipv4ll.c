@@ -299,7 +299,14 @@ int sd_ipv4ll_start(sd_ipv4ll *ll) {
 }
 
 int sd_ipv4ll_restart(sd_ipv4ll *ll) {
-        ll->address = 0;
+        int r;
+
+        /* Pick the new address while the conflicting one is still set, so that it is skipped. If
+         * sd_ipv4ll_start() reset the generation and kept the previous address, picking from a cleared
+         * address would return that same address again. */
+        r = ipv4ll_pick_address(ll);
+        if (r < 0)
+                return r;
 
         return ipv4ll_start_internal(ll, /* reset_generation= */ false);
 }
