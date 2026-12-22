@@ -96,7 +96,7 @@ static int validate_gpt_label(blkid_probe b, const ValidateFields *f) {
         const char *v = NULL;
         (void) sym_blkid_probe_lookup_value(b, "PART_ENTRY_NAME", &v, /* len= */ NULL);
 
-        return validate_fields_check_gpt_label(f, v, LOG_ERR);
+        return validate_fields_check_gpt_label(f, v);
 }
 
 static int validate_gpt_type(blkid_probe b, const ValidateFields *f) {
@@ -108,9 +108,9 @@ static int validate_gpt_type(blkid_probe b, const ValidateFields *f) {
 
         sd_id128_t id;
         if (!v || sd_id128_from_string(v, &id) < 0)
-                return validate_fields_check_gpt_type(f, /* type= */ NULL, LOG_ERR);
+                return validate_fields_check_gpt_type(f, /* type= */ NULL);
 
-        return validate_fields_check_gpt_type(f, &id, LOG_ERR);
+        return validate_fields_check_gpt_type(f, &id);
 }
 
 static int validate_gpt_metadata_one(sd_device *d, const char *path, const ValidateFields *f) {
@@ -214,7 +214,7 @@ static int validate_fields_check(int fd, const char *path, const ValidateFields 
         assert(path);
         assert(f);
 
-        r = validate_fields_check_mount_point(f, arg_root, path, LOG_ERR);
+        r = validate_fields_check_mount_point(f, arg_root, path);
         if (r < 0)
                 return r;
 
@@ -249,7 +249,7 @@ static int run(int argc, char *argv[]) {
                 return log_error_errno(SYNTHETIC_ERRNO(ENOTDIR), "Directory '%s' is not a mount point.", resolved);
 
         _cleanup_(validate_fields_done) ValidateFields f = {};
-        r = validate_fields_read(target_fd, LOG_ERR, &f);
+        r = validate_fields_read(target_fd, &f);
         if (r < 0)
                 return r;
         if (r == 0) {
