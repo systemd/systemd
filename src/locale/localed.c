@@ -343,7 +343,7 @@ static int method_set_vc_keyboard(sd_bus_message *m, void *userdata, sd_bus_erro
 
         vc_context_empty_to_null(&in);
 
-        r = vc_context_verify_and_warn(&in, LOG_ERR, error);
+        r = vc_context_verify_and_warn(&in, error);
         if (r < 0)
                 return r;
 
@@ -461,7 +461,7 @@ static int method_set_x11_keyboard(sd_bus_message *m, void *userdata, sd_bus_err
 
         x11_context_empty_to_null(&in);
 
-        r = x11_context_verify_and_warn(&in, LOG_ERR, error);
+        r = x11_context_verify_and_warn(&in, error);
         if (r < 0)
                 return r;
 
