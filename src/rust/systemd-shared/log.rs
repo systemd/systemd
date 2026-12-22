@@ -102,7 +102,9 @@ pub fn __enabled(level: c_int) -> bool {
 /// Backend of the `log_*!` macros.
 #[doc(hidden)]
 pub fn __log(level: c_int, error: c_int, location: &Location<'_>, args: fmt::Arguments<'_>) {
-    if !__enabled(level) {
+    // Unlike __enabled() this takes LOG_CLAMP() into account, too. log_dispatch_internal() then applies it.
+    // SAFETY: plain call into libsystemd-shared.
+    if !unsafe { sys::log_level_is_enabled(level) } {
         return;
     }
 

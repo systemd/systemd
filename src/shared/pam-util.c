@@ -56,6 +56,13 @@ int pam_syslog_errno(pam_handle_t *pamh, int level, int error, const char *forma
         va_list ap;
 
         error = ERRNO_VALUE(error);
+
+        /* We go directly to libpam here, bypassing our own logging functions, hence apply LOG_CLAMP()
+         * explicitly. Messages that are not clamped are passed on regardless of the maximum log level, since
+         * PAM modules do not configure it. */
+        if (!log_clamp_apply(&level))
+                return errno_to_pam_error(error);
+
         LOCAL_ERRNO(error);
 
         va_start(ap, format);
@@ -68,6 +75,9 @@ int pam_syslog_errno(pam_handle_t *pamh, int level, int error, const char *forma
 int pam_syslog_pam_error(pam_handle_t *pamh, int level, int error, const char *format, ...) {
         /* This wraps pam_syslog() but will replace @PAMERR@ with a string from pam_strerror().
          * @PAMERR@ must be at the very end. */
+
+        if (!log_clamp_apply(&level)) /* As above */
+                return error;
 
         va_list ap;
         va_start(ap, format);

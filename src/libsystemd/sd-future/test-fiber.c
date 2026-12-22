@@ -2112,6 +2112,90 @@ TEST(fiber_log_context_per_fiber) {
         ASSERT_EQ(log_context_num_fields(), baseline);
 }
 
+/* Test: LOG_CLAMP() is per-fiber too, i.e. must not leak into other fibers that run while the fiber that
+ * established it is suspended, and must be in effect again once that one is resumed. */
+static int log_clamp_peer_fiber(void *userdata) {
+        int *peer_observed = ASSERT_PTR(userdata);
+
+        *peer_observed = log_clamp_level(LOG_ERR);
+        return 0;
+}
+
+static int log_clamp_waiter_fiber(void *userdata) {
+        sd_future *peer = ASSERT_PTR(userdata);
+        int r;
+
+        LOG_CLAMP(LOG_DEBUG) {
+                r = sd_fiber_await(peer);
+                if (r < 0)
+                        return r;
+
+                if (log_clamp_level(LOG_ERR) != LOG_DEBUG)
+                        return -EBADF;
+        }
+
+        return log_clamp_level(LOG_ERR) == LOG_ERR ? 0 : -EBADF;
+}
+
+TEST(fiber_log_clamp_per_fiber) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_event_set_exit_on_idle(e, true));
+
+        int peer_observed = -1;
+        _cleanup_(sd_future_unrefp) sd_future *waiter = NULL, *peer = NULL;
+        ASSERT_OK(sd_fiber_new(e, "clamp-peer", log_clamp_peer_fiber, &peer_observed, &peer));
+        ASSERT_OK(sd_future_set_priority(peer, 1));
+        ASSERT_OK(sd_fiber_new(e, "clamp-waiter", log_clamp_waiter_fiber, peer, &waiter));
+        ASSERT_OK(sd_future_set_priority(waiter, /* priority= */ 0));
+
+        ASSERT_OK(sd_event_loop(e));
+        ASSERT_OK(sd_future_result(waiter));
+        ASSERT_OK(sd_future_result(peer));
+
+        ASSERT_EQ(peer_observed, LOG_ERR);
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+}
+
+/* Test: a child forked off from within a LOG_CLAMP() block on a fiber continues to execute that block, hence
+ * the clamp must remain in effect there. */
+static int log_clamp_fork_fiber(void *userdata) {
+        int r;
+
+        LOG_CLAMP(LOG_DEBUG) {
+                _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
+
+                r = pidref_safe_fork("(clamp-fork)", FORK_LOG|FORK_DEATHSIG_SIGKILL, &child);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        _exit(log_clamp_level(LOG_ERR) == LOG_DEBUG ? EXIT_SUCCESS : EXIT_FAILURE);
+
+                r = pidref_wait_for_terminate_and_check("(clamp-fork)", &child, WAIT_LOG);
+                if (r < 0)
+                        return r;
+                if (r != EXIT_SUCCESS)
+                        return -EPROTO;
+
+                if (log_clamp_level(LOG_ERR) != LOG_DEBUG)
+                        return -EBADF;
+        }
+
+        return 0;
+}
+
+TEST(fiber_log_clamp_fork) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_event_set_exit_on_idle(e, true));
+
+        _cleanup_(sd_future_unrefp) sd_future *f = NULL;
+        ASSERT_OK(sd_fiber_new(e, "clamp-fork", log_clamp_fork_fiber, /* userdata= */ NULL, &f));
+
+        ASSERT_OK(sd_event_loop(e));
+        ASSERT_OK(sd_future_result(f));
+}
+
 static int stack_overflow_fiber(void *userdata) {
         volatile char anchor;
         size_t pagesz = page_size();

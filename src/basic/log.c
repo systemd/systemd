@@ -73,7 +73,13 @@ static bool always_reopen_console = false;
 static bool open_when_needed = false;
 static bool prohibit_ipc = false;
 
+/* How we store LOG_NULL as clamp internally: as a priority lower than all others, so that clamps can simply
+ * be compared numerically. (LOG_NULL itself is negative, i.e. would be the highest priority.) */
+#define LOG_CLAMP_NULL (LOG_DEBUG + 1)
+assert_cc((_LOG_CLAMP_FIRST & LOG_CLAMP_NULL) == 0);
+
 static thread_local const char *log_prefix = NULL;
+static thread_local int log_clamp = LOG_CLAMP_NONE;
 
 #if LOG_MESSAGE_VERIFICATION || defined(__COVERITY__)
 bool _log_message_dummy = false; /* Always false */
@@ -93,6 +99,79 @@ void log_prefix_swap(const char **prefix) {
         assert(prefix);
 
         SWAP_TWO(log_prefix, *prefix);
+}
+
+void log_clamp_swap(int *clamp) {
+        assert(clamp);
+
+        SWAP_TWO(log_clamp, *clamp);
+}
+
+int _log_clamp(int level) {
+        assert(level == LOG_NULL || log_level_is_valid(level));
+
+        int old = log_clamp;
+
+        if (level == LOG_NULL)
+                level = LOG_CLAMP_NULL;
+
+        /* Clamps can be nested, but an inner one may only lower the priority further, never raise it again. */
+        log_clamp = MAX(old, level);
+
+        return old;
+}
+
+void _log_clamp_restorep(const int *saved) {
+        assert(saved);
+
+        /* The marker is still set if the block was left early */
+        int clamp = *saved & ~_LOG_CLAMP_FIRST;
+        assert(clamp == LOG_CLAMP_NULL || log_level_is_valid(clamp));
+
+        log_clamp = clamp;
+}
+
+int log_clamp_level(int level) {
+        /* Applies the current LOG_CLAMP() to the priority encoded in the specified level, and leaves the
+         * facility unmodified. Note that numerically higher levels are lower priorities. Returns LOG_NULL if
+         * the message shall not be logged at all. It's fine to apply this multiple times. */
+
+        /* Never clamp the really important stuff, for example messages about fatal assertions */
+        if (LOG_PRI(level) <= LOG_CRIT)
+                return level;
+
+        if (log_clamp == LOG_CLAMP_NULL)
+                return LOG_NULL;
+
+        return (level & ~LOG_PRIMASK) | MAX(LOG_PRI(level), log_clamp);
+}
+
+bool log_level_is_enabled(int level) {
+        /* Checks whether a message of the specified level would be logged right now, i.e. takes both
+         * LOG_CLAMP() and the maximum log level into account. */
+
+        level = log_clamp_level(level);
+
+        /* LOG_NULL needs an explicit check, since LOG_PRI() would turn it into LOG_DEBUG. */
+        return level != LOG_NULL && LOG_PRI(level) <= log_max_level;
+}
+
+bool log_clamp_apply(int *level) {
+        assert_raw(level);
+
+        /* Applies the current LOG_CLAMP() to the specified level, for use right before a message is written
+         * out. Returns false if the message shall be suppressed.
+         *
+         * The maximum log level is supposed to be checked when the message is generated, but that possibly
+         * happened before clamping, if at all. Hence check it (again) here, but only if the clamp changes the
+         * level. */
+
+        int clamped = log_clamp_level(*level);
+        if (clamped == LOG_NULL || (clamped != *level && !log_level_is_enabled(clamped)))
+                return false;
+
+        *level = clamped;
+        return true;
 }
 
 static void log_close_console(void) {
@@ -778,7 +857,7 @@ int log_dispatch_internal(
 
         assert_raw(buffer);
 
-        if (log_target == LOG_TARGET_NULL)
+        if (!log_clamp_apply(&level) || log_target == LOG_TARGET_NULL)
                 return -ERRNO_VALUE(error);
 
         /* Patch in LOG_DAEMON facility if necessary */
@@ -857,7 +936,7 @@ int log_dump_internal(
 
         /* This modifies the buffer... */
 
-        if (_likely_(LOG_PRI(level) > log_max_level))
+        if (_likely_(!log_level_is_enabled(level)))
                 return -ERRNO_VALUE(error);
 
         return log_dispatch_internal(level, error, file, line, func, /* object_field= */ NULL, /* object= */ NULL, /* extra_field= */ NULL, /* extra= */ NULL, buffer);
@@ -872,7 +951,7 @@ int log_internalv(
                 const char *format,
                 va_list ap) {
 
-        if (_likely_(LOG_PRI(level) > log_max_level))
+        if (_likely_(!log_level_is_enabled(level)))
                 return -ERRNO_VALUE(error);
 
         /* Make sure that %m maps to the specified error (or "Success"). */
@@ -917,7 +996,7 @@ int log_object_internalv(
 
         char *buffer, *b;
 
-        if (_likely_(LOG_PRI(level) > log_max_level))
+        if (_likely_(!log_level_is_enabled(level)))
                 return -ERRNO_VALUE(error);
 
         /* Make sure that %m maps to the specified error (or "Success"). */
@@ -1013,7 +1092,9 @@ int log_struct_internal(
         PROTECT_ERRNO;
         va_list ap;
 
-        if (_likely_(LOG_PRI(level) > log_max_level) ||
+        level = log_clamp_level(level);
+
+        if (_likely_(!log_level_is_enabled(level)) ||
             log_target == LOG_TARGET_NULL)
                 return -ERRNO_VALUE(error);
 
@@ -1124,7 +1205,9 @@ int log_struct_iovec_internal(
 
         PROTECT_ERRNO;
 
-        if (_likely_(LOG_PRI(level) > log_max_level) ||
+        level = log_clamp_level(level);
+
+        if (_likely_(!log_level_is_enabled(level)) ||
             log_target == LOG_TARGET_NULL)
                 return -ERRNO_VALUE(error);
 
@@ -1586,10 +1669,14 @@ int log_syntax_internal(
 
         PROTECT_ERRNO;
 
+        level = log_clamp_level(level);
+        if (level == LOG_NULL)
+                return -ERRNO_VALUE(error);
+
         if (log_syntax_callback)
                 log_syntax_callback(unit, level, log_syntax_callback_userdata);
 
-        if (_likely_(LOG_PRI(level) > log_max_level) ||
+        if (_likely_(!log_level_is_enabled(level)) ||
             log_target == LOG_TARGET_NULL)
                 return -ERRNO_VALUE(error);
 
