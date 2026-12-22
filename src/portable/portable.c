@@ -525,7 +525,7 @@ static int portable_extract_by_path(
 
                         _cleanup_(pidref_done_sigkill_wait) PidRef child = PIDREF_NULL;
                         r = pidref_safe_fork("(sd-extract)",
-                                             FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_REOPEN_LOG,
+                                             FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_REOPEN_LOG,
                                              &child);
                         if (r < 0)
                                 return r;
@@ -740,7 +740,7 @@ static int portable_extract_by_path(
 
                 r = pidref_safe_fork(
                                 "(sd-dissect)",
-                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|(scope == RUNTIME_SCOPE_SYSTEM ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE : 0),
+                                FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|(scope == RUNTIME_SCOPE_SYSTEM ? FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE : 0),
                                 &child);
                 if (r < 0)
                         return r;

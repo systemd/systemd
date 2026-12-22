@@ -1300,7 +1300,7 @@ int unit_refresh_credentials(Unit *u) {
                          * in that case, but still become root when a managed UID/GID range is mapped. */
                         r = namespace_fork_full("(sd-creds-ns)", "(sd-creds-ns-inner)",
                                                 (int[]) { tunnel_fds[1] }, 1,
-                                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG,
+                                                FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_CLOSE_ALL_FDS|FORK_REOPEN_LOG,
                                                 pidns_fd, mntns_fd, /* netns_fd = */ -EBADF, userns_fd, root_fd,
                                                 MANAGER_IS_USER(u->manager) ?
                                                 NAMESPACE_ENTER_KEEP_UID_GID_IF_ROOT_UNMAPPED : 0,

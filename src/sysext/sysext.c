@@ -2017,7 +2017,7 @@ static int unmerge(const Context *c) {
 
         r = pidref_safe_fork(
                         "(sd-unmerge)",
-                        FORK_WAIT|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS,
+                        FORK_WAIT|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_NEW_MOUNTNS,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
@@ -2677,7 +2677,7 @@ static int merge(const Context *c, Hashmap *images) {
                 log_warning_errno(r, "Failed to read metadata of the merged extensions, ignoring: %m");
 
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
-        r = pidref_safe_fork("(sd-merge)", FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
+        r = pidref_safe_fork("(sd-merge)", FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_NEW_MOUNTNS, &pidref);
         if (r < 0)
                 return log_error_errno(r, "Failed to fork off child: %m");
         if (r == 0) {
