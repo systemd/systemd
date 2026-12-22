@@ -753,7 +753,7 @@ static int mstack_make_overlayfs(
          * to overlayfs (see comments below), hence fork off a child with a private mount namespace, so that
          * no one else sees that. */
         r = pidref_safe_fork("(layerfd)",
-                      FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_REOPEN_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
+                      FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_REOPEN_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
                       /* ret= */ NULL);
         if (r < 0) {
                 errno_pipe_fds[1] = safe_close(errno_pipe_fds[1]);

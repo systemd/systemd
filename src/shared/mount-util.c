@@ -1110,7 +1110,7 @@ static int mount_in_namespace_legacy(
         r = namespace_fork(
                         "(sd-bindmnt)",
                         "(sd-bindmnt-inner)",
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM,
+                        FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                         pidns_fd,
                         mntns_fd,
                         /* netns_fd= */ -EBADF,
@@ -1302,7 +1302,7 @@ static int mount_in_namespace(
 
         r = namespace_fork("(sd-bindmnt)",
                            "(sd-bindmnt-inner)",
-                           FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM,
+                           FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                            pidns_fd,
                            mntns_fd,
                            /* netns_fd= */ -EBADF,
@@ -1475,7 +1475,7 @@ int mount_fd_clone(int mount_fd, bool recursive, int *replacement_fd) {
                         "(sd-clonemnt)",
                         /* stdio_fds= */ NULL,
                         (int[]) { mount_fd, transfer_fds[1], errno_pipe_fds[1] }, 3,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGKILL|FORK_REOPEN_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_REOPEN_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
                         /* ret= */ NULL);
         if (r < 0) {
                 errno_pipe_fds[1] = safe_close(errno_pipe_fds[1]);
