@@ -16,6 +16,13 @@ if [[ ! -f /usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service 
 fi
 
 cleanup() {
+    if [[ -n ${CALL_PID:-} ]]; then
+        kill "$CALL_PID" 2>/dev/null || true
+        wait "$CALL_PID" 2>/dev/null || true
+    fi
+    systemctl stop varlink-test-polkit.service 2>/dev/null || true
+    rm -f /run/systemd/system/varlink-test-polkit.service /run/varlink-test-polkit.json
+    systemctl daemon-reload
     rm -f /etc/polkit-1/rules.d/00-varlink-oneway-test.rules
     systemctl try-reload-or-restart polkit.service
 }
@@ -26,6 +33,10 @@ cat >/etc/polkit-1/rules.d/00-varlink-oneway-test.rules <<'RULE'
 polkit.addRule(function(action, subject) {
     if (action.id == "org.freedesktop.hostname1.get-hardware-serial" && subject.user == "testuser") {
         polkit.spawn(["/usr/bin/sleep", "3"]);
+        return polkit.Result.YES;
+    }
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "testuser") {
+        polkit.spawn(["/usr/bin/sleep", "5.25"]);
         return polkit.Result.YES;
     }
 });
@@ -49,3 +60,43 @@ printf '%s\0' "$request" "$request" "$probe" |
     runas testuser socat -t 10 - UNIX-CONNECT:/run/systemd/io.systemd.Hostname |
     grep -a '"vendor":'
 systemctl is-active systemd-hostnamed.service
+
+# A method call to the service manager that waits for polkit must survive the specified systemctl verb: the
+# polkit query is not passed on, but the call is dispatched again, which starts a new query.
+check_manager_call_pending_across() {
+    local verb="${1:?}" query
+
+    systemctl stop varlink-test-polkit.service
+
+    runas testuser timeout 60 varlinkctl --json=short call /run/systemd/io.systemd.Manager \
+        io.systemd.Unit.EnqueueJob '{"names":["varlink-test-polkit.service"],"jobType":"start"}' \
+        >/run/varlink-test-polkit.json &
+    CALL_PID=$!
+
+    # Wait until polkit runs our delayed rule, i.e. the method call is waiting for polkit
+    timeout 30 bash -c "until pgrep -f '^/usr/bin/sleep 5\.25$' >/dev/null; do sleep .1; done"
+    query="$(pgrep -n -f '^/usr/bin/sleep 5\.25$')"
+
+    systemctl "$verb"
+
+    # Polkit is asked a second time
+    timeout 30 bash -c "until pid=\$(pgrep -n -f '^/usr/bin/sleep 5\.25$') && [[ \$pid != $query ]]; do sleep .1; done"
+
+    # The client never noticed, and gets its regular reply
+    kill -0 "$CALL_PID"
+    wait "$CALL_PID"
+    CALL_PID=
+    jq -e '.job.JobType == "start"' </run/varlink-test-polkit.json
+    timeout 30 bash -c 'until systemctl is-active varlink-test-polkit.service; do sleep .5; done'
+}
+
+cat >/run/systemd/system/varlink-test-polkit.service <<UNIT
+[Service]
+Type=oneshot
+ExecStart=true
+RemainAfterExit=yes
+UNIT
+systemctl daemon-reload
+
+check_manager_call_pending_across daemon-reexec
+check_manager_call_pending_across daemon-reload

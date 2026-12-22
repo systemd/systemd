@@ -2,6 +2,7 @@
 
 #include "sd-varlink.h"
 
+#include "bus-polkit.h"
 #include "constants.h"
 #include "errno-util.h"
 #include "format-util.h"
@@ -88,14 +89,27 @@ static int build_managed_oom_json_array_element(Unit *u, const char *property, s
                               SD_JSON_BUILD_PAIR_CONDITION(use_rules, "rules", SD_JSON_BUILD_STRV(c->moom_rules)));
 }
 
-static int build_managed_oom_cgroups_json(Manager *m, bool allow_empty, sd_json_variant **ret) {
+typedef enum ManagedOOMCgroupsFlags {
+        MANAGED_OOM_CGROUPS_ALL         = 1 << 0, /* also inactive units and settings set to "auto" */
+        MANAGED_OOM_CGROUPS_ALLOW_EMPTY = 1 << 1, /* return an empty array instead of nothing */
+} ManagedOOMCgroupsFlags;
+
+static int build_managed_oom_cgroups_json(Manager *m, ManagedOOMCgroupsFlags flags, sd_json_variant **ret) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *arr = NULL;
         int r;
 
         assert(m);
         assert(ret);
 
-        if (allow_empty) {
+        /* Builds the ManagedOOM settings of all units with a cgroup. Without MANAGED_OOM_CGROUPS_ALL, only
+         * covers active units, and only the settings they enabled, as needed for the initial message to
+         * systemd-oomd. With it, covers all units and all settings, the same way as unit updates do, i.e.
+         * including the ones set to "auto", so that oomd stops monitoring cgroups that had their settings
+         * reverted. */
+
+        bool all = FLAGS_SET(flags, MANAGED_OOM_CGROUPS_ALL);
+
+        if (FLAGS_SET(flags, MANAGED_OOM_CGROUPS_ALLOW_EMPTY)) {
                 r = sd_json_build(&arr, SD_JSON_BUILD_EMPTY_ARRAY);
                 if (r < 0)
                         return r;
@@ -109,7 +123,7 @@ static int build_managed_oom_cgroups_json(Manager *m, bool allow_empty, sd_json_
                 LIST_FOREACH(units_by_type, u, m->units_by_type[t]) {
                         CGroupContext *c;
 
-                        if (UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(u)))
+                        if (!all && UNIT_IS_INACTIVE_OR_FAILED(unit_active_state(u)))
                                 continue;
 
                         c = unit_get_cgroup_context(u);
@@ -125,7 +139,8 @@ static int build_managed_oom_cgroups_json(Manager *m, bool allow_empty, sd_json_
 
                                 /* For the initial varlink call we only care about units that enabled (i.e. mode is not
                                  * set to "auto") oomd properties. */
-                                if (!(streq(*i, "ManagedOOMSwap") && c->moom_swap == MANAGED_OOM_KILL) &&
+                                if (!all &&
+                                    !(streq(*i, "ManagedOOMSwap") && c->moom_swap == MANAGED_OOM_KILL) &&
                                     !(streq(*i, "ManagedOOMMemoryPressure") && c->moom_mem_pressure == MANAGED_OOM_KILL) &&
                                     !(streq(*i, "OOMRules") && !strv_isempty(c->moom_rules)))
                                         continue;
@@ -142,7 +157,7 @@ static int build_managed_oom_cgroups_json(Manager *m, bool allow_empty, sd_json_
         }
 
         if (!arr) {
-                assert(!allow_empty);
+                assert(!FLAGS_SET(flags, MANAGED_OOM_CGROUPS_ALLOW_EMPTY));
                 *ret = NULL;
                 return 0;
         }
@@ -168,11 +183,39 @@ static int manager_varlink_send_managed_oom_initial(Manager *m) {
 
         assert(m->managed_oom_varlink);
 
-        r = build_managed_oom_cgroups_json(m, /* allow_empty= */ false, &v);
+        r = build_managed_oom_cgroups_json(m, /* flags= */ 0, &v);
         if (r <= 0)
                 return r;
 
         return sd_varlink_send(m->managed_oom_varlink, "io.systemd.oom.ReportManagedOOMCGroups", v);
+}
+
+void manager_varlink_resend_managed_oom(Manager *m) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        int r;
+
+        assert(m);
+
+        /* Called once deserialization and coldplugging are complete. The subscription of systemd-oomd is
+         * passed on via the serialization, and hence isn't around while units are loaded before it is picked
+         * up again, which means their updates are not sent. Hence send the settings of all units again. In
+         * user mode we are oomd's client instead, and that connection stays around on reload, and is
+         * established anew on reexecution. */
+
+        if (!MANAGER_IS_SYSTEM(m) || MANAGER_IS_TEST_RUN(m) || !m->managed_oom_varlink)
+                return;
+
+        r = build_managed_oom_cgroups_json(m, MANAGED_OOM_CGROUPS_ALL, &v);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to build ManagedOOM settings for systemd-oomd, ignoring: %m");
+                return;
+        }
+        if (r == 0)
+                return;
+
+        r = sd_varlink_notify(m->managed_oom_varlink, v);
+        if (r < 0)
+                log_debug_errno(r, "Failed to send ManagedOOM settings to systemd-oomd, ignoring: %m");
 }
 
 static int manager_varlink_managed_oom_connect(Manager *m);
@@ -355,7 +398,7 @@ static int vl_method_subscribe_managed_oom_cgroups(
 
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
 
-        r = build_managed_oom_cgroups_json(m, /* allow_empty= */ true, &v);
+        r = build_managed_oom_cgroups_json(m, MANAGED_OOM_CGROUPS_ALLOW_EMPTY, &v);
         if (r < 0)
                 return r;
 
@@ -365,7 +408,7 @@ static int vl_method_subscribe_managed_oom_cgroups(
         assert(!m->managed_oom_varlink);
         m->managed_oom_varlink = sd_varlink_ref(link);
 
-        /* Keep the subscription across reexecution */
+        /* Keep the subscription across reexecution and reload */
         r = sd_varlink_set_serialize_pending(link, true);
         if (r < 0)
                 return r;
@@ -405,7 +448,9 @@ static void vl_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata
                         break;
                 }
 
-        varlink_job_drop_stashed_client(m, link);
+        /* A polkit query of this connection is pointless now, hence cancel it. On reload the method call
+         * is passed on and dispatched again, which starts a new query. */
+        varlink_polkit_registry_forget(m->polkit_registry, link);
 }
 
 int manager_setup_varlink_server(Manager *m) {
@@ -650,7 +695,6 @@ void manager_varlink_done(Manager *m) {
 
         m->pending_reload_message_vl = sd_varlink_unref(m->pending_reload_message_vl);
         m->pending_reexecute_message_vl = sd_varlink_unref(m->pending_reexecute_message_vl);
-        m->stashed_varlink_job_clients = hashmap_free(m->stashed_varlink_job_clients);
 
         m->varlink_server = sd_varlink_server_unref(m->varlink_server);
         m->managed_oom_varlink = sd_varlink_close_unref(m->managed_oom_varlink);
@@ -701,19 +745,34 @@ int manager_varlink_claim_connection(Manager *m, const char *id, sd_varlink_serv
         assert(id);
         assert(ret);
 
-        /* Picks up a connection with a pending method call that was passed to us across reexecution. The
-         * callers handle failure gracefully, but we log about it here. */
+        /* Picks up a connection with a pending method call that was passed on across reexecution or
+         * reload. The callers handle failure gracefully, but we log about it here. */
 
         if (!m->varlink_server)
                 return log_warning_errno(SYNTHETIC_ERRNO(ESRCH), "Varlink server not set up, cannot claim connection '%s'.", id);
 
         r = sd_varlink_server_claim_connection(m->varlink_server, id, flags, ret);
         if (r == -ESRCH) /* Expected, the connection might have been closed before serialization */
-                return log_debug_errno(r, "Varlink connection '%s' not passed on across reexecution, ignoring.", id);
+                return log_debug_errno(r, "Varlink connection '%s' not passed on, ignoring.", id);
         if (r < 0)
                 return log_warning_errno(r, "Failed to claim varlink connection '%s', ignoring: %m", id);
 
         return 0;
+}
+
+void manager_varlink_close_connections(Manager *m) {
+        assert(m);
+
+        /* On reload the varlink servers stay around, but their connections are passed on via the
+         * serialization like on reexecution, and deserialized again. Hence close the original connections
+         * once they have been serialized, so that we don't end up with each connection twice. If the
+         * connections of a server couldn't be serialized, keep them, except for those with a pending
+         * method call, which nobody would pick up again. */
+
+        varlink_server_close_connections(m->varlink_server, /* only_pending= */ !m->varlink_connections_serialized);
+        varlink_server_close_connections(m->metrics_varlink_server, /* only_pending= */ !m->metrics_varlink_connections_serialized);
+
+        m->varlink_connections_serialized = m->metrics_varlink_connections_serialized = false;
 }
 
 void manager_varlink_disconnect_unclaimed(Manager *m) {
