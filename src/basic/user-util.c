@@ -23,6 +23,7 @@
 #include "mkdir.h"
 #include "parse-util.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
@@ -668,11 +669,17 @@ int get_shell(char **ret) {
 }
 
 int fully_set_uid_gid(uid_t uid, gid_t gid, const gid_t supplementary_gids[], size_t n_supplementary_gids) {
+        DeathSig deathsig;
         int r;
 
         assert(supplementary_gids || n_supplementary_gids == 0);
 
-        /* Sets all UIDs and all GIDs to the specified ones. Drops all auxiliary GIDs */
+        /* Sets all UIDs and all GIDs to the specified ones. Drops all auxiliary GIDs. Keeps the parent death
+         * signal, if one is set. */
+
+        r = deathsig_save(&deathsig);
+        if (r < 0)
+                return r;
 
         r = maybe_setgroups(n_supplementary_gids, supplementary_gids);
         if (r < 0)
@@ -686,7 +693,7 @@ int fully_set_uid_gid(uid_t uid, gid_t gid, const gid_t supplementary_gids[], si
                 if (setresuid(uid, uid, uid) < 0)
                         return -errno;
 
-        return 0;
+        return deathsig_restore(&deathsig);
 }
 
 int take_etc_passwd_lock(const char *root) {
