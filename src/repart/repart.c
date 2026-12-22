@@ -8196,7 +8196,7 @@ static int partition_populate_filesystem(Context *context, Partition *p, const c
 
         r = pidref_safe_fork(
                         "(sd-copy)",
-                        FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
+                        FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_WAIT|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
