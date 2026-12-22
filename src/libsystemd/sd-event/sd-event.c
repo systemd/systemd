@@ -1242,8 +1242,8 @@ static void source_disown(sd_event_source *s) {
                         if (!s->child.waited) {
                                 siginfo_t si = {};
 
-                                /* Reap the child if we can */
-                                if (waitid(P_PIDFD, s->child.pidfd, &si, WEXITED) >= 0)
+                                /* Reap the child if we can. ECHILD means it's not up to us to do that. */
+                                if (waitid(P_PIDFD, s->child.pidfd, &si, WEXITED) >= 0 || errno == ECHILD)
                                         s->child.waited = true;
                         }
 
@@ -1838,16 +1838,16 @@ _public_ int sd_event_add_child(
         return 0;
 }
 
-_public_ int sd_event_add_child_pidfd(
+int event_add_child_pidfd(
                 sd_event *e,
                 sd_event_source **ret,
                 int pidfd,
+                pid_t pid,
                 int options,
                 sd_event_child_handler_t callback,
                 void *userdata) {
 
         _cleanup_(source_freep) sd_event_source *s = NULL;
-        pid_t pid;
         int r;
 
         assert_return(e, -EINVAL);
@@ -1857,6 +1857,9 @@ _public_ int sd_event_add_child_pidfd(
         assert_return(options != 0, -EINVAL);
         assert_return(e->state != SD_EVENT_FINISHED, -ESTALE);
         assert_return(!event_origin_changed(e), -ECHILD);
+
+        /* If the PID is not specified we'll ask the kernel, but it can't tell anymore once the process is
+         * reaped. */
 
         if (!callback)
                 callback = child_exit_callback;
@@ -1869,9 +1872,11 @@ _public_ int sd_event_add_child_pidfd(
         if (r < 0)
                 return r;
 
-        r = pidfd_get_pid(pidfd, &pid);
-        if (r < 0)
-                return r;
+        if (pid <= 0) {
+                r = pidfd_get_pid(pidfd, &pid);
+                if (r < 0)
+                        return r;
+        }
 
         if (hashmap_contains(e->child_sources, PID_TO_PTR(pid)))
                 return -EBUSY;
@@ -1913,6 +1918,17 @@ _public_ int sd_event_add_child_pidfd(
                 *ret = s;
         TAKE_PTR(s);
         return 0;
+}
+
+_public_ int sd_event_add_child_pidfd(
+                sd_event *e,
+                sd_event_source **ret,
+                int pidfd,
+                int options,
+                sd_event_child_handler_t callback,
+                void *userdata) {
+
+        return event_add_child_pidfd(e, ret, pidfd, /* pid= */ 0, options, callback, userdata);
 }
 
 static int generic_exit_callback(sd_event_source *s, void *userdata) {
@@ -3873,6 +3889,34 @@ static int process_timer(
         return callback_invoked;
 }
 
+static int source_child_waitid(sd_event_source *s, int options) {
+        int r;
+
+        assert(s);
+        assert(s->type == SOURCE_CHILD);
+        assert(s->child.pidfd >= 0);
+
+        /* Returns > 0 if there was a state change, 0 if not. Returns -ENODATA if waitid() doesn't work for
+         * this child, and nobody reaped it yet. */
+
+        zero(s->child.siginfo);
+        if (waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo, WNOHANG | options) >= 0)
+                return s->child.siginfo.si_pid != 0;
+        if (errno != ECHILD || s->child.exited || !FLAGS_SET(options, WEXITED))
+                return -errno;
+
+        /* The kernel reaped the child on its own (see CLONE_AUTOREAP), or somebody else did. The pidfd keeps
+         * the exit status around. */
+        r = pidfd_get_exit_siginfo(s->child.pidfd, &s->child.siginfo);
+        if (r == -ENODATA)
+                return r;
+        if (r < 0)
+                return -ECHILD;
+
+        s->child.siginfo.si_pid = s->child.pid;
+        return 1;
+}
+
 static int process_child(sd_event *e, int64_t threshold, int64_t *ret_min_priority) {
         int64_t min_priority = threshold;
         bool something_new = false;
@@ -3921,12 +3965,12 @@ static int process_child(sd_event *e, int64_t threshold, int64_t *ret_min_priori
                          * it here */
                         continue;
 
-                zero(s->child.siginfo);
-                if (waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo,
-                           WNOHANG | (s->child.options & WEXITED ? WNOWAIT : 0) | (s->child.options & ~WNOWAIT)) < 0)
-                        return negative_errno();
-
-                if (s->child.siginfo.si_pid != 0) {
+                r = source_child_waitid(s, (s->child.options & WEXITED ? WNOWAIT : 0) | (s->child.options & ~WNOWAIT));
+                if (r == -ENODATA) /* There's no SIGCHLD for children that are reaped by the kernel */
+                        return -ECHILD;
+                if (r < 0)
+                        return r;
+                if (r > 0) {
                         bool zombie = SIGINFO_CODE_IS_DEAD(s->child.siginfo.si_code);
 
                         if (zombie)
@@ -3954,6 +3998,8 @@ static int process_child(sd_event *e, int64_t threshold, int64_t *ret_min_priori
 }
 
 static int process_pidfd(sd_event *e, sd_event_source *s, uint32_t revents) {
+        int r;
+
         assert(e);
         assert(s);
         assert(s->type == SOURCE_CHILD);
@@ -3968,16 +4014,22 @@ static int process_pidfd(sd_event *e, sd_event_source *s, uint32_t revents) {
         if (!EVENT_SOURCE_WATCH_PIDFD(s))
                 return 0;
 
-        /* Note that pidfd would also generate EPOLLHUP when the process gets reaped. But at this point we
-         * only permit EPOLLIN, under the assumption that upon EPOLLHUP the child source should already
-         * be set to pending, and we would have returned early above. */
+        /* Note that pidfd would also generate EPOLLHUP when the process gets reaped. If it is us who reap it
+         * then the child source should already be set to pending at that point, and we would have returned
+         * early above. */
 
-        zero(s->child.siginfo);
-        if (waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo, WNOHANG | WNOWAIT | s->child.options) < 0)
-                return -errno;
-
-        if (s->child.siginfo.si_pid == 0)
-                return 0;
+        r = source_child_waitid(s, WNOWAIT | s->child.options);
+        if (r == -ENODATA)
+                /* We are not the one who reaps the child, and that didn't happen yet. The exit status is
+                 * available once it did, i.e. on EPOLLHUP, which epoll always reports. */
+                return event_poll_ctl(
+                                e,
+                                EPOLL_CTL_MOD,
+                                s->child.pidfd,
+                                s->enabled == SD_EVENT_ONESHOT ? EPOLLONESHOT : 0,
+                                s);
+        if (r <= 0)
+                return r;
 
         if (SIGINFO_CODE_IS_DEAD(s->child.siginfo.si_code))
                 s->child.exited = true;

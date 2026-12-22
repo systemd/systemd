@@ -5,6 +5,15 @@
 #include <linux/pidfd.h>
 #include <signal.h>
 
+#include <assert.h>
+
+/* Not exposed yet. Defined at include/uapi/linux/pidfd.h, but only for the kernel itself. */
+#ifndef PIDFD_AUTOKILL
+#  define PIDFD_AUTOKILL O_TRUNC
+#else
+static_assert(PIDFD_AUTOKILL == O_TRUNC, "");
+#endif
+
 /* Defined since glibc-2.36.
  * Supported since kernel v5.3 (7615d9e1780e26e0178c93c55b73309a5dc093d7). */
 int pidfd_open_shim(pid_t pid, unsigned flags);

@@ -1,13 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <sched.h>
 #include <signal.h>
+#include <sys/pidfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include "errno-util.h"
+#include "fd-util.h"
 #include "format-util.h"
 #include "pidfd-util.h"
+#include "pidref.h"
 #include "process-util.h"
 #include "raw-clone.h"
 #include "tests.h"
@@ -141,6 +145,65 @@ TEST(pidfd_info_mask_is_supported) {
                 log_info("PIDFD_INFO_COREDUMP_CODE is supported.");
         else
                 log_info("PIDFD_INFO_COREDUMP_CODE is not supported. Maybe the kernel is older than v7.1.");
+}
+
+TEST(pidfd_get_exit_siginfo) {
+        int r;
+
+        FOREACH_ELEMENT(sig, ((const int[]) { 0, SIGTERM })) {
+                _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+                siginfo_t si = {}, exit_si;
+
+                r = ASSERT_OK(pidref_safe_fork("(exit-siginfo)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL, &pidref));
+                if (r == 0) {
+                        if (*sig != 0)
+                                (void) raise(*sig);
+                        _exit(42);
+                }
+
+                /* A zombie has no exit status yet as far as the pidfd is concerned */
+                ASSERT_OK_ERRNO(waitid(P_PIDFD, pidref.fd, &si, WEXITED|WNOWAIT));
+                r = pidfd_get_exit_siginfo(pidref.fd, &exit_si);
+                if (ERRNO_IS_NEG_NOT_SUPPORTED(r))
+                        return (void) log_tests_skipped_errno(r, "PIDFD_INFO_EXIT not supported");
+                ASSERT_ERROR(r, ENODATA);
+
+                ASSERT_OK(pidref_wait_for_terminate(&pidref, &si));
+                ASSERT_OK(pidfd_get_exit_siginfo(pidref.fd, &exit_si));
+                ASSERT_EQ(exit_si.si_signo, SIGCHLD);
+                ASSERT_EQ(exit_si.si_code, *sig != 0 ? CLD_KILLED : CLD_EXITED);
+                ASSERT_EQ(exit_si.si_code, si.si_code);
+                ASSERT_EQ(exit_si.si_status, *sig != 0 ? *sig : 42);
+                ASSERT_EQ(exit_si.si_status, si.si_status);
+        }
+}
+
+TEST(pidfd_is_autokill) {
+        _cleanup_close_ int pidfd = -EBADF, plain_pidfd = -EBADF, copy = -EBADF;
+        int fd = -EBADF;
+        pid_t pid;
+
+        ASSERT_OK_ERRNO(plain_pidfd = pidfd_open(getpid_cached(), /* flags= */ 0));
+        ASSERT_OK_ZERO(pidfd_is_autokill(plain_pidfd));
+        plain_pidfd = safe_close(plain_pidfd);
+
+        pid = raw_clone3(&(const struct clone_args) {
+                .flags = CLONE_PIDFD|CLONE_PIDFD_AUTOKILL|CLONE_AUTOREAP|CLONE_NNP,
+                .pidfd = (uintptr_t) &fd,
+        });
+        if (pid < 0)
+                return (void) log_tests_skipped_errno(errno, "CLONE_PIDFD_AUTOKILL not supported");
+        if (pid == 0)
+                freeze();
+        pidfd = fd;
+
+        ASSERT_OK_POSITIVE(pidfd_is_autokill(pidfd));
+
+        /* Copies share the flag, other pidfds for the same process don't have it */
+        ASSERT_OK_ERRNO(copy = fcntl(pidfd, F_DUPFD_CLOEXEC, 3));
+        ASSERT_OK_POSITIVE(pidfd_is_autokill(copy));
+        ASSERT_OK_ERRNO(plain_pidfd = pidfd_open(pid, /* flags= */ 0));
+        ASSERT_OK_ZERO(pidfd_is_autokill(plain_pidfd));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

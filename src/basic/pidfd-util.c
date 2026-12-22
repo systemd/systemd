@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <linux/magic.h>
+#include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <threads.h>
 #include <unistd.h>
 
@@ -267,6 +270,54 @@ int pidfd_get_cgroupid(int fd, uint64_t *ret) {
 
         if (ret)
                 *ret = info.cgroupid;
+        return 0;
+}
+
+int pidfd_is_autokill(int fd) {
+        int flags;
+
+        assert(fd >= 0);
+
+        /* Checks if closing the last reference to this pidfd kills the process, see CLONE_PIDFD_AUTOKILL.
+         * Note that this is a property of the open file description, i.e. another pidfd for the same process
+         * doesn't have it. */
+
+        flags = fcntl(fd, F_GETFL);
+        if (flags < 0)
+                return -errno;
+
+        return FLAGS_SET(flags, PIDFD_AUTOKILL);
+}
+
+int pidfd_get_exit_siginfo(int fd, siginfo_t *ret) {
+        struct pidfd_info info = { .mask = PIDFD_INFO_EXIT };
+        int r;
+
+        assert(fd >= 0);
+
+        /* Like waitid(), but works for any process that was reaped already, i.e. it doesn't have to be a
+         * child of ours. Returns -ENODATA if the process was not reaped yet, and -EOPNOTSUPP if the kernel
+         * can't tell. Note that si_pid and si_uid are not known anymore at that point. */
+
+        r = pidfd_get_info(fd, &info);
+        if (r < 0)
+                return r;
+        if (!FLAGS_SET(info.mask, PIDFD_INFO_EXIT)) {
+                r = pidfd_info_mask_is_supported(PIDFD_INFO_EXIT);
+                if (r < 0)
+                        return r;
+
+                return r > 0 ? -ENODATA : -EOPNOTSUPP;
+        }
+
+        if (ret)
+                *ret = (siginfo_t) {
+                        .si_signo = SIGCHLD,
+                        .si_code = WIFEXITED(info.exit_code) ? CLD_EXITED :
+                                   WCOREDUMP(info.exit_code) ? CLD_DUMPED : CLD_KILLED,
+                        .si_status = WIFEXITED(info.exit_code) ? WEXITSTATUS(info.exit_code) : WTERMSIG(info.exit_code),
+                };
+
         return 0;
 }
 

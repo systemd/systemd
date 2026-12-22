@@ -43,6 +43,12 @@ static pid_t raw_clone_done(pid_t pid) {
  *          threaded. This means: the parent must either never use threads, or the child cannot use memory
  *          allocation itself. This is a major pitfall, hence be careful! 💣
  *
+ * The pthread_atfork() handlers of other libraries don't run. GnuTLS for example returns the same random
+ * numbers in both processes afterwards.
+ *
+ * The TID cached by the libc remains the parent's in the child, too. With glibc this only affects calls such
+ * as pthread_setaffinity_np(pthread_self(), …), but with musl raise() and abort() signal the parent.
+ *
  * Returns: 0 in the child process and the child process id in the parent.
  */
 pid_t raw_clone(unsigned long flags) {
@@ -89,4 +95,17 @@ pid_t raw_clone(unsigned long flags) {
 #endif
 
         return raw_clone_done(ret);
+}
+
+/* Like raw_clone(), but uses clone3(), which has room for more flags. The same limitations apply. */
+pid_t raw_clone3(const struct clone_args *args) {
+        assert(args);
+        assert((args->flags & (CLONE_VM|CLONE_PARENT_SETTID|CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID|CLONE_SETTLS)) == 0);
+
+#ifdef __NR_clone3
+        return raw_clone_done(syscall(__NR_clone3, args, sizeof(*args)));
+#else
+        errno = ENOSYS;
+        return -1;
+#endif
 }

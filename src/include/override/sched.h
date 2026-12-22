@@ -26,6 +26,27 @@ static_assert(CLONE_NEWTIME == 0x00000080, "");
 static_assert(UNSHARE_EMPTY_MNTNS == 0x00100000, "");
 #endif
 
+/* 12ae2c81b21cfaa193db2faf035d495807edc3a7 (7.1). */
+#ifndef CLONE_AUTOREAP
+#  define CLONE_AUTOREAP (1ULL << 34)
+#else
+static_assert(CLONE_AUTOREAP == (1ULL << 34), "");
+#endif
+
+/* 24baca56fafc33d4fb77cd9858a48c734183cb22 (7.1). */
+#ifndef CLONE_NNP
+#  define CLONE_NNP (1ULL << 35)
+#else
+static_assert(CLONE_NNP == (1ULL << 35), "");
+#endif
+
+/* c8134b5f13ae959de2b3c8cc278e2602b0857345 (7.1). */
+#ifndef CLONE_PIDFD_AUTOKILL
+#  define CLONE_PIDFD_AUTOKILL (1ULL << 36)
+#else
+static_assert(CLONE_PIDFD_AUTOKILL == (1ULL << 36), "");
+#endif
+
 /* Not exposed yet. Defined at include/linux/sched.h */
 #ifndef PF_DUMPCORE
 #  define PF_DUMPCORE 0x00000200
