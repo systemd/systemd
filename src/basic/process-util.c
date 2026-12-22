@@ -2017,19 +2017,20 @@ int namespace_fork_full(
                 PidRef *ret) {
 
         _cleanup_(pidref_done_sigkill_wait) PidRef pidref_outer = PIDREF_NULL;
-        _cleanup_close_pair_ int errno_pipe_fd[2] = EBADF_PAIR;
+        _cleanup_close_pair_ int errno_pipe_fd[2] = EBADF_PAIR, pidref_transport_fds[2] = EBADF_PAIR;
         int r, prio = FLAGS_SET(flags, FORK_LOG) ? LOG_ERR : LOG_DEBUG;
 
         /* This is much like safe_fork(), but forks twice, and joins the specified namespaces in the middle
          * process. This ensures that we are fully a member of the destination namespace, with pidns an all, so that
          * /proc/self/fd works correctly.
          *
-         * TODO: once we can rely on PIDFD_INFO_EXIT, do not keep the middle process around and instead
-         * return the pidfd of the inner process for direct tracking. */
+         * With FORK_AUTOKILL the middle process hands the pidfd of the inner process to us, and goes away.
+         * If that's not possible it stays around, and is what we return. */
 
-        /* Insist on PDEATHSIG being enabled, as the pid returned is the one of the middle man, and otherwise
-         * killing of it won't be propagated to the inner child. */
-        assert((flags & (FORK_DEATHSIG_SIGKILL|FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT)) != 0);
+        /* Insist on PDEATHSIG or FORK_AUTOKILL being enabled, as the pid returned might be the one of the
+         * middle man, and otherwise killing of it won't be propagated to the inner child. */
+        assert((flags & (FORK_DEATHSIG_SIGKILL|FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_AUTOKILL)) != 0);
+        assert(!FLAGS_SET(flags, FORK_AUTOKILL) || ret || FLAGS_SET(flags, FORK_WAIT));
         assert((flags & (FORK_DETACH|FORK_FREEZE)) == 0);
         assert(!FLAGS_SET(flags, FORK_ALLOW_DLOPEN)); /* never allow loading shared library from another ns */
 
@@ -2038,10 +2039,19 @@ int namespace_fork_full(
         if (pipe2(errno_pipe_fd, O_CLOEXEC) < 0)
                 return log_full_errno(prio, errno, "Failed to create pipe: %m");
 
+        if (FLAGS_SET(flags, FORK_AUTOKILL) && !FLAGS_SET(flags, FORK_WAIT)) {
+                r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, pidref_transport_fds);
+                if (r < 0)
+                        return log_full_errno(prio, r, "Failed to allocate pidref socket: %m");
+        }
+
+        ForkFlags outer_flags = flags & ~(FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_REOPEN_LOG|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|FORK_NEW_NETNS|FORK_NEW_PIDNS|FORK_CLOSE_ALL_FDS|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_RLIMIT_NOFILE_SAFE);
+        SET_FLAG(outer_flags, FORK_DEATHSIG_SIGKILL, !FLAGS_SET(flags, FORK_AUTOKILL));
+
         r = pidref_safe_fork_full(
                         outer_name,
                         /* stdio_fds= */ NULL, /* except_fds= */ NULL, /* n_except_fds= */ 0,
-                        (flags|FORK_DEATHSIG_SIGKILL) & ~(FORK_DEATHSIG_SIGTERM|FORK_DEATHSIG_SIGINT|FORK_REOPEN_LOG|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|FORK_NEW_NETNS|FORK_NEW_PIDNS|FORK_CLOSE_ALL_FDS|FORK_PACK_FDS|FORK_CLOEXEC_OFF|FORK_RLIMIT_NOFILE_SAFE),
+                        outer_flags,
                         &pidref_outer);
         if (r == -EPROTO && FLAGS_SET(flags, FORK_WAIT)) {
                 errno_pipe_fd[1] = safe_close(errno_pipe_fd[1]);
@@ -2058,6 +2068,7 @@ int namespace_fork_full(
                 /* Child */
 
                 errno_pipe_fd[0] = safe_close(errno_pipe_fd[0]);
+                pidref_transport_fds[0] = safe_close(pidref_transport_fds[0]);
 
                 r = namespace_enter_full(pidns_fd, mntns_fd, netns_fd, userns_fd, root_fd, namespace_flags);
                 if (r < 0) {
@@ -2079,15 +2090,32 @@ int namespace_fork_full(
 
                         if (!FLAGS_SET(flags, FORK_CLOSE_ALL_FDS)) {
                                 errno_pipe_fd[1] = safe_close(errno_pipe_fd[1]);
+                                pidref_transport_fds[1] = safe_close(pidref_transport_fds[1]);
                                 pidref_done(&pidref_outer);
                         } else {
                                 errno_pipe_fd[1] = -EBADF;
+                                pidref_transport_fds[1] = -EBADF;
                                 pidref_outer = PIDREF_NULL;
                         }
 
                         if (ret)
                                 *ret = TAKE_PIDREF(pidref_inner);
                         return 0;
+                }
+
+                if (pidref_transport_fds[1] >= 0 && pidref_is_autokill(&pidref_inner)) {
+                        ssize_t n = send_one_fd_iov(
+                                        pidref_transport_fds[1],
+                                        pidref_inner.fd,
+                                        &IOVEC_MAKE(&pidref_inner.pid, sizeof(pidref_inner.pid)),
+                                        /* iovlen= */ 1,
+                                        /* flags= */ 0);
+                        if (n < 0) {
+                                log_full_errno(prio, n, "Failed to send child pidref: %m");
+                                report_errno_and_exit(errno_pipe_fd[1], n);
+                        }
+
+                        _exit(EXIT_SUCCESS);
                 }
 
                 log_forget_fds();
@@ -2110,6 +2138,25 @@ int namespace_fork_full(
         r = read_errno(errno_pipe_fd[0]);
         if (r < 0)
                 return r; /* the child logs about failures on its own, no need to duplicate here */
+
+        if (pidref_transport_fds[0] >= 0) {
+                PidRef pidref_inner = PIDREF_NULL;
+
+                /* If the middle process sent us something, then it did so before it closed the pipe */
+                ssize_t n = receive_one_fd_iov(
+                                pidref_transport_fds[0],
+                                &IOVEC_MAKE(&pidref_inner.pid, sizeof(pidref_inner.pid)),
+                                /* iovlen= */ 1,
+                                MSG_DONTWAIT,
+                                &pidref_inner.fd);
+                if (n < 0 && n != -EAGAIN)
+                        return log_full_errno(prio, n, "Failed to receive child pidref: %m");
+                if (n >= 0) {
+                        /* The middle process did its job, and is reaped by the cleanup handler */
+                        *ret = pidref_inner;
+                        return 1;
+                }
+        }
 
         if (ret)
                 *ret = TAKE_PIDREF(pidref_outer);
