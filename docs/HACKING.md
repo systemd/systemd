@@ -39,6 +39,15 @@ chance that your distribution's packaged version of mkosi will be too old.
 Install `jq` on the host as well. The packaging sync script runs before the
 mkosi tools tree is available.
 
+mkosi builds systemd with the packaging of the image's distribution. It checks
+out the packaging in `pkg/` at the commit that `tine/tine.lock.json` pins. A
+workflow moves the packaging pins every Sunday. To move a pin yourself, run
+`tine/bin/tine bump --tool <name>` with the name of the entry in
+`tine/tine.lock.json`, for example `fedora`. When the `fedora` pin moves,
+`tine/bin/tine bump` also sets `fmf_ref` in `.packit.yml` to the new commit,
+so that Packit runs the tests of the same commit. Commit `.packit.yml` together
+with `tine/tine.lock.json`.
+
 Make sure to read the "Unprivileged User Namespaces" section in the mkosi documentation
 (run `mkosi documentation` to view the mkosi docs) and apply any necessary instructions
 to make sure unprivileged user namespaces work on your system.

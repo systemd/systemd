@@ -36,7 +36,7 @@ rpm.package(
     package = "systemd",
     buildroot = "catalog//:fedora.rawhide.buildroot",
     source_tree = ":source",
-    in_place_packaging = "tools/packaging.json",
+    in_place_packaging = "tine/tine.lock.json",
     in_place_packaging_distro = "fedora",
     in_place_rpmbuild_options = [
         "--with=upstream",
@@ -297,7 +297,9 @@ tests.vm_smoke(
     name = "vm-smoke",
     vm = ":vm",
     checks = [
-        "systemctl --version | grep -F 263~devel",
+        # :systemd.rpm has the release "1" from its release attribute and the ".aos" dist tag that tine adds.
+        # Fedora's systemd package has a ".fcNN" dist tag, so the check fails when the image installs it.
+        "rpm -q --qf '%{RELEASE}' systemd | grep -Fx 1.aos",
         "userdbctl user testuser",
         "test -x /usr/share/TEST-13-NSPAWN-container-template/usr/bin/bash",
         "test -f /usr/share/minimal_0.roothash.p7s",

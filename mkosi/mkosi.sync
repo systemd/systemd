@@ -13,8 +13,8 @@ if [[ -z "${PKG_SUBDIR:-}" ]]; then
     exit 0
 fi
 
-read -r GIT_URL GIT_BRANCH GIT_COMMIT < <(
-    jq -r --arg distro "$PKG_SUBDIR" '.[$distro] // empty | [.repository, .ref, .commit] | @tsv' tools/packaging.json
+read -r GIT_URL GIT_BRANCH GIT_COMMIT GIT_SUBDIR < <(
+    jq -r --arg distro "$PKG_SUBDIR" '.[$distro] // empty | [.repository, (.ref | ltrimstr("refs/heads/")), .commit, .path // ""] | @tsv' tine/tine.lock.json
 )
 
 if [[ -d "pkg/$PKG_SUBDIR/.git" ]]; then
