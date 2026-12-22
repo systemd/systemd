@@ -472,6 +472,21 @@ if install_tests
                 install_data(integration_test_unit, install_dir : testdata_dir / 'units')
         endforeach
 
+        if conf.get('BPF_FRAMEWORK') == 1
+                # The bpf-backed binfmt_misc handler that TEST-87-AUX-UTILS-VM.binfmt.sh registers.
+                sdtest_bpf_o_unstripped = custom_target(
+                        input : 'test-binfmt/sdtest.bpf.c',
+                        output : 'sdtest.bpf.unstripped.o',
+                        command : bpf_o_unstripped_cmd)
+
+                custom_target(
+                        input : sdtest_bpf_o_unstripped,
+                        output : 'sdtest.bpf.o',
+                        command : bpf_o_cmd,
+                        install : true,
+                        install_dir : testdata_dir / 'test-binfmt')
+        endif
+
         testdata_subdirs = [
                 'auxv',
                 'journal-data',
