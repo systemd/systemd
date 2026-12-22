@@ -58,6 +58,7 @@
 #include "socket.h"
 #include "special.h"
 #include "stat-util.h"
+#include "stop-motivation.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -2206,7 +2207,7 @@ static int service_spawn_internal(
         if (r < 0)
                 return r;
 
-        our_env = new0(char*, 16);
+        our_env = new0(char*, 17);
         if (!our_env)
                 return -ENOMEM;
 
@@ -2295,6 +2296,11 @@ static int service_spawn_internal(
         if (FLAGS_SET(exec_params.flags, EXEC_SETENV_RESULT)) {
                 env_source = s;
                 monitor_prefix = "";
+
+                StopMotivation motivation = unit_stop_motivation(UNIT(s));
+                if (motivation >= 0 &&
+                    asprintf(our_env + n_env++, "STOP_MOTIVATION=%s", stop_motivation_to_string(motivation)) < 0)
+                        return -ENOMEM;
         } else if (FLAGS_SET(exec_params.flags, EXEC_SETENV_MONITOR_RESULT)) {
                 env_source = service_get_triggering_service(s);
                 monitor_prefix = "MONITOR_";
@@ -2444,19 +2450,30 @@ static int cgroup_good(Service *s) {
         return r == 0;
 }
 
-static bool service_shall_restart(Service *s, const char **reason) {
+static bool service_shall_restart(Service *s, const char **ret_reason) {
         assert(s);
-        assert(reason);
+
+        /* Note: ret_reason is optional, and always initialized, regardless if we return true or false. */
+
+        /* If there's a stop job queued, we shouldn't act on Restart=, in order to not undo what has already
+         * been enqueued. Note that the job might be waiting still, i.e. forbid_restart might not be set yet. */
+        if (unit_stop_pending(UNIT(s))) {
+                if (ret_reason)
+                        *ret_reason = "stop job queued";
+                return false;
+        }
 
         /* Don't restart after manual stops */
         if (s->forbid_restart) {
-                *reason = "manual stop";
+                if (ret_reason)
+                        *ret_reason = "manual stop";
                 return false;
         }
 
         /* Never restart if this is configured as special exception */
         if (exit_status_set_test(&s->restart_prevent_status, s->main_exec_status.code, s->main_exec_status.status)) {
-                *reason = "prevented by exit status";
+                if (ret_reason)
+                        *ret_reason = "prevented by exit status";
                 return false;
         }
 
@@ -2465,15 +2482,19 @@ static bool service_shall_restart(Service *s, const char **reason) {
                 /* Don't allow Type=oneshot services to restart on success. Note that Restart=always/on-success
                  * is already rejected in service_verify. */
                 if (s->type == SERVICE_ONESHOT && s->result == SERVICE_SUCCESS) {
-                        *reason = "service type and exit status";
+                        if (ret_reason)
+                                *ret_reason = "service type and exit status";
                         return false;
                 }
 
-                *reason = "forced by exit status";
+                if (ret_reason)
+                        *ret_reason = "forced by exit status";
                 return true;
         }
 
-        *reason = "restart setting";
+        if (ret_reason)
+                *ret_reason = "restart setting";
+
         switch (s->restart) {
 
         case SERVICE_RESTART_NO:
@@ -2502,6 +2523,14 @@ static bool service_shall_restart(Service *s, const char **reason) {
         }
 }
 
+static bool service_shall_auto_restart(Unit *u) {
+        Service *s = ASSERT_PTR(SERVICE(u));
+
+        /* Note that this is a prediction only: the result and exit status might still change until we reach
+         * service_enter_dead(), and the start limit might prohibit the restart later. */
+        return service_shall_restart(s, /* ret_reason= */ NULL);
+}
+
 static bool service_will_restart(Unit *u) {
         Service *s = SERVICE(u);
 
@@ -2524,11 +2553,6 @@ static void service_enter_dead(Service *s, ServiceResult f, bool allow_restart) 
         int r;
 
         assert(s);
-
-        /* If there's a stop job queued before we enter the DEAD state, we shouldn't act on Restart=, in order to not
-         * undo what has already been enqueued. */
-        if (unit_stop_pending(UNIT(s)))
-                allow_restart = false;
 
         if (s->result == SERVICE_SUCCESS || f == SERVICE_FAILURE_START_LIMIT_HIT)
                 s->result = f;
@@ -6808,6 +6832,7 @@ const UnitVTable service_vtable = {
         .sub_state_to_string = service_sub_state_to_string,
 
         .will_restart = service_will_restart,
+        .shall_auto_restart = service_shall_auto_restart,
 
         .may_gc = service_may_gc,
 

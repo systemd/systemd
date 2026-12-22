@@ -227,6 +227,7 @@ simple_tests += files(
         'test-stat-util.c',
         'test-static-destruct.c',
         'test-stdio.c',
+        'test-stop-motivation.c',
         'test-strbuf.c',
         'test-string-util.c',
         'test-strip-tab-ansi.c',
