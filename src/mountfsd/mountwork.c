@@ -1210,13 +1210,25 @@ static int vl_method_mount_directory(
                 return mount_fd;
 
         /* MOUNT_ATTR_IDMAP has possibly been cleared. Let's verify that the underlying data matches our expectations. */
-        struct stat unmapped_st;
+        struct stat st, unmapped_st, st_after;
+        if (fstat(directory_fd, &st) < 0)
+                return log_debug_errno(errno, "Failed to stat directory fd: %m");
         if (fstat(mount_fd, &unmapped_st) < 0)
                 return log_debug_errno(errno, "Failed to stat unmapped inode: %m");
+        if (fstat(directory_fd, &st_after) < 0)
+                return log_debug_errno(errno, "Failed to stat directory fd: %m");
 
         r = stat_verify_directory(&unmapped_st);
         if (r < 0)
                 return r;
+
+        /* Make sure the directory's owner and group didn't change between looking at them with and without
+         * the ID mapping. This ensures an admin running `chown` can't race with this check and thereby give
+         * the unprivileged user additional permissions. */
+        if (st.st_uid != current_owner_uid ||
+            st_after.st_uid != st.st_uid ||
+            st_after.st_gid != st.st_gid)
+                return log_debug_errno(SYNTHETIC_ERRNO(EPERM), "Ownership of directory changed while mounting it, refusing.");
 
         /* For now, let's simply refuse things if dropping the idmapping changed anything. For now that
          * should be good enough, because the primary usecase for this (homed) will mount the foreign UID
