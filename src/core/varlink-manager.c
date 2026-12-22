@@ -283,7 +283,11 @@ int vl_method_reload_manager(sd_varlink *link, sd_json_variant *parameters, sd_v
         }
 
         /* Instead of sending the reply back right away, we just remember that we need to and then send it
-         * after the reload is finished. That way the caller knows when the reload finished. */
+         * after the reload is finished. That way the caller knows when the reload finished. The connection
+         * is passed on via the serialization, like all others. */
+        r = sd_varlink_set_serialize_pending(link, true);
+        if (r < 0)
+                return r;
 
         manager->pending_reload_message_vl = sd_varlink_ref(link);
 

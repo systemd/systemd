@@ -1890,7 +1890,14 @@ static void manager_coldplug(Manager *m) {
                         log_warning_errno(r, "We couldn't coldplug %s, proceeding anyway: %m", u->id);
         }
 
-        varlink_job_flush_stashed_clients(m);
+        /* Everything that references varlink connections with pending method calls has been deserialized
+         * and coldplugged now (jobs pick up their connections in job_coldplug()). Disconnect whatever is
+         * left, so that the clients don't wait for replies that never come. */
+        manager_varlink_disconnect_unclaimed(m);
+
+        /* Units loaded before the subscription of systemd-oomd was picked up again didn't send their
+         * updates, hence send everything again */
+        manager_varlink_resend_managed_oom(m);
 }
 
 static void manager_catchup(Manager *m) {
@@ -3986,6 +3993,9 @@ int manager_reload(Manager *m) {
         /* 💀 This is the point of no return, from here on there is no way back. 💀 */
         reloading = NULL;
 
+        /* The varlink connections are passed on via the serialization, and picked up again below */
+        varlink_unit_detach_all_clients(m);
+
         /* Bump before sending the Reloading signal, so any client that reads
          * ReloadCount in response to that signal observes the new value. */
         m->reload_count = saturate_add(m->reload_count, 1, UINT64_MAX);
@@ -3997,6 +4007,10 @@ int manager_reload(Manager *m) {
          * it. */
 
         manager_clear_jobs_and_units(m);
+
+        /* Only now, so that the disconnect callback doesn't have to look through all jobs and units */
+        manager_varlink_close_connections(m);
+
         lookup_paths_flush_generator(&m->lookup_paths);
         exec_shared_runtime_vacuum(m);
         dynamic_user_vacuum(m, /* close_user= */ false);

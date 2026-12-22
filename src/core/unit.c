@@ -857,7 +857,7 @@ Unit* unit_free(Unit *u) {
                 job_free(j);
         }
 
-        /* Only after the jobs are gone, as across a reload they stash whether this subscription is theirs */
+        /* Only after the jobs are gone, as they check whether this subscription is theirs */
         u->varlink_unit_change = sd_varlink_unref(u->varlink_unit_change);
 
         /* A unit is being dropped from the tree, make sure our family is realized properly. Do this after we
