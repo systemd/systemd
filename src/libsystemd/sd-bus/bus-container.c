@@ -75,7 +75,7 @@ static int bus_container_connect_namespace(sd_bus *b, int pidnsfd, int mntnsfd, 
         if (pipe2(errno_pipe_fd, O_CLOEXEC) < 0)
                 return log_debug_errno(errno, "Failed to create pipe: %m");
 
-        r = namespace_fork("(sd-buscntrns)", "(sd-buscntr)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_WAIT,
+        r = namespace_fork("(sd-buscntrns)", "(sd-buscntr)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_WAIT,
                            pidnsfd, mntnsfd, /* netns_fd= */ -EBADF, usernsfd, rootfd, /* ret= */ NULL);
         if (r == -EPROTO) {
                 errno_pipe_fd[1] = safe_close(errno_pipe_fd[1]);
