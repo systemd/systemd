@@ -22,4 +22,6 @@ After=swap.target
 What=tmpfs
 Where=/tmp
 Type=tmpfs
+# Keep the mount flags in sync with TMP_MOUNT_FLAGS in src/basic/mountpoint-util.h, which is used wherever we
+# mount something to /tmp/ or /var/tmp/ ourselves.
 Options=mode=1777,strictatime,nosuid,nodev,size=50%%,nr_inodes=1m,x-systemd.graceful-option=usrquota
