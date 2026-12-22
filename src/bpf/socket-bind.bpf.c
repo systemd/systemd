@@ -34,6 +34,13 @@ enum socket_bind_action {
 struct socket_bind_map_t sd_bind_allow SEC(".maps");
 struct socket_bind_map_t sd_bind_deny SEC(".maps");
 
+/* A failed map lookup stops the loop at runtime, but the verifier still explores up to
+ * SOCKET_BIND_MAX_RULES iterations, even for the support probe with just one entry per map.
+ * Userspace sets these read-only limits to the respective map sizes before loading the program
+ * so the verifier can bound each loop independently. */
+const volatile __u32 allow_limit = SOCKET_BIND_MAX_RULES;
+const volatile __u32 deny_limit = SOCKET_BIND_MAX_RULES;
+
 static __always_inline bool match_af(
                 __u8 address_family, const struct socket_bind_rule *r) {
         return r->address_family == AF_UNSPEC || address_family == r->address_family;
@@ -68,8 +75,12 @@ static __always_inline bool match_rules(
                 struct socket_bind_map_t *rules) {
         volatile __u32 user_port = ctx->user_port;
         __u16 port = (__u16)bpf_ntohs(user_port);
+        __u32 limit = rules == &sd_bind_allow ? allow_limit : deny_limit;
 
-        for (__u32 i = 0; i < SOCKET_BIND_MAX_RULES; ++i) {
+        if (limit > SOCKET_BIND_MAX_RULES)
+                limit = SOCKET_BIND_MAX_RULES;
+
+        for (__u32 i = 0; i < limit; ++i) {
                 const __u32 key = i;
                 const struct socket_bind_rule *rule = bpf_map_lookup_elem(rules, &key);
 
