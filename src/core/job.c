@@ -25,7 +25,6 @@
 #include "string-util.h"
 #include "strv.h"
 #include "unit.h"
-#include "varlink.h"
 #include "varlink-serialize.h"
 #include "varlink-unit.h"
 #include "virt.h"
@@ -130,6 +129,7 @@ Job* job_free(Job *j) {
         sd_bus_track_unref(j->bus_track);
         sd_varlink_unref(j->varlink);
         strv_free(j->deserialized_clients);
+        varlink_job_cancel_deserialized_client(j);
 
         activation_details_unref(j->activation_details);
 
@@ -177,13 +177,13 @@ void job_uninstall(Job *j) {
 
         /* Detach from next 'bigger' objects */
 
-        /* daemon-reload should be transparent to job observers */
-        if (MANAGER_IS_RELOADING(j->manager))
-                varlink_job_stash_client(j);
-        else {
+        /* daemon-reload should be transparent to job observers. On the bus that means suppressing the
+         * signal. The varlink clients have been detached already after serialization, since their
+         * connections are passed on, see varlink_unit_detach_all_clients(). Hence there's only something
+         * to send for jobs that go away during coldplug, whose clients get the final reply. */
+        if (!MANAGER_IS_RELOADING(j->manager))
                 bus_job_send_removed_signal(j);
-                varlink_job_send_removed_signal(j);
-        }
+        varlink_job_send_removed_signal(j);
 
         *pj = NULL;
 
@@ -1266,9 +1266,8 @@ int job_serialize(Job *j, FILE *f) {
         STRV_FOREACH(i, j->deserialized_clients)
                 (void) serialize_item(f, "subscribed", *i);
 
-        /* On reexecution the varlink server passes the connection along, hence just remember which one is
-         * ours. On reload the connection stays around anyway, see varlink_job_stash_client(). */
-        if (j->varlink && j->manager->objective != MANAGER_RELOAD) {
+        /* The varlink server passes the connection along, hence just remember which one is ours */
+        if (j->varlink) {
                 (void) varlink_serialize_connection_id(j->varlink, "job-varlink-connection", f);
                 (void) serialize_bool(f, "job-varlink-notify-job-changes", j->varlink_notify_job_changes);
                 (void) serialize_bool(f, "job-varlink-notify-unit-changes", j->unit->varlink_unit_change == j->varlink);
@@ -1282,8 +1281,6 @@ int job_serialize(Job *j, FILE *f) {
 }
 
 int job_deserialize(Job *j, FILE *f) {
-        _cleanup_free_ char *varlink_id = NULL;
-        bool varlink_notify_job_changes = false, varlink_notify_unit_changes = false;
         int r;
 
         assert(j);
@@ -1371,7 +1368,7 @@ int job_deserialize(Job *j, FILE *f) {
                                 return log_oom();
 
                 } else if (streq(l, "job-varlink-connection")) {
-                        if (free_and_strdup(&varlink_id, v) < 0)
+                        if (free_and_strdup(&j->deserialized_varlink_connection, v) < 0)
                                 return log_oom();
 
                 } else if (streq(l, "job-varlink-notify-job-changes")) {
@@ -1379,14 +1376,14 @@ int job_deserialize(Job *j, FILE *f) {
                         if (r < 0)
                                 log_debug("Failed to parse job varlink_notify_job_changes flag: %s", v);
                         else
-                                varlink_notify_job_changes = r;
+                                j->deserialized_varlink_notify_job_changes = r;
 
                 } else if (streq(l, "job-varlink-notify-unit-changes")) {
                         r = parse_boolean(v);
                         if (r < 0)
                                 log_debug("Failed to parse job varlink_notify_unit_changes flag: %s", v);
                         else
-                                varlink_notify_unit_changes = r;
+                                j->deserialized_varlink_notify_unit_changes = r;
 
                 } else if (startswith(l, "activation-details")) {
                         if (activation_details_deserialize(l, v, &j->activation_details) < 0)
@@ -1394,25 +1391,6 @@ int job_deserialize(Job *j, FILE *f) {
 
                 } else
                         log_debug("Unknown job serialization key: %s", l);
-        }
-
-        if (varlink_id) {
-                sd_varlink *link;
-
-                /* Stash the connection the same way as on reload, job_coldplug() picks it up again, and if
-                 * the job doesn't survive the client gets an error reply. */
-                if (manager_varlink_claim_connection(j->manager, varlink_id, /* flags= */ 0, &link) >= 0) {
-                        r = varlink_job_stash_client_full(
-                                        j->manager,
-                                        j->id,
-                                        link,
-                                        varlink_notify_job_changes,
-                                        varlink_notify_unit_changes);
-                        if (r < 0) {
-                                log_unit_warning_errno(j->unit, r, "Failed to stash varlink client of job %" PRIu32 ", sending error reply: %m", j->id);
-                                varlink_error_or_close(link, r);
-                        }
-                }
         }
 
         return 0;
@@ -1427,7 +1405,7 @@ int job_coldplug(Job *j) {
         /* After deserialization is complete and the bus connection
          * set up again, let's start watching our subscribers again */
         (void) bus_job_coldplug_bus_track(j);
-        varlink_job_unstash_client(j);
+        varlink_job_coldplug(j);
 
         if (j->state == JOB_WAITING)
                 job_add_to_run_queue(j);

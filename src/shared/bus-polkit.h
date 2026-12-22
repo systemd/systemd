@@ -47,4 +47,10 @@ extern const sd_json_dispatch_field dispatch_table_polkit_only[];
         SD_VARLINK_FIELD_COMMENT("Controls whether interactive authentication (via polkit) shall be allowed. If unspecified defaults to false."), \
         SD_VARLINK_DEFINE_INPUT(allowInteractiveAuthentication, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE)
 
+/* Serialization of the varlink method calls that wait for a polkit reply, for use together with
+ * sd_varlink_server_serialize(). After deserialization the method calls are dispatched again. */
+int varlink_polkit_registry_serialize(Hashmap *registry, const char *key, FILE *f);
+int varlink_polkit_dispatch_again(sd_varlink *link);
+void varlink_polkit_registry_forget(Hashmap *registry, sd_varlink *link);
+
 bool varlink_has_polkit_action(sd_varlink *link, const char *action, const char **details, Hashmap **registry, bool *ret_admin);

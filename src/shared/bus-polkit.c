@@ -4,6 +4,7 @@
 
 #include "sd-bus.h"
 #include "sd-event.h"
+#include "sd-id128.h"
 
 #include "bus-message.h"
 #include "bus-polkit.h"
@@ -15,6 +16,7 @@
 #include "pidref.h"
 #include "string-util.h"
 #include "strv.h"
+#include "varlink-serialize.h"
 #include "varlink-util.h"
 
 static int bus_message_check_good_user(sd_bus_message *m, uid_t good_user, bool *ret_admin) {
@@ -71,6 +73,7 @@ static int bus_message_new_polkit_auth_call_for_bus(
                 const char *action,
                 const char **details,
                 PolkitFlags flags,
+                const char *cancellation_id,
                 sd_bus_message **ret) {
 
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
@@ -103,7 +106,7 @@ static int bus_message_new_polkit_auth_call_for_bus(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), NULL);
+        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), cancellation_id);
         if (r < 0)
                 return r;
 
@@ -144,7 +147,7 @@ int bus_test_polkit(
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *request = NULL, *reply = NULL;
         int authorized = false, challenge = false;
 
-        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, /* flags= */ 0, &request);
+        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, /* flags= */ 0, /* cancellation_id= */ NULL, &request);
         if (r < 0)
                 return r;
 
@@ -209,6 +212,7 @@ typedef struct AsyncPolkitQuery {
         sd_bus *bus;
         sd_bus_message *request;        /* the original bus method call that triggered the polkit auth, NULL in case of varlink */
         sd_bus_slot *slot;
+        sd_id128_t cancellation_id;     /* the cancellation id of the check the slot is waiting for */
         sd_varlink *link;               /* the original varlink method call that triggered the polkit auth, NULL in case of bus */
 
         Hashmap *registry;
@@ -221,11 +225,43 @@ typedef struct AsyncPolkitQuery {
         sd_bus_error error;                                     /* the precise error, in case error_action is set */
 } AsyncPolkitQuery;
 
+static void async_polkit_query_cancel(AsyncPolkitQuery *q) {
+        int r;
+
+        assert(q);
+
+        /* If we lose interest in a check polkit didn't reply to yet, tell polkit about it, so that it
+         * doesn't keep asking the user for authentication on our behalf. This is best effort: we don't
+         * wait for the reply, and if the check completed in the meantime polkit refuses the request. */
+
+        if (!q->slot)
+                return;
+
+        q->slot = sd_bus_slot_unref(q->slot);
+
+        if (!q->bus || sd_id128_is_null(q->cancellation_id))
+                return;
+
+        r = sd_bus_call_method_async(
+                        q->bus,
+                        /* ret_slot= */ NULL,
+                        "org.freedesktop.PolicyKit1",
+                        "/org/freedesktop/PolicyKit1/Authority",
+                        "org.freedesktop.PolicyKit1.Authority",
+                        "CancelCheckAuthorization",
+                        /* callback= */ NULL,
+                        /* userdata= */ NULL,
+                        "s",
+                        SD_ID128_TO_STRING(q->cancellation_id));
+        if (r < 0)
+                log_debug_errno(r, "Failed to cancel polkit authorization check, ignoring: %m");
+}
+
 static AsyncPolkitQuery* async_polkit_query_free(AsyncPolkitQuery *q) {
         if (!q)
                 return NULL;
 
-        sd_bus_slot_unref(q->slot);
+        async_polkit_query_cancel(q);
 
         if (q->registry) {
                 if (q->request)
@@ -674,8 +710,14 @@ int bus_verify_polkit_async_full(
         if (c > 0)
                 flags |= POLKIT_ALLOW_INTERACTIVE;
 
+        /* Identifies the check towards polkit, so that we can cancel it if we lose interest */
+        sd_id128_t cancellation_id;
+        r = sd_id128_randomize(&cancellation_id);
+        if (r < 0)
+                return r;
+
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *pk = NULL;
-        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, flags, &pk);
+        r = bus_message_new_polkit_auth_call_for_bus(call, action, details, flags, SD_ID128_TO_STRING(cancellation_id), &pk);
         if (r < 0)
                 return r;
 
@@ -714,6 +756,8 @@ int bus_verify_polkit_async_full(
         r = sd_bus_call_async(call->bus, &q->slot, pk, async_polkit_callback, q, /* usec= */ 0);
         if (r < 0)
                 return r;
+
+        q->cancellation_id = cancellation_id;
 
         TAKE_PTR(q);
 
@@ -774,6 +818,7 @@ static int bus_message_new_polkit_auth_call_for_varlink(
                 const char *action,
                 const char **details,
                 PolkitFlags flags,
+                const char *cancellation_id,
                 sd_bus_message **ret) {
 
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *c = NULL;
@@ -820,7 +865,7 @@ static int bus_message_new_polkit_auth_call_for_varlink(
         if (r < 0)
                 return r;
 
-        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), NULL);
+        r = sd_bus_message_append(c, "us", (uint32_t) (flags & _POLKIT_MASK_PUBLIC), cancellation_id);
         if (r < 0)
                 return r;
 
@@ -946,8 +991,14 @@ int varlink_verify_polkit_async_full(
         if (varlink_allow_interactive_authentication(link))
                 flags |= POLKIT_ALLOW_INTERACTIVE;
 
+        /* Identifies the check towards polkit, so that we can cancel it if we lose interest */
+        sd_id128_t cancellation_id;
+        r = sd_id128_randomize(&cancellation_id);
+        if (r < 0)
+                return r;
+
         _cleanup_(sd_bus_message_unrefp) sd_bus_message *pk = NULL;
-        r = bus_message_new_polkit_auth_call_for_varlink(bus, link, action, details, flags, &pk);
+        r = bus_message_new_polkit_auth_call_for_varlink(bus, link, action, details, flags, SD_ID128_TO_STRING(cancellation_id), &pk);
         if (r < 0)
                 return r;
 
@@ -983,9 +1034,18 @@ int varlink_verify_polkit_async_full(
                 q->registry = *registry;
         }
 
+        /* The query can't be passed on if the varlink server is serialized, but the method call can: it is
+         * dispatched again after deserialization, which starts a new query, see
+         * varlink_polkit_registry_serialize(). */
+        r = sd_varlink_set_serialize_pending(link, true);
+        if (r < 0)
+                return r;
+
         r = sd_bus_call_async(bus, &q->slot, pk, async_polkit_callback, q, /* usec= */ 0);
         if (r < 0)
                 return r;
+
+        q->cancellation_id = cancellation_id;
 
         TAKE_PTR(q);
 
@@ -1000,6 +1060,69 @@ int varlink_verify_polkit_async_full(
                 *ret_admin = admin;
         return 1;
 #endif
+}
+
+int varlink_polkit_registry_serialize(Hashmap *registry, const char *key, FILE *f) {
+        assert(key);
+        assert(f);
+
+        /* Writes out the identifiers of the varlink connections whose method call waits for a polkit reply,
+         * so that the method calls can be picked up again after the varlink server has been serialized and
+         * deserialized, via varlink_polkit_dispatch_again(). The polkit queries themselves are not
+         * passed on: the method calls are dispatched again instead, which starts new queries. Queries for
+         * bus method calls are not covered, as bus connections are not passed on. */
+
+#if ENABLE_POLKIT
+        AsyncPolkitQuery *q;
+        HASHMAP_FOREACH(q, registry) {
+                /* Skip queries polkit replied to already: their method call has been dispatched again,
+                 * which the varlink connection serialization takes care of. */
+                if (!q->link || !q->slot)
+                        continue;
+
+                int r = varlink_serialize_connection_id(q->link, key, f);
+                if (r < 0)
+                        return r;
+        }
+#endif
+
+        return 0;
+}
+
+void varlink_polkit_registry_forget(Hashmap *registry, sd_varlink *link) {
+        assert(link);
+
+        /* Drops the polkit query of a varlink connection that went away, for example after it has been
+         * serialized and closed. This cancels the query, unless the pending defer event of an earlier
+         * polkit reply still holds a reference, in which case it goes away when that event fires. */
+
+#if ENABLE_POLKIT
+        AsyncPolkitQuery *q = hashmap_remove(registry, link);
+        if (!q)
+                return;
+
+        q->registry = NULL;
+        async_polkit_query_unref(q);
+#endif
+}
+
+int varlink_polkit_dispatch_again(sd_varlink *link) {
+        int r;
+
+        assert(link);
+
+        /* Takes a method call that was waiting for a polkit reply when it was serialized by
+         * varlink_polkit_registry_serialize(), and which the caller claimed again after deserialization,
+         * and dispatches it again, so that its method handler starts a new polkit query. */
+
+        r = sd_varlink_dispatch_again(link);
+        if (r < 0) {
+                /* Nobody would answer the method call otherwise */
+                (void) sd_varlink_close(link);
+                return r;
+        }
+
+        return 0;
 }
 
 bool varlink_has_polkit_action(sd_varlink *link, const char *action, const char **details, Hashmap **registry, bool *ret_admin) {
