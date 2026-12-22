@@ -323,6 +323,10 @@ static int vl_method_create_session(sd_varlink *link, sd_json_variant *parameter
                 }
         }
 
+        STRV_FOREACH(id, p.extra_device_access)
+                if (!device_access_id_is_valid(*id))
+                        return sd_varlink_error_invalid_parameter_name(link, "ExtraDeviceAccess");
+
         if (p.remote < 0)
                 p.remote = p.remote_user || p.remote_host;
 
