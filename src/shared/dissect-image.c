@@ -2533,7 +2533,8 @@ int partition_pick_mount_options(
          *
          * Firstly, we set MS_NODEV universally on all mounts, since we don't want to allow device nodes outside of /dev/.
          *
-         * On /var/tmp/ we'll also set MS_NOSUID, same as we set for /tmp/ on the host.
+         * On /var/tmp/ we'll use the same flags as for /tmp/ on the host, i.e. also set MS_NOSUID and
+         * MS_STRICTATIME.
          *
          * On the ESP and XBOOTLDR partitions we'll also disable symlinks, and execution. These file systems
          * are generally untrusted (i.e. not encrypted or authenticated), and typically VFAT hence we should
@@ -2559,7 +2560,7 @@ int partition_pick_mount_options(
                 break;
 
         case PARTITION_TMP:
-                flags |= MS_NOSUID;
+                flags |= TMP_MOUNT_FLAGS;
                 break;
 
         default:
@@ -2600,6 +2601,7 @@ int partition_pick_mount_options(
                                               FLAGS_SET(flags, MS_NODEV) ? "nodev" : "dev",
                                               FLAGS_SET(flags, MS_NOSUID) ? "nosuid" : "suid",
                                               FLAGS_SET(flags, MS_NOEXEC) ? "noexec" : "exec",
+                                              FLAGS_SET(flags, MS_STRICTATIME) ? "strictatime" : POINTER_MAX,
                                               FLAGS_SET(flags, MS_NOSYMFOLLOW) ? "nosymfollow" : NULL))
                         /* NB: we suppress 'symfollow' here, since it's the default, and old /bin/mount might not know it */
                         return -ENOMEM;
