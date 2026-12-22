@@ -475,11 +475,16 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
 
         usec_t ts = timeout == USEC_INFINITY ? USEC_INFINITY : usec_add(now(CLOCK_MONOTONIC), timeout);
 
+        /* Processes created with CLONE_PIDFD_AUTOKILL are reaped by the kernel, and need not be our
+         * children. waitid() doesn't work for them, but we get POLLHUP once the exit status is available on
+         * the pidfd. */
+        bool autokill = pidref_is_autokill(pidref);
+
         /* Poll the pidfd before waitid() if either there's a finite timeout (so we can honor it) or
          * we're on a fiber (so fd_wait_for_event() can suspend us instead of blocking the event loop
          * inside waitid()). Otherwise let waitid() block directly. The precondition above guarantees
          * pidref->fd >= 0 in both cases. */
-        bool poll_first = ts != USEC_INFINITY || fiber_ops_is_set();
+        bool poll_first = autokill || ts != USEC_INFINITY || fiber_ops_is_set();
 
         for (;;) {
                 if (poll_first) {
@@ -493,7 +498,7 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
                                         return -ETIMEDOUT;
                         }
 
-                        r = fd_wait_for_event(pidref->fd, POLLIN, left);
+                        r = fd_wait_for_event(pidref->fd, autokill ? POLLHUP : POLLIN, left);
                         if (r == 0)
                                 return -ETIMEDOUT;
                         if (r == -EINTR)
@@ -504,7 +509,10 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
 
                 siginfo_t si = {};
 
-                if (pidref->fd >= 0)
+                if (autokill) {
+                        r = pidfd_get_exit_siginfo(pidref->fd, &si);
+                        si.si_pid = pidref->pid;
+                } else if (pidref->fd >= 0)
                         r = RET_NERRNO(waitid(P_PIDFD, pidref->fd, &si, WEXITED));
                 else
                         r = RET_NERRNO(waitid(P_PID, pidref->pid, &si, WEXITED));
@@ -520,6 +528,11 @@ int pidref_wait_for_terminate_full(PidRef *pidref, usec_t timeout, siginfo_t *re
 
 bool pidref_is_automatic(const PidRef *pidref) {
         return pidref && pid_is_automatic(pidref->pid);
+}
+
+bool pidref_is_autokill(const PidRef *pidref) {
+        /* Checks if the process is killed once this PidRef (and all copies of its pidfd) is closed */
+        return pidref && pidref->fd >= 0 && pidfd_is_autokill(pidref->fd) > 0;
 }
 
 void pidref_hash_func(const PidRef *pidref, struct siphash *state) {

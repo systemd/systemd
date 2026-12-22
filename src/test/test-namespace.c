@@ -8,12 +8,14 @@
 #include <sys/prctl.h> /* IWYU pragma: keep */
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <sysexits.h>
 #include <unistd.h>
 
 #include "sd-id128.h"
 
 #include "alloc-util.h"
+#include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
@@ -489,6 +491,61 @@ TEST(userns_enter_deathsig) {
                 ASSERT_EQ(d.signal, SIGKILL);
                 _exit(EXIT_SUCCESS);
         }
+}
+
+TEST(namespace_fork_autokill) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        _cleanup_close_pair_ int p[2] = EBADF_PAIR;
+        pid_t pid;
+        int r;
+
+        _cleanup_close_ int userns_fd = userns_acquire_self_root();
+        if (ERRNO_IS_NEG_NOT_SUPPORTED(userns_fd) || ERRNO_IS_NEG_PRIVILEGE(userns_fd))
+                return (void) log_tests_skipped_errno(userns_fd, "Cannot acquire user namespace");
+        ASSERT_OK(userns_fd);
+
+        ASSERT_OK_ERRNO(pipe2(p, O_CLOEXEC));
+
+        r = ASSERT_OK(namespace_fork(
+                        "(outer)",
+                        "(inner)",
+                        FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG,
+                        /* pidns_fd= */ -EBADF,
+                        /* mntns_fd= */ -EBADF,
+                        /* netns_fd= */ -EBADF,
+                        userns_fd,
+                        /* root_fd= */ -EBADF,
+                        &pidref));
+        if (r == 0) {
+                pid = getpid();
+                ASSERT_OK_EQ_ERRNO(write(p[1], &pid, sizeof(pid)), (ssize_t) sizeof(pid));
+                _exit(42);
+        }
+
+        /* No matter which of the two processes we got, the exit status is the one of the inner process */
+        ASSERT_OK_EQ_ERRNO(read(p[0], &pid, sizeof(pid)), (ssize_t) sizeof(pid));
+        ASSERT_OK_EQ(pidref_wait_for_terminate_and_check("(inner)", &pidref, WAIT_LOG), 42);
+
+        if (!pidref_is_autokill(&pidref))
+                return (void) log_tests_skipped("CLONE_PIDFD_AUTOKILL not supported");
+
+        /* We got the inner process, and the outer one is gone */
+        ASSERT_EQ(pidref.pid, pid);
+        siginfo_t si = {};
+        ASSERT_ERROR_ERRNO(waitid(P_ALL, 0, &si, WEXITED|WNOHANG), ECHILD);
+
+        r = namespace_fork("(outer)",
+                           "(inner)",
+                           FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_WAIT,
+                           /* pidns_fd= */ -EBADF,
+                           /* mntns_fd= */ -EBADF,
+                           /* netns_fd= */ -EBADF,
+                           userns_fd,
+                           /* root_fd= */ -EBADF,
+                           /* ret= */ NULL);
+        if (r == 0)
+                _exit(EXIT_FAILURE);
+        ASSERT_ERROR(r, EPROTO);
 }
 
 TEST(namespace_get_leader) {

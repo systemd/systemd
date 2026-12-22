@@ -151,7 +151,10 @@ pid_t clone_with_nested_stack(int (*fn)(void *), int flags, void *userdata);
  * programs, because they cause us to use raw_clone() which does not synchronize the glibc malloc() locks,
  * and thus will cause deadlocks if the parent uses threads and the child does memory allocations. Hence: if
  * the parent is threaded these flags may not be used. These flags cannot be used if the parent uses threads
- * or the child uses malloc(). 💣 */
+ * or the child uses malloc(). 💣
+ *
+ * With these flags and with FORK_AUTOKILL the pthread_atfork() handlers of other libraries don't run either,
+ * hence the child must not call into libraries that need them, such as GnuTLS. */
 typedef enum ForkFlags {
         FORK_RESET_SIGNALS      = 1 <<  0, /* Reset all signal handlers and signal mask */
         FORK_CLOSE_ALL_FDS      = 1 <<  1, /* Close all open file descriptors in the child, except for 0,1,2 */
@@ -177,6 +180,8 @@ typedef enum ForkFlags {
         FORK_NEW_PIDNS          = 1 << 21, /* Run child in its own PID namespace                                 💣 DO NOT USE IN THREADED PROGRAMS! 💣 */
         FORK_FREEZE             = 1 << 22, /* Don't return in child, just call freeze() instead */
         FORK_ALLOW_DLOPEN       = 1 << 23, /* Do not block dlopen() in child */
+        FORK_NNP                = 1 << 24, /* Set PR_SET_NO_NEW_PRIVS in the child */
+        FORK_AUTOKILL           = 1 << 25, /* SIGKILL the child when the returned pidfd is closed, including any copies of it. Falls back to FORK_DEATHSIG_SIGKILL. */
 } ForkFlags;
 
 int pidref_safe_fork_full(

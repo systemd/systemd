@@ -190,7 +190,7 @@ int event_add_child_pidref(
                 return -errno;
 
         _cleanup_(sd_event_source_unrefp) sd_event_source *s = NULL;
-        r = sd_event_add_child_pidfd(e, &s, copy_fd, options, callback, userdata);
+        r = event_add_child_pidfd(e, &s, copy_fd, pid->pid, options, callback, userdata);
         if (r < 0)
                 return r;
 
