@@ -3031,6 +3031,62 @@ EOF
     grep -q 'UUID=[0-9a-f-]* /home btrfs rw,nodev,suid,exec,subvol=@home,zstd:1,noatime,lazytime 0 1' "$root"/etc/fstab
 }
 
+testcase_generate_fstab_var_tmp() {
+    local defs imgs root
+
+    defs="$(mktemp --directory "/tmp/test-repart.defs.XXXXXXXXXX")"
+    imgs="$(mktemp --directory "/var/tmp/test-repart.imgs.XXXXXXXXXX")"
+    root="$(mktemp --directory "/var/test-repart.root.XXXXXXXXXX")"
+    # shellcheck disable=SC2064
+    trap "rm -rf '$defs' '$imgs' '$root'" RETURN
+    chmod 0755 "$defs"
+
+    echo "*** testcase for mount options of /var/tmp/ in generated fstab ***"
+
+    tee "$defs/tmp.conf" <<EOF
+[Partition]
+Type=tmp
+Format=ext4
+SizeMinBytes=64M
+MountPoint=/should-be-reset-1
+MountPoint=/should-be-reset-2:noatime
+MountPoint=
+MountPoint=/var/tmp
+MountPoint=/var/tmp2:noatime
+EOF
+
+    tee "$defs/generic.conf" <<EOF
+[Partition]
+Type=linux-generic
+Format=ext4
+SizeMinBytes=64M
+MountPoint=/tmp
+MountPoint=/other
+EOF
+
+    mkdir -p "$root"/etc
+
+    systemd-repart --pretty=yes \
+                   --definitions "$defs" \
+                   --empty=create \
+                   --size=auto \
+                   --seed="$seed" \
+                   --dry-run=no \
+                   --offline="$OFFLINE" \
+                   --generate-fstab "$root"/etc/fstab \
+                   "$imgs/tmp.img"
+
+    cat "$root"/etc/fstab
+    # By default the flags should match those of tmp.mount, but an explicitly configured atime mode wins
+    grep '^UUID=[0-9a-f-]* /var/tmp ext4 rw,nodev,nosuid,exec,strictatime 0 2$' "$root"/etc/fstab >/dev/null
+    grep '^UUID=[0-9a-f-]* /var/tmp2 ext4 rw,nodev,nosuid,exec,noatime 0 2$' "$root"/etc/fstab >/dev/null
+    # The flags for /tmp/ and /var/tmp/ should not depend on the partition type
+    grep '^UUID=[0-9a-f-]* /tmp ext4 rw,nodev,nosuid,exec,strictatime 0 2$' "$root"/etc/fstab >/dev/null
+    grep '^UUID=[0-9a-f-]* /other ext4 rw,nodev,suid,exec 0 2$' "$root"/etc/fstab >/dev/null
+    # An empty assignment resets the list
+    (! grep 'should-be-reset' "$root"/etc/fstab)
+}
+
 testcase_btrfs_compression() {
     local defs imgs loop output
 
