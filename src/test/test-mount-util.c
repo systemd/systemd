@@ -7,6 +7,7 @@
 
 #include "alloc-util.h"
 #include "capability-util.h"
+#include "dissect-image.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -93,6 +94,19 @@ TEST(mount_option_mangle) {
         ASSERT_STREQ(opts, "fmask=0022,dmask=0022");
         opts = mfree(opts);
 
+        /* The atime modes are mutually exclusive, the last one wins */
+        ASSERT_OK_ZERO(mount_option_mangle("noatime", MS_NODEV|MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) (MS_NODEV|MS_NOATIME));
+        ASSERT_NULL(opts);
+
+        ASSERT_OK_ZERO(mount_option_mangle("noatime,nodiratime,strictatime,relatime", MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) (MS_NODIRATIME|MS_RELATIME));
+        ASSERT_NULL(opts);
+
+        ASSERT_OK_ZERO(mount_option_mangle("nostrictatime", MS_NODEV|MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) MS_NODEV);
+        ASSERT_NULL(opts);
+
         ASSERT_FAIL(mount_option_mangle("rw,relatime,fmask=0022,dmask=0022,\"hogehoge", MS_RDONLY, &f, &opts));
 
         ASSERT_OK_ZERO(mount_option_mangle(
@@ -103,6 +117,28 @@ TEST(mount_option_mangle) {
         ASSERT_EQ(f, 0U);
         ASSERT_STREQ(opts, "mode=01777,size=10%,nr_inodes=400k,uid=496107520,gid=496107520,context=\"system_u:object_r:svirt_sandbox_file_t:s0:c0,c1\"");
         opts = mfree(opts);
+}
+
+TEST(partition_pick_mount_options) {
+        _cleanup_free_ char *opts = NULL;
+        unsigned long f;
+
+        /* /var/tmp/ should get the same flags as /tmp/, both if returned as flags and as string */
+        ASSERT_OK(partition_pick_mount_options(PARTITION_TMP, "ext4", /* rw= */ true, /* discard= */ false, &opts, &f));
+        ASSERT_EQ(f, (unsigned long) TMP_MOUNT_FLAGS);
+        ASSERT_NULL(opts);
+
+        ASSERT_OK(partition_pick_mount_options(PARTITION_TMP, "ext4", /* rw= */ true, /* discard= */ false, &opts, /* ret_ms_flags= */ NULL));
+        ASSERT_STREQ(opts, "rw,nodev,nosuid,exec,strictatime");
+        opts = mfree(opts);
+
+        ASSERT_OK(partition_pick_mount_options(PARTITION_VAR, "ext4", /* rw= */ true, /* discard= */ false, &opts, /* ret_ms_flags= */ NULL));
+        ASSERT_STREQ(opts, "rw,nodev,suid,exec");
+        opts = mfree(opts);
+
+        /* Make sure we don't lose options listed after an unset one */
+        ASSERT_OK(partition_pick_mount_options(PARTITION_ESP, "vfat", /* rw= */ true, /* discard= */ false, &opts, /* ret_ms_flags= */ NULL));
+        ASSERT_STREQ(opts, "fmask=0177,dmask=0077,rw,nodev,nosuid,noexec,nosymfollow");
 }
 
 static void test_mount_flags_to_string_one(unsigned long flags, const char *expected) {

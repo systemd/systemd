@@ -32,6 +32,10 @@
 #define TMPFS_LIMITS_ROOTFS          TMPFS_LIMITS_VAR
 #define TMPFS_LIMITS_VOLATILE_STATE  TMPFS_LIMITS_VAR
 
+/* The mount flags to use whenever we mount something to /tmp/ or /var/tmp/, regardless if tmpfs or a regular
+ * file system. Keep this in sync with units/tmp.mount, which configures /tmp/ on the host. */
+#define TMP_MOUNT_FLAGS              (MS_NOSUID|MS_NODEV|MS_STRICTATIME)
+
 /* This is the original MAX_HANDLE_SZ definition from the kernel, when the API was introduced. We use that in place of
  * any more currently defined value to future-proof things: if the size is increased in the API headers, and our code
  * is recompiled then it would cease working on old kernels, as those refuse any sizes larger than this value with
