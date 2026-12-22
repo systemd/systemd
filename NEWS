@@ -59,6 +59,10 @@ CHANGES WITH 264 in spe:
           i.e. no search domains, NTP servers, hostname or time zone from the
           untrusted host.
 
+        * systemd-nspawn now makes sure that a container doesn't outlive it.
+          Previously, a container kept running if systemd-nspawn was killed
+          with SIGKILL or crashed, unless systemd-nspawn ran as a service.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
