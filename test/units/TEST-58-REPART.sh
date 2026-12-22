@@ -3048,6 +3048,9 @@ testcase_generate_fstab_var_tmp() {
 Type=tmp
 Format=ext4
 SizeMinBytes=64M
+MountPoint=/should-be-reset-1
+MountPoint=/should-be-reset-2:noatime
+MountPoint=
 MountPoint=/var/tmp
 MountPoint=/var/tmp2:noatime
 EOF
@@ -3080,6 +3083,8 @@ EOF
     # The flags for /tmp/ and /var/tmp/ should not depend on the partition type
     grep '^UUID=[0-9a-f-]* /tmp ext4 rw,nodev,nosuid,exec,strictatime 0 2$' "$root"/etc/fstab >/dev/null
     grep '^UUID=[0-9a-f-]* /other ext4 rw,nodev,suid,exec 0 2$' "$root"/etc/fstab >/dev/null
+    # An empty assignment resets the list
+    (! grep 'should-be-reset' "$root"/etc/fstab)
 }
 
 testcase_btrfs_compression() {
