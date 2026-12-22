@@ -15,6 +15,7 @@
 #include "tests.h"
 
 static int test_fd[2];
+static struct in_addr probed_address;
 
 static int basic_request_handler_bind = 0;
 static int basic_request_handler_stop = 0;
@@ -60,6 +61,8 @@ int arp_update_filter(int fd, const struct in_addr *a, const struct ether_addr *
 }
 
 int arp_network_bind_raw_socket(int ifindex, const struct in_addr *a, const struct ether_addr *eth_mac) {
+        probed_address = *a;
+
         int r = xsocketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, /* protocol= */ 0, test_fd);
         if (r < 0)
                 return r;
@@ -195,6 +198,40 @@ TEST(basic_request_non_null) {
                 .s_addr = htobe32(169U << 24 | 254U << 16 | 1U << 8 | 2U),
         };
         test_basic_request(&start_address);
+}
+
+TEST(restart_picks_another_address) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        struct ether_addr mac_addr = {
+                .ether_addr_octet = {'A', 'B', 'C', '1', '2', '3'}};
+        struct in_addr first;
+        sd_ipv4ll *ll;
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK_ZERO(sd_ipv4ll_new(&ll));
+        ASSERT_OK_ZERO(sd_ipv4ll_attach_event(ll, e, /* priority= */ 0));
+        ASSERT_OK_ZERO(sd_ipv4ll_set_mac(ll, &mac_addr));
+        ASSERT_OK_ZERO(sd_ipv4ll_set_callback(ll, basic_request_handler, basic_request_handler_userdata));
+        ASSERT_OK_ZERO(sd_ipv4ll_set_ifindex(ll, 1));
+
+        ASSERT_OK_EQ(sd_ipv4ll_start(ll), 1);
+        safe_close(test_fd[1]);
+        first = probed_address;
+        ASSERT_OK(sd_ipv4ll_stop(ll));
+
+        /* A new start probes the previous address again. */
+        ASSERT_OK_EQ(sd_ipv4ll_start(ll), 1);
+        safe_close(test_fd[1]);
+        ASSERT_EQ(probed_address.s_addr, first.s_addr);
+        ASSERT_OK(sd_ipv4ll_stop(ll));
+
+        /* After a conflict on that address, a restart must probe another one. */
+        ASSERT_OK_EQ(sd_ipv4ll_restart(ll), 1);
+        safe_close(test_fd[1]);
+        ASSERT_NE(probed_address.s_addr, first.s_addr);
+        ASSERT_OK(sd_ipv4ll_stop(ll));
+
+        ASSERT_NULL(sd_ipv4ll_unref(ll));
 }
 
 DEFINE_TEST_MAIN(LOG_DEBUG);
