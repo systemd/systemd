@@ -164,7 +164,7 @@ int import_fork_tar_x(
                         "tar-x",
                         /* stdio_fds= */ NULL,
                         (int[]) { tree_fd, pipefd[0], commit_pair[1], userns_fd }, userns_fd >= 0 ? 4 : 3,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_REOPEN_LOG,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_REOPEN_LOG,
                         ret_pid);
         if (r < 0)
                 return r;
@@ -194,10 +194,6 @@ int import_fork_tar_x(
                 r = capability_bounding_set_drop(retain, /* right_now= */ true);
                 if (r < 0)
                         log_debug_errno(r, "Failed to drop capabilities, ignoring: %m");
-
-                r = proc_set_nnp();
-                if (r < 0)
-                        log_warning_errno(r, "Failed to enable PR_SET_NO_NEW_PRIVS, ignoring: %m");
 
                 TarCommitContext c = {
                         .input_fd = pipefd[0],
@@ -351,7 +347,7 @@ int import_fork_tar_c(int tree_fd, int userns_fd, PidRef *ret_pid) {
                         "tar-c",
                         /* stdio_fds= */ NULL,
                         (int[]) { tree_fd, pipefd[1], userns_fd }, userns_fd >= 0 ? 3 : 2,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_REOPEN_LOG,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_REOPEN_LOG,
                         ret_pid);
         if (r < 0)
                 return r;
@@ -383,10 +379,6 @@ int import_fork_tar_c(int tree_fd, int userns_fd, PidRef *ret_pid) {
                 r = capability_bounding_set_drop(retain, /* right_now= */ true);
                 if (r < 0)
                         log_debug_errno(r, "Failed to drop capabilities, ignoring: %m");
-
-                r = proc_set_nnp();
-                if (r < 0)
-                        log_warning_errno(r, "Failed to enable PR_SET_NO_NEW_PRIVS, ignoring: %m");
 
                 if (tar_c(tree_fd, pipefd[1], /* filename= */ NULL, hardlink_db_fd, flags) < 0)
                         _exit(EXIT_FAILURE);
@@ -549,7 +541,7 @@ int import_mangle_os_tree_fd_foreign(
                         "mangle-tree",
                         /* stdio_fds= */ NULL,
                         (int[]) { userns_fd, tree_fd }, 2,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_REOPEN_LOG|FORK_WAIT,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_LOG|FORK_REOPEN_LOG|FORK_WAIT,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
