@@ -209,6 +209,28 @@ static void test_log_syntax(void) {
         ASSERT_ERROR(log_syntax("unit", LOG_ERR, "filename", 10, SYNTHETIC_ERRNO(ENOTTY), "ENOTTY: %s: %m", "hogehoge"), ENOTTY);
 }
 
+static void count_syntax_warnings(const char *unit, int level, void *userdata) {
+        unsigned *count = ASSERT_PTR(userdata);
+
+        ASSERT_STREQ(unit, "unit");
+        ASSERT_EQ(level, LOG_WARNING);
+        (*count)++;
+}
+
+TEST(log_syntax_callback) {
+        _unused_ _cleanup_(clear_log_syntax_callback) dummy_t dummy;
+        unsigned count = 0;
+        int saved_level = log_set_max_level(LOG_ERR);
+
+        ASSERT_FALSE(log_syntax_enabled(LOG_WARNING));
+        set_log_syntax_callback(count_syntax_warnings, &count);
+        ASSERT_ERROR(log_syntax("unit", LOG_WARNING, "filename", 10, EINVAL, "Suppressed warning"), EINVAL);
+        ASSERT_ERROR(log_syntax_invalid_utf8("unit", LOG_WARNING, "filename", 11, "\xff"), EINVAL);
+        ASSERT_EQ(count, 2U);
+        ASSERT_EQ(log_get_max_level(), LOG_ERR);
+        log_set_max_level(saved_level);
+}
+
 static void test_log_context(void) {
         {
                 char **strv = STRV_MAKE("FIRST=abc", "SECOND=qrs");
