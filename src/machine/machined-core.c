@@ -311,7 +311,7 @@ int machine_get_addresses(Machine *machine, struct local_address **ret_addresses
 
                 r = namespace_fork("(sd-addrns)",
                                    "(sd-addr)",
-                                   FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                                   FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                                    /* pidns_fd= */ -EBADF,
                                    /* mntns_fd= */ -EBADF,
                                    netns_fd,
@@ -423,7 +423,7 @@ int machine_get_os_release(Machine *machine, char ***ret_os_release) {
 
                 r = namespace_fork("(sd-osrelns)",
                                    "(sd-osrel)",
-                                   FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                                   FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP,
                                    pidns_fd,
                                    mntns_fd,
                                    /* netns_fd= */ -EBADF,
