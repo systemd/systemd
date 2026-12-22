@@ -31,6 +31,7 @@
 #include "operation.h"
 #include "os-util.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
@@ -162,7 +163,7 @@ static int method_get_machine_by_pid(sd_bus_message *message, void *userdata, sd
         if (r < 0)
                 return r;
 
-        if (pid < 0)
+        if (pid != 0 && !pid_is_valid(pid))
                 return -EINVAL;
 
         pidref = PIDREF_MAKE_FROM_PID(pid);

@@ -584,7 +584,7 @@ static int method_get_unit_by_pid(sd_bus_message *message, void *userdata, sd_bu
         r = sd_bus_message_read(message, "u", &pidref.pid);
         if (r < 0)
                 return r;
-        if (pidref.pid < 0)
+        if (pidref.pid != 0 && !pid_is_valid(pidref.pid))
                 return sd_bus_error_setf(reterr_error, SD_BUS_ERROR_INVALID_ARGS, "Invalid PID " PID_FMT, pidref.pid);
         if (pidref.pid == 0) {
                 r = bus_query_sender_pidref(message, &pidref);

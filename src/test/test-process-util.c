@@ -231,6 +231,65 @@ TEST(pid_get_comm_escape) {
         ASSERT_OK(proc_set_comm(saved));
 }
 
+typedef struct CommThread {
+        int tid_pipe[2];
+        int quit_pipe[2];
+        char *process_comm;
+        char *own_comm;
+} CommThread;
+
+static void* thread_comm_thread(void *userdata) {
+        CommThread *ct = ASSERT_PTR(userdata);
+        pid_t tid;
+        char c;
+
+        ASSERT_EQ(pthread_setname_np(pthread_self(), "threadcomm"), 0);
+
+        /* PR_GET_NAME would return our own name here, but we want the one of the process */
+        ASSERT_OK(pid_get_comm(/* pid= */ 0, &ct->process_comm));
+        ASSERT_OK(pid_get_comm(gettid(), &ct->own_comm));
+
+        tid = gettid();
+        ASSERT_EQ(write(ct->tid_pipe[1], &tid, sizeof(tid)), (ssize_t) sizeof(tid));
+        (void) read(ct->quit_pipe[0], &c, sizeof(c)); /* Returns once the write end is closed */
+        return NULL;
+}
+
+TEST(pid_get_comm_thread) {
+        _cleanup_free_ char *a = NULL, *b = NULL, *c = NULL;
+        CommThread ct = {
+                .tid_pipe = EBADF_PAIR,
+                .quit_pipe = EBADF_PAIR,
+        };
+        pthread_t thread;
+        pid_t tid;
+
+        ASSERT_OK(pid_get_comm(/* pid= */ 0, &a));
+        ASSERT_OK(pid_get_comm(getpid_cached(), &b));
+        ASSERT_STREQ(a, b);
+
+        ASSERT_OK_ERRNO(pipe2(ct.tid_pipe, O_CLOEXEC));
+        ASSERT_OK_ERRNO(pipe2(ct.quit_pipe, O_CLOEXEC));
+        ASSERT_EQ(pthread_create(&thread, /* attr= */ NULL, thread_comm_thread, &ct), 0);
+        ASSERT_EQ(read(ct.tid_pipe[0], &tid, sizeof(tid)), (ssize_t) sizeof(tid));
+
+        /* Called from another thread we get the name of the process too, and that thread's own name if
+         * we ask for its TID */
+        ASSERT_STREQ(ct.process_comm, a);
+        ASSERT_STREQ(ct.own_comm, "threadcomm");
+
+        /* /proc/$TID/comm reports the name of the thread, even though it's not the main thread */
+        ASSERT_OK(pid_get_comm(tid, &c));
+        ASSERT_STREQ(c, "threadcomm");
+
+        ct.quit_pipe[1] = safe_close(ct.quit_pipe[1]);
+        ASSERT_EQ(pthread_join(thread, /* retval= */ NULL), 0);
+        safe_close_pair(ct.tid_pipe);
+        safe_close_pair(ct.quit_pipe);
+        free(ct.process_comm);
+        free(ct.own_comm);
+}
+
 TEST(pid_is_unwaited) {
         pid_t pid;
 
@@ -1223,6 +1282,49 @@ TEST(getenv_for_pid) {
 
                 _exit(EXIT_SUCCESS);
         }
+}
+
+TEST(sched_policy_to_string) {
+        ASSERT_STREQ(sched_policy_to_string(SCHED_OTHER), "other");
+        ASSERT_STREQ(sched_policy_to_string(SCHED_FIFO), "fifo");
+        ASSERT_STREQ(sched_policy_to_string(SCHED_RR), "rr");
+        ASSERT_NULL(sched_policy_to_string(-1));
+        ASSERT_NULL(sched_policy_to_string(4711));
+
+        for (int p = 0; p < 16; p++) {
+                const char *s = sched_policy_to_string(p);
+                if (s)
+                        ASSERT_EQ(sched_policy_from_string(s), p);
+        }
+}
+
+TEST(sched_priority_is_valid) {
+        int policy, min, max;
+
+        ASSERT_TRUE(sched_priority_is_valid(SCHED_OTHER, /* priority= */ 0));
+        ASSERT_FALSE(sched_priority_is_valid(SCHED_OTHER, 1));
+        ASSERT_FALSE(sched_priority_is_valid(SCHED_OTHER, -1));
+        ASSERT_TRUE(sched_priority_is_valid(SCHED_BATCH, /* priority= */ 0));
+        ASSERT_TRUE(sched_priority_is_valid(SCHED_IDLE, /* priority= */ 0));
+
+        FOREACH_ARGUMENT(policy, SCHED_FIFO, SCHED_RR) {
+                min = sched_get_priority_min_safe(policy);
+                max = sched_get_priority_max_safe(policy);
+
+                ASSERT_TRUE(sched_priority_is_valid(policy, min));
+                ASSERT_TRUE(sched_priority_is_valid(policy, max));
+                ASSERT_TRUE(sched_priority_is_valid(policy | SCHED_RESET_ON_FORK, max));
+                ASSERT_FALSE(sched_priority_is_valid(policy, min - 1));
+                ASSERT_FALSE(sched_priority_is_valid(policy, max + 1));
+                ASSERT_FALSE(sched_priority_is_valid(policy, INT_MAX));
+                ASSERT_FALSE(sched_priority_is_valid(policy, INT_MIN));
+        }
+
+        /* Unknown policies accept no priority at all */
+        ASSERT_FALSE(sched_priority_is_valid(4711, /* priority= */ 0));
+        ASSERT_FALSE(sched_priority_is_valid(4711, 1));
+        ASSERT_FALSE(sched_priority_is_valid(-1, /* priority= */ 0));
+        ASSERT_FALSE(sched_priority_is_valid(4711 | SCHED_RESET_ON_FORK, /* priority= */ 0));
 }
 
 TEST(invoked_as) {
