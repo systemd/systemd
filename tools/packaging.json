@@ -2,7 +2,7 @@
   "arch": {
     "repository": "https://gitlab.archlinux.org/archlinux/packaging/packages/systemd.git",
     "ref": "main",
-    "commit": "1a366822100fc46edec7308b8cb2424fde7f037f"
+    "commit": "0f596a036bd7a80d611168cc7dd65f9d6f59f793"
   },
   "debian": {
     "repository": "https://github.com/systemd/systemd-deb.git",
