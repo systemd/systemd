@@ -1382,8 +1382,9 @@ static int nsec3_is_good(DnsResourceRecord *rr, DnsResourceRecord *nsec3) {
         if (!IN_SET(rr->nsec3.flags, 0, 1))
                 return 0;
 
-        /* Ignore NSEC3 RRs whose algorithm we don't know */
-        if (!nsec3_hash_to_hash_md(rr->nsec3.algorithm))
+        /* Ignore NSEC3 RRs whose algorithm we don't know. Don't use nsec3_hash_to_hash_md() here, as libcrypto
+         * might not be loaded yet. */
+        if (rr->nsec3.algorithm != NSEC3_ALGORITHM_SHA1)
                 return 0;
 
         /* Ignore NSEC3 RRs with an excessive number of required iterations */
@@ -2057,6 +2058,8 @@ static int dnssec_nsec_test_enclosed(DnsAnswer *answer, uint16_t type, const cha
 
                         /* We only care for NSEC RRs from the indicated zone */
                         r = dns_resource_record_is_signer(rr, zone);
+                        if (r == -ENODATA) /* No signing RR known. */
+                                continue;
                         if (r < 0)
                                 return r;
                         if (r == 0)
@@ -2074,6 +2077,8 @@ static int dnssec_nsec_test_enclosed(DnsAnswer *answer, uint16_t type, const cha
 
                         /* We only care for NSEC3 RRs from the indicated zone */
                         r = dns_resource_record_is_signer(rr, zone);
+                        if (r == -ENODATA) /* No signing RR known. */
+                                continue;
                         if (r < 0)
                                 return r;
                         if (r == 0)
