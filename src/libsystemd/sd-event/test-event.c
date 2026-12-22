@@ -1282,6 +1282,105 @@ TEST(child_autoreap_ebusy) {
         ASSERT_OK_ERRNO(sigaction(SIGCHLD, &old_sa, NULL));
 }
 
+static int child_autokill_handler(sd_event_source *s, const siginfo_t *si, void *userdata) {
+        unsigned *n_left = ASSERT_PTR(userdata);
+        pid_t pid;
+
+        ASSERT_OK(sd_event_source_get_child_pid(s, &pid));
+        ASSERT_EQ(si->si_signo, SIGCHLD);
+        ASSERT_EQ(si->si_pid, pid);
+        ASSERT_EQ(si->si_code, CLD_EXITED);
+        ASSERT_EQ(si->si_status, 42);
+
+        ASSERT_OK(sd_event_source_set_enabled(s, SD_EVENT_OFF));
+
+        ASSERT_GT(*n_left, 0U);
+        if (--(*n_left) == 0)
+                ASSERT_OK(sd_event_exit(sd_event_source_get_event(s), /* code= */ 0));
+
+        return 0;
+}
+
+static int close_handler(sd_event_source *s, void *userdata) {
+        int *fd = ASSERT_PTR(userdata);
+
+        *fd = safe_close(*fd);
+        return 0;
+}
+
+TEST(child_autokill) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        _cleanup_close_pair_ int p[2] = EBADF_PAIR;
+        unsigned n_left = 0;
+        siginfo_t si;
+        int r;
+
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK_ERRNO(pipe2(p, O_CLOEXEC));
+
+        for (unsigned i = 0; i < 100; i++) {
+                _cleanup_(sd_event_source_unrefp) sd_event_source *s = NULL;
+                _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+
+                r = ASSERT_OK(pidref_safe_fork("(child-autokill)", FORK_AUTOKILL|FORK_NNP, &pidref));
+                if (r == 0) {
+                        char x;
+
+                        p[1] = safe_close(p[1]);
+                        ASSERT_OK_ZERO_ERRNO(read(p[0], &x, 1));
+                        _exit(42);
+                }
+
+                if (!pidref_is_autokill(&pidref)) {
+                        pidref_done_sigkill_wait(&pidref);
+                        return (void) log_tests_skipped("CLONE_PIDFD_AUTOKILL not supported");
+                }
+
+                ASSERT_OK(event_add_child_pidref(e, &s, &pidref, WEXITED, child_autokill_handler, &n_left));
+                ASSERT_OK(sd_event_source_set_enabled(s, i % 2 == 0 ? SD_EVENT_ONESHOT : SD_EVENT_ON));
+                ASSERT_OK(sd_event_source_set_floating(s, true));
+                n_left++;
+        }
+
+        /* Let them all exit while the event loop is running, so that it sees some of them before the kernel
+         * reaped them. */
+        ASSERT_OK(sd_event_add_defer(e, /* ret= */ NULL, close_handler, &p[1]));
+        ASSERT_OK(sd_event_loop(e));
+        ASSERT_EQ(n_left, 0U);
+
+        e = sd_event_unref(e);
+        ASSERT_OK(sd_event_new(&e));
+
+        /* Now add one that is gone already */
+        _cleanup_(sd_event_source_unrefp) sd_event_source *gone = NULL;
+        _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
+        r = ASSERT_OK(pidref_safe_fork("(child-gone)", FORK_AUTOKILL|FORK_NNP, &pidref));
+        if (r == 0)
+                _exit(42);
+
+        ASSERT_OK(pidref_wait_for_terminate(&pidref, /* ret_si= */ NULL));
+        n_left = 1;
+        ASSERT_ERROR(sd_event_add_child_pidfd(e, /* ret= */ NULL, pidref.fd, WEXITED, child_autokill_handler, &n_left), ESRCH);
+        ASSERT_OK(event_add_child_pidref(e, &gone, &pidref, WEXITED, child_autokill_handler, &n_left));
+        ASSERT_OK(sd_event_loop(e));
+        ASSERT_EQ(n_left, 0U);
+        gone = sd_event_source_unref(gone);
+        pidref_done(&pidref);
+
+        e = sd_event_unref(e);
+        ASSERT_OK(sd_event_new(&e));
+
+        /* If the event source owns the process, it must neither block nor leave the process behind */
+        _cleanup_(sd_event_source_unrefp) sd_event_source *owned = NULL;
+        ASSERT_OK_POSITIVE(pidref_safe_fork("(child-owned)", FORK_AUTOKILL|FORK_NNP|FORK_FREEZE, &pidref));
+        ASSERT_OK(event_add_child_pidref(e, &owned, &pidref, WEXITED, child_autokill_handler, &n_left));
+        ASSERT_OK(sd_event_source_set_child_process_own(owned, /* own= */ true));
+        owned = sd_event_source_unref(owned);
+        ASSERT_OK(pidref_wait_for_terminate(&pidref, &si));
+        ASSERT_EQ(si.si_code, CLD_KILLED);
+        ASSERT_EQ(si.si_status, SIGKILL);
+}
+
 static bool io_uring_available_or_skip(sd_event *e) {
         event_set_use_io_uring(e, true);
 
