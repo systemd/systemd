@@ -137,7 +137,9 @@ int umount_recursive_full(const char *prefix, int flags, char **keep) {
 #endif
 }
 
-#define MS_CONVERTIBLE_FLAGS (MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_NOSYMFOLLOW|MS_RELATIME|MS_NOATIME|MS_STRICTATIME|MS_NODIRATIME)
+/* The mutually exclusive atime modes */
+#define MS_ATIME_MODES (MS_RELATIME|MS_NOATIME|MS_STRICTATIME)
+#define MS_CONVERTIBLE_FLAGS (MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_NOSYMFOLLOW|MS_ATIME_MODES|MS_NODIRATIME)
 
 static uint64_t ms_flags_to_mount_attr(unsigned long a) {
         uint64_t f = 0;
@@ -943,9 +945,13 @@ int mount_option_mangle(
                         if (!streq(word, ent->name))
                                 continue;
 
-                        if (!(ent->mask & MNT_INVERT))
+                        if (!(ent->mask & MNT_INVERT)) {
+                                /* The atime modes are mutually exclusive, let the last one win */
+                                if ((ent->id & MS_ATIME_MODES) != 0)
+                                        mount_flags &= ~MS_ATIME_MODES;
+
                                 mount_flags |= ent->id;
-                        else
+                        } else
                                 mount_flags &= ~ent->id;
 
                         break;

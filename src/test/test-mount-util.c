@@ -93,6 +93,19 @@ TEST(mount_option_mangle) {
         ASSERT_STREQ(opts, "fmask=0022,dmask=0022");
         opts = mfree(opts);
 
+        /* The atime modes are mutually exclusive, the last one wins */
+        ASSERT_OK_ZERO(mount_option_mangle("noatime", MS_NODEV|MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) (MS_NODEV|MS_NOATIME));
+        ASSERT_NULL(opts);
+
+        ASSERT_OK_ZERO(mount_option_mangle("noatime,nodiratime,strictatime,relatime", MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) (MS_NODIRATIME|MS_RELATIME));
+        ASSERT_NULL(opts);
+
+        ASSERT_OK_ZERO(mount_option_mangle("nostrictatime", MS_NODEV|MS_STRICTATIME, &f, &opts));
+        ASSERT_EQ(f, (unsigned long) MS_NODEV);
+        ASSERT_NULL(opts);
+
         ASSERT_FAIL(mount_option_mangle("rw,relatime,fmask=0022,dmask=0022,\"hogehoge", MS_RDONLY, &f, &opts));
 
         ASSERT_OK_ZERO(mount_option_mangle(
