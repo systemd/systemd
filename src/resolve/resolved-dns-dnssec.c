@@ -2057,6 +2057,8 @@ static int dnssec_nsec_test_enclosed(DnsAnswer *answer, uint16_t type, const cha
 
                         /* We only care for NSEC RRs from the indicated zone */
                         r = dns_resource_record_is_signer(rr, zone);
+                        if (r == -ENODATA) /* No signing RR known. */
+                                continue;
                         if (r < 0)
                                 return r;
                         if (r == 0)
@@ -2074,6 +2076,8 @@ static int dnssec_nsec_test_enclosed(DnsAnswer *answer, uint16_t type, const cha
 
                         /* We only care for NSEC3 RRs from the indicated zone */
                         r = dns_resource_record_is_signer(rr, zone);
+                        if (r == -ENODATA) /* No signing RR known. */
+                                continue;
                         if (r < 0)
                                 return r;
                         if (r == 0)
