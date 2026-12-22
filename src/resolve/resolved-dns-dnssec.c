@@ -1382,6 +1382,10 @@ static int nsec3_is_good(DnsResourceRecord *rr, DnsResourceRecord *nsec3) {
         if (!IN_SET(rr->nsec3.flags, 0, 1))
                 return 0;
 
+        r = dlopen_libcrypto(LOG_WARNING);
+        if (r < 0)
+                return r;
+
         /* Ignore NSEC3 RRs whose algorithm we don't know */
         if (!nsec3_hash_to_hash_md(rr->nsec3.algorithm))
                 return 0;
