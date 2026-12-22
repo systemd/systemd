@@ -2133,4 +2133,33 @@ testcase_cap_net_bind_service() {
     rm -fr "$root"
 }
 
+testcase_kill_supervisor() {
+    local root machine leader pid mode
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.kill-supervisor.XXX)"
+    create_dummy_container "$root"
+
+    # The container must not outlive systemd-nspawn. It has its own scope here, hence nobody else kills it.
+    for mode in no pick; do
+        [[ "$mode" == pick && "$IS_USERNS_SUPPORTED" == no ]] && continue
+
+        machine="kill-supervisor-$mode"
+        rm -f "$root/ready"
+        systemd-nspawn --register=no --directory="$root" --machine="$machine" --private-users="$mode" \
+            bash -xec 'touch /ready; sleep infinity' &
+        pid=$!
+        timeout 30 bash -c "until [[ -e '$root/ready' ]]; do sleep .2; done"
+        leader="$(pgrep --parent "$pid")"
+
+        kill -KILL "$pid"
+        wait "$pid" || :
+        timeout 30 bash -c "while [[ -e '/proc/$leader' ]]; do sleep .2; done"
+
+        # systemd-nspawn had no chance to clean this up
+        umount "/run/systemd/nspawn/$machine/unix-export"
+    done
+
+    rm -fr "$root"
+}
+
 run_testcases
