@@ -210,6 +210,10 @@ int serialize_pidref(FILE *f, FDSet *fds, const char *key, PidRef *pidref) {
         if (!pidref_is_set(pidref))
                 return 0;
 
+        /* Thread PidRefs cannot be deserialized, see deserialize_pidref() */
+        if (pidref_is_thread(pidref))
+                return -EBADR;
+
         /* We always serialize the pid separately, to keep downgrades mostly working (older versions will
          * deserialize the pid and silently fail to deserialize the pidfd). If we also have a pidfd, we
          * serialize both the pid and pidfd, so that we can construct the exact same pidref after

@@ -1575,7 +1575,7 @@ int pidref_get_ctty_devnr(const PidRef *pidref, dev_t *ret) {
         if (pidref_is_remote(pidref))
                 return -EREMOTE;
 
-        r = get_ctty_devnr(pidref->pid, &devnr);
+        r = get_ctty_devnr(pidref_get_pid_or_tid(pidref), &devnr);
 
         /* Verify the process is still the one we are looking for also on failure, so that a process that
          * is gone (and whose PID might have been recycled already) is reliably reported as -ESRCH. */
@@ -1767,7 +1767,7 @@ int openpt_allocate_in_namespace(
 
         r = pidref_namespace_open(pidref, &pidnsfd, &mntnsfd, /* ret_netns_fd= */ NULL, &usernsfd, &rootfd);
         if (r < 0)
-                return log_debug_errno(r, "Failed to open namespaces of PID "PID_FMT": %m", pidref->pid);
+                return log_debug_errno(r, "Failed to open namespaces of PID "PID_FMT": %m", pidref_get_pid_or_tid(pidref));
 
         r = xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD, pair);
         if (r < 0)

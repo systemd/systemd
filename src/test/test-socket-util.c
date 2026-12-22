@@ -1005,8 +1005,9 @@ TEST(getpeerpidfd_thread) {
                 log_tests_skipped_errno(r, "SO_PEERPIDFD_THREAD not supported");
         else {
                 ASSERT_OK(r);
-                ASSERT_OK(pidref_set_pidfd_consume(&tidref, r));
-                ASSERT_EQ(tidref.pid, t.tid);
+                ASSERT_OK(pidref_set_pidfd_consume_full(&tidref, r, PIDREF_REFUSE_PROCESS));
+                ASSERT_TRUE(pidref_is_thread(&tidref));
+                ASSERT_EQ(pidref_get_thread_id(&tidref), t.tid);
 
                 /* Confirm that the pidfd still shows us as the tgid field */
                 struct pidfd_info info = { .mask = PIDFD_INFO_PID };
