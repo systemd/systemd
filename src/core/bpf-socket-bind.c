@@ -88,11 +88,15 @@ static int prepare_socket_bind_bpf(
         if (!obj)
                 return log_unit_full_errno(unit, unit ? LOG_ERR : LOG_DEBUG, errno, "bpf-socket-bind: Failed to open BPF object: %m");
 
-        if (sym_bpf_map__set_max_entries(obj->maps.sd_bind_allow, MAX(allow_count, 1u)) != 0)
+        /* Empty lists have a single MATCH_NOTHING entry. */
+        obj->rodata->allow_limit = MAX(allow_count, 1u);
+        obj->rodata->deny_limit = MAX(deny_count, 1u);
+
+        if (sym_bpf_map__set_max_entries(obj->maps.sd_bind_allow, obj->rodata->allow_limit) != 0)
                 return log_unit_full_errno(unit, unit ? LOG_ERR : LOG_WARNING, errno,
                                            "bpf-socket-bind: Failed to resize BPF map '%s': %m", sym_bpf_map__name(obj->maps.sd_bind_allow));
 
-        if (sym_bpf_map__set_max_entries(obj->maps.sd_bind_deny, MAX(deny_count, 1u)) != 0)
+        if (sym_bpf_map__set_max_entries(obj->maps.sd_bind_deny, obj->rodata->deny_limit) != 0)
                 return log_unit_full_errno(unit, unit ? LOG_ERR : LOG_WARNING, errno,
                                            "bpf-socket-bind: Failed to resize BPF map '%s': %m", sym_bpf_map__name(obj->maps.sd_bind_deny));
 
