@@ -98,7 +98,10 @@ static int oci_dispatch(sd_json_variant *v, const sd_json_dispatch_field table[]
 
 static int oci_unsupported(const char *name, sd_json_variant *v, sd_json_dispatch_flags_t flags, void *userdata) {
         return json_log(v, flags, SYNTHETIC_ERRNO(EOPNOTSUPP),
-                        "Unsupported OCI element '%s' of type '%s'.", name, sd_json_variant_type_to_string(sd_json_variant_type(v)));
+                        "Unsupported OCI element '%s' of type '%s'%s.",
+                        name,
+                        sd_json_variant_type_to_string(sd_json_variant_type(v)),
+                        FLAGS_SET(flags, SD_JSON_PERMISSIVE) ? ", ignoring" : "");
 }
 
 static int oci_terminal(const char *name, sd_json_variant *v, sd_json_dispatch_flags_t flags, void *userdata) {
@@ -971,7 +974,7 @@ static int oci_cgroup_devices(const char *name, sd_json_variant *v, sd_json_disp
                 }
 
                 if (!data.r && !data.w && !data.m) {
-                        json_log(v, flags|LOG_WARNING, 0, "Device cgroup allow list entry with no effect found, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "Device cgroup allow list entry with no effect found, ignoring.");
                         continue;
                 }
 
@@ -1137,9 +1140,9 @@ static int oci_cgroup_memory(const char *name, sd_json_variant *v, sd_json_dispa
 
         if (data.swap != UINT64_MAX) {
                 if (data.limit == UINT64_MAX)
-                        json_log(v, flags|LOG_WARNING, 0, "swap limit without memory limit is not supported, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "swap limit without memory limit is not supported, ignoring.");
                 else if (data.swap < data.limit)
-                        json_log(v, flags|LOG_WARNING, 0, "swap limit is below memory limit, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "swap limit is below memory limit, ignoring.");
                 else {
                         r = settings_allocate_properties(s);
                         if (r < 0)
@@ -1772,7 +1775,7 @@ static int oci_seccomp_args(const char *name, sd_json_variant *v, sd_json_dispat
 
                 expected = p->op == SCMP_CMP_MASKED_EQ ? 4 : 3;
                 if (r != expected)
-                        json_log(e, flags|SD_JSON_WARNING, 0, "Wrong number of system call arguments for JSON data, ignoring.");
+                        json_log(e, flags|SD_JSON_DEBUG, 0, "Wrong number of system call arguments for JSON data, ignoring.");
 
                 /* Note that we are a bit sloppy here and do not insist that SCMP_CMP_MASKED_EQ gets two datum values,
                  * and the other only one. That's because buildah for example by default calls things with
@@ -2150,7 +2153,7 @@ int oci_load(FILE *f, const char *bundle, Settings **ret) {
         if (!s->bundle)
                 return log_oom();
 
-        r = oci_dispatch(oci, table, /* flags= */ 0, s);
+        r = oci_dispatch(oci, table, SD_JSON_LOG, s);
         if (r < 0)
                 return log_error_errno(r, "Failed to parse OCI bundle configuration file '%s': %m", path);
 
