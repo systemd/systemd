@@ -1248,7 +1248,7 @@ static int verb_validate_idl(int argc, char *argv[], uintptr_t _data, void *user
         if (r < 0)
                 return log_error_errno(r, "%s:%u:%u: Failed to parse interface description: %m", fname, line, column);
 
-        r = varlink_idl_consistent(vi, LOG_ERR);
+        r = varlink_idl_consistent(vi);
         if (r == -EUCLEAN)
                 return log_error_errno(r, "Interface is inconsistent.");
         if (r == -ENOTUNIQ)

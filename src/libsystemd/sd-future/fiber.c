@@ -92,6 +92,7 @@ typedef struct Fiber {
         LIST_HEAD(LogContext, log_context);
         size_t log_context_num_fields;
         const char *log_prefix;
+        int log_clamp;
 
 #if HAVE_VALGRIND_VALGRIND_H
         unsigned stack_id;
@@ -281,19 +282,20 @@ static int fiber_init(sd_future *f) {
         return 0;
 }
 
-/* Swap the thread-local log prefix and log context with the values stashed in f. While the fiber is
+/* Swap the thread-local log prefix, clamp and context with the values stashed in f. While the fiber is
  * suspended, f holds the fiber's own log state; while it's running, f holds the caller's log state. The
  * swap is its own inverse, so the same call drives both directions. */
 static void fiber_swap_log_state(Fiber *f) {
         assert(f);
         log_prefix_swap(&f->log_prefix);
+        log_clamp_swap(&f->log_clamp);
         log_context_swap(&f->log_context, &f->log_context_num_fields);
 }
 
 static void reset_current_fiber(void) {
         /* Restore the caller's log state stashed in the running fiber (if any) before clearing
          * current_fiber. Without this, the child of a fork() that happened mid-fiber would inherit the
-         * fiber's log prefix / context list in its thread-locals even though no fiber is running. */
+         * fiber's log prefix / clamp / context list in its thread-locals even though no fiber is running. */
         sd_future *f = sd_fiber_get_current();
         if (f) {
                 Fiber *fiber = fiber_get(f);
@@ -727,6 +729,7 @@ int sd_fiber_new(sd_event *e, const char *name, sd_fiber_func_t func, void *user
                 .func = func,
                 .userdata = userdata,
                 .wait.fiber = f,
+                .log_clamp = LOG_EMERG, /* i.e. no clamping */
         };
         if (!fiber->name)
                 return -ENOMEM;

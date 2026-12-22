@@ -971,7 +971,7 @@ static int oci_cgroup_devices(const char *name, sd_json_variant *v, sd_json_disp
                 }
 
                 if (!data.r && !data.w && !data.m) {
-                        json_log(v, flags|LOG_WARNING, 0, "Device cgroup allow list entry with no effect found, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "Device cgroup allow list entry with no effect found, ignoring.");
                         continue;
                 }
 
@@ -1137,9 +1137,9 @@ static int oci_cgroup_memory(const char *name, sd_json_variant *v, sd_json_dispa
 
         if (data.swap != UINT64_MAX) {
                 if (data.limit == UINT64_MAX)
-                        json_log(v, flags|LOG_WARNING, 0, "swap limit without memory limit is not supported, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "swap limit without memory limit is not supported, ignoring.");
                 else if (data.swap < data.limit)
-                        json_log(v, flags|LOG_WARNING, 0, "swap limit is below memory limit, ignoring.");
+                        json_log(v, flags|SD_JSON_WARNING, 0, "swap limit is below memory limit, ignoring.");
                 else {
                         r = settings_allocate_properties(s);
                         if (r < 0)

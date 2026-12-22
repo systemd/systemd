@@ -56,6 +56,13 @@ int pam_syslog_errno(pam_handle_t *pamh, int level, int error, const char *forma
         va_list ap;
 
         error = ERRNO_VALUE(error);
+
+        /* We go directly to libpam here, bypassing our own logging functions, hence apply LOG_CLAMP()
+         * explicitly */
+        level = log_clamp_level(level);
+        if (level == LOG_NULL)
+                return errno_to_pam_error(error);
+
         LOCAL_ERRNO(error);
 
         va_start(ap, format);
@@ -68,6 +75,10 @@ int pam_syslog_errno(pam_handle_t *pamh, int level, int error, const char *forma
 int pam_syslog_pam_error(pam_handle_t *pamh, int level, int error, const char *format, ...) {
         /* This wraps pam_syslog() but will replace @PAMERR@ with a string from pam_strerror().
          * @PAMERR@ must be at the very end. */
+
+        level = log_clamp_level(level); /* As above */
+        if (level == LOG_NULL)
+                return error;
 
         va_list ap;
         va_start(ap, format);
