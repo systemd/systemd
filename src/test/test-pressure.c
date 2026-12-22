@@ -36,7 +36,8 @@
 static int event_loop_with_timeout(sd_event *event) {
         ASSERT_NOT_NULL(event);
 
-        /* Note, the default meson test timeout is 30 seconds. */
+        /* Note, this applies to each test case individually, hence the timeout configured in meson.build must
+         * be large enough to cover all of them timing out. */
         ASSERT_OK(sd_event_add_time_relative(
                                   event,
                                   /* ret= */ NULL,
@@ -503,7 +504,9 @@ TEST(real_cpu_pressure) {
         ASSERT_OK(bus_message_new_method_call(bus, &m, bus_systemd_mgr, "SetUnitProperties"));
         ASSERT_OK(sd_bus_message_append(m, "sb", scope, true));
         ASSERT_OK(sd_bus_message_open_container(m, 'a', "(sv)"));
-        ASSERT_OK(sd_bus_message_append(m, "(sv)", "CPUQuotaPerSecUSec", "t", (uint64_t) 1000)); /* 0.1% CPU */
+        /* Note that we are a member of the scope ourselves, and hence compete with the child for the quota. Thus
+         * don't pick this too low, so that we get to process the pressure event in time. */
+        ASSERT_OK(sd_bus_message_append(m, "(sv)", "CPUQuotaPerSecUSec", "t", 100 * USEC_PER_MSEC)); /* 10% CPU */
         ASSERT_OK(sd_bus_message_close_container(m));
 
         ASSERT_OK(sd_bus_call(bus, m, /* usec= */ 0, /* reterr_error= */ NULL, /* ret_reply= */ NULL));
