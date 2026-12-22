@@ -9,8 +9,19 @@
 #include <sys/syscall.h>                /* IWYU pragma: keep */
 #include <unistd.h>
 
+#include "fiber-ops.h"
 #include "process-util.h"
 #include "raw-clone.h"
+
+static pid_t raw_clone_done(pid_t pid) {
+        /* The pthread_atfork() handlers don't run for us, hence do their job here */
+        if (pid == 0) {
+                reset_cached_pid();
+                fiber_ops_reset();
+        }
+
+        return pid;
+}
 
 /**
  * raw_clone() - uses clone to create a new process with clone flags
@@ -77,8 +88,5 @@ pid_t raw_clone(unsigned long flags) {
         ret = (pid_t) syscall(__NR_clone, flags, NULL);
 #endif
 
-        if (ret == 0)
-                reset_cached_pid();
-
-        return ret;
+        return raw_clone_done(ret);
 }

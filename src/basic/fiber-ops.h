@@ -14,10 +14,12 @@ typedef struct FiberOps {
         ssize_t (*write)(int fd, const void *buf, size_t count);
         sd_future* (*timeout)(uint64_t timeout);
         sd_future* (*timeout_unref)(sd_future *timer);
+        void (*reset)(void);
 } FiberOps;
 
 bool fiber_ops_is_set(void);
 void fiber_ops_set(const FiberOps *fiber_ops);
+void fiber_ops_reset(void);
 
 int fiber_ops_ppoll(struct pollfd *fds, size_t n_fds, const struct timespec *timeout, const sigset_t *sigmask);
 ssize_t fiber_ops_read(int fd, void *buf, size_t count);
