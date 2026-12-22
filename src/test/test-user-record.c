@@ -4,6 +4,7 @@
 #include "sd-json.h"
 
 #include "id128-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "user-record.h"
 
@@ -201,6 +202,48 @@ TEST(self_changes) {
              SD_JSON_BUILD_PAIR_STRING("userName", "test"),
              SD_JSON_BUILD_PAIR_STRING("birthDate", "1990-06-15"));
         ASSERT_FALSE(user_record_self_changes_allowed(curr, new));
+}
+
+TEST(self_modifiable_blobs) {
+        _cleanup_(user_record_unrefp) UserRecord *u = NULL;
+        sd_id128_t mid;
+        int r;
+
+        USER(&u, SD_JSON_BUILD_PAIR_STRING("userName", "test"));
+        ASSERT_NULL(u->self_modifiable_blobs);
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_MAKE("avatar", "login-background"));
+        u->disposition = USER_SYSTEM;
+        ASSERT_NULL(user_record_self_modifiable_blobs(u));
+
+        USER(&u,
+             SD_JSON_BUILD_PAIR_STRING("userName", "test"),
+             SD_JSON_BUILD_PAIR_ARRAY("selfModifiableBlobs", SD_JSON_BUILD_STRING("project-blob")));
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_MAKE("project-blob"));
+        u->disposition = USER_SYSTEM;
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_MAKE("project-blob"));
+
+        /* An explicit empty JSON array must disable defaults, not be treated as an absent list. */
+        USER(&u,
+             SD_JSON_BUILD_PAIR_STRING("userName", "test"),
+             SD_JSON_BUILD_PAIR_EMPTY_ARRAY("selfModifiableBlobs"));
+        ASSERT_NOT_NULL(u->self_modifiable_blobs);
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_EMPTY);
+
+        r = sd_id128_get_machine(&mid);
+        if (ERRNO_IS_NEG_MACHINE_ID_UNSET(r))
+                return (void) log_tests_skipped("/etc/machine-id missing");
+        ASSERT_OK(r);
+
+        USER(&u,
+             SD_JSON_BUILD_PAIR_STRING("userName", "test"),
+             SD_JSON_BUILD_PAIR_ARRAY("selfModifiableBlobs", SD_JSON_BUILD_STRING("project-blob")),
+             SD_JSON_BUILD_PAIR_ARRAY(
+                             "perMachine",
+                             SD_JSON_BUILD_OBJECT(
+                                             SD_JSON_BUILD_PAIR_ID128("matchMachineId", mid),
+                                             SD_JSON_BUILD_PAIR_EMPTY_ARRAY("selfModifiableBlobs"))));
+        ASSERT_NOT_NULL(u->self_modifiable_blobs);
+        ASSERT_STRV_EQ((char**) user_record_self_modifiable_blobs(u), STRV_EMPTY);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
