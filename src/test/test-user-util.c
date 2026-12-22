@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <signal.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -8,6 +10,7 @@
 #include "format-util.h"
 #include "log.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "string-util.h"
 #include "tests.h"
 #include "tmpfile-util.h"
@@ -625,6 +628,33 @@ TEST(lookup_groups_in_files) {
         ASSERT_EQ(lookup_groups_in_files(files, "testuser3", 300, &arr), 1);
         gid_t exp3[] = { 300 };
         ASSERT_MEMEQ(arr, exp3, sizeof(exp3));
+}
+
+TEST(fully_set_uid_gid) {
+        int r;
+
+        if (getuid() != 0)
+                return (void) log_tests_skipped("not running as root");
+        if (userns_has_single_user())
+                return (void) log_tests_skipped("running in single-user user namespace");
+
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(setuid)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                DeathSig d;
+
+                ASSERT_OK(fully_set_uid_gid(1, 1, /* supplementary_gids= */ NULL, /* n_supplementary_gids= */ 0));
+                ASSERT_EQ(getuid(), 1U);
+                ASSERT_EQ(getgid(), 1U);
+
+                /* The parent death signal is kept */
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, SIGKILL);
+
+                _exit(EXIT_SUCCESS);
+        }
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);

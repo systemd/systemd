@@ -2,6 +2,7 @@
 
 #include <netinet/in.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <sys/prctl.h> /* IWYU pragma: keep */
 #include <sys/socket.h>
@@ -118,6 +119,16 @@ static void test_drop_privileges_fail(void) {
         ASSERT_FAIL(drop_privileges(/* uid= */ 0, /* gid= */ 0, test_flags));
 }
 
+static void test_drop_privileges_deathsig(void) {
+        DeathSig d;
+
+        ASSERT_OK(drop_privileges(test_uid, test_gid, test_flags));
+        ASSERT_EQ(getuid(), test_uid);
+
+        ASSERT_OK(deathsig_save(&d));
+        ASSERT_EQ(d.signal, SIGKILL);
+}
+
 TEST(drop_privileges) {
         int r;
 
@@ -129,6 +140,12 @@ TEST(drop_privileges) {
         r = ASSERT_OK(pidref_safe_fork("test-cap", FORK_WAIT|FORK_DEATHSIG_SIGKILL|FORK_LOG, /* ret= */ NULL));
         if (r == 0) {
                 test_drop_privileges_fail();
+                _exit(EXIT_SUCCESS);
+        }
+
+        r = ASSERT_OK(pidref_safe_fork("test-cap", FORK_WAIT|FORK_DEATHSIG_SIGKILL|FORK_LOG, /* ret= */ NULL));
+        if (r == 0) {
+                test_drop_privileges_deathsig();
                 _exit(EXIT_SUCCESS);
         }
 

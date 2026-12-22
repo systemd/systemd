@@ -360,9 +360,6 @@ TEST(process_is_owned_by_uid) {
                 p[0] = safe_close(p[0]);
                 ASSERT_OK(fully_set_uid_gid(1, 1, /* supplementary_gids= */ NULL, /* n_supplementary_gids= */ 0));
 
-                /* After successfully changing id/gid DEATHSIG is reset, so it has to be set again */
-                ASSERT_OK(prctl_safe(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0));
-
                 ASSERT_OK_EQ_ERRNO(write(p[1], &(const char[]) { 'x' }, 1), 1);
                 p[1] = safe_close(p[1]);
                 freeze();
@@ -398,9 +395,6 @@ TEST(process_is_owned_by_uid) {
 
                 ASSERT_OK(reset_uid_gid());
 
-                /* After successfully changing id/gid DEATHSIG is reset, so it has to be set again */
-                ASSERT_OK(prctl_safe(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0));
-
                 ASSERT_OK_EQ_ERRNO(write(p[1], &(const char[]) { 'x' }, 1), 1);
                 p[1] = safe_close(p[1]);
                 freeze();
@@ -425,6 +419,76 @@ TEST(process_is_owned_by_uid) {
 
         ASSERT_OK(pidref_kill(&pid, SIGKILL));
         ASSERT_OK(pidref_wait_for_terminate(&pid, /* ret_si= */ NULL));
+}
+
+static int acquire_foreign_userns(void) {
+        _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
+        int r;
+
+        /* Acquires a user namespace that is owned by UID 1 */
+
+        ASSERT_OK(xsocketpair_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD0, pair));
+
+        r = pidref_safe_fork("(mkuserns)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_WAIT, /* ret= */ NULL);
+        if (r < 0)
+                return r;
+        if (r == 0) {
+                ASSERT_OK(fully_set_uid_gid(1, 1, /* supplementary_gids= */ NULL, /* n_supplementary_gids= */ 0));
+
+                /* Otherwise /proc/$PID/uid_map of our child is owned by root */
+                ASSERT_OK(prctl_safe(PR_SET_DUMPABLE, 1, 0, 0, 0));
+
+                _cleanup_close_ int userns_fd = userns_acquire_self_root();
+                if (userns_fd < 0)
+                        _exit(EXIT_FAILURE);
+
+                ASSERT_OK(send_one_fd(pair[1], userns_fd, /* flags= */ 0));
+                _exit(EXIT_SUCCESS);
+        }
+
+        return ASSERT_OK(receive_one_fd(pair[0], MSG_DONTWAIT));
+}
+
+TEST(userns_enter_deathsig) {
+        DeathSig d;
+        int r;
+
+        if (getuid() != 0)
+                return (void) log_tests_skipped("not running as root");
+        if (userns_has_single_user())
+                return (void) log_tests_skipped("running in single-user user namespace");
+
+        _cleanup_close_ int userns_fd = acquire_foreign_userns();
+        if (userns_fd < 0)
+                return (void) log_tests_skipped_errno(userns_fd, "Failed to acquire user namespace as UID 1");
+
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(userns-enter)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK(userns_enter(userns_fd));
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, SIGKILL);
+                _exit(EXIT_SUCCESS);
+        }
+
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(ns-enter)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK(namespace_enter(
+                                /* pidns_fd= */ -EBADF,
+                                /* mntns_fd= */ -EBADF,
+                                /* netns_fd= */ -EBADF,
+                                userns_fd,
+                                /* root_fd= */ -EBADF));
+                ASSERT_EQ(getuid(), 0U);
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, SIGKILL);
+                _exit(EXIT_SUCCESS);
+        }
 }
 
 TEST(namespace_get_leader) {
