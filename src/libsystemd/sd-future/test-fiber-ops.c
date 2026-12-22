@@ -2,6 +2,8 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "sd-event.h"
@@ -10,9 +12,11 @@
 #include "alloc-util.h"
 #include "cleanup-util.h"
 #include "fd-util.h"
+#include "fiber-ops.h"
 #include "io-util.h"
 #include "pidref.h"
 #include "process-util.h"
+#include "raw-clone.h"
 #include "tests.h"
 #include "time-util.h"
 
@@ -553,6 +557,43 @@ TEST(loop_read_no_poll_blocking) {
         ASSERT_OK(sd_event_loop(e));
         ASSERT_OK_EQ(sd_future_result(fr), (int) ctx.len);
         ASSERT_OK_ZERO(sd_future_result(fw));
+}
+
+/* Test: child processes created with raw_clone() aren't on the fiber of their parent anymore */
+static int raw_clone_fiber(void *userdata) {
+        siginfo_t si = {};
+        pid_t pid;
+
+        ASSERT_OK_POSITIVE(sd_fiber_is_running());
+        ASSERT_TRUE(fiber_ops_is_set());
+
+        pid = ASSERT_OK_ERRNO(raw_clone(SIGCHLD));
+        if (pid == 0) {
+                ASSERT_OK_ZERO(sd_fiber_is_running());
+                ASSERT_FALSE(fiber_ops_is_set());
+                _exit(42);
+        }
+
+        ASSERT_OK_ERRNO(waitid(P_PID, pid, &si, WEXITED));
+        ASSERT_EQ(si.si_code, CLD_EXITED);
+        ASSERT_EQ(si.si_status, 42);
+
+        ASSERT_OK_POSITIVE(sd_fiber_is_running());
+        ASSERT_TRUE(fiber_ops_is_set());
+
+        return 0;
+}
+
+TEST(raw_clone_fiber) {
+        _cleanup_(sd_event_unrefp) sd_event *e = NULL;
+        ASSERT_OK(sd_event_new(&e));
+        ASSERT_OK(sd_event_set_exit_on_idle(e, true));
+
+        _cleanup_(sd_future_unrefp) sd_future *f = NULL;
+        ASSERT_OK(sd_fiber_new(e, "raw-clone", raw_clone_fiber, /* userdata= */ NULL, &f));
+
+        ASSERT_OK(sd_event_loop(e));
+        ASSERT_OK(sd_future_result(f));
 }
 
 /* Test: loop_*() helpers transparently fall back to blocking I/O when called outside any

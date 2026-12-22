@@ -341,6 +341,7 @@ static const FiberOps fiber_ops = {
         .write = sd_fiber_write,
         .timeout = sd_fiber_timeout,
         .timeout_unref = sd_fiber_timeout_unref,
+        .reset = reset_current_fiber,
 };
 
 static void fiber_enter(sd_future *f, sd_future *prev, void **fake_stack_save) {

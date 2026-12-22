@@ -16,6 +16,13 @@ void fiber_ops_set(const FiberOps *ops) {
         fiber_ops = ops;
 }
 
+void fiber_ops_reset(void) {
+        /* Leaves the current fiber, if there is one, without returning to the event loop. For child
+         * processes created without fork(), i.e. for which the pthread_atfork() handler isn't called. */
+        if (fiber_ops)
+                fiber_ops->reset();
+}
+
 int fiber_ops_ppoll(struct pollfd *fds, size_t n_fds, const struct timespec *timeout, const sigset_t *sigmask) {
         if (fiber_ops)
                 return fiber_ops->ppoll(fds, n_fds, timeout, sigmask);
