@@ -177,6 +177,7 @@ typedef enum ForkFlags {
         FORK_NEW_PIDNS          = 1 << 21, /* Run child in its own PID namespace                                 💣 DO NOT USE IN THREADED PROGRAMS! 💣 */
         FORK_FREEZE             = 1 << 22, /* Don't return in child, just call freeze() instead */
         FORK_ALLOW_DLOPEN       = 1 << 23, /* Do not block dlopen() in child */
+        FORK_NNP                = 1 << 24, /* Set PR_SET_NO_NEW_PRIVS in the child */
 } ForkFlags;
 
 int pidref_safe_fork_full(

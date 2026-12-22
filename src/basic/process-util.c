@@ -1829,6 +1829,14 @@ int pidref_safe_fork_full(
                 }
         }
 
+        if (FLAGS_SET(flags, FORK_NNP)) {
+                r = proc_set_nnp();
+                if (r < 0) {
+                        log_full_errno(prio, r, "Failed to set no new privileges: %m");
+                        _exit(EXIT_FAILURE);
+                }
+        }
+
         if (FLAGS_SET(flags, FORK_NEW_MOUNTNS | FORK_MOUNTNS_SLAVE)) {
                 /* Optionally, make sure we never propagate mounts to the host. */
                 if (mount(/* source= */ NULL, "/", /* filesystemtype= */ NULL, MS_SLAVE | MS_REC, /* data= */ NULL) < 0) {
