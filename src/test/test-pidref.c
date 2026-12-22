@@ -265,4 +265,36 @@ TEST(pidref_wait_for_terminate_timeout) {
         ASSERT_ERROR(pidref_wait_for_terminate_full(&pidref, 100 * USEC_PER_MSEC, /* ret_si= */ NULL), ETIMEDOUT);
 }
 
+TEST(pidref_wait_for_terminate_autokill) {
+        _cleanup_(pidref_done_sigkill_wait) PidRef pidref = PIDREF_NULL;
+        siginfo_t si;
+        int r;
+
+        r = ASSERT_OK(pidref_safe_fork("(test-pidref-wait-autokill)", FORK_AUTOKILL|FORK_NNP, &pidref));
+        if (r == 0)
+                _exit(42);
+
+        if (!pidref_is_autokill(&pidref))
+                return (void) log_tests_skipped("CLONE_PIDFD_AUTOKILL not supported");
+
+        /* The exit status is stored in the pidfd, hence we can ask for it as often as we like */
+        FOREACH_ELEMENT(timeout, ((const usec_t[]) { USEC_INFINITY, 5 * USEC_PER_SEC })) {
+                ASSERT_OK(pidref_wait_for_terminate_full(&pidref, *timeout, &si));
+                ASSERT_EQ(si.si_signo, SIGCHLD);
+                ASSERT_EQ(si.si_pid, pidref.pid);
+                ASSERT_EQ(si.si_code, CLD_EXITED);
+                ASSERT_EQ(si.si_status, 42);
+        }
+
+        pidref_done(&pidref);
+
+        ASSERT_OK(pidref_safe_fork("(test-pidref-wait-autokill)", FORK_AUTOKILL|FORK_NNP|FORK_FREEZE, &pidref));
+        ASSERT_ERROR(pidref_wait_for_terminate_full(&pidref, 100 * USEC_PER_MSEC, /* ret_si= */ NULL), ETIMEDOUT);
+
+        ASSERT_OK(pidref_kill(&pidref, SIGKILL));
+        ASSERT_OK(pidref_wait_for_terminate(&pidref, &si));
+        ASSERT_EQ(si.si_code, CLD_KILLED);
+        ASSERT_EQ(si.si_status, SIGKILL);
+}
+
 DEFINE_TEST_MAIN(LOG_DEBUG);
