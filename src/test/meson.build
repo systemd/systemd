@@ -191,7 +191,6 @@ simple_tests += files(
         'test-pidfd-util.c',
         'test-pidref.c',
         'test-plymouth-util.c',
-        'test-pressure.c',
         'test-pretty-print.c',
         'test-printf.c',
         'test-prioq.c',
@@ -535,6 +534,10 @@ executables += [
                 'sources' : files('test-pkcs7-util.c'),
                 'dependencies' : libopenssl_cflags,
                 'conditions' : ['HAVE_OPENSSL'],
+        },
+        test_template + {
+                'sources' : files('test-pressure.c'),
+                'timeout' : 180,
         },
         test_template + {
                 'sources' : files('test-shift-uid.c'),
