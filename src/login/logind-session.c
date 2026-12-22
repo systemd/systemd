@@ -25,6 +25,7 @@
 #include "errno-util.h"
 #include "extract-word.h"
 #include "fd-util.h"
+#include "fileio.h"
 #include "format-util.h"
 #include "fs-util.h"
 #include "hashmap.h"
@@ -273,12 +274,14 @@ int session_set_leader_consume(Session *s, PidRef _leader) {
 static void session_save_devices(Session *s, FILE *f) {
         SessionDevice *sd;
 
-        if (!hashmap_isempty(s->devices)) {
-                fprintf(f, "DEVICES=");
-                HASHMAP_FOREACH(sd, s->devices)
-                        fprintf(f, DEVNUM_FORMAT_STR " ", DEVNUM_FORMAT_VAL(sd->dev));
-                fprintf(f, "\n");
-        }
+        if (hashmap_isempty(s->devices))
+                return;
+
+        bool space = false;
+        fputs("DEVICES=\"", f);
+        HASHMAP_FOREACH(sd, s->devices)
+                fputs_with_separator(f, FORMAT_DEVNUM(sd->dev), /* separator= */ NULL, &space);
+        fputs("\"\n", f);
 }
 
 static int trigger_xaccess(Manager *m, char * const *extra_devices) {
@@ -434,7 +437,7 @@ int session_save(Session *s) {
                 _cleanup_free_ char *extra_devices = strv_join(s->extra_device_access, " ");
                 if (!extra_devices)
                         return log_oom();
-                fprintf(f, "EXTRA_DEVICE_ACCESS=%s\n", extra_devices);
+                env_file_fputs_assignment(f, "EXTRA_DEVICE_ACCESS=", extra_devices);
         }
 
         r = flink_tmpfile(f, temp_path, s->state_file, LINK_TMPFILE_REPLACE);
