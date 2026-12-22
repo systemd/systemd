@@ -7,6 +7,7 @@ shared_sources = files(
         'ask-password-agent.c',
         'ask-password-api.c',
         'async.c',
+        'async-pool.c',
         'barrier.c',
         'base-filesystem.c',
         'battery-util.c',
