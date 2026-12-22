@@ -2833,6 +2833,8 @@ static int config_parse_mountpoint(
 
         if (isempty(rvalue)) {
                 partition_mountpoint_free_many(p->mountpoints, p->n_mountpoints);
+                p->mountpoints = NULL;
+                p->n_mountpoints = 0;
                 return 0;
         }
 
