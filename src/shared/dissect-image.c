@@ -4827,7 +4827,7 @@ int dissected_image_acquire_metadata(
                 goto finish;
         }
 
-        r = pidref_safe_fork("(sd-dissect)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM, &child);
+        r = pidref_safe_fork("(sd-dissect)", FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP, &child);
         if (r < 0)
                 goto finish;
         if (r == 0) {
@@ -6145,7 +6145,7 @@ int mkdir_foreign_at_full(int parent_fd, const char *name, mode_t mode, XOpenFla
                         "(sd-mkdir)",
                         /* stdio_fds= */ NULL,
                         (int[]) { userns_fd, parent_fd, transfer_fds[1], errno_pipe_fds[1] }, 4,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGKILL|FORK_REOPEN_LOG|FORK_WAIT,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_REOPEN_LOG|FORK_WAIT,
                         /* ret= */ NULL);
         if (r < 0) {
                 errno_pipe_fds[1] = safe_close(errno_pipe_fds[1]);
@@ -6263,7 +6263,7 @@ int copy_tree_at_foreign(int source_fd, int target_fd, int userns_fd) {
                         "copy-tree",
                         /* stdio_fds= */ NULL,
                         (int[]) { userns_fd, source_fd, target_fd }, 3,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_WAIT|FORK_REOPEN_LOG,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_WAIT|FORK_REOPEN_LOG,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
@@ -6318,7 +6318,7 @@ int remove_tree_foreign(const char *path, int userns_fd) {
                         "rm-tree",
                         /* stdio_fds= */ NULL,
                         (int[]) { userns_fd, tree_fd }, 2,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_DEATHSIG_SIGTERM|FORK_WAIT|FORK_REOPEN_LOG,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_AUTOKILL|FORK_NNP|FORK_WAIT|FORK_REOPEN_LOG,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
