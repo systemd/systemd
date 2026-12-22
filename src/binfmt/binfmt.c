@@ -39,6 +39,11 @@ static int delete_rule(const char *rulename) {
         return write_string_file(fn, "-1", WRITE_STRING_FILE_DISABLE_BUFFER);
 }
 
+/* A rule shows up under its name in /proc/sys/fs/binfmt_misc/, next to the two control files there. */
+static bool rule_name_is_valid(const char *name) {
+        return filename_is_valid(name) && !STR_IN_SET(name, "register", "status");
+}
+
 static int apply_rule(const char *filename, unsigned line, const char *rule) {
         assert(filename);
         assert(line > 0);
@@ -52,8 +57,7 @@ static int apply_rule(const char *filename, unsigned line, const char *rule) {
         if (!rulename)
                 return log_oom();
 
-        if (!filename_is_valid(rulename) ||
-            STR_IN_SET(rulename, "register", "status"))
+        if (!rule_name_is_valid(rulename))
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                        "%s:%u: Rule name '%s' is not valid, refusing.",
                                        filename, line, rulename);
