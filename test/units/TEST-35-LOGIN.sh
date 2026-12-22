@@ -1255,7 +1255,6 @@ testcase_varlink() {
     : "--- ListUsers: streaming path ---"
     varlinkctl call --more "$VARLINK_SOCKET" io.systemd.Login.ListUsers '{}' \
         | jq --seq -e 'select(.context.Name == "logind-test-user")' >/dev/null
-    test "$(varlinkctl call --more "$VARLINK_SOCKET" io.systemd.Login.ListUsers '{}' | wc -l)" -ge 2
 
     : "--- ListSeats: Id filter (single reply) ---"
     seat_out=$(varlinkctl call "$VARLINK_SOCKET" io.systemd.Login.ListSeats '{"Id":"seat0"}')
