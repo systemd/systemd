@@ -19,6 +19,7 @@
 #include "mkdir.h"
 #include "parse-util.h"
 #include "path-util.h"
+#include "pidfd-util.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "rm-rf.h"
@@ -388,7 +389,13 @@ TEST(concurrent_cache) {
         ASSERT_EQ(si.si_code, CLD_KILLED);
         ASSERT_EQ(si.si_status, SIGKILL);
         if (worker > 0) {
-                ASSERT_OK(pidref_wait_for_terminate_full(&worker_ref, USEC_PER_SEC, &si));
+                int k = pidref_wait_for_terminate_full(&worker_ref, USEC_PER_SEC, &si);
+                if (k == -ECHILD) {
+                        /* The kernel reaps the worker on its own, hence just wait until it did */
+                        ASSERT_OK_POSITIVE(fd_wait_for_event(worker_ref.fd, POLLHUP, USEC_PER_SEC));
+                        k = pidfd_get_exit_siginfo(worker_ref.fd, &si);
+                }
+                ASSERT_OK(k);
                 ASSERT_EQ(si.si_code, CLD_KILLED);
                 ASSERT_EQ(si.si_status, SIGKILL);
         }
