@@ -3625,6 +3625,12 @@ static int inner_child(
         if (!env_use)
                 return log_oom();
 
+        /* The supervisor waited for the outer child before #4, hence it is our parent by now, and we won't
+         * change credentials anymore. If it died already, the barrier below fails. */
+        r = prctl_safe(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+        if (r < 0)
+                return log_error_errno(r, "PR_SET_PDEATHSIG failed: %m");
+
         /* Let the parent know that we are ready and wait until the parent is ready with the setup, too... */
         if (!barrier_place_and_sync(barrier)) /* #5 */
                 return log_error_errno(SYNTHETIC_ERRNO(ESRCH), "Parent died too early");
