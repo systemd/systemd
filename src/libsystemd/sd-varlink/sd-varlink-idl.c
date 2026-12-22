@@ -30,7 +30,7 @@ enum {
 };
 
 #define varlink_idl_log(error, format, ...) log_debug_errno(error, "Varlink-IDL: " format, ##__VA_ARGS__)
-#define varlink_idl_log_full(level, error, format, ...) log_full_errno(level, error, "Varlink-IDL: " format, ##__VA_ARGS__)
+#define varlink_idl_log_error(error, format, ...) log_error_errno(error, "Varlink-IDL: " format, ##__VA_ARGS__)
 
 static int varlink_idl_format_all_fields(FILE *f, const sd_varlink_symbol *symbol, sd_varlink_field_direction_t direction, const char *indent, const char *const colors[static _COLOR_MAX], size_t cols);
 
@@ -1708,14 +1708,13 @@ int varlink_idl_qualified_symbol_name_is_valid(const char *name) {
         return true;
 }
 
-static int varlink_idl_symbol_consistent(const sd_varlink_interface *interface, const sd_varlink_symbol *symbol, bool experimental, int level);
+static int varlink_idl_symbol_consistent(const sd_varlink_interface *interface, const sd_varlink_symbol *symbol, bool experimental);
 
 static int varlink_idl_field_consistent(
                 const sd_varlink_interface *interface,
                 const sd_varlink_symbol *symbol,
                 const sd_varlink_field *field,
-                bool experimental,
-                int level) {
+                bool experimental) {
 
         /* 'experimental' indicates whether the symbol the field is part of is experimental, either because
          * it is marked as such itself, or because the interface or an enclosing field is. */
@@ -1732,21 +1731,21 @@ static int varlink_idl_field_consistent(
         symbol_name = symbol->name ?: "<anonymous>";
 
         if (field->field_type <= 0 || field->field_type >= _SD_VARLINK_FIELD_TYPE_MAX)
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Field type for '%s' in symbol '%s' is not valid, refusing.", field->name, symbol_name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Field type for '%s' in symbol '%s' is not valid, refusing.", field->name, symbol_name);
 
         if (field->field_type == SD_VARLINK_ENUM_VALUE) {
 
                 if (symbol->symbol_type != SD_VARLINK_ENUM_TYPE)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Enum field type for '%s' in non-enum symbol '%s', refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Enum field type for '%s' in non-enum symbol '%s', refusing.", field->name, symbol_name);
 
                 if ((field->field_flags & ~(SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE)) != 0)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Enum field '%s' in symbol '%s' has unknown flags set, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Enum field '%s' in symbol '%s' has unknown flags set, refusing.", field->name, symbol_name);
         } else {
                 if (symbol->symbol_type == SD_VARLINK_ENUM_TYPE)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Non-enum field type for '%s' in enum symbol '%s', refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Non-enum field type for '%s' in enum symbol '%s', refusing.", field->name, symbol_name);
 
                 if (!IN_SET(field->field_flags & ~(SD_VARLINK_NULLABLE|SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE), 0, SD_VARLINK_ARRAY, SD_VARLINK_MAP))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Flags of field '%s' in symbol '%s' is invalid, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Flags of field '%s' in symbol '%s' is invalid, refusing.", field->name, symbol_name);
         }
 
         /* Users of the non-experimental parts must not need to know about the experimental ones. Hence
@@ -1756,65 +1755,65 @@ static int varlink_idl_field_consistent(
          * values in enums only used for input) breaks no interface definition, tightening it would. */
         if (!experimental && FLAGS_SET(field->field_flags, SD_VARLINK_EXPERIMENTAL)) {
                 if (field->field_type == SD_VARLINK_ENUM_VALUE)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Experimental enum value '%s' in non-experimental enum '%s', refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Experimental enum value '%s' in non-experimental enum '%s', refusing.", field->name, symbol_name);
 
                 if (!FLAGS_SET(field->field_flags, SD_VARLINK_NULLABLE))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Experimental field '%s' in non-experimental symbol '%s' is not nullable, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Experimental field '%s' in non-experimental symbol '%s' is not nullable, refusing.", field->name, symbol_name);
         }
 
         field_experimental = experimental || FLAGS_SET(field->field_flags, SD_VARLINK_EXPERIMENTAL);
 
         if (symbol->symbol_type != SD_VARLINK_METHOD) {
                 if (field->field_direction != SD_VARLINK_REGULAR)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Direction of '%s' in non-method symbol '%s' not regular, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Direction of '%s' in non-method symbol '%s' not regular, refusing.", field->name, symbol_name);
         } else {
                 if (!IN_SET(field->field_direction, SD_VARLINK_INPUT, SD_VARLINK_OUTPUT))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Direction of '%s' in method symbol '%s' is not input or output, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Direction of '%s' in method symbol '%s' is not input or output, refusing.", field->name, symbol_name);
         }
 
         if (field->symbol) {
                 if (!IN_SET(field->field_type, SD_VARLINK_STRUCT, SD_VARLINK_ENUM, SD_VARLINK_NAMED_TYPE))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Target symbol for field '%s' in symbol '%s' defined for elemental field, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Target symbol for field '%s' in symbol '%s' defined for elemental field, refusing.", field->name, symbol_name);
 
                 if (field->field_type == SD_VARLINK_NAMED_TYPE) {
                         const sd_varlink_symbol *found;
 
                         if (!field->symbol->name || !field->named_type || !streq(field->symbol->name, field->named_type))
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol name and named type of field '%s' in symbol '%s' do not match, refusing.", field->name, symbol_name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol name and named type of field '%s' in symbol '%s' do not match, refusing.", field->name, symbol_name);
 
                         /* If this is a named type, then check if it's properly part of the interface */
                         found = varlink_idl_find_symbol(interface, _SD_VARLINK_SYMBOL_TYPE_INVALID, field->symbol->name);
                         if (!found)
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol of named type of field '%s' in symbol '%s' is not part of the interface, refusing.", field->name, symbol_name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol of named type of field '%s' in symbol '%s' is not part of the interface, refusing.", field->name, symbol_name);
 
                         if (!IN_SET(found->symbol_type, SD_VARLINK_ENUM_TYPE, SD_VARLINK_STRUCT_TYPE))
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol of named type of field '%s' in symbol '%s' is not a type, refusing.", field->name, symbol_name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Resolved symbol of named type of field '%s' in symbol '%s' is not a type, refusing.", field->name, symbol_name);
 
                         if (!field_experimental && FLAGS_SET(found->symbol_flags, SD_VARLINK_EXPERIMENTAL))
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Non-experimental field '%s' in symbol '%s' refers to experimental type '%s', refusing.", field->name, symbol_name, found->name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Non-experimental field '%s' in symbol '%s' refers to experimental type '%s', refusing.", field->name, symbol_name, found->name);
                 } else {
                         /* If this is an anonymous type, then we recursively check if it's consistent, since
                          * it's not part of the interface, and hence we won't validate it from there. */
 
-                        r = varlink_idl_symbol_consistent(interface, field->symbol, field_experimental, level);
+                        r = varlink_idl_symbol_consistent(interface, field->symbol, field_experimental);
                         if (r < 0)
                                 return r;
                 }
 
         } else {
                 if (IN_SET(field->field_type, SD_VARLINK_STRUCT, SD_VARLINK_ENUM, SD_VARLINK_NAMED_TYPE))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "No target symbol for field '%s' in symbol '%s' defined for elemental field, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "No target symbol for field '%s' in symbol '%s' defined for elemental field, refusing.", field->name, symbol_name);
 
                 if (field->named_type)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Unresolved symbol in field '%s' in symbol '%s', refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Unresolved symbol in field '%s' in symbol '%s', refusing.", field->name, symbol_name);
         }
 
         if (field->named_type) {
                 if (field->field_type != SD_VARLINK_NAMED_TYPE)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Named type set for field '%s' in symbol '%s' but not a named type field, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Named type set for field '%s' in symbol '%s' but not a named type field, refusing.", field->name, symbol_name);
         } else {
                 if (field->field_type == SD_VARLINK_NAMED_TYPE)
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "No named type set for field '%s' in symbol '%s' but field is a named type field, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "No named type set for field '%s' in symbol '%s' but field is a named type field, refusing.", field->name, symbol_name);
         }
 
         return 0;
@@ -1850,8 +1849,7 @@ static sd_varlink_symbol_flags_t varlink_idl_symbol_flags_valid(sd_varlink_symbo
 static int varlink_idl_symbol_consistent(
                 const sd_varlink_interface *interface,
                 const sd_varlink_symbol *symbol,
-                bool experimental,
-                int level) {
+                bool experimental) {
 
         /* 'experimental' indicates whether the symbol is used in an experimental context, i.e. whether the
          * interface or, for anonymous symbols, the enclosing field is experimental. */
@@ -1866,13 +1864,13 @@ static int varlink_idl_symbol_consistent(
         symbol_name = symbol->name ?: "<anonymous>";
 
         if (symbol->symbol_type < 0 || symbol->symbol_type >= _SD_VARLINK_SYMBOL_TYPE_MAX)
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Symbol type for '%s' is not valid, refusing.", symbol_name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Symbol type for '%s' is not valid, refusing.", symbol_name);
 
         if ((symbol->symbol_flags & ~varlink_idl_symbol_flags_valid(symbol->symbol_type)) != 0)
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Flags of symbol '%s' are invalid, refusing.", symbol_name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Flags of symbol '%s' are invalid, refusing.", symbol_name);
 
         if (IN_SET(symbol->symbol_type, SD_VARLINK_STRUCT_TYPE, SD_VARLINK_ENUM_TYPE) && varlink_symbol_is_empty(symbol))
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Symbol '%s' is empty, refusing.", symbol_name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Symbol '%s' is empty, refusing.", symbol_name);
 
         if (IN_SET(symbol->symbol_type, _SD_VARLINK_SYMBOL_COMMENT, _SD_VARLINK_INTERFACE_COMMENT))
                 return 0;
@@ -1883,7 +1881,7 @@ static int varlink_idl_symbol_consistent(
 
                 if (field->field_type == _SD_VARLINK_FIELD_COMMENT) {
                         if (!varlink_idl_comment_is_valid(field->name))
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Comment in symbol '%s' not valid, refusing.", symbol_name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Comment in symbol '%s' not valid, refusing.", symbol_name);
 
                         continue;
                 }
@@ -1891,15 +1889,15 @@ static int varlink_idl_symbol_consistent(
                 Set **name_set = field->field_direction == SD_VARLINK_OUTPUT ? &output_set : &input_set; /* for the method case we need two separate sets, otherwise we use the same */
 
                 if (!varlink_idl_field_name_is_valid(field->name))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Field name '%s' in symbol '%s' not valid, refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Field name '%s' in symbol '%s' not valid, refusing.", field->name, symbol_name);
 
                 if (set_contains(*name_set, field->name))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(ENOTUNIQ), "Field '%s' defined twice in symbol '%s', refusing.", field->name, symbol_name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(ENOTUNIQ), "Field '%s' defined twice in symbol '%s', refusing.", field->name, symbol_name);
 
                 if (set_ensure_put(name_set, &string_hash_ops, field->name) < 0)
                         return log_oom();
 
-                r = varlink_idl_field_consistent(interface, symbol, field, experimental, level);
+                r = varlink_idl_field_consistent(interface, symbol, field, experimental);
                 if (r < 0)
                         return r;
         }
@@ -1907,36 +1905,36 @@ static int varlink_idl_symbol_consistent(
         return 0;
 }
 
-int varlink_idl_consistent(const sd_varlink_interface *interface, int level) {
+int varlink_idl_consistent(const sd_varlink_interface *interface) {
         _cleanup_set_free_ Set *name_set = NULL;
         int r;
 
         assert(interface);
 
         if (!varlink_idl_interface_name_is_valid(interface->name))
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Interface name '%s' is not valid, refusing.", interface->name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Interface name '%s' is not valid, refusing.", interface->name);
 
         if ((interface->interface_flags & ~(SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE)) != 0)
-                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Interface '%s' has unknown flags set, refusing.", interface->name);
+                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Interface '%s' has unknown flags set, refusing.", interface->name);
 
         for (const sd_varlink_symbol *const *symbol = interface->symbols; *symbol; symbol++) {
 
                 if (IN_SET((*symbol)->symbol_type, _SD_VARLINK_SYMBOL_COMMENT, _SD_VARLINK_INTERFACE_COMMENT)) {
                         if (!varlink_idl_comment_is_valid((*symbol)->name))
-                                return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Comment in interface '%s' not valid, refusing.", interface->name);
+                                return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Comment in interface '%s' not valid, refusing.", interface->name);
                         continue;
                 }
 
                 if (!varlink_idl_symbol_name_is_valid((*symbol)->name))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(EUCLEAN), "Symbol name '%s' is not valid, refusing.", strempty((*symbol)->name));
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(EUCLEAN), "Symbol name '%s' is not valid, refusing.", strempty((*symbol)->name));
 
                 if (set_contains(name_set, (*symbol)->name))
-                        return varlink_idl_log_full(level, SYNTHETIC_ERRNO(ENOTUNIQ), "Symbol '%s' defined twice in interface, refusing.", (*symbol)->name);
+                        return varlink_idl_log_error(SYNTHETIC_ERRNO(ENOTUNIQ), "Symbol '%s' defined twice in interface, refusing.", (*symbol)->name);
 
                 if (set_ensure_put(&name_set, &string_hash_ops, (*symbol)->name) < 0)
                         return log_oom();
 
-                r = varlink_idl_symbol_consistent(interface, *symbol, FLAGS_SET(interface->interface_flags, SD_VARLINK_EXPERIMENTAL), level);
+                r = varlink_idl_symbol_consistent(interface, *symbol, FLAGS_SET(interface->interface_flags, SD_VARLINK_EXPERIMENTAL));
                 if (r < 0)
                         return r;
         }

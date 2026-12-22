@@ -13,7 +13,7 @@ bool varlink_idl_interface_name_is_valid(const char *name);
 int varlink_idl_qualified_symbol_name_is_valid(const char *name);
 int varlink_idl_split_qualified_symbol_name(const char *symbol, char **ret_interface, const char **ret_name);
 
-int varlink_idl_consistent(const sd_varlink_interface *interface, int level);
+int varlink_idl_consistent(const sd_varlink_interface *interface);
 
 const sd_varlink_symbol* varlink_idl_find_symbol(const sd_varlink_interface *interface, sd_varlink_symbol_type_t type, const char *name);
 const sd_varlink_field* varlink_idl_find_field(const sd_varlink_symbol *symbol, const char *name);

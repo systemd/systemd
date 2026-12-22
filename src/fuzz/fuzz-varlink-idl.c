@@ -27,7 +27,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
 
         ASSERT_OK(sd_varlink_idl_format(vi, &dump));
-        (void) varlink_idl_consistent(vi, LOG_DEBUG);
+        LOG_CLAMP(LOG_DEBUG)
+                (void) varlink_idl_consistent(vi);
 
         return 0;
 }
