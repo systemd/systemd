@@ -216,6 +216,7 @@ shared_sources = files(
         'specifier.c',
         'ssh-util.c',
         'ssl-util.c',
+        'stop-motivation.c',
         'storage-util.c',
         'switch-root.c',
         'swtpm-util.c',
