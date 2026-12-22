@@ -2639,11 +2639,11 @@ static int validate_partition_gpt(
                                 partition_designator_to_string(d),
                                 strna(partition_table_type_to_string(m->partition_table_type)));
 
-        r = validate_fields_check_gpt_label(f, p->label, LOG_DEBUG);
+        r = validate_fields_check_gpt_label(f, p->label);
         if (r < 0)
                 return r;
 
-        return validate_fields_check_gpt_type(f, &p->type_uuid, LOG_DEBUG);
+        return validate_fields_check_gpt_type(f, &p->type_uuid);
 }
 
 DEFINE_PRIVATE_SECURE_GETENV_BOOL_CACHED(validatefs_enabled, "SYSTEMD_DISSECT_VALIDATEFS", true);
@@ -2670,6 +2670,9 @@ static int validate_partition_xattrs(
          * to. 'directory' shall be the path within the image the partition is mounted to, or NULL if not
          * known (in which case the default mount points of the partition designator are checked). */
 
+        /* The validate_fields_*() calls (including those in validate_partition_gpt()) log at LOG_ERR */
+        BLOCK_LOG_CLAMP(LOG_DEBUG);
+
         if (!validatefs_enabled()) {
                 log_debug("File system validation disabled via $SYSTEMD_DISSECT_VALIDATEFS, not validating %s partition.",
                           partition_designator_to_string(d));
@@ -2685,7 +2688,7 @@ static int validate_partition_xattrs(
         }
 
         _cleanup_(validate_fields_done) ValidateFields f = {};
-        r = validate_fields_read(fd, LOG_DEBUG, &f);
+        r = validate_fields_read(fd, &f);
         if (r == -ENOMEM)
                 return r;
         if (r < 0) {
@@ -2703,13 +2706,13 @@ static int validate_partition_xattrs(
                 directory = "/";
 
         if (directory)
-                r = validate_fields_check_mount_point(&f, /* root= */ NULL, directory, LOG_DEBUG);
+                r = validate_fields_check_mount_point(&f, /* root= */ NULL, directory);
         else {
                 /* We don't know yet where this will be mounted, hence accept any of the default mount
                  * points of the partition type */
                 r = -EPERM;
                 NULSTR_FOREACH(mp, partition_mountpoint_to_string(d)) {
-                        r = validate_fields_check_mount_point(&f, /* root= */ NULL, mp, LOG_DEBUG);
+                        r = validate_fields_check_mount_point(&f, /* root= */ NULL, mp);
                         if (r >= 0)
                                 break;
                 }

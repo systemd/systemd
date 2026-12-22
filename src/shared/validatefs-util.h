@@ -16,10 +16,10 @@ typedef struct ValidateFields {
 
 void validate_fields_done(ValidateFields *f);
 
-int validate_fields_read(int fd, int log_level, ValidateFields *ret);
+int validate_fields_read(int fd, ValidateFields *ret);
 
 bool validate_fields_need_gpt(const ValidateFields *f);
 
-int validate_fields_check_mount_point(const ValidateFields *f, const char *root, const char *path, int log_level);
-int validate_fields_check_gpt_label(const ValidateFields *f, const char *label, int log_level);
-int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *type, int log_level);
+int validate_fields_check_mount_point(const ValidateFields *f, const char *root, const char *path);
+int validate_fields_check_gpt_label(const ValidateFields *f, const char *label);
+int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *type);
