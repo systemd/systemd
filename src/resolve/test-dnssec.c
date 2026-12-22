@@ -791,4 +791,107 @@ TEST(dnssec_nsec3_hash) {
         ASSERT_EQ(strcasecmp(b, "PJ8S08RR45VIQDAQGE7EN3VHKNROTBMM"), 0);
 }
 
+TEST(dnssec_test_positive_wildcard) {
+        static const uint8_t salt[] = { 0xB0, 0x1D, 0xFA, 0xCE };
+        static const uint8_t next_hashed_max[20] = {
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        };
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *nsec_unsigned = NULL, *nsec_signed = NULL,
+                *nsec3_unsigned = NULL, *nsec3_signed = NULL;
+        _cleanup_(dns_answer_unrefp) DnsAnswer *answer = NULL;
+        bool authenticated = false;
+
+        /* Empty answer -> missing proof returns 0 */
+        answer = ASSERT_NOT_NULL(dns_answer_new(4));
+        ASSERT_OK_ZERO(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+
+        /* Prepare an unsigned covering NSEC RR (n_skip_labels_signer == UINT8_MAX -> -ENODATA) */
+        nsec_unsigned = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_NSEC, "a.example.com"));
+        ASSERT_NOT_NULL(nsec_unsigned->nsec.next_domain_name = strdup("z.example.com"));
+        ASSERT_NOT_NULL(nsec_unsigned->nsec.types = bitmap_new());
+        ASSERT_OK(bitmap_set(nsec_unsigned->nsec.types, DNS_TYPE_A));
+        ASSERT_OK(bitmap_set(nsec_unsigned->nsec.types, DNS_TYPE_RRSIG));
+        ASSERT_OK(bitmap_set(nsec_unsigned->nsec.types, DNS_TYPE_NSEC));
+
+        /* Unsigned NSEC candidate is skipped (-ENODATA) and returns 0 when no valid proof follows */
+        ASSERT_OK(dns_answer_add(answer, nsec_unsigned, /* ifindex= */ 0, /* flags= */ 0, /* rrsig= */ NULL));
+        ASSERT_OK_ZERO(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+
+        /* Unsigned NSEC followed by signed covering NSEC succeeds (returns 1) */
+        nsec_signed = ASSERT_NOT_NULL(dns_resource_record_new_full(DNS_CLASS_IN, DNS_TYPE_NSEC, "b.example.com"));
+        ASSERT_NOT_NULL(nsec_signed->nsec.next_domain_name = strdup("z.example.com"));
+        ASSERT_NOT_NULL(nsec_signed->nsec.types = bitmap_new());
+        ASSERT_OK(bitmap_set(nsec_signed->nsec.types, DNS_TYPE_A));
+        ASSERT_OK(bitmap_set(nsec_signed->nsec.types, DNS_TYPE_RRSIG));
+        ASSERT_OK(bitmap_set(nsec_signed->nsec.types, DNS_TYPE_NSEC));
+        nsec_signed->n_skip_labels_signer = 1; /* skip "b" -> signer "example.com" */
+        nsec_signed->n_skip_labels_source = 0; /* not expanded from a wildcard */
+
+        ASSERT_OK(dns_answer_add(answer, nsec_signed, /* ifindex= */ 0, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL));
+        ASSERT_OK_POSITIVE(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+        ASSERT_TRUE(authenticated);
+
+        /* Genuine negative errors (such as -EBADMSG or -EINVAL) still propagate */
+        ASSERT_ERROR(dnssec_test_positive_wildcard(answer, "a.b.example.com", "other.com", "example.com", &authenticated), EBADMSG);
+        nsec_signed->n_skip_labels_signer = 10; /* invalid label skip count -> -EINVAL */
+        ASSERT_ERROR(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated), EINVAL);
+
+        /* Unsigned NSEC3 candidate is skipped (-ENODATA) and returns 0 when no valid proof follows */
+        answer = dns_answer_unref(answer);
+        answer = ASSERT_NOT_NULL(dns_answer_new(4));
+
+        nsec3_unsigned = ASSERT_NOT_NULL(dns_resource_record_new_full(
+                        DNS_CLASS_IN, DNS_TYPE_NSEC3, "00000000000000000000000000000000.example.com"));
+        nsec3_unsigned->nsec3.algorithm = DNSSEC_DIGEST_SHA1;
+        nsec3_unsigned->nsec3.flags = 0;
+        nsec3_unsigned->nsec3.iterations = 1;
+        ASSERT_NOT_NULL(nsec3_unsigned->nsec3.salt = memdup(salt, sizeof(salt)));
+        nsec3_unsigned->nsec3.salt_size = sizeof(salt);
+        ASSERT_NOT_NULL(nsec3_unsigned->nsec3.next_hashed_name = memdup(next_hashed_max, sizeof(next_hashed_max)));
+        nsec3_unsigned->nsec3.next_hashed_name_size = sizeof(next_hashed_max);
+        ASSERT_NOT_NULL(nsec3_unsigned->nsec3.types = bitmap_new());
+        ASSERT_OK(bitmap_set(nsec3_unsigned->nsec3.types, DNS_TYPE_A));
+        ASSERT_OK(bitmap_set(nsec3_unsigned->nsec3.types, DNS_TYPE_RRSIG));
+
+        ASSERT_OK(dns_answer_add(answer, nsec3_unsigned, /* ifindex= */ 0, /* flags= */ 0, /* rrsig= */ NULL));
+        ASSERT_OK_ZERO(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+
+        /* Unsigned NSEC3 followed by signed covering NSEC3 succeeds (returns 1) */
+        nsec3_signed = ASSERT_NOT_NULL(dns_resource_record_new_full(
+                        DNS_CLASS_IN, DNS_TYPE_NSEC3, "00000000000000000000000000000001.example.com"));
+        nsec3_signed->nsec3.algorithm = DNSSEC_DIGEST_SHA1;
+        nsec3_signed->nsec3.flags = 0;
+        nsec3_signed->nsec3.iterations = 1;
+        ASSERT_NOT_NULL(nsec3_signed->nsec3.salt = memdup(salt, sizeof(salt)));
+        nsec3_signed->nsec3.salt_size = sizeof(salt);
+        ASSERT_NOT_NULL(nsec3_signed->nsec3.next_hashed_name = memdup(next_hashed_max, sizeof(next_hashed_max)));
+        nsec3_signed->nsec3.next_hashed_name_size = sizeof(next_hashed_max);
+        ASSERT_NOT_NULL(nsec3_signed->nsec3.types = bitmap_new());
+        ASSERT_OK(bitmap_set(nsec3_signed->nsec3.types, DNS_TYPE_A));
+        ASSERT_OK(bitmap_set(nsec3_signed->nsec3.types, DNS_TYPE_RRSIG));
+        nsec3_signed->n_skip_labels_signer = 1; /* skip hashed label -> signer "example.com" */
+        nsec3_signed->n_skip_labels_source = 0; /* not expanded from a wildcard */
+
+        authenticated = false;
+        ASSERT_OK(dns_answer_add(answer, nsec3_signed, /* ifindex= */ 0, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL));
+        ASSERT_OK_POSITIVE(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+        ASSERT_TRUE(authenticated);
+
+        /* Errors propagate for NSEC3, too */
+        nsec3_signed->n_skip_labels_signer = 10; /* invalid label skip count -> -EINVAL */
+        ASSERT_ERROR(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated), EINVAL);
+
+        /* An unsigned NSEC3 does not get in the way of a valid NSEC proof */
+        answer = dns_answer_unref(answer);
+        answer = ASSERT_NOT_NULL(dns_answer_new(2));
+        nsec_signed->n_skip_labels_signer = 1;
+
+        authenticated = false;
+        ASSERT_OK(dns_answer_add(answer, nsec3_unsigned, /* ifindex= */ 0, /* flags= */ 0, /* rrsig= */ NULL));
+        ASSERT_OK(dns_answer_add(answer, nsec_signed, /* ifindex= */ 0, DNS_ANSWER_AUTHENTICATED, /* rrsig= */ NULL));
+        ASSERT_OK_POSITIVE(dnssec_test_positive_wildcard(answer, "sub.example.com", "example.com", "example.com", &authenticated));
+        ASSERT_TRUE(authenticated);
+}
+
 DEFINE_TEST_MAIN(LOG_INFO);
