@@ -960,6 +960,11 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   underlying kernel semantics, where `AT_EMPTY_PATH` must always be specified
   explicitly, and `NULL` is not accepted as path.
 
+- Processes that use an `AsyncPool`, such as PID 1, share their file descriptor
+  table with the workers of the pool. They must never call
+  `unshare(CLONE_FILES)`, or `close_range()` with `CLOSE_RANGE_UNSHARE`, and
+  must free the pool before `execve()`. See `src/shared/async-pool.h`.
+
 ## Command Line
 
 - If you parse a command line, and want to store the parsed parameters in
