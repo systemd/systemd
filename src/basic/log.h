@@ -22,8 +22,8 @@ typedef enum LogTarget{
         _LOG_TARGET_INVALID = -EINVAL,
 } LogTarget;
 
-/* This log level disables logging completely. It can only be passed to log_set_max_level() and cannot be
- * used as a regular log level. */
+/* This log level disables logging completely. It can only be passed to log_set_max_level() and LOG_CLAMP(),
+ * and cannot be used as a regular log level. */
 #define LOG_NULL (LOG_EMERG - 1)
 assert_cc(LOG_NULL == -1);
 
@@ -82,6 +82,8 @@ void log_forget_fds(void);
 void log_parse_environment_variables(void);
 void log_parse_environment(void);
 
+/* Note that this applies LOG_CLAMP(), but checks the maximum log level only if that changed the level.
+ * Otherwise that's up to the caller. */
 int log_dispatch_internal(
                 int level,
                 int error,
@@ -234,23 +236,30 @@ int log_emergency_level(void);
 #define log_error_errno(error, ...)     log_full_errno(LOG_ERR,     error, __VA_ARGS__)
 #define log_emergency_errno(error, ...) log_full_errno(log_emergency_level(), error, __VA_ARGS__)
 
+/* Clamped messages are tracked separately, so that they do not suppress later ones that are not clamped */
+#define _LOG_ONCE(level)                                                \
+        (log_level_is_enabled(level) &&                                 \
+         (log_clamp_level(level) == (level) ? ONCE : ONCE))
+
 /* This logs at the specified level the first time it is called, and then
  * logs at debug. If the specified level is debug, this logs only the first
- * time it is called. */
+ * time it is called. Calls whose message is suppressed due to LOG_CLAMP() or
+ * the maximum log level do not count. */
 #define log_once(level, ...)                                             \
         ({                                                               \
-                if (ONCE)                                                \
-                        log_full(level, __VA_ARGS__);                    \
-                else if (LOG_PRI(level) != LOG_DEBUG)                    \
+                int _once_level = (level);                               \
+                if (_LOG_ONCE(_once_level))                              \
+                        log_full(_once_level, __VA_ARGS__);              \
+                else if (LOG_PRI(_once_level) != LOG_DEBUG)              \
                         log_debug(__VA_ARGS__);                          \
         })
 
 #define log_once_errno(level, error, ...)                                \
         ({                                                               \
-                int _err = (error);                                      \
-                if (ONCE)                                                \
-                        _err = log_full_errno(level, _err, __VA_ARGS__); \
-                else if (LOG_PRI(level) != LOG_DEBUG)                    \
+                int _once_level = (level), _err = (error);               \
+                if (_LOG_ONCE(_once_level))                              \
+                        _err = log_full_errno(_once_level, _err, __VA_ARGS__); \
+                else if (LOG_PRI(_once_level) != LOG_DEBUG)              \
                         _err = log_debug_errno(_err, __VA_ARGS__);       \
                 else                                                     \
                         _err = -ERRNO_VALUE(_err);                       \
@@ -277,9 +286,10 @@ int log_emergency_level(void);
 /* Like log_struct(), but with log_once() semantics */
 #define log_struct_once(level, ...)                                     \
         ({                                                              \
-                if (ONCE)                                               \
-                        log_struct(level, __VA_ARGS__);                 \
-                else if (LOG_PRI(level) != LOG_DEBUG)                   \
+                int _once_level = (level);                              \
+                if (_LOG_ONCE(_once_level))                             \
+                        log_struct(_once_level, __VA_ARGS__);           \
+                else if (LOG_PRI(_once_level) != LOG_DEBUG)             \
                         log_struct(LOG_DEBUG, __VA_ARGS__);             \
         })
 
@@ -397,6 +407,51 @@ static inline const char* _log_unset_prefixp(const char **p) {
         _log_set_prefix(*p, /* force= */ true);
         return NULL;
 }
+
+int log_clamp_level(int level) _pure_;
+bool log_level_is_enabled(int level) _pure_;
+void log_clamp_swap(int *clamp);
+
+int _log_clamp(int level);
+void _log_clamp_restorep(const int *saved);
+
+/* An extra bit to distinguish the first and the second iteration of the LOG_CLAMP() loop, similar to
+ * WITH_UMASK(). Chosen to be way outside of the range used by log levels and facilities. */
+#define _LOG_CLAMP_FIRST (1 << 30)
+assert_cc((_LOG_CLAMP_FIRST & (LOG_PRIMASK|LOG_FACMASK)) == 0);
+
+/* Clamps the priority of everything logged from within the following statement or block (including by any
+ * functions called from it) to the specified level: messages of a higher priority are downgraded to it, all
+ * others are left as they are. Messages of priority LOG_CRIT and higher are never clamped, see below. This is
+ * useful for calling functions that log on their own, in case their failures are not that relevant to the
+ * caller:
+ *
+ *         LOG_CLAMP(LOG_DEBUG)
+ *                 r = function_that_logs_at_error_level();
+ *
+ * The maximum log level is applied after clamping. The clamp only affects the current thread (and fiber), and
+ * is reverted whenever the block is left, including via 'return' or 'goto'. If nested, the lowest priority
+ * wins.
+ *
+ * If LOG_NULL is specified nothing below LOG_CRIT is logged at all from within the block.
+ *
+ * LOG_CRIT, LOG_ALERT and LOG_EMERG are always exempt from clamping, even if LOG_NULL is specified: such
+ * messages are about problems that go beyond the operation the caller is interested in, and must not get lost.
+ * In particular, failed fatal assertions are logged at LOG_CRIT, right before we abort. (This also means that
+ * specifying LOG_ERR or higher has no effect.)
+ *
+ * Note that this is implemented via a 'for' loop, hence 'break' and 'continue' only leave the block itself, and
+ * do not affect any loop around it. */
+#define _LOG_CLAMP(level, saved)                                        \
+        for (_cleanup_(_log_clamp_restorep) int saved = _log_clamp(level) | _LOG_CLAMP_FIRST; \
+             FLAGS_SET(saved, _LOG_CLAMP_FIRST);                        \
+             saved &= ~_LOG_CLAMP_FIRST)
+#define LOG_CLAMP(level) _LOG_CLAMP(level, UNIQ_T(saved, UNIQ))
+
+/* Same, but applies to the rest of the current scope */
+#define BLOCK_LOG_CLAMP(level)                                          \
+        _cleanup_(_log_clamp_restorep) _unused_ int                     \
+                CONCATENATE(_cleanup_log_clamp_, UNIQ) = _log_clamp(level)
 
 #define LOG_SET_PREFIX(prefix) \
         _cleanup_(_log_unset_prefixp) _unused_ const char *CONCATENATE(_cleanup_log_unset_prefix_, UNIQ) = _log_set_prefix(prefix, false);

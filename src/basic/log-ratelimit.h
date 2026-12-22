@@ -32,8 +32,9 @@ typedef struct LogRateLimit {
 
 #define log_ratelimit_full_errno(level, error, _ratelimit, format, ...)             \
         ({                                                              \
-                int _level = (level), _e = (error);                     \
-                _e = (log_get_max_level() >= LOG_PRI(_level))           \
+                /* Use the clamped level, so that clamped and unclamped messages don't share a budget */ \
+                int _level = log_clamp_level(level), _e = (error);      \
+                _e = log_level_is_enabled(_level)                       \
                         ? log_ratelimit_internal(_level, _e, _ratelimit, PROJECT_FILE, __LINE__, __func__, format, ##__VA_ARGS__) \
                         : -ERRNO_VALUE(_e);                             \
                 _e < 0 ? _e : -ESTRPIPE;                                \
