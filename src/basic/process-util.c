@@ -2546,6 +2546,45 @@ int prctl_safe(int op, unsigned long arg2, unsigned long arg3, unsigned long arg
         return RET_NERRNO(prctl(op, arg2, arg3, arg4, arg5));
 }
 
+int deathsig_save(DeathSig *ret) {
+        int sig = 0, r;
+
+        assert(ret);
+
+        r = prctl_safe(PR_GET_PDEATHSIG, (unsigned long) &sig, 0, 0, 0);
+        if (r < 0)
+                return r;
+
+        *ret = (DeathSig) {
+                .signal = sig,
+                .ppid = getppid(),
+        };
+
+        return 0;
+}
+
+int deathsig_restore(const DeathSig *d) {
+        int r;
+
+        assert(d);
+
+        if (d->signal == 0)
+                return 0;
+
+        r = prctl_safe(PR_SET_PDEATHSIG, d->signal, 0, 0, 0);
+        if (r < 0)
+                return r;
+
+        /* If the parent died while the signal wasn't set, emulate the effect. This is always 0 if the parent
+         * is in a different PID namespace, in which case we can't tell. */
+        if (getppid() != d->ppid) {
+                log_debug("Parent died early, raising %s.", signal_to_string(d->signal));
+                (void) raise(d->signal);
+        }
+
+        return 0;
+}
+
 int proc_set_comm(const char *comm) {
         return prctl_safe(PR_SET_NAME, (unsigned long) comm, 0, 0, 0);
 }

@@ -53,6 +53,8 @@ typedef enum NamespaceEnterFlags {
         NAMESPACE_ENTER_KEEP_UID_GID_IF_ROOT_UNMAPPED = 1 << 0,
 } NamespaceEnterFlags;
 
+int userns_enter(int userns_fd);
+
 /* If a user namespace is entered we become root in it, and fail if that's not possible. */
 int namespace_enter_full(
                 int pidns_fd,

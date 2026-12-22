@@ -231,6 +231,25 @@ int namespace_open(
         return pidref_namespace_open(&pidref, ret_pidns_fd, ret_mntns_fd, ret_netns_fd, ret_userns_fd, ret_root_fd);
 }
 
+int userns_enter(int userns_fd) {
+        DeathSig deathsig;
+        int r;
+
+        assert(userns_fd >= 0);
+
+        /* Joins the specified user namespace, but doesn't change our UID/GID. Keeps the parent death signal,
+         * if one is set, which the kernel resets if we don't own the user namespace. */
+
+        r = deathsig_save(&deathsig);
+        if (r < 0)
+                return r;
+
+        if (setns(userns_fd, CLONE_NEWUSER) < 0)
+                return -errno;
+
+        return deathsig_restore(&deathsig);
+}
+
 int namespace_enter_full(
                 int pidns_fd,
                 int mntns_fd,
@@ -239,6 +258,7 @@ int namespace_enter_full(
                 int root_fd,
                 NamespaceEnterFlags flags) {
 
+        DeathSig deathsig;
         int r;
 
         /* Block dlopen() now, to avoid us inadvertently loading shared library from another namespace */
@@ -305,8 +325,9 @@ int namespace_enter_full(
                  * left to join, there's nothing to need privileges for. */
 
                 if (userns_fd >= 0) {
-                        if (setns(userns_fd, CLONE_NEWUSER) < 0)
-                                return -errno;
+                        r = userns_enter(userns_fd);
+                        if (r < 0)
+                                return r;
                 } else if (pidns_fd >= 0 || mntns_fd >= 0 || netns_fd >= 0 || root_fd >= 0)
                         return log_debug_errno(
                                         SYNTHETIC_ERRNO(EPERM),
@@ -325,9 +346,11 @@ int namespace_enter_full(
                 if (setns(netns_fd, CLONE_NEWNET) < 0)
                         return -errno;
 
-        if (userns_fd >= 0 && have_cap_sys_admin)
-                if (setns(userns_fd, CLONE_NEWUSER) < 0)
-                        return -errno;
+        if (userns_fd >= 0 && have_cap_sys_admin) {
+                r = userns_enter(userns_fd);
+                if (r < 0)
+                        return r;
+        }
 
         if (root_fd >= 0) {
                 if (fchdir(root_fd) < 0)
@@ -350,6 +373,10 @@ int namespace_enter_full(
         if (keep_uid_gid)
                 return 0;
 
+        r = deathsig_save(&deathsig);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to determine parent death signal: %m");
+
         /* Joining a user namespace preserves the underlying UID/GID. Require becoming root to succeed, as
          * otherwise we'd continue running with our original identity inside the namespace. */
         if (setresgid(0, 0, 0) < 0)
@@ -357,6 +384,10 @@ int namespace_enter_full(
 
         if (setresuid(0, 0, 0) < 0)
                 return log_debug_errno(errno, "Failed to become root in user namespace: %m");
+
+        r = deathsig_restore(&deathsig);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to restore parent death signal: %m");
 
         return 0;
 }
@@ -652,8 +683,9 @@ int detach_mount_namespace_userns(int userns_fd) {
 
         assert(userns_fd >= 0);
 
-        if (setns(userns_fd, CLONE_NEWUSER) < 0)
-                return log_debug_errno(errno, "Failed to join user namespace: %m");
+        r = userns_enter(userns_fd);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to join user namespace: %m");
 
         r = reset_uid_gid();
         if (r < 0)
@@ -788,8 +820,9 @@ int userns_enter_and_pin(int userns_fd, PidRef *ret) {
         if (r == 0) {
                 /* Child. */
 
-                if (setns(userns_fd, CLONE_NEWUSER) < 0) {
-                        log_debug_errno(errno, "Failed to join userns: %m");
+                r = userns_enter(userns_fd);
+                if (r < 0) {
+                        log_debug_errno(r, "Failed to join userns: %m");
                         _exit(EXIT_FAILURE);
                 }
 

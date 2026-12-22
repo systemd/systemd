@@ -262,6 +262,16 @@ int read_errno(int errno_fd);
 
 int prctl_safe(int op, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5);
 
+/* The kernel resets the parent death signal when a process changes its effective UID/GID or joins a user
+ * namespace it doesn't own. Hence save it before doing that, and restore it afterwards. */
+typedef struct DeathSig {
+        int signal;     /* 0 if not set */
+        pid_t ppid;
+} DeathSig;
+
+int deathsig_save(DeathSig *ret);
+int deathsig_restore(const DeathSig *d);
+
 int proc_set_comm(const char *comm);
 int proc_set_nnp(void);
 nsec_t proc_get_timerslack(void);

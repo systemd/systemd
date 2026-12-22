@@ -681,6 +681,84 @@ TEST(pidref_safe_fork) {
                 ASSERT_NE(pid, getpid_cached());
 }
 
+TEST(deathsig) {
+        DeathSig d;
+        int r;
+
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(deathsig)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_LOG|FORK_WAIT,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, SIGTERM);
+                ASSERT_EQ(d.ppid, getppid());
+
+                /* Emulate what the kernel does on credential changes */
+                ASSERT_OK(prctl_safe(PR_SET_PDEATHSIG, 0, 0, 0, 0));
+                ASSERT_OK(deathsig_restore(&d));
+
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, SIGTERM);
+
+                /* No signal set? Then none must be set afterwards either */
+                ASSERT_OK(prctl_safe(PR_SET_PDEATHSIG, 0, 0, 0, 0));
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, 0);
+                ASSERT_OK(deathsig_restore(&d));
+                ASSERT_OK(deathsig_save(&d));
+                ASSERT_EQ(d.signal, 0);
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        /* Now let the parent die while the signal isn't set */
+        r = ASSERT_OK(pidref_safe_fork(
+                        "(reaper)",
+                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT,
+                        /* ret= */ NULL));
+        if (r == 0) {
+                _cleanup_close_pair_ int p[2] = EBADF_PAIR;
+                siginfo_t si = {};
+                char x;
+
+                ASSERT_OK(make_reaper_process(true));
+                ASSERT_OK_ERRNO(pipe2(p, O_CLOEXEC));
+
+                r = ASSERT_OK(pidref_safe_fork(
+                                "(parent)",
+                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG|FORK_WAIT,
+                                /* ret= */ NULL));
+                if (r == 0) {
+                        r = ASSERT_OK(pidref_safe_fork(
+                                        "(child)",
+                                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_LOG,
+                                        /* ret= */ NULL));
+                        if (r == 0) {
+                                ASSERT_OK(deathsig_save(&d));
+                                ASSERT_OK(prctl_safe(PR_SET_PDEATHSIG, 0, 0, 0, 0));
+                                ASSERT_OK_EQ_ERRNO(write(p[1], "x", 1), 1);
+
+                                while (getppid() == d.ppid)
+                                        usleep_safe(USEC_PER_MSEC);
+
+                                ASSERT_OK(deathsig_restore(&d));
+                                _exit(EXIT_FAILURE); /* not reached */
+                        }
+
+                        ASSERT_OK_EQ_ERRNO(read(p[0], &x, 1), 1);
+                        _exit(EXIT_SUCCESS);
+                }
+
+                /* We inherited the child */
+                ASSERT_OK_ERRNO(waitid(P_ALL, 0, &si, WEXITED));
+                ASSERT_EQ(si.si_code, CLD_KILLED);
+                ASSERT_EQ(si.si_status, SIGKILL);
+
+                _exit(EXIT_SUCCESS);
+        }
+}
+
 TEST(pid_to_ptr) {
         ASSERT_EQ(PTR_TO_PID(NULL), 0);
         ASSERT_NULL(PID_TO_PTR(/* pid= */ 0));

@@ -7,7 +7,6 @@
 #include <linux/veth.h>
 #include <net/if.h>
 #include <poll.h>
-#include <sched.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -1050,8 +1049,9 @@ static int write_userns(
         if (r == 0) {
                 /* child */
 
-                if (setns(userns_fd, CLONE_NEWUSER) < 0) {
-                        log_error_errno(errno, "Failed to join user namespace: %m");
+                r = userns_enter(userns_fd);
+                if (r < 0) {
+                        log_error_errno(r, "Failed to join user namespace: %m");
                         goto child_fail;
                 }
 
@@ -1166,8 +1166,9 @@ static int write_userns(
         if (r < 0)
                 return r;
         if (r == 0) {
-                if (setns(parent_userns_fd, CLONE_NEWUSER) < 0) {
-                        log_error_errno(errno, "Failed to join parent user namespace: %m");
+                r = userns_enter(parent_userns_fd);
+                if (r < 0) {
+                        log_error_errno(r, "Failed to join parent user namespace: %m");
                         _exit(EXIT_FAILURE);
                 }
 

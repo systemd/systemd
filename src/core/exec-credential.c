@@ -1368,8 +1368,9 @@ int unit_refresh_credentials(Unit *u) {
                 /* Enter the unit userns now and unshare mountns, so that we have permissions to clone
                  * the mount tree using open_tree() */
 
-                if (setns(userns_fd, CLONE_NEWUSER) < 0)
-                        return log_error_errno(errno, "Failed to enter user namespace: %m");
+                r = userns_enter(userns_fd);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to enter user namespace: %m");
 
                 if (unshare(CLONE_NEWNS) < 0)
                         return log_error_errno(errno, "Failed to unshare mount namespace: %m");

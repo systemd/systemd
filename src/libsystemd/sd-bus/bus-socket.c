@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <endian.h>
-#include <grp.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <sys/inotify.h>
@@ -1079,21 +1078,9 @@ static int connect_as(int fd, const struct sockaddr *sa, socklen_t salen, uid_t 
 
                 pfd[0] = safe_close(pfd[0]);
 
-                r = RET_NERRNO(setgroups(0, NULL));
+                r = fully_set_uid_gid(uid, gid, /* supplementary_gids= */ NULL, /* n_supplementary_gids= */ 0);
                 if (r < 0)
                         goto child_finish;
-
-                if (gid_is_valid(gid)) {
-                        r = RET_NERRNO(setresgid(gid, gid, gid));
-                        if (r < 0)
-                                goto child_finish;
-                }
-
-                if (uid_is_valid(uid)) {
-                        r = RET_NERRNO(setresuid(uid, uid, uid));
-                        if (r < 0)
-                                goto child_finish;
-                }
 
                 r = RET_NERRNO(connect(fd, sa, salen));
                 if (r < 0)
