@@ -315,12 +315,17 @@ int capability_bounding_set_drop_usermode(uint64_t keep) {
 }
 
 int drop_privileges(uid_t uid, gid_t gid, uint64_t keep_capabilities) {
+        DeathSig deathsig;
         int r;
 
         /* Unfortunately we cannot leave privilege dropping to PID 1 here, since we want to run as user but
          * want to keep some capabilities. Since file capabilities have been introduced this cannot be done
          * across exec() anymore, unless our binary has the capability configured in the file system, which
          * we want to avoid. */
+
+        r = deathsig_save(&deathsig);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine parent death signal: %m");
 
         if (setresgid(gid, gid, gid) < 0)
                 return log_error_errno(errno, "Failed to change group ID: %m");
@@ -338,6 +343,10 @@ int drop_privileges(uid_t uid, gid_t gid, uint64_t keep_capabilities) {
 
         if (setresuid(uid, uid, uid) < 0)
                 return log_error_errno(errno, "Failed to change user ID: %m");
+
+        r = deathsig_restore(&deathsig);
+        if (r < 0)
+                return log_error_errno(r, "Failed to restore parent death signal: %m");
 
         r = prctl_safe(PR_SET_KEEPCAPS, 0, 0, 0, 0);
         if (r < 0)
