@@ -684,6 +684,19 @@ add_project_link_arguments(
 userspace_c_args += cc.get_supported_arguments(possible_cc_flags)
 userspace_c_ld_args += cc.get_supported_link_arguments(possible_link_flags)
 
+# Make the GNU build ID available in all our userspace binaries via a friendly C symbol via this linker
+# script. This is used by src/basic/elf-build-id.[ch] to reference the build ID of the ELF objects we run in.
+# The linker script refuses linking if there is no build ID, and not all linkers can parse it, hence check first.
+build_id_ld = files('gnu-build-id.ld')
+# The check runs in a temporary directory, hence needs the absolute path
+have = cc.links('int main(void) { return 0; }',
+                args : '-Wl,' + (meson.current_source_dir() / 'gnu-build-id.ld'),
+                name : 'GNU build ID linker script')
+conf.set10('HAVE_BUILD_ID_SYMBOL', have)
+if have
+        userspace_c_ld_args += '-Wl,' + relative_source_path / 'gnu-build-id.ld'
+endif
+
 if cc.compiles('''
    #include <time.h>
    #include <inttypes.h>
@@ -928,6 +941,8 @@ endif
 conf.set('TIME_EPOCH', time_epoch)
 
 conf.set('CLOCK_VALID_RANGE_USEC_MAX', get_option('clock-valid-range-usec-max'))
+
+conf.set_quoted('DEFAULT_DEBUGINFOD_URL', get_option('default-debuginfod-url'))
 
 default_user_shell = get_option('default-user-shell')
 conf.set_quoted('DEFAULT_USER_SHELL',      default_user_shell)
@@ -2130,7 +2145,7 @@ libsystemd = shared_library(
                      libbasic_static],
         link_whole : [libsystemd_static],
         dependencies : [libucontext, userspace],
-        link_depends : libsystemd_sym,
+        link_depends : [libsystemd_sym, build_id_ld],
         install : true,
         install_tag: 'libsystemd',
         install_dir : libdir)
@@ -2175,7 +2190,7 @@ libudev = shared_library(
         link_with : [libsystemd_static],
         link_whole : libudev_basic,
         dependencies : [userspace],
-        link_depends : libudev_sym,
+        link_depends : [libudev_sym, build_id_ld],
         install : true,
         install_tag: 'libudev',
         install_dir : libdir)
@@ -2589,6 +2604,8 @@ foreach dict : executables
                 kwargs += { key : val }
         endforeach
 
+        kwargs += { 'link_depends' : [ kwargs.get('link_depends', []), build_id_ld ]}
+
         if not is_rust
                 foreach key, val : executable_additional_kwargs
                         kwargs += { key : [ kwargs.get(key, []), val ]}
@@ -2922,6 +2939,7 @@ foreach dict : modules
                 'link_depends' : [
                         kwargs.get('link_depends', []),
                         files(dict.get('version-script')),
+                        build_id_ld,
                 ],
         }
         foreach key, val : module_additional_kwargs
@@ -3448,6 +3466,7 @@ summary({
         'default DNS servers'                       : dns_servers.split(' '),
         'default NTP servers'                       : ntp_servers.split(' '),
         'default GeoIP endpoint'                    : geoip_endpoint,
+        'default debuginfod URL'                    : get_option('default-debuginfod-url'),
         'default net.naming_scheme= value'          : default_net_naming_scheme,
         'default KillUserProcesses= value'          : kill_user_processes,
         'default locale'                            : default_locale,
@@ -3598,6 +3617,7 @@ foreach tuple : [
         ['debug mmap cache'],
         ['debug siphash'],
         ['trace logging',          conf.get('LOG_TRACE') == 1],
+        ['build ID symbol'],
         ['slow tests',             want_slow_tests],
         ['fuzz tests',             want_fuzz_tests],
         ['install tests',          install_tests],

@@ -1497,14 +1497,14 @@ static int condition_test_list_impl(
 
                 if (logger) {
                         if (r < 0)
-                                logger(userdata, LOG_WARNING, r, PROJECT_FILE, __LINE__, __func__,
+                                logger(userdata, LOG_WARNING, r, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF,
                                        "Couldn't determine result for %s=%s%s%s: %m",
                                        to_string(c->type),
                                        c->trigger ? "|" : "",
                                        c->negate ? "!" : "",
                                        c->parameter);
                         else
-                                logger(userdata, LOG_DEBUG, 0, PROJECT_FILE, __LINE__, __func__,
+                                logger(userdata, LOG_DEBUG, /* error= */ 0, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF,
                                        "%s=%s%s%s %s.",
                                        to_string(c->type),
                                        c->trigger ? "|" : "",
