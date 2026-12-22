@@ -218,6 +218,7 @@ pub fn __log_openssl_errors(level: c_int, location: &Location<'_>, args: fmt::Ar
             location.file.as_ptr(),
             location.line as c_int,
             location.func.as_ptr(),
+            /* build_id= */ ptr::null(),
             c"%s".as_ptr(),
             message.as_ptr(),
         )

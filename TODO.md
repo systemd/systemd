@@ -574,9 +574,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - Add knob to cryptsetup, to trigger automatic reboot on failure to unlock
   disk. Enable this by default for rootfs, also in gpt-auto-generator
 
-- add linker script that implicitly adds symbol for build ID and new coredump
-  json package metadata, and use that when logging
-
 - add new gpt type for btrfs volumes
 
 - add new tool that can be used in debug mode runs in very early boot,

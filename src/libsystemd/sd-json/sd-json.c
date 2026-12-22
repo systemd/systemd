@@ -5190,6 +5190,7 @@ int json_log_internal(
                 const char *file,
                 int line,
                 const char *func,
+                const build_id_ref *build_id,
                 const char *format, ...) {
 
         PROTECT_ERRNO;
@@ -5220,7 +5221,7 @@ int json_log_internal(
                 return log_struct_internal(
                                 level,
                                 error,
-                                file, line, func,
+                                file, line, func, build_id,
                                 LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                 LOG_ITEM("CONFIG_FILE=%s", source),
                                 LOG_ITEM("CONFIG_LINE=%u", source_line),
@@ -5231,7 +5232,7 @@ int json_log_internal(
                 return log_struct_internal(
                                 level,
                                 error,
-                                file, line, func,
+                                file, line, func, build_id,
                                 LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                 LOG_ITEM("CONFIG_LINE=%u", source_line),
                                 LOG_ITEM("CONFIG_COLUMN=%u", source_column),
@@ -5241,7 +5242,7 @@ int json_log_internal(
                 return log_struct_internal(
                                 level,
                                 error,
-                                file, line, func,
+                                file, line, func, build_id,
                                 LOG_MESSAGE_ID(SD_MESSAGE_INVALID_CONFIGURATION_STR),
                                 LOG_MESSAGE("%s", buffer),
                                 NULL);

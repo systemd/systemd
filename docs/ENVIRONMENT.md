@@ -809,6 +809,16 @@ SYSTEMD_HOME_DEBUG_SUFFIX=foo \
 * `$SYSTEMD_CATALOG_SOURCES` – path to the catalog database input source
   directory to use for `journalctl --update-catalog`.
 
+* `$SYSTEMD_JOURNAL_SOURCE_LINKS` – Takes a boolean. If enabled, tools that show
+  log messages in the short output modes (e.g. `journalctl`, `systemctl status`)
+  prefix each message that carries the `BUILD_ID=`, `CODE_FILE=` and `CODE_LINE=`
+  fields with a clickable link to the source code line that generated it. This
+  requires that clickable links are supported on the terminal, see
+  `$SYSTEMD_URLIFY`. The links point to the first debuginfod server listed in
+  `$DEBUGINFOD_URLS`, or `https://debuginfod.elfutils.org/` if not set. If that
+  variable is set to an empty or invalid value no links are shown. Disabled by
+  default.
+
 `systemd-pcrextend`, `systemd-cryptsetup`:
 
 * `$SYSTEMD_FORCE_MEASURE=1` — If set, force measuring of resources (which are

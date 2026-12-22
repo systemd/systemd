@@ -96,6 +96,7 @@ const char* glyph_full(Glyph code, bool force_utf) {
                         [GLYPH_CLOCK]                   = "O",
                         [GLYPH_LABEL]                   = "L",
                         [GLYPH_SHELL]                   = "$",
+                        [GLYPH_LIGHT_BULB]              = "!",
                 },
 
                 /* UTF-8 */
@@ -178,6 +179,7 @@ const char* glyph_full(Glyph code, bool force_utf) {
                         [GLYPH_CLOCK]                   = UTF8("🕗"),
                         [GLYPH_LABEL]                   = UTF8("🏷️"),
                         [GLYPH_SHELL]                   = UTF8("🐚"),
+                        [GLYPH_LIGHT_BULB]              = UTF8("💡"),
                 },
         };
 
