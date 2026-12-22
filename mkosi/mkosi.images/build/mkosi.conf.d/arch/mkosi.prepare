@@ -14,5 +14,9 @@ fi
 # shellcheck source=/dev/null
 _systemd_UPSTREAM=1 . "pkg/$PKG_SUBDIR/PKGBUILD"
 
+if [[ "${DISTRIBUTION_ARCHITECTURE}" == "x86_64" ]]; then
+    makedepends+=("${makedepends_x86_64[@]}")
+fi
+
 # shellcheck disable=SC2154
 mkosi-install "${makedepends[@]}"
