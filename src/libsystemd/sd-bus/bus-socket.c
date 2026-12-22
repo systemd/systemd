@@ -1069,7 +1069,7 @@ static int connect_as(int fd, const struct sockaddr *sa, socklen_t salen, uid_t 
 
         r = pidref_safe_fork(
                         "(sd-setresuid)",
-                        FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL|FORK_WAIT,
+                        FORK_RESET_SIGNALS|FORK_AUTOKILL|FORK_NNP|FORK_WAIT,
                         /* ret= */ NULL);
         if (r < 0)
                 return r;
