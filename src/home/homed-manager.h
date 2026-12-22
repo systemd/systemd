@@ -30,6 +30,7 @@ typedef struct Manager {
         bool scan_slash_home;
         UserStorage default_storage;
         char *default_file_system_type;
+        char **self_modifiable_blobs;
 
         sd_event_source *inotify_event_source;
 
