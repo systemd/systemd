@@ -1886,9 +1886,22 @@ _public_ PAM_EXTERN int pam_sm_open_session(
 
         const char *extra_device_access = getenv_harder(pamh, debug, "XDG_SESSION_EXTRA_DEVICE_ACCESS", /* fallback= */ NULL);
         if (extra_device_access) {
-                c.extra_device_access = strv_split(extra_device_access, ":");
-                if (!c.extra_device_access)
+                /* IDs cannot contain whitespace, hence accept it as separator too, for compatibility. */
+                _cleanup_strv_free_ char **ids = strv_split(extra_device_access, ":" WHITESPACE);
+                if (!ids)
                         return pam_log_oom(pamh);
+
+                /* logind refuses invalid IDs. They never match any device, hence don't fail the login because
+                 * of them. */
+                STRV_FOREACH(id, ids) {
+                        if (!device_access_id_is_valid(*id)) {
+                                sym_pam_syslog(pamh, LOG_WARNING, "Extra device access ID is not valid, ignoring: %s", *id);
+                                continue;
+                        }
+
+                        if (strv_extend(&c.extra_device_access, *id) < 0)
+                                return pam_log_oom(pamh);
+                }
         }
 
         r = pam_get_data_many(
