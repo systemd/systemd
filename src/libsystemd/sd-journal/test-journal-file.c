@@ -550,7 +550,7 @@ TEST(boottime) {
                                           /* ret_last_validated= */ NULL,
                                           /* ret_last_contained= */ NULL,
                                           /* show_progress= */ false));
-                f = journal_file_close(f);
+                journal_file_close(f);
         }
 
         /* And via the public API */
