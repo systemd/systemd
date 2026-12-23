@@ -62,6 +62,25 @@ systemd-run --wait --pipe \
             --setenv=PARENT_FOO \
             --property=Environment="ALSO_HELLO='also world'" \
             bash -xec '[[ "$ENV_HELLO" == "env world" && -z "$EMPTY" && "$PARENT_FOO" == bar && "$ALSO_HELLO" == "also world" ]]'
+systemd-run --wait --pipe --expand-environment=no \
+            --setenv=UNSET_FOO=1 \
+            --setenv=UNSET_FOO_TOKEN=2 \
+            --setenv=UNSET_BAR=3 \
+            --property=UnsetEnvironment="UNSET_FOO_TOKEN UNSET_FOO UNSET_BAR=4" \
+            bash -xec '[[ -z "${UNSET_FOO+x}" && -z "${UNSET_FOO_TOKEN+x}" && "$UNSET_BAR" == 3 ]]'
+# An empty assignment resets the list, and later assignments append to it
+systemd-run --wait --pipe --expand-environment=no \
+            --setenv=UNSET_FOO=1 \
+            --setenv=UNSET_FOO_TOKEN=2 \
+            --setenv=UNSET_BAR=3 \
+            --property=UnsetEnvironment=UNSET_BAR \
+            --property=UnsetEnvironment= \
+            --property=UnsetEnvironment=UNSET_FOO_TOKEN \
+            --property=UnsetEnvironment=UNSET_FOO \
+            bash -xec '[[ -z "${UNSET_FOO+x}" && -z "${UNSET_FOO_TOKEN+x}" && "$UNSET_BAR" == 3 ]]'
+(! systemd-run --wait --property=UnsetEnvironment="B@D" true 2>&1) | grep -F "Invalid UnsetEnvironment= list."
+(! systemd-run --wait --property=UnsetEnvironment="$(echo A{1..16385})" true 2>&1) | \
+    grep -F "Too many environment variable names or assignments."
 
 UNIT="service-0-$RANDOM"
 systemd-run --remain-after-exit --unit="$UNIT" \
