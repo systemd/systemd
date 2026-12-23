@@ -1110,8 +1110,10 @@ void dns_transaction_process_reply(DnsTransaction *t, DnsPacket *p, bool encrypt
          * server returns a failure response code. This ensures a more accurate count of the number of queries
          * that received a failure response code, as it doesn't consider retries. */
 
-        if (t->n_attempts == 1 && !IN_SET(dns_packet_rcode(p), DNS_RCODE_SUCCESS, DNS_RCODE_NXDOMAIN))
+        if (t->n_attempts == 1 && !IN_SET(dns_packet_rcode(p), DNS_RCODE_SUCCESS, DNS_RCODE_NXDOMAIN)) {
+                t->seen_failure_response = true;
                 t->scope->manager->n_failure_responses_total++;
+        }
 
         /* Note that this call might invalidate the query. Callers
          * should hence not attempt to access the query or transaction
@@ -2040,7 +2042,7 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
                                         if (t->answer_rcode == DNS_RCODE_SUCCESS) {
                                                 if (t->seen_timeout)
                                                         t->scope->manager->n_timeouts_served_stale_total++;
-                                                else
+                                                else if (t->seen_failure_response)
                                                         t->scope->manager->n_failure_responses_served_stale_total++;
                                         }
 
