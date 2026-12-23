@@ -3847,10 +3847,6 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
 
     <!--property IOWriteOperations is not documented!-->
 
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
-
     <!--property CPUWeight is not documented!-->
 
     <!--property StartupCPUWeight is not documented!-->
@@ -5234,6 +5230,18 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2eservice {
       and less than reported value would remain for own allocation.
       It works better in conjunction with <varname>MemoryAccounting=yes</varname> on involved units.</para>
 
+      <para><varname>Delegate</varname> and <varname>DelegateControllers</varname> correspond to the
+      <varname>Delegate=</varname> unit file setting (see
+      <citerefentry><refentrytitle>systemd.resource-control</refentrytitle><manvolnum>5</manvolnum></citerefentry>).
+      <varname>Delegate</varname> is a boolean indicating whether control group delegation is enabled for the
+      unit, while <varname>DelegateControllers</varname> lists the delegated control group controllers (empty
+      if delegation is disabled or enabled without specific controllers). When creating a transient unit,
+      setting <varname>Delegate</varname> to <literal>true</literal> turns on delegation for all supported
+      controllers, while setting <varname>DelegateControllers</varname> enables delegation for the specified
+      controllers (or resets the controller list if an empty array is passed). Only service and scope units
+      support delegation; on other unit types <varname>Delegate</varname> is always <literal>false</literal>
+      and <varname>DelegateControllers</varname> is always empty.</para>
+
       <para><varname>DelegateSubgroup</varname> contains the cgroup subgroup to place invoked unit processes
       in. As configured by the option of the same name in unit files. This is set to the empty string when it
       does not apply or no subgroup has been configured.</para>
@@ -6189,10 +6197,6 @@ node /org/freedesktop/systemd1/unit/avahi_2ddaemon_2esocket {
     <!--property IOWriteBytes is not documented!-->
 
     <!--property IOWriteOperations is not documented!-->
-
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
 
     <!--property CPUWeight is not documented!-->
 
@@ -8257,10 +8261,6 @@ node /org/freedesktop/systemd1/unit/home_2emount {
 
     <!--property IOWriteOperations is not documented!-->
 
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
-
     <!--property CPUWeight is not documented!-->
 
     <!--property StartupCPUWeight is not documented!-->
@@ -10321,10 +10321,6 @@ node /org/freedesktop/systemd1/unit/dev_2dsda3_2eswap {
 
     <!--property IOWriteOperations is not documented!-->
 
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
-
     <!--property CPUWeight is not documented!-->
 
     <!--property StartupCPUWeight is not documented!-->
@@ -11802,10 +11798,6 @@ node /org/freedesktop/systemd1/unit/system_2eslice {
 
     <!--property IOWriteOperations is not documented!-->
 
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
-
     <!--property CPUWeight is not documented!-->
 
     <!--property StartupCPUWeight is not documented!-->
@@ -12425,10 +12417,6 @@ node /org/freedesktop/systemd1/unit/session_2d1_2escope {
     <!--property IOWriteBytes is not documented!-->
 
     <!--property IOWriteOperations is not documented!-->
-
-    <!--property Delegate is not documented!-->
-
-    <!--property DelegateControllers is not documented!-->
 
     <!--property CPUWeight is not documented!-->
 
