@@ -1251,6 +1251,7 @@ static int add_mounts(void) {
 }
 
 static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
+        static size_t root_options_len = 0, usr_options_len = 0;
         int r;
 
         assert(key);
@@ -1316,7 +1317,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
-                if (!strextend_with_separator(&arg_root_options, ",", value))
+                if (!strextend_full(&arg_root_options, &root_options_len, ",", value))
                         return log_oom();
 
         } else if (streq(key, "mount.usr")) {
@@ -1344,7 +1345,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
-                if (!strextend_with_separator(&arg_usr_options, ",", value))
+                if (!strextend_full(&arg_usr_options, &usr_options_len, ",", value))
                         return log_oom();
 
         } else if (streq(key, "rw") && !value)

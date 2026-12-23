@@ -234,10 +234,12 @@ int bus_read_mount_options(
                 sd_bus_error *reterr_error,
                 MountOptions **ret_options,
                 char **in_out_format_str,
+                size_t *in_out_format_len,
                 const char *separator) {
 
         _cleanup_(mount_options_free_allp) MountOptions *options = NULL;
         _cleanup_free_ char *format_str = NULL;
+        size_t len = 0;
         int r;
 
         assert(message);
@@ -278,7 +280,7 @@ int bus_read_mount_options(
                         if (!escaped)
                                 return -ENOMEM;
 
-                        r = strextendf_with_separator(&format_str, separator, "%s:%s", partition, escaped);
+                        r = strextendf_full(&format_str, &len, separator, "%s:%s", partition, escaped);
                         if (r < 0)
                                 return r;
                 }
@@ -290,7 +292,7 @@ int bus_read_mount_options(
         if (r < 0)
                 return r;
 
-        if (in_out_format_str && !strextend_with_separator(in_out_format_str, separator, format_str))
+        if (in_out_format_str && !strextend_full(in_out_format_str, in_out_format_len, separator, format_str))
                 return -ENOMEM;
 
         *ret_options = TAKE_PTR(options);

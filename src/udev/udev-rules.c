@@ -1844,6 +1844,7 @@ int udev_rules_parse_file(UdevRules *rules, const ConfFile *c, bool extra_checks
         LIST_APPEND(rule_files, rules->rule_files, rule_file);
 
         _cleanup_free_ char *continuation = NULL;
+        size_t continuation_len = 0;
         unsigned line_nr = 0, current_line_nr = 0;
         bool ignore_line = false;
         for (;;) {
@@ -1870,15 +1871,14 @@ int udev_rules_parse_file(UdevRules *rules, const ConfFile *c, bool extra_checks
                 len = strlen(line);
 
                 if (continuation && !ignore_line) {
-                        if (strlen(continuation) + len >= UDEV_LINE_SIZE)
+                        if (continuation_len + len >= UDEV_LINE_SIZE)
                                 ignore_line = true;
+                        else {
+                                if (!strextendn_full(&continuation, &continuation_len, line, len))
+                                        return log_oom();
 
-                        if (!strextend(&continuation, line))
-                                return log_oom();
-
-                        if (!ignore_line) {
                                 line = continuation;
-                                len = strlen(line);
+                                len = continuation_len;
                         }
                 }
 
@@ -1886,7 +1886,8 @@ int udev_rules_parse_file(UdevRules *rules, const ConfFile *c, bool extra_checks
                         if (ignore_line)
                                 continue;
 
-                        line[len - 1] = '\0';
+                        continuation_len = len - 1;
+                        line[continuation_len] = '\0';
                         if (!continuation) {
                                 continuation = strdup(line);
                                 if (!continuation)
@@ -2127,15 +2128,16 @@ static bool token_match_string(UdevEvent *event, UdevRuleToken *token, const cha
                 case MATCH_TYPE_GLOB_WITH_EMPTY:
                 case MATCH_TYPE_GLOB: {
                         _cleanup_free_ char *joined = NULL;
+                        size_t len = 0;
                         unsigned c = 0;
 
                         if (IN_SET(token->match_type & _MATCH_TYPE_MASK, MATCH_TYPE_PLAIN_WITH_EMPTY, MATCH_TYPE_GLOB_WITH_EMPTY)) {
-                                (void) strextend_with_separator(&joined, ", ", "\"\"");
+                                (void) strextend_full(&joined, &len, ", ", "\"\"");
                                 c++;
                         }
 
                         NULSTR_FOREACH(i, value) {
-                                (void) strextendf_with_separator(&joined, ", ", "\"%s\"", i);
+                                (void) strextendf_full(&joined, &len, ", ", "\"%s\"", i);
                                 c++;
                         }
 
@@ -3341,10 +3343,11 @@ static int udev_rule_apply_parent_token_to_event(UdevRuleToken *head_token, Udev
         UdevRuleLine *line = head_token->rule_line;
         if (event->trace) {
                 _cleanup_free_ char *joined = NULL;
+                size_t len = 0;
 
                 LIST_FOREACH(tokens, token, head_token)
                         if (token_is_for_parents(token))
-                                (void) strextend_with_separator(&joined, ", ", token->token_str);
+                                (void) strextend_full(&joined, &len, ", ", token->token_str);
                         else
                                 break;
 

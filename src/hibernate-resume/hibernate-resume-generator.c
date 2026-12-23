@@ -34,6 +34,8 @@ STATIC_DESTRUCTOR_REGISTER(arg_resume_options, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_root_options, freep);
 
 static int parse_proc_cmdline_item(const char *key, const char *value, void *data) {
+        static size_t resume_options_len = 0, root_options_len = 0;
+
         assert(key);
 
         if (streq(key, "resumeflags")) {
@@ -41,7 +43,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
-                if (!strextend_with_separator(&arg_resume_options, ",", value))
+                if (!strextend_full(&arg_resume_options, &resume_options_len, ",", value))
                         return log_oom();
 
         } else if (streq(key, "rootflags")) {
@@ -49,7 +51,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 if (proc_cmdline_value_missing(key, value))
                         return 0;
 
-                if (!strextend_with_separator(&arg_root_options, ",", value))
+                if (!strextend_full(&arg_root_options, &root_options_len, ",", value))
                         return log_oom();
 
         } else if (streq(key, "noresume")) {

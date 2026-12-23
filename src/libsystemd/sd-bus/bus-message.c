@@ -1316,14 +1316,12 @@ int message_append_basic(sd_bus_message *m, char type, const void *p, const void
                 if (c->signature[c->index] != type)
                         return -ENXIO;
         } else {
-                char *e;
-
                 /* Maybe we can append to the signature? But only if this is the top-level container */
                 if (c->enclosing != 0)
                         return -ENXIO;
 
-                e = strextend(&c->signature, CHAR_TO_STR(type));
-                if (!e) {
+                size_t len = c->index;
+                if (!strextend_full(&c->signature, &len, NULL, CHAR_TO_STR(type))) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }
@@ -1456,14 +1454,12 @@ _public_ int sd_bus_message_append_string_space(
                 if (c->signature[c->index] != SD_BUS_TYPE_STRING)
                         return -ENXIO;
         } else {
-                char *e;
-
                 /* Maybe we can append to the signature? But only if this is the top-level container */
                 if (c->enclosing != 0)
                         return -ENXIO;
 
-                e = strextend(&c->signature, CHAR_TO_STR(SD_BUS_TYPE_STRING));
-                if (!e) {
+                size_t len = c->index;
+                if (!strextend_full(&c->signature, &len, NULL, CHAR_TO_STR(SD_BUS_TYPE_STRING))) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }
@@ -1524,7 +1520,7 @@ static int bus_message_open_array(
                 const char *contents,
                 uint32_t **ret_array_size) {
 
-        unsigned nindex;
+        size_t nindex;
         int alignment;
         void *a, *op;
         size_t os;
@@ -1550,20 +1546,16 @@ static int bus_message_open_array(
 
                 nindex = c->index + 1 + strlen(contents);
         } else {
-                char *e;
-
                 if (c->enclosing != 0)
                         return -ENXIO;
 
                 /* Extend the existing signature */
 
-                e = strextend(&c->signature, CHAR_TO_STR(SD_BUS_TYPE_ARRAY), contents);
-                if (!e) {
+                nindex = c->index;
+                if (!strextend_full(&c->signature, &nindex, NULL, CHAR_TO_STR(SD_BUS_TYPE_ARRAY), contents)) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }
-
-                nindex = e - c->signature;
         }
 
         alignment = bus_type_get_alignment(contents[0]);
@@ -1619,13 +1611,11 @@ static int bus_message_open_variant(
                         return -ENXIO;
 
         } else {
-                char *e;
-
                 if (c->enclosing != 0)
                         return -ENXIO;
 
-                e = strextend(&c->signature, CHAR_TO_STR(SD_BUS_TYPE_VARIANT));
-                if (!e) {
+                size_t len = c->index;
+                if (!strextend_full(&c->signature, &len, NULL, CHAR_TO_STR(SD_BUS_TYPE_VARIANT))) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }
@@ -1671,18 +1661,15 @@ static int bus_message_open_struct(
 
                 nindex = c->index + 1 + l + 1;
         } else {
-                char *e;
-
                 if (c->enclosing != 0)
                         return -ENXIO;
 
-                e = strextend(&c->signature, CHAR_TO_STR(SD_BUS_TYPE_STRUCT_BEGIN), contents, CHAR_TO_STR(SD_BUS_TYPE_STRUCT_END));
-                if (!e) {
+                nindex = c->index;
+                if (!strextend_full(&c->signature, &nindex, NULL,
+                                    CHAR_TO_STR(SD_BUS_TYPE_STRUCT_BEGIN), contents, CHAR_TO_STR(SD_BUS_TYPE_STRUCT_END))) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }
-
-                nindex = e - c->signature;
         }
 
         /* Align contents to 8 byte boundary */
@@ -2311,14 +2298,12 @@ _public_ int sd_bus_message_append_string_memfd(
                 if (c->signature[c->index] != SD_BUS_TYPE_STRING)
                         return -ENXIO;
         } else {
-                char *e;
-
                 /* Maybe we can append to the signature? But only if this is the top-level container */
                 if (c->enclosing != 0)
                         return -ENXIO;
 
-                e = strextend(&c->signature, CHAR_TO_STR(SD_BUS_TYPE_STRING));
-                if (!e) {
+                size_t len = c->index;
+                if (!strextend_full(&c->signature, &len, NULL, CHAR_TO_STR(SD_BUS_TYPE_STRING))) {
                         m->poisoned = true;
                         return -ENOMEM;
                 }

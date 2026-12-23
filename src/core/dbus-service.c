@@ -220,7 +220,7 @@ static int bus_service_method_mount(sd_bus_message *message, void *userdata, sd_
 
         if (is_image) {
                 r = bus_read_mount_options(message, reterr_error, &options,
-                                           /* in_out_format_str = */ NULL, /* separator = */ NULL);
+                                           /* in_out_format_str= */ NULL, /* in_out_format_len= */ NULL, /* separator= */ NULL);
                 if (r < 0)
                         return r;
         }

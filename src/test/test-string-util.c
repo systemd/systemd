@@ -364,6 +364,35 @@ TEST(strextend_with_separator) {
         ASSERT_STREQ(str, "start,,1,234;more;5;678;xxxx;yyy");
 }
 
+TEST(strextend_full) {
+        _cleanup_free_ char *s = NULL;
+        size_t len = 0;
+
+        ASSERT_NOT_NULL(strextend_full(&s, &len, ":", ""));
+        ASSERT_EQ(len, 0U);
+        ASSERT_STREQ(s, "");
+
+        ASSERT_NOT_NULL(strextend_full(&s, &len, "::", "one", POINTER_MAX, "", "two"));
+        ASSERT_STREQ(s, "one::::two");
+        ASSERT_EQ(len, strlen(s));
+
+        char *end = ASSERT_NOT_NULL(strextend_full(&s, &len, ",", "three"));
+        ASSERT_STREQ(s, "one::::two,three");
+        ASSERT_EQ(len, strlen(s));
+        ASSERT_PTR_EQ(end, s + len);
+
+        len = SIZE_MAX;
+        ASSERT_NOT_NULL(strextend_full(&s, &len, NULL, "!"));
+        ASSERT_STREQ(s, "one::::two,three!");
+        ASSERT_EQ(len, strlen(s));
+
+        ASSERT_NOT_NULL(strextendn_full(&s, &len, "abcde", 3));
+        ASSERT_NOT_NULL(strextendn_full(&s, &len, "x\0y", 3));
+        ASSERT_OK(strextendf_full(&s, &len, " ", "%s=%u", "n", 42u));
+        ASSERT_STREQ(s, "one::::two,three!abcx n=42");
+        ASSERT_EQ(len, strlen(s));
+}
+
 TEST(strrep) {
         _cleanup_free_ char *one = NULL, *three = NULL, *zero = NULL;
         char *onea, *threea;
