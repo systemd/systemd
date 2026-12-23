@@ -251,6 +251,7 @@ rm /tmp/describe1.json /tmp/describe2.json
 varlinkctl info /run/systemd/io.systemd.Manager
 varlinkctl introspect /run/systemd/io.systemd.Manager io.systemd.Manager
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}'
+test "$(varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}' | jq -r .context.DefaultTarget)" = "$(systemctl get-default)"
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
 # The connection is passed across reexecution, and the reply is sent once the manager is back
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}'
@@ -263,6 +264,10 @@ systemd-run --wait --pipe --user --machine testuser@ \
         varlinkctl introspect "/run/user/$testuser_uid/systemd/io.systemd.Manager"
 systemd-run --wait --pipe --user --machine testuser@ \
         varlinkctl call "/run/user/$testuser_uid/systemd/io.systemd.Manager" io.systemd.Manager.Describe '{}'
+test "$(systemd-run -q --wait --pipe --user --machine testuser@ \
+                varlinkctl call "/run/user/$testuser_uid/systemd/io.systemd.Manager" io.systemd.Manager.Describe '{}' | \
+         jq -r .context.DefaultTarget)" = \
+     "$(systemd-run -q --wait --pipe --user --machine testuser@ systemctl --user get-default)"
 
 # test --upgrade (protocol upgrade)
 # The basic --upgrade proxy test is covered by the "varlinkctl serve" tests below (which use
