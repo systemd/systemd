@@ -1243,6 +1243,27 @@ static char* settle_runtime_dir(RuntimeScope scope) {
         return runtime_dir;
 }
 
+/* The system manager gives the inodes it creates while setting up a mount namespace the label of the path they
+ * replace. A user manager is not necessarily permitted to do that: these labels belong to system objects, and a
+ * confined user may only create objects carrying the user's own label. Moreover, paths below the staging
+ * directory do not resolve to a useful label in the first place. Hence, in user scope leave the label the policy
+ * assigns on creation in place. */
+static int namespace_label_fix(RuntimeScope scope, const char *path, const char *inside_path) {
+        assert(path);
+        assert(inside_path);
+
+        if (scope != RUNTIME_SCOPE_SYSTEM)
+                return 0;
+
+        return label_fix_full(AT_FDCWD, path, inside_path, /* flags= */ 0, /* label_context= */ NULL);
+}
+
+static int namespace_mkdir_p(RuntimeScope scope, const char *path, mode_t mode) {
+        assert(path);
+
+        return scope == RUNTIME_SCOPE_SYSTEM ? mkdir_p_label(path, mode) : mkdir_p(path, mode);
+}
+
 static int create_temporary_mount_point(RuntimeScope scope, char **ret) {
         _cleanup_free_ char *runtime_dir = NULL, *temporary_mount = NULL;
 
@@ -1293,7 +1314,7 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
         if (r < 0)
                 return r;
 
-        r = label_fix_full(AT_FDCWD, dev, "/dev", /* flags= */ 0, /* label_context= */ NULL);
+        r = namespace_label_fix(p->runtime_scope, dev, "/dev");
         if (r < 0)
                 return log_debug_errno(r, "Failed to fix label of '%s' as /dev/: %m", dev);
 
@@ -1348,7 +1369,7 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
 
         /* Create the /dev directory if missing. It is more likely to be missing when the service is started
          * with RootDirectory. This is consistent with mount units creating the mount points when missing. */
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, mount_entry_path(m), 0755);
 
         /* Unmount everything in old /dev */
         r = umount_recursive(mount_entry_path(m), /* flags= */ 0);
@@ -1363,15 +1384,16 @@ static int mount_private_dev(const MountEntry *m, const NamespaceParameters *p) 
         return MOUNT_APPLIED;
 }
 
-static int mount_bind_dev(const MountEntry *m) {
+static int mount_bind_dev(const MountEntry *m, const NamespaceParameters *p) {
         int r;
 
         assert(m);
+        assert(p);
 
         /* Implements the little brother of mount_private_dev(): simply bind mounts the host's /dev into the
          * service's /dev. This is only used when RootDirectory= is set. */
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, mount_entry_path(m), 0755);
 
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
@@ -1386,12 +1408,13 @@ static int mount_bind_dev(const MountEntry *m) {
         return MOUNT_APPLIED;
 }
 
-static int mount_bind_sysfs(const MountEntry *m) {
+static int mount_bind_sysfs(const MountEntry *m, const NamespaceParameters *p) {
         int r;
 
         assert(m);
+        assert(p);
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, mount_entry_path(m), 0755);
 
         r = path_is_mount_point(mount_entry_path(m));
         if (r < 0)
@@ -1458,7 +1481,7 @@ static int mount_private_apivfs(
         } else if (mount_fd < 0)
                 return log_debug_errno(mount_fd, "Failed to make file system mount: %m");
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) namespace_mkdir_p(scope, entry_path, 0755);
 
         if (noprivs) {
                 /* When we do not have enough privileges to mount a new instance, fall back to use an
@@ -1544,11 +1567,12 @@ static int mount_procfs(const MountEntry *m, const NamespaceParameters *p) {
         return mount_private_apivfs("proc", mount_entry_path(m), "/proc", opts, p->runtime_scope);
 }
 
-static int mount_tmpfs(const MountEntry *m) {
+static int mount_tmpfs(const MountEntry *m, const NamespaceParameters *p) {
         const char *entry_path, *inner_path;
         int r;
 
         assert(m);
+        assert(p);
 
         entry_path = mount_entry_path(m);
         inner_path = mount_entry_unprefixed_path(m);
@@ -1556,29 +1580,30 @@ static int mount_tmpfs(const MountEntry *m) {
         /* First, get rid of everything that is below if there is anything. Then, overmount with our new
          * tmpfs */
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, entry_path, 0755);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "tmpfs", entry_path, "tmpfs", m->flags, mount_entry_options(m));
         if (r < 0)
                 return r;
 
-        r = label_fix_full(AT_FDCWD, entry_path, inner_path, /* flags= */ 0, /* label_context= */ NULL);
+        r = namespace_label_fix(p->runtime_scope, entry_path, inner_path);
         if (r < 0)
                 return log_debug_errno(r, "Failed to fix label of '%s' as '%s': %m", entry_path, inner_path);
 
         return MOUNT_APPLIED;
 }
 
-static int mount_mqueuefs(const MountEntry *m) {
+static int mount_mqueuefs(const MountEntry *m, const NamespaceParameters *p) {
         int r;
         const char *entry_path;
 
         assert(m);
+        assert(p);
 
         entry_path = mount_entry_path(m);
 
-        (void) mkdir_p_label(entry_path, 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, entry_path, 0755);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "mqueue", entry_path, "mqueue", m->flags, mount_entry_options(m));
@@ -1661,11 +1686,12 @@ static int mount_image(
         return MOUNT_APPLIED;
 }
 
-static int mount_overlay(const MountEntry *m) {
+static int mount_overlay(const MountEntry *m, const NamespaceParameters *p) {
         _cleanup_free_ char *options = NULL, *layers = NULL;
         int r;
 
         assert(m);
+        assert(p);
 
         /* Extension hierarchies are optional (e.g.: confext might not have /opt) so check if they actually
          * exist in an image before attempting to create an overlay with them, otherwise the mount will
@@ -1703,7 +1729,7 @@ static int mount_overlay(const MountEntry *m) {
         if (!options)
                 return log_oom_debug();
 
-        (void) mkdir_p_label(mount_entry_path(m), 0755);
+        (void) namespace_mkdir_p(p->runtime_scope, mount_entry_path(m), 0755);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "systemd-extensions", mount_entry_path(m), "overlay", MS_RDONLY, options);
         if (r == -ENOENT && m->ignore)
@@ -1796,11 +1822,13 @@ static int follow_symlink(
 }
 
 static int mount_bind(
+                RuntimeScope scope,
                 const MountEntry *m,
                 const char *what,
                 bool recursive,
                 bool make) {
 
+        struct stat st;
         int r;
 
         assert(m);
@@ -1825,7 +1853,13 @@ static int mount_bind(
                                        "Failed to create parent directories of destination mount point node '%s': %m",
                                        mount_entry_path(m));
 
-        r = make_mount_point_inode_from_path(what, mount_entry_path(m), 0755);
+        if (stat(what, &st) < 0)
+                return log_debug_errno(errno, "Failed to stat '%s': %m", what);
+
+        if (scope != RUNTIME_SCOPE_SYSTEM && S_ISDIR(st.st_mode))
+                r = RET_NERRNO(mkdir(mount_entry_path(m), 0755));
+        else
+                r = make_mount_point_inode_from_mode(AT_FDCWD, mount_entry_path(m), st.st_mode, 0755);
         if (r < 0 && r != -EEXIST)
                 return log_debug_errno(r, "Failed to create destination mount point node '%s': %m",
                                        mount_entry_path(m));
@@ -2023,7 +2057,7 @@ static int apply_one_mount(
                         if (r < 0)
                                 return log_debug_errno(r, "Failed to create source directory %s: %m", mount_entry_source(m));
 
-                        r = label_fix_full(AT_FDCWD, mount_entry_source(m), mount_entry_unprefixed_path(m), /* flags= */ 0, /* label_context= */ NULL);
+                        r = namespace_label_fix(p->runtime_scope, mount_entry_source(m), mount_entry_unprefixed_path(m));
                         if (r < 0)
                                 return log_error_errno(r, "Failed to set label of the source directory %s: %m", mount_entry_source(m));
                 }
@@ -2057,7 +2091,7 @@ static int apply_one_mount(
         case MOUNT_EMPTY_DIR:
         case MOUNT_PRIVATE_TMPFS:
         case MOUNT_TMPFS:
-                return mount_tmpfs(m);
+                return mount_tmpfs(m, p);
 
         case MOUNT_PRIVATE_TMP:
                 what = mount_entry_source(m);
@@ -2068,13 +2102,13 @@ static int apply_one_mount(
                 return mount_private_dev(m, p);
 
         case MOUNT_BIND_DEV:
-                return mount_bind_dev(m);
+                return mount_bind_dev(m, p);
 
         case MOUNT_PRIVATE_SYSFS:
                 return mount_private_sysfs(m, p);
 
         case MOUNT_BIND_SYSFS:
-                return mount_bind_sysfs(m);
+                return mount_bind_sysfs(m, p);
 
         case MOUNT_PROCFS:
                 return mount_procfs(m, p);
@@ -2083,7 +2117,7 @@ static int apply_one_mount(
                 return mount_private_cgroup2fs(m, p);
 
         case MOUNT_MQUEUEFS:
-                return mount_mqueuefs(m);
+                return mount_mqueuefs(m, p);
 
         case MOUNT_IMAGE:
                 return mount_image(m, /* root_directory= */ NULL, p->mount_image_policy, p->runtime_scope);
@@ -2092,7 +2126,7 @@ static int apply_one_mount(
                 return mount_image(m, root_directory, p->extension_image_policy, p->runtime_scope);
 
         case MOUNT_OVERLAY:
-                return mount_overlay(m);
+                return mount_overlay(m, p);
 
         default:
                 assert_not_reached();
@@ -2100,7 +2134,7 @@ static int apply_one_mount(
 
         assert(what);
 
-        r = mount_bind(m, what, rbind, make);
+        r = mount_bind(p->runtime_scope, m, what, rbind, make);
         if (r < 0)
                 return r;
 
@@ -2299,7 +2333,7 @@ static void sort_and_drop_unused_mounts(MountList *ml, const char *root_director
         drop_nop(ml);
 }
 
-static int create_symlinks_from_tuples(const char *root, char **strv_symlinks) {
+static int create_symlinks_from_tuples(RuntimeScope scope, const char *root, char **strv_symlinks) {
         int r;
 
         STRV_FOREACH_PAIR(src, dst, strv_symlinks) {
@@ -2310,7 +2344,7 @@ static int create_symlinks_from_tuples(const char *root, char **strv_symlinks) {
                 if (!src_abs || !dst_abs)
                         return -ENOMEM;
 
-                r = mkdir_parents_label(dst_abs, 0755);
+                r = scope == RUNTIME_SCOPE_SYSTEM ? mkdir_parents_label(dst_abs, 0755) : mkdir_parents(dst_abs, 0755);
                 if (r < 0)
                         return log_debug_errno(
                                         r,
@@ -2451,7 +2485,7 @@ static int apply_mounts(
          * read-only switches are flipped, create the exec dirs and other symlinks.
          * Note that when /var/lib is not empty/tmpfs, these symlinks will already
          * exist, which means this will be a no-op. */
-        r = create_symlinks_from_tuples(root, p->symlinks);
+        r = create_symlinks_from_tuples(p->runtime_scope, root, p->symlinks);
         if (r < 0)
                 return log_debug_errno(r, "Failed to set up symlinks inside mount namespace: %m");
 
@@ -3375,7 +3409,7 @@ static int make_tmp_prefix(const char *prefix) {
         return 0;
 }
 
-int setup_tmp_dir_one(const char *id, const char *prefix, char **ret_path) {
+int setup_tmp_dir_one(RuntimeScope scope, const char *id, const char *prefix, char **ret_path) {
         _cleanup_free_ char *d = NULL;
         sd_id128_t boot_id;
         bool rw = true;
@@ -3422,7 +3456,7 @@ int setup_tmp_dir_one(const char *id, const char *prefix, char **ret_path) {
                         return r;
                 }
 
-                r = label_fix_full(AT_FDCWD, inner_dir, prefix, /* flags= */ 0, /* label_context= */ NULL);
+                r = namespace_label_fix(scope, inner_dir, prefix);
                 if (r < 0) {
                         (void) rmdir(inner_dir);
                         (void) rmdir(d);
