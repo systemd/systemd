@@ -1663,6 +1663,7 @@ static int mount_image(
 
 static int mount_overlay(const MountEntry *m) {
         _cleanup_free_ char *options = NULL, *layers = NULL;
+        size_t len = 0;
         int r;
 
         assert(m);
@@ -1689,7 +1690,7 @@ static int mount_overlay(const MountEntry *m) {
                 if (!escaped)
                         return log_oom_debug();
 
-                if (!strextend_with_separator(&layers, ":", escaped))
+                if (!strextend_full(&layers, &len, ":", escaped))
                         return log_oom_debug();
         }
 

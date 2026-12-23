@@ -374,6 +374,7 @@ int pcrextend_verity_word(
                 if (r < 0)
                         return r;
 
+                size_t len = 0;
                 FOREACH_ARRAY(i, signers, n_signers) {
                         _cleanup_free_ char *serial = hexmem(i->serial.iov_base, i->serial.iov_len);
                         if (!serial)
@@ -383,7 +384,7 @@ int pcrextend_verity_word(
                         if (base64mem(i->issuer.iov_base, i->issuer.iov_len, &issuer) < 0)
                                 return log_oom();
 
-                        if (strextendf_with_separator(&sigs, ",", "%s/%s", serial, issuer) < 0)
+                        if (strextendf_full(&sigs, &len, ",", "%s/%s", serial, issuer) < 0)
                                 return log_oom();
                 }
         }

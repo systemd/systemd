@@ -2002,6 +2002,7 @@ static int indent_embedded_newlines(char *cmdline, char **ret_cmdline) {
 
 static int print_cmdline(const BootEntry *e, int *status) {
         _cleanup_free_ char *options = NULL, *combined_cmdline = NULL, *t2 = NULL;
+        size_t len = SIZE_MAX;
 
         assert(e);
 
@@ -2025,7 +2026,7 @@ static int print_cmdline(const BootEntry *e, int *status) {
                 print_extra(e, extra, "extra", status);
 
                 if (extra->cmdline)
-                        if (!strextend(&t2, " ", extra->cmdline))
+                        if (!strextend_full(&t2, &len, NULL, " ", extra->cmdline))
                                 return log_oom();
         }
 
@@ -2033,7 +2034,7 @@ static int print_cmdline(const BootEntry *e, int *status) {
                 print_extra(e, extra, "extra", status);
 
                 if (extra->cmdline)
-                        if (!strextend(&t2, " ", extra->cmdline))
+                        if (!strextend_full(&t2, &len, NULL, " ", extra->cmdline))
                                 return log_oom();
         }
 
@@ -2076,6 +2077,7 @@ static int json_cmdline(
                 sd_json_variant **v) {
 
         _cleanup_free_ char *combined_cmdline = NULL;
+        size_t len = SIZE_MAX;
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *addons_array = NULL;
         int r;
 
@@ -2097,7 +2099,7 @@ static int json_cmdline(
                         return r;
 
                 if (extra->cmdline)
-                        if (!strextend(&combined_cmdline, " ", extra->cmdline))
+                        if (!strextend_full(&combined_cmdline, &len, NULL, " ", extra->cmdline))
                                 return log_oom();
         }
 
@@ -2110,7 +2112,7 @@ static int json_cmdline(
                         return r;
 
                 if (extra->cmdline)
-                        if (!strextend(&combined_cmdline, " ", extra->cmdline))
+                        if (!strextend_full(&combined_cmdline, &len, NULL, " ", extra->cmdline))
                                 return log_oom();
         }
 
