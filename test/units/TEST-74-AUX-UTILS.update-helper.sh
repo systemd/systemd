@@ -9,6 +9,12 @@ set -o pipefail
 HELPER=/usr/lib/systemd/systemd-update-helper
 PRIVATE=/run/user/4711/systemd/private
 
+# openSUSE installs its own script with different command line arguments.
+if os_release_id_like suse; then
+    echo "systemd-update-helper is a downstream script, skipping test."
+    exit 77
+fi
+
 at_exit() {
     set +e
 
