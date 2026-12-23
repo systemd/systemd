@@ -385,6 +385,7 @@ testcase_manager_reload() {
 [Service]
 Type=notify
 TimeoutStartSec=infinity
+MemoryAccounting=yes
 Slice=$slice
 ExecStart=sleep infinity
 EOF

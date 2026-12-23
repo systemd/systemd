@@ -63,9 +63,6 @@ fi
 # own purposes, so let's get rid of that specific bit of logic in the opensuse spec until they've had a chance
 # to adapt.
 #
-# The opensuse spec also installs its own systemd-update-helper script over the systemd-update-helper that
-# meson builds. Drop that install line, so that the image contains the systemd-update-helper under test.
-#
 # The opensuse spec builds with -Dpamconfdir=no and installs its own PAM configuration files, hence the
 # systemd-ptybroker-shell symlink that meson would install is missing. Add it next to systemd-run0.
 #
@@ -74,7 +71,6 @@ fi
 sed "pkg/$PKG_SUBDIR${GIT_SUBDIR:+/$GIT_SUBDIR}/systemd.spec" \
     -e '/integration-tests\/README/d' \
     -e '/default-hierarchy/ d' \
-    -e '/^install .*\/systemd-update-helper$/d' \
     -e '/^install .*%{_pam_vendordir}\/systemd-run0$/a ln -s systemd-run0 %{buildroot}%{_pam_vendordir}/systemd-ptybroker-shell' \
     >/tmp/systemd.spec
 mount --bind /tmp/systemd.spec "pkg/$PKG_SUBDIR${GIT_SUBDIR:+/$GIT_SUBDIR}/systemd.spec"
