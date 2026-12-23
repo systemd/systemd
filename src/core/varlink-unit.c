@@ -1751,3 +1751,46 @@ int vl_method_kill_unit(sd_varlink *link, sd_json_variant *parameters, sd_varlin
 
         return sd_varlink_reply(link, /* parameters= */ NULL);
 }
+
+int vl_method_reset_failed_unit(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
+        static const sd_json_dispatch_field dispatch_table[] = {
+                { "name", SD_JSON_VARIANT_STRING, json_dispatch_const_unit_name, 0, SD_JSON_MANDATORY },
+                {}
+        };
+
+        Manager *manager = ASSERT_PTR(userdata);
+        const char *name = NULL;
+        Unit *unit;
+        int r;
+
+        assert(link);
+        assert(parameters);
+
+        r = sd_varlink_dispatch(link, parameters, dispatch_table, &name);
+        if (r != 0)
+                return r;
+
+        /* Like ResetFailedUnit() on D-Bus, don't load the unit, since a unit that isn't loaded can't be in
+         * failed state, and don't insist on it being loaded properly, since the unit file of a failed unit
+         * might be gone. */
+        unit = manager_get_unit(manager, name);
+        if (!unit)
+                return sd_varlink_error(link, VARLINK_ERROR_UNIT_NO_SUCH_UNIT, /* parameters= */ NULL);
+
+        r = mac_selinux_unit_access_check_varlink(unit, link, "reload");
+        if (r < 0)
+                return sd_varlink_error(link, SD_VARLINK_ERROR_PERMISSION_DENIED, /* parameters= */ NULL);
+
+        const UnitPolkitDetails details = {
+                .unit = unit,
+                .verb = "reset-failed",
+                .message = N_("Authentication is required to reset the \"failed\" state of '$(unit)'."),
+        };
+        r = varlink_verify_manage_units_async(link, manager, &details);
+        if (r <= 0)
+                return r;
+
+        unit_reset_failed(unit);
+
+        return sd_varlink_reply(link, /* parameters= */ NULL);
+}
