@@ -1,19 +1,22 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/prctl.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/mman.h>
-#include <sys/prctl.h> /* IWYU pragma: keep */
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "argv-util.h"
-#include "capability-util.h"
-#include "errno-util.h"
+#include "extract-word.h"
+#include "fileio.h"
 #include "log.h"
 #include "memory-util.h"
 #include "parse-util.h"
 #include "path-util.h"
 #include "process-util.h"
 #include "string-util.h"
+#include "strxcpyx.h"
 
 int saved_argc = 0;
 char **saved_argv = NULL;
@@ -69,92 +72,154 @@ bool invoked_by_systemd(void) {
         return cached;
 }
 
+static int move_argv(const char *name, size_t size) {
+        _cleanup_free_ char *line = NULL;
+        int r;
+
+        /* Changing ARG_START and ARG_END separately lets /proc/PID/cmdline readers see unrelated memory
+         * between the two argument areas. PR_SET_MM_MAP changes both bounds atomically, but requires
+         * us to supply the other memory layout fields too. */
+        struct prctl_mm_map map = {
+                .arg_start = PTR_TO_UINT64(name),
+                .arg_end = PTR_TO_UINT64(name + size),
+                .exe_fd = UINT32_MAX,
+        };
+        typeof(map.start_code) *const fields[] = {
+                [26] = &map.start_code,
+                [27] = &map.end_code,
+                [28] = &map.start_stack,
+                [45] = &map.start_data,
+                [46] = &map.end_data,
+                [47] = &map.start_brk,
+                [50] = &map.env_start,
+                [51] = &map.env_end,
+        };
+
+        /* Don't race another thread changing the program break. */
+        r = get_process_threads(/* pid= */ 0);
+        if (r < 0)
+                return r;
+        if (r != 1)
+                return -EBUSY;
+
+        r = read_full_virtual_file("/proc/self/stat", &line, /* ret_size= */ NULL);
+        if (r < 0)
+                return r;
+
+        /* Skip pid and comm, which may contain spaces, parentheses and newlines. Field numbers
+         * follow proc_pid_stat(5). */
+        const char *p = strrchr(line, ')');
+        if (!p)
+                return -EIO;
+        p++;
+
+        for (size_t i = 3; i < ELEMENTSOF(fields); i++) {
+                _cleanup_free_ char *word = NULL;
+
+                r = extract_first_word(&p, &word, /* separators= */ NULL, EXTRACT_RETAIN_ESCAPE);
+                if (r < 0)
+                        return r;
+                if (r == 0)
+                        return -EIO;
+
+                if (!fields[i])
+                        continue;
+
+                uint64_t v;
+                r = safe_atou64(word, &v);
+                if (r < 0)
+                        return r;
+                *fields[i] = v;
+        }
+
+        /* Query the kernel rather than libc's cached break, and don't allocate between the two calls.
+         * Only -1 signals a syscall() error: on 32-bit systems a valid address may be negative as a long. */
+        long b = syscall(SYS_brk, 0UL);
+        if (b == -1)
+                return -errno;
+        map.brk = (unsigned long) b;
+
+        r = prctl_safe(PR_SET_MM, PR_SET_MM_MAP, PTR_TO_ULONG(&map), sizeof(map), 0);
+        if (r != -EINVAL || sizeof(map.auxv) != 4)
+                return r;
+
+        /* PR_SET_MM_MAP has no compat handler. A 64-bit kernel expects a wider auxv pointer and reads our
+         * exe_fd as auxv_size. PR_SET_MM_MAP_SIZE can't distinguish the two layouts when tail padding
+         * makes the 32-bit structure as large as the 64-bit one (e.g. armv7 on arm64). */
+        struct {
+                uint8_t addresses[offsetof(struct prctl_mm_map, auxv)];
+                uint64_t auxv;
+                uint32_t auxv_size;
+                uint32_t exe_fd;
+        } map64 = {
+                /* Ignored with zero auxv_size. Make the 32-bit auxv_size invalid so a 32-bit kernel
+                 * cannot interpret the following zero as exe_fd. */
+                .auxv = UINT64_MAX,
+                .exe_fd = UINT32_MAX,
+        };
+
+        assert_cc(offsetof(struct prctl_mm_map, auxv) == 88);
+        assert_cc(voffsetof(map64, auxv) == 88);
+        assert_cc(voffsetof(map64, auxv_size) == 96);
+        assert_cc(voffsetof(map64, exe_fd) == 100);
+        assert_cc(sizeof(map64) == 104);
+
+        memcpy(map64.addresses, &map, sizeof(map64.addresses));
+
+        return prctl_safe(PR_SET_MM, PR_SET_MM_MAP, PTR_TO_ULONG(&map64), sizeof(map64), 0);
+}
+
 static int update_argv(const char name[], size_t l) {
-        static int can_do = -1;
+        static char *mm = NULL;
+        static size_t mm_size = 0, mm_len = 0;
+        char *nn = mm;
+        size_t nn_size = mm_size;
         int r;
 
         assert(name);
         assert(l < SIZE_MAX);
 
-        if (can_do == 0)
-                return 0;
-        can_do = false; /* We'll set it to true only if the whole process works */
-
-        /* Calling prctl() with PR_SET_MM_ARG_{START,END} requires CAP_SYS_RESOURCE so let's use this as quick bypass
-         * check, to avoid calling mmap() should PR_SET_MM_ARG_{START,END} fail with EPERM later on anyway. */
-        r = have_effective_cap(CAP_SYS_RESOURCE);
-        if (r < 0)
-                return log_debug_errno(r, "Failed to check if we have enough privileges: %m");
-        if (r == 0)
-                return log_debug_errno(SYNTHETIC_ERRNO(EPERM),
-                                       "Skipping PR_SET_MM, as we don't have privileges.");
-
-        static size_t mm_size = 0;
-        static char *mm = NULL;
-
         if (mm_size < l+1) {
-                size_t nn_size;
-                char *nn;
-
                 nn_size = PAGE_ALIGN(l+1);
-                if (nn_size >= SIZE_MAX)
-                        return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "The requested argument is too long.");
-
-                nn = mmap(NULL, nn_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-                if (nn == MAP_FAILED)
-                        return log_debug_errno(errno, "mmap() failed: %m");
-
-                strncpy(nn, name, nn_size);
-
-                /* Now, let's tell the kernel about this new memory */
-                r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_START, (unsigned long) nn, 0, 0);
-                if (ERRNO_IS_NEG_PRIVILEGE(r))
-                        return log_debug_errno(r, "PR_SET_MM_ARG_START failed: %m");
-                if (r < 0) {
-                        /* HACK: prctl() API is kind of dumb on this point.  The existing end address may already be
-                         * below the desired start address, in which case the kernel may have kicked this back due
-                         * to a range-check failure (see linux/kernel/sys.c:validate_prctl_map() to see this in
-                         * action).  The proper solution would be to have a prctl() API that could set both start+end
-                         * simultaneously, or at least let us query the existing address to anticipate this condition
-                         * and respond accordingly.  For now, we can only guess at the cause of this failure and try
-                         * a workaround--which will briefly expand the arg space to something potentially huge before
-                         * resizing it to what we want. */
-                        log_debug_errno(r, "PR_SET_MM_ARG_START failed, attempting PR_SET_MM_ARG_END hack: %m");
-
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_END, (unsigned long) nn + l + 1, 0, 0);
-                        if (r < 0) {
-                                log_debug_errno(r, "PR_SET_MM_ARG_END hack failed, proceeding without: %m");
-                                munmap_safe(nn, nn_size);
-                                return r;
-                        }
-
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_START, (unsigned long) nn, 0, 0);
-                        if (r < 0)
-                                return log_debug_errno(r, "PR_SET_MM_ARG_START still failed, proceeding without: %m");
-                } else {
-                        /* And update the end pointer to the new end, too. If this fails, we don't really know what
-                         * to do, it's pretty unlikely that we can rollback, hence we'll just accept the failure,
-                         * and continue. */
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_END, (unsigned long) nn + l + 1, 0, 0);
-                        if (r < 0)
-                                log_debug_errno(r, "PR_SET_MM_ARG_END failed, proceeding without: %m");
+                if (nn_size == SIZE_MAX) {
+                        r = -EINVAL;
+                        goto fail;
                 }
 
-                munmap_safe(mm, mm_size);
-
-                mm = nn;
-                mm_size = nn_size;
-        } else {
-                strncpy(mm, name, mm_size);
-
-                /* Update the end pointer, continuing regardless of any failure. */
-                r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_END, (unsigned long) mm + l + 1, 0, 0);
-                if (r < 0)
-                        log_debug_errno(r, "PR_SET_MM_ARG_END failed, proceeding without: %m");
+                nn = mmap(NULL, nn_size, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+                if (nn == MAP_FAILED) {
+                        r = -errno;
+                        goto fail;
+                }
         }
 
-        can_do = true;
+        /* Clear the old title's tail while it is still visible in /proc/self/cmdline. */
+        strncpy_exact(nn, name, MAX(l, mm_len) + 1);
+        if (nn == mm && l == mm_len)
+                return 0;
+
+        /* Unlike PR_SET_MM_ARG_END, PR_SET_MM_MAP doesn't require CAP_SYS_RESOURCE. */
+        r = move_argv(nn, l + 1);
+        if (r < 0) {
+                if (nn != mm)
+                        munmap_safe(nn, nn_size);
+                goto fail;
+        }
+
+        if (nn != mm) {
+                munmap_safe(mm, mm_size);
+                mm = nn;
+                mm_size = nn_size;
+        }
+        mm_len = l;
         return 0;
+
+fail:
+        /* After the first successful move, the kernel no longer looks at the original argv[]. */
+        if (mm)
+                strnscpy(mm, mm_len + 1, name, l);
+
+        return log_debug_errno(r, "Failed to update argument range, falling back to overwriting in place: %m");
 }
 
 int rename_process_full(const char *comm, const char *invocation) {
@@ -165,7 +230,7 @@ int rename_process_full(const char *comm, const char *invocation) {
          * 'comm', and changes argv[0] and the glibc's internally used names of the process
          * (program_invocation_name and program_invocation_short_name) by the name specified by 'invocation'.
          * For the first one a limit of 16 chars applies; to the second one in many cases one of 10 (i.e.
-         * length of "/sbin/init") — however if we have CAP_SYS_RESOURCES it is unbounded; to the third one
+         * length of "/sbin/init") — however with PR_SET_MM_MAP it is unbounded; to the third one
          * 7 (i.e. the length of "systemd". If you pass a longer string it will likely be truncated.
          *
          * Returns 0 if a name was set but truncated, > 0 if it was set but not truncated. */
@@ -199,7 +264,7 @@ int rename_process_full(const char *comm, const char *invocation) {
                 size_t k;
 
                 k = strlen(program_invocation_name);
-                strncpy(program_invocation_name, invocation, k);
+                strncpy_exact(program_invocation_name, invocation, k);
                 if (l > k)
                         truncated = true;
 
@@ -208,9 +273,8 @@ int rename_process_full(const char *comm, const char *invocation) {
                 program_invocation_short_name = p ? p + 1 : program_invocation_name;
         }
 
-        /* Third step, completely replace the argv[] array the kernel maintains for us. This requires privileges, but
-         * has the advantage that the argv[] array is exactly what we want it to be, and not filled up with zeros at
-         * the end. This is the best option for changing /proc/self/cmdline. */
+        /* Third step, replace the kernel's argument range so /proc/self/cmdline contains the full title
+         * without trailing empty arguments. */
         (void) update_argv(invocation, l);
 
         /* Fourth step: in all cases we'll also update the original argv[], so that our own code gets it right too if
@@ -220,17 +284,13 @@ int rename_process_full(const char *comm, const char *invocation) {
                         size_t k;
 
                         k = strlen(saved_argv[0]);
-                        strncpy(saved_argv[0], invocation, k);
+                        strncpy_exact(saved_argv[0], invocation, k);
                         if (l > k)
                                 truncated = true;
                 }
 
-                for (int i = 1; i < saved_argc; i++) {
-                        if (!saved_argv[i])
-                                break;
-
-                        memzero(saved_argv[i], strlen(saved_argv[i]));
-                }
+                for (int i = 1; i < saved_argc && saved_argv[i]; i++)
+                        string_erase(saved_argv[i]);
         }
 
         return !truncated;
