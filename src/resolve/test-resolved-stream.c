@@ -22,6 +22,7 @@
 #include "pidref.h"
 #include "process-util.h"
 #include "random-util.h"
+#include "resolve-util.h"
 #include "resolved-dns-stream.h"
 #include "resolved-dns-stub.h"
 #include "resolved-dnstls.h"
@@ -220,9 +221,17 @@ static int connect_to_server(void) {
         _cleanup_close_ int fd = -EBADF;
         int r = -1;
 
-        /* The server may not be up immediately, so try to connect a few times before failing */
         fd = ASSERT_OK(xsocket(AF_INET, SOCK_STREAM, /* protocol= */ 0));
 
+        /* Bind to a different loopback address so we can't connect to ourselves if the kernel picks the
+         * server's port as our source port before the server starts listening. */
+        const union sockaddr_union client_address = {
+                .in.sin_family = AF_INET,
+                .in.sin_addr.s_addr = htobe32(INADDR_LOCALADDRESS),
+        };
+        ASSERT_OK_ERRNO(bind(fd, &client_address.sa, sizeof(client_address.in)));
+
+        /* The server may not be up immediately, so try to connect a few times before failing */
         for (int i = 0; i < 100; i++) {
                 r = connect(fd, &server_address.sa, sockaddr_len(&server_address));
                 if (r >= 0)
