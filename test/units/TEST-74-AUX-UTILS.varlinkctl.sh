@@ -153,7 +153,7 @@ rm_rf_sshbindir() {
     rm -rf "$SSHBINDIR"
 }
 
-trap 'rm -f "${membership:-}"; rm_rf_sshbindir' EXIT
+trap 'rm -f "${membership:-}" /etc/systemd/user/default.target; rm_rf_sshbindir' EXIT
 
 # Create a fake "ssh" binary that validates everything works as expected if invoked for the "ssh-unix:" Varlink transport
 cat >"$SSHBINDIR"/ssh <<'EOF'
@@ -251,6 +251,8 @@ rm /tmp/describe1.json /tmp/describe2.json
 varlinkctl info /run/systemd/io.systemd.Manager
 varlinkctl introspect /run/systemd/io.systemd.Manager io.systemd.Manager
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}'
+varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}' | \
+        jq -e --arg t "$(systemctl get-default)" '.runtime.DefaultTarget == $t'
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
 # The connection is passed across reexecution, and the reply is sent once the manager is back
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}'
@@ -263,6 +265,18 @@ systemd-run --wait --pipe --user --machine testuser@ \
         varlinkctl introspect "/run/user/$testuser_uid/systemd/io.systemd.Manager"
 systemd-run --wait --pipe --user --machine testuser@ \
         varlinkctl call "/run/user/$testuser_uid/systemd/io.systemd.Manager" io.systemd.Manager.Describe '{}'
+systemd-run --wait --pipe --user --machine testuser@ \
+        varlinkctl call "/run/user/$testuser_uid/systemd/io.systemd.Manager" io.systemd.Manager.Describe '{}' | \
+        jq -e --arg t "$(systemd-run -q --wait --pipe --user --machine testuser@ systemctl --user get-default)" \
+              '.runtime.DefaultTarget == $t'
+# Without a usable default target, Describe() leaves DefaultTarget out instead of failing
+mkdir -p /etc/systemd/user
+ln -s /usr/lib/systemd/user/varlinkctl-no-such.target /etc/systemd/user/default.target
+(! systemd-run -q --wait --pipe --user --machine testuser@ systemctl --user get-default)
+systemd-run --wait --pipe --user --machine testuser@ \
+        varlinkctl call "/run/user/$testuser_uid/systemd/io.systemd.Manager" io.systemd.Manager.Describe '{}' | \
+        jq -e '.runtime | has("DefaultTarget") | not'
+rm /etc/systemd/user/default.target
 
 # test --upgrade (protocol upgrade)
 # The basic --upgrade proxy test is covered by the "varlinkctl serve" tests below (which use
