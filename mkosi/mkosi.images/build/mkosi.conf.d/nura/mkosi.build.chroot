@@ -13,6 +13,11 @@ fi
 
 . mkosi/mkosi.functions
 
+# With fortify-headers 3.0.4, sprintf() into a buffer whose size is unknown at compile time triggers
+# -Wformat-truncation when built with -Og, which breaks the build with --werror.
+# TODO: Drop -U_FORTIFY_SOURCE once that is fixed.
+MKOSI_CFLAGS="$MKOSI_CFLAGS -Wp,-U_FORTIFY_SOURCE"
+
 mkdir -p "$HOME/.abuild"
 cat >"$HOME/.abuild/abuild.conf" <<EOF
 PACKAGER="mkosi <mkosi@localhost>"
