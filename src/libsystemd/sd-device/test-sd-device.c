@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
 #include <unistd.h>
 
 #include "sd-daemon.h"
 #include "sd-event.h"
 
+#include "alloc-util.h"
 #include "capability-util.h"
 #include "device-internal.h"
 #include "device-private.h"
@@ -15,6 +18,7 @@
 #include "fs-util.h"
 #include "hashmap.h"
 #include "libmount-util.h"
+#include "memfd-util.h"
 #include "mkdir.h"
 #include "mount-util.h"
 #include "mountpoint-util.h"
@@ -926,6 +930,43 @@ TEST(device_add_devlink) {
         ASSERT_ERROR(device_add_devlink(device, "/foo/bar"), EINVAL);
         ASSERT_ERROR(device_add_devlink(device, "/dev"), EINVAL);
         ASSERT_ERROR(device_add_devlink(device, "/dev/"), EINVAL);
+}
+
+TEST(device_read_db_devlinks) {
+        _cleanup_(sd_device_unrefp) sd_device *device = NULL;
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new("test-sd-device"));
+        _cleanup_free_ char *absolute = NULL;
+        char relative[PATH_MAX - STRLEN("/dev/") + 1];
+
+        /* The longest accepted relative path and the first rejected one both use valid components. */
+        for (size_t i = 0; i < sizeof(relative) - 1; i++)
+                relative[i] = i % (NAME_MAX + 1) == NAME_MAX ? '/' : 'a';
+        relative[sizeof(relative) - 2] = '\0';
+        ASSERT_TRUE(path_is_normalized(relative));
+        ASSERT_NOT_NULL(absolute = path_join("/dev/", relative));
+        ASSERT_EQ(strlen(absolute), (size_t) PATH_MAX - 1);
+
+        /* Prepending "/dev/" on the stack used to hit ALLOCA_MAX before validating the path. */
+        ASSERT_OK_ERRNO(dprintf(fd, "S:%0*d\nS:%sa\nS:%s\nS:/dev/absolute\nS:disk/by-id/test\n",
+                                (int) ALLOCA_MAX, 0, relative, relative));
+
+        ASSERT_OK(device_new_aux(&device));
+        ASSERT_OK(device_read_db_internal_filename(device, FORMAT_PROC_FD_PATH(fd)));
+        ASSERT_EQ(set_size(device->devlinks), 2U);
+        ASSERT_TRUE(device_has_devlink(device, absolute));
+        ASSERT_TRUE(device_has_devlink(device, "/dev/disk/by-id/test"));
+
+        ASSERT_OK_POSITIVE(device_remove_devlink(device, relative));
+        ASSERT_OK_POSITIVE(device_add_devlink(device, relative));
+        ASSERT_OK(device_set_devname(device, relative));
+        ASSERT_STREQ(device->devname, absolute);
+
+        relative[sizeof(relative) - 2] = 'a';
+        relative[sizeof(relative) - 1] = '\0';
+        ASSERT_TRUE(path_is_normalized(relative));
+        ASSERT_ERROR(device_add_devlink(device, relative), EINVAL);
+        ASSERT_ERROR(device_remove_devlink(device, relative), EINVAL);
+        ASSERT_ERROR(device_set_devname(device, relative), EINVAL);
 }
 
 TEST(sd_device_new_from_path) {

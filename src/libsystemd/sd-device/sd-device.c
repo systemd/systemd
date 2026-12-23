@@ -671,7 +671,7 @@ int device_set_ifindex(sd_device *device, const char *name) {
 }
 
 static int mangle_devname(const char *p, char **ret) {
-        char *q;
+        _cleanup_free_ char *q = NULL;
 
         assert(p);
         assert(ret);
@@ -692,7 +692,10 @@ static int mangle_devname(const char *p, char **ret) {
         if (!q)
                 return -ENOMEM;
 
-        *ret = q;
+        if (!path_is_valid(q))
+                return -EINVAL;
+
+        *ret = TAKE_PTR(q);
         return 0;
 }
 
@@ -1725,12 +1728,13 @@ static int handle_db_line(sd_device *device, char key, const char *value) {
         case 'Q': /* Current tag */
                 return device_add_tag(device, value, key == 'Q');
 
-        case 'S': {
-                const char *path;
+        case 'S':
+                /* The database stores relative paths. device_add_devlink() prepends "/dev/". */
+                if (path_is_absolute(value))
+                        return -EINVAL;
 
-                path = strjoina("/dev/", value);
-                return device_add_devlink(device, path);
-        }
+                return device_add_devlink(device, value);
+
         case 'E':
                 return device_add_property_internal_from_string(device, value);
 
@@ -1825,7 +1829,7 @@ _public_ int sd_device_get_device_id(sd_device *device, const char **ret) {
 
 int device_read_db_internal_filename(sd_device *device, const char *filename) {
         _cleanup_free_ char *db = NULL;
-        const char *value;
+        const char *value = NULL; /* Avoid a false -Wmaybe-uninitialized warning */
         size_t db_len;
         char key = '\0';  /* Unnecessary initialization to appease gcc-12.0.0-0.4.fc36 */
         int r;
