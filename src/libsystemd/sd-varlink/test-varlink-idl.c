@@ -251,10 +251,10 @@ static void test_parse_format_one(const sd_varlink_interface *iface) {
         ASSERT_NOT_NULL(iface);
 
         ASSERT_OK(sd_varlink_idl_dump(stdout, iface, SD_VARLINK_IDL_FORMAT_COLOR, /* cols= */ SIZE_MAX));
-        ASSERT_OK(varlink_idl_consistent(iface, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(iface));
         ASSERT_OK(sd_varlink_idl_format(iface, &text));
         ASSERT_OK(sd_varlink_idl_parse(text, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
-        ASSERT_OK(varlink_idl_consistent(parsed, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(parsed));
         ASSERT_OK(sd_varlink_idl_format(parsed, &text2));
 
         ASSERT_STREQ(text, text2);
@@ -278,10 +278,10 @@ static void test_parse_format_one(const sd_varlink_interface *iface) {
 
         /* Do the same thing, but aggressively line break, and make sure this is roundtrippable as well */
         ASSERT_OK(sd_varlink_idl_dump(stdout, iface, SD_VARLINK_IDL_FORMAT_COLOR, 23));
-        ASSERT_OK(varlink_idl_consistent(iface, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(iface));
         ASSERT_OK(sd_varlink_idl_format_full(iface, /* flags= */ 0, 23, &text));
         ASSERT_OK(sd_varlink_idl_parse(text, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
-        ASSERT_OK(varlink_idl_consistent(parsed, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(parsed));
         ASSERT_OK(sd_varlink_idl_format_full(parsed, /* flags= */ 0, 23, &text2));
 
         ASSERT_STREQ(text, text2);
@@ -415,7 +415,7 @@ TEST(experimental) {
         ASSERT_FALSE(FLAGS_SET(vl_type_ExperimentalEnumTest.fields[0].field_flags, SD_VARLINK_EXPERIMENTAL));
         ASSERT_TRUE(FLAGS_SET(vl_type_ExperimentalEnumTest.fields[1].field_flags, SD_VARLINK_EXPERIMENTAL));
 
-        ASSERT_OK(varlink_idl_consistent(&vl_interface_xyz_experimental, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(&vl_interface_xyz_experimental));
 }
 
 TEST(method_flags_roundtrip) {
@@ -583,14 +583,16 @@ TEST(experimental_parse) {
         parsed = sd_varlink_interface_free(parsed);
         ASSERT_OK(sd_varlink_idl_parse(formatted, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
         ASSERT_FALSE(field_is_experimental(parsed, "Foo", "a"));
-        ASSERT_OK(varlink_idl_consistent(parsed, LOG_DEBUG));
+        ASSERT_OK(varlink_idl_consistent(parsed));
 }
 
 static int parse_and_check_consistent(const char *text) {
         _cleanup_(sd_varlink_interface_freep) sd_varlink_interface *parsed = NULL;
 
         ASSERT_OK(sd_varlink_idl_parse(text, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
-        return varlink_idl_consistent(parsed, LOG_DEBUG);
+
+        BLOCK_LOG_CLAMP(LOG_DEBUG);
+        return varlink_idl_consistent(parsed);
 }
 
 TEST(experimental_consistent) {
@@ -705,11 +707,11 @@ TEST(obsolete_roundtrip) {
         _cleanup_(sd_varlink_interface_freep) sd_varlink_interface *parsed = NULL;
         _cleanup_free_ char *text = NULL;
 
-        ASSERT_OK(varlink_idl_consistent(&vl_interface_xyz_obsolete, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(&vl_interface_xyz_obsolete));
 
         ASSERT_OK(sd_varlink_idl_format(&vl_interface_xyz_obsolete, &text));
         ASSERT_OK(sd_varlink_idl_parse(text, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
-        ASSERT_OK(varlink_idl_consistent(parsed, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(parsed));
 
         for (const sd_varlink_symbol *const *s = vl_interface_xyz_obsolete.symbols; *s; s++) {
                 const sd_varlink_symbol *p = ASSERT_PTR(varlink_idl_find_symbol(parsed, (*s)->symbol_type, (*s)->name));
@@ -752,7 +754,7 @@ TEST(obsolete_parse) {
                 ")\n";
 
         ASSERT_OK(sd_varlink_idl_parse(text, /* reterr_line= */ NULL, /* reterr_column= */ NULL, &parsed));
-        ASSERT_OK(varlink_idl_consistent(parsed, LOG_ERR));
+        ASSERT_OK(varlink_idl_consistent(parsed));
 
         ASSERT_EQ((uint64_t) parsed->interface_flags, (uint64_t) (SD_VARLINK_EXPERIMENTAL|SD_VARLINK_OBSOLETE));
 
@@ -847,9 +849,11 @@ static SD_VARLINK_DEFINE_INTERFACE_FULL(
                 &vl_type_ExperimentalEnumTest);
 
 TEST(invalid_flags) {
-        ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_symbol_flags, LOG_DEBUG), EUCLEAN);
-        ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_enum_value_flags, LOG_DEBUG), EUCLEAN);
-        ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_interface_flags, LOG_DEBUG), EUCLEAN);
+        LOG_CLAMP(LOG_DEBUG) {
+                ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_symbol_flags), EUCLEAN);
+                ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_enum_value_flags), EUCLEAN);
+                ASSERT_ERROR(varlink_idl_consistent(&vl_interface_xyz_bad_interface_flags), EUCLEAN);
+        }
 }
 
 TEST(parse) {

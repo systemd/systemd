@@ -37,7 +37,7 @@ static char* validate_fields_gpt_type_uuid_as_string(const ValidateFields *f) {
         return TAKE_PTR(joined);
 }
 
-int validate_fields_read(int fd, int log_level, ValidateFields *ret) {
+int validate_fields_read(int fd, ValidateFields *ret) {
         _cleanup_(validate_fields_done) ValidateFields f = {};
         int r;
 
@@ -51,15 +51,15 @@ int validate_fields_read(int fd, int log_level, ValidateFields *ret) {
         r = getxattr_at_strv(fd, /* path= */ NULL, "user.validatefs.gpt_type_uuid", AT_EMPTY_PATH, &l);
         if (r < 0) {
                 if (r != -ENODATA && !ERRNO_IS_NOT_SUPPORTED(r))
-                        return log_full_errno(log_level, r, "Failed to read 'user.validatefs.gpt_type_uuid' xattr: %m");
+                        return log_error_errno(r, "Failed to read 'user.validatefs.gpt_type_uuid' xattr: %m");
         } else {
                 STRV_FOREACH(i, l) {
                         if (!GREEDY_REALLOC(f.gpt_type_uuid, f.n_gpt_type_uuid+1))
-                                return log_oom_full(log_level);
+                                return log_oom();
 
                         r = sd_id128_from_string(*i, f.gpt_type_uuid + f.n_gpt_type_uuid);
                         if (r < 0)
-                                return log_full_errno(log_level, r, "Failed to parse 'user.validatefs.gpt_type_uuid' xattr: %s", *i);
+                                return log_error_errno(r, "Failed to parse 'user.validatefs.gpt_type_uuid' xattr: %s", *i);
 
                         f.n_gpt_type_uuid++;
                 }
@@ -69,12 +69,11 @@ int validate_fields_read(int fd, int log_level, ValidateFields *ret) {
         r = getxattr_at_strv(fd, /* path= */ NULL, "user.validatefs.gpt_label", AT_EMPTY_PATH, &l);
         if (r < 0) {
                 if (r != -ENODATA && !ERRNO_IS_NOT_SUPPORTED(r))
-                        return log_full_errno(log_level, r, "Failed to read 'user.validatefs.gpt_label' xattr: %m");
+                        return log_error_errno(r, "Failed to read 'user.validatefs.gpt_label' xattr: %m");
         } else {
                 STRV_FOREACH(i, l)
                         if (!gpt_label_is_valid(*i))
-                                return log_full_errno(
-                                                log_level,
+                                return log_error_errno(
                                                 SYNTHETIC_ERRNO(EINVAL),
                                                 "Extended attribute 'user.validatefs.gpt_label' contains invalid GPT label, refusing: %s", *i);
 
@@ -85,15 +84,14 @@ int validate_fields_read(int fd, int log_level, ValidateFields *ret) {
         r = getxattr_at_strv(fd, /* path= */ NULL, "user.validatefs.mount_point", AT_EMPTY_PATH, &l);
         if (r < 0) {
                 if (r != -ENODATA && !ERRNO_IS_NOT_SUPPORTED(r))
-                        return log_full_errno(log_level, r, "Failed to read 'user.validatefs.mount_point' xattr: %m");
+                        return log_error_errno(r, "Failed to read 'user.validatefs.mount_point' xattr: %m");
         } else {
                 STRV_FOREACH(i, l)
                         if (!utf8_is_valid(*i) ||
                             string_has_cc(*i, /* ok= */ NULL) ||
                             !path_is_absolute(*i) ||
                             !path_is_normalized(*i))
-                                return log_full_errno(
-                                                log_level,
+                                return log_error_errno(
                                                 SYNTHETIC_ERRNO(EINVAL),
                                                 "Path listed in extended attribute 'user.validatefs.mount_point' is not a valid, normalized, absolute path or contains invalid characters, refusing: %s", *i);
 
@@ -114,7 +112,7 @@ bool validate_fields_need_gpt(const ValidateFields *f) {
         return f->n_gpt_type_uuid > 0 || !strv_isempty(f->gpt_label);
 }
 
-int validate_fields_check_mount_point(const ValidateFields *f, const char *root, const char *path, int log_level) {
+int validate_fields_check_mount_point(const ValidateFields *f, const char *root, const char *path) {
         assert(f);
         assert(path);
 
@@ -131,7 +129,7 @@ int validate_fields_check_mount_point(const ValidateFields *f, const char *root,
                 if (root) {
                         jj = path_join(root, *i);
                         if (!jj)
-                                return log_oom_full(log_level);
+                                return log_oom();
 
                         j = jj;
                 } else
@@ -142,14 +140,13 @@ int validate_fields_check_mount_point(const ValidateFields *f, const char *root,
         }
 
         _cleanup_free_ char *joined = strv_join(f->mount_point, ", ");
-        return log_full_errno(
-                        log_level,
+        return log_error_errno(
                         SYNTHETIC_ERRNO(EPERM),
                         "File system is supposed to be mounted on one of %s only, but is mounted on %s, refusing.",
                         strna(joined), path);
 }
 
-int validate_fields_check_gpt_label(const ValidateFields *f, const char *label, int log_level) {
+int validate_fields_check_gpt_label(const ValidateFields *f, const char *label) {
         assert(f);
 
         if (strv_isempty(f->gpt_label))
@@ -159,14 +156,13 @@ int validate_fields_check_gpt_label(const ValidateFields *f, const char *label, 
                 return 0;
 
         _cleanup_free_ char *joined = strv_join(f->gpt_label, "', '");
-        return log_full_errno(
-                        log_level,
+        return log_error_errno(
                         SYNTHETIC_ERRNO(EPERM),
                         "File system is supposed to be placed in a partition with labels '%s' only, but is placed in one labelled '%s', refusing.",
                         strna(joined), strempty(label));
 }
 
-int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *type, int log_level) {
+int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *type) {
         assert(f);
 
         if (f->n_gpt_type_uuid == 0)
@@ -174,8 +170,7 @@ int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *ty
 
         if (!type) {
                 _cleanup_free_ char *joined = validate_fields_gpt_type_uuid_as_string(f);
-                return log_full_errno(
-                                log_level,
+                return log_error_errno(
                                 SYNTHETIC_ERRNO(EPERM),
                                 "File system is supposed to be placed in a partition of type UUIDs %s only, but has no type, refusing.",
                                 strna(joined));
@@ -186,8 +181,7 @@ int validate_fields_check_gpt_type(const ValidateFields *f, const sd_id128_t *ty
                         return 0;
 
         _cleanup_free_ char *joined = validate_fields_gpt_type_uuid_as_string(f);
-        return log_full_errno(
-                        log_level,
+        return log_error_errno(
                         SYNTHETIC_ERRNO(EPERM),
                         "File system is supposed to be placed in a partition of type UUIDs %s only, but has type '%s', refusing.",
                         strna(joined), SD_ID128_TO_UUID_STRING(*type));

@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
+#include <unistd.h>
+
+#include "fd-util.h"
 #include "format-util.h"
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
 #include "log.h"
 #include "log-context.h"
+#include "log-ratelimit.h"
+#include "memfd-util.h"
 #include "process-util.h"
 #include "string-util.h"
 #include "strv.h"
@@ -339,6 +345,8 @@ static void test_log_prefix(void) {
 }
 
 TEST(log_target) {
+        LogTarget old_target = log_get_target();
+
         for (int target = 0; target < _LOG_TARGET_MAX; target++) {
                 log_set_target(target);
                 log_open();
@@ -349,6 +357,229 @@ TEST(log_target) {
                 test_log_context();
                 test_log_prefix();
         }
+
+        log_set_target_and_open(old_target);
 }
+
+static int log_error_and_return_from_clamp(void) {
+        LOG_CLAMP(LOG_DEBUG)
+                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "This should be logged at LOG_DEBUG.");
+
+        return 0;
+}
+
+TEST(log_clamp_level) {
+        ASSERT_EQ(log_clamp_level(LOG_EMERG), LOG_EMERG);
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+        ASSERT_EQ(log_clamp_level(LOG_DEBUG), LOG_DEBUG);
+
+        unsigned n = 0;
+        LOG_CLAMP(LOG_NOTICE) {
+                n++;
+
+                /* Higher priorities are downgraded, lower ones are left alone, and so is the facility */
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+                ASSERT_EQ(log_clamp_level(LOG_NOTICE), LOG_NOTICE);
+                ASSERT_EQ(log_clamp_level(LOG_INFO), LOG_INFO);
+                ASSERT_EQ(log_clamp_level(LOG_DEBUG), LOG_DEBUG);
+                ASSERT_EQ(log_clamp_level(LOG_AUTH|LOG_ERR), LOG_AUTH|LOG_NOTICE);
+
+                /* LOG_CRIT and higher are never clamped */
+                ASSERT_EQ(log_clamp_level(LOG_EMERG), LOG_EMERG);
+                ASSERT_EQ(log_clamp_level(LOG_ALERT), LOG_ALERT);
+                ASSERT_EQ(log_clamp_level(LOG_CRIT), LOG_CRIT);
+                ASSERT_EQ(log_clamp_level(LOG_AUTH|LOG_CRIT), LOG_AUTH|LOG_CRIT);
+
+                LOG_CLAMP(LOG_DEBUG)
+                        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_DEBUG);
+
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+
+                /* A nested clamp cannot raise the priority again */
+                LOG_CLAMP(LOG_ERR)
+                        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+        }
+        ASSERT_EQ(n, 1U);
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+
+        /* LOG_NULL suppresses everything below LOG_CRIT, and always wins, regardless of the nesting order */
+        LOG_CLAMP(LOG_NULL) {
+                ASSERT_EQ(log_clamp_level(LOG_EMERG), LOG_EMERG);
+                ASSERT_EQ(log_clamp_level(LOG_CRIT), LOG_CRIT);
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NULL);
+                ASSERT_EQ(log_clamp_level(LOG_DEBUG), LOG_NULL);
+                ASSERT_EQ(log_clamp_level(LOG_AUTH|LOG_ERR), LOG_NULL);
+
+                LOG_CLAMP(LOG_ERR)
+                        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NULL);
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NULL);
+
+                LOG_CLAMP(LOG_DEBUG)
+                        break;
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NULL);
+        }
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+
+        LOG_CLAMP(LOG_NOTICE) {
+                LOG_CLAMP(LOG_NULL)
+                        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NULL);
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+        }
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+
+        /* The clamp must be reverted regardless how we leave the block */
+        LOG_CLAMP(LOG_DEBUG)
+                break;
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+
+        ASSERT_ERROR(log_error_and_return_from_clamp(), EBADMSG);
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+
+        /* The BLOCK_ version applies until the end of the scope */
+        {
+                BLOCK_LOG_CLAMP(LOG_NOTICE);
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_NOTICE);
+
+                BLOCK_LOG_CLAMP(LOG_DEBUG);
+                ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_DEBUG);
+        }
+        ASSERT_EQ(log_clamp_level(LOG_ERR), LOG_ERR);
+}
+
+static int log_once_errno_from_one_place(void) {
+        return log_once_errno(LOG_ERR, SYNTHETIC_ERRNO(EBADMSG), "error");
+}
+
+static void log_ratelimit_from_one_place(void) {
+        log_ratelimit_error(((const RateLimit) { .interval = USEC_INFINITY, .burst = 1 }), "error");
+}
+
+/* Only redirects stderr while the expression is evaluated, so that messages about failed checks aren't lost.
+ * Hence, do not use any ASSERT_*() in the expression. */
+#define CHECK_OUTPUT(fd, saved_stderr, expect_output, expr)             \
+        ({                                                              \
+                ASSERT_OK_ERRNO(dup2(fd, STDERR_FILENO));               \
+                expr;                                                   \
+                ASSERT_OK_ERRNO(dup2(saved_stderr, STDERR_FILENO));     \
+                uint64_t _size = ASSERT_OK_ERRNO(lseek(fd, 0, SEEK_END)); \
+                ASSERT_OK_ERRNO(ftruncate(fd, 0));                      \
+                ASSERT_OK_ERRNO(lseek(fd, 0, SEEK_SET));                \
+                ASSERT_EQ(_size > 0, expect_output);                    \
+        })
+
+static void test_log_clamp_output_one(int fd, int saved_stderr, bool expect_output) {
+        int r;
+
+        CHECK_OUTPUT(fd, saved_stderr, expect_output, log_error("error"));
+
+        CHECK_OUTPUT(fd, saved_stderr, expect_output,
+                     r = log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "error"));
+        ASSERT_ERROR(r, EBADMSG);
+
+        CHECK_OUTPUT(fd, saved_stderr, expect_output, r = log_oom());
+        ASSERT_ERROR(r, ENOMEM);
+
+        CHECK_OUTPUT(fd, saved_stderr, expect_output, log_struct(LOG_ERR, LOG_MESSAGE("error")));
+        CHECK_OUTPUT(fd, saved_stderr, expect_output,
+                     log_struct_iovec(LOG_ERR, &IOVEC_MAKE_STRING("MESSAGE=error"), 1));
+        CHECK_OUTPUT(fd, saved_stderr, expect_output, log_dump(LOG_ERR, (char[]) { "error" }));
+        CHECK_OUTPUT(fd, saved_stderr, expect_output, log_dispatch(LOG_ERR, 0, (char[]) { "error" }));
+        CHECK_OUTPUT(fd, saved_stderr, expect_output,
+                     log_object_internal(LOG_ERR, /* error= */ 0, PROJECT_FILE, __LINE__, __func__,
+                                         "OBJECT=", "object", "EXTRA=", "extra", "error"));
+
+        CHECK_OUTPUT(fd, saved_stderr, expect_output,
+                     r = log_syntax("unit", LOG_ERR, "filename", 10, EINVAL, "error"));
+        ASSERT_ERROR(r, EINVAL);
+}
+
+TEST(log_clamp_output) {
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new("log-clamp"));
+        _cleanup_close_ int saved_stderr = ASSERT_OK_ERRNO(fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3));
+        int r;
+
+        LogTarget old_target = log_get_target();
+        log_set_target_and_open(LOG_TARGET_CONSOLE);
+        int old_level = log_set_max_level(LOG_INFO);
+
+        /* The console might have a separate, lower maximum level configured, for example on the kernel command
+         * line of our CI images. Lift it, since we want to see debug messages below. */
+        ASSERT_OK(log_set_max_level_from_string("console:debug"));
+
+        /* The maximum log level must be applied to the clamped level, not to the original one. */
+        test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ true);
+        LOG_CLAMP(LOG_INFO)
+                test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ true);
+        LOG_CLAMP(LOG_DEBUG)
+                test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ false);
+        test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ true);
+
+        /* A message suppressed by the clamp must not count for log_once() and log_ratelimit_*() */
+        LOG_CLAMP(LOG_DEBUG) {
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false,
+                             r = log_once_errno_from_one_place());
+                ASSERT_ERROR(r, EBADMSG);
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, log_ratelimit_from_one_place());
+        }
+
+        /* And neither must one that is downgraded, but still logged, count for those that are not clamped */
+        LOG_CLAMP(LOG_NOTICE) {
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true,
+                             r = log_once_errno_from_one_place());
+                ASSERT_ERROR(r, EBADMSG);
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false,
+                             r = log_once_errno_from_one_place());
+                ASSERT_ERROR(r, EBADMSG);
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true, log_ratelimit_from_one_place());
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, log_ratelimit_from_one_place());
+        }
+
+        CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true, r = log_once_errno_from_one_place());
+        ASSERT_ERROR(r, EBADMSG);
+        CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, r = log_once_errno_from_one_place());
+        ASSERT_ERROR(r, EBADMSG);
+        CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true, log_ratelimit_from_one_place());
+        CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, log_ratelimit_from_one_place());
+
+        /* Alternating between the two must not reset anything */
+        LOG_CLAMP(LOG_NOTICE) {
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false,
+                             r = log_once_errno_from_one_place());
+                ASSERT_ERROR(r, EBADMSG);
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, log_ratelimit_from_one_place());
+        }
+        CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false, log_ratelimit_from_one_place());
+
+        /* LOG_NULL must suppress everything below LOG_CRIT, even if debug logging is on */
+        log_set_max_level(LOG_DEBUG);
+        LOG_CLAMP(LOG_DEBUG) {
+                test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ true);
+
+                /* This does not go through the usual checks */
+                ASSERT_RETURN_EXPECTED(CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true,
+                                                    r = fail_with_EINVAL()));
+                ASSERT_ERROR(r, EINVAL);
+        }
+        LOG_CLAMP(LOG_NULL) {
+                ASSERT_FALSE(log_level_is_enabled(LOG_ERR));
+                ASSERT_FALSE(log_level_is_enabled(LOG_DEBUG));
+                ASSERT_TRUE(log_level_is_enabled(LOG_CRIT));
+
+                test_log_clamp_output_one(fd, saved_stderr, /* expect_output= */ false);
+
+                ASSERT_RETURN_EXPECTED(CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ false,
+                                                    r = fail_with_EINVAL()));
+                ASSERT_ERROR(r, EINVAL);
+
+                CHECK_OUTPUT(fd, saved_stderr, /* expect_output= */ true, log_full(LOG_CRIT, "critical"));
+        }
+
+        log_set_max_level(old_level);
+        log_set_target_and_open(old_target);
+}
+
+#undef CHECK_OUTPUT
 
 DEFINE_TEST_MAIN(LOG_DEBUG);

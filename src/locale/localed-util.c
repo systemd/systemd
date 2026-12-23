@@ -28,7 +28,7 @@
 #include "process-util.h"
 #endif
 
-int x11_context_verify_and_warn(const X11Context *xc, int log_level, sd_bus_error *error) {
+int x11_context_verify_and_warn(const X11Context *xc, sd_bus_error *error) {
         int r;
 
         assert(xc);
@@ -36,28 +36,35 @@ int x11_context_verify_and_warn(const X11Context *xc, int log_level, sd_bus_erro
         if (!x11_context_is_safe(xc)) {
                 if (error)
                         sd_bus_error_set(error, SD_BUS_ERROR_INVALID_ARGS, "Invalid X11 keyboard layout.");
-                return log_full_errno(log_level, SYNTHETIC_ERRNO(EINVAL), "Invalid X11 keyboard layout.");
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid X11 keyboard layout.");
         }
 
         r = verify_xkb_rmlvo(xc->model, xc->layout, xc->variant, xc->options);
         if (r == -EOPNOTSUPP) {
-                log_full_errno(MAX(log_level, LOG_NOTICE), r,
-                               "Cannot verify if new keymap is correct, libxkbcommon.so unavailable.");
+                log_notice_errno(r, "Cannot verify if new keymap is correct, libxkbcommon.so unavailable.");
                 return 0;
         }
         if (r < 0) {
                 if (error)
                         sd_bus_error_set_errnof(error, r, "Specified keymap cannot be compiled, refusing as invalid.");
-                return log_full_errno(log_level, r,
-                                      "Cannot compile XKB keymap for x11 keyboard layout "
-                                      "(model='%s' / layout='%s' / variant='%s' / options='%s'): %m",
-                                      strempty(xc->model), strempty(xc->layout), strempty(xc->variant), strempty(xc->options));
+                return log_error_errno(r,
+                                       "Cannot compile XKB keymap for x11 keyboard layout "
+                                       "(model='%s' / layout='%s' / variant='%s' / options='%s'): %m",
+                                       strempty(xc->model), strempty(xc->layout), strempty(xc->variant), strempty(xc->options));
         }
 
         return 0;
 }
 
-static int verify_keymap(const char *keymap, int log_level, sd_bus_error *error) {
+int x11_context_verify(const X11Context *xc) {
+        /* Like the above, but only logs at debug level */
+
+        BLOCK_LOG_CLAMP(LOG_DEBUG);
+
+        return x11_context_verify_and_warn(xc, /* error= */ NULL);
+}
+
+static int verify_keymap(const char *keymap, sd_bus_error *error) {
         int r;
 
         assert(keymap);
@@ -68,34 +75,42 @@ static int verify_keymap(const char *keymap, int log_level, sd_bus_error *error)
                 if (r < 0) {
                         if (error)
                                 sd_bus_error_set_errnof(error, r, "Failed to check keymap %s: %m", strna(escaped));
-                        return log_full_errno(log_level, r, "Failed to check keymap %s: %m", strna(escaped));
+                        return log_error_errno(r, "Failed to check keymap %s: %m", strna(escaped));
                 }
                 if (error)
                         sd_bus_error_setf(error, SD_BUS_ERROR_FAILED, "Keymap %s is not installed.", strna(escaped));
-                return log_full_errno(log_level, SYNTHETIC_ERRNO(ENOENT), "Keymap %s is not installed.", strna(escaped));
+                return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "Keymap %s is not installed.", strna(escaped));
         }
 
         return 0;
 }
 
-int vc_context_verify_and_warn(const VCContext *vc, int log_level, sd_bus_error *error) {
+int vc_context_verify_and_warn(const VCContext *vc, sd_bus_error *error) {
         int r;
 
         assert(vc);
 
         if (vc->keymap) {
-                r = verify_keymap(vc->keymap, log_level, error);
+                r = verify_keymap(vc->keymap, error);
                 if (r < 0)
                         return r;
         }
 
         if (vc->toggle) {
-                r = verify_keymap(vc->toggle, log_level, error);
+                r = verify_keymap(vc->toggle, error);
                 if (r < 0)
                         return r;
         }
 
         return 0;
+}
+
+static int vc_context_verify(const VCContext *vc) {
+        /* Like the above, but only logs at debug level */
+
+        BLOCK_LOG_CLAMP(LOG_DEBUG);
+
+        return vc_context_verify_and_warn(vc, /* error= */ NULL);
 }
 
 void context_clear(Context *c) {

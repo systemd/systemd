@@ -494,7 +494,8 @@ void log_test_failed_internal(const char *file, int line, const char *func, cons
 
         va_start(ap, format);
         DISABLE_WARNING_FORMAT_NONLITERAL;
-        log_internalv(LOG_ERR, /* error= */ 0, file, line, func, format, ap);
+        /* Like for assert(), use LOG_CRIT, so that LOG_CLAMP() doesn't suppress this */
+        log_internalv(LOG_CRIT, /* error= */ 0, file, line, func, format, ap);
         REENABLE_WARNING;
         va_end(ap);
 
