@@ -251,6 +251,7 @@ rm /tmp/describe1.json /tmp/describe2.json
 varlinkctl info /run/systemd/io.systemd.Manager
 varlinkctl introspect /run/systemd/io.systemd.Manager io.systemd.Manager
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}'
+test "$(varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Describe '{}' | jq -r .context.DefaultTarget)" = "$(systemctl get-default)"
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reload '{}'
 # The connection is passed across reexecution, and the reply is sent once the manager is back
 varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Manager.Reexecute '{}'
