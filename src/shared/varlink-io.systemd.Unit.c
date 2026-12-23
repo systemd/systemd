@@ -2091,6 +2091,11 @@ static SD_VARLINK_DEFINE_METHOD(
                 SD_VARLINK_FIELD_COMMENT("If set, queue the signal with this value (see sigqueue(3)). Only allowed with realtime signals, and not with 'cgroup' or 'cgroup_fail', since queued signals are only sent to the main and control processes."),
                 SD_VARLINK_DEFINE_INPUT(value, SD_VARLINK_INT, SD_VARLINK_NULLABLE));
 
+static SD_VARLINK_DEFINE_METHOD(
+                ResetFailed,
+                SD_VARLINK_FIELD_COMMENT("The name of the unit to operate on."),
+                SD_VARLINK_DEFINE_INPUT(name, SD_VARLINK_STRING, 0));
+
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Unit,
                 "io.systemd.Unit",
@@ -2106,6 +2111,8 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_method_Kill,
                 SD_VARLINK_SYMBOL_COMMENT("Which processes of a unit to signal"),
                 &vl_type_KillWhom,
+                SD_VARLINK_SYMBOL_COMMENT("Reset the \"failed\" state of a unit, as well as its start rate limit and restart counters"),
+                &vl_method_ResetFailed,
                 &vl_type_RateLimit,
                 SD_VARLINK_SYMBOL_COMMENT("An object to represent a unit's conditions"),
                 &vl_type_Condition,
