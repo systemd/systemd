@@ -12,6 +12,7 @@
 #include "confidential-virt.h"
 #include "errno-util.h"
 #include "glyph-util.h"
+#include "install.h"
 #include "json-util.h"
 #include "manager.h"
 #include "path-util.h"
@@ -77,6 +78,27 @@ static int log_level_build_json(sd_json_variant **ret, const char *name, void *u
         return 0;
 }
 
+static int default_target_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        _cleanup_free_ char *target = NULL;
+        int r;
+
+        assert(ret);
+
+        /* Like GetDefaultTarget() on D-Bus, except that the field is left out instead of failing the whole
+         * call when there's no usable default target, e.g. because default.target is missing or masked. */
+        r = unit_file_get_default(m->runtime_scope, /* root_dir= */ NULL, &target);
+        if (r == -ENOMEM)
+                return r;
+        if (r < 0) {
+                log_debug_errno(r, "Failed to determine the default target, ignoring: %m");
+                *ret = NULL;
+                return 0;
+        }
+
+        return sd_json_variant_new_string(ret, target);
+}
+
 static int manager_context_build_json(sd_json_variant **ret, const char *name, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
 
@@ -125,7 +147,8 @@ static int manager_context_build_json(sd_json_variant **ret, const char *name, v
                         JSON_BUILD_PAIR_ENUM("CtrlAltDelBurstAction", emergency_action_to_string(m->cad_burst_action)),
                         SD_JSON_BUILD_PAIR_BOOLEAN("DefaultMemoryZSwapWriteback", m->defaults.memory_zswap_writeback),
                         JSON_BUILD_PAIR_STRING_NON_EMPTY("ConfirmSpawn", manager_get_confirm_spawn(m)),
-                        JSON_BUILD_PAIR_STRING_NON_EMPTY("ControlGroup", m->cgroup_root));
+                        JSON_BUILD_PAIR_STRING_NON_EMPTY("ControlGroup", m->cgroup_root),
+                        JSON_BUILD_PAIR_CALLBACK_NON_NULL("DefaultTarget", default_target_build_json, m));
 }
 
 static int transactions_with_cycle_build_json(sd_json_variant **ret, const char *name, void *userdata) {
