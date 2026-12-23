@@ -163,6 +163,22 @@ testcase_kill() {
     timeout 10 bash -c "while systemctl is-active -q '$unit'; do sleep 0.1; done"
 }
 
+testcase_reset_failed() {
+    local unit="varlinkctl-reset-failed-$RANDOM.service"
+
+    # shellcheck disable=SC2064
+    trap "systemctl reset-failed '$unit' || :" RETURN
+
+    varlinkctl call --graceful=io.systemd.Unit.NoSuchUnit /run/systemd/io.systemd.Manager io.systemd.Unit.ResetFailed \
+        '{"name": "non-existent.service"}' |& grep "io.systemd.Unit.NoSuchUnit"
+
+    (! systemd-run --wait --unit="$unit" false)
+    systemctl is-failed "$unit"
+
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.ResetFailed "{\"name\": \"$unit\"}"
+    (! systemctl is-failed "$unit")
+}
+
 testcase_user_manager() {
     # test io.systemd.Unit in user manager
     testuser_uid=$(id -u testuser)
