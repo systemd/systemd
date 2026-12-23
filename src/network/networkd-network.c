@@ -406,6 +406,7 @@ int network_load_one(Manager *manager, OrderedHashmap **networks, const char *fi
                 .dhcp_use_rapid_commit = -1,
                 .dhcp_client_identifier = _DHCP_CLIENT_ID_INVALID,
                 .dhcp_route_table = RT_TABLE_MAIN,
+                .dhcp_add_prefix_route = true,
                 .dhcp_ip_service_type = -1,
                 .dhcp_socket_priority = -1,
                 .dhcp_broadcast = -1,
