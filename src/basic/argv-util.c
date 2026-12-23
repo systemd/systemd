@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/prctl.h>
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/mman.h>
-#include <sys/prctl.h> /* IWYU pragma: keep */
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include "argv-util.h"
 #include "capability-util.h"
-#include "errno-util.h"
+#include "fileio.h"
 #include "log.h"
 #include "memory-util.h"
 #include "parse-util.h"
@@ -69,6 +71,69 @@ bool invoked_by_systemd(void) {
         return cached;
 }
 
+static int move_argv(const char *name, size_t size) {
+        _cleanup_free_ char *line = NULL;
+        int r;
+
+        /* Changing ARG_START and ARG_END separately lets /proc/PID/cmdline readers see unrelated memory
+         * between the two argument areas. PR_SET_MM_MAP changes both bounds atomically, but requires
+         * us to supply the other memory layout fields too. */
+        struct prctl_mm_map map = {
+                .arg_start = PTR_TO_UINT64(name),
+                .arg_end = PTR_TO_UINT64(name + size),
+                .exe_fd = UINT32_MAX,
+        };
+        typeof(map.start_code) *const fields[] = {
+                [26] = &map.start_code,
+                [27] = &map.end_code,
+                [28] = &map.start_stack,
+                [45] = &map.start_data,
+                [46] = &map.end_data,
+                [47] = &map.start_brk,
+                [50] = &map.env_start,
+                [51] = &map.env_end,
+        };
+
+        r = read_full_virtual_file("/proc/self/stat", &line, /* ret_size= */ NULL);
+        if (r < 0)
+                return r;
+
+        /* Skip pid and comm, which may contain spaces, parentheses and newlines. Field numbers
+         * follow proc_pid_stat(5). */
+        char *p = strrchr(line, ')');
+        if (!p)
+                return -EIO;
+
+        for (size_t i = 3; i < ELEMENTSOF(fields); i++) {
+                char *word = skip_leading_chars(p + 1, WHITESPACE);
+                p = strpbrk(word, WHITESPACE);
+                if (!p)
+                        return -EIO;
+                *p = 0;
+
+                /* Don't race another thread changing the program break. */
+                if (i == 20 && !streq(word, "1")) /* num_threads */
+                        return -EBUSY;
+
+                if (!fields[i])
+                        continue;
+
+                uint64_t v;
+                r = safe_atou64(word, &v);
+                if (r < 0)
+                        return r;
+                *fields[i] = v;
+        }
+
+        /* Query the kernel rather than libc's cached break, and don't allocate between the two calls. */
+        long b = syscall(SYS_brk, 0UL);
+        if (b == -1)
+                return -errno;
+        map.brk = (unsigned long) b;
+
+        return prctl_safe(PR_SET_MM, PR_SET_MM_MAP, PTR_TO_ULONG(&map), sizeof(map), 0);
+}
+
 static int update_argv(const char name[], size_t l) {
         static int can_do = -1;
         int r;
@@ -80,8 +145,7 @@ static int update_argv(const char name[], size_t l) {
                 return 0;
         can_do = false; /* We'll set it to true only if the whole process works */
 
-        /* Calling prctl() with PR_SET_MM_ARG_{START,END} requires CAP_SYS_RESOURCE so let's use this as quick bypass
-         * check, to avoid calling mmap() should PR_SET_MM_ARG_{START,END} fail with EPERM later on anyway. */
+        /* We need CAP_SYS_RESOURCE to adjust ARG_END on subsequent renames. */
         r = have_effective_cap(CAP_SYS_RESOURCE);
         if (r < 0)
                 return log_debug_errno(r, "Failed to check if we have enough privileges: %m");
@@ -106,38 +170,10 @@ static int update_argv(const char name[], size_t l) {
 
                 strncpy(nn, name, nn_size);
 
-                /* Now, let's tell the kernel about this new memory */
-                r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_START, (unsigned long) nn, 0, 0);
-                if (ERRNO_IS_NEG_PRIVILEGE(r))
-                        return log_debug_errno(r, "PR_SET_MM_ARG_START failed: %m");
+                r = move_argv(nn, l + 1);
                 if (r < 0) {
-                        /* HACK: prctl() API is kind of dumb on this point.  The existing end address may already be
-                         * below the desired start address, in which case the kernel may have kicked this back due
-                         * to a range-check failure (see linux/kernel/sys.c:validate_prctl_map() to see this in
-                         * action).  The proper solution would be to have a prctl() API that could set both start+end
-                         * simultaneously, or at least let us query the existing address to anticipate this condition
-                         * and respond accordingly.  For now, we can only guess at the cause of this failure and try
-                         * a workaround--which will briefly expand the arg space to something potentially huge before
-                         * resizing it to what we want. */
-                        log_debug_errno(r, "PR_SET_MM_ARG_START failed, attempting PR_SET_MM_ARG_END hack: %m");
-
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_END, (unsigned long) nn + l + 1, 0, 0);
-                        if (r < 0) {
-                                log_debug_errno(r, "PR_SET_MM_ARG_END hack failed, proceeding without: %m");
-                                munmap_safe(nn, nn_size);
-                                return r;
-                        }
-
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_START, (unsigned long) nn, 0, 0);
-                        if (r < 0)
-                                return log_debug_errno(r, "PR_SET_MM_ARG_START still failed, proceeding without: %m");
-                } else {
-                        /* And update the end pointer to the new end, too. If this fails, we don't really know what
-                         * to do, it's pretty unlikely that we can rollback, hence we'll just accept the failure,
-                         * and continue. */
-                        r = prctl_safe(PR_SET_MM, PR_SET_MM_ARG_END, (unsigned long) nn + l + 1, 0, 0);
-                        if (r < 0)
-                                log_debug_errno(r, "PR_SET_MM_ARG_END failed, proceeding without: %m");
+                        munmap_safe(nn, nn_size);
+                        return log_debug_errno(r, "Failed to move argument range, falling back to overwriting argv[]: %m");
                 }
 
                 munmap_safe(mm, mm_size);
@@ -165,7 +201,7 @@ int rename_process_full(const char *comm, const char *invocation) {
          * 'comm', and changes argv[0] and the glibc's internally used names of the process
          * (program_invocation_name and program_invocation_short_name) by the name specified by 'invocation'.
          * For the first one a limit of 16 chars applies; to the second one in many cases one of 10 (i.e.
-         * length of "/sbin/init") — however if we have CAP_SYS_RESOURCES it is unbounded; to the third one
+         * length of "/sbin/init") — however with CAP_SYS_RESOURCE and PR_SET_MM_MAP it is unbounded; to the third one
          * 7 (i.e. the length of "systemd". If you pass a longer string it will likely be truncated.
          *
          * Returns 0 if a name was set but truncated, > 0 if it was set but not truncated. */
