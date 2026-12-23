@@ -264,10 +264,13 @@ static int ipv4ll_start_internal(sd_ipv4ll *ll, bool reset_generation) {
         if (!ll->seed_set)
                 ll->seed.value = htole64(siphash24(ll->mac.ether_addr_octet, ETH_ALEN, MAC_HASH_KEY.bytes));
 
-        if (reset_generation)
-                ll->seed.generation = 0;
-
         if (ll->address == 0) {
+                /* Only start over from the first address of the seed when picking one now. When the
+                 * previous address is kept, leave the generation alone, otherwise the pick after a
+                 * conflict on that address could return the same address again. */
+                if (reset_generation)
+                        ll->seed.generation = 0;
+
                 r = ipv4ll_pick_address(ll);
                 if (r < 0)
                         return r;
