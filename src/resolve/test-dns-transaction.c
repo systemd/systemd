@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <unistd.h>
+#include <linux/if.h>
 
 #include "sd-event.h"
 
@@ -16,6 +16,7 @@
 #include "resolved-manager.h"
 #include "set.h"
 #include "tests.h"
+#include "time-util.h"
 
 /* The levels used here: classic DNS over plain UDP, UDP with EDNS0, and EDNS0 with the DO bit. */
 static const DnsServerFeatureLevel level_edns0 = {
@@ -880,6 +881,7 @@ static void seed_expired_cache_entry(DnsScope *scope, DnsResourceKey *key) {
         rr = dns_resource_record_new(key);
         ASSERT_NOT_NULL(rr);
         rr->ttl = 1;
+        rr->expiry = 0; /* Expire immediately without sleeping through the TTL. */
         rr->a.in_addr.s_addr = htobe32(0xc0000202);
 
         answer = dns_answer_new(1);
@@ -890,6 +892,69 @@ static void seed_expired_cache_entry(DnsScope *scope, DnsResourceKey *key) {
                                 DNS_RCODE_SUCCESS, answer, /* full_packet= */ NULL, /* query_flags= */ 0,
                                 DNSSEC_UNSIGNED, /* nsec_ttl= */ UINT32_MAX, AF_INET, &owner,
                                 /* stale_retention_usec= */ USEC_PER_HOUR));
+
+        /* NO_STALE rejects an entry only once the clock has advanced past its expiry. */
+        ASSERT_OK(usleep_safe(1));
+        ASSERT_OK_ZERO(dns_cache_lookup(&scope->cache, key, SD_RESOLVED_NO_STALE,
+                                        /* ret_rcode= */ NULL,
+                                        /* ret_answer= */ NULL,
+                                        /* ret_full_packet= */ NULL,
+                                        /* ret_query_flags= */ NULL,
+                                        /* ret_dnssec_result= */ NULL));
+}
+
+TEST(dns_transaction_stale_retry_statistics) {
+        enum { NO_REPLY, TIMEOUT, REFUSED } cause;
+
+        FOREACH_ARGUMENT(cause, NO_REPLY, TIMEOUT, REFUSED) {
+                _cleanup_(transaction_env_teardown) TransactionEnv env = {};
+                _cleanup_(dns_packet_unrefp) DnsPacket *reply = NULL;
+                union in_addr_union address = { .in.s_addr = htobe32(0xc0000204) };
+                DnsServer *second;
+                DnsTransaction *t;
+
+                transaction_env_setup(&env, DNSSEC_NO);
+                env.manager.stale_retention_usec = USEC_PER_HOUR;
+                transaction_setup_sent(&env, level_edns0, /* bypass_do= */ -1, &t, &reply);
+                seed_expired_cache_entry(env.scope, dns_transaction_key(t));
+                manager_set_dns_server(&env.manager, env.server);
+                ASSERT_OK(dns_server_new(&env.manager, &second, DNS_SERVER_SYSTEM, /* link= */ NULL,
+                                         /* delegate= */ NULL, AF_INET, &address, 53, /* ifindex= */ 0,
+                                         /* server_name= */ NULL, RESOLVE_CONFIG_SOURCE_DBUS));
+
+                /* Let prepare() reach the cache. SD_RESOLVED_NO_NETWORK still prevents sending packets. */
+                union in_addr_union local = { .in.s_addr = htobe32(0xc0000202) };
+                Link *link;
+                ASSERT_OK(link_new(&env.manager, &link, 1));
+                link->flags = IFF_UP | IFF_LOWER_UP;
+                link->operstate = IF_OPER_UP;
+                ASSERT_OK(link_address_new(link, /* ret= */ NULL, AF_INET, &local, &local));
+
+                if (cause == REFUSED) {
+                        DNS_PACKET_HEADER(reply)->flags |= htobe16(DNS_RCODE_REFUSED);
+                        dns_transaction_process_reply(t, reply, /* encrypted= */ false);
+                } else {
+                        /* Model the retry after a UDP disconnect or timeout without using a socket. */
+                        t->seen_timeout = cause == TIMEOUT;
+                        dns_scope_next_dns_server(env.scope, t->server);
+                        ASSERT_OK_ZERO(dns_transaction_go(t));
+                }
+
+                ASSERT_PTR_EQ(env.manager.current_dns_server, second);
+                ASSERT_EQ(t->n_attempts, 2u);
+                ASSERT_EQ(t->state, DNS_TRANSACTION_SUCCESS);
+                ASSERT_EQ(t->answer_source, DNS_TRANSACTION_CACHE);
+                ASSERT_EQ(env.manager.n_failure_responses_total, cause == REFUSED ? 1u : 0u);
+                ASSERT_EQ(env.manager.n_failure_responses_served_stale_total, cause == REFUSED ? 1u : 0u);
+                ASSERT_EQ(env.manager.n_timeouts_total, cause == TIMEOUT ? 1u : 0u);
+                ASSERT_EQ(env.manager.n_timeouts_served_stale_total, cause == TIMEOUT ? 1u : 0u);
+
+                link_free(link);
+                env.manager.links = hashmap_free(env.manager.links);
+                dns_server_unlink(second);
+                t->block_gc--;
+                ASSERT_NULL(dns_transaction_gc(t));
+        }
 }
 
 TEST(dns_transaction_prepare_nxdomain_retry_ignores_stale_cache) {
@@ -915,7 +980,6 @@ TEST(dns_transaction_prepare_nxdomain_retry_ignores_stale_cache) {
 
         seed_expired_cache_entry(scope, key);
         ASSERT_EQ(dns_cache_size(&scope->cache), 1u);
-        sleep(2);
 
         /* The retry after an authoritative empty NXDOMAIN with OPT needs a fresh response, whether or not
          * that response is genuine. Stale cache data must not replace it. */
