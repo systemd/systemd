@@ -40,28 +40,44 @@ char* first_word(const char *s, const char *word) {
         return (char*) nw;
 }
 
-char* strextendn(char **x, const char *s, size_t l) {
+static size_t strextend_length(char *s, const size_t *len) {
+        POINTER_MAY_BE_NULL(len);
+
+        if (!len || *len == SIZE_MAX)
+                return strlen_ptr(s);
+
+        assert(s ? *len < MALLOC_SIZEOF_SAFE(s) && s[*len] == '\0' : *len == 0);
+        return *len;
+}
+
+char* strextendn_full(char **x, size_t *len, const char *s, size_t l) {
         assert(x);
+        POINTER_MAY_BE_NULL(len);
         assert(s || l == 0);
 
         if (l > 0)
                 l = strnlen(s, l); /* ignore trailing noise */
 
-        if (l > 0 || !*x) {
-                size_t q;
-                char *m;
+        size_t q = strextend_length(*x, len);
 
-                q = strlen_ptr(*x);
-                m = realloc(*x, q + l + 1);
+        if (l > 0 || !*x) {
+                if (l >= SIZE_MAX - q)
+                        return NULL;
+                char *m = len ? GREEDY_REALLOC(*x, q + l + 1) : realloc(*x, q + l + 1);
                 if (!m)
                         return NULL;
 
                 memcpy_suffix0(m + q, s, l);
-
                 *x = m;
         }
 
+        if (len)
+                *len = q + l;
         return *x;
+}
+
+char* strextendn(char **x, const char *s, size_t l) {
+        return strextendn_full(x, /* len= */ NULL, s, l);
 }
 
 char* strstrip(char *s) {
@@ -854,16 +870,18 @@ char* strip_tab_ansi(char **ibuf, size_t *_isz, size_t highlight[2]) {
         return *ibuf;
 }
 
-char* strextendv_with_separator(char **x, const char *separator, va_list ap) {
+static char* strextendv_full(char **x, size_t *len, const char *separator, va_list ap) {
         _cleanup_free_ char *buffer = NULL;
         size_t f, l, l_separator;
         bool need_separator;
         char *nr, *p;
 
+        POINTER_MAY_BE_NULL(len);
+
         if (!x)
                 x = &buffer;
 
-        l = f = strlen_ptr(*x);
+        l = f = strextend_length(*x, len);
 
         need_separator = !isempty(*x);
         l_separator = strlen_ptr(separator);
@@ -896,7 +914,11 @@ char* strextendv_with_separator(char **x, const char *separator, va_list ap) {
 
         need_separator = !isempty(*x);
 
-        nr = realloc(*x, GREEDY_ALLOC_ROUND_UP(l+1));
+        /* Even a same-size realloc() may copy the whole string on every iteration. */
+        if (len && MALLOC_SIZEOF_SAFE(*x) > l)
+                nr = *x;
+        else
+                nr = realloc(*x, GREEDY_ALLOC_ROUND_UP(l+1));
         if (!nr)
                 return NULL;
 
@@ -922,6 +944,8 @@ char* strextendv_with_separator(char **x, const char *separator, va_list ap) {
 
         assert(p == nr + l);
         *p = 0;
+        if (len)
+                *len = l;
 
         /* If no buffer to extend was passed in return the start of the buffer */
         if (buffer)
@@ -929,6 +953,21 @@ char* strextendv_with_separator(char **x, const char *separator, va_list ap) {
 
         /* Otherwise we extended the buffer: return the end */
         return p;
+}
+
+char* strextend_full_internal(char **x, size_t *len, const char *separator, ...) {
+        va_list ap;
+        char *ret;
+
+        va_start(ap, separator);
+        ret = strextendv_full(x, len, separator, ap);
+        va_end(ap);
+
+        return ret;
+}
+
+char* strextendv_with_separator(char **x, const char *separator, va_list ap) {
+        return strextendv_full(x, /* len= */ NULL, separator, ap);
 }
 
 char* strextend_with_separator_internal(char **x, const char *separator, ...) {
@@ -942,37 +981,28 @@ char* strextend_with_separator_internal(char **x, const char *separator, ...) {
         return ret;
 }
 
-int strextendf_with_separator(char **x, const char *separator, const char *format, ...) {
-        size_t m, a, l_separator;
-        va_list ap;
+_printf_(4, 0)
+static int strextendf_full_ap(char **x, size_t *len, const char *separator, const char *format, va_list ap) {
+        size_t m, a, l_separator, start;
+        va_list aq;
         int l;
 
-        /* Appends a formatted string to the specified string. Don't use this in inner loops, since then
-         * we'll spend a tonload of time in determining the length of the string passed in, over and over
-         * again. */
-
         assert(x);
+        POINTER_MAY_BE_NULL(len);
         assert(format);
 
-        l_separator = isempty(*x) ? 0 : strlen_ptr(separator);
+        m = strextend_length(*x, len);
+        l_separator = m > 0 ? strlen_ptr(separator) : 0;
+        if (!ADD_SAFE(&start, m, l_separator))
+                return -ENOMEM;
 
-        /* Let's try to use the allocated buffer, if there's room at the end still. Otherwise let's extend by 64 chars. */
-        if (*x) {
-                m = strlen(*x);
-                a = MALLOC_SIZEOF_SAFE(*x);
-                assert(a >= m + 1);
-        } else
-                m = a = 0;
-
-        if (a - m < 17 + l_separator) { /* if there's less than 16 chars space, then enlarge the buffer first */
-                char *n;
-
-                if (_unlikely_(l_separator > SIZE_MAX - 64)) /* overflow check #1 */
-                        return -ENOMEM;
-                if (_unlikely_(m > SIZE_MAX - 64 - l_separator)) /* overflow check #2 */
+        /* Leave room for at least 16 characters and a NUL on the first attempt. */
+        a = MALLOC_SIZEOF_SAFE(*x);
+        if (a < start || a - start < 17) {
+                if (!ADD_SAFE(&a, start, 64))
                         return -ENOMEM;
 
-                n = realloc(*x, m + 64 + l_separator);
+                char *n = realloc(*x, len ? GREEDY_ALLOC_ROUND_UP(a) : a);
                 if (!n)
                         return -ENOMEM;
 
@@ -980,52 +1010,63 @@ int strextendf_with_separator(char **x, const char *separator, const char *forma
                 a = MALLOC_SIZEOF_SAFE(*x);
         }
 
-        /* Now, let's try to format the string into it */
         memcpy_safe(*x + m, separator, l_separator);
-        va_start(ap, format);
-        l = vsnprintf(*x + m + l_separator, a - m - l_separator, format, ap);
-        va_end(ap);
+        va_copy(aq, ap);
+        l = vsnprintf(*x + start, a - start, format, aq);
+        va_end(aq);
+        if (l < 0)
+                goto oom;
 
-        assert(l >= 0);
+        if ((size_t) l >= a - start) {
+                if (!ADD_SAFE(&a, start, (size_t) l + 1))
+                        goto oom;
 
-        if ((size_t) l < a - m - l_separator) {
-                char *n;
+                char *n = realloc(*x, len ? GREEDY_ALLOC_ROUND_UP(a) : a);
+                if (!n)
+                        goto oom;
+                *x = n;
 
-                /* Nice! This worked. We are done. But first, let's return the extra space we don't
-                 * need. This should be a cheap operation, since we only lower the allocation size here,
-                 * never increase. */
-                n = realloc(*x, m + (size_t) l + l_separator + 1);
+                l = vsnprintf(*x + start, a - start, format, ap);
+                if (l < 0 || (size_t) l >= a - start)
+                        goto oom;
+        } else if (!len) {
+                /* Only shrink for one-shot callers. Keep spare capacity for repeated appends. */
+                char *n = realloc(*x, start + (size_t) l + 1);
                 if (n)
                         *x = n;
-        } else {
-                char *n;
-
-                /* Wasn't enough. Then let's allocate exactly what we need. */
-
-                if (_unlikely_((size_t) l > SIZE_MAX - (l_separator + 1))) /* overflow check #1 */
-                        goto oom;
-                if (_unlikely_(m > SIZE_MAX - ((size_t) l + l_separator + 1))) /* overflow check #2 */
-                        goto oom;
-
-                a = m + (size_t) l + l_separator + 1;
-                n = realloc(*x, a);
-                if (!n)
-                        goto oom;
-                *x = n;
-
-                va_start(ap, format);
-                l = vsnprintf(*x + m + l_separator, a - m - l_separator, format, ap);
-                va_end(ap);
-
-                assert((size_t) l < a - m - l_separator);
         }
 
+        /* A %c may have produced an embedded NUL. Check only the newly formatted suffix. */
+        if (len)
+                *len = start + strnlen(*x + start, (size_t) l);
         return 0;
 
 oom:
         /* truncate the bytes added after memcpy_safe() again */
         (*x)[m] = 0;
         return -ENOMEM;
+}
+
+int strextendf_full(char **x, size_t *len, const char *separator, const char *format, ...) {
+        va_list ap;
+        int r;
+
+        va_start(ap, format);
+        r = strextendf_full_ap(x, len, separator, format, ap);
+        va_end(ap);
+
+        return r;
+}
+
+int strextendf_with_separator(char **x, const char *separator, const char *format, ...) {
+        va_list ap;
+        int r;
+
+        va_start(ap, format);
+        r = strextendf_full_ap(x, /* len= */ NULL, separator, format, ap);
+        va_end(ap);
+
+        return r;
 }
 
 char* strrep(const char *s, size_t n) {
