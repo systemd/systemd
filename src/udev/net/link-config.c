@@ -1425,8 +1425,9 @@ static int set_irq_affinity(Link *link, unsigned irq, unsigned cpu) {
         if (asprintf(&mask_str, "%x", 1U << (cpu % 32)) < 0)
                 return log_oom();
 
+        size_t len = SIZE_MAX;
         for (unsigned i = 0; i < n_groups; i++)
-                if (!strextend(&mask_str, ",00000000"))
+                if (!strextend_full(&mask_str, &len, NULL, ",00000000"))
                         return log_oom();
 
         r = write_string_file(affinity_path, mask_str, WRITE_STRING_FILE_DISABLE_BUFFER);
@@ -1751,6 +1752,7 @@ static int link_apply_udev_properties(Link *link) {
         (void) udev_builtin_add_property(event, "ID_NET_LINK_FILE", config->filename);
 
         _cleanup_free_ char *joined = NULL;
+        size_t len = 0;
         STRV_FOREACH(d, config->dropins) {
                 _cleanup_free_ char *escaped = NULL;
 
@@ -1758,7 +1760,7 @@ static int link_apply_udev_properties(Link *link) {
                 if (!escaped)
                         return log_oom();
 
-                if (!strextend_with_separator(&joined, ":", escaped))
+                if (!strextend_full(&joined, &len, ":", escaped))
                         return log_oom();
         }
 

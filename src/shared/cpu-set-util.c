@@ -18,6 +18,7 @@
 
 char* cpu_set_to_string(const CPUSet *c) {
         _cleanup_free_ char *str = NULL;
+        size_t len = 0;
 
         assert(c);
 
@@ -25,26 +26,26 @@ char* cpu_set_to_string(const CPUSet *c) {
                 if (!CPU_ISSET_S(i, c->allocated, c->set))
                         continue;
 
-                if (strextendf_with_separator(&str, " ", "%zu", i) < 0)
+                if (strextendf_full(&str, &len, " ", "%zu", i) < 0)
                         return NULL;
         }
 
         return TAKE_PTR(str) ?: strdup("");
 }
 
-static int add_range(char **str, size_t start, size_t end) {
+static int add_range(char **str, size_t *len, size_t start, size_t end) {
         assert(str);
         assert(start <= end);
 
         if (start == end)
-                return strextendf_with_separator(str, " ", "%zu", start);
+                return strextendf_full(str, len, " ", "%zu", start);
 
-        return strextendf_with_separator(str, " ", "%zu-%zu", start, end);
+        return strextendf_full(str, len, " ", "%zu-%zu", start, end);
 }
 
 char* cpu_set_to_range_string(const CPUSet *c) {
         _cleanup_free_ char *str = NULL;
-        size_t start = 0, end;
+        size_t len = 0, start = 0, end;
         bool in_range = false;
 
         assert(c);
@@ -60,13 +61,13 @@ char* cpu_set_to_range_string(const CPUSet *c) {
                         continue;
                 }
 
-                if (in_range && add_range(&str, start, end) < 0)
+                if (in_range && add_range(&str, &len, start, end) < 0)
                         return NULL;
 
                 in_range = false;
         }
 
-        if (in_range && add_range(&str, start, end) < 0)
+        if (in_range && add_range(&str, &len, start, end) < 0)
                 return NULL;
 
         return TAKE_PTR(str) ?: strdup("");
@@ -74,6 +75,7 @@ char* cpu_set_to_range_string(const CPUSet *c) {
 
 char* cpu_set_to_mask_string(const CPUSet *c) {
         _cleanup_free_ char *str = NULL;
+        size_t len = 0;
         bool found_nonzero = false;
         int r;
 
@@ -107,9 +109,9 @@ char* cpu_set_to_mask_string(const CPUSet *c) {
                         if (m == 0)
                                 continue;
 
-                        r = strextendf_with_separator(&str, ",", "%" PRIx32, m);
+                        r = strextendf_full(&str, &len, ",", "%" PRIx32, m);
                 } else
-                        r = strextendf_with_separator(&str, ",", "%08" PRIx32, m);
+                        r = strextendf_full(&str, &len, ",", "%08" PRIx32, m);
                 if (r < 0)
                         return NULL;
 

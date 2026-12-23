@@ -184,6 +184,7 @@ static bool nonunmountable_path(const char *path) {
 
 static void log_umount_blockers(const char *mnt) {
         _cleanup_free_ char *blockers = NULL;
+        size_t len = 0;
         int r;
 
         _cleanup_closedir_ DIR *dir = opendir("/proc");
@@ -237,10 +238,10 @@ static void log_umount_blockers(const char *mnt) {
                         continue;
                 }
 
-                if (!strextend_with_separator(&blockers, ", ", comm))
+                if (!strextend_full(&blockers, &len, ", ", comm))
                         return (void) log_oom();
 
-                if (!strextend(&blockers, "(", de->d_name, ")"))
+                if (!strextend_full(&blockers, &len, NULL, "(", de->d_name, ")"))
                         return (void) log_oom();
         }
 

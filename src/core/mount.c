@@ -1079,6 +1079,7 @@ static int mount_apply_graceful_options(Mount *m, const MountParameters *p, char
                 return 0;
         }
 
+        size_t len = SIZE_MAX;
         STRV_FOREACH(o, graceful) {
                 _cleanup_free_ char *k = NULL, *v = NULL;
 
@@ -1101,7 +1102,7 @@ static int mount_apply_graceful_options(Mount *m, const MountParameters *p, char
                 else {
                         log_unit_debug(UNIT(m), "x-systemd.graceful-option=%s specified and supported, appending to mount option string.", *o);
 
-                        if (!strextend_with_separator(&filtered, ",", *o))
+                        if (!strextend_full(&filtered, &len, ",", *o))
                                 return -ENOMEM;
                 }
         }

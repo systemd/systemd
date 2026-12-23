@@ -1879,6 +1879,7 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                 if (asprintf(&value, "%04o", c->directories[dt].mode) < 0)
                         return log_oom_debug();
 
+                size_t len = SIZE_MAX;
                 FOREACH_ARRAY(i, c->directories[dt].items, c->directories[dt].n_items) {
                         _cleanup_free_ char *path_escaped = NULL;
 
@@ -1886,13 +1887,10 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                         if (!path_escaped)
                                 return log_oom_debug();
 
-                        if (!strextend(&value, " \"", path_escaped))
-                                return log_oom_debug();
-
-                        if (!strextend(&value, ":", yes_no(FLAGS_SET(i->flags, EXEC_DIRECTORY_ONLY_CREATE))))
-                                return log_oom_debug();
-
-                        if (!strextend(&value, ":", yes_no(FLAGS_SET(i->flags, EXEC_DIRECTORY_READ_ONLY))))
+                        if (!strextend_full(&value, &len, NULL,
+                                            " \"", path_escaped,
+                                            ":", yes_no(FLAGS_SET(i->flags, EXEC_DIRECTORY_ONLY_CREATE)),
+                                            ":", yes_no(FLAGS_SET(i->flags, EXEC_DIRECTORY_READ_ONLY))))
                                 return log_oom_debug();
 
                         STRV_FOREACH(d, i->symlinks) {
@@ -1902,11 +1900,11 @@ static int exec_context_serialize(const ExecContext *c, FILE *f) {
                                 if (!link_escaped)
                                         return log_oom_debug();
 
-                                if (!strextend(&value, ":", link_escaped))
+                                if (!strextend_full(&value, &len, ":", link_escaped))
                                         return log_oom_debug();
                         }
 
-                        if (!strextend(&value, "\""))
+                        if (!strextend_full(&value, &len, NULL, "\""))
                                 return log_oom_debug();
                 }
 
