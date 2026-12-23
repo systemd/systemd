@@ -97,7 +97,7 @@ int varlink_server_deserialize_one(sd_varlink_server *s, const char *value, FDSe
 int varlink_server_serialize_connections(sd_varlink_server *s, const char *key, FILE *f, FDSet *fds) {
         _cleanup_(iovec_done_erase) struct iovec data = {};
         _cleanup_free_ char *value = NULL;
-        size_t n_conn_fds = 0;
+        size_t n_conn_fds = 0, len = SIZE_MAX;
         int *conn_fds = NULL, r;
 
         assert(key);
@@ -135,7 +135,7 @@ int varlink_server_serialize_connections(sd_varlink_server *s, const char *key, 
                 if (r < 0)
                         return varlink_server_log_errno(s, r, "Failed to add varlink connection fd to fd set: %m");
 
-                if (strextendf(&value, " %i", fd) < 0)
+                if (strextendf_full(&value, &len, " ", "%i", fd) < 0)
                         return log_oom_debug();
         }
 

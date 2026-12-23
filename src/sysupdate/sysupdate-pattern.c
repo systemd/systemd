@@ -525,6 +525,7 @@ int pattern_format(
 
         _cleanup_(pattern_element_free_allp) PatternElement *elements = NULL;
         _cleanup_free_ char *j = NULL;
+        size_t len = 0;
         int r;
 
         assert(pattern);
@@ -540,13 +541,13 @@ int pattern_format(
                 switch (e->type) {
 
                 case PATTERN_SLASH:
-                        if (!strextend(&j, "/"))
+                        if (!strextend_full(&j, &len, NULL, "/"))
                                 return -ENOMEM;
 
                         break;
 
                 case PATTERN_LITERAL:
-                        if (!strextend(&j, e->literal))
+                        if (!strextend_full(&j, &len, NULL, e->literal))
                                 return -ENOMEM;
 
                         break;
@@ -555,7 +556,7 @@ int pattern_format(
                         if (!fields->version)
                                 return -ENXIO;
 
-                        if (!strextend(&j, fields->version))
+                        if (!strextend_full(&j, &len, NULL, fields->version))
                                 return -ENOMEM;
                         break;
 
@@ -565,7 +566,7 @@ int pattern_format(
                         if (!fields->partition_uuid_set)
                                 return -ENXIO;
 
-                        if (!strextend(&j, sd_id128_to_string(fields->partition_uuid, formatted)))
+                        if (!strextend_full(&j, &len, NULL, sd_id128_to_string(fields->partition_uuid, formatted)))
                                 return -ENOMEM;
 
                         break;
@@ -575,7 +576,7 @@ int pattern_format(
                         if (!fields->partition_flags_set)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%" PRIx64, fields->partition_flags);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%" PRIx64, fields->partition_flags);
                         if (r < 0)
                                 return r;
 
@@ -585,7 +586,7 @@ int pattern_format(
                         if (fields->mtime == USEC_INFINITY)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%" PRIu64, fields->mtime);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%" PRIu64, fields->mtime);
                         if (r < 0)
                                 return r;
 
@@ -595,7 +596,7 @@ int pattern_format(
                         if (fields->mode == MODE_INVALID)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%03o", fields->mode);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%03o", fields->mode);
                         if (r < 0)
                                 return r;
 
@@ -605,7 +606,7 @@ int pattern_format(
                         if (fields->size == UINT64_MAX)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%" PRIu64, fields->size);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%" PRIu64, fields->size);
                         if (r < 0)
                                 return r;
                         break;
@@ -614,7 +615,7 @@ int pattern_format(
                         if (fields->tries_done == UINT64_MAX)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%" PRIu64, fields->tries_done);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%" PRIu64, fields->tries_done);
                         if (r < 0)
                                 return r;
                         break;
@@ -623,7 +624,7 @@ int pattern_format(
                         if (fields->tries_left == UINT64_MAX)
                                 return -ENXIO;
 
-                        r = strextendf(&j, "%" PRIu64, fields->tries_left);
+                        r = strextendf_full(&j, &len, /* separator= */ NULL, "%" PRIu64, fields->tries_left);
                         if (r < 0)
                                 return r;
                         break;
@@ -632,7 +633,7 @@ int pattern_format(
                         if (fields->no_auto < 0)
                                 return -ENXIO;
 
-                        if (!strextend(&j, one_zero(fields->no_auto)))
+                        if (!strextend_full(&j, &len, NULL, one_zero(fields->no_auto)))
                                 return -ENOMEM;
 
                         break;
@@ -641,7 +642,7 @@ int pattern_format(
                         if (fields->read_only < 0)
                                 return -ENXIO;
 
-                        if (!strextend(&j, one_zero(fields->read_only)))
+                        if (!strextend_full(&j, &len, NULL, one_zero(fields->read_only)))
                                 return -ENOMEM;
 
                         break;
@@ -650,7 +651,7 @@ int pattern_format(
                         if (fields->growfs < 0)
                                 return -ENXIO;
 
-                        if (!strextend(&j, one_zero(fields->growfs)))
+                        if (!strextend_full(&j, &len, NULL, one_zero(fields->growfs)))
                                 return -ENOMEM;
 
                         break;
@@ -665,7 +666,7 @@ int pattern_format(
                         if (!h)
                                 return -ENOMEM;
 
-                        if (!strextend(&j, h))
+                        if (!strextend_full(&j, &len, NULL, h))
                                 return -ENOMEM;
 
                         break;

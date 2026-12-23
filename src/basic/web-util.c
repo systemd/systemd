@@ -319,11 +319,12 @@ int http_headers_format(char * const *headers, char **ret) {
          * line per field */
 
         _cleanup_(erase_and_freep) char *s = NULL;
+        size_t len = 0;
         STRV_FOREACH_PAIR(a, b, headers) {
                 if (!http_field_name_is_valid(*a) || !http_field_value_is_valid(*b))
                         return -EINVAL;
 
-                if (!strextend(&s, *a, ": ", *b, "\n"))
+                if (!strextend_full(&s, &len, NULL, *a, ": ", *b, "\n"))
                         return -ENOMEM;
         }
 

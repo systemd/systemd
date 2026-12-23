@@ -268,6 +268,16 @@ TEST(replace_env) {
         test_replace_env2(/* extended= */ true);
 }
 
+TEST(replace_env_many_substitutions) {
+        _cleanup_free_ char *format = NULL, *expected = NULL, *result = NULL;
+        const size_t n = 64 * 1024;
+
+        ASSERT_NOT_NULL(format = strrep("a${X}$$", n));
+        ASSERT_NOT_NULL(expected = strrep("avalue$", n));
+        ASSERT_OK(replace_env(format, STRV_MAKE("X=value"), /* flags= */ 0, &result));
+        ASSERT_STREQ(result, expected);
+}
+
 TEST(replace_env_argv) {
         const char *env[] = {
                 "FOO=BAR BAR",

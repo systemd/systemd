@@ -4588,11 +4588,12 @@ static int tpm2_bank_has24(const TPMS_PCR_SELECTION *selection) {
 
 static char* pcr_bank_preference_to_string(const uint16_t *banks, size_t n_banks) {
         _cleanup_free_ char *s = NULL;
+        size_t len = 0;
 
         assert(banks);
 
         FOREACH_ARRAY(bank, banks, n_banks)
-                if (!strextend_with_separator(&s, ", ", tpm2_hash_alg_to_string(*bank)))
+                if (!strextend_full(&s, &len, ", ", tpm2_hash_alg_to_string(*bank)))
                         return NULL;
 
         return TAKE_PTR(s);
