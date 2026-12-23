@@ -9833,6 +9833,35 @@ class NetworkdDHCPClientTests(unittest.TestCase, Utilities):
         print(f'State = {state}')
         self.assertEqual(state, 'bound')
 
+    def test_dhcp_client_ipv4_add_prefix_route(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            '25-dhcp-client-ipv4-add-prefix-route-no.network',
+        )
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+        start_dnsmasq()
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        output = check_output('ip -4 address show dev veth99')
+        print(output)
+        self.assertRegex(output, r'inet 192.168.5.[0-9]*/24 .* noprefixroute')
+
+        # The kernel should not add 192.168.5.0/24 to the main table.
+        output = check_output('ip -4 route show table main dev veth99')
+        print(output)
+        self.assertNotIn('192.168.5.0/24', output)
+        self.assertIn('default via 192.168.5.1 proto dhcp', output)
+        self.assertIn('192.168.5.1 proto dhcp scope link', output)
+
+        # networkd should not add 192.168.5.0/24 to the table used by the semi-static route.
+        output = check_output('ip -4 route show table 212 dev veth99')
+        print(output)
+        self.assertNotIn('192.168.5.0/24', output)
+        self.assertIn('198.51.100.0/24 via 192.168.5.1 proto dhcp', output)
+        self.assertIn('192.168.5.1 proto dhcp scope link', output)
+
     def test_dhcp_client_ipv4_use_routes_gateway(self):
         first = True
         for routes, gateway, dns_and_ntp_routes, classless in itertools.product([True, False], repeat=4):
