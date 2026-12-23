@@ -158,6 +158,25 @@ testcase_service_timeout() {
     done
 }
 
+testcase_service_notify_access() {
+    setup
+
+    local fragment
+
+    # Service.NotifyAccess round-trips into the reply, systemctl show and the transient fragment. The
+    # readiness notification comes from a child of the main process, which is only accepted with
+    # NotifyAccess=all, hence the unit only becomes active if the setting is honoured.
+    defer_transient_cleanup varlink-transient-notify-access.service
+    result=$(varlinkctl call "$MANAGER_SOCKET" io.systemd.Unit.StartTransient \
+        '{"context":{"ID":"varlink-transient-notify-access.service","Service":{"Type":"notify","NotifyAccess":"all","ExecStart":[{"path":"/bin/bash","arguments":["/bin/bash","-c","systemd-notify --ready; exec sleep infinity"]}]}}}')
+    echo "$result" | jq -e '.context.Service.NotifyAccess == "all"'
+    timeout 30 bash -c 'until systemctl is-active varlink-transient-notify-access.service; do sleep 0.5; done'
+    systemctl show -P NotifyAccess varlink-transient-notify-access.service | grep -Fx all >/dev/null
+    fragment=$(systemctl show -P FragmentPath varlink-transient-notify-access.service)
+    test -r "$fragment"
+    grep '^NotifyAccess=all$' "$fragment" >/dev/null
+}
+
 testcase_nullable() {
     setup
 
