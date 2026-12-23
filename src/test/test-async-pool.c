@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/sockios.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
@@ -17,6 +18,7 @@
 #include "fd-util.h"
 #include "fdset.h"
 #include "hashmap.h"
+#include "io-util.h"
 #include "pidref.h"
 #include "process-util.h"
 #include "socket-util.h"
@@ -43,6 +45,45 @@
 
 static int make_fd(void) {
         return ASSERT_OK_ERRNO(eventfd(0, EFD_CLOEXEC));
+}
+
+/* A new worker's pidfd can reuse a just-closed fd number. Submit copies of a pipe's write end so we
+ * can check for EOF on the read end instead of checking the old fd numbers. */
+static int make_pipe_writers(int ret_fds[], size_t n_fds) {
+        int pair[2];
+
+        assert(n_fds > 0);
+
+        ASSERT_OK_ERRNO(pipe2(pair, O_CLOEXEC));
+        ret_fds[0] = pair[1];
+        for (size_t i = 1; i < n_fds; i++)
+                ret_fds[i] = ASSERT_OK_ERRNO(fcntl(pair[1], F_DUPFD_CLOEXEC, 3));
+
+        return pair[0];
+}
+
+static void check_closed(AsyncPool *p, int read_fd, uint64_t n_rescued_before) {
+        PUMP(p, ordered_hashmap_isempty(p->items));
+        ASSERT_GT(p->n_workers, 0U);
+        ASSERT_LE(p->n_workers, p->tunables.max_workers);
+
+        /* Workers reply after close(), but a rescued request leaves p->items before the unpooled
+         * close has necessarily run. */
+        if (p->n_rescued == n_rescued_before)
+                ASSERT_OK_POSITIVE(pipe_eof(read_fd));
+        else {
+                ASSERT_GE(p->n_spawned, p->tunables.max_workers);
+                PUMP(p, ASSERT_OK(pipe_eof(read_fd)) > 0);
+        }
+}
+
+static void check_close_one(AsyncPool *p) {
+        int fd;
+        _cleanup_close_ int read_fd = make_pipe_writers(&fd, 1);
+        uint64_t n_rescued = p->n_rescued;
+
+        ASSERT_EQ(async_pool_submit_close(p, &fd, 1), 1U);
+        check_closed(p, read_fd, n_rescued);
 }
 
 static void wait_fd_closed(int fd) {
@@ -81,6 +122,14 @@ static AsyncPool* new_pool(const AsyncPoolTunables *tunables) {
         return p;
 }
 
+static AsyncPool* new_guard_pool(void) {
+        AsyncPoolTunables tunables = TEST_TUNABLES;
+
+        /* Only with one worker does the final reply tell us all earlier records were processed. */
+        tunables.max_workers = 1;
+        return new_pool(&tunables);
+}
+
 TEST(close_many_without_pool) {
         int fds[6];
 
@@ -100,9 +149,8 @@ TEST(close_many_without_pool) {
 TEST(basic) {
         _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
         int fds[8], fd;
-
-        FOREACH_ELEMENT(i, fds)
-                *i = make_fd();
+        _cleanup_close_ int read_fd = make_pipe_writers(fds, ELEMENTSOF(fds));
+        uint64_t n_rescued = p->n_rescued;
 
         ASSERT_EQ(async_pool_submit_close(p, fds, 3), 3U);
         ASSERT_EQ(async_pool_submit_close(p, fds + 3, 1), 1U);
@@ -119,15 +167,7 @@ TEST(basic) {
         ASSERT_EQ(asynchronous_close(-EBADF), -EBADF);
         asynchronous_close_many(fds + 5, 3);
         ASSERT_EQ(ordered_hashmap_size(p->items), 4U);
-
-        PUMP(p, ordered_hashmap_isempty(p->items));
-
-        FOREACH_ELEMENT(i, fds)
-                ASSERT_ERROR(fd_validate(*i), EBADF);
-
-        /* The worker reports an fd that is not open, which is logged, but otherwise harmless */
-        ASSERT_EQ(async_pool_submit_close(p, fds, 1), 1U);
-        PUMP(p, ordered_hashmap_isempty(p->items));
+        check_closed(p, read_fd, n_rescued);
 
         /* The pool's own sockets are skipped */
         ASSERT_EQ(async_pool_submit_close(p, p->request_fds, 2), 2U);
@@ -135,49 +175,62 @@ TEST(basic) {
         ASSERT_TRUE(ordered_hashmap_isempty(p->items));
         ASSERT_OK(fd_validate(p->request_fds[1]));
 
-        ASSERT_EQ(p->n_spawned, 1U);
-        ASSERT_EQ(p->n_rescued, 0U);
-
         p = async_pool_free(p);
         ASSERT_NULL(default_async_pool);
+}
+
+TEST(close_error) {
+        _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
+        AsyncPoolReply reply;
+        int fd = make_fd();
+
+        /* Peek at the error before dispatching events, so the pool cannot grow and reuse the closed
+         * fd for a pidfd. Leave the reply queued for the normal handler. */
+        safe_close(fd);
+        ASSERT_EQ(async_pool_submit_close(p, &fd, 1), 1U);
+        ASSERT_OK_POSITIVE(fd_wait_for_event(p->reply_fds[0], POLLIN, 10 * USEC_PER_SEC));
+        ASSERT_OK_EQ_ERRNO(
+                        recv(p->reply_fds[0], &reply, sizeof(reply), MSG_PEEK|MSG_TRUNC|MSG_DONTWAIT),
+                        (ssize_t) sizeof(reply));
+        ASSERT_EQ(reply.id, p->last_id);
+        ASSERT_ERROR(reply.error, EBADF);
+
+        PUMP(p, ordered_hashmap_isempty(p->items));
+        check_close_one(p);
 }
 
 TEST(large_batch) {
         _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
         _cleanup_(fdset_free_asyncp) FDSet *set = NULL;
-        _cleanup_close_ int fd = -EBADF;
-        int fds[2 * ASYNC_POOL_FDS_MAX + 50], set_fds[ASYNC_POOL_FDS_MAX + 10];
+        int fds[2 * ASYNC_POOL_FDS_MAX + 50];
+        _cleanup_close_ int read_fd = make_pipe_writers(fds, ELEMENTSOF(fds));
+        uint64_t n_rescued = p->n_rescued;
 
-        fd = make_fd();
-
-        FOREACH_ELEMENT(i, fds)
-                *i = ASSERT_OK_ERRNO(fcntl(fd, F_DUPFD_CLOEXEC, 3));
         fds[7] = safe_close(fds[7]);
 
         ASSERT_EQ(async_pool_submit_close(p, fds, ELEMENTSOF(fds)), ELEMENTSOF(fds));
         ASSERT_EQ(ordered_hashmap_size(p->items), 3U);
-        PUMP(p, ordered_hashmap_isempty(p->items));
-
-        FOREACH_ELEMENT(i, fds)
-                if (*i >= 0)
-                        ASSERT_ERROR(fd_validate(*i), EBADF);
+        check_closed(p, read_fd, n_rescued);
 
         default_async_pool = p;
 
-        ASSERT_NOT_NULL(set = fdset_new());
-        FOREACH_ELEMENT(i, set_fds)
-                *i = ASSERT_OK(fdset_put_dup(set, fd));
+        _cleanup_close_ int fd = -EBADF;
+        _cleanup_close_ int set_read_fd = make_pipe_writers(&fd, 1);
 
+        ASSERT_NOT_NULL(set = fdset_new());
+        for (unsigned i = 0; i < ASYNC_POOL_FDS_MAX + 10; i++)
+                ASSERT_OK(fdset_put_dup(set, fd));
+
+        n_rescued = p->n_rescued;
         set = fdset_free_async(set);
         ASSERT_EQ(ordered_hashmap_size(p->items), 2U);
         PUMP(p, ordered_hashmap_isempty(p->items));
 
-        FOREACH_ELEMENT(i, set_fds)
-                ASSERT_ERROR(fd_validate(*i), EBADF);
-
+        /* Only our original write end should remain. */
         ASSERT_OK(fd_validate(fd));
-        ASSERT_EQ(p->n_spawned, 1U);
-        ASSERT_EQ(p->n_rescued, 0U);
+        ASSERT_OK_ZERO(pipe_eof(set_read_fd));
+        fd = safe_close(fd);
+        check_closed(p, set_read_fd, n_rescued);
 }
 
 /* Returns a TCP socket whose close() blocks for the specified number of seconds: its peer never reads, the
@@ -325,11 +378,7 @@ TEST(blocking_close) {
         ASSERT_EQ(p->n_stuck, 0U);
 
         PUMP(p, p->n_workers == 1);
-
-        fd = make_fd();
-        ASSERT_EQ(async_pool_submit_close(p, &fd, 1), 1U);
-        PUMP(p, ordered_hashmap_isempty(p->items));
-        ASSERT_ERROR(fd_validate(fd), EBADF);
+        check_close_one(p);
 
         close_many(peers, ELEMENTSOF(peers));
 }
@@ -373,7 +422,6 @@ TEST(slow_progress) {
 TEST(worker_death) {
         _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
         pid_t pid;
-        int fd;
 
         pid = ASSERT_NOT_NULL(p->workers)->pidref.pid;
         ASSERT_OK(pidref_kill(&p->workers->pidref, SIGKILL));
@@ -382,14 +430,11 @@ TEST(worker_death) {
         ASSERT_NE(ASSERT_NOT_NULL(p->workers)->pidref.pid, pid);
         ASSERT_FALSE(p->disabled);
 
-        fd = make_fd();
-        ASSERT_EQ(async_pool_submit_close(p, &fd, 1), 1U);
-        PUMP(p, ordered_hashmap_isempty(p->items));
-        ASSERT_ERROR(fd_validate(fd), EBADF);
+        check_close_one(p);
 }
 
 TEST(fork_guard) {
-        _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
+        _cleanup_(async_pool_freep) AsyncPool *p = new_guard_pool();
         _cleanup_close_ int fd = -EBADF;
         int r;
 
@@ -414,14 +459,17 @@ TEST(fork_guard) {
         }
 
         /* Let the worker handle one request to be sure it did not see anything from the child */
-        int other = make_fd();
+        int other;
+        _cleanup_close_ int read_fd = make_pipe_writers(&other, 1);
+        uint64_t n_rescued = p->n_rescued;
+
         ASSERT_EQ(asynchronous_close(other), -EBADF);
-        PUMP(p, ordered_hashmap_isempty(p->items));
-        ASSERT_ERROR(fd_validate(other), EBADF);
+        ASSERT_EQ(ordered_hashmap_size(p->items), 1U);
+        check_closed(p, read_fd, n_rescued);
 
         ASSERT_OK(fd_validate(fd));
         ASSERT_EQ(p->n_spawned, 1U);
-        ASSERT_EQ(p->n_workers, 1U);
+        ASSERT_EQ(p->n_rescued, 0U);
 }
 
 static void send_raw(AsyncPool *p, const AsyncPoolRequest *req, size_t size) {
@@ -429,7 +477,7 @@ static void send_raw(AsyncPool *p, const AsyncPoolRequest *req, size_t size) {
 }
 
 TEST(credential_guard) {
-        _cleanup_(async_pool_freep) AsyncPool *p = new_pool(&TEST_TUNABLES);
+        _cleanup_(async_pool_freep) AsyncPool *p = new_guard_pool();
         _cleanup_close_ int fd = -EBADF;
         size_t header = offsetof(AsyncPoolRequest, fds);
         int r;
@@ -475,17 +523,14 @@ TEST(credential_guard) {
         req.fds[0] = p->reply_fds[1];
         send_raw(p, &req, header + sizeof(int));
 
-        /* The single worker handles its requests in order: once it got to this one it saw all of the above. */
-        int other = make_fd();
-        ASSERT_EQ(async_pool_submit_close(p, &other, 1), 1U);
-        PUMP(p, ordered_hashmap_isempty(p->items));
-        ASSERT_ERROR(fd_validate(other), EBADF);
+        /* Once this request is handled, the worker has processed all of the above. */
+        check_close_one(p);
 
         ASSERT_OK(fd_validate(fd));
         ASSERT_OK(fd_validate(p->request_fds[1]));
         ASSERT_OK(fd_validate(p->reply_fds[1]));
         ASSERT_EQ(p->n_spawned, 1U);
-        ASSERT_EQ(p->n_workers, 1U);
+        ASSERT_EQ(p->n_rescued, 0U);
 }
 
 TEST(setup_out_of_fds) {
