@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fnmatch.h>
+
 #include "sd-bus.h"
 #include "sd-json.h"
 
@@ -475,11 +477,13 @@ typedef struct UnitLookupParameters {
         const char *name, *cgroup;
         PidRef pidref;
         sd_id128_t invocation_id;
+        char **name_patterns;
 } UnitLookupParameters;
 
 static void unit_lookup_parameters_done(UnitLookupParameters *p) {
         assert(p);
         pidref_done(&p->pidref);
+        strv_free(p->name_patterns);
 }
 
 static int varlink_error_conflict_lookup_parameters(sd_varlink *v, const UnitLookupParameters *p) {
@@ -562,6 +566,7 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
                 { "pid",          _SD_JSON_VARIANT_TYPE_INVALID, json_dispatch_pidref,          offsetof(UnitLookupParameters, pidref),        SD_JSON_RELAX /* allows PID_AUTOMATIC */            },
                 { "cgroup",       SD_JSON_VARIANT_STRING,        json_dispatch_const_path,      offsetof(UnitLookupParameters, cgroup),        SD_JSON_STRICT /* require normalized path */        },
                 { "invocationID", SD_JSON_VARIANT_STRING,        sd_json_dispatch_id128,        offsetof(UnitLookupParameters, invocation_id), 0                                                   },
+                { "namePatterns", SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,         offsetof(UnitLookupParameters, name_patterns), SD_JSON_NULLABLE                                    },
                 {}
         };
 
@@ -585,8 +590,13 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         r = lookup_unit_by_parameters(link, manager, &p, &unit);
         if (r < 0)
                 return r;
-        if (r > 0)
+        if (r > 0) {
+                /* The other parameters select a single unit, there is nothing to filter. */
+                if (!strv_isempty(p.name_patterns))
+                        return sd_varlink_error_invalid_parameter_name(link, "namePatterns");
+
                 return list_unit_one_with_selinux_access_check(link, unit);
+        }
 
         if (!FLAGS_SET(flags, SD_VARLINK_METHOD_MORE))
                 return sd_varlink_error(link, SD_VARLINK_ERROR_EXPECTED_MORE, /* parameters= */ NULL);
@@ -606,6 +616,9 @@ int vl_method_list_units(sd_varlink *link, sd_json_variant *parameters, sd_varli
         HASHMAP_FOREACH_KEY(unit, k, manager->units) {
                 /* ignore aliases */
                 if (k != unit->id)
+                        continue;
+
+                if (!strv_fnmatch_or_empty(p.name_patterns, unit->id, FNM_NOESCAPE))
                         continue;
 
                 if (selinux_context_initialized) {
