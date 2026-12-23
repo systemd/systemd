@@ -1706,6 +1706,7 @@ char* cg_unescape(const char *p) {
 int cg_slice_to_path(const char *unit, char **ret) {
         _cleanup_free_ char *p = NULL, *s = NULL, *e = NULL;
         const char *dash;
+        size_t len = 0;
         int r;
 
         assert(unit);
@@ -1754,7 +1755,7 @@ int cg_slice_to_path(const char *unit, char **ret) {
                 if (r < 0)
                         return r;
 
-                if (!strextend(&s, escaped, "/"))
+                if (!strextend_full(&s, &len, NULL, escaped, "/"))
                         return -ENOMEM;
 
                 dash = strchr(dash+1, '-');
@@ -1764,7 +1765,7 @@ int cg_slice_to_path(const char *unit, char **ret) {
         if (r < 0)
                 return r;
 
-        if (!strextend(&s, e))
+        if (!strextend_full(&s, &len, NULL, e))
                 return -ENOMEM;
 
         *ret = TAKE_PTR(s);

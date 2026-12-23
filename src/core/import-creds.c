@@ -939,6 +939,7 @@ static int setenv_notify_socket(void) {
 static int report_credentials_per_func(const char *title, int (*get_directory_func)(const char **ret)) {
         _cleanup_free_ DirectoryEntries *de = NULL;
         _cleanup_free_ char *ll = NULL;
+        size_t len = 0;
         const char *d = NULL;
         int r, c = 0;
 
@@ -961,7 +962,7 @@ static int report_credentials_per_func(const char *title, int (*get_directory_fu
                 if (!credential_name_valid(e->d_name))
                         continue;
 
-                if (!strextend_with_separator(&ll, ", ", e->d_name))
+                if (!strextend_full(&ll, &len, ", ", e->d_name))
                         return log_oom();
 
                 c++;

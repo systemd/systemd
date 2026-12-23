@@ -1883,7 +1883,7 @@ int bus_exec_context_set_transient_property(
                 _cleanup_(mount_options_free_allp) MountOptions *options = NULL;
                 _cleanup_free_ char *format_str = NULL;
 
-                r = bus_read_mount_options(message, reterr_error, &options, &format_str, " ");
+                r = bus_read_mount_options(message, reterr_error, &options, &format_str, /* in_out_format_len= */ NULL, " ");
                 if (r < 0)
                         return r;
 
@@ -4066,7 +4066,7 @@ int bus_exec_context_set_transient_property(
         } else if (streq(name, "MountImages")) {
                 _cleanup_free_ char *format_str = NULL;
                 MountImage *mount_images = NULL;
-                size_t n_mount_images = 0;
+                size_t n_mount_images = 0, format_len = 0;
 
                 CLEANUP_ARRAY(mount_images, n_mount_images, mount_image_free_array);
 
@@ -4105,14 +4105,12 @@ int bus_exec_context_set_transient_property(
                         if (!destination_escaped)
                                 return -ENOMEM;
 
-                        r = strextendf_with_separator(&format_str, " ", "%s%s:%s",
-                                                      permissive ? "-" : "",
-                                                      source_escaped,
-                                                      destination_escaped);
+                        r = strextendf_full(&format_str, &format_len, " ", "%s%s:%s",
+                                            permissive ? "-" : "", source_escaped, destination_escaped);
                         if (r < 0)
                                 return r;
 
-                        r = bus_read_mount_options(message, reterr_error, &options, &format_str, ":");
+                        r = bus_read_mount_options(message, reterr_error, &options, &format_str, &format_len, ":");
                         if (r < 0)
                                 return r;
 
@@ -4169,7 +4167,7 @@ int bus_exec_context_set_transient_property(
         } else if (streq(name, "ExtensionImages")) {
                 _cleanup_free_ char *format_str = NULL;
                 MountImage *extension_images = NULL;
-                size_t n_extension_images = 0;
+                size_t n_extension_images = 0, format_len = 0;
 
                 CLEANUP_ARRAY(extension_images, n_extension_images, mount_image_free_array);
 
@@ -4201,12 +4199,12 @@ int bus_exec_context_set_transient_property(
                         if (!source_escaped)
                                 return -ENOMEM;
 
-                        r = strextendf_with_separator(&format_str, " ", "%s%s",
-                                                      permissive ? "-" : "", source_escaped);
+                        r = strextendf_full(&format_str, &format_len, " ", "%s%s",
+                                            permissive ? "-" : "", source_escaped);
                         if (r < 0)
                                 return r;
 
-                        r = bus_read_mount_options(message, reterr_error, &options, &format_str, ":");
+                        r = bus_read_mount_options(message, reterr_error, &options, &format_str, &format_len, ":");
                         if (r < 0)
                                 return r;
 

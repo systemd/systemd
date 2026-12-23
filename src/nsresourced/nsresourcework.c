@@ -1091,12 +1091,11 @@ static int write_userns(
         log_debug("UID mapping: " UID_FMT " " UID_FMT " %" PRIu32,
                   userns_info->target_uid, userns_info->start_uid, userns_info->size);
 
+        size_t uidmap_len = SIZE_MAX;
         FOREACH_ARRAY(delegate, userns_info->delegates, userns_info->n_delegates) {
-                if (strextendf(&uidmap,
-                               UID_FMT " " UID_FMT " %" PRIu32 "\n",
-                               delegate->start_uid,
-                               delegate->start_uid,
-                               delegate->size) < 0)
+                if (strextendf_full(&uidmap, &uidmap_len, /* separator= */ NULL,
+                                    UID_FMT " " UID_FMT " %" PRIu32 "\n",
+                                    delegate->start_uid, delegate->start_uid, delegate->size) < 0)
                         return log_oom();
 
                 log_debug("UID mapping: " UID_FMT " " UID_FMT " %" PRIu32,
@@ -1108,8 +1107,9 @@ static int write_userns(
                 if (r < 0)
                         return r;
 
-                if (strextendf(&uidmap, UID_FMT " " UID_FMT " %" PRIu32 "\n",
-                               FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
+                if (strextendf_full(&uidmap, &uidmap_len, /* separator= */ NULL,
+                                    UID_FMT " " UID_FMT " %" PRIu32 "\n",
+                                    FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
                         return log_oom();
         }
 
@@ -1130,12 +1130,12 @@ static int write_userns(
         log_debug("GID mapping: " GID_FMT " " GID_FMT " %" PRIu32,
                   userns_info->target_gid, userns_info->start_gid, userns_info->size);
 
+        size_t gidmap_len = SIZE_MAX;
         FOREACH_ARRAY(delegate, userns_info->delegates, userns_info->n_delegates) {
                 /* Delegated ranges are mapped 1:1 (inside GID == outside GID) */
-                if (strextendf(&gidmap, GID_FMT " " GID_FMT " %" PRIu32 "\n",
-                               delegate->start_gid,
-                               delegate->start_gid,
-                               delegate->size) < 0)
+                if (strextendf_full(&gidmap, &gidmap_len, /* separator= */ NULL,
+                                    GID_FMT " " GID_FMT " %" PRIu32 "\n",
+                                    delegate->start_gid, delegate->start_gid, delegate->size) < 0)
                         return log_oom();
 
                 log_debug("GID mapping: " GID_FMT " " GID_FMT " %" PRIu32,
@@ -1147,8 +1147,9 @@ static int write_userns(
                 if (r < 0)
                         return r;
 
-                if (strextendf(&gidmap, GID_FMT " " GID_FMT " %" PRIu32 "\n",
-                               FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
+                if (strextendf_full(&gidmap, &gidmap_len, /* separator= */ NULL,
+                                    GID_FMT " " GID_FMT " %" PRIu32 "\n",
+                                    FOREIGN_UID_MIN, FOREIGN_UID_MIN, NSRESOURCE_UIDS_64K) < 0)
                         return log_oom();
         }
 

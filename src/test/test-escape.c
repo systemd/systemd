@@ -2,6 +2,8 @@
 
 #include "alloc-util.h"
 #include "escape.h"
+#include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 
 TEST(cescape) {
@@ -244,6 +246,21 @@ TEST(quote_command_line) {
                                     "true \"with a \\\"quote\\\"\"");
         test_quote_command_line_one(STRV_MAKE("true", "$dollar"),
                                     "true \"\\$dollar\"");
+}
+
+TEST(quote_command_line_many_empty_args) {
+        _cleanup_strv_free_ char **args = NULL;
+        _cleanup_free_ char *line = NULL, *expected = NULL;
+        const size_t n = 256 * 1024;
+
+        /* journald can see a large number of empty arguments if it reads /proc/PID/cmdline while
+         * rename_process() is updating the argument range. Quoting them used to take quadratic time. */
+        ASSERT_OK(strv_extend_n(&args, "", n));
+        ASSERT_OK(strv_extend(&args, "end"));
+        ASSERT_NOT_NULL(line = quote_command_line(args, SHELL_ESCAPE_EMPTY));
+        ASSERT_NOT_NULL(expected = strrep("\"\" ", n));
+        ASSERT_NOT_NULL(strextend(&expected, "end"));
+        ASSERT_STREQ(line, expected);
 }
 
 static void test_octescape_one(const char *s, const char *expected) {

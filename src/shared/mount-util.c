@@ -906,6 +906,7 @@ int mount_option_mangle(
 #if HAVE_LIBMOUNT
         const struct libmnt_optmap *map;
         _cleanup_free_ char *ret = NULL;
+        size_t len = 0;
         int r;
 
         /* This extracts mount flags from the mount options, and stores
@@ -960,7 +961,7 @@ int mount_option_mangle(
                 /* If 'word' is not a mount flag, then store it in '*ret_remaining_options'. */
                 if (!ent->name &&
                     !startswith_no_case(word, "x-") &&
-                    !strextend_with_separator(&ret, ",", word))
+                    !strextend_full(&ret, &len, ",", word))
                         return -ENOMEM;
         }
 
