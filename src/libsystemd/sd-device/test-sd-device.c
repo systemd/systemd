@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <stdio.h>
 #include <unistd.h>
 
 #include "sd-daemon.h"
 #include "sd-event.h"
 
+#include "alloc-util.h"
 #include "capability-util.h"
 #include "device-internal.h"
 #include "device-private.h"
@@ -15,6 +17,7 @@
 #include "fs-util.h"
 #include "hashmap.h"
 #include "libmount-util.h"
+#include "memfd-util.h"
 #include "mkdir.h"
 #include "mount-util.h"
 #include "mountpoint-util.h"
@@ -926,6 +929,19 @@ TEST(device_add_devlink) {
         ASSERT_ERROR(device_add_devlink(device, "/foo/bar"), EINVAL);
         ASSERT_ERROR(device_add_devlink(device, "/dev"), EINVAL);
         ASSERT_ERROR(device_add_devlink(device, "/dev/"), EINVAL);
+}
+
+TEST(device_read_db_devlinks) {
+        _cleanup_(sd_device_unrefp) sd_device *device = NULL;
+        _cleanup_close_ int fd = ASSERT_OK(memfd_new("test-sd-device"));
+
+        /* Prepending "/dev/" on the stack used to hit ALLOCA_MAX before validating the path. */
+        ASSERT_OK_ERRNO(dprintf(fd, "S:%0*d\nS:/dev/absolute\nS:disk/by-id/test\n", (int) ALLOCA_MAX, 0));
+
+        ASSERT_OK(device_new_aux(&device));
+        ASSERT_OK(device_read_db_internal_filename(device, FORMAT_PROC_FD_PATH(fd)));
+        ASSERT_STREQ(sd_device_get_devlink_first(device), "/dev/disk/by-id/test");
+        ASSERT_NULL(sd_device_get_devlink_next(device));
 }
 
 TEST(sd_device_new_from_path) {

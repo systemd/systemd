@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <limits.h>
 #include <linux/magic.h>
 #include <unistd.h>
 
@@ -1725,12 +1726,13 @@ static int handle_db_line(sd_device *device, char key, const char *value) {
         case 'Q': /* Current tag */
                 return device_add_tag(device, value, key == 'Q');
 
-        case 'S': {
-                const char *path;
+        case 'S':
+                /* The database stores relative paths. device_add_devlink() prepends "/dev/". */
+                if (path_is_absolute(value) || strnlen(value, PATH_MAX) + STRLEN("/dev/") >= PATH_MAX)
+                        return -EINVAL;
 
-                path = strjoina("/dev/", value);
-                return device_add_devlink(device, path);
-        }
+                return device_add_devlink(device, value);
+
         case 'E':
                 return device_add_property_internal_from_string(device, value);
 
