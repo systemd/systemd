@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "alloc-util.h"
@@ -14,6 +16,7 @@
 #include "fs-util.h"
 #include "log.h"
 #include "path-util.h"
+#include "process-util.h"
 #include "rm-rf.h"
 #include "string-util.h"
 #include "strv.h"
@@ -420,6 +423,86 @@ TEST(error_catching) {
 
         /* we should exit with the error code of the first script that failed */
         ASSERT_OK_EQ(r, 42);
+}
+
+TEST(parallel_ignore_signal) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        int r;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-exec-util.XXXXXXX", &tmpdir));
+
+        const char *first = strjoina(tmpdir, "/first");
+        const char *second = strjoina(tmpdir, "/second");
+
+        FOREACH_STRING(path, first, second) {
+                ASSERT_OK_ZERO(write_string_file(path,
+                                                 "#!/bin/sh\n"
+                                                 ": > \"$0.started\" || exit 1\n"
+                                                 "kill -TERM $$\n",
+                                                 WRITE_STRING_FILE_CREATE));
+                ASSERT_OK_ZERO_ERRNO(chmod(path, 0755));
+        }
+
+        if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+                return;
+
+        r = pidref_safe_fork(
+                        "(exec-subreaper)",
+                        FORK_RESET_SIGNALS|FORK_WAIT|FORK_LOG|FORK_DEATHSIG_SIGTERM,
+                        /* ret= */ NULL);
+        ASSERT_OK(r);
+        if (r == 0) {
+                siginfo_t si = {};
+
+                ASSERT_OK(make_reaper_process(true));
+
+                ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                            DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                            /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+
+                /* If the executor returns after the first signal exit, this subreaper inherits the
+                 * other child, even if it has already exited. */
+                ASSERT_ERROR_ERRNO(waitid(P_ALL, 0, &si, WEXITED|WNOHANG), ECHILD);
+                ASSERT_OK_ZERO_ERRNO(access(strjoina(first, ".started"), F_OK));
+                ASSERT_OK_ZERO_ERRNO(access(strjoina(second, ".started"), F_OK));
+
+                _exit(EXIT_SUCCESS);
+        }
+
+        ASSERT_OK_EQ(execute_strv(__func__, STRV_MAKE(first), /* root= */ NULL,
+                                  DEFAULT_TIMEOUT_USEC, /* callbacks= */ NULL, /* callback_args= */ NULL,
+                                  /* argv= */ NULL, /* envp= */ NULL, EXEC_DIR_PARALLEL), EXIT_FAILURE);
+}
+
+TEST(serial_ignore_signal) {
+        _cleanup_(rm_rf_physical_and_freep) char *tmpdir = NULL;
+        _cleanup_strv_free_ char **env = NULL;
+        char **generated = NULL; /* Only used in the executor child. */
+        void * const args[] = { &generated, &generated, &env };
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-exec-util.XXXXXXX", &tmpdir));
+        const char *first = strjoina(tmpdir, "/first");
+        const char *second = strjoina(tmpdir, "/second");
+
+        ASSERT_OK_ZERO(write_string_file(first, "#!/bin/sh\necho INCOMPLETE=1\nkill -TERM $$\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ZERO(write_string_file(second, "#!/bin/sh\necho COMPLETE=1\n", WRITE_STRING_FILE_CREATE));
+        ASSERT_OK_ZERO_ERRNO(chmod(first, 0755));
+        ASSERT_OK_ZERO_ERRNO(chmod(second, 0755));
+
+        if (access(first, X_OK) < 0 && ERRNO_IS_PRIVILEGE(errno))
+                return;
+
+        /* Callbacks force serial execution even with EXEC_DIR_PARALLEL set. */
+        ASSERT_OK_EQ(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                  DEFAULT_TIMEOUT_USEC, gather_environment, args, /* argv= */ NULL, /* envp= */ NULL,
+                                  EXEC_DIR_PARALLEL), EXIT_FAILURE);
+        ASSERT_NULL(strv_env_get(env, "COMPLETE"));
+
+        ASSERT_OK_ZERO(execute_strv(__func__, STRV_MAKE(first, second), /* root= */ NULL,
+                                    DEFAULT_TIMEOUT_USEC, gather_environment, args, /* argv= */ NULL, /* envp= */ NULL,
+                                    EXEC_DIR_PARALLEL | EXEC_DIR_IGNORE_ERRORS));
+        ASSERT_STREQ(strv_env_get(env, "COMPLETE"), "1");
+        ASSERT_NULL(strv_env_get(env, "INCOMPLETE"));
 }
 
 TEST(exec_command_flags_from_strv) {
