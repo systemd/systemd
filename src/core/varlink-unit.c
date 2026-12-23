@@ -400,18 +400,9 @@ static int lookup_unit_by_pidref(sd_varlink *link, Manager *manager, PidRef *pid
         return 0;
 }
 
-static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *name, Unit **ret_unit) {
-        Unit *unit;
-        int r;
-
+static int unit_check_load_state(sd_varlink *link, Unit *unit) {
         assert(link);
-        assert(manager);
-        assert(name);
-        assert(ret_unit);
-
-        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
-        if (r < 0)
-                return r;
+        assert(unit);
 
         /* manager_load_unit() will create an object regardless of whether the unit actually exists, so
          * check the state and refuse if it's not in a good state. */
@@ -429,6 +420,52 @@ static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *n
         if (unit->load_state == UNIT_MASKED)
                 return sd_varlink_error(link, "io.systemd.Unit.UnitMasked", /* parameters= */ NULL);
         assert(UNIT_IS_LOAD_COMPLETE(unit->load_state));
+
+        return 0;
+}
+
+static int load_unit_and_check(sd_varlink *link, Manager *manager, const char *name, Unit **ret_unit) {
+        Unit *unit;
+        int r;
+
+        assert(link);
+        assert(manager);
+        assert(name);
+        assert(ret_unit);
+
+        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
+        if (r < 0)
+                return r;
+
+        r = unit_check_load_state(link, unit);
+        if (r < 0)
+                return r;
+
+        *ret_unit = unit;
+        return 0;
+}
+
+static int load_unit_for_job(sd_varlink *link, Manager *manager, const char *name, JobType type, Unit **ret_unit) {
+        Unit *unit;
+        int r;
+
+        assert(link);
+        assert(manager);
+        assert(name);
+        assert(ret_unit);
+
+        r = manager_load_unit(manager, name, /* path= */ NULL, /* e= */ NULL, &unit);
+        if (r < 0)
+                return r;
+
+        /* The transaction logic allows to stop a unit that is not properly loaded, for example a running
+         * unit whose unit file was removed. unit_queue_job_check_and_mangle_type() refuses the job if such a
+         * unit is inactive. */
+        if (!(type == JOB_STOP && UNIT_IS_LOAD_ERROR(unit->load_state))) {
+                r = unit_check_load_state(link, unit);
+                if (r < 0)
+                        return r;
+        }
 
         *ret_unit = unit;
         return 0;
@@ -1262,7 +1299,7 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
         STRV_FOREACH(name, p.names) {
                 Unit *u;
 
-                r = load_unit_and_check(link, manager, *name, &u);
+                r = load_unit_for_job(link, manager, *name, p.job_type, &u);
                 if (r < 0)
                         return r;
 
@@ -1288,7 +1325,7 @@ int vl_method_enqueue_unit_job(sd_varlink *link, sd_json_variant *parameters, sd
         STRV_FOREACH(name, p.names) {
                 Unit *u;
 
-                r = load_unit_and_check(link, manager, *name, &u);
+                r = load_unit_for_job(link, manager, *name, p.job_type, &u);
                 if (r < 0)
                         return r;
 
