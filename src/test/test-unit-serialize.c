@@ -56,6 +56,30 @@ TEST(deserialize_exec_command) {
         test_deserialize_exec_command_one(m, "control-command", "ExecWhat 11 /a/b c d e", -EINVAL);
 }
 
+TEST(deserialize_n_consecutive_restarts) {
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_(unit_freep) Unit *u = NULL;
+        _cleanup_fdset_free_ FDSet *fds = NULL;
+        int r;
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_MINIMAL, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_notice_errno(r, "Skipping test: manager_new: %m");
+
+        ASSERT_OK(r);
+        ASSERT_OK(unit_new_for_name(m, sizeof(Service), "test.service", &u));
+        ASSERT_NOT_NULL(fds = fdset_new());
+
+        /* Older versions only serialize n-restarts, and use it for the restart delay. */
+        ASSERT_OK(UNIT_VTABLE(u)->deserialize_item(u, "n-restarts", "5", fds));
+        ASSERT_EQ(SERVICE(u)->n_restarts, 5U);
+        ASSERT_EQ(SERVICE(u)->n_consecutive_restarts, 5U);
+
+        ASSERT_OK(UNIT_VTABLE(u)->deserialize_item(u, "n-consecutive-restarts", "2", fds));
+        ASSERT_EQ(SERVICE(u)->n_restarts, 5U);
+        ASSERT_EQ(SERVICE(u)->n_consecutive_restarts, 2U);
+}
+
 TEST(device_path) {
         static const char path[] = "/dev/test\r\nname\\x20 ";
         _cleanup_(manager_freep) Manager *m = NULL;

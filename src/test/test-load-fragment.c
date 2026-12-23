@@ -1213,6 +1213,19 @@ TEST(config_parse_open_file) {
         ASSERT_NULL(of);
 }
 
+TEST(config_parse_unsigned_or_infinity) {
+        unsigned u;
+
+        /* Both reset a finite value set earlier, e.g. by the unit file before its drop-ins. */
+        FOREACH_STRING(rvalue, "infinity", "") {
+                u = 3;
+                ASSERT_OK(config_parse_unsigned_or_infinity(/* unit= */ NULL, "fake", 1, "section", 1,
+                                                            "RestartMaxConsecutive", /* ltype= */ 0, rvalue,
+                                                            &u, /* userdata= */ NULL));
+                ASSERT_EQ(u, UINT_MAX);
+        }
+}
+
 TEST(config_parse_service_refresh_on_reload) {
         ServiceRefreshOnReload flags;
         _cleanup_strv_free_ char **l = NULL;

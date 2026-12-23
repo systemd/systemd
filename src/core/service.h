@@ -152,6 +152,8 @@ typedef struct Service {
         char *pid_file;
 
         unsigned n_restarts;
+        unsigned n_consecutive_restarts; /* like n_restarts, but also reset once the service is stable */
+        unsigned restart_max_consecutive; /* UINT_MAX for no limit */
         unsigned restart_steps;
         usec_t restart_usec;
         usec_t restart_max_delay_usec;
@@ -161,6 +163,9 @@ typedef struct Service {
         usec_t timeout_stop_usec;
         usec_t timeout_abort_usec;
         bool timeout_abort_set;
+        usec_t stability_usec;     /* how long the service must be active to be considered stable */
+        bool stability_usec_set;   /* if false, stability_usec has the default for the service type */
+        sd_event_source *stability_event_source;
         usec_t runtime_max_usec;
         usec_t runtime_rand_extra_usec;
         usec_t revalidate_runtime_begin_usec;
