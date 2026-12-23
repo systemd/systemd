@@ -127,6 +127,7 @@ int serialize_fd(FILE *f, FDSet *fds, const char *key, int fd) {
 
 int serialize_fd_many(FILE *f, FDSet *fds, const char *key, const int fd_array[], size_t n_fd_array) {
         _cleanup_free_ char *t = NULL;
+        size_t len = 0;
 
         assert(f);
 
@@ -145,7 +146,7 @@ int serialize_fd_many(FILE *f, FDSet *fds, const char *key, const int fd_array[]
                 if (copy < 0)
                         return log_error_errno(copy, "Failed to add file descriptor to serialization set: %m");
 
-                if (strextendf_with_separator(&t, " ", "%i", copy) < 0)
+                if (strextendf_full(&t, &len, " ", "%i", copy) < 0)
                         return log_oom();
         }
 

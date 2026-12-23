@@ -346,6 +346,16 @@ static const char* const config_file[] = {
         "setting1=3\n"
         "[X-Section]\n"
         "setting1=3\n",
+
+        "[Section]\n"
+        "setting1=first\\\n"
+        "value\n"
+        "setting1=" x1000(x10("x\\\n")) "# ignored\n"
+        "end\n",
+
+        "[Section]\n"
+        "setting1=1\\\\\n"   /* an even number of backslashes does not continue the line */
+        "X-ignored=2\n",
 };
 
 static void test_config_parse_one(unsigned i, const char *s) {
@@ -419,6 +429,16 @@ static void test_config_parse_one(unsigned i, const char *s) {
         case 17:
                 ASSERT_OK_EQ(r, 1);
                 ASSERT_STREQ(setting1, "2");
+                break;
+
+        case 18:
+                ASSERT_OK_EQ(r, 1);
+                ASSERT_STREQ(setting1, x1000(x10("x ")) "end");
+                break;
+
+        case 19:
+                ASSERT_OK_EQ(r, 1);
+                ASSERT_STREQ(setting1, "1\\\\");
                 break;
         }
 }

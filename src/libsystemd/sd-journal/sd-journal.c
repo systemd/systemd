@@ -397,6 +397,7 @@ _public_ int sd_journal_add_disjunction(sd_journal *j) {
 
 static char *match_make_string(Match *m) {
         _cleanup_free_ char *p = NULL;
+        size_t len = SIZE_MAX;
         bool enclose = false;
 
         if (!m)
@@ -413,7 +414,7 @@ static char *match_make_string(Match *m) {
                         return NULL;
 
                 if (p) {
-                        if (!strextend(&p, m->type == MATCH_OR_TERM ? " OR " : " AND ", t))
+                        if (!strextend_full(&p, &len, NULL, m->type == MATCH_OR_TERM ? " OR " : " AND ", t))
                                 return NULL;
 
                         enclose = true;
