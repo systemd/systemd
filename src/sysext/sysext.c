@@ -572,7 +572,7 @@ static int move_submounts(const char *src, const char *dst) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to create and pin parent directory of %s: %m", t);
 
-                r = make_mount_point_inode_from_mode(fd, fn, st.st_mode, 0755);
+                r = make_mount_point_inode_from_mode(fd, fn, st.st_mode, 0755, /* label= */ true);
                 if (r < 0 && r != -EEXIST)
                         return log_error_errno(r, "Failed to create mountpoint %s: %m", t);
 

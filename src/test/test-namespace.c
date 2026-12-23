@@ -42,13 +42,13 @@ TEST(namespace_cleanup_tmpdir) {
         }
 }
 
-static void test_tmpdir_one(const char *id, const char *A, const char *B) {
+static void test_tmpdir_one(RuntimeScope scope, const char *id, const char *A, const char *B) {
         _cleanup_free_ char *a, *b;
         struct stat x, y;
         char *c, *d;
 
-        ASSERT_OK(setup_tmp_dir_one(id, "/tmp", &a));
-        ASSERT_OK(setup_tmp_dir_one(id, "/var/tmp", &b));
+        ASSERT_OK(setup_tmp_dir_one(scope, id, "/tmp", &a));
+        ASSERT_OK(setup_tmp_dir_one(scope, id, "/var/tmp", &b));
 
         ASSERT_OK_ERRNO(stat(a, &x));
         ASSERT_OK_ERRNO(stat(b, &y));
@@ -88,12 +88,14 @@ TEST(tmpdir) {
         ASSERT_NOT_NULL(x = strjoin("/tmp/systemd-private-", SD_ID128_TO_STRING(bid), "-abcd.service-"));
         ASSERT_NOT_NULL(y = strjoin("/var/tmp/systemd-private-", SD_ID128_TO_STRING(bid), "-abcd.service-"));
 
-        test_tmpdir_one("abcd.service", x, y);
+        test_tmpdir_one(RUNTIME_SCOPE_SYSTEM, "abcd.service", x, y);
+        test_tmpdir_one(RUNTIME_SCOPE_USER, "abcd.service", x, y);
 
         ASSERT_NOT_NULL(z = strjoin("/tmp/systemd-private-", SD_ID128_TO_STRING(bid), "-sys-devices-pci0000:00-0000:00:1a.0-usb3-3\\x2d1-3\\x2d1:1.0-bluetooth-hci0.device-"));
         ASSERT_NOT_NULL(zz = strjoin("/var/tmp/systemd-private-", SD_ID128_TO_STRING(bid), "-sys-devices-pci0000:00-0000:00:1a.0-usb3-3\\x2d1-3\\x2d1:1.0-bluetooth-hci0.device-"));
 
-        test_tmpdir_one("sys-devices-pci0000:00-0000:00:1a.0-usb3-3\\x2d1-3\\x2d1:1.0-bluetooth-hci0.device", z, zz);
+        test_tmpdir_one(RUNTIME_SCOPE_SYSTEM, "sys-devices-pci0000:00-0000:00:1a.0-usb3-3\\x2d1-3\\x2d1:1.0-bluetooth-hci0.device", z, zz);
+        test_tmpdir_one(RUNTIME_SCOPE_USER, "sys-devices-pci0000:00-0000:00:1a.0-usb3-3\\x2d1-3\\x2d1:1.0-bluetooth-hci0.device", z, zz);
 }
 
 static void test_shareable_ns(unsigned long nsflag) {

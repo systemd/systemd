@@ -278,8 +278,8 @@ TEST(make_mount_point_inode) {
         ASSERT_OK(mkdir_parents(dst_file, 0755));
         ASSERT_OK(touch(src_file));
 
-        ASSERT_OK(make_mount_point_inode_from_path(src_file, dst_file, 0755));
-        ASSERT_OK(make_mount_point_inode_from_path(src_dir, dst_dir, 0755));
+        ASSERT_OK(make_mount_point_inode_from_path(src_file, dst_file, 0755, /* label= */ true));
+        ASSERT_OK(make_mount_point_inode_from_path(src_dir, dst_dir, 0755, /* label= */ true));
 
         ASSERT_OK_ZERO_ERRNO(stat(dst_dir, &st));
         ASSERT_TRUE(S_ISDIR(st.st_mode));
@@ -293,9 +293,9 @@ TEST(make_mount_point_inode) {
         ASSERT_OK_ZERO_ERRNO(rmdir(dst_dir));
 
         ASSERT_OK_ZERO_ERRNO(stat(src_file, &st));
-        ASSERT_OK(make_mount_point_inode_from_mode(AT_FDCWD, dst_file, st.st_mode, 0755));
+        ASSERT_OK(make_mount_point_inode_from_mode(AT_FDCWD, dst_file, st.st_mode, 0755, /* label= */ false));
         ASSERT_OK_ZERO_ERRNO(stat(src_dir, &st));
-        ASSERT_OK(make_mount_point_inode_from_mode(AT_FDCWD, dst_dir, st.st_mode, 0755));
+        ASSERT_OK(make_mount_point_inode_from_mode(AT_FDCWD, dst_dir, st.st_mode, 0755, /* label= */ false));
 
         ASSERT_OK_ZERO_ERRNO(stat(dst_dir, &st));
         ASSERT_TRUE(S_ISDIR(st.st_mode));

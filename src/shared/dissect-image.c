@@ -5563,7 +5563,8 @@ int verity_dissect_and_mount(
         }
 
         if (dest) {
-                r = mkdir_p_label(dest, 0755);
+                /* Only the system manager is necessarily permitted to set the label */
+                r = runtime_scope == RUNTIME_SCOPE_SYSTEM ? mkdir_p_label(dest, 0755) : mkdir_p(dest, 0755);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to create destination directory %s: %m", dest);
                 r = umount_recursive(dest, /* flags= */ 0);
