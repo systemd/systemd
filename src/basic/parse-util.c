@@ -261,7 +261,7 @@ int parse_size(const char *t, uint64_t base, uint64_t *size) {
                 if (i >= n_entries)
                         return -EINVAL;
 
-                if (l + (frac > 0) > ULLONG_MAX / table[i].factor)
+                if (l > ULLONG_MAX / table[i].factor - (frac > 0))
                         return -ERANGE;
 
                 tmp = l * table[i].factor + (unsigned long long) (frac * table[i].factor);
