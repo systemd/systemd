@@ -167,26 +167,29 @@ static int dhcp4_find_gateway_for_destination(
 
         assert(link);
         assert(link->dhcp_lease);
+        assert(link->network);
         assert(destination);
         assert(ret);
 
         /* This tries to find the most suitable gateway for an address or address range.
          * E.g. if the server provides the default gateway 192.168.0.1 and a classless static route for
          * 8.0.0.0/8 with gateway 192.168.0.2, then this returns 192.168.0.2 for 8.8.8.8/32, and 192.168.0.1
-         * for 9.9.9.9/32. If the input address or address range is in the assigned network, then the null
-         * address will be returned. */
+         * for 9.9.9.9/32. If AddPrefixRoute= is enabled and the input address or address range is in the
+         * assigned network, then the null address will be returned. */
 
-        /* First, check with the assigned prefix, and if the destination is in the prefix, set the null
-         * address for the gateway, and return it unless more suitable static route is found. */
-        r = dhcp4_prefix_covers(link, destination, prefixlength);
-        if (r < 0)
-                return r;
-        if (r > 0) {
-                r = sd_dhcp_lease_get_prefix(link->dhcp_lease, /* ret_prefix= */ NULL, &max_prefixlen);
+        if (link->network->dhcp_add_prefix_route) {
+                /* First, check with the assigned prefix, and if the destination is in the prefix, set the
+                 * null address for the gateway, and return it unless a more specific static route is found. */
+                r = dhcp4_prefix_covers(link, destination, prefixlength);
                 if (r < 0)
                         return r;
+                if (r > 0) {
+                        r = sd_dhcp_lease_get_prefix(link->dhcp_lease, /* ret_prefix= */ NULL, &max_prefixlen);
+                        if (r < 0)
+                                return r;
 
-                gw = (struct in_addr) {};
+                        gw = (struct in_addr) {};
+                }
         }
 
         r = dhcp4_get_classless_static_or_static_routes(link, &routes, &n_routes);
@@ -232,8 +235,7 @@ static int dhcp4_find_gateway_for_destination(
         /* According to RFC 3442: If the DHCP server returns both a Classless Static Routes option and
          * a Router option, the DHCP client MUST ignore the Router option. */
         if (!is_classless) {
-                /* No matching static route is found, and the destination is not in the acquired network,
-                 * falling back to the Router option. */
+                /* No matching static route is found, falling back to the Router option. */
                 r = dhcp4_get_router(link, ret);
                 if (r >= 0)
                         return 0;
@@ -418,8 +420,12 @@ static int dhcp4_request_route(Route *route, Link *link) {
 }
 
 static bool prefixroute_by_kernel(Link *link) {
-        return !link->network->dhcp_route_table_set ||
-                link->network->dhcp_route_table == RT_TABLE_MAIN;
+        assert(link);
+        assert(link->network);
+
+        return link->network->dhcp_add_prefix_route &&
+                (!link->network->dhcp_route_table_set ||
+                 link->network->dhcp_route_table == RT_TABLE_MAIN);
 }
 
 static int dhcp4_request_prefix_route(Link *link, Route *rt) {
@@ -428,6 +434,10 @@ static int dhcp4_request_prefix_route(Link *link, Route *rt) {
 
         assert(link);
         assert(link->dhcp_lease);
+        assert(link->network);
+
+        if (!link->network->dhcp_add_prefix_route)
+                return 0;
 
         if (prefixroute_by_kernel(link) && (!rt || !rt->table_set || rt->table == RT_TABLE_MAIN))
                 /* The prefix route in the main table will be created by the kernel. See dhcp4_update_address(). */

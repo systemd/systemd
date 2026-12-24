@@ -9926,6 +9926,223 @@ class NetworkdDHCPClientTests(unittest.TestCase, Utilities):
 
         check_json(networkctl_json())
 
+    def test_dhcp_client_ipv4_add_prefix_route_tables(self):
+        first = True
+        for add_prefix_route, route_table in itertools.product([True, False], ['main', '100']):
+            if first:
+                first = False
+            else:
+                self.tearDown()
+
+            print(
+                f'### test_dhcp_client_ipv4_add_prefix_route_tables('
+                f'add_prefix_route={add_prefix_route}, route_table={route_table})'
+            )
+            with self.subTest(add_prefix_route=add_prefix_route, route_table=route_table):
+                self._test_dhcp_client_ipv4_add_prefix_route_tables(add_prefix_route, route_table)
+
+    def _test_dhcp_client_ipv4_add_prefix_route_tables(self, add_prefix_route, route_table):
+        """Verify AddPrefixRoute= across kernel, DHCPv4.RouteTable=, and semi-static tables.
+
+        Checks all three places where a prefix route can be created:
+          - kernel (IFA_F_NOPREFIXROUTE unset only when AddPrefixRoute=yes and RouteTable=main)
+          - networkd in DHCPv4.RouteTable=100 (proto dhcp prefix route; main table stays empty)
+          - networkd in a semi-static [Route] Gateway=_dhcp4 custom table (table 200)
+        In all combinations, default, gateway, and semi-static routes remain configured.
+        """
+        testunit = '25-dhcp-client-ipv4-add-prefix-route.network'
+        testunits = [
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            testunit,
+            f"{testunit}.d/add-prefix-route-{'yes' if add_prefix_route else 'no'}.conf",
+            f'{testunit}.d/semi-static-external.conf',
+        ]
+        if route_table != 'main':
+            testunits.append(f'{testunit}.d/route-table-{route_table}.conf')
+        copy_network_unit(*testunits, copy_dropins=False)
+
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+        start_dnsmasq(ipv4_range='192.168.5.10,192.168.5.30')
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        # Only AddPrefixRoute=yes with RouteTable=main lets the kernel create the prefix route.
+        addr = self._check_ipv4_address(expect_noprefixroute=not (add_prefix_route and route_table == 'main'))
+        via_suffix = f'proto dhcp src {addr} metric 1024'
+        link_suffix = f'proto dhcp scope link src {addr} metric 1024'
+
+        # Primary DHCPv4 table (main or 100): default + gateway route, plus prefix route iff AddPrefixRoute=yes.
+        expected_primary = {
+            f'default via 192.168.5.1 {via_suffix}',
+            f'192.168.5.1 {link_suffix}',
+        }
+        if add_prefix_route:
+            proto = 'kernel' if route_table == 'main' else 'dhcp'
+            expected_primary.add(f'192.168.5.0/24 proto {proto} scope link src {addr} metric 1024')
+
+        if route_table == 'main':
+            self._check_ipv4_routes('main', expected_primary)
+        else:
+            self._check_ipv4_routes('main', set())
+            self._check_ipv4_routes(route_table, expected_primary)
+
+        # Semi-static [Route] Gateway=_dhcp4 table 200: prefix route suppressed iff AddPrefixRoute=no.
+        expected_200 = {
+            f'192.168.6.0/24 via 192.168.5.1 {via_suffix}',
+            f'192.168.5.1 {link_suffix}',
+        }
+        if add_prefix_route:
+            expected_200.add(f'192.168.5.0/24 {link_suffix}')
+        self._check_ipv4_routes('200', expected_200)
+
+        check_json(networkctl_json())
+
+    def test_dhcp_client_ipv4_add_prefix_route_gateway_lookup(self):
+        first = True
+        for add_prefix_route, lease_routes in itertools.product(
+            [True, False], ['router', 'classless', 'classless-no-default']
+        ):
+            if first:
+                first = False
+            else:
+                self.tearDown()
+
+            print(
+                f'### test_dhcp_client_ipv4_add_prefix_route_gateway_lookup('
+                f'add_prefix_route={add_prefix_route}, lease_routes={lease_routes})'
+            )
+            with self.subTest(add_prefix_route=add_prefix_route, lease_routes=lease_routes):
+                self._test_dhcp_client_ipv4_add_prefix_route_gateway_lookup(add_prefix_route, lease_routes)
+
+    def _test_dhcp_client_ipv4_add_prefix_route_gateway_lookup(self, add_prefix_route, lease_routes):
+        """Verify dhcp4_find_gateway_for_destination() across AddPrefixRoute= and lease route modes.
+
+        Covers RoutesToDNS=, RoutesToNTP=, and semi-static [Route] Gateway=_dhcp4 (table 200).
+        When AddPrefixRoute=no, in-prefix destinations are no longer treated as on-link and
+        instead fall back to Option 121 routes or the Option 3 router (or are omitted if none
+        match; per RFC 3442, Option 3 router 192.168.5.1 is ignored whenever Option 121 is present).
+
+        Address layout inside the 192.168.5.0/24 lease (outside the .10-.30 pool):
+          .1/.2/.3          : Option 3 Router / Option 121 default gw / Option 121 subnet gw
+          192.168.5.64/27   : in-prefix, no covering Option 121 route (DNS .65, NTP .66, semi .80/28)
+          192.168.5.128/27  : in-prefix, Option 121 -> via .3         (DNS .129, NTP .130, semi .144/28)
+          192.168.5.192/27  : in-prefix, Option 121 -> on-link        (DNS .193, NTP .194, semi .208/28)
+        Out-of-prefix:
+          192.168.6.0/24    : DNS .53, NTP .123, semi-static 192.168.6.0/24
+
+        Also tested:
+          - gateway-as-DNS: default_gw is added to dns_servers -> direct scope link, not "<gw> via <gw>".
+          - semi_router (192.168.5.1/32, Metric=100 in table 200): distinct metric avoids colliding
+            with the metric-1024 gateway route; with AddPrefixRoute=no it is direct in router mode
+            (self-gw), via .2 in classless mode (Option 3 ignored), and omitted in classless-no-default.
+        """
+        # Truth table for (add_prefix_route, lease_routes):
+        #   (default_gw, in_prefix, opt121_gw, opt121_link, external, semi_router)
+        # where None = omitted, 'link' = direct scope link, IP = 'via <IP>'.
+        # fmt: off
+        expected_targets = {
+            (True,  'router'):               ('192.168.5.1', 'link',        'link',        'link',        '192.168.5.1', 'link'),
+            (True,  'classless'):            ('192.168.5.2', 'link',        '192.168.5.3', 'link',        '192.168.5.2', 'link'),
+            (True,  'classless-no-default'): (None,          'link',        '192.168.5.3', 'link',        None,          'link'),
+            (False, 'router'):               ('192.168.5.1', '192.168.5.1', '192.168.5.1', '192.168.5.1', '192.168.5.1', 'link'),
+            (False, 'classless'):            ('192.168.5.2', '192.168.5.2', '192.168.5.3', 'link',        '192.168.5.2', '192.168.5.2'),
+            (False, 'classless-no-default'): (None,          None,          '192.168.5.3', 'link',        None,          None),
+        }
+        # fmt: on
+        default_gw, in_prefix, opt121_gw, opt121_link, external, semi_router = expected_targets[
+            (add_prefix_route, lease_routes)
+        ]
+
+        testunit = '25-dhcp-client-ipv4-add-prefix-route.network'
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            testunit,
+            f"{testunit}.d/add-prefix-route-{'yes' if add_prefix_route else 'no'}.conf",
+            f'{testunit}.d/semi-static-external.conf',
+            f'{testunit}.d/semi-static-in-prefix.conf',
+            copy_dropins=False,
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+
+        dns_servers = ['192.168.5.65', '192.168.5.129', '192.168.5.193', '192.168.6.53']
+        ntp_servers = ['192.168.5.66', '192.168.5.130', '192.168.5.194', '192.168.6.123']
+        if default_gw:
+            dns_servers.insert(0, default_gw)
+
+        additional_options = []
+        if lease_routes == 'classless':
+            additional_options.append(
+                '--dhcp-option=option:classless-static-route,'
+                '0.0.0.0/0,192.168.5.2,'
+                '192.168.5.128/27,192.168.5.3,'
+                '192.168.5.192/27,0.0.0.0'
+            )
+        elif lease_routes == 'classless-no-default':
+            additional_options.append(
+                '--dhcp-option=option:classless-static-route,'
+                '192.168.5.128/27,192.168.5.3,'
+                '192.168.5.192/27,0.0.0.0'
+            )
+
+        additional_options += [
+            f'--dhcp-option=option:dns-server,{",".join(dns_servers)}',
+            f'--dhcp-option=option:ntp-server,{",".join(ntp_servers)}',
+        ]
+        start_dnsmasq(*additional_options, ipv4_range='192.168.5.10,192.168.5.30')
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        addr = self._check_ipv4_address(expect_noprefixroute=not add_prefix_route)
+
+        def add_route(routes, dst, target, metric=1024):
+            if target == 'link':
+                routes.add(f'{dst} proto dhcp scope link src {addr} metric {metric}')
+            elif target:
+                routes.add(f'{dst} via {target} proto dhcp src {addr} metric {metric}')
+
+        expected_main = set()
+        if add_prefix_route:
+            expected_main.add(f'192.168.5.0/24 proto kernel scope link src {addr} metric 1024')
+        if default_gw:
+            add_route(expected_main, 'default', default_gw)
+            # Also covers gateway-as-DNS without a self-referential "<gw> via <gw>" route.
+            add_route(expected_main, default_gw, 'link')
+        if lease_routes != 'router':
+            add_route(expected_main, '192.168.5.128/27', '192.168.5.3')
+            add_route(expected_main, '192.168.5.3', 'link')
+            add_route(expected_main, '192.168.5.192/27', 'link')
+        for dsts, target in (
+            (('192.168.5.65', '192.168.5.66'), in_prefix),
+            (('192.168.5.129', '192.168.5.130'), opt121_gw),
+            (('192.168.5.193', '192.168.5.194'), opt121_link),
+            (('192.168.6.53', '192.168.6.123'), external),
+        ):
+            for dst in dsts:
+                add_route(expected_main, dst, target)
+        self._check_ipv4_routes('main', expected_main)
+
+        expected_200 = set()
+        if add_prefix_route:
+            add_route(expected_200, '192.168.5.0/24', 'link')
+        if default_gw:
+            add_route(expected_200, default_gw, 'link')
+        if lease_routes != 'router':
+            add_route(expected_200, '192.168.5.3', 'link')
+        for dst, target, metric in (
+            ('192.168.5.1', semi_router, 100),
+            ('192.168.5.80/28', in_prefix, 1024),
+            ('192.168.5.144/28', opt121_gw, 1024),
+            ('192.168.5.208/28', opt121_link, 1024),
+            ('192.168.6.0/24', external, 1024),
+        ):
+            add_route(expected_200, dst, target, metric)
+        self._check_ipv4_routes('200', expected_200)
+
+        check_json(networkctl_json())
+
     def test_dhcp_client_ipv4_use_routes_gateway(self):
         first = True
         for routes, gateway, dns_and_ntp_routes, classless in itertools.product([True, False], repeat=4):
