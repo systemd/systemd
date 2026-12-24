@@ -4,6 +4,7 @@
 
 #include "alloc-util.h"
 #include "ask-password-api.h"
+#include "constants.h"
 #include "crypto-util.h"
 #include "dlfcn-util.h"
 #include "fd-util.h"
@@ -15,6 +16,7 @@
 #include "random-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "time-util.h"
 
 #if HAVE_OPENSSL
 #  include <openssl/kdf.h>
@@ -2740,6 +2742,10 @@ static int openssl_ask_password_ui_read(UI *ui, UI_STRING *uis) {
                         return (sym_UI_method_get_reader(sym_UI_OpenSSL()))(ui, uis);
 
                 req->message = sym_UI_get0_output_string(uis);
+
+                /* The UI is created when the key is loaded, but OpenSSL may prompt for the PIN much
+                 * later, for example when it signs. Hence the deadline is computed for each prompt. */
+                req->until = usec_add(now(CLOCK_MONOTONIC), DEFAULT_TIMEOUT_USEC);
 
                 /* Only root can create requests in /run/systemd/ask-password/, so unprivileged callers
                  * query the per-user agents instead, like systemd-ask-password does by default. */
