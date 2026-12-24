@@ -498,8 +498,9 @@ int openssl_load_private_key(
 
 int openssl_extract_public_key(EVP_PKEY *private_key, EVP_PKEY **ret);
 
-/* Installs a UI method that asks for passwords with the request. Returns a NULL UI if OpenSSL has no UI
- * support. UIs must be freed in the reverse order of their creation. */
+/* Installs a UI method that asks for passwords with the request. Each prompt times out after
+ * DEFAULT_TIMEOUT_USEC, and the until field of the request is ignored. Returns a NULL UI if OpenSSL has no
+ * UI support. UIs must be freed in the reverse order of their creation. */
 int openssl_ask_password_ui_new(const AskPasswordRequest *request, OpenSSLAskPasswordUI **ret);
 
 /* Loads the certificate and the private key if they are specified. The public key comes from the public key

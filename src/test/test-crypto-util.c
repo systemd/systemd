@@ -6,6 +6,7 @@
 #include "alloc-util.h"
 #include "ask-password-api.h"
 #include "conf-parser.h"
+#include "constants.h"
 #include "crypto-util.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -793,7 +794,7 @@ TEST(openssl_ask_password_ui_nested) {
         ui1 = openssl_ask_password_ui_free(ui1);
 }
 
-static void reply_password_request(const char *directory, const char *reply) {
+static void reply_password_request(const char *directory, const char *reply, usec_t *ret_not_after) {
         _cleanup_free_ char *pattern = path_join(directory, "ask.*");
         _cleanup_strv_free_ char **files = NULL;
         usec_t until = now(CLOCK_MONOTONIC) + 10 * USEC_PER_SEC;
@@ -811,8 +812,10 @@ static void reply_password_request(const char *directory, const char *reply) {
         ASSERT_EQ(strv_length(files), 1u);
 
         _cleanup_free_ char *socket_name = NULL;
+        uint64_t not_after = 0;
         const ConfigTableItem items[] = {
-                { "Ask", "Socket", config_parse_string, CONFIG_PARSE_STRING_SAFE, &socket_name },
+                { "Ask", "Socket",   config_parse_string, CONFIG_PARSE_STRING_SAFE, &socket_name },
+                { "Ask", "NotAfter", config_parse_uint64, 0,                        &not_after   },
                 {}
         };
         ASSERT_OK(config_parse(/* unit= */ NULL, files[0], /* f= */ NULL, "Ask\0", config_item_table_lookup, items,
@@ -822,13 +825,17 @@ static void reply_password_request(const char *directory, const char *reply) {
         _cleanup_close_ int fd = ASSERT_OK(xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0));
         ASSERT_OK(connect_unix_path(fd, AT_FDCWD, socket_name));
         ASSERT_EQ(send(fd, reply, strlen(reply), MSG_NOSIGNAL), (ssize_t) strlen(reply));
+
+        *ret_not_after = not_after;
 }
 
 TEST(openssl_ask_password_ui_user_agent) {
         /* Unprivileged users can't create password requests in /run/systemd/ask-password/, so the OpenSSL
          * UI of an unprivileged process must query the per-user password agents. Decrypt a passphrase-
          * protected PEM key in a child process without a TTY and check that the passphrase request shows
-         * up in $XDG_RUNTIME_DIR/systemd/ask-password/, where the test answers it. */
+         * up in $XDG_RUNTIME_DIR/systemd/ask-password/, where the test answers it. The request must time
+         * out DEFAULT_TIMEOUT_USEC after the prompt. The test creates the UI before it starts the child,
+         * so NotAfter= must be later than the start of the child plus DEFAULT_TIMEOUT_USEC. */
         static const char key[] =
                 "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
                 "MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAcis8G6jXMJ6uaBB37\n"
@@ -843,8 +850,8 @@ TEST(openssl_ask_password_ui_user_agent) {
         AskPasswordRequest request = {
                 .tty_fd = -EBADF,
                 .hup_fd = -EBADF,
-                .until = USEC_INFINITY,
         };
+        usec_t before, not_after;
         int r;
 
         if (geteuid() == 0)
@@ -865,6 +872,8 @@ TEST(openssl_ask_password_ui_user_agent) {
          * ask-password/ directory below it. */
         ASSERT_OK(mkdir_parents(directory, 0755));
 
+        before = now(CLOCK_MONOTONIC);
+
         /* Connect stdin of the child to /dev/null, so that the request goes to an agent instead of the TTY. */
         r = ASSERT_OK(pidref_safe_fork_full(
                         "(openssl-ui)",
@@ -880,8 +889,10 @@ TEST(openssl_ask_password_ui_user_agent) {
                 _exit(EXIT_SUCCESS);
         }
 
-        reply_password_request(directory, "+test-password");
+        reply_password_request(directory, "+test-password", &not_after);
         ASSERT_OK_ZERO(pidref_wait_for_terminate_and_check("(openssl-ui)", &child, WAIT_LOG));
+        ASSERT_GT(not_after, before + DEFAULT_TIMEOUT_USEC);
+        ASSERT_LE(not_after, now(CLOCK_MONOTONIC) + DEFAULT_TIMEOUT_USEC);
 }
 
 static int intro(void) {
