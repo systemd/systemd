@@ -66,7 +66,7 @@
  * early on, like /run/systemd/staging. */
 #define STAGING_ROOT_DIR "/run/systemd/mount-rootfs"
 
-typedef enum MountMode {
+typedef enum MountKind {
         /* This is ordered by priority! */
         MOUNT_INACCESSIBLE,
         MOUNT_OVERLAY,
@@ -81,20 +81,29 @@ typedef enum MountMode {
         MOUNT_PRIVATE_SYSFS,
         MOUNT_BIND_SYSFS,
         MOUNT_PROCFS,
-        MOUNT_PRIVATE_CGROUP2FS,
+        MOUNT_CGROUP2FS,
         MOUNT_TMPFS,
         MOUNT_MQUEUEFS,
-        MOUNT_READ_ONLY,
-        MOUNT_READ_WRITE,
-        MOUNT_NOEXEC,
-        MOUNT_EXEC,
+        MOUNT_ADJUST,              /* Mounts nothing, only adjusts the attributes of the mount point, see MountEntryFlags */
         MOUNT_EXTENSION_DIRECTORY, /* Bind-mounted outside the root directory, and used by subsequent mounts */
         MOUNT_EXTENSION_IMAGE,     /* Mounted outside the root directory, and used by subsequent mounts */
-        MOUNT_READ_WRITE_IMPLICIT, /* Should have the lowest priority. */
         MOUNT_BPFFS,               /* Special mount for bpffs, which is mounted with fsmount() and move_mount() */
-        _MOUNT_MODE_MAX,
-        _MOUNT_MODE_INVALID = -EINVAL,
-} MountMode;
+        _MOUNT_KIND_MAX,
+        _MOUNT_KIND_INVALID = -EINVAL,
+} MountKind;
+
+typedef enum MountEntryFlags {
+        /* The attributes of the mount point. */
+        MOUNT_RDONLY                = 1 << 0, /* Set MS_RDONLY on the mount itself */
+        MOUNT_WRONLY                = 1 << 1, /* Keep the mount point writable when a parent path is made read-only */
+        MOUNT_NOEXEC                = 1 << 2, /* Set MS_NOEXEC on the mount itself */
+        MOUNT_EXEC                  = 1 << 3, /* Clear MS_NOEXEC on the mount itself */
+        MOUNT_NOSUID                = 1 << 4, /* Set MS_NOSUID on the mount itself */
+        _MOUNT_ATTR_MASK            = MOUNT_RDONLY|MOUNT_WRONLY|MOUNT_NOEXEC|MOUNT_EXEC|MOUNT_NOSUID,
+
+        MOUNT_IGNORE_MISSING_SOURCE = 1 << 5, /* Ignore if the source does not exist or is not accessible */
+        MOUNT_IGNORE_MISSING_TARGET = 1 << 6, /* Ignore if the mount point does not exist */
+} MountEntryFlags;
 
 typedef enum MountEntryState {
         MOUNT_PENDING,
@@ -106,22 +115,18 @@ typedef enum MountEntryState {
 } MountEntryState;
 
 typedef struct MountEntry {
-        char *path;               /* Mount point, prefixed with the staging root directory, unless the entry is set up outside of it */
-        MountMode mode;
-        bool ignore:1;            /* Ignore if path does not exist? */
-        bool read_only:1;         /* Shall this mount point be read-only? */
-        bool nosuid:1;            /* Shall set MS_NOSUID on the mount itself */
-        bool noexec:1;            /* Shall set MS_NOEXEC on the mount itself */
-        bool exec:1;              /* Shall clear MS_NOEXEC on the mount itself */
-        MountEntryState state;    /* Whether it was already processed or skipped */
-        char *source;             /* The source path, for bind mounts or images */
-        char *options;            /* Mount options for tmpfs */
-        unsigned long flags;      /* Mount flags used by EMPTY_DIR and TMPFS. Do not include MS_RDONLY here, but please use read_only. */
+        char *path;                /* Mount point, prefixed with the staging root directory, unless the entry is set up outside of it */
+        MountKind kind;
+        MountEntryFlags flags;     /* Attributes of the mount point and how to handle errors, see above */
+        MountEntryState state;     /* Whether it was already processed or skipped */
+        char *source;              /* The source path, for bind mounts or images */
+        char *options;             /* Mount options for tmpfs */
+        unsigned long mount_flags; /* Mount flags used by EMPTY_DIR and TMPFS. Do not include MS_RDONLY here, but please use MOUNT_RDONLY. */
         unsigned n_followed;
         const MountOptions *image_mount_options;
         char **overlay_layers;
         VeritySettings verity;
-        ImageClass filter_class; /* Used for live updates to skip inapplicable images */
+        ImageClass filter_class;   /* Used for live updates to skip inapplicable images */
         bool idmapped;
         uid_t idmap_uid;
         gid_t idmap_gid;
@@ -141,9 +146,9 @@ static const BindMount bind_log_sockets_table[] = {
 /* If MountAPIVFS= is used, let's mount /proc/, /dev/ and /sys/, but only as a fallback if the user hasn't
  * mounted something already. These mounts are hence overridden by any other explicitly configured mounts. */
 static const MountEntry apivfs_table[] = {
-        { (char*) "/proc",               MOUNT_PROCFS,       false },
-        { (char*) "/dev",                MOUNT_BIND_DEV,     false },
-        { (char*) "/sys",                MOUNT_BIND_SYSFS,   false },
+        { (char*) "/proc",               MOUNT_PROCFS                                                              },
+        { (char*) "/dev",                MOUNT_BIND_DEV                                                            },
+        { (char*) "/sys",                MOUNT_BIND_SYSFS                                                          },
 };
 
 /* The writable /run/ tmpfs of MountAPIVFS=. Only set up when a separate root directory is used: there /run/
@@ -152,52 +157,53 @@ static const MountEntry apivfs_table[] = {
  * (and does not leak as writable). A fresh tmpfs is always mounted here, so that even a /run/ already present
  * in the root tree (e.g. the host's bind-mounted in) is replaced by a private one. */
 static const MountEntry apivfs_run_table[] = {
-        { (char*) "/run",                MOUNT_TMPFS,        false, .options = (char*) "mode=0755" TMPFS_LIMITS_RUN, .flags = MS_NOSUID|MS_NODEV|MS_STRICTATIME },
+        { (char*) "/run",                MOUNT_TMPFS,
+          .options = (char*) "mode=0755" TMPFS_LIMITS_RUN, .mount_flags = MS_NOSUID|MS_NODEV|MS_STRICTATIME        },
 };
 
 /* ProtectKernelTunables= option and the related filesystem APIs */
 static const MountEntry protect_kernel_tunables_proc_table[] = {
-        { (char*) "/proc/acpi",          MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/apm",           MOUNT_READ_ONLY,           true  }, /* Obsolete API, there's no point in permitting access to this, ever */
-        { (char*) "/proc/asound",        MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/bus",           MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/fs",            MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/irq",           MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/kallsyms",      MOUNT_INACCESSIBLE,        true  },
-        { (char*) "/proc/kcore",         MOUNT_INACCESSIBLE,        true  },
-        { (char*) "/proc/latency_stats", MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/mtrr",          MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/scsi",          MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/sys",           MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/sysrq-trigger", MOUNT_READ_ONLY,           true  },
-        { (char*) "/proc/timer_stats",   MOUNT_READ_ONLY,           true  },
+        { (char*) "/proc/acpi",          MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/apm",           MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              }, /* Obsolete API, there's no point in permitting access to this, ever */
+        { (char*) "/proc/asound",        MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/bus",           MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/fs",            MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/irq",           MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/kallsyms",      MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
+        { (char*) "/proc/kcore",         MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
+        { (char*) "/proc/latency_stats", MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/mtrr",          MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/scsi",          MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/sys",           MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/sysrq-trigger", MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/proc/timer_stats",   MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 static const MountEntry protect_kernel_tunables_sys_table[] = {
-        { (char*) "/sys",                MOUNT_READ_ONLY,           false },
-        { (char*) "/sys/fs/cgroup",      MOUNT_READ_WRITE_IMPLICIT, false }, /* READ_ONLY is set by ProtectControlGroups= option */
-        { (char*) "/sys/fs/selinux",     MOUNT_READ_WRITE_IMPLICIT, true  },
-        { (char*) "/sys/kernel/debug",   MOUNT_READ_ONLY,           true  },
-        { (char*) "/sys/kernel/tracing", MOUNT_READ_ONLY,           true  },
+        { (char*) "/sys",                MOUNT_ADJUST,       MOUNT_RDONLY                                          },
+        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_WRONLY                                          }, /* read-only comes from ProtectControlGroups= */
+        { (char*) "/sys/fs/selinux",     MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/sys/kernel/debug",   MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/sys/kernel/tracing", MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 /* PrivateBPF= option */
 static const MountEntry private_bpf_no_table[] = {
-        { (char*) "/sys/fs/bpf",         MOUNT_READ_ONLY,    true  },
+        { (char*) "/sys/fs/bpf",         MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 /* ProtectKernelModules= option */
 static const MountEntry protect_kernel_modules_table[] = {
-        { (char*) "/usr/lib/modules",    MOUNT_INACCESSIBLE, true  },
+        { (char*) "/usr/lib/modules",    MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
 };
 
 /* ProtectKernelLogs= option */
 static const MountEntry protect_kernel_logs_proc_table[] = {
-        { (char*) "/proc/kmsg",          MOUNT_INACCESSIBLE, true },
+        { (char*) "/proc/kmsg",          MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
 };
 
 static const MountEntry protect_kernel_logs_dev_table[] = {
-        { (char*) "/dev/kmsg",           MOUNT_INACCESSIBLE, true },
+        { (char*) "/dev/kmsg",           MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
 };
 
 /*
@@ -205,54 +211,57 @@ static const MountEntry protect_kernel_logs_dev_table[] = {
  * system should be protected by ProtectSystem=.
  */
 static const MountEntry protect_home_read_only_table[] = {
-        { (char*) "/home",               MOUNT_READ_ONLY,     true  },
-        { (char*) "/run/user",           MOUNT_READ_ONLY,     true  },
-        { (char*) "/root",               MOUNT_READ_ONLY,     true  },
+        { (char*) "/home",               MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/run/user",           MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/root",               MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 /* ProtectHome=tmpfs */
 static const MountEntry protect_home_tmpfs_table[] = {
-        { (char*) "/home",               MOUNT_TMPFS,        true, .read_only = true, .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST, .flags = MS_NODEV|MS_STRICTATIME },
-        { (char*) "/run/user",           MOUNT_TMPFS,        true, .read_only = true, .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST, .flags = MS_NODEV|MS_STRICTATIME },
-        { (char*) "/root",               MOUNT_TMPFS,        true, .read_only = true, .options = (char*) "mode=0700" TMPFS_LIMITS_EMPTY_OR_ALMOST, .flags = MS_NODEV|MS_STRICTATIME },
+        { (char*) "/home",               MOUNT_TMPFS,        MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET,
+          .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST, .mount_flags = MS_NODEV|MS_STRICTATIME      },
+        { (char*) "/run/user",           MOUNT_TMPFS,        MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET,
+          .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST, .mount_flags = MS_NODEV|MS_STRICTATIME      },
+        { (char*) "/root",               MOUNT_TMPFS,        MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET,
+          .options = (char*) "mode=0700" TMPFS_LIMITS_EMPTY_OR_ALMOST, .mount_flags = MS_NODEV|MS_STRICTATIME      },
 };
 
 /* ProtectHome=yes */
 static const MountEntry protect_home_yes_table[] = {
-        { (char*) "/home",               MOUNT_INACCESSIBLE, true  },
-        { (char*) "/run/user",           MOUNT_INACCESSIBLE, true  },
-        { (char*) "/root",               MOUNT_INACCESSIBLE, true  },
+        { (char*) "/home",               MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
+        { (char*) "/run/user",           MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
+        { (char*) "/root",               MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET },
 };
 
 /* ProtectControlGroups=yes */
 static const MountEntry protect_control_groups_yes_table[] = {
-        { (char*) "/sys/fs/cgroup",      MOUNT_READ_ONLY,         false  },
+        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_RDONLY                                          },
 };
 
 /* ProtectControlGroups=private. Note mount_private_apivfs() always use MS_NOSUID|MS_NOEXEC|MS_NODEV so
  * flags are not set here. */
 static const MountEntry protect_control_groups_private_table[] = {
-        { (char*) "/sys/fs/cgroup",      MOUNT_PRIVATE_CGROUP2FS, false, .read_only = false },
+        { (char*) "/sys/fs/cgroup",      MOUNT_CGROUP2FS                                                           },
 };
 
 /* ProtectControlGroups=strict */
 static const MountEntry protect_control_groups_strict_table[] = {
-        { (char*) "/sys/fs/cgroup",      MOUNT_PRIVATE_CGROUP2FS, false, .read_only = true },
+        { (char*) "/sys/fs/cgroup",      MOUNT_CGROUP2FS,    MOUNT_RDONLY                                          },
 };
 
 /* ProtectSystem=yes */
 static const MountEntry protect_system_yes_table[] = {
-        { (char*) "/usr",                MOUNT_READ_ONLY,     false },
-        { (char*) "/boot",               MOUNT_READ_ONLY,     true  },
-        { (char*) "/efi",                MOUNT_READ_ONLY,     true  },
+        { (char*) "/usr",                MOUNT_ADJUST,       MOUNT_RDONLY                                          },
+        { (char*) "/boot",               MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/efi",                MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 /* ProtectSystem=full includes ProtectSystem=yes */
 static const MountEntry protect_system_full_table[] = {
-        { (char*) "/usr",                MOUNT_READ_ONLY,     false },
-        { (char*) "/boot",               MOUNT_READ_ONLY,     true  },
-        { (char*) "/efi",                MOUNT_READ_ONLY,     true  },
-        { (char*) "/etc",                MOUNT_READ_ONLY,     false },
+        { (char*) "/usr",                MOUNT_ADJUST,       MOUNT_RDONLY                                          },
+        { (char*) "/boot",               MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/efi",                MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
+        { (char*) "/etc",                MOUNT_ADJUST,       MOUNT_RDONLY                                          },
 };
 
 /* ProtectSystem=strict. In this strict mode, we mount everything read-only, except for /proc, /dev, and
@@ -261,45 +270,42 @@ static const MountEntry protect_system_full_table[] = {
  * left writable, as ProtectHome= shall manage those, orthogonally).
  */
 static const MountEntry protect_system_strict_table[] = {
-        { (char*) "/",                   MOUNT_READ_ONLY,           false },
-        { (char*) "/proc",               MOUNT_READ_WRITE_IMPLICIT, false },      /* ProtectKernelTunables= */
-        { (char*) "/sys",                MOUNT_READ_WRITE_IMPLICIT, false },      /* ProtectKernelTunables= */
-        { (char*) "/dev",                MOUNT_READ_WRITE_IMPLICIT, false },      /* PrivateDevices= */
-        { (char*) "/home",               MOUNT_READ_WRITE_IMPLICIT, true  },      /* ProtectHome= */
-        { (char*) "/run/user",           MOUNT_READ_WRITE_IMPLICIT, true  },      /* ProtectHome= */
-        { (char*) "/root",               MOUNT_READ_WRITE_IMPLICIT, true  },      /* ProtectHome= */
+        { (char*) "/",                   MOUNT_ADJUST,       MOUNT_RDONLY                                          },
+        { (char*) "/proc",               MOUNT_ADJUST,       MOUNT_WRONLY                                          }, /* ProtectKernelTunables= */
+        { (char*) "/sys",                MOUNT_ADJUST,       MOUNT_WRONLY                                          }, /* ProtectKernelTunables= */
+        { (char*) "/dev",                MOUNT_ADJUST,       MOUNT_WRONLY                                          }, /* PrivateDevices= */
+        { (char*) "/home",               MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              }, /* ProtectHome= */
+        { (char*) "/run/user",           MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              }, /* ProtectHome= */
+        { (char*) "/root",               MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              }, /* ProtectHome= */
 };
 
 /* ProtectHostname=yes */
 static const MountEntry protect_hostname_yes_table[] = {
-        { (char*) "/proc/sys/kernel/hostname",   MOUNT_READ_ONLY, false },
-        { (char*) "/proc/sys/kernel/domainname", MOUNT_READ_ONLY, false },
+        { (char*) "/proc/sys/kernel/hostname",   MOUNT_ADJUST, MOUNT_RDONLY },
+        { (char*) "/proc/sys/kernel/domainname", MOUNT_ADJUST, MOUNT_RDONLY },
 };
 
-static const char * const mount_mode_table[_MOUNT_MODE_MAX] = {
-        [MOUNT_INACCESSIBLE]          = "inaccessible",
-        [MOUNT_OVERLAY]               = "overlay",
-        [MOUNT_IMAGE]                 = "image",
-        [MOUNT_BIND]                  = "bind",
-        [MOUNT_BIND_RECURSIVE]        = "bind-recursive",
-        [MOUNT_PRIVATE_TMP]           = "private-tmp",
-        [MOUNT_PRIVATE_DEV]           = "private-dev",
-        [MOUNT_BIND_DEV]              = "bind-dev",
-        [MOUNT_EMPTY_DIR]             = "empty-dir",
-        [MOUNT_PRIVATE_SYSFS]         = "private-sysfs",
-        [MOUNT_BIND_SYSFS]            = "bind-sysfs",
-        [MOUNT_PRIVATE_CGROUP2FS]     = "private-cgroup2fs",
-        [MOUNT_PROCFS]                = "procfs",
-        [MOUNT_READ_ONLY]             = "read-only",
-        [MOUNT_READ_WRITE]            = "read-write",
-        [MOUNT_NOEXEC]                = "noexec",
-        [MOUNT_EXEC]                  = "exec",
-        [MOUNT_TMPFS]                 = "tmpfs",
-        [MOUNT_PRIVATE_TMPFS]         = "private-tmpfs",
-        [MOUNT_EXTENSION_DIRECTORY]   = "extension-directory",
-        [MOUNT_EXTENSION_IMAGE]       = "extension-image",
-        [MOUNT_MQUEUEFS]              = "mqueuefs",
-        [MOUNT_READ_WRITE_IMPLICIT]   = "read-write-implicit",
+static const char * const mount_kind_table[_MOUNT_KIND_MAX] = {
+        [MOUNT_INACCESSIBLE]        = "inaccessible",
+        [MOUNT_OVERLAY]             = "overlay",
+        [MOUNT_IMAGE]               = "image",
+        [MOUNT_BIND]                = "bind",
+        [MOUNT_BIND_RECURSIVE]      = "bind-recursive",
+        [MOUNT_PRIVATE_TMPFS]       = "private-tmpfs",
+        [MOUNT_PRIVATE_TMP]         = "private-tmp",
+        [MOUNT_PRIVATE_DEV]         = "private-dev",
+        [MOUNT_BIND_DEV]            = "bind-dev",
+        [MOUNT_EMPTY_DIR]           = "empty-dir",
+        [MOUNT_PRIVATE_SYSFS]       = "private-sysfs",
+        [MOUNT_BIND_SYSFS]          = "bind-sysfs",
+        [MOUNT_PROCFS]              = "procfs",
+        [MOUNT_CGROUP2FS]           = "cgroup2fs",
+        [MOUNT_TMPFS]               = "tmpfs",
+        [MOUNT_MQUEUEFS]            = "mqueuefs",
+        [MOUNT_ADJUST]              = "adjust",
+        [MOUNT_EXTENSION_DIRECTORY] = "extension-directory",
+        [MOUNT_EXTENSION_IMAGE]     = "extension-image",
+        [MOUNT_BPFFS]               = "bpf",
 };
 
 /* Helper struct for naming simplicity and reusability */
@@ -317,31 +323,11 @@ static const struct {
         }
 };
 
-DEFINE_PRIVATE_STRING_TABLE_LOOKUP_TO_STRING(mount_mode, MountMode);
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_TO_STRING(mount_kind, MountKind);
 
-static bool mount_entry_read_only(const MountEntry *p) {
-        assert(p);
-
-        return p->read_only || IN_SET(p->mode, MOUNT_READ_ONLY, MOUNT_INACCESSIBLE);
-}
-
-static bool mount_mode_implies_noexec(MountMode mode) {
+static bool mount_kind_implies_noexec(MountKind kind) {
         /* The API VFS mounts are noexec without this being requested explicitly. */
-        return IN_SET(mode, MOUNT_PRIVATE_SYSFS, MOUNT_BIND_SYSFS, MOUNT_PROCFS, MOUNT_PRIVATE_CGROUP2FS);
-}
-
-static bool mount_entry_noexec(const MountEntry *p) {
-        assert(p);
-
-        return p->noexec ||
-                IN_SET(p->mode, MOUNT_NOEXEC, MOUNT_INACCESSIBLE) ||
-                mount_mode_implies_noexec(p->mode);
-}
-
-static bool mount_entry_exec(const MountEntry *p) {
-        assert(p);
-
-        return p->exec || p->mode == MOUNT_EXEC;
+        return IN_SET(kind, MOUNT_PRIVATE_SYSFS, MOUNT_BIND_SYSFS, MOUNT_PROCFS, MOUNT_CGROUP2FS);
 }
 
 static void mount_entry_done(MountEntry *p) {
@@ -368,7 +354,7 @@ static const char* mount_entry_root_dir(const MountEntry *m) {
         assert(m);
 
         /* The extensions are set up outside of the root directory, in the private staging area. */
-        return IN_SET(m->mode, MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY) ? UNIT_STAGING_DIR : STAGING_ROOT_DIR;
+        return IN_SET(m->kind, MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY) ? UNIT_STAGING_DIR : STAGING_ROOT_DIR;
 }
 
 static int mount_append_entry(MountList *ml, const MountEntry *m) {
@@ -379,7 +365,7 @@ static int mount_append_entry(MountList *ml, const MountEntry *m) {
         assert(m->path);
 
         /* Appends a copy of the entry to the list. The path is prefixed with the root directory appropriate
-         * for the mode of the entry, and all strings are duplicated. Hence, the caller may pass a compound
+         * for the kind of the entry, and all strings are duplicated. Hence, the caller may pass a compound
          * literal with an unprefixed path and borrowed strings. */
 
         _cleanup_(mount_entry_done) MountEntry copy = *m;
@@ -422,12 +408,15 @@ static int mount_append_entry(MountList *ml, const MountEntry *m) {
 }
 
 static int append_access_mounts(MountList *ml, const AccessMount *access_mounts, size_t n) {
-        static const MountMode mode_table[_ACCESS_MOUNT_MAX] = {
-                [ACCESS_MOUNT_READ_WRITE]   = MOUNT_READ_WRITE,
-                [ACCESS_MOUNT_READ_ONLY]    = MOUNT_READ_ONLY,
-                [ACCESS_MOUNT_INACCESSIBLE] = MOUNT_INACCESSIBLE,
-                [ACCESS_MOUNT_EXEC]         = MOUNT_EXEC,
-                [ACCESS_MOUNT_NOEXEC]       = MOUNT_NOEXEC,
+        static const struct {
+                MountKind kind;
+                MountEntryFlags flags;
+        } table[_ACCESS_MOUNT_MAX] = {
+                [ACCESS_MOUNT_READ_WRITE]   = { MOUNT_ADJUST,       MOUNT_WRONLY              },
+                [ACCESS_MOUNT_READ_ONLY]    = { MOUNT_ADJUST,       MOUNT_RDONLY              },
+                [ACCESS_MOUNT_INACCESSIBLE] = { MOUNT_INACCESSIBLE, MOUNT_RDONLY|MOUNT_NOEXEC },
+                [ACCESS_MOUNT_EXEC]         = { MOUNT_ADJUST,       MOUNT_EXEC                },
+                [ACCESS_MOUNT_NOEXEC]       = { MOUNT_ADJUST,       MOUNT_NOEXEC              },
         };
 
         int r;
@@ -439,8 +428,8 @@ static int append_access_mounts(MountList *ml, const AccessMount *access_mounts,
         FOREACH_ARRAY(a, access_mounts, n) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = a->path,
-                                .mode = mode_table[a->mode],
-                                .ignore = a->ignore,
+                                .kind = table[a->mode].kind,
+                                .flags = table[a->mode].flags | (a->ignore ? MOUNT_IGNORE_MISSING_TARGET : 0),
                         });
                 if (r < 0)
                         return r;
@@ -460,11 +449,10 @@ static int append_empty_dir_mounts(MountList *ml, char **strv) {
         STRV_FOREACH(i, strv) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = *i,
-                                .mode = MOUNT_EMPTY_DIR,
-                                .ignore = false,
-                                .read_only = true,
+                                .kind = MOUNT_EMPTY_DIR,
+                                .flags = MOUNT_RDONLY,
                                 .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST,
-                                .flags = MS_NOSUID|MS_NOEXEC|MS_NODEV|MS_STRICTATIME,
+                                .mount_flags = MS_NOSUID|MS_NOEXEC|MS_NODEV|MS_STRICTATIME,
                         });
                 if (r < 0)
                         return r;
@@ -482,13 +470,13 @@ static int append_bind_mounts(MountList *ml, const BindMount *binds, size_t n) {
         FOREACH_ARRAY(b, binds, n) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = b->destination,
-                                .mode = b->recursive ? MOUNT_BIND_RECURSIVE : MOUNT_BIND,
-                                .read_only = b->read_only,
-                                .nosuid = b->nosuid,
-                                .noexec = b->noexec,
-                                .flags = b->nodev ? MS_NODEV : 0,
+                                .kind = b->recursive ? MOUNT_BIND_RECURSIVE : MOUNT_BIND,
+                                .flags = (b->read_only ? MOUNT_RDONLY : 0) |
+                                         (b->noexec ? MOUNT_NOEXEC : 0) |
+                                         (b->nosuid ? MOUNT_NOSUID : 0) |
+                                         (b->ignore_enoent ? MOUNT_IGNORE_MISSING_SOURCE : 0),
+                                .mount_flags = b->nodev ? MS_NODEV : 0,
                                 .source = b->source,
-                                .ignore = b->ignore_enoent,
                                 .idmapped = b->idmapped,
                                 .idmap_uid = b->uid,
                                 .idmap_gid = b->gid,
@@ -515,10 +503,10 @@ static int append_mount_images(MountList *ml, const MountImage *mount_images, si
 
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = m->destination,
-                                .mode = MOUNT_IMAGE,
+                                .kind = MOUNT_IMAGE,
                                 .source = m->source,
                                 .image_mount_options = m->mount_options,
-                                .ignore = m->ignore_enoent,
+                                .flags = m->ignore_enoent ? MOUNT_IGNORE_MISSING_SOURCE : 0,
                                 .verity = verity,
                                 .filter_class = _IMAGE_CLASS_INVALID,
                         });
@@ -610,9 +598,9 @@ static int append_extensions(
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = mount_point,
                                 .image_mount_options = m->mount_options,
-                                .ignore = m->ignore_enoent,
+                                .flags = m->ignore_enoent ? MOUNT_IGNORE_MISSING_SOURCE : 0,
                                 .source = result.path,
-                                .mode = MOUNT_EXTENSION_IMAGE,
+                                .kind = MOUNT_EXTENSION_IMAGE,
                                 .verity = verity,
                                 .filter_class = _IMAGE_CLASS_INVALID,
                         });
@@ -678,9 +666,8 @@ static int append_extensions(
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = mount_point,
                                 .source = result.path,
-                                .mode = MOUNT_EXTENSION_DIRECTORY,
-                                .ignore = ignore_enoent,
-                                .read_only = true,
+                                .kind = MOUNT_EXTENSION_DIRECTORY,
+                                .flags = MOUNT_RDONLY | (ignore_enoent ? MOUNT_IGNORE_MISSING_SOURCE : 0),
                                 .filter_class = _IMAGE_CLASS_INVALID,
                         });
                 if (r < 0)
@@ -693,8 +680,8 @@ static int append_extensions(
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = hierarchies[i],
                                 .overlay_layers = overlays[i],
-                                .mode = MOUNT_OVERLAY,
-                                .ignore = true, /* If the source image doesn't set the ignore bit it will fail earlier. */
+                                .kind = MOUNT_OVERLAY,
+                                .flags = MOUNT_IGNORE_MISSING_SOURCE, /* If the source image doesn't set the ignore bit it will fail earlier. */
                         });
                 if (r < 0)
                         return r;
@@ -729,10 +716,10 @@ static int append_tmpfs_mounts(MountList *ml, const TemporaryFileSystem *tmpfs, 
 
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = t->path,
-                                .mode = MOUNT_TMPFS,
-                                .read_only = ro,
+                                .kind = MOUNT_TMPFS,
+                                .flags = ro ? MOUNT_RDONLY : 0,
                                 .options = o,
-                                .flags = flags,
+                                .mount_flags = flags,
                         });
                 if (r < 0)
                         return r;
@@ -762,16 +749,16 @@ static int append_private_tmp_one(
         if (mode == PRIVATE_TMP_CONNECTED)
                 return mount_append_entry(ml, &(MountEntry) {
                                 .path = (char*) path,
-                                .mode = MOUNT_PRIVATE_TMP,
-                                .read_only = streq(connected_source, RUN_SYSTEMD_EMPTY),
+                                .kind = MOUNT_PRIVATE_TMP,
+                                .flags = streq(connected_source, RUN_SYSTEMD_EMPTY) ? MOUNT_RDONLY : 0,
                                 .source = (char*) connected_source,
                         });
 
         return mount_append_entry(ml, &(MountEntry) {
                         .path = (char*) path,
-                        .mode = MOUNT_PRIVATE_TMPFS,
+                        .kind = MOUNT_PRIVATE_TMPFS,
                         .options = (char*) "mode=1777" NESTED_TMPFS_LIMITS,
-                        .flags = TMP_MOUNT_FLAGS,
+                        .mount_flags = TMP_MOUNT_FLAGS,
                 });
 }
 
@@ -801,7 +788,8 @@ static int append_static_mounts(MountList *ml, const MountEntry *mounts, size_t 
         FOREACH_ARRAY(m, mounts, n) {
                 MountEntry copy = *m;
 
-                copy.ignore = copy.ignore || ignore_protect;
+                if (ignore_protect)
+                        copy.flags |= MOUNT_IGNORE_MISSING_TARGET;
 
                 r = mount_append_entry(ml, &copy);
                 if (r < 0)
@@ -896,8 +884,7 @@ static int append_private_bpf(
         case PRIVATE_BPF_YES: {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = (char*) "/sys/fs/bpf",
-                                .mode = MOUNT_BPFFS,
-                                .ignore = !protect_kernel_tunables, /* indicate whether we should fall back to MOUNT_READ_ONLY on failure. */
+                                .kind = MOUNT_BPFFS,
                         });
                 if (r < 0)
                         return r;
@@ -913,10 +900,10 @@ static int mount_path_compare(const MountEntry *a, const MountEntry *b) {
 
         /* ExtensionImages/Directories will be used by other mounts as a base, so sort them first
          * regardless of the prefix - they are set up in the propagate directory anyway */
-        d = -CMP(a->mode == MOUNT_EXTENSION_IMAGE, b->mode == MOUNT_EXTENSION_IMAGE);
+        d = -CMP(a->kind == MOUNT_EXTENSION_IMAGE, b->kind == MOUNT_EXTENSION_IMAGE);
         if (d != 0)
                 return d;
-        d = -CMP(a->mode == MOUNT_EXTENSION_DIRECTORY, b->mode == MOUNT_EXTENSION_DIRECTORY);
+        d = -CMP(a->kind == MOUNT_EXTENSION_DIRECTORY, b->kind == MOUNT_EXTENSION_DIRECTORY);
         if (d != 0)
                 return d;
 
@@ -925,8 +912,13 @@ static int mount_path_compare(const MountEntry *a, const MountEntry *b) {
         if (d != 0)
                 return d;
 
-        /* If the paths are equal, check the mode */
-        return CMP((int) a->mode, (int) b->mode);
+        /* If the paths are equal, check the kind */
+        d = CMP((int) a->kind, (int) b->kind);
+        if (d != 0)
+                return d;
+
+        /* Finally the attributes, so that the order of the entries of the same kind is well-defined */
+        return CMP(a->flags & _MOUNT_ATTR_MASK, b->flags & _MOUNT_ATTR_MASK);
 }
 
 static bool verity_has_later_duplicates(MountList *ml, const MountEntry *needle) {
@@ -934,7 +926,7 @@ static bool verity_has_later_duplicates(MountList *ml, const MountEntry *needle)
         assert(ml);
         assert(needle);
         assert(needle >= ml->mounts && needle < ml->mounts + ml->n_mounts);
-        assert(needle->mode == MOUNT_EXTENSION_IMAGE);
+        assert(needle->kind == MOUNT_EXTENSION_IMAGE);
 
         if (!iovec_is_set(&needle->verity.root_hash))
                 return false;
@@ -947,7 +939,7 @@ static bool verity_has_later_duplicates(MountList *ml, const MountEntry *needle)
          * already been pruned. */
 
         for (const MountEntry *m = needle + 1; m < ml->mounts + ml->n_mounts; m++) {
-                if (m->mode != MOUNT_EXTENSION_IMAGE)
+                if (m->kind != MOUNT_EXTENSION_IMAGE)
                         continue;
                 if (iovec_equal(&m->verity.root_hash, &needle->verity.root_hash))
                         return true;
@@ -965,27 +957,25 @@ static void drop_duplicates(MountList *ml) {
 
         for (f = ml->mounts, t = ml->mounts, previous = NULL; f < ml->mounts + ml->n_mounts; f++) {
 
-                /* The first one wins (which is the one with the more restrictive mode), see mount_path_compare()
+                /* The first one wins (which is the one with the more restrictive kind), see mount_path_compare()
                  * above. Note that we only drop duplicates that haven't been mounted yet. */
                 if (previous &&
                     path_equal(f->path, previous->path) &&
                     f->state == MOUNT_PENDING && previous->state == MOUNT_PENDING) {
-                        log_debug("%s (%s) is duplicate.", f->path, mount_mode_to_string(f->mode));
+                        log_debug("%s (%s) is duplicate.", f->path, mount_kind_to_string(f->kind));
                         /* Propagate the flags to the remaining entry */
-                        previous->read_only = previous->read_only || mount_entry_read_only(f);
-                        /* If noexec is implied by the mode of both entries there is nothing to propagate.
-                         * This way ->noexec of an API VFS entry is only set if noexec was requested
+                        previous->flags |= f->flags & (MOUNT_RDONLY|MOUNT_EXEC);
+                        /* If noexec is implied by the kind of both entries there is nothing to propagate.
+                         * This way MOUNT_NOEXEC of an API VFS entry is only set if noexec was requested
                          * explicitly, which make_noexec() relies on. */
-                        if (f->noexec ||
-                            !mount_mode_implies_noexec(f->mode) ||
-                            !mount_mode_implies_noexec(previous->mode))
-                                previous->noexec = previous->noexec || mount_entry_noexec(f);
-                        previous->exec = previous->exec || mount_entry_exec(f);
+                        if (FLAGS_SET(f->flags, MOUNT_NOEXEC) ||
+                            (mount_kind_implies_noexec(f->kind) && !mount_kind_implies_noexec(previous->kind)))
+                                previous->flags |= MOUNT_NOEXEC;
                         mount_entry_done(f);
                         continue;
                 }
 
-                if (f->mode == MOUNT_EXTENSION_IMAGE && verity_has_later_duplicates(ml, f)) {
+                if (f->kind == MOUNT_EXTENSION_IMAGE && verity_has_later_duplicates(ml, f)) {
                         log_debug("Skipping duplicate extension image %s", f->source);
                         mount_entry_done(f);
                         continue;
@@ -1018,7 +1008,7 @@ static void drop_inaccessible(MountList *ml) {
                         continue;
                 }
 
-                clear = f->mode == MOUNT_INACCESSIBLE ? f->path : NULL;
+                clear = f->kind == MOUNT_INACCESSIBLE ? f->path : NULL;
 
                 *t = *f;
                 t++;
@@ -1037,8 +1027,8 @@ static void drop_nop(MountList *ml) {
 
         for (f = ml->mounts, t = ml->mounts; f < ml->mounts + ml->n_mounts; f++) {
 
-                /* Only suppress such subtrees for READ_ONLY, READ_WRITE and READ_WRITE_IMPLICIT entries */
-                if (IN_SET(f->mode, MOUNT_READ_ONLY, MOUNT_READ_WRITE, MOUNT_READ_WRITE_IMPLICIT)) {
+                /* Only suppress such subtrees for the entries that make the path read-only or read-write */
+                if (f->kind == MOUNT_ADJUST && (f->flags & (MOUNT_RDONLY|MOUNT_WRONLY)) != 0) {
                         MountEntry *found = NULL;
 
                         /* Now let's find the first parent of the entry we are looking at. */
@@ -1048,11 +1038,12 @@ static void drop_nop(MountList *ml) {
                                         break;
                                 }
 
-                        /* We found it, let's see if it's the same mode, if so, we can drop this entry */
-                        if (found && found->mode == f->mode) {
+                        /* We found it, let's see if it requests the same, if so, we can drop this entry */
+                        if (found && found->kind == MOUNT_ADJUST &&
+                            ((found->flags ^ f->flags) & (MOUNT_RDONLY|MOUNT_WRONLY)) == 0) {
                                 log_debug("%s (%s) is made redundant by %s (%s)",
-                                          f->path, mount_mode_to_string(f->mode),
-                                          found->path, mount_mode_to_string(found->mode));
+                                          f->path, mount_kind_to_string(f->kind),
+                                          found->path, mount_kind_to_string(found->kind));
                                 mount_entry_done(f);
                                 continue;
                         }
@@ -1076,7 +1067,7 @@ static void drop_outside_root(MountList *ml) {
 
                 /* ExtensionImages/Directories bases are staged in a private tmpfs below
                  * /run/systemd/staging, outside of the root directory. */
-                if (!IN_SET(f->mode, MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY) &&
+                if (!IN_SET(f->kind, MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY) &&
                     !path_startswith(f->path, STAGING_ROOT_DIR)) {
                         log_debug("%s is outside of root directory.", f->path);
                         mount_entry_done(f);
@@ -1505,7 +1496,7 @@ static int mount_tmpfs(const MountEntry *m) {
         (void) mkdir_p_label(entry_path, 0755);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
-        r = mount_nofollow_verbose(LOG_DEBUG, "tmpfs", entry_path, "tmpfs", m->flags, m->options);
+        r = mount_nofollow_verbose(LOG_DEBUG, "tmpfs", entry_path, "tmpfs", m->mount_flags, m->options);
         if (r < 0)
                 return r;
 
@@ -1527,7 +1518,7 @@ static int mount_mqueuefs(const MountEntry *m) {
         (void) mkdir_p_label(entry_path, 0755);
         (void) umount_recursive(entry_path, /* flags= */ 0);
 
-        r = mount_nofollow_verbose(LOG_DEBUG, "mqueue", entry_path, "mqueue", m->flags, m->options);
+        r = mount_nofollow_verbose(LOG_DEBUG, "mqueue", entry_path, "mqueue", m->mount_flags, m->options);
         if (r == -ENODEV) /* POSIX message queues may be disabled in the kernel. */
                 return MOUNT_SKIPPED;
         if (r < 0)
@@ -1548,7 +1539,7 @@ static int mount_image(
 
         assert(m);
 
-        if (m->mode == MOUNT_EXTENSION_IMAGE) {
+        if (m->kind == MOUNT_EXTENSION_IMAGE) {
                 r = parse_os_release(
                                 empty_to_root(root_directory),
                                 "ID", &rdata.os_release_id,
@@ -1579,7 +1570,7 @@ static int mount_image(
                         &m->verity,
                         runtime_scope,
                         /* ret_image= */ NULL);
-        if (r == -ENOENT && m->ignore)
+        if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_SOURCE))
                 return MOUNT_SKIPPED;
         if (r == -ESTALE && rdata.os_release_id)
                 return log_error_errno(r, // FIXME: this should not be logged ad LOG_ERR, as it will result in duplicate logging.
@@ -1653,7 +1644,7 @@ static int mount_overlay(const MountEntry *m) {
         (void) mkdir_p_label(m->path, 0755);
 
         r = mount_nofollow_verbose(LOG_DEBUG, "systemd-extensions", m->path, "overlay", MS_RDONLY, options);
-        if (r == -ENOENT && m->ignore)
+        if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_SOURCE))
                 return MOUNT_SKIPPED;
         if (r < 0)
                 return r;
@@ -1802,31 +1793,32 @@ static int apply_one_mount(
          * post-processing is the right thing, the typical exception is when the mount is gracefully
          * skipped. MOUNT_EXISTING is returned when nothing was mounted because a mount that is used as is
          * was already there: then only the flags that were explicitly requested for the entry are applied,
-         * but not the ones that are merely implied by its mode. */
+         * but not the ones that are merely implied by its kind. */
 
         assert(m);
         assert(p);
 
         log_debug("Applying namespace mount on %s", m->path);
 
-        if (m->mode == MOUNT_BPFFS) {
+        if (m->kind == MOUNT_BPFFS) {
                 r = mount_bpffs(m, p->bpffs_pidref, p->bpffs_socket_fd, p->bpffs_errno_pipe);
                 if (r >= 0 ||
                     (!ERRNO_IS_NEG_NOT_SUPPORTED(r) && /* old kernel? */
                      !ERRNO_IS_NEG_PRIVILEGE(r)))      /* ubuntu kernel bug? See issue #38225 */
                         return r;
 
-                if (m->ignore) {
+                /* Fall back to making the existing instance read-only if ProtectKernelTunables= is enabled. */
+                if (!p->protect_kernel_tunables) {
                         log_debug_errno(r, "Failed to mount new bpffs instance, ignoring: %m");
                         return MOUNT_SKIPPED;
                 }
 
                 log_debug_errno(r, "Failed to mount new bpffs instance at %s, will make read-only, ignoring: %m", m->path);
-                m->mode = MOUNT_READ_ONLY;
-                m->ignore = true;
+                m->kind = MOUNT_ADJUST;
+                m->flags |= MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET;
         }
 
-        switch (m->mode) {
+        switch (m->kind) {
 
         case MOUNT_INACCESSIBLE: {
                 _cleanup_free_ char *runtime_dir = NULL;
@@ -1838,7 +1830,7 @@ static int apply_one_mount(
                 (void) umount_recursive(m->path, /* flags= */ 0);
 
                 if (lstat(m->path, &target) < 0) {
-                        if (errno == ENOENT && m->ignore)
+                        if (errno == ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_TARGET))
                                 return MOUNT_SKIPPED;
 
                         return log_debug_errno(errno, "Failed to lstat() %s to determine what to mount over it: %m",
@@ -1862,13 +1854,9 @@ static int apply_one_mount(
                 break;
         }
 
-        case MOUNT_READ_ONLY:
-        case MOUNT_READ_WRITE:
-        case MOUNT_READ_WRITE_IMPLICIT:
-        case MOUNT_EXEC:
-        case MOUNT_NOEXEC:
+        case MOUNT_ADJUST:
                 r = path_is_mount_point_full(m->path, root_directory, /* flags= */ 0);
-                if (r == -ENOENT && m->ignore)
+                if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_TARGET))
                         return MOUNT_SKIPPED;
                 if (r < 0)
                         return log_debug_errno(r, "Failed to determine whether %s is already a mount point: %m",
@@ -1911,7 +1899,7 @@ static int apply_one_mount(
                         if (r >= 0)
                                 class = IMAGE_CONFEXT;
                 }
-                if (r == -ENOENT && m->ignore)
+                if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_SOURCE))
                         return MOUNT_SKIPPED;
                 if (r < 0)
                         return log_debug_errno(r, "Failed to acquire 'extension-release' data of extension tree %s: %m", m->source);
@@ -1961,7 +1949,7 @@ static int apply_one_mount(
                  * root directory to chase() here. */
                 r = chase(m->source, /* root= */ NULL, CHASE_TRAIL_SLASH|CHASE_TRIGGER_AUTOFS, &chased, /* ret_fd= */ NULL);
                 if (r < 0) {
-                        if (m->ignore) {
+                        if (FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_SOURCE)) {
                                 if (r == -ENOENT) {
                                         log_debug_errno(r, "Path '%s' does not exist, ignoring.", m->source);
                                         return MOUNT_SKIPPED;
@@ -2010,7 +1998,7 @@ static int apply_one_mount(
         case MOUNT_PROCFS:
                 return mount_procfs(m, p);
 
-        case MOUNT_PRIVATE_CGROUP2FS:
+        case MOUNT_CGROUP2FS:
                 return mount_private_cgroup2fs(m, p);
 
         case MOUNT_MQUEUEFS:
@@ -2078,7 +2066,7 @@ static int apply_one_mount(
 
 static bool should_propagate_to_submounts(const MountEntry *m) {
         assert(m);
-        return !IN_SET(m->mode, MOUNT_EMPTY_DIR, MOUNT_TMPFS, MOUNT_PRIVATE_TMPFS);
+        return !IN_SET(m->kind, MOUNT_EMPTY_DIR, MOUNT_TMPFS, MOUNT_PRIVATE_TMPFS);
 }
 
 static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self_mountinfo) {
@@ -2092,12 +2080,12 @@ static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self
         if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
-        if (mount_entry_read_only(m) || m->mode == MOUNT_PRIVATE_DEV) {
+        if (FLAGS_SET(m->flags, MOUNT_RDONLY) || m->kind == MOUNT_PRIVATE_DEV) {
                 new_flags |= MS_RDONLY;
                 flags_mask |= MS_RDONLY;
         }
 
-        if (m->nosuid) {
+        if (FLAGS_SET(m->flags, MOUNT_NOSUID)) {
                 new_flags |= MS_NOSUID;
                 flags_mask |= MS_NOSUID;
         }
@@ -2109,7 +2097,7 @@ static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self
          * nothing further down.  Set /dev readonly, but not submounts like /dev/shm. Also, we only set the
          * per-mount read-only flag.  We can't set it on the superblock, if we are inside a user namespace
          * and running Linux <= 4.17. */
-        submounts = mount_entry_read_only(m) && should_propagate_to_submounts(m);
+        submounts = FLAGS_SET(m->flags, MOUNT_RDONLY) && should_propagate_to_submounts(m);
         if (submounts)
                 r = bind_remount_recursive_with_mountinfo(m->path, new_flags, flags_mask, deny_list, proc_self_mountinfo);
         else
@@ -2119,7 +2107,7 @@ static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self
          * read-only already stays this way. This improves compatibility with container managers, where we
          * won't attempt to undo read-only mounts already applied. */
 
-        if (r == -ENOENT && m->ignore)
+        if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_TARGET))
                 return 0;
         if (r < 0)
                 return log_debug_errno(r, "Failed to re-mount '%s'%s: %m", m->path,
@@ -2138,15 +2126,15 @@ static int make_noexec(const MountEntry *m, char **deny_list, FILE *proc_self_mo
         if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
-        if (mount_entry_noexec(m)) {
+        if (FLAGS_SET(m->flags, MOUNT_NOEXEC) || mount_kind_implies_noexec(m->kind)) {
                 /* If we use a mount that was already there as is, apply the flag only if it was explicitly
-                 * requested, and leave the mount alone if it is merely implied by the mode of the entry. */
-                if (m->state == MOUNT_EXISTING && !m->noexec)
+                 * requested, and leave the mount alone if it is merely implied by the kind of the entry. */
+                if (m->state == MOUNT_EXISTING && !FLAGS_SET(m->flags, MOUNT_NOEXEC))
                         return 0;
 
                 new_flags |= MS_NOEXEC;
                 flags_mask |= MS_NOEXEC;
-        } else if (mount_entry_exec(m)) {
+        } else if (FLAGS_SET(m->flags, MOUNT_EXEC)) {
                 new_flags &= ~MS_NOEXEC;
                 flags_mask |= MS_NOEXEC;
         }
@@ -2160,7 +2148,7 @@ static int make_noexec(const MountEntry *m, char **deny_list, FILE *proc_self_mo
         else
                 r = bind_remount_one_with_mountinfo(m->path, new_flags, flags_mask, proc_self_mountinfo);
 
-        if (r == -ENOENT && m->ignore)
+        if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_TARGET))
                 return 0;
         if (r < 0)
                 return log_debug_errno(r, "Failed to re-mount '%s'%s: %m", m->path,
@@ -2183,7 +2171,7 @@ static int make_nosuid(const MountEntry *m, FILE *proc_self_mountinfo) {
                 r = bind_remount_recursive_with_mountinfo(m->path, MS_NOSUID, MS_NOSUID, /* deny_list= */ NULL, proc_self_mountinfo);
         else
                 r = bind_remount_one_with_mountinfo(m->path, MS_NOSUID, MS_NOSUID, proc_self_mountinfo);
-        if (r == -ENOENT && m->ignore)
+        if (r == -ENOENT && FLAGS_SET(m->flags, MOUNT_IGNORE_MISSING_TARGET))
                 return 0;
         if (r < 0)
                 return log_debug_errno(r, "Failed to re-mount '%s'%s: %m", m->path,
@@ -2370,7 +2358,7 @@ static int apply_mounts(
                          * to post-process it below. */
                         r = apply_one_mount(STAGING_ROOT_DIR, m, p);
                         if (r < 0) {
-                                /* For these modes ENOENT means that the source is missing, so report
+                                /* For these kinds ENOENT means that the source is missing, so report
                                  * the source rather than the mount point. Extension sources are already
                                  * resolved in append_extensions(), so ENOENT there means missing
                                  * extension-release data, and the mount point is internal. Outside of
@@ -2378,11 +2366,11 @@ static int apply_mounts(
                                  * mean that mountfsd is not available. In these cases report no path
                                  * rather than claim that it does not exist. */
                                 if (r == -ENOENT && reterr_path && m->source &&
-                                    (IN_SET(m->mode, MOUNT_BIND, MOUNT_BIND_RECURSIVE) ||
-                                     (m->mode == MOUNT_IMAGE && p->runtime_scope == RUNTIME_SCOPE_SYSTEM)))
+                                    (IN_SET(m->kind, MOUNT_BIND, MOUNT_BIND_RECURSIVE) ||
+                                     (m->kind == MOUNT_IMAGE && p->runtime_scope == RUNTIME_SCOPE_SYSTEM)))
                                         *reterr_path = strdup(m->source);
                                 else if (r != -ENOENT ||
-                                         !IN_SET(m->mode, MOUNT_IMAGE,
+                                         !IN_SET(m->kind, MOUNT_IMAGE,
                                                  MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY))
                                         mount_entry_path_debug_string(m, reterr_path);
                                 return r;
@@ -2429,7 +2417,9 @@ static int apply_mounts(
         /* Third round, flip the noexec bits with a simplified deny list. */
         size_t k = 0;
         FOREACH_ARRAY(m, ml->mounts, ml->n_mounts)
-                if (mount_entry_exec(m) || mount_entry_noexec(m) || FLAGS_SET(m->flags, MS_NOEXEC))
+                if ((m->flags & (MOUNT_NOEXEC|MOUNT_EXEC)) != 0 ||
+                    mount_kind_implies_noexec(m->kind) ||
+                    FLAGS_SET(m->mount_flags, MS_NOEXEC))
                         deny_list[k++] = m->path;
         deny_list[k] = NULL;
 
@@ -2755,8 +2745,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
         if (p->private_dev) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/dev",
-                                .mode = MOUNT_PRIVATE_DEV,
-                                .flags = DEV_MOUNT_OPTIONS,
+                                .kind = MOUNT_PRIVATE_DEV,
+                                .mount_flags = DEV_MOUNT_OPTIONS,
                         });
                 if (r < 0)
                         return r;
@@ -2862,7 +2852,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
         if (p->private_network) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/sys",
-                                .mode = MOUNT_PRIVATE_SYSFS,
+                                .kind = MOUNT_PRIVATE_SYSFS,
                         });
                 if (r < 0)
                         return r;
@@ -2871,8 +2861,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
         if (p->private_ipc) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/dev/mqueue",
-                                .mode = MOUNT_MQUEUEFS,
-                                .flags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RELATIME,
+                                .kind = MOUNT_MQUEUEFS,
+                                .mount_flags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RELATIME,
                         });
                 if (r < 0)
                         return r;
@@ -2895,18 +2885,18 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
 
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) credentials_dir,
-                                .mode = MOUNT_TMPFS,
-                                .read_only = true,
+                                .kind = MOUNT_TMPFS,
+                                .flags = MOUNT_RDONLY,
                                 .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST,
-                                .flags = MS_NODEV|MS_STRICTATIME|MS_NOSUID|MS_NOEXEC,
+                                .mount_flags = MS_NODEV|MS_STRICTATIME|MS_NOSUID|MS_NOEXEC,
                         });
                 if (r < 0)
                         return r;
 
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) p->creds_path,
-                                .mode = MOUNT_BIND,
-                                .read_only = true,
+                                .kind = MOUNT_BIND,
+                                .flags = MOUNT_RDONLY,
                                 .source = (char*) p->creds_path,
                         });
                 if (r < 0)
@@ -2919,8 +2909,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
 
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/run/credentials",
-                                .mode = MOUNT_INACCESSIBLE,
-                                .ignore = true,
+                                .kind = MOUNT_INACCESSIBLE,
+                                .flags = MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET,
                         });
                 if (r < 0)
                         return r;
@@ -2935,8 +2925,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
 
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/run/systemd/journal",
-                                .mode = MOUNT_BIND_RECURSIVE,
-                                .read_only = true,
+                                .kind = MOUNT_BIND_RECURSIVE,
+                                .flags = MOUNT_RDONLY,
                                 .source = q,
                         });
                 if (r < 0)
@@ -2953,8 +2943,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .source = (char*) p->propagate_dir,
                                 .path = (char*) p->incoming_dir,
-                                .mode = MOUNT_BIND,
-                                .read_only = true,
+                                .kind = MOUNT_BIND,
+                                .flags = MOUNT_RDONLY,
                         });
                 if (r < 0)
                         return r;
@@ -2964,8 +2954,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) p->notify_socket_path,
                                 .source = (char*) p->host_notify_socket,
-                                .mode = MOUNT_BIND,
-                                .read_only = true,
+                                .kind = MOUNT_BIND,
+                                .flags = MOUNT_RDONLY,
                         });
                 if (r < 0)
                         return r;
@@ -3670,7 +3660,7 @@ static int refresh_grandchild_proc(
 
         /* Handle each overlay mount path */
         FOREACH_ARRAY(m, ml->mounts, ml->n_mounts) {
-                if (m->mode != MOUNT_OVERLAY)
+                if (m->kind != MOUNT_OVERLAY)
                         continue;
 
                 /* Need an absolute path under the child namespace, rather than the root's */
@@ -3719,7 +3709,7 @@ static int handle_mount_from_grandchild(
         assert(n_fd_layers);
         assert(pipe_fd >= 0);
 
-        if (m->mode != MOUNT_OVERLAY)
+        if (m->kind != MOUNT_OVERLAY)
                 return 0;
 
         const char *mount_path = path_startswith(m->path, STAGING_ROOT_DIR) ?: m->path;
@@ -3812,7 +3802,7 @@ static int refresh_apply_and_prune(const NamespaceParameters *p, MountList *ml) 
          * not later (nor earlier, as we don't know if an image is a confext until this point). */
         MountEntry *f, *t;
         for (f = ml->mounts, t = ml->mounts; f < ml->mounts + ml->n_mounts; f++) {
-                if (IN_SET(f->mode, MOUNT_EXTENSION_DIRECTORY, MOUNT_EXTENSION_IMAGE)) {
+                if (IN_SET(f->kind, MOUNT_EXTENSION_DIRECTORY, MOUNT_EXTENSION_IMAGE)) {
                         f->filter_class = IMAGE_CONFEXT;
 
                         r = apply_one_mount("/", f, p);
@@ -3821,7 +3811,7 @@ static int refresh_apply_and_prune(const NamespaceParameters *p, MountList *ml) 
                         /* Nothing happened? Then it is not a confext, prune it from the lists */
                         if (r == MOUNT_SKIPPED) {
                                 for (MountEntry *m = f; m < ml->mounts + ml->n_mounts; m++) {
-                                        if (m->mode != MOUNT_OVERLAY)
+                                        if (m->kind != MOUNT_OVERLAY)
                                                 continue;
 
                                         _cleanup_strv_free_ char **pruned = NULL;
