@@ -8007,6 +8007,101 @@ class NetworkdRATests(unittest.TestCase, Utilities):
         print(output)
         self.assertEqual(len(re.findall(r'2002:da8:1:1::', output)), ndisc_redirect_max)
 
+    def setup_ndisc_redirect(self, lifetime):
+        if not os.path.exists(test_ndisc_send):
+            self.skipTest(f'{test_ndisc_send} does not exist.')
+
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-veth-peer-no-address.network',
+            '25-ipv6-prefix-veth-token-static.network',
+        )
+        start_networkd()
+        self.wait_online('veth-peer:degraded')
+        self.check_networkd_log('veth99: NDISC: Started IPv6 Router Solicitation client')
+
+        check_output(f'{test_ndisc_send} --interface veth-peer --type ra --lifetime {lifetime}')
+        self.wait_route('veth99', 'default .* proto ra', ipv='-6', timeout_sec=10)
+
+    def send_ndisc_redirect(self, with_nhid=True):
+        destination = '2002:da8:1:1:1a:2b:3c:4d'
+        check_output(
+            f'{test_ndisc_send} --interface veth-peer --type redirect '
+            f'--target-address fe80::1 --redirect-destination {destination}'
+        )
+        nhid = r'nhid [0-9]+ ' if with_nhid else ''
+        self.wait_route(
+            'veth99',
+            f'{destination} {nhid}via fe80::1 proto redirect',
+            ipv='-6',
+            timeout_sec=10,
+        )
+
+    def test_ndisc_redirect_expire(self):
+        # Advertise a short-lived default router, then install a redirect route that inherits its lifetime.
+        self.setup_ndisc_redirect('5s')
+        self.send_ndisc_redirect()
+
+        # Refresh the router with a much longer lifetime so the router itself stays valid while the
+        # previously learned redirect route expires.
+        since = datetime.datetime.now()
+        check_output(f'{test_ndisc_send} --interface veth-peer --type ra --lifetime 1hour')
+        self.wait_route(
+            'veth99', r'default .* proto ra .* expires [1-9][0-9]{3}sec', ipv='-6', timeout_sec=10
+        )
+
+        # The expired redirect route must be actively removed by networkd rather than lingering until
+        # kernel GC (which previously caused ndisc_expire_handler() to busy-loop on the past timer).
+        self.wait_route_dropped(
+            'veth99',
+            r'2002:da8:1:1:1a:2b:3c:4d .* proto redirect',
+            ipv='-6',
+            timeout_sec=10,
+        )
+        self.check_networkd_log(
+            'veth99: Removing NDisc route (configured): dst: 2002:da8:1:1:1a:2b:3c:4d/128,',
+            since=since,
+        )
+        output = check_output('ip -6 route show dev veth99')
+        print(output)
+        self.assertRegex(output, 'default .* proto ra')
+
+        # After expiry, the remembered redirect entry must also have been forgotten so a fresh Redirect
+        # from the default router for the same destination is accepted again.
+        self.send_ndisc_redirect()
+
+    def _test_ndisc_redirect_remove(self, manage_foreign_nexthops):
+        if not manage_foreign_nexthops:
+            copy_networkd_conf_dropin('networkd-manage-foreign-nexthops-no.conf')
+
+        self.setup_ndisc_redirect('1hour')
+        self.send_ndisc_redirect(with_nhid=manage_foreign_nexthops)
+
+        # The default router must be able to redirect the same destination again after external removal.
+        since = datetime.datetime.now()
+        check_output('ip -6 route del 2002:da8:1:1:1a:2b:3c:4d/128 dev veth99')
+        self.check_networkd_log('veth99: Forgetting removed NDisc route', since=since)
+        self.wait_route_dropped('veth99', 'proto redirect', ipv='-6', timeout_sec=10)
+        self.send_ndisc_redirect(with_nhid=manage_foreign_nexthops)
+
+    def test_ndisc_redirect_remove(self):
+        self._test_ndisc_redirect_remove(manage_foreign_nexthops=True)
+
+    def test_ndisc_redirect_remove_inline_gateway(self):
+        self._test_ndisc_redirect_remove(manage_foreign_nexthops=False)
+
+    def test_ndisc_redirect_remove_nexthop(self):
+        self.setup_ndisc_redirect('1hour')
+        self.send_ndisc_redirect()
+
+        # Removing the nexthop may silently remove its dependent route without an RTM_DELROUTE.
+        route = json.loads(check_output('ip -j -6 route show dev veth99 proto redirect'))[0]
+        since = datetime.datetime.now()
+        check_output(f'ip nexthop del id {route["nhid"]}')
+        self.check_networkd_log('veth99: Forgetting removed NDisc nexthop', since=since)
+        self.wait_route_dropped('veth99', 'proto redirect', ipv='-6', timeout_sec=10)
+        self.send_ndisc_redirect()
+
     def test_ipv6_token_prefixstable(self):
         copy_network_unit(
             '25-veth.netdev',
