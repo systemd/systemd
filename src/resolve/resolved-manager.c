@@ -673,7 +673,6 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         dns_search_domain_unlink_all(m->search_domains);
         m->dns_extra_stub_listeners = ordered_set_free(m->dns_extra_stub_listeners);
         manager_dns_stub_stop(m);
-        dnssd_registered_service_clear_on_reload(m->dnssd_registered_services);
         m->unicast_scope = dns_scope_free(m->unicast_scope);
         m->delegates = hashmap_free(m->delegates);
         dns_trust_anchor_flush(&m->trust_anchor);
@@ -695,7 +694,7 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
         else
                 log_info("Config file reloaded.");
 
-        (void) dnssd_load(m);
+        (void) dnssd_reload(m);
         (void) manager_load_delegates(m);
 
         /* The default scope configuration is influenced by the manager's configuration (modes, etc.), so
@@ -727,6 +726,43 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 return sd_event_exit(sd_event_source_get_event(s), r);
 
         (void) sd_notify(/* unset_environment= */ false, NOTIFY_READY_MESSAGE);
+        return 0;
+}
+
+static bool manager_needs_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* The goodbyes withdraw DNS-SD services only, never the host's address records, so without a
+         * registered service there is nothing to send. */
+        if (hashmap_isempty(m->dnssd_registered_services))
+                return false;
+
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                if (dns_scope_shutdown_goodbye_has_content(scope))
+                        return true;
+
+        return false;
+}
+
+static void manager_send_mdns_goodbyes(Manager *m) {
+        assert(m);
+
+        /* Send mDNS goodbye packets (RFC 6762 section 10.1, records with TTL=0) for our published DNS-SD
+         * services, so that peers drop them within a second instead of waiting out the TTL. */
+        log_debug("Sending mDNS goodbye announcements for the published DNS-SD services.");
+        FOREACH_MDNS_SCOPE(scope, m->dns_scopes)
+                (void) dns_scope_announce(scope, /* goodbye= */ true);
+}
+
+/* Runs while the event loop exits: timers no longer fire, but packets can still be sent. */
+int on_mdns_exit(sd_event_source *s, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+
+        /* Say goodbye on the way out. manager_free() is too late for that: link_free() finds the event
+         * loop finished, and dns_scope_announce() does nothing then. */
+        if (manager_needs_mdns_goodbyes(m))
+                manager_send_mdns_goodbyes(m);
+
         return 0;
 }
 
@@ -771,6 +807,10 @@ int manager_new(Manager **ret) {
                 return r;
 
         r = sd_event_set_signal_exit(m->event, true);
+        if (r < 0)
+                return r;
+
+        r = sd_event_add_exit(m->event, /* ret= */ NULL, on_mdns_exit, m);
         if (r < 0)
                 return r;
 
@@ -921,6 +961,7 @@ Manager* manager_free(Manager *m) {
         free(m->mdns_hostname);
 
         hashmap_free(m->dnssd_registered_services);
+        hashmap_free(m->dnssd_overridden_services);
 
         dns_trust_anchor_flush(&m->trust_anchor);
         manager_etc_hosts_flush(m);
@@ -2012,23 +2053,14 @@ void manager_cleanup_saved_user(Manager *m) {
 bool manager_next_dnssd_names(Manager *m) {
         DnssdRegisteredService *s;
         bool tried = false;
-        int r;
 
         assert(m);
 
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
-                _cleanup_free_ char * new_name = NULL;
-
                 if (!s->withdrawn)
                         continue;
 
-                r = manager_next_random_name(s->name_template, &new_name);
-                if (r < 0) {
-                        log_warning_errno(r, "Failed to get new name for service '%s': %m", s->id);
-                        continue;
-                }
-
-                free_and_replace(s->name_template, new_name);
+                dnssd_registered_service_next_name(s);
 
                 s->withdrawn = false;
 
