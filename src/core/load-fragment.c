@@ -3405,8 +3405,7 @@ int config_parse_syscall_filter(
                 void *data,
                 void *userdata) {
 
-        ExecContext *c = data;
-        _unused_ const Unit *u = ASSERT_PTR(userdata);
+        SyscallFilterContext *c = data;
         bool invert = false;
         int r;
 
@@ -3416,8 +3415,8 @@ int config_parse_syscall_filter(
 
         if (isempty(rvalue)) {
                 /* Empty assignment resets the list */
-                c->syscall_filter = hashmap_free(c->syscall_filter);
-                c->syscall_allow_list = false;
+                c->filter = hashmap_free(c->filter);
+                c->allow_list = false;
                 return 0;
         }
 
@@ -3426,21 +3425,21 @@ int config_parse_syscall_filter(
                 rvalue++;
         }
 
-        if (!c->syscall_filter) {
-                c->syscall_filter = hashmap_new(/* hash_ops= */ NULL);
-                if (!c->syscall_filter)
+        if (!c->filter) {
+                c->filter = hashmap_new(/* hash_ops= */ NULL);
+                if (!c->filter)
                         return log_oom();
 
                 if (invert)
                         /* Allow everything but the ones listed */
-                        c->syscall_allow_list = false;
+                        c->allow_list = false;
                 else {
                         /* Allow nothing but the ones listed */
-                        c->syscall_allow_list = true;
+                        c->allow_list = true;
 
                         /* Accept default syscalls if we are on an allow_list */
                         r = seccomp_parse_syscall_filter(
-                                        "@default", -1, c->syscall_filter,
+                                        "@default", -1, c->filter,
                                         SECCOMP_PARSE_PERMISSIVE|SECCOMP_PARSE_ALLOW_LIST,
                                         unit,
                                         /* filename= */ NULL, /* line= */ 0);
@@ -3477,10 +3476,10 @@ int config_parse_syscall_filter(
                 }
 
                 r = seccomp_parse_syscall_filter(
-                                name, num, c->syscall_filter,
+                                name, num, c->filter,
                                 SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
                                 (invert ? SECCOMP_PARSE_INVERT : 0)|
-                                (c->syscall_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                (c->allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                 unit, filename, line);
                 if (r < 0)
                         return r;
@@ -3499,8 +3498,7 @@ int config_parse_syscall_log(
                 void *data,
                 void *userdata) {
 
-        ExecContext *c = data;
-        _unused_ const Unit *u = ASSERT_PTR(userdata);
+        SyscallFilterContext *c = data;
         bool invert = false;
         const char *p;
         int r;
@@ -3511,8 +3509,8 @@ int config_parse_syscall_log(
 
         if (isempty(rvalue)) {
                 /* Empty assignment resets the list */
-                c->syscall_log = hashmap_free(c->syscall_log);
-                c->syscall_log_allow_list = false;
+                c->log = hashmap_free(c->log);
+                c->log_allow_list = false;
                 return 0;
         }
 
@@ -3521,17 +3519,17 @@ int config_parse_syscall_log(
                 rvalue++;
         }
 
-        if (!c->syscall_log) {
-                c->syscall_log = hashmap_new(/* hash_ops= */ NULL);
-                if (!c->syscall_log)
+        if (!c->log) {
+                c->log = hashmap_new(/* hash_ops= */ NULL);
+                if (!c->log)
                         return log_oom();
 
                 if (invert)
                         /* Log everything but the ones listed */
-                        c->syscall_log_allow_list = false;
+                        c->log_allow_list = false;
                 else
                         /* Log nothing but the ones listed */
-                        c->syscall_log_allow_list = true;
+                        c->log_allow_list = true;
         }
 
         p = rvalue;
@@ -3549,10 +3547,10 @@ int config_parse_syscall_log(
                         return 0;
 
                 r = seccomp_parse_syscall_filter(
-                                word, -1, c->syscall_log,
+                                word, -1, c->log,
                                 SECCOMP_PARSE_LOG|SECCOMP_PARSE_PERMISSIVE|
                                 (invert ? SECCOMP_PARSE_INVERT : 0)|
-                                (c->syscall_log_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
+                                (c->log_allow_list ? SECCOMP_PARSE_ALLOW_LIST : 0),
                                 unit, filename, line);
                 if (r < 0)
                         return r;
@@ -3619,16 +3617,21 @@ int config_parse_syscall_errno(
                 void *data,
                 void *userdata) {
 
-        ExecContext *c = data;
+        SyscallFilterContext *c = data;
         int e;
 
         assert(filename);
         assert(lvalue);
         assert(rvalue);
 
-        if (isempty(rvalue) || streq(rvalue, "kill")) {
-                /* Empty assignment resets to KILL */
-                c->syscall_errno = SECCOMP_ERROR_NUMBER_KILL;
+        if (isempty(rvalue)) {
+                /* Empty assignment resets to KILL, except global version resets to EPERM */
+                c->filter_errno = ltype? EPERM : SECCOMP_ERROR_NUMBER_KILL;
+                return 0;
+        }
+
+        if (streq(rvalue, "kill")) {
+                c->filter_errno = SECCOMP_ERROR_NUMBER_KILL;
                 return 0;
         }
 
@@ -3640,7 +3643,7 @@ int config_parse_syscall_errno(
                 return 0;
         }
 
-        c->syscall_errno = e;
+        c->filter_errno = e;
         return 0;
 }
 
