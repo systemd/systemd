@@ -39,6 +39,15 @@ systemd-run --wait --pipe \
         (! test -w /mnt)
     '
 
+# So does a tmpfs, rather than being dropped.
+systemd-run --wait --pipe \
+    -p TemporaryFileSystem=/var \
+    -p ReadOnlyPaths=/var \
+    bash -xec '
+        [[ "$(stat -fc %T /var)" == tmpfs ]]
+        (! test -w /var)
+    '
+
 # An inaccessible node wins over a bind mount on the same path.
 systemd-run --wait --pipe \
     -p BindPaths="$bind_source:/mnt" \

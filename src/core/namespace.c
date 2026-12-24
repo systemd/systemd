@@ -82,14 +82,14 @@ typedef enum MountMode {
         MOUNT_BIND_SYSFS,
         MOUNT_PROCFS,
         MOUNT_PRIVATE_CGROUP2FS,
+        MOUNT_TMPFS,
+        MOUNT_MQUEUEFS,
         MOUNT_READ_ONLY,
         MOUNT_READ_WRITE,
         MOUNT_NOEXEC,
         MOUNT_EXEC,
-        MOUNT_TMPFS,
         MOUNT_EXTENSION_DIRECTORY, /* Bind-mounted outside the root directory, and used by subsequent mounts */
         MOUNT_EXTENSION_IMAGE,     /* Mounted outside the root directory, and used by subsequent mounts */
-        MOUNT_MQUEUEFS,
         MOUNT_READ_WRITE_IMPLICIT, /* Should have the lowest priority. */
         MOUNT_BPFFS,               /* Special mount for bpffs, which is mounted with fsmount() and move_mount() */
         _MOUNT_MODE_MAX,
