@@ -525,6 +525,23 @@ int write_resume_config(dev_t devno, uint64_t offset, const char *device) {
         return 0;
 }
 
+int clear_resume_config_and_warn(void) {
+        int r;
+
+        /* Clear resume_offset first so we never leave /sys/power/resume_offset populated with
+         * /sys/power/resume unset (0:0), which read_resume_config() rejects with -ENOMEDIUM. */
+        r = write_string_file("/sys/power/resume_offset", "0", WRITE_STRING_FILE_DISABLE_BUFFER);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to clear /sys/power/resume_offset: %m");
+
+        r = write_string_file("/sys/power/resume", "0:0", WRITE_STRING_FILE_DISABLE_BUFFER);
+        if (r < 0)
+                return log_warning_errno(r, "Failed to clear /sys/power/resume: %m");
+
+        log_debug("Cleared /sys/power/resume_offset and /sys/power/resume.");
+        return 0;
+}
+
 int clear_efi_hibernate_location_and_warn(void) {
         int r;
 
