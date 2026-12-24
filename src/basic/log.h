@@ -34,6 +34,7 @@ assert_cc(LOG_NULL == -1);
 /* The callback function to be invoked when syntax warnings are seen
  * in the unit files. */
 typedef void (*log_syntax_callback_t)(const char *unit, int level, void *userdata);
+bool log_syntax_enabled(int level) _pure_;
 void set_log_syntax_callback(log_syntax_callback_t cb, void *userdata);
 
 static inline void clear_log_syntax_callback(dummy_t *dummy) {
@@ -376,7 +377,7 @@ int log_syntax_parse_error_internal(
 #define log_syntax(unit, level, config_file, config_line, error, ...)   \
         ({                                                              \
                 int _level = (level), _e = (error);                     \
-                (log_get_max_level() >= LOG_PRI(_level))                \
+                log_syntax_enabled(_level)                              \
                         ? log_syntax_internal(unit, _level, config_file, config_line, _e, PROJECT_FILE, __LINE__, __func__, __VA_ARGS__) \
                         : -ERRNO_VALUE(_e);                             \
         })
@@ -384,7 +385,7 @@ int log_syntax_parse_error_internal(
 #define log_syntax_invalid_utf8(unit, level, config_file, config_line, rvalue) \
         ({                                                              \
                 int _level = (level);                                   \
-                (log_get_max_level() >= LOG_PRI(_level))                \
+                log_syntax_enabled(_level)                              \
                         ? log_syntax_invalid_utf8_internal(unit, _level, config_file, config_line, PROJECT_FILE, __LINE__, __func__, rvalue) \
                         : -EINVAL;                                      \
         })
