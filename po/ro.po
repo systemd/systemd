@@ -11,9 +11,8 @@ msgid ""
 msgstr ""
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-12-09 22:23+0000\n"
-"PO-Revision-Date: 2026-08-02 00:17+0000\n"
-"Last-Translator: Weblate Translation Memory <noreply-mt-weblate-translation-"
-"memory@weblate.org>\n"
+"PO-Revision-Date: 2026-12-24 15:45+0000\n"
+"Last-Translator: Petru Rebeja <petru@rebeja.eu>\n"
 "Language-Team: Romanian <https://translate.fedoraproject.org/projects/"
 "systemd/main/ro/>\n"
 "Language: ro\n"
@@ -22,7 +21,7 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=3; plural=n==1 ? 0 : (n==0 || (n%100 > 0 && n%100 < "
 "20)) ? 1 : 2;\n"
-"X-Generator: Weblate 2026.7.1\n"
+"X-Generator: Weblate 2026.12.2\n"
 
 #: src/core/org.freedesktop.systemd1.policy.in:22
 msgid "Send passphrase back to system"
@@ -482,13 +481,15 @@ msgstr ""
 
 #: src/import/org.freedesktop.import1.policy:52
 msgid "Download a disk image to a custom directory"
-msgstr ""
+msgstr "Descărcați o imagine disk într-un director particular"
 
 #: src/import/org.freedesktop.import1.policy:53
 msgid ""
 "Authentication is required to download a disk image to the directory $"
 "(image_root)."
 msgstr ""
+"Descărcarea unei imagini de disk în directorul $(image_root) necesită "
+"autentificare."
 
 #: src/import/org.freedesktop.import1.policy:62
 msgid "Cancel transfer of a disk image"
