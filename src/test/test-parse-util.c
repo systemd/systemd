@@ -237,6 +237,8 @@ TEST(parse_size_si) {
         ASSERT_ERROR(parse_size("12.5e3", 1000, &bytes), EINVAL);
 
         ASSERT_ERROR(parse_size("1000E", 1000, &bytes), ERANGE);
+        ASSERT_ERROR(parse_size("18446744073709551615.5", 1000, &bytes), ERANGE);
+        ASSERT_ERROR(parse_size("18446744073709551615.5K", 1024, &bytes), ERANGE);
         ASSERT_ERROR(parse_size("-1", 1000, &bytes), ERANGE);
         ASSERT_ERROR(parse_size("-1000E", 1000, &bytes), ERANGE);
 
