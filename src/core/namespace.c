@@ -181,7 +181,7 @@ static const MountEntry protect_kernel_tunables_proc_table[] = {
 
 static const MountEntry protect_kernel_tunables_sys_table[] = {
         { (char*) "/sys",                MOUNT_ADJUST,       MOUNT_RDONLY                                          },
-        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_WRONLY                                          }, /* read-only comes from ProtectControlGroups= */
+        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              }, /* read-only comes from ProtectControlGroups= */
         { (char*) "/sys/fs/selinux",     MOUNT_ADJUST,       MOUNT_WRONLY|MOUNT_IGNORE_MISSING_TARGET              },
         { (char*) "/sys/kernel/debug",   MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
         { (char*) "/sys/kernel/tracing", MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
@@ -235,7 +235,7 @@ static const MountEntry protect_home_yes_table[] = {
 
 /* ProtectControlGroups=yes */
 static const MountEntry protect_control_groups_yes_table[] = {
-        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_RDONLY                                          },
+        { (char*) "/sys/fs/cgroup",      MOUNT_ADJUST,       MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET              },
 };
 
 /* ProtectControlGroups=private. Note mount_private_apivfs() always use MS_NOSUID|MS_NOEXEC|MS_NODEV so
@@ -281,8 +281,8 @@ static const MountEntry protect_system_strict_table[] = {
 
 /* ProtectHostname=yes */
 static const MountEntry protect_hostname_yes_table[] = {
-        { (char*) "/proc/sys/kernel/hostname",   MOUNT_ADJUST, MOUNT_RDONLY },
-        { (char*) "/proc/sys/kernel/domainname", MOUNT_ADJUST, MOUNT_RDONLY },
+        { (char*) "/proc/sys/kernel/hostname",   MOUNT_ADJUST, MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET },
+        { (char*) "/proc/sys/kernel/domainname", MOUNT_ADJUST, MOUNT_RDONLY|MOUNT_IGNORE_MISSING_TARGET },
 };
 
 static const char * const mount_kind_table[_MOUNT_KIND_MAX] = {

@@ -64,6 +64,19 @@ systemd-run --wait --pipe \
         test -f /var/marker
     '
 
+# The entries implied by the sandboxing options for the paths below /sys/ and
+# /proc/ are skipped if the paths are hidden by another mount.
+systemd-run --wait --pipe \
+    -p ProtectKernelTunables=yes \
+    -p ProtectControlGroups=yes \
+    -p ProtectHostname=yes \
+    -p BindPaths="$bind_source:/sys" \
+    -p BindPaths="$bind_source:/proc" \
+    bash -xec '
+        test -f /sys/marker
+        test -f /proc/marker
+    '
+
 # In coverage builds ProtectSystem= and ProtectHome= are disabled via a drop-in
 # that overrides the transient settings, hence the test cases that rely on them
 # are skipped there.

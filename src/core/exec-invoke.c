@@ -4103,11 +4103,10 @@ static int access_mounts_add(
                 const char *root_directory, /* the root directory in use, to translate plain paths into, may be NULL */
                 const char *e,
                 AccessMountMode mode,
+                bool ignore,        /* ignore the path if it does not exist */
                 bool root_relative, /* the path is relative to the root directory already */
                 AccessMount **access_mounts,
                 size_t *n_access_mounts) {
-
-        bool ignore = false;
 
         assert(e);
         assert(access_mounts);
@@ -4173,7 +4172,9 @@ static int access_mounts_add_many(
         assert(n_access_mounts);
 
         STRV_FOREACH(i, paths) {
-                r = access_mounts_add(root_directory, *i, mode, /* root_relative = */ false,
+                r = access_mounts_add(root_directory, *i, mode,
+                                      /* ignore = */ false,
+                                      /* root_relative = */ false,
                                       access_mounts, n_access_mounts);
                 if (r < 0)
                         return r;
@@ -4228,7 +4229,9 @@ static int compile_access_mounts(
                         if (!pressure_path[t] || streq(pressure_path[t], "/dev/null"))
                                 continue;
 
+                        /* Ignore the path if it does not exist, e.g. when /sys/ is hidden by another mount. */
                         r = access_mounts_add(root_directory, pressure_path[t], ACCESS_MOUNT_READ_WRITE,
+                                              /* ignore = */ true,
                                               /* root_relative = */ true,
                                               &access_mounts, &n_access_mounts);
                         if (r < 0)
