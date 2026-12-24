@@ -827,6 +827,27 @@ TEST(dnssd_unregister_goodbye_type_enumeration_ptr) {
         env.manager.links = hashmap_free(env.manager.links);
 }
 
+/* A conflict marks all services under the name for renaming, not only the first one. */
+TEST(dnssd_signal_conflict) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+
+        env.manager.llmnr_hostname = (char*) "myhost";
+        env.manager.mdns_hostname = (char*) "myhost.local";
+
+        _cleanup_(dnssd_registered_service_freep) DnssdRegisteredService
+                *a = dnssd_service_new(&env, "a"),
+                *b = dnssd_service_new(&env, "b"),
+                *c = dnssd_service_new(&env, "c");
+        ASSERT_OK(free_and_strdup(&b->name_template, "a"));
+        ASSERT_OK(dnssd_update_rrs(b));
+
+        ASSERT_OK(dnssd_signal_conflict(&env.manager, dns_resource_key_name(a->srv_rr->key)));
+        ASSERT_TRUE(a->withdrawn);
+        ASSERT_TRUE(b->withdrawn);
+        ASSERT_FALSE(c->withdrawn);
+}
+
 /* The shutdown goodbye does not wait for a probe still under way, e.g. of a service registered a moment ago:
  * it carries only records that passed probing, and holding it back would leave them in peer caches for their
  * full TTL. Nor does it add the type enumeration PTRs that an announcement adds, which carry a positive

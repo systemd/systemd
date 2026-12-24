@@ -11,6 +11,7 @@
 #include "dns-domain.h"
 #include "dns-rr.h"
 #include "env-util.h"
+#include "errno-util.h"
 #include "extract-word.h"
 #include "hashmap.h"
 #include "hexdecoct.h"
@@ -955,9 +956,11 @@ int dnssd_txt_data_add_item(DnssdTxtData *txt_data, const char *key, const void 
 
 int dnssd_signal_conflict(Manager *manager, const char *name) {
         DnssdRegisteredService *s;
-        int r;
+        int r, ret = 0;
 
         assert(manager);
+
+        /* Mark all services under the name, as they all lost it. */
 
         HASHMAP_FOREACH(s, manager->dnssd_registered_services) {
                 /* Already awaiting a new name, or without records after a failed render. */
@@ -972,12 +975,10 @@ int dnssd_signal_conflict(Manager *manager, const char *name) {
 
                 r = bus_dnssd_send_conflicted(s);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to send Conflicted signal for DNS-SD service '%s': %m", s->id);
-
-                break;
+                        RET_GATHER(ret, log_error_errno(r, "Failed to send Conflicted signal for DNS-SD service '%s': %m", s->id));
         }
 
-        return 0;
+        return ret;
 }
 
 int config_parse_dnssd_name(
