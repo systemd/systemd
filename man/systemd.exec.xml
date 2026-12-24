@@ -168,7 +168,9 @@
         <para>The host's
         <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry>
         file will be made available for the service as a private copy at
-        <filename>/run/host/os-release</filename>.</para>
+        <filename>/run/host/os-release</filename>, unless something other than a private
+        <literal>tmpfs</literal> is mounted on <filename>/run/</filename> or
+        <filename>/run/host/</filename>, e.g. with <varname>BindPaths=/run</varname>.</para>
 
         <example>
           <title>Mounting logging sockets into root environment</title>
@@ -209,7 +211,9 @@
         <para>The host's
         <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry>
         file will be made available for the service as a private copy at
-        <filename>/run/host/os-release</filename>.</para>
+        <filename>/run/host/os-release</filename>, unless something other than a private
+        <literal>tmpfs</literal> is mounted on <filename>/run/</filename> or
+        <filename>/run/host/</filename>, e.g. with <varname>BindPaths=/run</varname>.</para>
 
         <xi:include href="root-settings.xml" xpointer="precedence"/>
 

@@ -2337,12 +2337,39 @@ static void mount_entry_path_debug_string(MountEntry *m, char **ret_path) {
         return;
 }
 
-static int setup_host_os_release(const NamespaceParameters *p) {
+static const MountEntry* mount_list_find_applied(const MountList *ml, const char *path) {
+        assert(ml);
+        assert(path);
+
+        /* Returns the entry that was applied on the specified path, if any. */
+
+        FOREACH_ARRAY(m, ml->mounts, ml->n_mounts)
+                if (IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING) && path_equal(m->path, path))
+                        return m;
+
+        return NULL;
+}
+
+static int setup_host_os_release(const MountList *ml, const NamespaceParameters *p) {
         int r;
 
+        assert(ml);
         assert(p);
 
         if (p->host_os_release_fd < 0)
+                return 0;
+
+        /* This is only done when a root directory is used with MountAPIVFS= effectively enabled, hence
+         * /run/ should be a fresh tmpfs. If another mount is configured for it, that may refer to the host,
+         * e.g. a bind mount or the inaccessible node, hence refuse to write below it. */
+        const MountEntry *run = mount_list_find_applied(ml, STAGING_ROOT_DIR "/run");
+        if (!run || run->kind != MOUNT_TMPFS)
+                return 0;
+
+        /* /run/host/ does not exist by default, so there must simply be no mount taking it over either;
+         * attribute-only entries are fine. */
+        const MountEntry *run_host = mount_list_find_applied(ml, STAGING_ROOT_DIR "/run/host");
+        if (run_host && !IN_SET(run_host->kind, MOUNT_TMPFS, MOUNT_ADJUST))
                 return 0;
 
         _cleanup_close_ int dir_fd = -EBADF;
@@ -2484,7 +2511,7 @@ static int apply_mounts(
         if (r < 0)
                 return log_debug_errno(r, "Failed to set up symlinks inside mount namespace: %m");
 
-        r = setup_host_os_release(p);
+        r = setup_host_os_release(ml, p);
         if (r < 0)
                 log_debug_errno(r, "Failed to set up the host's os-release, ignoring: %m");
 
