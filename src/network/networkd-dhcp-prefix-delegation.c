@@ -67,6 +67,11 @@ static void link_remove_dhcp_pd_subnet_prefix(Link *link, const struct in6_addr 
         assert(link->manager);
         assert(prefix);
 
+        /* When DHCPPrefixDelegation= is turned off, do not give the prefix to another link. Kernels older
+         * than 6.19 keep the route to this link, and an NFT set entry for the prefix may remain. */
+        if (!link_dhcp_pd_is_enabled(link))
+                return;
+
         if (hashmap_get(link->manager->links_by_dhcp_pd_subnet_prefix, prefix) != link)
                 return;
 
@@ -155,6 +160,18 @@ static int dhcp_pd_get_assigned_subnet_prefix(Link *link, const struct in6_addr 
                 }
         }
 
+        /* Also check the prefix that is still reserved for this link, e.g. since before
+         * DHCPPrefixDelegation= was turned off. */
+        struct in6_addr *reserved;
+        Link *l;
+
+        HASHMAP_FOREACH_KEY(l, reserved, link->manager->links_by_dhcp_pd_subnet_prefix)
+                if (l == link && in6_addr_prefix_covers(pd_prefix, pd_prefix_len, reserved) > 0) {
+                        if (ret)
+                                *ret = *reserved;
+                        return 0;
+                }
+
         return -ENOENT;
 }
 
@@ -175,8 +192,9 @@ static void dhcp_pd_route_modify_nft_set(Route *route, Link *link, bool add) {
         if (route->source != NETWORK_CONFIG_SOURCE_DHCP_PD)
                 return;
 
-        /* When Assign=yes, address_modify_nft_set() manages the NFT set, not this function. */
-        if (link->network->dhcp_pd_assign)
+        /* When Assign=yes, address_modify_nft_set() manages the NFT set, not this function. Do not check it
+         * when removing, as the route may have been configured with the previous Assign= setting. */
+        if (add && link->network->dhcp_pd_assign)
                 return;
 
         NFTSetContext *nft_set_context = &link->network->dhcp_pd_nft_set_context;
@@ -271,7 +289,7 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
         assert(link);
         assert(link->manager);
 
-        if (!link_dhcp_pd_is_enabled(link))
+        if (!link->network)
                 return 0;
 
         if (!only_marked)
@@ -279,7 +297,9 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
 
         deprecate = stale && link->network->dhcp_pd_announce;
 
-        if (!link->network->dhcp_pd_assign) {
+        /* When dropping everything, do not rely on the current DHCPPrefixDelegation= and Assign= settings,
+         * as the existing addresses and routes may have been configured with different ones. */
+        if (!only_marked || !link->network->dhcp_pd_assign) {
                 Route *route;
 
                 SET_FOREACH(route, link->manager->routes) {
@@ -293,14 +313,18 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
                         if (dhcp_pd_withdraw_prefix(link, &route->dst.in6, route->lifetime_usec, deprecate))
                                 deprecated = true;
 
-                        link_remove_dhcp_pd_subnet_prefix(link, &route->dst.in6);
+                        /* When Assign= is changed, keep the prefix for this link, as it is used again. */
+                        if (!link->network->dhcp_pd_assign)
+                                link_remove_dhcp_pd_subnet_prefix(link, &route->dst.in6);
 
                         /* Remove NFTSet entries before removing the route */
                         dhcp_pd_route_modify_nft_set(route, link, /* add= */ false);
 
                         RET_GATHER(ret, route_remove_and_cancel(route, link->manager));
                 }
-        } else {
+        }
+
+        if (!only_marked || link->network->dhcp_pd_assign) {
                 Address *address;
 
                 SET_FOREACH(address, link->addresses) {
@@ -319,7 +343,8 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
                                                             address->lifetime_valid_usec, deprecate))
                                         deprecated = true;
 
-                                link_remove_dhcp_pd_subnet_prefix(link, &prefix);
+                                if (link->network->dhcp_pd_assign)
+                                        link_remove_dhcp_pd_subnet_prefix(link, &prefix);
                         }
 
                         RET_GATHER(ret, address_remove_and_cancel(address, link));
@@ -345,12 +370,10 @@ int dhcp_pd_remove(Link *link, bool only_marked) {
 
         assert(link);
 
-        if (!link_dhcp_pd_is_enabled(link))
-                return 0;
-
         /* Marked prefixes were not assigned again from the current lease, so they are stale. */
         return dhcp_pd_remove_full(link, only_marked,
-                                   only_marked && dhcp_pd_find_uplink(link, &uplink) >= 0 && uplink != link);
+                                   only_marked && link_dhcp_pd_is_enabled(link) &&
+                                   dhcp_pd_find_uplink(link, &uplink) >= 0 && uplink != link);
 }
 
 static int dhcp_pd_check_ready(Link *link);
@@ -629,7 +652,7 @@ static int dhcp_pd_get_preferred_subnet_prefix(
                 uint8_t pd_prefix_len,
                 struct in6_addr *ret) {
 
-        struct in6_addr prefix;
+        struct in6_addr prefix, assigned;
         Link *assigned_link;
         int r;
 
@@ -647,6 +670,10 @@ static int dhcp_pd_get_preferred_subnet_prefix(
                         return log_link_warning_errno(link, r,
                                                       "subnet id %" PRIi64 " is out of range. Only have %" PRIu64 " subnets.",
                                                       link->network->dhcp_pd_subnet_id, UINT64_C(1) << (64 - pd_prefix_len));
+
+                /* The previously assigned prefix does not need to be reserved anymore. */
+                if (dhcp_pd_get_assigned_subnet_prefix(link, pd_prefix, pd_prefix_len, &assigned) >= 0)
+                        link_remove_dhcp_pd_subnet_prefix(link, &assigned);
 
                 *ret = prefix;
                 return 0;
