@@ -1182,10 +1182,9 @@ static int measured_crypt_activate_by_passphrase(
         r = sym_crypt_get_volume_key_size(cd);
         if (r < 0)
                 return r;
-        if (r == 0) {
-                log_debug("Not measuring volume key, none defined.");
-                goto shortcut;
-        }
+        if (r == 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "Volume key is required for verification or measurement, but none is defined, refusing.");
 
         vk = malloc(vks = r);
         if (!vk)
