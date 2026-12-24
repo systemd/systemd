@@ -11188,6 +11188,61 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
         # The old prefix is still announced with zero lifetimes.
         self.wait_address('veth97-peer', f'{old_address} deprecated dynamic', ipv='-6')
 
+    @unittest.skipUnless(shutil.which('kea-dhcp6'), reason='kea-dhcp6 is not available')
+    def test_dhcp6pd_drop_config(self):
+        # For issue #45422.
+        def update_network_unit(unit, section, setting):
+            with open(os.path.join(network_unit_dir, unit), mode='a', encoding='utf-8') as f:
+                f.write(f'\n[{section}]\n{setting}\n')
+
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp6pd-server.network',
+            '25-dhcp6pd-upstream.network',
+            '11-dummy.netdev',
+            '25-dhcp-pd-downstream-test1.network',
+            '13-dummy.netdev',
+            '25-dhcp-pd-downstream-dummy99.network',
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:routable')
+        start_kea_dhcp6(conf_file='kea-dhcp6-pd.conf')
+        self.wait_online('veth99:routable', 'test1:routable', 'dummy99:degraded')
+
+        address = 'inet6 3ffe:501:ffff:[2-9a-f]00:1a:2b:3c:4d/64'
+        dhcp_route = '3ffe:501:ffff:[2-9a-f][0-9a-f]*::/64 proto dhcp'
+        kernel_route = '3ffe:501:ffff:[2-9a-f]00::/64 proto kernel'
+
+        # test1: Assign=yes, dummy99: Assign=no
+        self.wait_address('test1', address, ipv='-6')
+        self.wait_route('dummy99', dhcp_route, ipv='-6')
+
+        print('### Assign=yes -> no')
+        update_network_unit('25-dhcp-pd-downstream-test1.network', 'DHCPPrefixDelegation', 'Assign=no')
+        networkctl_reload()
+        self.wait_address_dropped('test1', address, ipv='-6')
+        self.wait_route('test1', dhcp_route, ipv='-6')
+
+        print('### Assign=no -> yes')
+        update_network_unit('25-dhcp-pd-downstream-test1.network', 'DHCPPrefixDelegation', 'Assign=yes')
+        networkctl_reload()
+        self.wait_address('test1', address, ipv='-6')
+        self.wait_route('test1', kernel_route, ipv='-6')
+        self.wait_route_dropped('test1', dhcp_route, ipv='-6')
+
+        print('### DHCPPrefixDelegation=yes -> no, with reload')
+        update_network_unit('25-dhcp-pd-downstream-test1.network', 'Network', 'DHCPPrefixDelegation=no')
+        networkctl_reload()
+        self.wait_address_dropped('test1', address, ipv='-6')
+        # The other downstream interface is not affected.
+        self.wait_route('dummy99', dhcp_route, ipv='-6')
+
+        print('### DHCPPrefixDelegation=yes -> no, with restart')
+        update_network_unit('25-dhcp-pd-downstream-dummy99.network', 'Network', 'DHCPPrefixDelegation=no')
+        restart_networkd()
+        self.wait_route_dropped('dummy99', dhcp_route, ipv='-6')
+
     def verify_dhcp4_6rd(self, tunnel_name, address_prefix, address_prefix_re, border_router):
         print('### ip -4 address show dev veth-peer scope global')
         output = check_output('ip -4 address show dev veth-peer scope global')
