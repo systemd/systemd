@@ -106,6 +106,42 @@
       <ulink url="https://github.com/fwupd/fwupd/tree/main/plugins/uefi-capsule#3rd-party-bootloader">fwupd
       bootloader protocol</ulink>. Only capsules on the disk containing the boot manager are processed,
       update variables and capsules on other disks are left untouched.</para></listitem>
+
+      <listitem><para>Boot entries that have the same <varname>sort-key</varname> and the same
+      <varname>machine-id</varname> are grouped if the group has three or more distinct entries. Entries
+      without a <varname>sort-key</varname> are never grouped. Entries without a
+      <varname>machine-id</varname> are only grouped with other entries without one, and never with
+      entries that have one — even when the <varname>sort-key</varname> is the same. All profiles of
+      the same UKI count as a single entry towards the threshold, but each profile is still listed in
+      the submenu of its group.</para>
+
+      <para>The menu shows a single representative entry for each group, followed by a
+      <literal>More (<replaceable>title</replaceable>) &gt;</literal> row that opens a submenu listing all
+      entries of the group. The title in the row is that of the representative entry, as displayed in the
+      menu. The representative is the first of the following that belongs to the group:</para>
+
+      <orderedlist>
+        <listitem><para>The entry marked as default or preferred via the EFI variables (for example with
+        <keycap>d</keycap> or <keycap>D</keycap>), but only if that entry is also the one selected to boot
+        by default for this boot. A system failure entry or a one-shot entry takes precedence over both
+        variables, the <literal>preferred=</literal> setting in <filename>loader.conf</filename> takes
+        precedence over <varname>LoaderEntryDefault</varname>, and
+        <varname>LoaderEntryPreferred</varname> does not apply to entries without boot counting tries
+        left, whereas <varname>LoaderEntryDefault</varname> applies even to such entries.</para></listitem>
+
+        <listitem><para>The entry selected to boot by default for this boot, as determined by the
+        configuration. This may be an entry set via <varname>LoaderEntryOneShot</varname>.</para></listitem>
+
+        <listitem><para>The newest entry.</para></listitem>
+      </orderedlist>
+
+      <para>Marking an entry with <keycap>d</keycap> or <keycap>D</keycap> while the menu is displayed
+      takes effect immediately: the marked entry becomes the representative of its group, even when a
+      different entry was selected to boot by default.</para>
+
+      <para>Entries without boot counting tries left remain part of their group.</para>
+
+      <xi:include href="version-info.xml" xpointer="v263"/></listitem>
     </itemizedlist>
 
     <para><citerefentry><refentrytitle>bootctl</refentrytitle><manvolnum>1</manvolnum></citerefentry>
@@ -148,16 +184,27 @@
       <varlistentry>
         <term><keycap>↵</keycap> (Enter)</term>
         <term><keycap>→</keycap> (Right)</term>
-        <listitem><para>Boot selected entry</para>
+        <listitem><para>Boot the selected entry, or enter the selected submenu</para>
 
         <xi:include href="version-info.xml" xpointer="v239"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><keycap>←</keycap> (Left)</term>
+        <term><keycap>Del</keycap></term>
+        <term><keycap>Esc</keycap></term>
+        <listitem><para>Go back to the entry list from a submenu. In the entry list itself, <keycap>←</keycap>
+        (Left) does nothing.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
       </varlistentry>
 
       <varlistentry>
         <term><keycap>d</keycap></term>
         <listitem><para>Make selected entry the preferred boot entry</para>
 
-        <para>An EFI variable is set to allow this setting to persist.</para>
+        <para>An EFI variable is set to allow this setting to persist. This does not apply to the row
+        that opens a submenu; enter the submenu and mark an entry there.</para>
 
         <xi:include href="version-info.xml" xpointer="v260"/></listitem>
       </varlistentry>
@@ -166,7 +213,8 @@
         <term><keycap>D</keycap></term>
         <listitem><para>Make selected entry the default boot entry</para>
 
-        <para>An EFI variable is set to allow this setting to persist.</para>
+        <para>An EFI variable is set to allow this setting to persist. This does not apply to the row
+        that opens a submenu; enter the submenu and mark an entry there.</para>
 
         <xi:include href="version-info.xml" xpointer="v260"/></listitem>
       </varlistentry>
@@ -238,7 +286,9 @@
 
         <para>For compatibility with the keybindings of several firmware implementations this operation
         may also be reached with <keycap>F2</keycap>, <keycap>F10</keycap>, <keycap>Del</keycap> and
-        <keycap>Esc</keycap>.</para>
+        <keycap>Esc</keycap>. Note that <keycap>Del</keycap> and <keycap>Esc</keycap> only do this in the
+        entry list: while a submenu is open they leave the submenu instead, like <keycap>←</keycap> (Left)
+        does.</para>
 
         <xi:include href="version-info.xml" xpointer="v250"/></listitem>
       </varlistentry>
@@ -300,7 +350,10 @@
         <term><keycap>7</keycap></term>
         <term><keycap>8</keycap></term>
         <term><keycap>9</keycap></term>
-        <listitem><para>Boot entry number 1 … 9</para>
+        <listitem><para>In the boot menu, select row number 1 … 9 of the list currently shown (the entry list
+        or an open submenu), counting a <literal>More (<replaceable>title</replaceable>) &gt;</literal> row as
+        a row. Before the menu is shown (while it is hidden), the digit instead immediately boots the n-th
+        boot entry overall, ignoring any submenu grouping.</para>
 
         <xi:include href="version-info.xml" xpointer="v239"/></listitem>
       </varlistentry>
