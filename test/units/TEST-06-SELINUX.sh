@@ -60,6 +60,20 @@ CONTEXT="$(stat -c %C /proc/sys/kernel/core_pattern)"
 (! systemd-run --wait --pipe -p ConditionSecurity='selinux' false)
 systemd-run --wait --pipe -p ConditionSecurity='!selinux' false
 
+# In system scope the private /tmp/ carries the same label as the one of the host
+[[ "$(systemd-run --wait --pipe -p PrivateTmp=yes stat --printf %C /tmp)" == "$(stat --printf %C /tmp)" ]]
+
+# In user scope we don't set labels, hence the private /tmp/ carries the label the policy assigns to anything
+# the user creates in /tmp/, and the other mounts don't carry the label of the directory they replace
+loginctl enable-linger testuser
+USER_RUN=(systemd-run --user --machine=testuser@.host --wait --pipe)
+USER_TMP="$("${USER_RUN[@]}" mktemp --directory /tmp/test-06-selinux.XXXXXX)"
+[[ "$("${USER_RUN[@]}" -p PrivateTmp=yes stat --printf %C /tmp)" == "$(stat --printf %C "$USER_TMP")" ]]
+[[ "$("${USER_RUN[@]}" -p PrivateDevices=yes stat --printf %C /dev)" != "$(stat --printf %C /dev)" ]]
+[[ "$("${USER_RUN[@]}" -p TemporaryFileSystem=/var/lib stat --printf %C /var/lib)" != "$(stat --printf %C /var/lib)" ]]
+rmdir "$USER_TMP"
+loginctl disable-linger testuser
+
 # Pass a unique --machine= name on each invocation to avoid "already loaded" flakiness
 NSPAWN_ARGS=(systemd-nspawn -q --volatile=yes --directory=/ --bind-ro=/etc --inaccessible=/etc/machine-id)
 [[ "$("${NSPAWN_ARGS[@]}" --machine="nspawn-test-0" cat /proc/self/attr/current | tr -d '\0')" != "$CONTEXT" ]]

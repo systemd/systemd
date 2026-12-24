@@ -1038,7 +1038,7 @@ static int mount_in_namespace_legacy(
 
         /* Second, we mount the source file or directory to a directory inside of our MS_SLAVE playground. */
         mount_tmp = strjoina(mount_slave, "/mount");
-        r = make_mount_point_inode_from_mode(AT_FDCWD, mount_tmp, (flags & MOUNT_IN_NAMESPACE_IS_IMAGE) ? S_IFDIR : chased_src_st->st_mode, 0700);
+        r = make_mount_point_inode_from_mode(AT_FDCWD, mount_tmp, (flags & MOUNT_IN_NAMESPACE_IS_IMAGE) ? S_IFDIR : chased_src_st->st_mode, 0700, /* label= */ true);
         if (r < 0) {
                 log_debug_errno(r, "Failed to create temporary mount point %s: %m", mount_tmp);
                 goto finish;
@@ -1137,7 +1137,7 @@ static int mount_in_namespace_legacy(
                 if (r < 0)
                         log_debug_errno(r, "Failed to pin parent directory of mount '%s', ignoring: %m", dest);
                 else if (flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY) {
-                        r = make_mount_point_inode_from_mode(dest_fd, dest_fn, (flags & MOUNT_IN_NAMESPACE_IS_IMAGE) ? S_IFDIR : chased_src_st->st_mode, 0700);
+                        r = make_mount_point_inode_from_mode(dest_fd, dest_fn, (flags & MOUNT_IN_NAMESPACE_IS_IMAGE) ? S_IFDIR : chased_src_st->st_mode, 0700, /* label= */ true);
                         if (r < 0)
                                 log_debug_errno(r, "Failed to make mount point inode of mount '%s', ignoring: %m", dest);
                 }
@@ -1328,7 +1328,7 @@ static int mount_in_namespace(
                         report_errno_and_exit(errno_pipe_fd[1], r);
 
                 if (flags & MOUNT_IN_NAMESPACE_MAKE_FILE_OR_DIRECTORY)
-                        (void) make_mount_point_inode_from_mode(dest_fd, dest_fn, img ? S_IFDIR : st.st_mode, 0700);
+                        (void) make_mount_point_inode_from_mode(dest_fd, dest_fn, img ? S_IFDIR : st.st_mode, 0700, /* label= */ true);
 
                 if (img) {
                         DissectImageFlags f =
@@ -1971,17 +1971,20 @@ int bind_mount_submounts(
         return ret;
 }
 
-int make_mount_point_inode_from_mode(int dir_fd, const char *dest, mode_t source_mode, mode_t target_mode) {
+int make_mount_point_inode_from_mode(int dir_fd, const char *dest, mode_t source_mode, mode_t target_mode, bool label) {
         assert(dir_fd >= 0 || dir_fd == AT_FDCWD);
         assert(dest);
 
-        if (S_ISDIR(source_mode))
+        if (S_ISDIR(source_mode)) {
+                if (!label)
+                        return RET_NERRNO(mkdirat(dir_fd, dest, target_mode & 07777));
+
                 return mkdirat_label(dir_fd, dest, target_mode & 07777, /* label_dir_fd= */ -EBADF, /* label_path= */ NULL, /* label_context= */ NULL);
-        else
+        } else
                 return RET_NERRNO(mknodat(dir_fd, dest, S_IFREG|(target_mode & 07666), 0)); /* Mask off X bit */
 }
 
-int make_mount_point_inode_from_path(const char *source, const char *dest, mode_t access_mode) {
+int make_mount_point_inode_from_path(const char *source, const char *dest, mode_t access_mode, bool label) {
         struct stat st;
 
         assert(source);
@@ -1990,7 +1993,7 @@ int make_mount_point_inode_from_path(const char *source, const char *dest, mode_
         if (stat(source, &st) < 0)
                 return -errno;
 
-        return make_mount_point_inode_from_mode(AT_FDCWD, dest, st.st_mode, access_mode);
+        return make_mount_point_inode_from_mode(AT_FDCWD, dest, st.st_mode, access_mode, label);
 }
 
 unsigned long credentials_fs_mount_flags(bool ro) {
