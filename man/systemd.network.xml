@@ -2111,13 +2111,16 @@ NFTSet=prefix:netdev:filter:eth_ipv4_prefix</programlisting>
 
           <para>When <literal>_dhcp4</literal> is set, the acquired DHCPv4 address will be used as the
           preferred source address of the route, unless it is explicitly configured in
-          <varname>PreferredSource=</varname>. In addition, the prefix route for the acquired address and,
-          when a gateway is used, a route to the gateway are configured in the same routing table. If the
-          destination is directly reachable on-link (either because it falls within the acquired prefix and
-          no more specific lease route covers it, or because of an on-link static route in the DHCP lease),
-          or if the destination is a <literal>/32</literal> host route matching the selected gateway itself,
-          a direct route without a gateway is configured. For unicast routes, its scope defaults to
-          <option>link</option> when <varname>Scope=</varname> is not explicitly configured.</para>
+          <varname>PreferredSource=</varname>. In addition, when a gateway is used, a route to the gateway is
+          configured in the same routing table. When <varname>AddPrefixRoute=yes</varname> (the default) in
+          the <literal>[DHCPv4]</literal> section, the prefix route for the acquired address is also
+          configured in the same routing table. When <varname>AddPrefixRoute=no</varname>, the prefix route
+          is not configured. If the destination is directly reachable on-link (either because it falls within
+          the acquired prefix when <varname>AddPrefixRoute=yes</varname> and no more specific lease route
+          covers it, or because of an on-link static route in the DHCP lease), or if the destination is a
+          <literal>/32</literal> host route matching the selected gateway itself, a direct route without a
+          gateway is configured. For unicast routes, its scope defaults to <option>link</option> when
+          <varname>Scope=</varname> is not explicitly configured.</para>
 
           <xi:include href="version-info.xml" xpointer="v211"/>
         </listitem>
@@ -2745,8 +2748,8 @@ MultiPathRoute=2001:db8::1@eth0</programlisting>
         <term><varname>RoutesToDNS=</varname></term>
         <listitem>
           <para>When true, the routes to the DNS servers received from the DHCP server will be
-          configured. When <varname>UseDNS=</varname> is disabled, this setting is ignored. Defaults to
-          true.</para>
+          configured. When <varname>UseDNS=</varname> is disabled, this setting is ignored. See also
+          <varname>AddPrefixRoute=</varname>. Defaults to true.</para>
 
           <xi:include href="version-info.xml" xpointer="v243"/>
         </listitem>
@@ -2766,8 +2769,8 @@ MultiPathRoute=2001:db8::1@eth0</programlisting>
         <term><varname>RoutesToNTP=</varname></term>
         <listitem>
           <para>When true, the routes to the NTP servers received from the DHCP server will be
-          configured. When <varname>UseNTP=</varname> is disabled, this setting is ignored. Defaults to
-          true.</para>
+          configured. When <varname>UseNTP=</varname> is disabled, this setting is ignored. See also
+          <varname>AddPrefixRoute=</varname>. Defaults to true.</para>
 
           <xi:include href="version-info.xml" xpointer="v249"/>
         </listitem>
@@ -2903,6 +2906,28 @@ MultiPathRoute=2001:db8::1@eth0</programlisting>
           used when this parameter is not specified.</para>
 
           <xi:include href="version-info.xml" xpointer="v232"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
+        <term><varname>AddPrefixRoute=</varname></term>
+        <listitem>
+          <para>Takes a boolean. When true, the prefix route for the acquired address, i.e. the route to the
+          network the address belongs to, is configured in the routing table specified with
+          <varname>RouteTable=</varname> (and in routing tables used by <literal>[Route]</literal> sections
+          with <varname>Gateway=_dhcp4</varname>), and destinations within that network are considered
+          directly reachable on-link. When false, the prefix route is not configured in any routing table,
+          neither by the kernel nor by <command>systemd-networkd</command>, and destinations within the
+          acquired network are not considered directly reachable on-link. In that case, routes configured by
+          <varname>RoutesToDNS=</varname>, <varname>RoutesToNTP=</varname>, and <literal>[Route]</literal>
+          sections with <varname>Gateway=_dhcp4</varname> select a gateway from the routes and routers
+          provided by the DHCP lease instead (and are not configured if no matching route or router is
+          provided). This is useful when hosts in the assigned network are not directly reachable, which is
+          e.g. often the case for mobile networks. Other routes, e.g. the default route and routes to
+          gateways, are still configured, and <varname>RouteTable=</varname> and
+          <varname>RouteMetric=</varname> still apply to them. Defaults to true.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
         </listitem>
       </varlistentry>
 
