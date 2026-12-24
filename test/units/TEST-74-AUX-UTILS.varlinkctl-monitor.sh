@@ -241,32 +241,33 @@ stop_monitor
 (! grep "io.systemd.Hostname.Describe" "$MONITOR_OUT" >/dev/null)
 
 # -----------------------------------------------------------------------
-# Test 6: large messages (> 1024 bytes BPF capture buffer)
+# Test 6: large message reassembly
 #
-# Messages larger than MONITOR_VARLINK_MAX_DATA get truncated by the BPF
-# program. Verify the monitor handles truncated data gracefully and
-# subsequent messages on new connections are still captured.
+# The BPF program splits a single write larger than MONITOR_VARLINK_MAX_DATA
+# into multiple packets. The monitor must reassemble them into one message.
 # -----------------------------------------------------------------------
 echo "=== Test 6: large message ==="
-start_monitor --json=short
+LARGE_SOCK="@test-monitor-large"
+start_unix_server "$LARGE_SOCK"
+start_monitor --json=short --path="$LARGE_SOCK"
 
-# Send a varlink call large enough to exceed the 1024-byte BPF capture limit.
-# The BPF program splits it into multiple packets and the monitor must
-# reassemble them into a single valid JSON message.
 PADDING=$(printf 'x%.0s' {1..2000})
-varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.LargeTest.Fake "{\"padding\":\"$PADDING\"}" || true
+printf '{"method":"io.systemd.LargeTest.Call","parameters":{"padding":"%s"}}\0' "$PADDING" | \
+    varlink_raw_send "$LARGE_SOCK"
+wait "$UNIX_SERVER_PID"
+wait_for_output "io.systemd.LargeTest.Call"
 
-# Send a normal call to verify the monitor still works after large messages
-varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe '{}'
-
-wait_for_output "io.systemd.Hostname.Describe"
+# A subsequent request on a new connection must still be captured.
+start_unix_server "$LARGE_SOCK"
+printf '{"method":"io.systemd.LargeTest.After","parameters":{}}\0' | \
+    varlink_raw_send "$LARGE_SOCK"
+wait "$UNIX_SERVER_PID"
+wait_for_output "io.systemd.LargeTest.After"
 
 stop_monitor
 
-# Verify the large message was reassembled correctly — the padding field must
-# be present and complete
 sed -n 's/^\x1e//p' "$MONITOR_OUT" | \
-    jq -e 'select(.data.parameters.padding) | .data.parameters.padding | length == 2000' >/dev/null
+    jq -e 'select(.data.method == "io.systemd.LargeTest.Call") | .data.parameters.padding == ("x" * 2000)' >/dev/null
 
 # -----------------------------------------------------------------------
 # Test 7: garbage data
@@ -335,21 +336,19 @@ stop_monitor
 # is displayed with the '@' prefix convention.
 # -----------------------------------------------------------------------
 echo "=== Test 10: abstract sockets ==="
-start_unix_server '@test-monitor-abstract'
-
-start_monitor --json=short
+ABSTRACT_SOCK="@test-monitor-abstract"
+start_unix_server "$ABSTRACT_SOCK"
+start_monitor --json=short --path="$ABSTRACT_SOCK"
 
 printf '{"method":"io.systemd.AbstractTest.Call","parameters":{}}\0' | \
-    varlink_raw_send '@test-monitor-abstract' || true
-wait "$UNIX_SERVER_PID" 2>/dev/null || true
-
-# Send a normal call so we have something reliable to wait for
-varlinkctl call /run/systemd/io.systemd.Hostname io.systemd.Hostname.Describe '{}'
-wait_for_output "io.systemd.Hostname.Describe"
+    varlink_raw_send "$ABSTRACT_SOCK"
+wait "$UNIX_SERVER_PID"
+wait_for_output "io.systemd.AbstractTest.Call"
 
 stop_monitor
-# The abstract socket path must appear with '@' prefix
-grep '@test-monitor-abstract' "$MONITOR_OUT" >/dev/null
+
+sed -n 's/^\x1e//p' "$MONITOR_OUT" | \
+    jq -e --arg path "$ABSTRACT_SOCK" 'select(.data.method == "io.systemd.AbstractTest.Call") | .path == $path' >/dev/null
 
 # -----------------------------------------------------------------------
 # Test 11: truncation detection
