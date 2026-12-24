@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "alloc-util.h"
 #include "ask-password-api.h"
 #include "crypto-util.h"
@@ -2739,8 +2741,13 @@ static int openssl_ask_password_ui_read(UI *ui, UI_STRING *uis) {
 
                 req->message = sym_UI_get0_output_string(uis);
 
+                /* Only root can create requests in /run/systemd/ask-password/, so unprivileged callers
+                 * query the per-user agents instead, like systemd-ask-password does by default. */
+                AskPasswordFlags flags = ASK_PASSWORD_ACCEPT_CACHED|ASK_PASSWORD_PUSH_CACHE;
+                SET_FLAG(flags, ASK_PASSWORD_USER, geteuid() != 0);
+
                 _cleanup_strv_free_ char **l = NULL;
-                r = ask_password_auto(req, ASK_PASSWORD_ACCEPT_CACHED|ASK_PASSWORD_PUSH_CACHE, &l);
+                r = ask_password_auto(req, flags, &l);
                 if (r < 0) {
                         log_error_errno(r, "Failed to query for PIN: %m");
                         return 0;
