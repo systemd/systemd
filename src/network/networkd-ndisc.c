@@ -1202,6 +1202,23 @@ static int ndisc_drop_redirect(Link *link, const struct in6_addr *router) {
         return ret;
 }
 
+static void ndisc_forget_redirect(Link *link, const struct in6_addr *destination) {
+        sd_ndisc_redirect *rd;
+
+        assert(link);
+        assert(destination);
+
+        SET_FOREACH(rd, link->ndisc_redirects) {
+                struct in6_addr a;
+
+                if (sd_ndisc_redirect_get_destination_address(rd, &a) >= 0 &&
+                    in6_addr_equal(&a, destination)) {
+                        sd_ndisc_redirect_unref(set_remove(link->ndisc_redirects, rd));
+                        return;
+                }
+        }
+}
+
 static int ndisc_update_redirect_sender(Link *link, const struct in6_addr *original_address, const struct in6_addr *current_address) {
         int r;
 
@@ -2787,14 +2804,18 @@ static int ndisc_drop_outdated(Link *link, const struct in6_addr *router, usec_t
                 if (!route_is_bound_to_link(route, link))
                         continue;
 
-                if (route->protocol == RTPROT_REDIRECT)
-                        continue; /* redirect route will be dropped by ndisc_drop_redirect(). */
-
                 if (route->lifetime_usec > timestamp_usec)
                         continue; /* the route is still valid */
 
                 if (router && !in6_addr_equal(&route->provider.in6, router))
                         continue;
+
+                if (route->protocol == RTPROT_REDIRECT) {
+                        if (!route_exists(route))
+                                continue;
+
+                        ndisc_forget_redirect(link, &route->dst.in6);
+                }
 
                 r = route_remove_and_cancel(route, link->manager);
                 if (r < 0)
