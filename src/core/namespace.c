@@ -70,7 +70,9 @@ typedef enum MountKind {
         /* This is ordered by priority: the entries for the same path are tried in this order, and the first
          * one that is applied wins, see apply_mounts(). MOUNT_ADJUST mounts nothing, hence it comes after
          * all the mounts: its attributes are applied to whatever is mounted on the path. The extension
-         * kinds are set up outside of the root directory, and never share their path with other entries. */
+         * kinds are set up outside of the root directory, and never share their path with other entries.
+         * Note that the explicitly configured entries take precedence over the implied ones regardless of
+         * their kind, see mount_path_compare(). */
         MOUNT_INACCESSIBLE,
         MOUNT_OVERLAY,
         MOUNT_IMAGE,
@@ -106,6 +108,7 @@ typedef enum MountEntryFlags {
 
         MOUNT_IGNORE_MISSING_SOURCE = 1 << 5, /* Ignore if the source does not exist or is not accessible */
         MOUNT_IGNORE_MISSING_TARGET = 1 << 6, /* Ignore if the mount point does not exist */
+        MOUNT_IMPLICIT              = 1 << 7, /* Implied by a sandboxing option, not explicitly configured */
 } MountEntryFlags;
 
 typedef enum MountEntryState {
@@ -453,7 +456,7 @@ static int append_empty_dir_mounts(MountList *ml, char **strv) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = *i,
                                 .kind = MOUNT_EMPTY_DIR,
-                                .flags = MOUNT_RDONLY,
+                                .flags = MOUNT_RDONLY|MOUNT_IMPLICIT,
                                 .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST,
                                 .mount_flags = MS_NOSUID|MS_NOEXEC|MS_NODEV|MS_STRICTATIME,
                         });
@@ -464,7 +467,7 @@ static int append_empty_dir_mounts(MountList *ml, char **strv) {
         return 0;
 }
 
-static int append_bind_mounts(MountList *ml, const BindMount *binds, size_t n) {
+static int append_bind_mounts(MountList *ml, const BindMount *binds, size_t n, bool implicit) {
         int r;
 
         assert(ml);
@@ -474,7 +477,8 @@ static int append_bind_mounts(MountList *ml, const BindMount *binds, size_t n) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = b->destination,
                                 .kind = b->recursive ? MOUNT_BIND_RECURSIVE : MOUNT_BIND,
-                                .flags = (b->read_only ? MOUNT_RDONLY : 0) |
+                                .flags = (implicit ? MOUNT_IMPLICIT : 0) |
+                                         (b->read_only ? MOUNT_RDONLY : 0) |
                                          (b->noexec ? MOUNT_NOEXEC : 0) |
                                          (b->nosuid ? MOUNT_NOSUID : 0) |
                                          (b->ignore_enoent ? MOUNT_IGNORE_MISSING_SOURCE : 0),
@@ -753,13 +757,15 @@ static int append_private_tmp_one(
                 return mount_append_entry(ml, &(MountEntry) {
                                 .path = (char*) path,
                                 .kind = MOUNT_PRIVATE_TMP,
-                                .flags = streq(connected_source, RUN_SYSTEMD_EMPTY) ? MOUNT_RDONLY : 0,
+                                .flags = MOUNT_IMPLICIT |
+                                         (streq(connected_source, RUN_SYSTEMD_EMPTY) ? MOUNT_RDONLY : 0),
                                 .source = (char*) connected_source,
                         });
 
         return mount_append_entry(ml, &(MountEntry) {
                         .path = (char*) path,
                         .kind = MOUNT_PRIVATE_TMPFS,
+                        .flags = MOUNT_IMPLICIT,
                         .options = (char*) "mode=1777" NESTED_TMPFS_LIMITS,
                         .mount_flags = TMP_MOUNT_FLAGS,
                 });
@@ -791,6 +797,8 @@ static int append_static_mounts(MountList *ml, const MountEntry *mounts, size_t 
         FOREACH_ARRAY(m, mounts, n) {
                 MountEntry copy = *m;
 
+                /* All static tables define mounts implied by the sandboxing options. */
+                copy.flags |= MOUNT_IMPLICIT;
                 if (ignore_protect)
                         copy.flags |= MOUNT_IGNORE_MISSING_TARGET;
 
@@ -888,6 +896,7 @@ static int append_private_bpf(
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = (char*) "/sys/fs/bpf",
                                 .kind = MOUNT_BPFFS,
+                                .flags = MOUNT_IMPLICIT,
                         });
                 if (r < 0)
                         return r;
@@ -915,7 +924,17 @@ static int mount_path_compare(const MountEntry *a, const MountEntry *b) {
         if (d != 0)
                 return d;
 
-        /* If the paths are equal, order by the priority of the kind, see MountKind */
+        /* If the paths are equal, the mounts come before the attribute-only entries */
+        d = CMP(a->kind == MOUNT_ADJUST, b->kind == MOUNT_ADJUST);
+        if (d != 0)
+                return d;
+
+        /* Explicitly configured entries override the implied ones */
+        d = CMP(FLAGS_SET(a->flags, MOUNT_IMPLICIT), FLAGS_SET(b->flags, MOUNT_IMPLICIT));
+        if (d != 0)
+                return d;
+
+        /* Then order by the priority of the kind, see MountKind */
         d = CMP((int) a->kind, (int) b->kind);
         if (d != 0)
                 return d;
@@ -995,6 +1014,13 @@ static void mount_entry_merge_attributes(MountEntry *to, const MountEntry *from)
         /* Only an attribute-only entry is a request about whatever is mounted on the path. The attributes
          * of a mount are a part of its own configuration, and do not apply to another one. */
         if (from->kind != MOUNT_ADJUST)
+                return;
+
+        /* An explicitly configured mount owns its attributes: the ones implied by a sandboxing option do
+         * not apply to it. */
+        if (FLAGS_SET(from->flags, MOUNT_IMPLICIT) &&
+            !FLAGS_SET(to->flags, MOUNT_IMPLICIT) &&
+            to->kind != MOUNT_ADJUST)
                 return;
 
         attrs = (to->flags | from->flags) & _MOUNT_ATTR_MASK;
@@ -2840,7 +2866,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
         if (r < 0)
                 return r;
 
-        r = append_bind_mounts(&ml, p->bind_mounts, p->n_bind_mounts);
+        r = append_bind_mounts(&ml, p->bind_mounts, p->n_bind_mounts, /* implicit= */ false);
         if (r < 0)
                 return r;
 
@@ -2864,6 +2890,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/dev",
                                 .kind = MOUNT_PRIVATE_DEV,
+                                .flags = MOUNT_IMPLICIT,
                                 .mount_flags = DEV_MOUNT_OPTIONS,
                         });
                 if (r < 0)
@@ -2971,6 +2998,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/sys",
                                 .kind = MOUNT_PRIVATE_SYSFS,
+                                .flags = MOUNT_IMPLICIT,
                         });
                 if (r < 0)
                         return r;
@@ -2980,6 +3008,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/dev/mqueue",
                                 .kind = MOUNT_MQUEUEFS,
+                                .flags = MOUNT_IMPLICIT,
                                 .mount_flags = MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RELATIME,
                         });
                 if (r < 0)
@@ -3028,7 +3057,7 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                 r = mount_append_entry(&ml, &(MountEntry) {
                                 .path = (char*) "/run/credentials",
                                 .kind = MOUNT_INACCESSIBLE,
-                                .flags = MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET,
+                                .flags = MOUNT_IMPLICIT|MOUNT_RDONLY|MOUNT_NOEXEC|MOUNT_IGNORE_MISSING_TARGET,
                         });
                 if (r < 0)
                         return r;
@@ -3051,7 +3080,8 @@ int setup_namespace(const NamespaceParameters *p, char **reterr_path) {
                         return r;
 
         } else if (p->bind_log_sockets) {
-                r = append_bind_mounts(&ml, bind_log_sockets_table, ELEMENTSOF(bind_log_sockets_table));
+                r = append_bind_mounts(&ml, bind_log_sockets_table,
+                                       ELEMENTSOF(bind_log_sockets_table), /* implicit= */ true);
                 if (r < 0)
                         return r;
         }
