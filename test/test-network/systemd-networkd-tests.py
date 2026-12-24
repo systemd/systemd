@@ -9833,6 +9833,77 @@ class NetworkdDHCPClientTests(unittest.TestCase, Utilities):
         print(f'State = {state}')
         self.assertEqual(state, 'bound')
 
+    def _check_ipv4_routes(self, table, expected):
+        print(f'## ip -4 route show table {table} dev veth99')
+        output = check_output(f'ip -4 route show table {table} dev veth99')
+        print(output)
+        actual = {line.strip() for line in output.splitlines() if line.strip()}
+        self.assertEqual(actual, expected)
+
+    def test_dhcp_client_ipv4_direct_routes(self):
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            '25-dhcp-client-ipv4-direct-routes.network',
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+        start_dnsmasq(
+            '--dhcp-option=option:classless-static-route,'
+            '0.0.0.0/0,192.168.6.1,'
+            '192.168.6.2/32,192.168.6.2,'
+            '192.168.8.0/24,0.0.0.0',
+            '--dhcp-option=option:dns-server,192.168.6.1,192.168.7.53',
+            ipv4_range='192.168.5.10,192.168.5.30',
+        )
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        output = check_output('ip -4 address show dev veth99')
+        print(output)
+        m = re.search(r'inet (192\.168\.5\.[0-9]+)/24 ', output)
+        self.assertIsNotNone(m)
+        addr = m.group(1)
+
+        via_suffix = f'proto dhcp src {addr} metric 1024'
+        link_suffix = f'proto dhcp scope link src {addr} metric 1024'
+
+        self._check_ipv4_routes(
+            'main',
+            {
+                f'192.168.5.0/24 proto kernel scope link src {addr} metric 1024',
+                f'default via 192.168.6.1 {via_suffix}',
+                f'192.168.6.1 {link_suffix}',
+                f'192.168.6.2 {link_suffix}',
+                f'192.168.8.0/24 {link_suffix}',
+                f'192.168.7.53 via 192.168.6.1 {via_suffix}',
+            },
+        )
+
+        self._check_ipv4_routes(
+            '200',
+            {
+                f'192.168.5.0/24 {link_suffix}',
+                f'192.168.5.80/28 {link_suffix}',
+                f'local 192.168.5.96/28 proto dhcp scope host src {addr} metric 1024',
+                f'192.168.5.112/28 {via_suffix}',
+                f'192.168.8.0/24 {link_suffix}',
+                f'192.168.6.1 proto dhcp scope link src {addr} metric 100',
+                f'192.168.6.1 {link_suffix}',
+                f'192.168.7.0/24 via 192.168.6.1 {via_suffix}',
+            },
+        )
+
+        self._check_ipv4_routes(
+            '201',
+            {
+                f'192.168.5.0/24 {link_suffix}',
+                f'192.168.8.0/24 {link_suffix}',
+            },
+        )
+
+        check_json(networkctl_json())
+
     def test_dhcp_client_ipv4_use_routes_gateway(self):
         first = True
         for routes, gateway, dns_and_ntp_routes, classless in itertools.product([True, False], repeat=4):

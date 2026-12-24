@@ -2107,9 +2107,15 @@ NFTSet=prefix:netdev:filter:eth_ipv4_prefix</programlisting>
         <listitem>
           <para>Takes the gateway address or the special values <literal>_dhcp4</literal> and
           <literal>_ipv6ra</literal>. If <literal>_dhcp4</literal> or <literal>_ipv6ra</literal> is set, then
-          the gateway address provided by DHCPv4 or IPv6 RA is used. When<literal>_dhcp4</literal>, the
-          acquired DHCPv4 address will be used as the preferred source address of the route, unless it is
-          explicitly configured in <varname>PreferredSource=</varname>.</para>
+          the gateway address provided by DHCPv4 or IPv6 RA is used. When <literal>_dhcp4</literal> is set,
+          the acquired DHCPv4 address will be used as the preferred source address of the route, unless it is
+          explicitly configured in <varname>PreferredSource=</varname>. In addition, the prefix route for the
+          acquired address and, when a gateway is used, a route to the gateway are configured in the same
+          routing table. If the destination is directly reachable on-link (either because it falls within the
+          acquired prefix, or because of an on-link static route in the DHCP lease), or if the destination is
+          a <literal>/32</literal> host route matching the selected gateway itself, a direct route without a
+          gateway is configured. For unicast routes, its scope defaults to <option>link</option> when
+          <varname>Scope=</varname> is not explicitly configured.</para>
 
         <xi:include href="version-info.xml" xpointer="v211"/>
         </listitem>
@@ -2863,8 +2869,9 @@ MultiPathRoute=2001:db8::1@eth0</programlisting>
           <option>link</option> or <option>host</option>, depending on the route's destination and
           gateway. If the destination is on the local host, e.g., 127.x.x.x, or the same as the link's
           own address, the scope will be set to <option>host</option>. Otherwise, if the gateway is null
-          (a direct route), a <option>link</option> scope will be used. For anything else, scope
-          defaults to <option>global</option>.</para>
+          (a direct route) or the destination is a <literal>/32</literal> host route matching the gateway
+          itself, a <option>link</option> scope will be used. For anything else, scope defaults to
+          <option>global</option>.</para>
 
           <xi:include href="version-info.xml" xpointer="v215"/>
         </listitem>
