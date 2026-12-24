@@ -7,3 +7,4 @@
 extern const BusObjectImplementation dnssd_object;
 
 int bus_dnssd_method_unregister(sd_bus_message *message, void *userdata, sd_bus_error *error);
+int bus_dnssd_send_conflicted(DnssdRegisteredService *s);
