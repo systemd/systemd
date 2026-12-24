@@ -64,6 +64,10 @@ usb:v03F0p098D*
 usb:v046Dp0AF7*
  SOUND_FORM_FACTOR=headset
 
+# PRO X3 LIGHTSPEED
+usb:v046Dp0B45*
+ SOUND_FORM_FACTOR=headset
+
 ###########################################################
 # Microsoft
 ###########################################################
