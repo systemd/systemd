@@ -38,6 +38,10 @@ typedef struct DnssdRegisteredService {
         uint16_t weight;
 
         DnsResourceRecord *ptr_rr;
+        /* The service type enumeration PTR (RFC 6763 section 9). It is put into the zones by
+         * dns_scope_announce(), and kept here to send a goodbye for it when the last service of the type
+         * is withdrawn. */
+        DnsResourceRecord *enumeration_ptr_rr;
         DnsResourceRecord **sub_ptr_rrs;
         size_t n_sub_ptr_rrs;
         DnsResourceRecord *srv_rr;

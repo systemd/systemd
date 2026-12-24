@@ -60,6 +60,7 @@ static void dnssd_registered_service_unref_rrs(DnssdRegisteredService *s) {
         assert(s);
 
         s->ptr_rr = dns_resource_record_unref(s->ptr_rr);
+        s->enumeration_ptr_rr = dns_resource_record_unref(s->enumeration_ptr_rr);
         FOREACH_ARRAY(rr, s->sub_ptr_rrs, s->n_sub_ptr_rrs)
                 dns_resource_record_unref(*rr);
         s->sub_ptr_rrs = mfree(s->sub_ptr_rrs);
@@ -137,7 +138,7 @@ static int dnssd_registered_services_collect_rrs(Manager *m, Set **ret_rrs, Set 
 
         DnssdRegisteredService *s;
         HASHMAP_FOREACH(s, m->dnssd_registered_services) {
-                FOREACH_ELEMENT(rr, ((DnsResourceRecord*[]) { s->ptr_rr, s->srv_rr })) {
+                FOREACH_ELEMENT(rr, ((DnsResourceRecord*[]) { s->ptr_rr, s->enumeration_ptr_rr, s->srv_rr })) {
                         r = dnssd_rr_set_put(&rrs, *rr);
                         if (r < 0)
                                 return r;
@@ -202,13 +203,14 @@ static int dnssd_registered_service_make_goodbye(
          * records, i.e. not while a record is still being probed for uniqueness, was withdrawn again after
          * a conflict, or was never published in this scope in the first place. Records at a name that lost
          * a conflict, and PTRs to such a name, are not included either, as the name is the winner's now.
-         * RRs still provided by other services, e.g. the ones loaded again on reload, are not included.
-         * Neither are unique RRs whose name and type are still provided by other services, e.g. the TXT
-         * records of a service whose TXT data changed on reload: the goodbye carries the cache-flush bit,
-         * hence peers would also drop the RRs that stay (RFC 6762 section 10.2). Instead, the announcement
-         * of the RRs that stay flushes the old ones from peer caches (RFC 6762 section 8.4). */
+         * RRs still provided by other services, e.g. the ones loaded again on reload, or the type
+         * enumeration PTR while another service of the type is left, are not included. Neither are unique
+         * RRs whose name and type are still provided by other services, e.g. the TXT records of a service
+         * whose TXT data changed on reload: the goodbye carries the cache-flush bit, hence peers would also
+         * drop the RRs that stay (RFC 6762 section 10.2). Instead, the announcement of the RRs that stay
+         * flushes the old ones from peer caches (RFC 6762 section 8.4). */
 
-        size_t n_rrs = 2 + service->n_sub_ptr_rrs;
+        size_t n_rrs = 3 + service->n_sub_ptr_rrs;
         LIST_FOREACH(items, txt_data, service->txt_data_items)
                 n_rrs++;
 
@@ -216,12 +218,13 @@ static int dnssd_registered_service_make_goodbye(
         if (!answer)
                 return -ENOMEM;
 
-        _cleanup_free_ DnsResourceRecord **rrs = new(DnsResourceRecord*, 2 + service->n_sub_ptr_rrs);
+        _cleanup_free_ DnsResourceRecord **rrs = new(DnsResourceRecord*, 3 + service->n_sub_ptr_rrs);
         if (!rrs)
                 return -ENOMEM;
 
         size_t k = 0;
         rrs[k++] = service->ptr_rr;
+        rrs[k++] = service->enumeration_ptr_rr;
         rrs[k++] = service->srv_rr;
         FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs)
                 rrs[k++] = *rr;
@@ -297,6 +300,7 @@ static void dnssd_registered_service_withdraw_full(
                                 log_warning_errno(r, "Failed to send goodbye messages, ignoring: %m");
 
                         dnssd_zone_remove_rr(*scope, provided_rrs, service->ptr_rr);
+                        dnssd_zone_remove_rr(*scope, provided_rrs, service->enumeration_ptr_rr);
                         FOREACH_ARRAY(rr, service->sub_ptr_rrs, service->n_sub_ptr_rrs)
                                 dnssd_zone_remove_rr(*scope, provided_rrs, *rr);
                         dnssd_zone_remove_rr(*scope, provided_rrs, service->srv_rr);
@@ -714,6 +718,10 @@ int dnssd_update_rrs(DnssdRegisteredService *s) {
         }
 
         r = dnssd_make_ptr_rr(service_name, full_name, &s->ptr_rr);
+        if (r < 0)
+                goto fail;
+
+        r = dnssd_make_ptr_rr("_services._dns-sd._udp.local", service_name, &s->enumeration_ptr_rr);
         if (r < 0)
                 goto fail;
 

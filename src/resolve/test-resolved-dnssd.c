@@ -279,6 +279,8 @@ TEST(dnssd_update_rrs) {
         ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->txt_data_items->rr->key), full_name));
         ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->ptr_rr->key), "_ipp._tcp.local"));
         ASSERT_OK_POSITIVE(dns_name_equal(service->ptr_rr->ptr.name, full_name));
+        ASSERT_OK_POSITIVE(dns_name_equal(dns_resource_key_name(service->enumeration_ptr_rr->key), "_services._dns-sd._udp.local"));
+        ASSERT_OK_POSITIVE(dns_name_equal(service->enumeration_ptr_rr->ptr.name, "_ipp._tcp.local"));
 
         /* The subtype may contain dots, and must be a single label. */
         ASSERT_EQ(service->n_sub_ptr_rrs, 2u);

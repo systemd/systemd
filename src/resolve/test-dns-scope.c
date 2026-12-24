@@ -782,6 +782,51 @@ TEST(dnssd_unregister_goodbye_leaves_out_a_name_that_lost) {
         env.manager.links = hashmap_free(env.manager.links);
 }
 
+static void zone_put_service_in_state(ScopeEnv *env, DnssdRegisteredService *s, DnsZoneItemState state) {
+        zone_put_in_state(env, s->ptr_rr, state);
+        zone_put_in_state(env, s->srv_rr, state);
+        LIST_FOREACH(items, txt_data, s->txt_data_items)
+                zone_put_in_state(env, txt_data->rr, state);
+}
+
+/* The type's enumeration PTR goes only with the last service of the type. */
+TEST(dnssd_unregister_goodbye_type_enumeration_ptr) {
+        _cleanup_(scope_env_teardown) ScopeEnv env = {};
+        scope_env_setup(&env, DNS_PROTOCOL_MDNS);
+
+        env.manager.llmnr_hostname = (char*) "myhost";
+        env.manager.mdns_hostname = (char*) "myhost.local";
+        env.link.mdns_ipv4_scope = &env.scope;
+        ASSERT_OK(hashmap_ensure_put(&env.manager.links, /* hash_ops= */ NULL, INT_TO_PTR(env.link.ifindex), &env.link));
+
+        DnssdRegisteredService *a = dnssd_service_new(&env, "a"), *b = dnssd_service_new(&env, "b");
+        _cleanup_(dns_resource_record_unrefp) DnsResourceRecord *types =
+                ptr_rr("_services._dns-sd._udp.local", "_http._tcp.local");
+        zone_put_in_state(&env, types, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_service_in_state(&env, a, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_service_in_state(&env, b, DNS_ZONE_ITEM_ESTABLISHED);
+
+        dnssd_registered_service_unregister(a);
+        _cleanup_(dns_packet_unrefp) DnsPacket *p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 3u);
+        ASSERT_FALSE(dns_answer_contains(p->answer, types));
+        assert_no_packet(&env);
+
+        /* The refresh on unregistration puts the records back into probing, and drops the enumeration
+         * PTR until the next announcement. */
+        p = dns_packet_unref(p);
+        zone_put_in_state(&env, types, DNS_ZONE_ITEM_ESTABLISHED);
+        zone_put_service_in_state(&env, b, DNS_ZONE_ITEM_ESTABLISHED);
+        dnssd_registered_service_unregister(b);
+        p = recv_mdns_packet(&env);
+        ASSERT_EQ(dns_answer_size(p->answer), 4u);
+        assert_goodbye_for(p, types, /* unique= */ false);
+        assert_no_packet(&env);
+
+        env.manager.dnssd_registered_services = hashmap_free(env.manager.dnssd_registered_services);
+        env.manager.links = hashmap_free(env.manager.links);
+}
+
 /* The shutdown goodbye does not wait for a probe still under way, e.g. of a service registered a moment ago:
  * it carries only records that passed probing, and holding it back would leave them in peer caches for their
  * full TTL. Nor does it add the type enumeration PTRs that an announcement adds, which carry a positive
