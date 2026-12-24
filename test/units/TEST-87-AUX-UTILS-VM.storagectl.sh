@@ -36,8 +36,14 @@ at_exit() {
     if [[ -n "${USER_STORAGE_DIR:-}" ]]; then
         rm -fr "$USER_STORAGE_DIR"/test-87-storage-*.volume
     fi
+    systemctl log-level "$SAVED_LOG_LEVEL"
 }
+SAVED_LOG_LEVEL="$(systemctl log-level)"
 trap at_exit EXIT
+
+# Each connection starts a new provider instance. PID 1's debug logs can fill the journal socket
+# queue and block user lookups when journal forwarding stalls.
+systemctl log-level info
 
 # The storage providers are socket-activated by sockets.target, so the listening
 # AF_UNIX sockets should already exist, unless their socket units are disabled.
@@ -195,39 +201,40 @@ if [[ -S /run/systemd/userdb/io.systemd.NamespaceResource ]] &&
           io.systemd.NamespaceResource.AllocateUserRange \
           '{"name":"test-supported","size":65536,"userNamespaceFileDescriptor":0}' 2>&1 || true) |
        grep "io.systemd.NamespaceResource.UserNamespaceInterfaceNotSupported" >/dev/null; then
-    systemctl --user -M testuser@ start systemd-storage-fs.socket
-
     USER_STORAGE_DIR="$(getent passwd testuser | cut -d: -f6)/.local/state/storage"
     USER_TESTVOL_DIR="test-87-storage-user-dir-$RANDOM"
+
+    # Each -M testuser@ connection opens a PAM session. Keep one open for the whole sequence.
+    systemd-run -M testuser@ --user --pipe --wait -E "USER_TESTVOL_DIR=$USER_TESTVOL_DIR" -- \
+        bash -eux -o pipefail <<'EOF'
+    systemctl --user start systemd-storage-fs.socket
+
     user_acquire() {
-        # shellcheck disable=SC2016
-        systemd-run -M testuser@ --user --pipe --wait -- \
-            bash -c 'varlinkctl call --exec "$XDG_RUNTIME_DIR/systemd/io.systemd.StorageProvider/fs" \
-                         io.systemd.StorageProvider.Acquire "$1" -- \
-                         bash -c "cat; stat -L -c %u /proc/self/fd/3"' bash "$1"
+        varlinkctl call --exec "$XDG_RUNTIME_DIR/systemd/io.systemd.StorageProvider/fs" \
+            io.systemd.StorageProvider.Acquire "$1" -- bash -c 'cat; stat -L -c %u /proc/self/fd/3'
     }
 
     output="$(user_acquire "{\"name\":\"$USER_TESTVOL_DIR\",\"createMode\":\"new\",\"template\":\"directory\"}")"
-    assert_in '"type":"dir"' "$output"
+    [[ "$output" == *'"type":"dir"'* ]]
     [[ "$(tail -n 1 <<<"$output")" == 2147352576 ]]
-    [[ "$(stat -c %u "$USER_STORAGE_DIR/$USER_TESTVOL_DIR.volume/root")" == 2147352576 ]]
 
     output="$(user_acquire "{\"name\":\"$USER_TESTVOL_DIR\",\"createMode\":\"open\",\"readOnly\":true}")"
-    assert_in '"readOnly":true' "$output"
+    [[ "$output" == *'"readOnly":true'* ]]
     [[ "$(tail -n 1 <<<"$output")" == 2147352576 ]]
 
     (! user_acquire "{\"name\":\"$USER_TESTVOL_DIR\",\"createMode\":\"new\",\"template\":\"directory\"}")
 
-    rm -fr "${USER_STORAGE_DIR:?}/$USER_TESTVOL_DIR.volume"
-
     # Without a template the default (subvolume) template is used, which falls back to a plain directory if
     # the storage directory isn't on btrfs
-    output="$(user_acquire "{\"name\":\"$USER_TESTVOL_DIR\",\"createMode\":\"new\"}")"
-    assert_in '"type":"dir"' "$output"
+    output="$(user_acquire "{\"name\":\"$USER_TESTVOL_DIR-default\",\"createMode\":\"new\"}")"
+    [[ "$output" == *'"type":"dir"'* ]]
     [[ "$(tail -n 1 <<<"$output")" == 2147352576 ]]
-    [[ "$(stat -c %u "$USER_STORAGE_DIR/$USER_TESTVOL_DIR.volume/root")" == 2147352576 ]]
+EOF
 
-    rm -fr "${USER_STORAGE_DIR:?}/$USER_TESTVOL_DIR.volume"
+    for volume in "$USER_TESTVOL_DIR" "$USER_TESTVOL_DIR-default"; do
+        [[ "$(stat -c %u "$USER_STORAGE_DIR/$volume.volume/root")" == 2147352576 ]]
+        rm -fr "${USER_STORAGE_DIR:?}/$volume.volume"
+    done
 fi
 
 # --- mount.storage: block device via block provider ---
