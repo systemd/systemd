@@ -289,6 +289,11 @@ static bool ndisc_take_nexthop_id(NextHop *nexthop, const NextHop *existing, Man
         assert(existing->id > 0);
         assert(manager);
 
+        /* ndisc_drop_outdated() may just have queued the removal of an unused nexthop.
+         * A route requested with that ID would wait indefinitely for the nexthop to become ready. */
+        if (FLAGS_SET(existing->state, NETWORK_CONFIG_STATE_REMOVING))
+                return false;
+
         if (!ndisc_nexthop_equal(nexthop, existing))
                 return false;
 
@@ -1200,6 +1205,87 @@ static int ndisc_drop_redirect(Link *link, const struct in6_addr *router) {
         }
 
         return ret;
+}
+
+static bool ndisc_redirect_route_matches(const Route *route, const struct in6_addr *destination) {
+        assert(route);
+        assert(destination);
+
+        return route->source == NETWORK_CONFIG_SOURCE_NDISC &&
+               route->protocol == RTPROT_REDIRECT &&
+               route->family == AF_INET6 &&
+               route->dst_prefixlen == 128 &&
+               in6_addr_equal(&route->dst.in6, destination);
+}
+
+static bool ndisc_redirect_has_replacement(Link *link, const Route *route) {
+        Request *req;
+        Route *existing;
+
+        assert(link);
+        assert(link->manager);
+        assert(route);
+
+        /* A new redirect for the same destination may use a different nexthop ID if the old
+         * nexthop is already being removed. Hence, we cannot use route_get_request() here. */
+        ORDERED_SET_FOREACH(req, link->manager->request_queue) {
+                if (req->type != REQUEST_TYPE_ROUTE || req->link != link)
+                        continue;
+
+                if (ndisc_redirect_route_matches(req->userdata, &route->dst.in6))
+                        return true;
+        }
+
+        /* The replacement may already have been installed and left the request queue. */
+        SET_FOREACH(existing, link->manager->routes)
+                if (existing != route && route_exists(existing) &&
+                    ndisc_redirect_route_matches(existing, &route->dst.in6) &&
+                    route_is_bound_to_link(existing, link))
+                        return true;
+
+        return false;
+}
+
+void ndisc_forget_redirect(Link *link, const Route *route) {
+        const struct in6_addr *target;
+        sd_ndisc_redirect *rd;
+
+        assert(link);
+        assert(link->manager);
+        assert(route);
+
+        if (route->family != AF_INET6 || route->dst_prefixlen != 128 || set_isempty(link->ndisc_redirects))
+                return;
+
+        if (route->nexthop_id != 0) {
+                NextHop *nh;
+
+                if (nexthop_get_by_id(link->manager, route->nexthop_id, &nh) < 0 || nh->family != AF_INET6)
+                        return;
+
+                target = &nh->gw.address.in6;
+        } else if (route->nexthop.family == AF_INET6 && !in6_addr_is_null(&route->nexthop.gw.in6))
+                target = &route->nexthop.gw.in6;
+        else
+                target = &route->dst.in6; /* On-link redirect. */
+
+        SET_FOREACH(rd, link->ndisc_redirects) {
+                struct in6_addr a;
+
+                if (sd_ndisc_redirect_get_destination_address(rd, &a) < 0 ||
+                    !in6_addr_equal(&a, &route->dst.in6))
+                        continue;
+
+                /* ndisc_redirect_drop_conflict() may have already replaced the target. */
+                if (sd_ndisc_redirect_get_target_address(rd, &a) < 0 || !in6_addr_equal(&a, target))
+                        return;
+
+                if (ndisc_redirect_has_replacement(link, route))
+                        return;
+
+                sd_ndisc_redirect_unref(set_remove(link->ndisc_redirects, rd));
+                return;
+        }
 }
 
 static int ndisc_update_redirect_sender(Link *link, const struct in6_addr *original_address, const struct in6_addr *current_address) {
@@ -2787,18 +2873,21 @@ static int ndisc_drop_outdated(Link *link, const struct in6_addr *router, usec_t
                 if (!route_is_bound_to_link(route, link))
                         continue;
 
-                if (route->protocol == RTPROT_REDIRECT)
-                        continue; /* redirect route will be dropped by ndisc_drop_redirect(). */
-
                 if (route->lifetime_usec > timestamp_usec)
                         continue; /* the route is still valid */
 
                 if (router && !in6_addr_equal(&route->provider.in6, router))
                         continue;
 
+                if (route->protocol == RTPROT_REDIRECT && !route_exists(route))
+                        continue;
+
                 r = route_remove_and_cancel(route, link->manager);
                 if (r < 0)
                         RET_GATHER(ret, log_link_warning_errno(link, r, "Failed to remove outdated SLAAC route, ignoring: %m"));
+                else if (route->protocol == RTPROT_REDIRECT)
+                        /* A new redirect may be verified before we receive RTM_DELROUTE. */
+                        ndisc_forget_redirect(link, route);
         }
 
         RET_GATHER(ret, ndisc_remove_unused_nexthops(link));
