@@ -36,6 +36,7 @@ extern bool arg_detailed_svg;
 extern char *arg_root;
 extern char *arg_security_policy;
 extern bool arg_offline;
+extern bool arg_fail_on_warning;
 extern unsigned arg_threshold;
 extern unsigned arg_iterations;
 extern usec_t arg_base_time;

@@ -101,6 +101,7 @@ char *arg_root = NULL;
 static char *arg_image = NULL;
 char *arg_security_policy = NULL;
 bool arg_offline = false;
+bool arg_fail_on_warning = false;
 unsigned arg_threshold = 100;
 unsigned arg_iterations = 1;
 usec_t arg_base_time = USEC_INFINITY;
@@ -458,6 +459,10 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                                 return r;
                         break;
 
+                OPTION_LONG("fail-on-warning", NULL, "Fail on unit syntax warnings in offline security analysis"):
+                        arg_fail_on_warning = true;
+                        break;
+
                 OPTION_LONG("threshold", "N",
                             "Exit with a non-zero status when overall exposure level is over threshold value"):
                         r = safe_atou(opts.arg, &arg_threshold);
@@ -581,6 +586,10 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
         if (arg_offline && !STRPTR_IN_SET(verb, "security", "restart-delays"))
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
                                        "Option --offline= is only supported for security and restart-delays right now.");
+
+        if (arg_fail_on_warning && !(arg_offline && streq_ptr(verb, "security")))
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "Option --fail-on-warning requires security --offline=yes.");
 
         if (arg_offline && strv_length(args) < 2)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
