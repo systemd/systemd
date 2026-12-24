@@ -135,6 +135,11 @@ units = [
           'conditions' : ['ENABLE_LDCONFIG'],
           'symlinks' : ['sysinit.target.wants/'],
         },
+        {
+          'file' : 'ldconfig-ro.service',
+          'conditions' : ['ENABLE_LDCONFIG'],
+          'symlinks' : ['sysinit.target.wants/'],
+        },
         { 'file' : 'local-fs-pre.target' },
         { 'file' : 'local-fs.target' },
         {

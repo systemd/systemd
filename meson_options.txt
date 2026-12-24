@@ -205,7 +205,7 @@ option('integritysetup', type : 'feature',
 option('kernel-install', type: 'boolean', value: true,
        description : 'install kernel-install and associated files')
 option('ldconfig', type : 'boolean',
-       description : 'install ldconfig.service')
+       description : 'install ldconfig.service and ldconfig-ro.service')
 option('localed', type : 'boolean',
        description : 'install the systemd-localed stack')
 option('logind', type : 'boolean',

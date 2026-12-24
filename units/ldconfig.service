@@ -11,6 +11,7 @@
 Description=Rebuild Dynamic Linker Cache
 Documentation=man:ldconfig(8)
 
+ConditionPathIsReadWrite=/usr/
 ConditionNeedsUpdate=|/etc
 ConditionFileNotEmpty=|!/etc/ld.so.cache
 
@@ -25,4 +26,4 @@ Before=shutdown.target initrd-switch-root.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=ldconfig -i -X
+ExecStart=ldconfig -X
