@@ -1,13 +1,28 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "alloc-util.h"
 #include "ask-password-api.h"
+#include "conf-parser.h"
 #include "crypto-util.h"
+#include "fd-util.h"
+#include "fileio.h"
+#include "glob-util.h"
 #include "iovec-util.h"
 #include "memory-util.h"
+#include "mkdir.h"
+#include "path-util.h"
+#include "pidref.h"
+#include "process-util.h"
+#include "rm-rf.h"
+#include "socket-util.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
+#include "time-util.h"
+#include "tmpfile-util.h"
 
 TEST(openssl_pkey_from_pem) {
         DEFINE_HEX_PTR(key_ecc, "2d2d2d2d2d424547494e205055424c4943204b45592d2d2d2d2d0a4d466b77457759484b6f5a497a6a3043415159494b6f5a497a6a30444151634451674145726a6e4575424c73496c3972687068777976584e50686a346a426e500a44586e794a304b395579724e6764365335413532542b6f5376746b436a365a726c34685847337741515558706f426c532b7448717452714c35513d3d0a2d2d2d2d2d454e44205055424c4943204b45592d2d2d2d2d0a");
@@ -776,6 +791,97 @@ TEST(openssl_ask_password_ui_nested) {
         ASSERT_OK(openssl_ask_password_ui_new(&request, &ui2));
         ui2 = openssl_ask_password_ui_free(ui2);
         ui1 = openssl_ask_password_ui_free(ui1);
+}
+
+static void reply_password_request(const char *directory, const char *reply) {
+        _cleanup_free_ char *pattern = path_join(directory, "ask.*");
+        _cleanup_strv_free_ char **files = NULL;
+        usec_t until = now(CLOCK_MONOTONIC) + 10 * USEC_PER_SEC;
+
+        ASSERT_NOT_NULL(pattern);
+        for (;;) {
+                int r = safe_glob(pattern, GLOB_NOSORT, &files);
+                if (r != -ENOENT) {
+                        ASSERT_OK(r);
+                        break;
+                }
+                ASSERT_LT(now(CLOCK_MONOTONIC), until);
+                ASSERT_OK(usleep_safe(10 * USEC_PER_MSEC));
+        }
+        ASSERT_EQ(strv_length(files), 1u);
+
+        _cleanup_free_ char *socket_name = NULL;
+        const ConfigTableItem items[] = {
+                { "Ask", "Socket", config_parse_string, CONFIG_PARSE_STRING_SAFE, &socket_name },
+                {}
+        };
+        ASSERT_OK(config_parse(/* unit= */ NULL, files[0], /* f= */ NULL, "Ask\0", config_item_table_lookup, items,
+                               CONFIG_PARSE_RELAXED|CONFIG_PARSE_WARN, /* userdata= */ NULL, /* ret_stat= */ NULL));
+        ASSERT_NOT_NULL(socket_name);
+
+        _cleanup_close_ int fd = ASSERT_OK(xsocket(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0));
+        ASSERT_OK(connect_unix_path(fd, AT_FDCWD, socket_name));
+        ASSERT_EQ(send(fd, reply, strlen(reply), MSG_NOSIGNAL), (ssize_t) strlen(reply));
+}
+
+TEST(openssl_ask_password_ui_user_agent) {
+        /* Unprivileged users can't create password requests in /run/systemd/ask-password/, so the OpenSSL
+         * UI of an unprivileged process must query the per-user password agents. Decrypt a passphrase-
+         * protected PEM key in a child process without a TTY and check that the passphrase request shows
+         * up in $XDG_RUNTIME_DIR/systemd/ask-password/, where the test answers it. */
+        static const char key[] =
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+                "MIGjMF8GCSqGSIb3DQEFDTBSMDEGCSqGSIb3DQEFDDAkBBAcis8G6jXMJ6uaBB37\n"
+                "2GFEAgIIADAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQBKgQQvYjPSTR7Nw8+I1lA\n"
+                "fD8iPwRAamn534jwzotm/F/jQNdMKuhIwOwK/1QfHf+EBDXLZf3xGAU014/OTI61\n"
+                "vMaH2wHk3jcbQPa4wMl2naaMn0RqBA==\n"
+                "-----END ENCRYPTED PRIVATE KEY-----\n";
+        _cleanup_(rm_rf_physical_and_freep) char *runtime = NULL;
+        _cleanup_free_ char *key_path = NULL, *directory = NULL;
+        _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
+        _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
+        AskPasswordRequest request = {
+                .tty_fd = -EBADF,
+                .hup_fd = -EBADF,
+                .until = USEC_INFINITY,
+        };
+        int r;
+
+        if (geteuid() == 0)
+                return (void) log_tests_skipped("Running as root, which queries the system password agents");
+
+        ASSERT_OK(openssl_ask_password_ui_new(&request, &ui));
+        if (!ui)
+                return (void) log_tests_skipped("OpenSSL UI API is not supported");
+
+        ASSERT_OK(mkdtemp_malloc("/var/tmp/test-crypto-util.XXXXXX", &runtime));
+        ASSERT_OK_ERRNO(setenv("XDG_RUNTIME_DIR", runtime, 1));
+        key_path = path_join(runtime, "key.pem");
+        ASSERT_NOT_NULL(key_path);
+        ASSERT_OK(write_string_file(key_path, key, WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_MODE_0600));
+        directory = path_join(runtime, "systemd/ask-password");
+        ASSERT_NOT_NULL(directory);
+        /* The user manager creates $XDG_RUNTIME_DIR/systemd/, and the password query only creates the
+         * ask-password/ directory below it. */
+        ASSERT_OK(mkdir_parents(directory, 0755));
+
+        /* Connect stdin of the child to /dev/null, so that the request goes to an agent instead of the TTY. */
+        r = ASSERT_OK(pidref_safe_fork_full(
+                        "(openssl-ui)",
+                        (const int[]) { -EBADF, STDOUT_FILENO, STDERR_FILENO },
+                        /* except_fds= */ NULL, /* n_except_fds= */ 0,
+                        FORK_REARRANGE_STDIO|FORK_DEATHSIG_SIGKILL|FORK_LOG,
+                        &child));
+        if (r == 0) {
+                _cleanup_(EVP_PKEY_freep) EVP_PKEY *pkey = NULL;
+
+                alarm(15);
+                ASSERT_OK(openssl_load_private_key_from_file(key_path, &pkey));
+                _exit(EXIT_SUCCESS);
+        }
+
+        reply_password_request(directory, "+test-password");
+        ASSERT_OK_ZERO(pidref_wait_for_terminate_and_check("(openssl-ui)", &child, WAIT_LOG));
 }
 
 static int intro(void) {
