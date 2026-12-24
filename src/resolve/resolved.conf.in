@@ -46,3 +46,7 @@
 #ResolveUnicastSingleLabel=no
 #StaleRetentionSec=0
 #RefuseRecordTypes=
+#Priority=
+#Fallthrough=no
+#PriorityStaggerSec=250ms
+#PriorityHoldSec=250ms
