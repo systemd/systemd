@@ -167,11 +167,8 @@
 
         <para>The host's
         <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry>
-        file will be made available for the service (read-only) as
-        <filename>/run/host/os-release</filename>.
-        It will be updated automatically on soft reboot (see:
-        <citerefentry><refentrytitle>systemd-soft-reboot.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>),
-        in case the service is configured to survive it.</para>
+        file will be made available for the service as a private copy at
+        <filename>/run/host/os-release</filename>.</para>
 
         <example>
           <title>Mounting logging sockets into root environment</title>
@@ -211,11 +208,8 @@
 
         <para>The host's
         <citerefentry><refentrytitle>os-release</refentrytitle><manvolnum>5</manvolnum></citerefentry>
-        file will be made available for the service (read-only) as
-        <filename>/run/host/os-release</filename>.
-        It will be updated automatically on soft reboot (see:
-        <citerefentry><refentrytitle>systemd-soft-reboot.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>),
-        in case the service is configured to survive it.</para>
+        file will be made available for the service as a private copy at
+        <filename>/run/host/os-release</filename>.</para>
 
         <xi:include href="root-settings.xml" xpointer="precedence"/>
 
@@ -1981,8 +1975,14 @@ BindReadOnlyPaths=/var/lib/systemd</programlisting>
         and privileges apply as for <varname>ReadOnlyPaths=</varname> and related calls, see above. This
         setting is useful to secure access to temporary files of the process, but makes sharing between
         processes via <filename>/tmp/</filename> or <filename>/var/tmp/</filename> impossible. If
-        <varname>DynamicUser=</varname> is enabled, <literal>disconnected</literal> is implied. Otherwise,
-        defaults to false.</para>
+        <varname>DynamicUser=</varname> is enabled, <literal>disconnected</literal> is implied. If one of
+        <varname>RootDirectory=</varname>, <varname>RootImage=</varname>,
+        <varname>RootDirectoryFileDescriptor=</varname>, or <varname>RootMStack=</varname> is configured, it
+        also defaults to <literal>disconnected</literal>, as the root directory or image does not necessarily
+        provide usable <filename>/tmp/</filename> and <filename>/var/tmp/</filename> directories. This does
+        not apply if the unit is otherwise run without a mount namespace, i.e. if
+        <varname>RootDirectory=</varname> is combined with <varname>MountAPIVFS=no</varname> and no other
+        setting that requires a mount namespace is used. Otherwise, defaults to false.</para>
 
         <para>If <literal>true</literal>, the backing storage of the private temporary directories will
         remain on the host's <filename>/tmp/</filename> and <filename>/var/tmp/</filename> directories. It is
