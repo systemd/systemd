@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <fcntl.h>
+#include <linux/io_uring.h>
 #include <linux/oom.h>
 #include <linux/vt.h>
 #include <stdlib.h>
@@ -62,6 +63,7 @@
 #include "ima-setup.h"
 #include "import-creds.h"
 #include "initrd-util.h"
+#include "io-uring-filter.h"
 #include "io-util.h"
 #include "ipe-setup.h"
 #include "json-util.h"
@@ -172,7 +174,10 @@ static int arg_secure_bits;
 static RestrictFileSystemAccess arg_restrict_filesystem_access;
 static nsec_t arg_timer_slack_nsec;
 static Set* arg_syscall_archs;
+static SyscallFilterContext arg_syscall_filter_context;
 static char *arg_applied_syscall_archs;
+static char *arg_applied_syscall_filter;
+static char *arg_applied_syscall_log;
 static FILE* arg_serialization;
 static FILE* arg_luo_serialization;
 static sd_id128_t arg_machine_id;
@@ -863,8 +868,14 @@ static int parse_config_file(void) {
                 { "Manager", "SecureBits",                        config_parse_exec_secure_bits,      0,                        &arg_secure_bits                                       },
 #if HAVE_SECCOMP
                 { "Manager", "SystemCallArchitectures",           config_parse_syscall_archs,         0,                        &arg_syscall_archs                                     },
+                { "Manager", "SystemCallFilter",                  config_parse_syscall_filter,        0,                        &arg_syscall_filter_context                            },
+                { "Manager", "SystemCallErrorNumber",             config_parse_syscall_errno,         true,                     &arg_syscall_filter_context                            },
+                { "Manager", "SystemCallLog",                     config_parse_syscall_log,           0,                        &arg_syscall_filter_context                            },
 #else
                 { "Manager", "SystemCallArchitectures",           config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallFilter",                  config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallErrorNumber",             config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
+                { "Manager", "SystemCallLog",                     config_parse_warn_compat,           DISABLED_CONFIGURATION,   NULL                                                   },
 #endif
                 { "Manager", "TimerSlackNSec",                    config_parse_nsec,                  0,                        &arg_timer_slack_nsec                                  },
                 { "Manager", "DefaultTimerAccuracySec",           config_parse_sec,                   0,                        &arg_defaults.timer_accuracy_usec                      },
@@ -1524,11 +1535,165 @@ static int enforce_syscall_archs(Set *archs) {
         if (arg_applied_syscall_archs && streq(state, arg_applied_syscall_archs))
                 return 0;
 
-        r = seccomp_restrict_archs(arg_syscall_archs);
+        r = seccomp_restrict_archs(archs);
         if (r < 0)
                 return log_error_errno(r, "Failed to enforce system call architecture restriction: %m");
 
         free_and_replace(arg_applied_syscall_archs, state);
+#endif
+        return 0;
+}
+
+#if HAVE_SECCOMP
+static int syscall_filter_state_new(const SyscallFilterContext *ctx, const Set *io_uring_denied, char **ret) {
+        _cleanup_strv_free_ char **items = NULL;
+        void *errno_num, *id, *val;
+        int r;
+
+        assert(ctx);
+        assert(ret);
+
+        HASHMAP_FOREACH_KEY(errno_num, id, ctx->filter) {
+                r = strv_extendf(&items, "%i:%i", PTR_TO_INT(id) - 1, PTR_TO_INT(errno_num));
+                if (r < 0)
+                        return r;
+        }
+
+        r = strv_extendf(&items, "errno=%i", ctx->filter_errno);
+        if (r < 0)
+                return r;
+        r = strv_extendf(&items, "allow-list=%d", ctx->allow_list);
+        if (r < 0)
+                return r;
+
+        SET_FOREACH(val, io_uring_denied) {
+                r = strv_extendf(&items, "io_uring_denied:%i", PTR_TO_INT(val) - 1);
+                if (r < 0)
+                        return r;
+        }
+
+        items = strv_sort(items);
+
+        char *joined = strv_join(items, ",");
+        if (!joined)
+                return -ENOMEM;
+        *ret = joined;
+        return 0;
+}
+#endif
+
+static int enforce_syscall_filter(const SyscallFilterContext *ctx) {
+#if HAVE_SECCOMP
+        _cleanup_set_free_ Set *denied = NULL;
+        _cleanup_free_ char *state = NULL;
+        int r;
+
+        assert(ctx);
+
+        if (!is_seccomp_available() || arg_runtime_scope != RUNTIME_SCOPE_SYSTEM || hashmap_isempty(ctx->filter))
+                return 0;
+
+        r = dlopen_libseccomp(LOG_DEBUG);
+        if (r < 0) {
+                log_debug_errno(r, "libseccomp is not available, not applying SystemCallFilter= to io_uring requests: %m");
+                return 0;
+        }
+
+        /* An io_uring operation can do the work of each of its equivalent system calls, so we deny it if
+         * the filter denies any of them. */
+        for (int op = 0; op < IORING_OP_LAST; op++) {
+                const char *syscalls = io_uring_op_syscalls_to_string(op);
+
+                if (!syscalls || seccomp_syscall_filter_allows_all(ctx, syscalls))
+                        continue;
+
+                r = set_ensure_put(&denied, /* hash_ops= */ NULL, INT_TO_PTR(op + 1));
+                if (r < 0)
+                        return r;
+        }
+
+        r = syscall_filter_state_new(ctx, denied, &state);
+        if (r < 0)
+                return r;
+
+        /* Skip if new filter matches old filter */
+        if (arg_applied_syscall_filter && streq(state, arg_applied_syscall_filter))
+                return 0;
+
+        r = io_uring_bpf_filter_supported();
+        if (r < 0)
+                return log_error_errno(r, "Failed to check if io_uring is supported: %m");
+
+        if (r > 0) {
+                r = io_uring_restrict_ops(denied, /* allow_list= */ false);
+                if (r < 0)
+                        return r;
+        }
+
+        r = seccomp_load_syscall_filter_set_from_context(ctx);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce system call filter: %m");
+
+        free_and_replace(arg_applied_syscall_filter, state);
+
+        /* Reset the cache, because we loaded the global system call filter */
+        io_uring_bpf_filter_reset_supported_cache();
+#endif
+        return 0;
+}
+
+#if HAVE_SECCOMP
+static int syscall_log_state_new(const SyscallFilterContext *ctx, char **ret) {
+        _cleanup_strv_free_ char **items = NULL;
+        void *errno_num, *id;
+        int r;
+
+        assert(ctx);
+        assert(ret);
+
+        HASHMAP_FOREACH_KEY(errno_num, id, ctx->log) {
+                r = strv_extendf(&items, "%i:%i", PTR_TO_INT(id) - 1, PTR_TO_INT(errno_num));
+                if (r < 0)
+                        return r;
+        }
+
+        r = strv_extendf(&items, "log-allow-list=%d", ctx->log_allow_list);
+        if (r < 0)
+                return r;
+
+        items = strv_sort(items);
+
+        char *joined = strv_join(items, ",");
+        if (!joined)
+                return -ENOMEM;
+        *ret = joined;
+        return 0;
+}
+#endif
+
+static int enforce_syscall_log(const SyscallFilterContext *ctx) {
+#if HAVE_SECCOMP
+        _cleanup_free_ char *state = NULL;
+        int r;
+
+        assert(ctx);
+
+        if (!is_seccomp_available() || arg_runtime_scope != RUNTIME_SCOPE_SYSTEM || hashmap_isempty(ctx->log))
+                return 0;
+
+        r = syscall_log_state_new(ctx, &state);
+        if (r < 0)
+                return r;
+
+        /* Skip if new filter matches old filter */
+        if (arg_applied_syscall_log && streq(state, arg_applied_syscall_log))
+                return 0;
+
+        r = seccomp_load_syscall_filter_log_set_from_context(ctx);
+        if (r < 0)
+                return log_error_errno(r, "Failed to enforce system call logging filter: %m");
+
+        free_and_replace(arg_applied_syscall_log, state);
 #endif
         return 0;
 }
@@ -2902,7 +3067,7 @@ static int initialize_runtime(
         }
 
         if (arg_serialization) {
-                r = manager_deserialize_early(arg_serialization, &arg_applied_syscall_archs);
+                r = manager_deserialize_early(arg_serialization, &arg_applied_syscall_archs, &arg_applied_syscall_filter, &arg_applied_syscall_log);
                 if (r < 0)
                         log_warning_errno(r, "Failed to deserialize early, ignoring: %m");
         }
@@ -2911,6 +3076,22 @@ static int initialize_runtime(
                 r = enforce_syscall_archs(arg_syscall_archs);
                 if (r < 0) {
                         *ret_error_message = "Failed to set syscall architectures";
+                        return r;
+                }
+        }
+
+        if (arg_syscall_filter_context.log) {
+                r = enforce_syscall_log(&arg_syscall_filter_context);
+                if (r < 0) {
+                        *ret_error_message = "Failed to set syscall logging filter";
+                        return r;
+                }
+        }
+
+        if (arg_syscall_filter_context.filter) {
+                r = enforce_syscall_filter(&arg_syscall_filter_context);
+                if (r < 0) {
+                        *ret_error_message = "Failed to set syscall filter";
                         return r;
                 }
         }
@@ -3129,6 +3310,11 @@ static void reset_arguments(void) {
         arg_timer_slack_nsec = NSEC_INFINITY;
 
         arg_syscall_archs = set_free(arg_syscall_archs);
+        arg_syscall_filter_context.filter = hashmap_free(arg_syscall_filter_context.filter);
+        arg_syscall_filter_context.log = hashmap_free(arg_syscall_filter_context.log);
+        arg_syscall_filter_context = (SyscallFilterContext) {
+                .filter_errno = EPERM,
+        };
 
         /* arg_serialization — ignore */
 
@@ -3971,6 +4157,9 @@ static int run_systemd(int argc, char *argv[]) {
         manager_set_switching_root(m, arg_switched_root);
 
         m->applied_syscall_archs = TAKE_PTR(arg_applied_syscall_archs);
+        m->applied_syscall_filter = TAKE_PTR(arg_applied_syscall_filter);
+        m->applied_syscall_log = TAKE_PTR(arg_applied_syscall_log);
+
         /* Remember whether we should queue the default job */
         queue_default_job = !arg_serialization || arg_switched_root;
 
