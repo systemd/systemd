@@ -610,6 +610,7 @@ char* shell_maybe_quote(const char *s, ShellEscapeFlags flags) {
 
 char* quote_command_line(char * const *argv, ShellEscapeFlags flags) {
         _cleanup_free_ char *result = NULL;
+        size_t n = 0;
 
         assert(argv);
 
@@ -620,7 +621,7 @@ char* quote_command_line(char * const *argv, ShellEscapeFlags flags) {
                 if (!t)
                         return NULL;
 
-                if (!strextend_with_separator(&result, " ", t))
+                if (!strextend_full(&result, &n, " ", t))
                         return NULL;
         }
 

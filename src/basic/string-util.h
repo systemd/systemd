@@ -166,6 +166,13 @@ char* strreplace(const char *text, const char *old_string, const char *new_strin
 
 char* strip_tab_ansi(char **ibuf, size_t *_isz, size_t highlight[2]);
 
+/* Pass the current byte length (excluding the NUL) in *len to avoid rescanning *x in a loop.
+ * SIZE_MAX requests an initial scan. On success *len is updated to the new length. */
+char* strextend_full_internal(char **x, size_t *len, const char *separator, ...) _sentinel_;
+#define strextend_full(x, len, separator, ...) strextend_full_internal(x, len, separator, __VA_ARGS__, NULL)
+char* strextendn_full(char **x, size_t *len, const char *s, size_t l) _nonnull_if_nonzero_(3, 4);
+int strextendf_full(char **x, size_t *len, const char *separator, const char *format, ...) _printf_(4,5);
+
 char* strextendv_with_separator(char **x, const char *separator, va_list ap);
 char* strextend_with_separator_internal(char **x, const char *separator, ...) _sentinel_;
 #define strextend_with_separator(x, separator, ...) strextend_with_separator_internal(x, separator, __VA_ARGS__, NULL)

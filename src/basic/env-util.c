@@ -710,7 +710,7 @@ int replace_env_full(
         const char *e, *word = format, *test_value = NULL; /* test_value is initialized to appease gcc */
         _cleanup_free_ char *s = NULL;
         char ***pu, ***pb;
-        size_t i, len = 0; /* len is initialized to appease gcc */
+        size_t i, n = 0, len = 0; /* len is initialized to appease gcc */
         int nest = 0, r;
 
         assert(format);
@@ -731,7 +731,7 @@ int replace_env_full(
 
                 case CURLY:
                         if (*e == '{') {
-                                if (!strextendn(&s, word, e-word-1))
+                                if (!strextendn_full(&s, &n, word, e-word-1))
                                         return -ENOMEM;
 
                                 word = e-1;
@@ -739,14 +739,14 @@ int replace_env_full(
                                 nest++;
 
                         } else if (*e == '$') {
-                                if (!strextendn(&s, word, e-word))
+                                if (!strextendn_full(&s, &n, word, e-word))
                                         return -ENOMEM;
 
                                 word = e+1;
                                 state = WORD;
 
                         } else if (FLAGS_SET(flags, REPLACE_ENV_ALLOW_BRACELESS) && strchr(VALID_BASH_ENV_NAME_CHARS, *e)) {
-                                if (!strextendn(&s, word, e-word-1))
+                                if (!strextendn_full(&s, &n, word, e-word-1))
                                         return -ENOMEM;
 
                                 word = e-1;
@@ -764,7 +764,7 @@ int replace_env_full(
                                 if (r < 0)
                                         return r;
 
-                                if (!strextend(&s, t))
+                                if (!strextend_full(&s, &n, NULL, t))
                                         return -ENOMEM;
 
                                 word = e+1;
@@ -836,7 +836,7 @@ int replace_env_full(
                                 if (r < 0)
                                         return r;
 
-                                if (!strextend(&s, t))
+                                if (!strextend_full(&s, &n, NULL, t))
                                         return -ENOMEM;
 
                                 word = e+1;
@@ -854,7 +854,7 @@ int replace_env_full(
                                 if (r < 0)
                                         return r;
 
-                                if (!strextend(&s, t))
+                                if (!strextend_full(&s, &n, NULL, t))
                                         return -ENOMEM;
 
                                 word = e--;
@@ -873,10 +873,10 @@ int replace_env_full(
                 if (r < 0)
                         return r;
 
-                if (!strextend(&s, t))
+                if (!strextend_full(&s, &n, NULL, t))
                         return -ENOMEM;
 
-        } else if (!strextendn(&s, word, e-word))
+        } else if (!strextendn_full(&s, &n, word, e-word))
                 return -ENOMEM;
 
         if (ret_unset_variables)

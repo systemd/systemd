@@ -2633,6 +2633,7 @@ static int build_environment(
 
         for (ExecDirectoryType t = 0; t < _EXEC_DIRECTORY_TYPE_MAX; t++) {
                 _cleanup_free_ char *joined = NULL;
+                size_t len = 0;
 
                 if (!p->prefix[t])
                         continue;
@@ -2651,7 +2652,7 @@ static int build_environment(
                         if (!prefixed)
                                 return -ENOMEM;
 
-                        if (!strextend_with_separator(&joined, ":", prefixed))
+                        if (!strextend_full(&joined, &len, ":", prefixed))
                                 return -ENOMEM;
                 }
 

@@ -292,6 +292,7 @@ int config_parse(
 
         _cleanup_free_ char *section = NULL, *continuation = NULL;
         _cleanup_fclose_ FILE *ours = NULL;
+        size_t continuation_len = 0;
         unsigned line = 0, section_line = 0;
         bool section_ignored = false, bom_seen = false;
         struct stat st;
@@ -333,8 +334,7 @@ int config_parse(
 
         for (;;) {
                 _cleanup_free_ char *buf = NULL;
-                bool escaped = false;
-                char *l, *p, *e;
+                char *l;
 
                 r = read_line(f, LONG_LINE_MAX, &buf);
                 if (r == 0)
@@ -369,43 +369,28 @@ int config_parse(
                         }
                 }
 
-                if (continuation) {
-                        if (strlen(continuation) + strlen(l) > LONG_LINE_MAX) {
+                /* A continued line ends in a space, so escapes cannot span physical lines. */
+                bool escaped = strspn_from_end(l, "\\") % 2 != 0;
+                if (continuation || escaped) {
+                        size_t len = strlen(l);
+                        if (continuation_len + len > LONG_LINE_MAX) {
                                 if (flags & CONFIG_PARSE_WARN)
                                         log_error("%s:%u: Continuation line too long", filename, line);
                                 return -ENOBUFS;
                         }
 
-                        if (!strextend(&continuation, l)) {
+                        if (escaped)
+                                l[len - 1] = ' ';
+
+                        if (!strextendn_full(&continuation, &continuation_len, l, len)) {
                                 if (flags & CONFIG_PARSE_WARN)
                                         log_oom();
                                 return -ENOMEM;
                         }
 
-                        p = continuation;
-                } else
-                        p = l;
-
-                for (e = p; *e; e++) {
                         if (escaped)
-                                escaped = false;
-                        else if (*e == '\\')
-                                escaped = true;
-                }
-
-                if (escaped) {
-                        *(e-1) = ' ';
-
-                        if (!continuation) {
-                                continuation = strdup(l);
-                                if (!continuation) {
-                                        if (flags & CONFIG_PARSE_WARN)
-                                                log_oom();
-                                        return -ENOMEM;
-                                }
-                        }
-
-                        continue;
+                                continue;
+                        l = continuation;
                 }
 
                 r = parse_line(unit,
@@ -418,7 +403,7 @@ int config_parse(
                                &section,
                                &section_line,
                                &section_ignored,
-                               p,
+                               l,
                                userdata);
                 if (r < 0) {
                         if (flags & CONFIG_PARSE_WARN)
@@ -427,6 +412,7 @@ int config_parse(
                 }
 
                 continuation = mfree(continuation);
+                continuation_len = 0;
         }
 
         if (continuation) {

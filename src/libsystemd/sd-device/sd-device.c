@@ -2867,12 +2867,13 @@ _public_ int sd_device_trigger_with_args(
         const char *j = strjoina(a, " ", SD_ID128_TO_UUID_STRING(u));
 
         _cleanup_free_ char *joined = NULL;
+        size_t len = SIZE_MAX;
         STRV_FOREACH_PAIR(k, v, args) {
                 if (!joined) {
                         joined = strjoin(j, " ", *k, "=", *v);
                         if (!joined)
                                 return -ENOMEM;
-                } else if (!strextend(&joined, " ", *k, "=", *v))
+                } else if (!strextend_full(&joined, &len, NULL, " ", *k, "=", *v))
                         return -ENOMEM;
         }
 
