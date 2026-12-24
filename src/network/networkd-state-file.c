@@ -375,6 +375,14 @@ static void serialize_domain(FILE *f, const char *domain, bool *space) {
         }
 }
 
+static void serialize_domain_strv(FILE *f, char * const *domains, bool *space) {
+        assert(f);
+        assert(space);
+
+        STRV_FOREACH(d, domains)
+                serialize_domain(f, *d, space);
+}
+
 static void serialize_domains(FILE *f, const char *field, OrderedSet *domains) {
         bool space = false;
         const char *domain;
@@ -485,8 +493,8 @@ int manager_save(Manager *m) {
                 fprintf(f, "ONLINE_STATE=%s\n", online_state_str);
 
         ordered_set_print(f, "DNS=", dns);
-        ordered_set_print(f, "NTP=", ntp);
-        ordered_set_print(f, "SIP=", sip);
+        serialize_domains(f, "NTP=", ntp);
+        serialize_domains(f, "SIP=", sip);
         serialize_domains(f, "DOMAINS=", search_domains);
         serialize_domains(f, "ROUTE_DOMAINS=", route_domains);
 
@@ -615,7 +623,7 @@ static void serialize_addresses(
 
         if (lvalue)
                 fprintf(f, "%s=", lvalue);
-        fputstrv(f, addresses, /* separator= */ NULL, space);
+        serialize_domain_strv(f, addresses, space);
 
         if (lease && conditional) {
                 const struct in_addr *lease_addresses;
@@ -638,7 +646,7 @@ static void serialize_addresses(
 
                 r = lease6_get_fqdn(lease6, &in6_hosts);
                 if (r > 0)
-                        fputstrv(f, in6_hosts, /* separator= */ NULL, space);
+                        serialize_domain_strv(f, in6_hosts, space);
         }
 
         if (lvalue)
@@ -721,16 +729,14 @@ static void link_save_domains(Link *link, FILE *f, OrderedSet *static_domains, U
                 if (sd_dhcp_lease_get_domainname(link->dhcp_lease, &domainname) >= 0)
                         serialize_domain(f, domainname, &space);
                 if (sd_dhcp_lease_get_search_domains(link->dhcp_lease, &domains) >= 0)
-                        STRV_FOREACH(d, domains)
-                                serialize_domain(f, *d, &space);
+                        serialize_domain_strv(f, domains, &space);
         }
 
         if (link->dhcp6_lease && link_get_use_domains(link, NETWORK_CONFIG_SOURCE_DHCP6) == use_domains) {
                 char **domains;
 
                 if (sd_dhcp6_lease_get_domains(link->dhcp6_lease, &domains) >= 0)
-                        STRV_FOREACH(d, domains)
-                                serialize_domain(f, *d, &space);
+                        serialize_domain_strv(f, domains, &space);
         }
 
         if (link_get_use_domains(link, NETWORK_CONFIG_SOURCE_NDISC) == use_domains) {
@@ -888,8 +894,9 @@ static int link_save(Link *link) {
                 /************************************************************/
 
                 if (link->ntp) {
+                        space = false;
                         fputs("NTP=", f);
-                        fputstrv(f, link->ntp, /* separator= */ NULL, /* space= */ NULL);
+                        serialize_domain_strv(f, link->ntp, &space);
                         fputc('\n', f);
                 } else
                         serialize_addresses(f, "NTP", /* space= */ NULL,
@@ -986,7 +993,7 @@ static int link_save(Link *link) {
 
                         fputs("DNSSEC_NTA=", f);
                         SET_FOREACH(n, nta_anchors)
-                                fputs_with_separator(f, n, /* separator= */ NULL, &space);
+                                serialize_domain(f, n, &space);
                         fputc('\n', f);
                 }
         }
