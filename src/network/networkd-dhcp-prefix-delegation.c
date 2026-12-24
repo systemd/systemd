@@ -1036,6 +1036,9 @@ static int dhcp4_pd_request_default_gateway_on_6rd_tunnel(Link *link, const stru
         route->family = AF_INET6;
         route->nexthop.family = AF_INET6;
         route->nexthop.gw.in6.s6_addr32[3] = br_address->s_addr;
+        /* The address created by the kernel, which makes the gateway reachable, is removed when the tunnel
+         * is reconfigured. */
+        route->flags |= RTNH_F_ONLINK;
         route->scope = RT_SCOPE_UNIVERSE;
         route->protocol = RTPROT_DHCP;
         route->priority = IP6_RT_PRIO_USER;

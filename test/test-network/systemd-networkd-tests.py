@@ -11526,6 +11526,11 @@ class NetworkdDHCPPDTests(unittest.TestCase, Utilities):
             '(10.0.0.2|a00:2)',
         )
 
+        # The default gateway must be configured again when the tunnel is reconfigured.
+        networkctl_reconfigure(tunnel_name)
+        self.wait_online(f'{tunnel_name}:routable')
+        self.wait_route(tunnel_name, 'default via ::(10.0.0.2|a00:2)', ipv='-6')
+
 
 class NetworkdIPv6PrefixTests(unittest.TestCase, Utilities):
     def setUp(self):
