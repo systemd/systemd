@@ -78,16 +78,14 @@ typedef enum MountKind {
         MOUNT_IMAGE,
         MOUNT_BIND,
         MOUNT_BIND_RECURSIVE,
-        MOUNT_PRIVATE_TMPFS,       /* A private tmpfs mounted directly on the mount point (PrivateTmp=disconnected) */
+        MOUNT_TMPFS,
         MOUNT_PRIVATE_TMP,
         MOUNT_PRIVATE_DEV,
         MOUNT_BIND_DEV,
-        MOUNT_EMPTY_DIR,
         MOUNT_PRIVATE_SYSFS,
         MOUNT_BIND_SYSFS,
         MOUNT_PROCFS,
         MOUNT_CGROUP2FS,
-        MOUNT_TMPFS,
         MOUNT_MQUEUEFS,
         MOUNT_BPFFS,               /* Special mount for bpffs, which is mounted with fsmount() and move_mount() */
         MOUNT_ADJUST,              /* Mounts nothing, only adjusts the attributes of the mount point, see MountEntryFlags */
@@ -127,7 +125,7 @@ typedef struct MountEntry {
         MountEntryState state;     /* Whether it was already processed or skipped */
         char *source;              /* The source path, for bind mounts or images */
         char *options;             /* Mount options for tmpfs */
-        unsigned long mount_flags; /* Mount flags used by EMPTY_DIR and TMPFS. Do not include MS_RDONLY here, but please use MOUNT_RDONLY. */
+        unsigned long mount_flags; /* Mount flags used by TMPFS. Do not include MS_RDONLY here, but please use MOUNT_RDONLY. */
         unsigned n_followed;
         const MountOptions *image_mount_options;
         char **overlay_layers;
@@ -297,16 +295,14 @@ static const char * const mount_kind_table[_MOUNT_KIND_MAX] = {
         [MOUNT_IMAGE]               = "image",
         [MOUNT_BIND]                = "bind",
         [MOUNT_BIND_RECURSIVE]      = "bind-recursive",
-        [MOUNT_PRIVATE_TMPFS]       = "private-tmpfs",
+        [MOUNT_TMPFS]               = "tmpfs",
         [MOUNT_PRIVATE_TMP]         = "private-tmp",
         [MOUNT_PRIVATE_DEV]         = "private-dev",
         [MOUNT_BIND_DEV]            = "bind-dev",
-        [MOUNT_EMPTY_DIR]           = "empty-dir",
         [MOUNT_PRIVATE_SYSFS]       = "private-sysfs",
         [MOUNT_BIND_SYSFS]          = "bind-sysfs",
         [MOUNT_PROCFS]              = "procfs",
         [MOUNT_CGROUP2FS]           = "cgroup2fs",
-        [MOUNT_TMPFS]               = "tmpfs",
         [MOUNT_MQUEUEFS]            = "mqueuefs",
         [MOUNT_BPFFS]               = "bpf",
         [MOUNT_ADJUST]              = "adjust",
@@ -455,7 +451,7 @@ static int append_empty_dir_mounts(MountList *ml, char **strv) {
         STRV_FOREACH(i, strv) {
                 r = mount_append_entry(ml, &(MountEntry) {
                                 .path = *i,
-                                .kind = MOUNT_EMPTY_DIR,
+                                .kind = MOUNT_TMPFS,
                                 .flags = MOUNT_RDONLY|MOUNT_IMPLICIT,
                                 .options = (char*) "mode=0755" TMPFS_LIMITS_EMPTY_OR_ALMOST,
                                 .mount_flags = MS_NOSUID|MS_NOEXEC|MS_NODEV|MS_STRICTATIME,
@@ -764,7 +760,7 @@ static int append_private_tmp_one(
 
         return mount_append_entry(ml, &(MountEntry) {
                         .path = (char*) path,
-                        .kind = MOUNT_PRIVATE_TMPFS,
+                        .kind = MOUNT_TMPFS,
                         .flags = MOUNT_IMPLICIT,
                         .options = (char*) "mode=1777" NESTED_TMPFS_LIMITS,
                         .mount_flags = TMP_MOUNT_FLAGS,
@@ -2060,8 +2056,6 @@ static int apply_one_mount(
                 break;
         }
 
-        case MOUNT_EMPTY_DIR:
-        case MOUNT_PRIVATE_TMPFS:
         case MOUNT_TMPFS:
                 return mount_tmpfs(m);
 
@@ -2151,11 +2145,6 @@ static int apply_one_mount(
         return MOUNT_APPLIED;
 }
 
-static bool should_propagate_to_submounts(const MountEntry *m) {
-        assert(m);
-        return !IN_SET(m->kind, MOUNT_EMPTY_DIR, MOUNT_TMPFS, MOUNT_PRIVATE_TMPFS);
-}
-
 static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self_mountinfo) {
         unsigned long new_flags = 0, flags_mask = 0;
         bool submounts;
@@ -2184,7 +2173,7 @@ static int make_read_only(const MountEntry *m, char **deny_list, FILE *proc_self
          * nothing further down.  Set /dev readonly, but not submounts like /dev/shm. Also, we only set the
          * per-mount read-only flag.  We can't set it on the superblock, if we are inside a user namespace
          * and running Linux <= 4.17. */
-        submounts = FLAGS_SET(m->flags, MOUNT_RDONLY) && should_propagate_to_submounts(m);
+        submounts = FLAGS_SET(m->flags, MOUNT_RDONLY) && m->kind != MOUNT_TMPFS;
         if (submounts)
                 r = bind_remount_recursive_with_mountinfo(m->path, new_flags, flags_mask, deny_list, proc_self_mountinfo);
         else
@@ -2229,7 +2218,7 @@ static int make_noexec(const MountEntry *m, char **deny_list, FILE *proc_self_mo
         if (flags_mask == 0) /* No Change? */
                 return 0;
 
-        submounts = should_propagate_to_submounts(m);
+        submounts = m->kind != MOUNT_TMPFS;
         if (submounts)
                 r = bind_remount_recursive_with_mountinfo(m->path, new_flags, flags_mask, deny_list, proc_self_mountinfo);
         else
@@ -2253,7 +2242,7 @@ static int make_nosuid(const MountEntry *m, FILE *proc_self_mountinfo) {
         if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
                 return 0;
 
-        submounts = should_propagate_to_submounts(m);
+        submounts = m->kind != MOUNT_TMPFS;
         if (submounts)
                 r = bind_remount_recursive_with_mountinfo(m->path, MS_NOSUID, MS_NOSUID, /* deny_list= */ NULL, proc_self_mountinfo);
         else
