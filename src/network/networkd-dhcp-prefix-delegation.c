@@ -271,7 +271,7 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
         assert(link);
         assert(link->manager);
 
-        if (!link_dhcp_pd_is_enabled(link))
+        if (!link->network)
                 return 0;
 
         if (!only_marked)
@@ -279,7 +279,9 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
 
         deprecate = stale && link->network->dhcp_pd_announce;
 
-        if (!link->network->dhcp_pd_assign) {
+        /* When dropping everything, do not rely on the current DHCPPrefixDelegation= and Assign= settings, as
+         * the existing addresses and routes may have been configured with different ones. */
+        if (!only_marked || !link->network->dhcp_pd_assign) {
                 Route *route;
 
                 SET_FOREACH(route, link->manager->routes) {
@@ -300,7 +302,9 @@ static int dhcp_pd_remove_full(Link *link, bool only_marked, bool stale) {
 
                         RET_GATHER(ret, route_remove_and_cancel(route, link->manager));
                 }
-        } else {
+        }
+
+        if (!only_marked || link->network->dhcp_pd_assign) {
                 Address *address;
 
                 SET_FOREACH(address, link->addresses) {
@@ -345,12 +349,10 @@ int dhcp_pd_remove(Link *link, bool only_marked) {
 
         assert(link);
 
-        if (!link_dhcp_pd_is_enabled(link))
-                return 0;
-
         /* Marked prefixes were not assigned again from the current lease, so they are stale. */
         return dhcp_pd_remove_full(link, only_marked,
-                                   only_marked && dhcp_pd_find_uplink(link, &uplink) >= 0 && uplink != link);
+                                   only_marked && link_dhcp_pd_is_enabled(link) &&
+                                   dhcp_pd_find_uplink(link, &uplink) >= 0 && uplink != link);
 }
 
 static int dhcp_pd_check_ready(Link *link);
