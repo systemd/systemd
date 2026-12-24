@@ -92,6 +92,12 @@ manager, please consider supporting the following interfaces.
    `MS_PRIVATE`/`MS_SLAVE` (to disconnect propagation at least partially) as
    long as they are remounted `MS_SHARED` before `systemd` is invoked.
 
+9. Pre-mount `/run/` as (container private) `tmpfs` too. If it is not mounted,
+   systemd tries to mount it itself, and refuses to boot if that fails. Mounting
+   it fails without `CAP_SYS_ADMIN`, and in builds that cannot use libmount,
+   such as static ones. systemd's own mount would also hide anything the
+   container manager placed below `/run/host/` (see below).
+
 ## Environment Variables
 
 1. To allow systemd (and other programs) to identify that it is executed within
