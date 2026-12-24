@@ -104,6 +104,7 @@ typedef struct DnsTransaction {
         bool probing:1;
 
         bool seen_timeout:1;
+        bool seen_failure_response:1;
 
         /* Set when clamp_feature_level_servfail was applied because of an authoritative empty NXDOMAIN
          * reply with OPT, rather than an error rcode. Such a clamp is never made permanent on the server. */
