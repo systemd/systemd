@@ -9833,6 +9833,99 @@ class NetworkdDHCPClientTests(unittest.TestCase, Utilities):
         print(f'State = {state}')
         self.assertEqual(state, 'bound')
 
+    def _check_ipv4_address(self, expect_noprefixroute=None):
+        output = check_output('ip -4 address show dev veth99')
+        print(output)
+        m = re.search(r'inet (192\.168\.5\.[0-9]+)/24 (.*)', output)
+        self.assertIsNotNone(m)
+        if expect_noprefixroute is True:
+            self.assertIn('noprefixroute', m.group(2))
+        elif expect_noprefixroute is False:
+            self.assertNotIn('noprefixroute', m.group(2))
+        return m.group(1)
+
+    def _check_ipv4_routes(self, table, expected):
+        print(f'## ip -4 route show table {table} dev veth99')
+        output = check_output(f'ip -4 route show table {table} dev veth99')
+        print(output)
+        actual = {line.strip() for line in output.splitlines() if line.strip()}
+        self.assertEqual(actual, expected)
+
+    def test_dhcp_client_ipv4_direct_routes(self):
+        """Verify direct-route conversion for on-link and self-gateway (/32 == gw) destinations.
+
+        Covers both lease-derived routes (Option 121, RoutesToDNS=) and semi-static
+        [Route] Gateway=_dhcp4 entries. An out-of-prefix default gateway (192.168.6.1) exercises
+        /32 == gw independently of the leased 192.168.5.0/24 prefix:
+          - main      : Option 121 /32 == gw (.6.2), gateway-as-DNS (.6.1), Option 121 on-link
+                        (.8.0/24), and semi-static in-prefix routes alongside the kernel prefix
+                        route (.5.0/24).
+          - table 200 : semi-static direct routes preserve Type=local (scope host), explicit
+                        Scope=global, and Metric=100, while clearing RTNH_F_ONLINK from
+                        GatewayOnLink=yes.
+          - table 201 : custom table with only an Option 121 on-link route stays non-empty (#45595).
+        """
+        copy_network_unit(
+            '25-veth.netdev',
+            '25-dhcp-server-veth-peer.network',
+            '25-dhcp-client-ipv4-direct-routes.network',
+        )
+
+        start_networkd()
+        self.wait_online('veth-peer:carrier')
+        start_dnsmasq(
+            '--dhcp-option=option:classless-static-route,'
+            '0.0.0.0/0,192.168.6.1,'
+            '192.168.6.2/32,192.168.6.2,'
+            '192.168.8.0/24,0.0.0.0',
+            '--dhcp-option=option:dns-server,192.168.6.1,192.168.7.53',
+            ipv4_range='192.168.5.10,192.168.5.30',
+        )
+        self.wait_online('veth99:routable', 'veth-peer:routable')
+
+        addr = self._check_ipv4_address(expect_noprefixroute=False)
+        via_suffix = f'proto dhcp src {addr} metric 1024'
+        link_suffix = f'proto dhcp scope link src {addr} metric 1024'
+
+        self._check_ipv4_routes(
+            'main',
+            {
+                f'192.168.5.0/24 proto kernel scope link src {addr} metric 1024',  # kernel prefix route
+                f'192.168.5.0/24 {link_suffix}',  # semi-static exact-prefix alongside kernel route
+                f'192.168.5.80/28 {link_suffix}',  # semi-static in-prefix subnet
+                f'default via 192.168.6.1 {via_suffix}',  # Option 121 default via out-of-prefix gw
+                f'192.168.6.1 {link_suffix}',  # gw route + gateway-as-DNS (no "<gw> via <gw>")
+                f'192.168.6.2 {link_suffix}',  # Option 121 /32 == gw -> direct
+                f'192.168.7.53 via 192.168.6.1 {via_suffix}',  # out-of-prefix DNS via default gw
+                f'192.168.8.0/24 {link_suffix}',  # Option 121 on-link
+            },
+        )
+
+        self._check_ipv4_routes(
+            '200',
+            {
+                f'192.168.5.0/24 {link_suffix}',  # prefix route for table 200
+                f'192.168.5.80/28 {link_suffix}',  # in-prefix + GatewayOnLink=yes (RTNH_F_ONLINK cleared)
+                f'local 192.168.5.96/28 proto dhcp scope host src {addr} metric 1024',  # Type=local keeps scope host
+                f'192.168.5.112/28 {via_suffix}',  # explicit Scope=global preserved
+                f'192.168.6.1 proto dhcp scope link src {addr} metric 100',  # /32 == gw -> direct, keeps Metric=100
+                f'192.168.6.1 {link_suffix}',  # gw route for 192.168.7.0/24
+                f'192.168.7.0/24 via 192.168.6.1 {via_suffix}',  # out-of-prefix via default gw
+                f'192.168.8.0/24 {link_suffix}',  # Option 121 on-link -> direct in custom table
+            },
+        )
+
+        # Table 201 has only an on-link semi-static route: stays non-empty with no gateway route.
+        self._check_ipv4_routes(
+            '201',
+            {
+                f'192.168.5.0/24 {link_suffix}',
+                f'192.168.8.0/24 {link_suffix}',
+            },
+        )
+
+        check_json(networkctl_json())
+
     def test_dhcp_client_ipv4_use_routes_gateway(self):
         first = True
         for routes, gateway, dns_and_ntp_routes, classless in itertools.product([True, False], repeat=4):
