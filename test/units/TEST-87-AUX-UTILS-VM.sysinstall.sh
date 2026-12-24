@@ -124,6 +124,10 @@ start_device_auto_installer() {
     local settle_timeout="${1:?}"
     shift
 
+    # systemd-sysinstall may exit before journald can determine its unit for the final error message.
+    # Match by identifier instead, using a cursor to exclude earlier test cases.
+    journalctl -n 0 --cursor-file="$WORKDIR/journal.cursor"
+
     UNIT="sysinstall-device-auto-$RANDOM.service"
     systemd-run \
         --unit="$UNIT" \
@@ -522,7 +526,7 @@ testcase_sysinstall_device_auto_late_second_candidate() {
     assert_le "$((SECONDS - start))" 10
     assert_neq "$(systemctl show -P SubState "$UNIT")" "running"
     assert_neq "$(systemctl show -P Result "$UNIT")" "success"
-    out="$(journalctl --no-pager -o cat -u "$UNIT")"
+    out="$(journalctl --no-pager -o cat --cursor-file="$WORKDIR/journal.cursor" -t systemd-sysinstall)"
     assert_in "Multiple candidate block devices found" "$out"
 
     # Neither disk may have been touched.
@@ -570,7 +574,7 @@ testcase_sysinstall_device_auto_candidate_disappears() {
     assert_ge "$((SECONDS - start))" 10
     assert_neq "$(systemctl show -P SubState "$UNIT")" "running"
     assert_neq "$(systemctl show -P Result "$UNIT")" "success"
-    out="$(journalctl --no-pager -o cat -u "$UNIT")"
+    out="$(journalctl --no-pager -o cat --cursor-file="$WORKDIR/journal.cursor" -t systemd-sysinstall)"
     assert_in "disappeared" "$out"
     assert_in "No suitable block device" "$out"
 }
