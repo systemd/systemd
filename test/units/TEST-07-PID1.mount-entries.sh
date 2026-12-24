@@ -10,15 +10,20 @@ set -o pipefail
 # Tests for how mount entries on the same or nested paths interact with each other.
 
 # Bind sources are put on the root file system, so that the file system type of
-# the bind can be told apart from tmpfs.
+# the bind can be told apart from tmpfs and proc.
 bind_source=/root/mount-entries-bind-source
-mkdir "$bind_source"
+proc_source=/root/mount-entries-proc-source
+mkdir "$bind_source" "$proc_source"
 echo marker >"$bind_source/marker"
+echo marker >"$proc_source/marker"
+cp /bin/true "$proc_source/true"
 echo marker >/root/mount-entries-var-marker
-mkdir /tmp/mount-entries-rw
+mkdir /tmp/mount-entries-rw /tmp/mount-entries-ro
+ln -s mount-entries-ro /tmp/mount-entries-ro-link
 
 cleanup() {
-    rm -rf "$bind_source" /root/mount-entries-var-marker /tmp/mount-entries-rw
+    rm -rf "$bind_source" "$proc_source" /root/mount-entries-var-marker
+    rm -rf /tmp/mount-entries-rw /tmp/mount-entries-ro /tmp/mount-entries-ro-link
 }
 trap cleanup EXIT
 
@@ -53,6 +58,66 @@ systemd-run --wait --pipe \
     -p BindPaths="$bind_source:/mnt" \
     -p InaccessiblePaths=/mnt \
     bash -xec '(! test -e /mnt/marker)'
+
+# The attributes of a mount do not apply to another mount on the same path: the
+# bind stays executable, even though the API VFS mount from MountAPIVFS= that it
+# replaces is not.
+systemd-run --wait --pipe \
+    -p MountAPIVFS=yes \
+    -p BindPaths="$proc_source:/proc" \
+    bash -xec '
+        [[ "$(stat -fc %T /proc)" != proc ]]
+        test -f /proc/marker
+        /proc/true
+    '
+
+# If a mount is skipped, the next one for the same path is applied, and takes
+# over the attributes of the attribute-only entries.
+systemd-run --wait --pipe \
+    -p PrivateTmp=disconnected \
+    -p BindPaths=-/nonexistent:/tmp \
+    -p ReadOnlyPaths=/tmp \
+    bash -xec '
+        (! test -e /tmp/mount-entries-rw)
+        (! test -w /tmp)
+    '
+
+# If all mounts are skipped, the attribute-only entries are applied on their
+# own, with the more restrictive one winning.
+systemd-run --wait --pipe \
+    -p ProtectKernelTunables=yes \
+    -p ProtectControlGroups=yes \
+    -p BindPaths=-/nonexistent:/sys/fs/cgroup \
+    bash -xec '(! test -w /sys/fs/cgroup)'
+
+# Same if the attribute-only entry refers to the path through a symlink.
+systemd-run --wait --pipe \
+    -p BindPaths=-/nonexistent:/tmp/mount-entries-ro \
+    -p ReadOnlyPaths=/tmp/mount-entries-ro-link \
+    bash -xec '(! test -w /tmp/mount-entries-ro)'
+
+# If the mount point does not exist either, the attribute-only entries are
+# skipped, too.
+systemd-run --wait --pipe \
+    -p BindPaths=-/nonexistent:/tmp/mount-entries-nonexistent \
+    -p NoExecPaths=/tmp/mount-entries-nonexistent \
+    bash -xec '(! test -e /tmp/mount-entries-nonexistent)'
+
+# If the same mount is requested multiple times, the more restrictive one wins.
+systemd-run --wait --pipe \
+    -p BindPaths="$bind_source:/mnt" \
+    -p BindReadOnlyPaths="$bind_source:/mnt" \
+    bash -xec '
+        test -f /mnt/marker
+        (! test -w /mnt)
+    '
+
+# An attribute-only entry is not redundant if more attributes are requested for
+# its path than for the parent path.
+systemd-run --wait --pipe \
+    -p ReadOnlyPaths="/ $proc_source" \
+    -p NoExecPaths="$proc_source" \
+    bash -xec "(! $proc_source/true)"
 
 # Mounts on nested paths are applied in path order, hence a bind below a tmpfs
 # is visible in the tmpfs.

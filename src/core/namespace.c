@@ -67,7 +67,10 @@
 #define STAGING_ROOT_DIR "/run/systemd/mount-rootfs"
 
 typedef enum MountKind {
-        /* This is ordered by priority! */
+        /* This is ordered by priority: the entries for the same path are tried in this order, and the first
+         * one that is applied wins, see apply_mounts(). MOUNT_ADJUST mounts nothing, hence it comes after
+         * all the mounts: its attributes are applied to whatever is mounted on the path. The extension
+         * kinds are set up outside of the root directory, and never share their path with other entries. */
         MOUNT_INACCESSIBLE,
         MOUNT_OVERLAY,
         MOUNT_IMAGE,
@@ -84,10 +87,10 @@ typedef enum MountKind {
         MOUNT_CGROUP2FS,
         MOUNT_TMPFS,
         MOUNT_MQUEUEFS,
+        MOUNT_BPFFS,               /* Special mount for bpffs, which is mounted with fsmount() and move_mount() */
         MOUNT_ADJUST,              /* Mounts nothing, only adjusts the attributes of the mount point, see MountEntryFlags */
         MOUNT_EXTENSION_DIRECTORY, /* Bind-mounted outside the root directory, and used by subsequent mounts */
         MOUNT_EXTENSION_IMAGE,     /* Mounted outside the root directory, and used by subsequent mounts */
-        MOUNT_BPFFS,               /* Special mount for bpffs, which is mounted with fsmount() and move_mount() */
         _MOUNT_KIND_MAX,
         _MOUNT_KIND_INVALID = -EINVAL,
 } MountKind;
@@ -302,10 +305,10 @@ static const char * const mount_kind_table[_MOUNT_KIND_MAX] = {
         [MOUNT_CGROUP2FS]           = "cgroup2fs",
         [MOUNT_TMPFS]               = "tmpfs",
         [MOUNT_MQUEUEFS]            = "mqueuefs",
+        [MOUNT_BPFFS]               = "bpf",
         [MOUNT_ADJUST]              = "adjust",
         [MOUNT_EXTENSION_DIRECTORY] = "extension-directory",
         [MOUNT_EXTENSION_IMAGE]     = "extension-image",
-        [MOUNT_BPFFS]               = "bpf",
 };
 
 /* Helper struct for naming simplicity and reusability */
@@ -912,13 +915,14 @@ static int mount_path_compare(const MountEntry *a, const MountEntry *b) {
         if (d != 0)
                 return d;
 
-        /* If the paths are equal, check the kind */
+        /* If the paths are equal, order by the priority of the kind, see MountKind */
         d = CMP((int) a->kind, (int) b->kind);
         if (d != 0)
                 return d;
 
-        /* Finally the attributes, so that the order of the entries of the same kind is well-defined */
-        return CMP(a->flags & _MOUNT_ATTR_MASK, b->flags & _MOUNT_ATTR_MASK);
+        /* Finally the attributes, in the reverse order: if multiple mounts of the same kind are requested,
+         * the one with the more restrictive attributes is preferred. */
+        return CMP(b->flags & _MOUNT_ATTR_MASK, a->flags & _MOUNT_ATTR_MASK);
 }
 
 static bool verity_has_later_duplicates(MountList *ml, const MountEntry *needle) {
@@ -948,33 +952,12 @@ static bool verity_has_later_duplicates(MountList *ml, const MountEntry *needle)
         return false;
 }
 
-static void drop_duplicates(MountList *ml) {
-        MountEntry *f, *t, *previous;
+static void drop_duplicate_extension_images(MountList *ml) {
+        MountEntry *f, *t;
 
         assert(ml);
 
-        /* Drops duplicate entries. Expects that the array is properly ordered already. */
-
-        for (f = ml->mounts, t = ml->mounts, previous = NULL; f < ml->mounts + ml->n_mounts; f++) {
-
-                /* The first one wins (which is the one with the more restrictive kind), see mount_path_compare()
-                 * above. Note that we only drop duplicates that haven't been mounted yet. */
-                if (previous &&
-                    path_equal(f->path, previous->path) &&
-                    f->state == MOUNT_PENDING && previous->state == MOUNT_PENDING) {
-                        log_debug("%s (%s) is duplicate.", f->path, mount_kind_to_string(f->kind));
-                        /* Propagate the flags to the remaining entry */
-                        previous->flags |= f->flags & (MOUNT_RDONLY|MOUNT_EXEC);
-                        /* If noexec is implied by the kind of both entries there is nothing to propagate.
-                         * This way MOUNT_NOEXEC of an API VFS entry is only set if noexec was requested
-                         * explicitly, which make_noexec() relies on. */
-                        if (FLAGS_SET(f->flags, MOUNT_NOEXEC) ||
-                            (mount_kind_implies_noexec(f->kind) && !mount_kind_implies_noexec(previous->kind)))
-                                previous->flags |= MOUNT_NOEXEC;
-                        mount_entry_done(f);
-                        continue;
-                }
-
+        for (f = ml->mounts, t = ml->mounts; f < ml->mounts + ml->n_mounts; f++) {
                 if (f->kind == MOUNT_EXTENSION_IMAGE && verity_has_later_duplicates(ml, f)) {
                         log_debug("Skipping duplicate extension image %s", f->source);
                         mount_entry_done(f);
@@ -982,75 +965,153 @@ static void drop_duplicates(MountList *ml) {
                 }
 
                 *t = *f;
-                previous = t;
                 t++;
         }
 
         ml->n_mounts = t - ml->mounts;
 }
 
-static void drop_inaccessible(MountList *ml) {
-        MountEntry *f, *t;
-        const char *clear = NULL;
+static size_t mount_entries_same_path(const MountEntry *m, const MountEntry *end) {
+        size_t n = 1;
+
+        assert(m);
+        assert(m < end);
+
+        /* Returns the number of the entries for the same path as the specified one, including itself. They
+         * are adjacent, as the array is ordered by the path. */
+
+        while (m + n < end && path_equal(m[n].path, m->path))
+                n++;
+
+        return n;
+}
+
+static void mount_entry_merge_attributes(MountEntry *to, const MountEntry *from) {
+        MountEntryFlags attrs;
+
+        assert(to);
+        assert(from);
+
+        /* Only an attribute-only entry is a request about whatever is mounted on the path. The attributes
+         * of a mount are a part of its own configuration, and do not apply to another one. */
+        if (from->kind != MOUNT_ADJUST)
+                return;
+
+        attrs = (to->flags | from->flags) & _MOUNT_ATTR_MASK;
+
+        /* If the attributes conflict, the more restrictive one wins. */
+        if (FLAGS_SET(attrs, MOUNT_RDONLY))
+                attrs &= ~MOUNT_WRONLY;
+        if (FLAGS_SET(attrs, MOUNT_NOEXEC))
+                attrs &= ~MOUNT_EXEC;
+
+        to->flags = (to->flags & ~_MOUNT_ATTR_MASK) | attrs;
+}
+
+static void drop_duplicates(MountList *ml) {
+        MountEntry *t, *end;
+        size_t n;
 
         assert(ml);
 
-        /* Drops all entries obstructed by another entry further up the tree. Expects that the array is properly
-         * ordered already. */
+        /* Drops the entries that lost against another entry for the same path: the one that was applied
+         * wins, and takes over the attributes requested by the attribute-only entries. Expects that the
+         * array is properly ordered, and that the mounts are established already. */
 
-        for (f = ml->mounts, t = ml->mounts; f < ml->mounts + ml->n_mounts; f++) {
+        t = ml->mounts;
+        end = ml->mounts + ml->n_mounts;
 
-                /* If we found a path set for INACCESSIBLE earlier, and this entry has it as prefix we should drop
-                 * it, as inaccessible paths really should drop the entire subtree. */
-                if (clear && path_startswith(f->path, clear)) {
-                        log_debug("%s is masked by %s.", f->path, clear);
-                        mount_entry_done(f);
+        for (MountEntry *f = ml->mounts; f < end; f += n) {
+                MountEntry *winner = NULL;
+
+                n = mount_entries_same_path(f, end);
+
+                FOREACH_ARRAY(m, f, n)
+                        if (IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING)) {
+                                winner = m;
+                                break;
+                        }
+
+                if (!winner) {
+                        /* Nothing was applied on this path, keep the entries as they are. */
+                        memmove(t, f, n * sizeof(MountEntry));
+                        t += n;
                         continue;
                 }
 
-                clear = f->kind == MOUNT_INACCESSIBLE ? f->path : NULL;
+                FOREACH_ARRAY(m, f, n) {
+                        if (m == winner)
+                                continue;
 
-                *t = *f;
+                        log_debug("%s (%s) is duplicate.", m->path, mount_kind_to_string(m->kind));
+                        mount_entry_merge_attributes(winner, m);
+                        mount_entry_done(m);
+                }
+
+                *t = *winner;
                 t++;
         }
 
         ml->n_mounts = t - ml->mounts;
 }
 
+static bool mount_entries_get_attributes(const MountEntry *mounts, size_t n, MountEntryFlags *ret) {
+        MountEntry merged = { .kind = MOUNT_ADJUST };
+
+        assert(mounts);
+        assert(ret);
+
+        /* Determines the attributes requested for a path. Returns false if any of the entries mounts
+         * something, as the result depends on which of them is applied then. */
+
+        FOREACH_ARRAY(m, mounts, n) {
+                if (m->kind != MOUNT_ADJUST)
+                        return false;
+
+                mount_entry_merge_attributes(&merged, m);
+        }
+
+        *ret = merged.flags;
+        return true;
+}
+
 static void drop_nop(MountList *ml) {
-        MountEntry *f, *t;
+        MountEntry *t, *end;
+        size_t n;
 
         assert(ml);
 
-        /* Drops all entries which have an immediate parent that has the same type, as they are redundant. Assumes the
-         * list is ordered by prefixes. */
+        /* Drops the entries for a path if they only adjust the attributes, and the entries for the closest
+         * parent path request the very same attributes, as they are redundant then. Assumes the list is
+         * ordered by prefixes. */
 
-        for (f = ml->mounts, t = ml->mounts; f < ml->mounts + ml->n_mounts; f++) {
+        t = ml->mounts;
+        end = ml->mounts + ml->n_mounts;
 
-                /* Only suppress such subtrees for the entries that make the path read-only or read-write */
-                if (f->kind == MOUNT_ADJUST && (f->flags & (MOUNT_RDONLY|MOUNT_WRONLY)) != 0) {
-                        MountEntry *found = NULL;
+        for (MountEntry *f = ml->mounts; f < end; f += n) {
+                MountEntryFlags attrs, parent_attrs;
+                MountEntry *parent = NULL;
 
-                        /* Now let's find the first parent of the entry we are looking at. */
-                        for (MountEntry *p = PTR_SUB1(t, ml->mounts); p; p = PTR_SUB1(p, ml->mounts))
-                                if (path_startswith(f->path, p->path)) {
-                                        found = p;
-                                        break;
-                                }
+                n = mount_entries_same_path(f, end);
 
-                        /* We found it, let's see if it requests the same, if so, we can drop this entry */
-                        if (found && found->kind == MOUNT_ADJUST &&
-                            ((found->flags ^ f->flags) & (MOUNT_RDONLY|MOUNT_WRONLY)) == 0) {
-                                log_debug("%s (%s) is made redundant by %s (%s)",
-                                          f->path, mount_kind_to_string(f->kind),
-                                          found->path, mount_kind_to_string(found->kind));
-                                mount_entry_done(f);
-                                continue;
-                        }
+                /* Find the entries for the closest parent path among the ones we keep. */
+                for (MountEntry *p = ml->mounts; p < t; p += mount_entries_same_path(p, t))
+                        if (path_startswith(f->path, p->path))
+                                parent = p;
+
+                if (parent &&
+                    mount_entries_get_attributes(f, n, &attrs) &&
+                    mount_entries_get_attributes(parent, mount_entries_same_path(parent, t),
+                                                 &parent_attrs) &&
+                    attrs == parent_attrs) {
+                        log_debug("%s is made redundant by %s.", f->path, parent->path);
+                        FOREACH_ARRAY(m, f, n)
+                                mount_entry_done(m);
+                        continue;
                 }
 
-                *t = *f;
-                t++;
+                memmove(t, f, n * sizeof(MountEntry));
+                t += n;
         }
 
         ml->n_mounts = t - ml->mounts;
@@ -2199,10 +2260,9 @@ static bool namespace_parameters_mount_apivfs(const NamespaceParameters *p) {
 
 /* Walk all mount entries and dropping any unused mounts. This affects all
  * mounts:
- * - that are implicitly protected by a path that has been rendered inaccessible
  * - whose immediate parent requests the same protection mode as the mount itself
  * - that are outside of the relevant root directory
- * - which are duplicates
+ * - which are duplicate extension images
  */
 static void sort_and_drop_unused_mounts(MountList *ml) {
         assert(ml);
@@ -2211,9 +2271,8 @@ static void sort_and_drop_unused_mounts(MountList *ml) {
 
         typesafe_qsort(ml->mounts, ml->n_mounts, mount_path_compare);
 
-        drop_duplicates(ml);
+        drop_duplicate_extension_images(ml);
         drop_outside_root(ml);
-        drop_inaccessible(ml);
         drop_nop(ml);
 }
 
@@ -2333,50 +2392,78 @@ static int apply_mounts(
 
         /* First round, establish all mounts we need */
         for (;;) {
+                const MountEntry *applied = NULL;
+                const char *masked = NULL;
                 bool again = false;
 
                 FOREACH_ARRAY(m, ml->mounts, ml->n_mounts) {
 
-                        if (m->state != MOUNT_PENDING)
+                        /* An inaccessible path obstructs everything below it. */
+                        if (masked && !isempty(path_startswith(m->path, masked))) {
+                                log_debug("%s is masked by %s.", m->path, masked);
+                                m->state = MOUNT_SKIPPED;
+                                continue;
+                        }
+
+                        /* The entries for the same path are tried in the order of their priority, until
+                         * one of them is applied. The others are dropped by drop_duplicates() below. */
+                        if (applied && path_equal(m->path, applied->path))
                                 continue;
 
-                        r = follow_symlink(m);
-                        if (r < 0) {
-                                mount_entry_path_debug_string(m, reterr_path);
-                                return r;
-                        }
-                        if (r == 0) {
-                                /* We hit a symlinked mount point. The entry got rewritten and might
-                                 * point to a very different place now. Let's normalize the changed
-                                 * list, and start from the beginning. After all to mount the entry
-                                 * at the new location we might need some other mounts first */
-                                again = true;
-                                break;
+                        if (m->state == MOUNT_PENDING) {
+                                /* If the previous entry for the same path was skipped, then the mount point
+                                 * may not exist, e.g. when it is only created by an optional bind mount. */
+                                const MountEntry *prev = PTR_SUB1(m, ml->mounts);
+                                if (prev && prev->state == MOUNT_SKIPPED && path_equal(prev->path, m->path))
+                                        m->flags |= MOUNT_IGNORE_MISSING_TARGET;
+
+                                r = follow_symlink(m);
+                                if (r < 0) {
+                                        mount_entry_path_debug_string(m, reterr_path);
+                                        return r;
+                                }
+                                if (r == 0) {
+                                        /* We hit a symlinked mount point. The entry got rewritten and might
+                                         * point to a very different place now. Let's normalize the changed
+                                         * list, and start from the beginning. After all to mount the entry
+                                         * at the new location we might need some other mounts first */
+                                        again = true;
+                                        break;
+                                }
+
+                                /* On success, returns the new state of the entry, which tells us whether
+                                 * and how to post-process it below. */
+                                r = apply_one_mount(STAGING_ROOT_DIR, m, p);
+                                if (r < 0) {
+                                        /* For these kinds ENOENT means that the source is missing, so
+                                         * report the source rather than the mount point. Extension sources
+                                         * are already resolved in append_extensions(), so ENOENT there
+                                         * means missing extension-release data, and the mount point is
+                                         * internal. Outside of the system scope images are mounted via
+                                         * mountfsd, and ENOENT may also mean that mountfsd is not
+                                         * available. In these cases report no path rather than claim that
+                                         * it does not exist. */
+                                        if (r == -ENOENT && reterr_path && m->source &&
+                                            (IN_SET(m->kind, MOUNT_BIND, MOUNT_BIND_RECURSIVE) ||
+                                             (m->kind == MOUNT_IMAGE &&
+                                              p->runtime_scope == RUNTIME_SCOPE_SYSTEM)))
+                                                *reterr_path = strdup(m->source);
+                                        else if (r != -ENOENT ||
+                                                 !IN_SET(m->kind, MOUNT_IMAGE,
+                                                         MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY))
+                                                mount_entry_path_debug_string(m, reterr_path);
+                                        return r;
+                                }
+                                assert(IN_SET(r, MOUNT_APPLIED, MOUNT_EXISTING, MOUNT_SKIPPED));
+                                m->state = r;
                         }
 
-                        /* On success, returns the new state of the entry, which tells us whether and how
-                         * to post-process it below. */
-                        r = apply_one_mount(STAGING_ROOT_DIR, m, p);
-                        if (r < 0) {
-                                /* For these kinds ENOENT means that the source is missing, so report
-                                 * the source rather than the mount point. Extension sources are already
-                                 * resolved in append_extensions(), so ENOENT there means missing
-                                 * extension-release data, and the mount point is internal. Outside of
-                                 * the system scope images are mounted via mountfsd, and ENOENT may also
-                                 * mean that mountfsd is not available. In these cases report no path
-                                 * rather than claim that it does not exist. */
-                                if (r == -ENOENT && reterr_path && m->source &&
-                                    (IN_SET(m->kind, MOUNT_BIND, MOUNT_BIND_RECURSIVE) ||
-                                     (m->kind == MOUNT_IMAGE && p->runtime_scope == RUNTIME_SCOPE_SYSTEM)))
-                                        *reterr_path = strdup(m->source);
-                                else if (r != -ENOENT ||
-                                         !IN_SET(m->kind, MOUNT_IMAGE,
-                                                 MOUNT_EXTENSION_IMAGE, MOUNT_EXTENSION_DIRECTORY))
-                                        mount_entry_path_debug_string(m, reterr_path);
-                                return r;
-                        }
-                        assert(IN_SET(r, MOUNT_APPLIED, MOUNT_EXISTING, MOUNT_SKIPPED));
-                        m->state = r;
+                        if (!IN_SET(m->state, MOUNT_APPLIED, MOUNT_EXISTING))
+                                continue;
+
+                        applied = m;
+                        if (m->kind == MOUNT_INACCESSIBLE)
+                                masked = m->path;
                 }
 
                 if (!again)
@@ -2384,6 +2471,10 @@ static int apply_mounts(
 
                 sort_and_drop_unused_mounts(ml);
         }
+
+        /* Now that all mounts are established, drop the entries that lost against another one for the same
+         * path, so that only the applied ones are post-processed below. */
+        drop_duplicates(ml);
 
         /* Now that all filesystems have been set up, but before the
          * read-only switches are flipped, create the exec dirs and other symlinks.
