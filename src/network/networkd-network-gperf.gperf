@@ -288,6 +288,7 @@ DHCPv4.DUIDType,                                 config_parse_network_duid_type,
 DHCPv4.DUIDRawData,                              config_parse_network_duid_rawdata,              0,                                      0
 DHCPv4.RouteMetric,                              config_parse_dhcp_route_metric,                 AF_INET,                                0
 DHCPv4.RouteTable,                               config_parse_dhcp_or_ra_route_table,            NETWORK_CONFIG_SOURCE_DHCP4,            0
+DHCPv4.AddPrefixRoute,                           config_parse_bool,                              0,                                      offsetof(Network, dhcp_add_prefix_route)
 DHCPv4.UseTimezone,                              config_parse_bool,                              0,                                      offsetof(Network, dhcp_use_timezone)
 DHCPv4.ListenPort,                               config_parse_uint16,                            0,                                      offsetof(Network, dhcp_client_port)
 DHCPv4.ServerPort,                               config_parse_uint16,                            0,                                      offsetof(Network, dhcp_port)

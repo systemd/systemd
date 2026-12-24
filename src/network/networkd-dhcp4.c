@@ -167,26 +167,29 @@ static int dhcp4_find_gateway_for_destination(
 
         assert(link);
         assert(link->dhcp_lease);
+        assert(link->network);
         assert(destination);
         assert(ret);
 
         /* This tries to find the most suitable gateway for an address or address range.
          * E.g. if the server provides the default gateway 192.168.0.1 and a classless static route for
          * 8.0.0.0/8 with gateway 192.168.0.2, then this returns 192.168.0.2 for 8.8.8.8/32, and 192.168.0.1
-         * for 9.9.9.9/32. If the input address or address range is in the assigned network, then the null
-         * address will be returned. */
+         * for 9.9.9.9/32. If AddPrefixRoute= is enabled and the input address or address range is in the
+         * assigned network, then the null address will be returned. */
 
-        /* First, check with the assigned prefix, and if the destination is in the prefix, set the null
-         * address for the gateway, and return it unless more suitable static route is found. */
-        r = dhcp4_prefix_covers(link, destination, prefixlength);
-        if (r < 0)
-                return r;
-        if (r > 0) {
-                r = sd_dhcp_lease_get_prefix(link->dhcp_lease, /* ret_prefix= */ NULL, &max_prefixlen);
+        if (link->network->dhcp_add_prefix_route) {
+                /* First, check with the assigned prefix, and if the destination is in the prefix, set the
+                 * null address for the gateway, and return it unless a more specific static route is found. */
+                r = dhcp4_prefix_covers(link, destination, prefixlength);
                 if (r < 0)
                         return r;
+                if (r > 0) {
+                        r = sd_dhcp_lease_get_prefix(link->dhcp_lease, /* ret_prefix= */ NULL, &max_prefixlen);
+                        if (r < 0)
+                                return r;
 
-                gw = (struct in_addr) {};
+                        gw = (struct in_addr) {};
+                }
         }
 
         r = dhcp4_get_classless_static_or_static_routes(link, &routes, &n_routes);
@@ -232,8 +235,7 @@ static int dhcp4_find_gateway_for_destination(
         /* According to RFC 3442: If the DHCP server returns both a Classless Static Routes option and
          * a Router option, the DHCP client MUST ignore the Router option. */
         if (!is_classless) {
-                /* No matching static route is found, and the destination is not in the acquired network,
-                 * falling back to the Router option. */
+                /* No matching static route is found, falling back to the Router option. */
                 r = dhcp4_get_router(link, ret);
                 if (r >= 0)
                         return 0;
@@ -418,8 +420,12 @@ static int dhcp4_request_route(Route *route, Link *link) {
 }
 
 static bool prefixroute_by_kernel(Link *link) {
-        return !link->network->dhcp_route_table_set ||
-                link->network->dhcp_route_table == RT_TABLE_MAIN;
+        assert(link);
+        assert(link->network);
+
+        return link->network->dhcp_add_prefix_route &&
+                (!link->network->dhcp_route_table_set ||
+                 link->network->dhcp_route_table == RT_TABLE_MAIN);
 }
 
 static int dhcp4_request_prefix_route(Link *link, Route *rt) {
@@ -428,6 +434,10 @@ static int dhcp4_request_prefix_route(Link *link, Route *rt) {
 
         assert(link);
         assert(link->dhcp_lease);
+        assert(link->network);
+
+        if (!link->network->dhcp_add_prefix_route)
+                return 0;
 
         if (prefixroute_by_kernel(link) && (!rt || !rt->table_set || rt->table == RT_TABLE_MAIN))
                 /* The prefix route in the main table will be created by the kernel. See dhcp4_update_address(). */
@@ -486,6 +496,14 @@ static int dhcp4_request_route_to_gateway(Link *link, const Route *rt) {
         return dhcp4_request_route(route, link);
 }
 
+static bool dhcp4_route_is_direct(const Route *route, const struct in_addr *gw) {
+        assert(route);
+        assert(gw);
+
+        return in4_addr_is_null(gw) ||
+                (route->dst_prefixlen == 32 && in4_addr_equal(&route->dst.in, gw));
+}
+
 static int dhcp4_request_route_auto(
                 Route *route,
                 Link *link,
@@ -527,23 +545,30 @@ static int dhcp4_request_route_auto(
                 route->nexthop.gw = IN_ADDR_NULL;
                 route->prefsrc.in = address;
 
-        } else if (in4_addr_is_null(gw)) {
-                r = dhcp4_prefix_covers(link, &route->dst.in, route->dst_prefixlen);
-                if (r < 0)
-                        return r;
-                if (r == 0 && DEBUG_LOGGING) {
-                        struct in_addr prefix;
-                        uint8_t prefixlen;
+        } else if (dhcp4_route_is_direct(route, gw)) {
+                if (in4_addr_is_null(gw)) {
+                        if (DEBUG_LOGGING) {
+                                r = dhcp4_prefix_covers(link, &route->dst.in, route->dst_prefixlen);
+                                if (r < 0)
+                                        return r;
+                                if (r == 0) {
+                                        struct in_addr prefix;
+                                        uint8_t prefixlen;
 
-                        r = sd_dhcp_lease_get_prefix(link->dhcp_lease, &prefix, &prefixlen);
-                        if (r < 0)
-                                return r;
+                                        r = sd_dhcp_lease_get_prefix(link->dhcp_lease, &prefix, &prefixlen);
+                                        if (r < 0)
+                                                return r;
 
-                        log_link_debug(link, "DHCP: requested route destination "IPV4_ADDRESS_FMT_STR"/%u is not in the assigned network "
-                                       IPV4_ADDRESS_FMT_STR"/%u, but no gateway is specified, using 'link' scope.",
-                                       IPV4_ADDRESS_FMT_VAL(route->dst.in), route->dst_prefixlen,
-                                       IPV4_ADDRESS_FMT_VAL(prefix), prefixlen);
-                }
+                                        log_link_debug(link, "DHCP: requested route destination "IPV4_ADDRESS_FMT_STR"/%u is not in the assigned network "
+                                                       IPV4_ADDRESS_FMT_STR"/%u, but no gateway is specified, using 'link' scope.",
+                                                       IPV4_ADDRESS_FMT_VAL(route->dst.in), route->dst_prefixlen,
+                                                       IPV4_ADDRESS_FMT_VAL(prefix), prefixlen);
+                                }
+                        }
+                } else
+                        log_link_debug(link, "DHCP: requested route destination %s is equivalent to the gateway address, "
+                                       "ignoring gateway and using 'link' scope.",
+                                       IN4_ADDR_PREFIX_TO_STRING(&route->dst.in, route->dst_prefixlen));
 
                 route->scope = RT_SCOPE_LINK;
                 route->nexthop.family = AF_UNSPEC;
@@ -683,17 +708,23 @@ static int dhcp4_request_semi_static_routes(Link *link) {
                 if (r < 0)
                         return r;
 
-                if (in4_addr_is_null(&gw)) {
-                        log_link_debug(link, "DHCP: Destination %s of semi-static route is in the acquired network, skipping configuration.",
-                                       IN4_ADDR_PREFIX_TO_STRING(&rt->dst.in, rt->dst_prefixlen));
-                        continue;
-                }
-
                 r = route_dup(rt, /* nh= */ NULL, &route);
                 if (r < 0)
                         return r;
 
-                route->nexthop.gw.in = gw;
+                if (dhcp4_route_is_direct(route, &gw)) {
+                        log_link_debug(link, "DHCP: Destination %s of semi-static route %s, configuring as a direct route.",
+                                       IN4_ADDR_PREFIX_TO_STRING(&route->dst.in, route->dst_prefixlen),
+                                       in4_addr_is_null(&gw) ? "is directly reachable on-link" : "is equivalent to the gateway address");
+
+                        route->gateway_from_dhcp_or_ra = false;
+                        route->nexthop.family = AF_UNSPEC;
+                        route->nexthop.gw = IN_ADDR_NULL;
+                        route->flags &= ~RTNH_F_ONLINK;
+                        if (!route->scope_set && IN_SET(route->type, RTN_UNICAST, RTN_UNSPEC))
+                                route->scope = RT_SCOPE_LINK;
+                } else
+                        route->nexthop.gw.in = gw;
 
                 if (!route->prefsrc_set) {
                         r = sd_dhcp_lease_get_address(link->dhcp_lease, &route->prefsrc.in);
