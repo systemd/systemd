@@ -618,7 +618,7 @@ Subject: Proces jednostki @UNIT@ został zakończony przez OOM Killer
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Proces jednostki @UNIT został zakończony przez mechanizm kończenia
+Proces jednostki @UNIT@ został zakończony przez mechanizm kończenia
 procesów przy braku pamięci (OOM) jądra Linux. Zwykle wskazuje to,
 że system ma mało pamięci i należało ją zwolnić. Proces powiązany
 z jednostką @UNIT@ został uznany za najlepszy do zakończenia

@@ -79,7 +79,7 @@ Documentation: sd-login(3)
 En session med ID @SESSION_ID@ er blevet lukket ned.
 
 -- fcbefc5da23d428093f97c82a9290f7b
-Subject: En ny arbejdsstation $SEAT_ID@ er nu tilgængelig
+Subject: En ny arbejdsstation @SEAT_ID@ er nu tilgængelig
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: sd-login(3)
@@ -153,7 +153,7 @@ Support: %SUPPORT_URL%
 Enhed @UNIT@ er begyndt at starte op.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Enhed @UNIT har færdiggjort opstart
+Subject: Enhed @UNIT@ har færdiggjort opstart
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
