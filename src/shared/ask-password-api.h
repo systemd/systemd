@@ -36,7 +36,6 @@ typedef struct AskPasswordRequest {
                 .id = tool "-private-key-pin",                  \
                 .keyring = (key),                               \
                 .credential = tool ".private-key-pin",          \
-                .until = USEC_INFINITY,                         \
                 .hup_fd = -EBADF,                               \
         }
 
