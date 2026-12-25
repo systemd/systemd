@@ -11,6 +11,9 @@ set -o pipefail
 [[ $# -gt 0 ]] || { echo "Usage: $0 BINARY…" >&2; exit 1; }
 
 export SYSTEMD_PAGER=cat
+# Escape sequences are not valid in JSON
+export SYSTEMD_COLORS=0
+export SYSTEMD_URLIFY=0
 
 # --introspect-cli itself is marked as experimental
 export SYSTEMD_EXPERIMENTAL=1
