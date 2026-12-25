@@ -467,7 +467,7 @@ EOF
     assert_timesyncd_log "$cursor" "io.systemd.Resolve.ResolveHostname"
 
     # Without resolved, it should fall back to getaddrinfo
-    systemctl stop systemd-resolved-varlink.socket systemd-resolved-monitor.socket
+    systemctl stop systemd-resolved-varlink.socket
     systemctl stop systemd-resolved.service
 
     journalctl -n0 -q --cursor-file="$cursor"
