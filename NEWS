@@ -77,6 +77,12 @@ CHANGES WITH 264 in spe:
           and hence inherit the mount flags used there, nor to generic options
           such as TemporaryFileSystem=, whose defaults are unchanged.
 
+        * The meson options -Dagetty-path=, -Dkexec-path=, -Dkmod-path=,
+          -Dloadkeys-path=, -Dquotacheck-path=, -Dquotaon-path=, and
+          -Dsetfont-path=, which have been deprecated and ignored since v263,
+          have been removed. Builds that still specify them now fail at
+          configure time.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
