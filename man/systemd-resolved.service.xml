@@ -309,6 +309,24 @@
   </refsect1>
 
   <refsect1>
+    <title>Query retries</title>
+
+    <para>A single lookup may involve several transactions, for example when requesting both IPv4 and
+    IPv6 addresses. The following limits apply to each transaction and include the initial attempt.
+    They are not configurable. A single attempt may send more than one packet, for example when a
+    truncated UDP reply causes the resolver to retry over TCP.</para>
+
+    <para>For unicast DNS, <command>systemd-resolved</command> makes at most 24 attempts across all
+    DNS servers in the lookup scope. After a timeout, the resolver normally switches to the next server
+    in the scope, cycling through the list if necessary. For certain errors, such as a
+    <literal>REFUSED</literal> response, retries are limited to the available DNS servers. The query
+    may also time out before the transaction reaches its attempt limit.</para>
+
+    <para>For LLMNR and Multicast DNS, the limit is three attempts. For continuous Multicast DNS queries,
+    each transaction makes only one attempt. The resolver schedules subsequent queries separately.</para>
+  </refsect1>
+
+  <refsect1>
     <title>Compatibility with the traditional glibc stub resolver</title>
 
     <para>This section provides a short summary of differences in the resolver implemented by
