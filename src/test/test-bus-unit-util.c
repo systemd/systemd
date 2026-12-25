@@ -8,6 +8,7 @@
 #include "bus-internal.h"
 #include "bus-unit-util.h"
 #include "extract-word.h"
+#include "nsflags.h"
 #include "string-util.h"
 #include "strv.h"
 #include "tests.h"
@@ -205,6 +206,14 @@ static void test_setting_full(UnitType type, const char *assignment, ...) {
 }
 
 #define test_setting(type, assignment, ...) test_setting_full(type, assignment, __VA_ARGS__, NULL)
+
+TEST(restrict_namespaces_empty) {
+        _cleanup_free_ char *expected = NULL;
+
+        ASSERT_GT(asprintf(&expected, "%" PRIu64, (uint64_t) NAMESPACE_FLAGS_ALL), 0);
+        test_setting(UNIT_SERVICE, "RestrictNamespaces=", "RestrictNamespaces", "t", expected);
+        test_setting(UNIT_SERVICE, "RestrictNamespaces=no", "RestrictNamespaces", "t", expected);
+}
 
 /* The tests data below is in a format intended to be easy to read and write:
  * Examples can be plain or prefixed with a negative numeric error code:
