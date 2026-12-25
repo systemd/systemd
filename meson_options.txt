@@ -505,8 +505,8 @@ option('elfutils', type : 'feature', deprecated : { 'true' : 'enabled', 'false' 
        description : 'elfutils support')
 option('fdisk', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },
        description : 'libfdisk support')
-option('gcrypt', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },
-       description : 'gcrypt support')
+option('gcrypt', type : 'feature', deprecated : true,
+       description : 'unused, the libgcrypt dependency has been dropped')
 option('glib', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },
        description : 'libglib support (for tests only)')
 option('gnutls', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },

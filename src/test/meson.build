@@ -420,15 +420,8 @@ executables += [
                 'type' : 'manual',
         },
         test_template + {
-                'sources' : files(
-                        'test-fsprg.c',
-                        'fsprg.c',
-                        'gcrypt-util.c',
-                ),
-                'dependencies' : [
-                        libgcrypt_cflags,
-                        libopenssl_cflags,
-                ],
+                'sources' : files('test-fsprg.c'),
+                'dependencies' : libopenssl_cflags,
                 'conditions' : ['HAVE_OPENSSL'],
         },
         test_template + {
