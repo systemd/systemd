@@ -97,7 +97,7 @@ segnalare la troncatura.
 Subject: La nuova sessione @SESSION_ID@ è stata creata per l'utente @USER_ID@
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Una nuova sessione con ID @SESSION_ID@ è stata creata per l'utente @USER_ID@.
 
@@ -108,7 +108,7 @@ Il processo primario della sessione è @LEADER@.
 Subject: La sessione @SESSION_ID@ è terminata
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 La sessione con ID @SESSION_ID@ è terminata.
 
@@ -117,7 +117,7 @@ La sessione con ID @SESSION_ID@ è terminata.
 Subject: La nuova postazione @SEAT_ID@ è ora disponibile
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 La nuova postazione @SEAT_ID@ è stata configurata ed è ora disponibile.
 
@@ -126,7 +126,7 @@ La nuova postazione @SEAT_ID@ è stata configurata ed è ora disponibile.
 Subject: La postazione @SEAT_ID@ è stata rimossa
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 La postazione @SEAT_ID@ è stata rimossa e non è più disponibile.
 
@@ -316,7 +316,7 @@ La macchina virtuale @NAME@ con PID primario @LEADER@ è stata terminata.
 Subject: La modalità DNSSEC è stata spenta, il server non la supporta
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: man:systemd-resolved.service(8) resolved.conf(5)
+Documentation: man:systemd-resolved.service(8) man:resolved.conf(5)
 
 Il servizio di risoluzione (systemd-resolved.service) ha rilevato che il
 server DNS indicato non supporta DNSSEC e la validazione di quest'ultimo tipo
