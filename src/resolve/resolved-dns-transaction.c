@@ -1616,7 +1616,9 @@ static void dns_transaction_udp_connection_failed(DnsTransaction *t, int error) 
         dns_transaction_close_connection(t, /* use_graveyard= */ false);
 }
 
-static int dns_transaction_handle_udp_error(DnsTransaction *t, int error) {
+static int dns_transaction_lookup_cache(DnsTransaction *t, bool after_disconnect);
+
+int dns_transaction_handle_udp_error(DnsTransaction *t, int error) {
         assert(t);
         assert(error < 0);
 
@@ -1625,6 +1627,14 @@ static int dns_transaction_handle_udp_error(DnsTransaction *t, int error) {
 
                 if (dns_transaction_limited_retry(t)) /* Try a different server */
                         return 0;
+
+                /* Unlike a timeout, a disconnect on the last server won't start another attempt.
+                 * Give retained records the same chance here, preserving the socket error on a miss. */
+                if (dns_transaction_lookup_cache(t, /* after_disconnect= */ true) == 0)
+                        return 0;
+
+                /* An NSEC lookup may return answer data even on a miss. Don't pass it to the client. */
+                dns_transaction_reset_answer(t);
         }
 
         dns_transaction_complete_errno(t, error);
@@ -1988,8 +1998,38 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
                 }
         }
 
-        /* Check the cache. */
+        r = dns_transaction_lookup_cache(t, /* after_disconnect= */ false);
+        if (r <= 0)
+                return r;
+
+        if (FLAGS_SET(t->query_flags, SD_RESOLVED_NO_NETWORK)) {
+                dns_transaction_complete(t, DNS_TRANSACTION_NO_SOURCE);
+                return 0;
+        }
+
+        return 1;
+}
+
+static int dns_transaction_lookup_cache(DnsTransaction *t, bool after_disconnect) {
+        int r;
+
+        assert(t);
+
+        /* Return 0 if the transaction completed, 1 if the caller should continue. */
         if (!FLAGS_SET(t->query_flags, SD_RESOLVED_NO_CACHE)) {
+                /* Only unicast DNS can fall back to retained data. Link-local retries mean no peer
+                 * answered, and for mDNS RFC 6762 treats TTL expiry as a presence signal. The retry
+                 * after an authoritative empty NXDOMAIN with OPT needs a fresh response even if the
+                 * server disconnects. */
+                uint64_t query_flags = t->query_flags;
+                if ((!after_disconnect && t->n_attempts == 1) ||
+                    t->scope->protocol != DNS_PROTOCOL_DNS ||
+                    t->scope->manager->stale_retention_usec == 0 ||
+                    t->clamp_feature_level_nxdomain)
+                        query_flags |= SD_RESOLVED_NO_STALE;
+
+                if (after_disconnect && FLAGS_SET(query_flags, SD_RESOLVED_NO_STALE))
+                        return 1;
 
                 /* Before trying the cache, let's make sure we figured out a server to use. Should this cause
                  * a change of server this might flush the cache. */
@@ -1997,24 +2037,6 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
 
                 /* Let's then prune all outdated entries */
                 dns_cache_prune(&t->scope->cache);
-
-                /* For the initial attempt or when no stale data is requested, disable serve stale
-                 * and answer the question from the cache (honors ttl property).
-                 * On the second attempt, if StaleRetentionSec is greater than zero,
-                 * try to answer the question using stale data (honors until property).
-                 *
-                 * Serving stale data is a fallback for unicast DNS, where a retry means the configured
-                 * server did not respond. The link-local protocols have no such server: a retry there
-                 * means no peer answered, and for mDNS RFC 6762 treats TTL expiry as a presence signal.
-                 * Hence never serve stale data on those scopes. The retry after an authoritative empty
-                 * NXDOMAIN with OPT also needs a fresh response, whether or not that response is genuine.
-                 * Stale data must not replace it. */
-                uint64_t query_flags = t->query_flags;
-                if (t->n_attempts == 1 ||
-                    t->scope->protocol != DNS_PROTOCOL_DNS ||
-                    t->scope->manager->stale_retention_usec == 0 ||
-                    t->clamp_feature_level_nxdomain)
-                        query_flags |= SD_RESOLVED_NO_STALE;
 
                 r = dns_cache_lookup(
                                 &t->scope->cache,
@@ -2035,9 +2057,10 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
                                  * packet. */
                                 dns_transaction_reset_answer(t);
                         else {
-                                if (t->n_attempts > 1 && !FLAGS_SET(query_flags, SD_RESOLVED_NO_STALE)) {
+                                if (!FLAGS_SET(query_flags, SD_RESOLVED_NO_STALE)) {
 
-                                        if (t->answer_rcode == DNS_RCODE_SUCCESS) {
+                                        /* A UDP disconnect is neither a timeout nor a DNS failure response. */
+                                        if (!after_disconnect && t->answer_rcode == DNS_RCODE_SUCCESS) {
                                                 if (t->seen_timeout)
                                                         t->scope->manager->n_timeouts_served_stale_total++;
                                                 else
@@ -2062,11 +2085,6 @@ static int dns_transaction_prepare(DnsTransaction *t, usec_t ts) {
                                 return 0;
                         }
                 }
-        }
-
-        if (FLAGS_SET(t->query_flags, SD_RESOLVED_NO_NETWORK)) {
-                dns_transaction_complete(t, DNS_TRANSACTION_NO_SOURCE);
-                return 0;
         }
 
         return 1;
