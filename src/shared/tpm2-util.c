@@ -4375,7 +4375,7 @@ static int tpm2_import(
                         seed,
                         symmetric ?: &(TPMT_SYM_DEF_OBJECT){ .algorithm = TPM2_ALG_NULL, },
                         ret_private);
-        if (TPM2_RC_IS_FOREIGN_KEY(rc))
+        if (TPM2_RC_IS_FOREIGN_KEY(rc) || TPM2_RC_IS_FOREIGN_SEED(rc))
                 return log_debug_errno(SYNTHETIC_ERRNO(EREMOTE),
                                        "Key invalid or does not belong to current TPM.");
         if (rc != TSS2_RC_SUCCESS)
