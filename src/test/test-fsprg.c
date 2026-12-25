@@ -300,7 +300,7 @@ TEST(fsprg) {
 
         struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
                 state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
-                key = IOVEC_ALLOCA(32);
+                key = IOVEC_ALLOCA(KEY_LENGTH);
 
         generate_seed(&seed);
 
@@ -330,7 +330,7 @@ TEST(fsprg) {
         ASSERT_IOVEC_EQ(&state, &states[0]);
 
         /* Generate states by fsprg_evolve() */
-        for (unsigned i = 1; i < n_states; i++) {
+        for (size_t i = 1; i < n_states; i++) {
                 ASSERT_OK(fsprg_evolve(&state));
                 ASSERT_IOVEC_EQ(&state, &states[i]);
         }
