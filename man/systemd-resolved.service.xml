@@ -309,6 +309,21 @@
   </refsect1>
 
   <refsect1>
+    <title>Query Retries</title>
+
+    <para><command>systemd-resolved</command> limits the number of retries for each transaction.
+    The retry policy depends on the protocol used.</para>
+
+    <para>For unicast DNS, if a server does not respond, the resolver normally tries the next server
+    in the same lookup scope. It may cycle through the list of servers multiple times before reaching
+    the retry limit. A query may also time out before this limit is reached.</para>
+
+    <para>For LLMNR and MulticastDNS, the resolver retries queries on the same link. For continuous
+    MulticastDNS queries used by DNS-SD service browsing, the resolver schedules subsequent queries
+    separately.</para>
+  </refsect1>
+
+  <refsect1>
     <title>Compatibility with the traditional glibc stub resolver</title>
 
     <para>This section provides a short summary of differences in the resolver implemented by
