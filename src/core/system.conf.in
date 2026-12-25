@@ -44,6 +44,9 @@
 #RestrictFileSystemAccess=no
 #SecureBits=
 #SystemCallArchitectures=
+#SystemCallErrorNumber=
+#SystemCallFilter=
+#SystemCallLog=
 #TimerSlackNSec=
 #StatusUnitFormat={{STATUS_UNIT_FORMAT_DEFAULT_STR}}
 #DefaultTimerAccuracySec=1min
