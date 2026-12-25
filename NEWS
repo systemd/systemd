@@ -81,6 +81,15 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        Changes in systemd-resolved and resolvectl:
+
+        * The io.systemd.Resolve.Monitor Varlink interface of systemd-resolved
+          is now served on the main socket
+          /run/systemd/resolve/io.systemd.Resolve, along with the other
+          interfaces, and systemd-resolved-monitor.socket has been removed.
+          For compatibility, /run/systemd/resolve/io.systemd.Resolve.Monitor
+          is now a symlink to the main socket.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements

@@ -13,6 +13,7 @@
 #include "dns-rr.h"
 #include "dns-type.h"
 #include "errno-util.h"
+#include "fs-util.h"
 #include "in-addr-util.h"
 #include "iovec-util.h"
 #include "json-util.h"
@@ -2028,14 +2029,15 @@ int manager_varlink_init(Manager *m) {
                         return log_error_errno(r, "Failed to bind to varlink socket '/run/systemd/resolve/io.systemd.Resolve': %m");
         }
 
-        r = sd_varlink_server_listen_name(s, "varlink-monitor");
+        /* For backward compatibility. Before v264, io.systemd.Resolve.Monitor was served on a dedicated
+         * socket. Note, the symlink may be already created by PID1 through systemd-resolved-varlink.socket.
+         * But, we need to explicitly create it here, to make it created even when we are not socket
+         * activated. */
+        r = symlink_idempotent("/run/systemd/resolve/io.systemd.Resolve",
+                               "/run/systemd/resolve/io.systemd.Resolve.Monitor",
+                               /* make_relative= */ false);
         if (r < 0)
-                return log_error_errno(r, "Failed to get varlink listen fd: %m");
-        if (r == 0) {
-                r = sd_varlink_server_listen_address(s, "/run/systemd/resolve/io.systemd.Resolve.Monitor", 0666);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to bind to varlink socket '/run/systemd/resolve/io.systemd.Resolve.Monitor': %m");
-        }
+                log_warning_errno(r, "Failed to create symlink '/run/systemd/resolve/io.systemd.Resolve.Monitor', ignoring: %m");
 
         r = sd_varlink_server_attach_event(s, m->event, SD_EVENT_PRIORITY_NORMAL);
         if (r < 0)
