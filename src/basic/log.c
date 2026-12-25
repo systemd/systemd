@@ -1648,6 +1648,11 @@ void log_received_signal(int level, const struct signalfd_siginfo *si) {
                          signal_to_string(si->ssi_signo));
 }
 
+bool log_syntax_enabled(int level) {
+        /* Syntax callbacks must see diagnostics even when their output is suppressed. */
+        return log_syntax_callback || LOG_PRI(level) <= log_max_level;
+}
+
 void set_log_syntax_callback(log_syntax_callback_t cb, void *userdata) {
         assert(!log_syntax_callback || !cb);
         assert(!log_syntax_callback_userdata || !userdata);
