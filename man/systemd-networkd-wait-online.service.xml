@@ -198,6 +198,31 @@
   </refsect1>
 
   <refsect1>
+    <title>Examples</title>
+
+    <example>
+      <title>Waiting for a routable IPv6 address on a link with a static IPv4 address</title>
+
+      <para>When a link has a static IPv4 address, <command>systemd-networkd</command> may consider it
+      configured before it has acquired an IPv6 address via router advertisements. To wait for a routable
+      IPv6 address on <literal>eth0</literal>, use:</para>
+
+      <programlisting>/usr/lib/systemd/systemd-networkd-wait-online --interface=eth0:routable --ipv6</programlisting>
+
+      <para>With the default minimum operational state of <literal>degraded</literal>, a link-local IPv6
+      address suffices for <option>--ipv6</option>. Conversely, without a requirement for IPv6, the static
+      IPv4 address alone may satisfy <option>--operational-state=routable</option>.</para>
+
+      <para>Alternatively, when using <filename>systemd-networkd-wait-online@eth0.service</filename>,
+      set both requirements in the <filename>.network</filename> file for <literal>eth0</literal>:</para>
+
+      <programlisting>[Link]
+RequiredForOnline=routable
+RequiredFamilyForOnline=ipv6</programlisting>
+    </example>
+  </refsect1>
+
+  <refsect1>
     <title>See Also</title>
     <para><simplelist type="inline">
       <member><citerefentry><refentrytitle>systemd</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
