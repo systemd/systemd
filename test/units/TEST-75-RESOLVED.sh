@@ -65,13 +65,13 @@ monitor_check_rr() (
 )
 
 restart_resolved() {
-    systemctl stop systemd-resolved-monitor.socket systemd-resolved-varlink.socket
+    systemctl stop systemd-resolved-varlink.socket
     systemctl stop systemd-resolved.service
     (! systemctl is-failed systemd-resolved.service)
     # Reset the restart counter since we call this method a bunch of times
     # and can occasionally hit the default rate limit
     systemctl reset-failed systemd-resolved.service
-    systemctl start systemd-resolved-monitor.socket systemd-resolved-varlink.socket
+    systemctl start systemd-resolved-varlink.socket
     systemctl start systemd-resolved.service
 }
 
@@ -1389,9 +1389,11 @@ testcase_13_varlink_subscribe_dns_configuration() {
     # Cleanup
     # shellcheck disable=SC2317,SC2329
     cleanup() {
-        echo "===== io.systemd.Resolve.Monitor.SubscribeDNSConfiguration output: ====="
-        cat "$tmpfile"
-        echo "=========="
+        for name in "${names[@]}"; do
+            echo "===== io.systemd.Resolve.Monitor.SubscribeDNSConfiguration output through $name: ====="
+            cat "$tmpdir/$name" || :
+            echo "=========="
+        done
         rm -f /run/systemd/resolved.conf.d/90-global-dns.conf
         restart_resolved
         resolvectl revert dns0
@@ -1399,11 +1401,13 @@ testcase_13_varlink_subscribe_dns_configuration() {
 
     trap cleanup RETURN ERR
 
-    local unit
-    local tmpfile
+    local id name tmpdir tmpfile
+    # The interface is served on the main socket io.systemd.Resolve, and io.systemd.Resolve.Monitor is a
+    # symlink to it for backward compatibility. The method must work through both of them.
+    local names=(io.systemd.Resolve io.systemd.Resolve.Monitor)
 
-    unit="subscribe-dns-configuration-$(systemd-id128 new -u).service"
-    tmpfile=$(mktemp)
+    id="$(systemd-id128 new -u)"
+    tmpdir="$(mktemp -d)"
 
     # Clear global and per-interface DNS before monitoring the configuration change.
     mkdir -p /run/systemd/resolved.conf.d/
@@ -1415,12 +1419,16 @@ testcase_13_varlink_subscribe_dns_configuration() {
     resolvectl dns dns0 ""
     resolvectl domain dns0 ""
 
-    # Start the call to io.systemd.Resolve.Monitor.SubscribeDNSConfiguration
-    systemd-run -u "$unit" -p "Type=exec" -p "StandardOutput=truncate:$tmpfile" \
-        varlinkctl call --more --timeout=5 --graceful=io.systemd.TimedOut /run/systemd/resolve/io.systemd.Resolve.Monitor io.systemd.Resolve.Monitor.SubscribeDNSConfiguration '{}'
+    # Start the calls to io.systemd.Resolve.Monitor.SubscribeDNSConfiguration
+    for name in "${names[@]}"; do
+        systemd-run -u "subscribe-dns-configuration-$name-$id.service" -p "Type=exec" -p "StandardOutput=truncate:$tmpdir/$name" \
+            varlinkctl call --more --timeout=5 --graceful=io.systemd.TimedOut "/run/systemd/resolve/$name" io.systemd.Resolve.Monitor.SubscribeDNSConfiguration '{}'
+    done
 
     # Wait until the initial configuration has been received.
-    timeout 5 bash -c "until [[ -s $tmpfile ]]; do sleep 0.1; done"
+    for name in "${names[@]}"; do
+        timeout 5 bash -c "until [[ -s $tmpdir/$name ]]; do sleep 0.1; done"
+    done
 
     # Update the global configuration.
     mkdir -p /run/systemd/resolved.conf.d/
@@ -1435,31 +1443,37 @@ testcase_13_varlink_subscribe_dns_configuration() {
     resolvectl dns dns0 8.8.4.4 1.1.1.1
     resolvectl domain dns0 ~.
 
-    # Wait for the monitor to exit gracefully.
-    while systemctl --quiet is-active "$unit"; do
-        sleep 0.5
+    # Wait for the monitors to exit gracefully.
+    for name in "${names[@]}"; do
+        while systemctl --quiet is-active "subscribe-dns-configuration-$name-$id.service"; do
+            sleep 0.5
+        done
     done
 
-    # Hack to remove the "Method call returned expected error" line from the output.
-    sed -i '/^Method call.*returned expected error/d' "$tmpfile"
+    for name in "${names[@]}"; do
+        tmpfile="$tmpdir/$name"
 
-    # Check that an initial reply was given with the settings applied BEFORE the monitor started.
-    grep -qF \
-        '{"global":{"servers":null,"domains":null}}' \
-        <(jq -cr --seq  '.configuration[] | select(.ifname == null) | {"global": {servers: .servers, domains: .searchDomains}}' "$tmpfile")
-    grep -qF \
-        '{"dns0":{"servers":null,"domains":null}}' \
-        <(jq -cr --seq  '.configuration[] | select(.ifname == "dns0") | {"dns0": {servers: .servers, domains: .searchDomains}}' "$tmpfile")
+        # Hack to remove the "Method call returned expected error" line from the output.
+        sed -i '/^Method call.*returned expected error/d' "$tmpfile"
 
-    # Check that the global configuration change was reflected.
-    grep -qF \
-        '{"global":{"servers":[[8,8,8,8]],"domains":["lan"]}}' \
-        <(jq -cr --seq  '.configuration[] | select(.ifname == null and .servers != null and .searchDomains != null) | {"global":{servers: [.servers[] | .address], domains: [.searchDomains[] | .name]}}' "$tmpfile")
+        # Check that an initial reply was given with the settings applied BEFORE the monitor started.
+        grep -qF \
+            '{"global":{"servers":null,"domains":null}}' \
+            <(jq -cr --seq  '.configuration[] | select(.ifname == null) | {"global": {servers: .servers, domains: .searchDomains}}' "$tmpfile")
+        grep -qF \
+            '{"dns0":{"servers":null,"domains":null}}' \
+            <(jq -cr --seq  '.configuration[] | select(.ifname == "dns0") | {"dns0": {servers: .servers, domains: .searchDomains}}' "$tmpfile")
 
-    # Check that the link configuration change was reflected.
-    grep -qF \
-        '{"dns0":{"servers":[[8,8,4,4],[1,1,1,1]],"domains":["."]}}' \
-        <(jq -cr --seq  '.configuration[] | select(.ifname == "dns0" and .servers != null and .searchDomains != null) | {"dns0":{servers: [.servers[] | .address], domains: [.searchDomains[] | .name]}}' "$tmpfile")
+        # Check that the global configuration change was reflected.
+        grep -qF \
+            '{"global":{"servers":[[8,8,8,8]],"domains":["lan"]}}' \
+            <(jq -cr --seq  '.configuration[] | select(.ifname == null and .servers != null and .searchDomains != null) | {"global":{servers: [.servers[] | .address], domains: [.searchDomains[] | .name]}}' "$tmpfile")
+
+        # Check that the link configuration change was reflected.
+        grep -qF \
+            '{"dns0":{"servers":[[8,8,4,4],[1,1,1,1]],"domains":["."]}}' \
+            <(jq -cr --seq  '.configuration[] | select(.ifname == "dns0" and .servers != null and .searchDomains != null) | {"dns0":{servers: [.servers[] | .address], domains: [.searchDomains[] | .name]}}' "$tmpfile")
+    done
 }
 
 # Test RefuseRecordTypes
@@ -1657,9 +1671,9 @@ testcase_15_wait_online_dns() {
     resolvectl domain dns0 ""
 
     # Stop systemd-resolved before calling systemd-networkd-wait-online. It should retry connections.
-    systemctl stop systemd-resolved-monitor.socket systemd-resolved-varlink.socket
+    systemctl stop systemd-resolved-varlink.socket
     systemctl stop systemd-resolved.service
-    systemctl start systemd-resolved-monitor.socket systemd-resolved-varlink.socket
+    systemctl start systemd-resolved-varlink.socket
 
     # Capture a journal cursor before starting the unit so we can match only on
     # log messages emitted afterwards. We deliberately do not filter on
