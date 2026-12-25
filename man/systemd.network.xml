@@ -3212,6 +3212,18 @@ MultiPathRoute=2001:db8::1@eth0</programlisting>
           option is contained in one or more opaque fields that identify details of the hardware
           configuration. Takes a whitespace-separated list of strings.</para>
 
+          <para><varname>VendorClass=</varname> uses systemd's enterprise number (43793). To send a
+          different enterprise number, use <varname>SendOption=</varname> instead. For example, to send
+          enterprise number 1038 and the string <literal>sagem</literal> in the Vendor Class option
+          (option 16), use:</para>
+
+          <programlisting>[DHCPv6]
+SendOption=16:string:\x00\x00\x04\x0e\x00\x05sagem</programlisting>
+
+          <para>The first four bytes encode the enterprise number and the next two encode the length
+          of the string in bytes, both in network byte order. Unlike <varname>VendorClass=</varname>,
+          <varname>SendOption=</varname> also includes the option in Information-request messages.</para>
+
           <xi:include href="version-info.xml" xpointer="v246"/>
         </listitem>
       </varlistentry>
