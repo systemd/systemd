@@ -83,6 +83,11 @@ CHANGES WITH 264 in spe:
           have been removed. Builds that still specify them now fail at
           configure time.
 
+        * The meson option -Dsulogin-path= has been deprecated and is ignored.
+          It will be removed in a future release. systemd-sulogin-shell now
+          looks up the sulogin binary at runtime in $PATH instead of using a
+          path hardcoded at build time.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
