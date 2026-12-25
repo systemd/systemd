@@ -1635,7 +1635,8 @@ static int bus_append_namespace_list(sd_bus_message *m, const char *field, const
         unsigned long flags;
         int r;
 
-        r = parse_boolean(eq);
+        /* An empty assignment resets the restriction, just as RestrictNamespaces=no does. */
+        r = isempty(eq) ? 0 : parse_boolean(eq);
         if (r > 0)
                 /* RestrictNamespaces= value gets stored into a field with reverse semantics (the
                  * namespaces which are retained), so RestrictNamespaces=true means we retain no
