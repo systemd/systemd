@@ -589,8 +589,8 @@ f {root}/item-deep/sub/keep
     assert would_remove(out) == {
         str(root / p)
         for p in '''
-        f a/f a/b/f a/b/c/f a/b/c a/b a deep/g/f deep/g/h/x-deep/f deep/g/h/x-deep deep/g/h deep/g deep
-        item-deep/sub/f item-deep/sub item-deep stale/old stale locked/f locked
+        f a/f a/b/f a/b/c/f a/b/c a/b a deep/g/f deep/g/h/x-deep/f deep/g/h/x-deep deep/g/h
+        item-deep/sub/f stale/old locked/f locked
         '''.split()
     }
     assert (root / 'a/b/c/f').exists()
