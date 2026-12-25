@@ -43,7 +43,7 @@ else
     apt-get update
     apt-get install -y gperf m4 gettext python3-pip \
         libmount-dev \
-        pkg-config wget python3-jinja2 zipmerge zstd
+        pkg-config wget python3-jinja2 zstd
 
     if [[ "$ARCHITECTURE" == i386 ]]; then
         apt-get install -y pkg-config:i386 libcrypt-dev:i386 libmount-dev:i386
@@ -136,15 +136,3 @@ wget -O "$OUT/fuzz-json.dict" https://raw.githubusercontent.com/rc0r/afl-fuzz/ma
 find "$build" -maxdepth 1 -type f -executable -name "fuzz-*" -exec mv {} "$OUT" \;
 find src -type f -name "fuzz-*.dict" -exec cp {} "$OUT" \;
 cp src/fuzz/*.options "$OUT"
-
-if [[ "$MERGE_WITH_OSS_FUZZ_CORPORA" == "yes" ]]; then
-    for f in "$OUT/"fuzz-*; do
-        [[ -x "$f" ]] || continue
-        fuzzer=$(basename "$f")
-        t=$(mktemp)
-        if wget -O "$t" "https://storage.googleapis.com/systemd-backup.clusterfuzz-external.appspot.com/corpus/libFuzzer/systemd_${fuzzer}/public.zip"; then
-            zipmerge "$OUT/${fuzzer}_seed_corpus.zip" "$t"
-        fi
-        rm -rf "$t"
-    done
-fi
