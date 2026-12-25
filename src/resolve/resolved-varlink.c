@@ -13,6 +13,7 @@
 #include "dns-rr.h"
 #include "dns-type.h"
 #include "errno-util.h"
+#include "fs-util.h"
 #include "in-addr-util.h"
 #include "iovec-util.h"
 #include "json-util.h"
@@ -179,16 +180,8 @@ static void vl_on_disconnect(sd_varlink_server *s, sd_varlink *link, void *userd
         DnsServiceBrowser *sb = hashmap_get(m->dns_service_browsers, link);
         if (sb)
                 dns_service_browser_detach(sb);
-}
 
-static void vl_on_notification_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata) {
-        Manager *m = ASSERT_PTR(userdata);
-        sd_varlink *removed_link = NULL;
-
-        assert(s);
-        assert(link);
-
-        removed_link = set_remove(m->varlink_query_results_subscription, link);
+        sd_varlink *removed_link = set_remove(m->varlink_query_results_subscription, link);
         if (removed_link) {
                 sd_varlink_unref(removed_link);
                 log_debug("%u query result monitor clients remain active", set_size(m->varlink_query_results_subscription));
@@ -1263,7 +1256,7 @@ static int vl_method_browse_services(sd_varlink* link, sd_json_variant* paramete
 }
 
 static int vl_method_subscribe_query_results(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         assert(FLAGS_SET(flags, SD_VARLINK_METHOD_MORE));
@@ -1290,7 +1283,7 @@ static int vl_method_subscribe_query_results(sd_varlink *link, sd_json_variant *
 
 static int vl_method_dump_cache(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *list = NULL;
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         assert(link);
@@ -1336,7 +1329,7 @@ static int dns_server_dump_state_to_json_list(DnsServer *server, sd_json_variant
 
 static int vl_method_dump_server_state(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *list = NULL;
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         Link *l;
         int r;
 
@@ -1374,7 +1367,7 @@ static int vl_method_dump_server_state(sd_varlink *link, sd_json_variant *parame
 
 static int vl_method_dump_statistics(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *j = NULL;
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         assert(link);
@@ -1391,7 +1384,7 @@ static int vl_method_dump_statistics(sd_varlink *link, sd_json_variant *paramete
 }
 
 static int vl_method_reset_statistics(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         r = verify_polkit(link, parameters, "org.freedesktop.resolve1.reset-statistics");
@@ -1404,7 +1397,7 @@ static int vl_method_reset_statistics(sd_varlink *link, sd_json_variant *paramet
 }
 
 static int vl_method_flush_caches(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         r = verify_polkit(link, parameters, "org.freedesktop.resolve1.flush-caches");
@@ -1417,7 +1410,7 @@ static int vl_method_flush_caches(sd_varlink *link, sd_json_variant *parameters,
 }
 
 static int vl_method_reset_server_features(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         r = verify_polkit(link, parameters, "org.freedesktop.resolve1.reset-server-features");
@@ -1431,7 +1424,7 @@ static int vl_method_reset_server_features(sd_varlink *link, sd_json_variant *pa
 }
 
 static int vl_method_subscribe_dns_configuration(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {
-        Manager *m = ASSERT_PTR(sd_varlink_get_userdata(ASSERT_PTR(link)));
+        Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(sd_varlink_get_server(link)));
         int r;
 
         assert(FLAGS_SET(flags, SD_VARLINK_METHOD_MORE));
@@ -1969,59 +1962,7 @@ static int vl_method_link_revert_dns(sd_varlink *link, sd_json_variant *paramete
         return sd_varlink_reply(link, /* parameters= */ NULL);
 }
 
-static int varlink_monitor_server_init(Manager *m) {
-        _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *server = NULL;
-        int r;
-
-        assert(m);
-
-        if (m->varlink_monitor_server)
-                return 0;
-
-        r = varlink_server_new(&server, SD_VARLINK_SERVER_ACCOUNT_UID|SD_VARLINK_SERVER_INHERIT_USERDATA, m);
-        if (r < 0)
-                return log_error_errno(r, "Failed to allocate varlink server object: %m");
-
-        r = sd_varlink_server_add_interface(server, &vl_interface_io_systemd_Resolve_Monitor);
-        if (r < 0)
-                return log_error_errno(r, "Failed to add Resolve.Monitor interface to varlink server: %m");
-
-        r = sd_varlink_server_bind_method_many(
-                        server,
-                        "io.systemd.Resolve.Monitor.SubscribeQueryResults", vl_method_subscribe_query_results,
-                        "io.systemd.Resolve.Monitor.DumpCache", vl_method_dump_cache,
-                        "io.systemd.Resolve.Monitor.DumpServerState", vl_method_dump_server_state,
-                        "io.systemd.Resolve.Monitor.DumpStatistics", vl_method_dump_statistics,
-                        "io.systemd.Resolve.Monitor.ResetStatistics", vl_method_reset_statistics,
-                        "io.systemd.Resolve.Monitor.SubscribeDNSConfiguration", vl_method_subscribe_dns_configuration,
-                        "io.systemd.Resolve.Monitor.FlushCaches", vl_method_flush_caches,
-                        "io.systemd.Resolve.Monitor.ResetServerFeatures", vl_method_reset_server_features);
-        if (r < 0)
-                return log_error_errno(r, "Failed to register varlink methods: %m");
-
-        r = sd_varlink_server_bind_disconnect(server, vl_on_notification_disconnect);
-        if (r < 0)
-                return log_error_errno(r, "Failed to register varlink disconnect handler: %m");
-
-        r = sd_varlink_server_listen_name(server, "varlink-monitor");
-        if (r < 0)
-                return log_error_errno(r, "Failed to get varlink listen fd: %m");
-        if (r == 0) {
-                r = sd_varlink_server_listen_address(server, "/run/systemd/resolve/io.systemd.Resolve.Monitor", 0666);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to bind to varlink socket '/run/systemd/resolve/io.systemd.Resolve.Monitor': %m");
-        }
-
-        r = sd_varlink_server_attach_event(server, m->event, SD_EVENT_PRIORITY_NORMAL);
-        if (r < 0)
-                return log_error_errno(r, "Failed to attach varlink connection to event loop: %m");
-
-        m->varlink_monitor_server = TAKE_PTR(server);
-
-        return 0;
-}
-
-static int varlink_main_server_init(Manager *m) {
+int manager_varlink_init(Manager *m) {
         _cleanup_(sd_varlink_server_unrefp) sd_varlink_server *s = NULL;
         int r;
 
@@ -2038,6 +1979,7 @@ static int varlink_main_server_init(Manager *m) {
                         s,
                         &vl_interface_io_systemd_Resolve,
                         &vl_interface_io_systemd_Resolve_Link,
+                        &vl_interface_io_systemd_Resolve_Monitor,
                         &vl_interface_io_systemd_service);
         if (r < 0)
                 return log_error_errno(r, "Failed to add Resolve interface to varlink server: %m");
@@ -2062,7 +2004,15 @@ static int varlink_main_server_init(Manager *m) {
                         "io.systemd.Resolve.Link.SetMulticastDNS",               vl_method_link_set_mdns,
                         "io.systemd.Resolve.Link.SetDNSOverTLS",                 vl_method_link_set_dns_over_tls,
                         "io.systemd.Resolve.Link.SetDNSSEC",                     vl_method_link_set_dnssec,
-                        "io.systemd.Resolve.Link.RevertDNS",                     vl_method_link_revert_dns);
+                        "io.systemd.Resolve.Link.RevertDNS",                     vl_method_link_revert_dns,
+                        "io.systemd.Resolve.Monitor.SubscribeQueryResults",      vl_method_subscribe_query_results,
+                        "io.systemd.Resolve.Monitor.DumpCache",                  vl_method_dump_cache,
+                        "io.systemd.Resolve.Monitor.DumpServerState",            vl_method_dump_server_state,
+                        "io.systemd.Resolve.Monitor.DumpStatistics",             vl_method_dump_statistics,
+                        "io.systemd.Resolve.Monitor.ResetStatistics",            vl_method_reset_statistics,
+                        "io.systemd.Resolve.Monitor.SubscribeDNSConfiguration",  vl_method_subscribe_dns_configuration,
+                        "io.systemd.Resolve.Monitor.FlushCaches",                vl_method_flush_caches,
+                        "io.systemd.Resolve.Monitor.ResetServerFeatures",        vl_method_reset_server_features);
         if (r < 0)
                 return log_error_errno(r, "Failed to register varlink methods: %m");
 
@@ -2079,6 +2029,16 @@ static int varlink_main_server_init(Manager *m) {
                         return log_error_errno(r, "Failed to bind to varlink socket '/run/systemd/resolve/io.systemd.Resolve': %m");
         }
 
+        /* For backward compatibility. Before v264, io.systemd.Resolve.Monitor was served on a dedicated
+         * socket. Note, the symlink may be already created by PID1 through systemd-resolved-varlink.socket.
+         * But, we need to explicitly create it here, to make it created even when we are not socket
+         * activated. */
+        r = symlink_idempotent("/run/systemd/resolve/io.systemd.Resolve",
+                               "/run/systemd/resolve/io.systemd.Resolve.Monitor",
+                               /* make_relative= */ false);
+        if (r < 0)
+                log_warning_errno(r, "Failed to create symlink '/run/systemd/resolve/io.systemd.Resolve.Monitor', ignoring: %m");
+
         r = sd_varlink_server_attach_event(s, m->event, SD_EVENT_PRIORITY_NORMAL);
         if (r < 0)
                 return log_error_errno(r, "Failed to attach varlink connection to event loop: %m");
@@ -2087,23 +2047,8 @@ static int varlink_main_server_init(Manager *m) {
         return 0;
 }
 
-int manager_varlink_init(Manager *m) {
-        int r;
-
-        r = varlink_main_server_init(m);
-        if (r < 0)
-                return r;
-
-        r = varlink_monitor_server_init(m);
-        if (r < 0)
-                return r;
-
-        return 0;
-}
-
 void manager_varlink_done(Manager *m) {
         assert(m);
 
         m->varlink_server = sd_varlink_server_unref(m->varlink_server);
-        m->varlink_monitor_server = sd_varlink_server_unref(m->varlink_monitor_server);
 }

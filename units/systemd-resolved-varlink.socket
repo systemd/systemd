@@ -18,6 +18,7 @@ Conflicts=shutdown.target
 Service=systemd-resolved.service
 ListenStream=/run/systemd/resolve/io.systemd.Resolve
 Symlinks=/run/varlink/registry/io.systemd.Resolve
+Symlinks=/run/varlink/registry/io.systemd.Resolve.Monitor /run/systemd/resolve/io.systemd.Resolve.Monitor
 FileDescriptorName=varlink
 SocketMode=0666
 AcceptFileDescriptors=no
