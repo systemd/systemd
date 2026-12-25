@@ -35,6 +35,7 @@ COMMAND(
 #define PRESSURE_SLEEP_TIME_USEC (50 * USEC_PER_MSEC)
 #define CONNECTION_IDLE_USEC (15 * USEC_PER_SEC)
 #define LISTEN_IDLE_USEC (90 * USEC_PER_SEC)
+#define FUZZY_NAMES_MAX 64U
 
 typedef struct LookupParameters {
         const char *name;
@@ -50,6 +51,13 @@ static void lookup_parameters_done(LookupParameters *p) {
         assert(p);
 
         userdb_match_done(&p->match);
+}
+
+static int json_dispatch_fuzzy_names(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        if (sd_json_variant_is_array(variant) && sd_json_variant_elements(variant) > FUZZY_NAMES_MAX)
+                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' contains too many entries, refusing.", strna(name));
+
+        return sd_json_dispatch_strv(name, variant, flags, userdata);
 }
 
 static int add_nss_service(sd_json_variant **v) {
@@ -152,7 +160,7 @@ static int vl_method_get_user_record(sd_varlink *link, sd_json_variant *paramete
                 { "uid",             _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, uid),                    0             },
                 { "userName",        SD_JSON_VARIANT_STRING,        json_dispatch_const_user_group_name, offsetof(LookupParameters, name),                   SD_JSON_RELAX },
                 { "service",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_const_string,       offsetof(LookupParameters, service),                0             },
-                { "fuzzyNames",      SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,               offsetof(LookupParameters, match.fuzzy_names),      0             },
+                { "fuzzyNames",      SD_JSON_VARIANT_ARRAY,         json_dispatch_fuzzy_names,           offsetof(LookupParameters, match.fuzzy_names),      0             },
                 { "dispositionMask", SD_JSON_VARIANT_ARRAY,         json_dispatch_dispositions_mask,     offsetof(LookupParameters, match.disposition_mask), 0             },
                 { "uidMin",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, match.uid_min),          0             },
                 { "uidMax",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, match.uid_max),          0             },
@@ -296,7 +304,7 @@ static int vl_method_get_group_record(sd_varlink *link, sd_json_variant *paramet
                 { "gid",             _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, gid),                    0             },
                 { "groupName",       SD_JSON_VARIANT_STRING,        json_dispatch_const_user_group_name, offsetof(LookupParameters, name),                   SD_JSON_RELAX },
                 { "service",         SD_JSON_VARIANT_STRING,        sd_json_dispatch_const_string,       offsetof(LookupParameters, service),                0             },
-                { "fuzzyNames",      SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,               offsetof(LookupParameters, match.fuzzy_names),      0             },
+                { "fuzzyNames",      SD_JSON_VARIANT_ARRAY,         json_dispatch_fuzzy_names,           offsetof(LookupParameters, match.fuzzy_names),      0             },
                 { "dispositionMask", SD_JSON_VARIANT_ARRAY,         json_dispatch_dispositions_mask,     offsetof(LookupParameters, match.disposition_mask), 0             },
                 { "gidMin",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, match.gid_min),          0             },
                 { "gidMax",          _SD_JSON_VARIANT_TYPE_INVALID, sd_json_dispatch_uid_gid,            offsetof(LookupParameters, match.gid_max),          0             },
