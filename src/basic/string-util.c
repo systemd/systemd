@@ -1623,6 +1623,12 @@ ssize_t strlevenshtein(const char *x, const char *y) {
         if (isempty(y))
                 return xl;
 
+        /* The distance is symmetric, hence let's size the buffers based on the shorter string. */
+        if (xl < yl) {
+                SWAP_TWO(x, y);
+                SWAP_TWO(xl, yl);
+        }
+
         t0 = new0(size_t, yl + 1);
         if (!t0)
                 return -ENOMEM;
