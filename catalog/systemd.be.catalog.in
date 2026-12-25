@@ -78,7 +78,7 @@ Documentation: man:core(5)
 Subject: Новая сесія № @SESSION_ID@ створана для карыстальніка @USER_ID@
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Новая сесія з № @SESSION_ID@ створана для карыстальніка @USER_ID@.
 
@@ -88,7 +88,7 @@ Documentation: sd-login(3)
 Subject: Сесія № @SESSION_ID@ спынена
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Сесія № @SESSION_ID@ спынена.
 
@@ -96,7 +96,7 @@ Documentation: sd-login(3)
 Subject: Даступна новае працоўнае месца № @SEAT_ID@
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Новае працоўнае месца № @SEAT_ID@ наладжана і даступна для выкарыстання.
 
@@ -104,7 +104,7 @@ Documentation: sd-login(3)
 Subject: Працоўнае месца № @SEAT_ID@ выдалена
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Працоўнае месца № @SEAT_ID@ выдалена і больш не даступна.
 
@@ -262,7 +262,7 @@ Support: %SUPPORT_URL%
 Subject: Механізм DNSSEC адключаны, бо сервер не падтымлівае яго
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: man:systemd-resolved.service(8) resolved.conf(5)
+Documentation: man:systemd-resolved.service(8) man:resolved.conf(5)
 
 Сэрвіс вызначэння імён (systemd-resolved.service) вызначыў, што DNS-сервер
 не падтрымлівае механізм DNSSEC. У выніку праверка DNSSEC была адключана.

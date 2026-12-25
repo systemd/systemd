@@ -86,7 +86,7 @@ Documentation: man:core(5)
 Subject: @USER_ID@ 사용자의 새 @SESSION_ID@ 세션 만듦
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 @USER_ID@ 사용자의 새 @SESSION_ID@ 세션을 만들었습니다.
 
@@ -96,7 +96,7 @@ Documentation: sd-login(3)
 Subject: @SESSION_ID@ 세션 마침
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 @SESSION_ID@ 세션을 끝냈습니다.
 
@@ -104,7 +104,7 @@ Documentation: sd-login(3)
 Subject: 새 @SEAT_ID@ 시트 사용할 수 있음
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 새 @SEAT_ID@ 시트를 설정했고 사용할 수 있습니다.
 
@@ -112,7 +112,7 @@ Documentation: sd-login(3)
 Subject: @SEAT_ID@ 시트 제거함
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 @SEAT_ID@ 시트를 제거했으며 더이상 사용할 수 없습니다.
 
@@ -271,7 +271,7 @@ Support: %SUPPORT_URL%
 Subject: 서버 미지원으로 인하여 DNSSEC 모드 종료
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: man:systemd-resolved.service(8) resolved.conf(5)
+Documentation: man:systemd-resolved.service(8) man:resolved.conf(5)
 
 해당 DNS 서버가 DNSSEC을 지원하지 않는다는 것을 리졸버 서비스
 (systemd-resolved.service)가 인식했습니다. 따라서 DNSSEC 검증 기능도
