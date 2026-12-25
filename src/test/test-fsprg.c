@@ -5,9 +5,7 @@
 #endif
 
 #include "crypto-util.h"
-#include "fsprg.h"
 #include "fsprg-openssl.h"
-#include "gcrypt-util.h"
 #include "iovec-util.h"
 #include "journal-def.h"
 #include "stdio-util.h"
@@ -300,48 +298,6 @@ TEST(fsprg) {
         struct iovec *states = new0(struct iovec, n_states);
         CLEANUP_ARRAY(states, n_states, iovec_array_free);
 
-        if (initialize_libgcrypt(/* secmem= */ false) >= 0) {
-                struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
-                        msk = IOVEC_ALLOCA(FSPRG_mskinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        mpk = IOVEC_ALLOCA(FSPRG_mpkinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        state = IOVEC_ALLOCA(FSPRG_stateinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        key = IOVEC_ALLOCA(KEY_LENGTH);
-
-                generate_seed(&seed);
-
-                /* Generate secret keys */
-                ASSERT_OK(FSPRG_GenMK(msk.iov_base, mpk.iov_base, seed.iov_base, seed.iov_len, FSPRG_RECOMMENDED_SECPAR));
-
-                /* Generate states by FSPRG_Seek() */
-                for (size_t i = 0; i < n_states; i++) {
-                        ASSERT_OK(FSPRG_Seek(state.iov_base, i, msk.iov_base, seed.iov_base, seed.iov_len));
-
-                        /* Verify state */
-                        if (i < ELEMENTSOF(expected_state))
-                                ASSERT_IOVEC_EQ(&state, &IOVEC_MAKE(expected_state[i], sizeof(expected_state[i])));
-
-                        /* Verify key */
-                        ASSERT_OK(FSPRG_GetKey(state.iov_base, key.iov_base, key.iov_len, /* idx= */ 0));
-                        if (i < ELEMENTSOF(expected_key))
-                                ASSERT_IOVEC_EQ(&key, &IOVEC_MAKE(expected_key[i], sizeof(expected_key[i])));
-
-                        /* Verify epoch */
-                        ASSERT_EQ(FSPRG_GetEpoch(state.iov_base), (uint64_t) i);
-
-                        ASSERT_NOT_NULL(iovec_memdup(&state, &states[i]));
-                }
-
-                /* Generate state by FSPRG_GetState0() */
-                ASSERT_OK(FSPRG_GenState0(state.iov_base, mpk.iov_base, seed.iov_base, seed.iov_len));
-                ASSERT_IOVEC_EQ(&state, &states[0]);
-
-                /* Generate states by FSPRG_Evolve() */
-                for (size_t i = 1; i < n_states; i++) {
-                        ASSERT_OK(FSPRG_Evolve(state.iov_base));
-                        ASSERT_IOVEC_EQ(&state, &states[i]);
-                }
-        }
-
         if (dlopen_libcrypto(LOG_DEBUG) >= 0) {
                 struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
                         state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
@@ -367,10 +323,7 @@ TEST(fsprg) {
                         ASSERT_OK(fsprg_get_epoch(&state, &epoch));
                         ASSERT_EQ(epoch, (uint64_t) i);
 
-                        if (iovec_is_set(&states[i]))
-                                ASSERT_IOVEC_EQ(&state, &states[i]);
-                        else
-                                ASSERT_NOT_NULL(iovec_memdup(&state, &states[i]));
+                        ASSERT_NOT_NULL(iovec_memdup(&state, &states[i]));
                 }
 
                 /* Generate state by fsprg_generate_state(0) */
@@ -399,57 +352,6 @@ TEST(hmac) {
          *      journal_file_maybe_append_tag(). */
 
         size_t n_tags = 20;
-        struct iovec *tags = new0(struct iovec, n_tags);
-        CLEANUP_ARRAY(tags, n_tags, iovec_array_free);
-
-#if HAVE_GCRYPT
-        if (initialize_libgcrypt(/* secmem= */ false) >= 0) {
-                struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
-                        msk = IOVEC_ALLOCA(FSPRG_mskinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        mpk = IOVEC_ALLOCA(FSPRG_mpkinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        state = IOVEC_ALLOCA(FSPRG_stateinbytes(FSPRG_RECOMMENDED_SECPAR)),
-                        key = IOVEC_ALLOCA(KEY_LENGTH),
-                        tag = IOVEC_ALLOCA(TAG_LENGTH);
-
-                generate_seed(&seed);
-
-                /* Generate secret keys */
-                ASSERT_OK(FSPRG_GenMK(msk.iov_base, mpk.iov_base, seed.iov_base, seed.iov_len, FSPRG_RECOMMENDED_SECPAR));
-
-                /* Calculate initial state */
-                ASSERT_OK(FSPRG_GenState0(state.iov_base, mpk.iov_base, seed.iov_base, seed.iov_len));
-
-                /* Allocate HMAC */
-                _cleanup_(sym_gcry_md_closep) gcry_md_hd_t hmac = NULL;
-                ASSERT_EQ(gcry_err_code(sym_gcry_md_open(&hmac, GCRY_MD_SHA256, GCRY_MD_FLAG_HMAC)), (gcry_err_code_t) GPG_ERR_NO_ERROR);
-
-                for (size_t i = 0; i < n_tags; i++) {
-                        /* Reset the previous state */
-                        sym_gcry_md_reset(hmac);
-
-                        /* Initialize HMAC with fsprg key */
-                        ASSERT_OK(FSPRG_GetKey(state.iov_base, key.iov_base, key.iov_len, /* idx= */ 0));
-                        ASSERT_EQ(gcry_err_code(sym_gcry_md_setkey(hmac, key.iov_base, key.iov_len)), (gcry_err_code_t) GPG_ERR_NO_ERROR);
-
-                        /* Put dummy data */
-                        _cleanup_free_ char *str = ASSERT_NOT_NULL(asprintf_safe("dummy data: %zu, hoge hoge hoge hoge hoge", i));
-                        sym_gcry_md_write(hmac, str, strlen(str));
-
-                        /* Finalize HMAC and generate tag. */
-                        memcpy(tag.iov_base, sym_gcry_md_read(hmac, /* algo= */ 0), tag.iov_len);
-
-                        /* Verify tag */
-                        if (i < ELEMENTSOF(expected_tag))
-                                ASSERT_IOVEC_EQ(&tag, &IOVEC_MAKE(expected_tag[i], sizeof(expected_tag[i])));
-
-                        /* Save tag */
-                        ASSERT_NOT_NULL(iovec_memdup(&tag, &tags[i]));
-
-                        /* Increment epoch */
-                        ASSERT_OK(FSPRG_Evolve(state.iov_base));
-                }
-        }
-#endif
 
 #if HAVE_OPENSSL
         if (dlopen_libcrypto(LOG_DEBUG) >= 0) {
@@ -489,10 +391,6 @@ TEST(hmac) {
                         if (i < ELEMENTSOF(expected_tag))
                                 ASSERT_IOVEC_EQ(&tag, &IOVEC_MAKE(expected_tag[i], sizeof(expected_tag[i])));
 
-                        /* Compare with the tag generated by gcrypt */
-                        if (iovec_is_set(&tags[i]))
-                                ASSERT_IOVEC_EQ(&tag, &tags[i]);
-
                         /* Increment epoch */
                         ASSERT_OK(fsprg_evolve(&state));
                 }
@@ -501,9 +399,8 @@ TEST(hmac) {
 }
 
 static int intro(void) {
-        if (dlopen_gcrypt(LOG_DEBUG) < 0 &&
-            dlopen_libcrypto(LOG_DEBUG) < 0)
-                return EXIT_TEST_SKIP;
+        if (dlopen_libcrypto(LOG_DEBUG) < 0)
+                return log_tests_skipped("libcrypto is not available");
 
         return EXIT_SUCCESS;
 }
