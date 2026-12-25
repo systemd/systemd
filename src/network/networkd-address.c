@@ -22,6 +22,7 @@
 #include "networkd-dhcp-prefix-delegation.h"
 #include "networkd-dhcp-relay.h"
 #include "networkd-dhcp-server.h"
+#include "networkd-dhcp6.h"
 #include "networkd-ipv4acd.h"
 #include "networkd-link.h"
 #include "networkd-manager.h"
@@ -873,6 +874,12 @@ static int address_update(Address *address) {
                         return r;
         }
 
+        r = dhcp6_register_address(link, address);
+        if (r < 0)
+                log_link_debug_errno(link, r,
+                                     "Could not start the registration of %s via DHCPv6, ignoring: %m",
+                                     IN6_ADDR_TO_STRING(&address->in_addr.in6));
+
         link_update_operstate(link, /* also_update_master= */ true);
         link_check_ready(link);
         return 0;
@@ -971,6 +978,10 @@ static int address_drop(Address *in, bool removed_by_us) {
         ipv4acd_detach(link, address);
 
         (void) link_dhcp_relay_address_dropped(link, address);
+
+        /* The address is already gone from the kernel at this point. Just clean up the local
+         * registration tracking entry; de-registration was sent (if possible) from address_remove(). */
+        dhcp6_drop_address_registration(link, address);
 
         address_detach(address);
 
@@ -1313,6 +1324,66 @@ static int address_remove_handler(sd_netlink *rtnl, sd_netlink_message *m, Remov
         return 1;
 }
 
+static bool link_has_other_temporary_address_manager(const Address *address, Link *link) {
+        Address *a;
+
+        assert(address);
+        assert(link);
+
+        /* Returns true if another address on the link manages temporary addresses in the same prefix. */
+        SET_FOREACH(a, link->addresses) {
+                if (a == address || a->family != AF_INET6)
+                        continue;
+                if (!FLAGS_SET(a->flags, IFA_F_MANAGETEMPADDR))
+                        continue;
+                if (a->prefixlen == address->prefixlen &&
+                    in6_addr_prefix_covers(&address->in_addr.in6, address->prefixlen, &a->in_addr.in6) > 0)
+                        return true;
+        }
+
+        return false;
+}
+
+static void address_unregister_dhcp6(Address *address, Link *link) {
+        Address *a;
+        int r;
+
+        assert(address);
+        assert(link);
+
+        if (address->family != AF_INET6)
+                return;
+
+        r = dhcp6_unregister_address(link, address);
+        if (r < 0)
+                log_link_debug_errno(link, r, "Could not de-register %s via DHCPv6, ignoring: %m",
+                                     IN6_ADDR_TO_STRING(&address->in_addr.in6));
+
+        /* When an address with IFA_F_MANAGETEMPADDR is removed, the kernel also removes the temporary
+         * addresses generated from it. Those are not tracked here, so assume that the temporary addresses
+         * in the same prefix belong to it, unless another address manages the prefix. */
+        if (!FLAGS_SET(address->flags, IFA_F_MANAGETEMPADDR))
+                return;
+
+        if (link_has_other_temporary_address_manager(address, link))
+                return;
+
+        SET_FOREACH(a, link->addresses) {
+                if (a == address || a->family != AF_INET6)
+                        continue;
+                if (!FLAGS_SET(a->flags, IFA_F_TEMPORARY))
+                        continue;
+                if (a->prefixlen != address->prefixlen ||
+                    in6_addr_prefix_covers(&address->in_addr.in6, address->prefixlen, &a->in_addr.in6) <= 0)
+                        continue;
+
+                r = dhcp6_unregister_address(link, a);
+                if (r < 0)
+                        log_link_debug_errno(link, r, "Could not de-register %s via DHCPv6, ignoring: %m",
+                                             IN6_ADDR_TO_STRING(&a->in_addr.in6));
+        }
+}
+
 int address_remove(Address *address, Link *link) {
         _cleanup_(sd_netlink_message_unrefp) sd_netlink_message *m = NULL;
         int r;
@@ -1341,6 +1412,12 @@ int address_remove(Address *address, Link *link) {
         r = link_remove_request_add(link, address, address, link->manager->rtnl, m, address_remove_handler);
         if (r < 0)
                 return log_link_warning_errno(link, r, "Could not queue rtnetlink message: %m");
+
+        /* RTM_DELADDR is only queued above. Send the de-registration now, while the address is still
+         * present on the interface, so that sendmsg() can use it as source address. The first
+         * ADDR-REG-INFORM is sent synchronously; retransmissions are cancelled by address_drop() once
+         * the address is gone. */
+        address_unregister_dhcp6(address, link);
 
         address_enter_removing(address);
 
