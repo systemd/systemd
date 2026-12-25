@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/capability.h>
 #include <stdarg.h>
 
 #include "sd-bus.h"
@@ -213,6 +214,131 @@ TEST(restrict_namespaces_empty) {
         ASSERT_GT(asprintf(&expected, "%" PRIu64, (uint64_t) NAMESPACE_FLAGS_ALL), 0);
         test_setting(UNIT_SERVICE, "RestrictNamespaces=", "RestrictNamespaces", "t", expected);
         test_setting(UNIT_SERVICE, "RestrictNamespaces=no", "RestrictNamespaces", "t", expected);
+}
+
+TEST(repeated_exec_bitmask_properties) {
+        struct {
+                const char *first, *second, *third, *field;
+                uint64_t expected;
+        } cases[] = {
+                { "CapabilityBoundingSet=CAP_CHOWN CAP_SETUID", "CapabilityBoundingSet=~CAP_SYS_ADMIN",
+                  NULL, "CapabilityBoundingSet", (UINT64_C(1) << CAP_CHOWN) | (UINT64_C(1) << CAP_SETUID) },
+                { "CapabilityBoundingSet=CAP_CHOWN CAP_SETUID", "CapabilityBoundingSet=~CAP_SETUID",
+                  NULL, "CapabilityBoundingSet", UINT64_C(1) << CAP_CHOWN },
+                { "AmbientCapabilities=CAP_CHOWN", "AmbientCapabilities=CAP_SETUID",
+                  NULL, "AmbientCapabilities", (UINT64_C(1) << CAP_CHOWN) | (UINT64_C(1) << CAP_SETUID) },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=~net",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL & ~(CLONE_NEWUSER | CLONE_NEWNET) },
+                { "DelegateNamespaces=net", "DelegateNamespaces=mnt",
+                  NULL, "DelegateNamespaces", CLONE_NEWNET | CLONE_NEWNS },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=no",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=",
+                  NULL, "CapabilityBoundingSet", 0 },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=~",
+                  NULL, "CapabilityBoundingSet", UINT64_MAX },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet= ",
+                  NULL, "CapabilityBoundingSet", 0 },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=", "RestrictNamespaces=net",
+                  "RestrictNamespaces", CLONE_NEWNET },
+                { "RestrictNamespaces=yes", "RestrictNamespaces=net", NULL,
+                  "RestrictNamespaces", CLONE_NEWNET },
+                { "RestrictNamespaces=no", "RestrictNamespaces=~net", NULL,
+                  "RestrictNamespaces", NAMESPACE_FLAGS_ALL & ~CLONE_NEWNET },
+                { "DelegateNamespaces=net", "DelegateNamespaces=", "DelegateNamespaces=~net",
+                  "DelegateNamespaces", (NAMESPACE_FLAGS_ALL & ~CLONE_NEWUSER) & ~CLONE_NEWNET },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=~CAP_CHOWN", "CapabilityBoundingSet=CAP_SETUID",
+                  "CapabilityBoundingSet", UINT64_C(1) << CAP_SETUID },
+                { "AmbientCapabilities=CAP_CHOWN", "AmbientCapabilities=~CAP_CHOWN", "AmbientCapabilities=CAP_SETUID",
+                  "AmbientCapabilities", UINT64_C(1) << CAP_SETUID },
+        };
+
+        FOREACH_ELEMENT(c, cases) {
+                _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+                char **assignments = STRV_MAKE(c->first, c->second, c->third);
+                const char *name;
+                uint64_t value;
+
+                ASSERT_OK(sd_bus_message_new(arg_bus, &m, SD_BUS_MESSAGE_METHOD_CALL));
+                ASSERT_OK(bus_append_unit_property_assignment_many(m, UNIT_SERVICE, assignments));
+                ASSERT_OK(sd_bus_message_seal(m, 1, /* timeout_usec= */ 0));
+                ASSERT_OK(sd_bus_message_rewind(m, /* complete= */ true));
+                ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'r', "sv"));
+                ASSERT_OK_POSITIVE(sd_bus_message_read(m, "s", &name));
+                ASSERT_STREQ(name, c->field);
+                ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'v', "t"));
+                ASSERT_OK_POSITIVE(sd_bus_message_read(m, "t", &value));
+                ASSERT_EQ(value, c->expected);
+                ASSERT_OK(sd_bus_message_exit_container(m));
+                ASSERT_OK(sd_bus_message_exit_container(m));
+                ASSERT_OK_POSITIVE(sd_bus_message_at_end(m, /* complete= */ true));
+        }
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        char **distinct = STRV_MAKE("CapabilityBoundingSet=CAP_CHOWN", "AmbientCapabilities=CAP_CHOWN");
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &m, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_OK(bus_append_unit_property_assignment_many(m, UNIT_SERVICE, distinct));
+        ASSERT_OK(sd_bus_message_seal(m, 1, /* timeout_usec= */ 0));
+        ASSERT_OK(sd_bus_message_rewind(m, /* complete= */ true));
+        for (const char* const* field = STRV_MAKE_CONST("CapabilityBoundingSet", "AmbientCapabilities"); *field; field++) {
+                const char *name;
+                uint64_t value;
+
+                ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'r', "sv"));
+                ASSERT_OK_POSITIVE(sd_bus_message_read(m, "s", &name));
+                ASSERT_STREQ(name, *field);
+                ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'v', "t"));
+                ASSERT_OK_POSITIVE(sd_bus_message_read(m, "t", &value));
+                ASSERT_EQ(value, UINT64_C(1) << CAP_CHOWN);
+                ASSERT_OK(sd_bus_message_exit_container(m));
+                ASSERT_OK(sd_bus_message_exit_container(m));
+        }
+        ASSERT_OK_POSITIVE(sd_bus_message_at_end(m, /* complete= */ true));
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *interleaved_message = NULL;
+        char **interleaved = STRV_MAKE(
+                        "RestrictNamespaces=~user",
+                        "AmbientCapabilities=CAP_CHOWN",
+                        "RestrictNamespaces=~net");
+        const char *name;
+        uint64_t value;
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &interleaved_message, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_OK(bus_append_unit_property_assignment_many(interleaved_message, UNIT_SERVICE, interleaved));
+        ASSERT_OK(sd_bus_message_seal(interleaved_message, 1, /* timeout_usec= */ 0));
+        ASSERT_OK(sd_bus_message_rewind(interleaved_message, /* complete= */ true));
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(interleaved_message, 'r', "sv"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(interleaved_message, "s", &name));
+        ASSERT_STREQ(name, "AmbientCapabilities");
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(interleaved_message, 'v', "t"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(interleaved_message, "t", &value));
+        ASSERT_EQ(value, UINT64_C(1) << CAP_CHOWN);
+        ASSERT_OK(sd_bus_message_exit_container(interleaved_message));
+        ASSERT_OK(sd_bus_message_exit_container(interleaved_message));
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(interleaved_message, 'r', "sv"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(interleaved_message, "s", &name));
+        ASSERT_STREQ(name, "RestrictNamespaces");
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(interleaved_message, 'v', "t"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(interleaved_message, "t", &value));
+        ASSERT_EQ(value, NAMESPACE_FLAGS_ALL & ~(CLONE_NEWUSER | CLONE_NEWNET));
+        ASSERT_OK(sd_bus_message_exit_container(interleaved_message));
+        ASSERT_OK(sd_bus_message_exit_container(interleaved_message));
+        ASSERT_OK_POSITIVE(sd_bus_message_at_end(interleaved_message, /* complete= */ true));
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *invalid_message = NULL;
+        char **invalid = STRV_MAKE("CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=CAP_SYS_ADMN");
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &invalid_message, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_ERROR(bus_append_unit_property_assignment_many(invalid_message, UNIT_SERVICE, invalid), EINVAL);
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *scope_message = NULL;
+        char **scope = STRV_MAKE("RestrictNamespaces=~user");
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &scope_message, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_ERROR(bus_append_unit_property_assignment_many(scope_message, UNIT_SCOPE, scope), EINVAL);
 }
 
 /* The tests data below is in a format intended to be easy to read and write:
