@@ -11,6 +11,7 @@ in_files = [
         'systemd.hr.catalog',
         'systemd.hu.catalog',
         'systemd.it.catalog',
+        'systemd.ja.catalog',
         'systemd.ko.catalog',
         'systemd.pl.catalog',
         'systemd.pt_BR.catalog',
