@@ -422,9 +422,9 @@ static int manager_dns_configuration_listen(Manager *m) {
 
         m->varlink_client = sd_varlink_unref(m->varlink_client);
 
-        r = sd_varlink_connect_address(&vl, "/run/systemd/resolve/io.systemd.Resolve.Monitor");
+        r = sd_varlink_connect_address(&vl, "/run/systemd/resolve/io.systemd.Resolve");
         if (r < 0)
-                return log_error_errno(r, "Failed to connect to io.systemd.Resolve.Monitor: %m");
+                return log_error_errno(r, "Failed to connect to io.systemd.Resolve: %m");
 
         r = sd_varlink_set_relative_timeout(vl, USEC_INFINITY);
         if (r < 0)
