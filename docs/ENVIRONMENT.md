@@ -1026,3 +1026,12 @@ Tools using the Varlink protocol (such as `varlinkctl`) or sd-bus (such as
 
 * `$SYSTEMD_REPORT_GEOIP_ENDPOINT` – takes an HTTP endpoint
   URL. Overrides the GeoIP endpoint to use.
+
+`systemd-ldconfig`:
+
+* `$SYSTEMD_LDCONFIG_USE_AUX_CACHE` – takes a boolean. Controls whether
+  `systemd-ldconfig`, which is invoked by `ldconfig.service`, lets `ldconfig`
+  use its auxiliary cache (`/var/cache/ldconfig/aux-cache`). If unset, the
+  auxiliary cache is ignored if `/usr/` is read-only or on overlayfs, as its
+  entries cannot be trusted when `/usr/` is replaced as a whole by an image, and
+  used otherwise.
