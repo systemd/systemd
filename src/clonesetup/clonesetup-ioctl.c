@@ -1,20 +1,17 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
-#include <fcntl.h>
+#include <linux/ioctl.h>
 #include <linux/dm-ioctl.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 
 #include "sd-device.h"
 
+#include "alloc-util.h"
 #include "clonesetup-ioctl.h"
 #include "device-private.h"
-#include "errno-util.h"
-#include "fd-util.h"
-#include "fs-util.h"
+#include "devmapper-util.h"
 #include "log.h"
 #include "memory-util.h"
-#include "string-util.h"
 
 /* Returns the size in bytes of the block device at dev_path.
  * Loading the dm-clone table needs the source device size in sectors; sysfs
@@ -46,44 +43,6 @@ static int get_size(const char *dev_path, uint64_t *ret_size) {
         return 0;
 }
 
-/* Common helper used to run dm ioctls. */
-static int dm_ioctl_run(const char *name, uint32_t cmd, struct dm_ioctl *data, size_t data_size) {
-        _cleanup_close_ int fd = -EBADF;
-        struct dm_ioctl *dm = data;
-        int r;
-
-        assert(name);
-        assert(data);
-        assert(data_size >= sizeof(struct dm_ioctl));
-
-        if (data_size > UINT32_MAX)
-                return log_error_errno(SYNTHETIC_ERRNO(EOVERFLOW), "DM ioctl data too large.");
-
-        dm->version[0] = DM_VERSION_MAJOR;
-        dm->version[1] = DM_VERSION_MINOR;
-        dm->version[2] = DM_VERSION_PATCHLEVEL;
-        dm->data_size = data_size;
-
-        if (strlen(name) >= sizeof_field(struct dm_ioctl, name))
-                return log_error_errno(SYNTHETIC_ERRNO(ENAMETOOLONG),
-                               "DM device name too long: %s", name);
-        strncpy_exact(dm->name, name, sizeof(dm->name));
-
-        fd = xopenat(AT_FDCWD, "/dev/mapper/control", O_RDWR);
-        if (fd < 0)
-                return log_error_errno(fd, "Failed to open /dev/mapper/control: %m");
-
-        r = RET_NERRNO(ioctl(fd, cmd, dm));
-        if (r < 0) {
-                if (r == -ENXIO && cmd == DM_DEV_REMOVE) {
-                        log_full_errno(LOG_DEBUG, r, "Device \"%s\" is already inactive, ignoring: %m", dm->name);
-                        return 0;
-                }
-                return log_error_errno(r, "DM ioctl failed: %m");
-        }
-        return 0;
-}
-
 /* First dm ioctl needed to create a device. */
 static int dm_clone_create(const char *name) {
         int r;
@@ -105,6 +64,7 @@ static int dm_clone_load_table(const char *name, uint64_t size_sectors, const ch
         size_t params_len, target_size, dm_size;
         _cleanup_free_ struct dm_ioctl *dm = NULL;
         struct dm_target_spec *tgt;
+        int r;
 
         assert(name);
         assert(target_params);
@@ -143,7 +103,11 @@ static int dm_clone_load_table(const char *name, uint64_t size_sectors, const ch
         params_buf = (char *) tgt + ALIGN8(sizeof(struct dm_target_spec));
         memcpy(params_buf, target_params, params_len);
 
-        return dm_ioctl_run(name, DM_TABLE_LOAD, dm, dm_size);
+        r = dm_ioctl_run(name, DM_TABLE_LOAD, dm, dm_size);
+        if (r < 0)
+                return log_error_errno(r, "DM ioctl failed.");
+
+        return 0;
 }
 
 /* Third and final dm ioctl needed to create a device. */
@@ -151,8 +115,13 @@ static int dm_clone_activate(const char *name) {
         assert(name);
 
         struct dm_ioctl dm = {};
+        int r;
 
-        return dm_ioctl_run(name, DM_DEV_SUSPEND, &dm, sizeof(dm));
+        r = dm_ioctl_run(name, DM_DEV_SUSPEND, &dm, sizeof(dm));
+        if (r < 0)
+                return log_error_errno(r, "DM ioctl failed.");
+
+        return 0;
 }
 
 /* Calls multiple dm ioctls to create device. */
@@ -229,6 +198,7 @@ int dm_clone_send_message(const char *name, const char *message) {
         _cleanup_free_ struct dm_ioctl *dm = NULL;
         struct dm_target_msg *msg;
         size_t dm_size, msg_len;
+        int r;
 
         assert(name);
         assert(message);
@@ -253,19 +223,28 @@ int dm_clone_send_message(const char *name, const char *message) {
         msg = CAST_ALIGN_PTR(struct dm_target_msg, (uint8_t *) dm + dm->data_start);
         memcpy(msg->message, message, msg_len);
 
-        return dm_ioctl_run(name, DM_TARGET_MSG, dm, dm_size);
+        r = dm_ioctl_run(name, DM_TARGET_MSG, dm, dm_size);
+        if (r < 0)
+                return log_error_errno(r, "DM ioctl failed.");
+
+        return 0;
 }
 
 /* Calls dm ioctl to remove a device. flags if set can be used
  * for deferred remove - e.g. DM_DEFERRED_REMOVE */
 static int dm_clone_remove_device_full(const char *name, uint32_t flags) {
+        int r;
         struct dm_ioctl dm = {
                 .flags = flags,
         };
 
         assert(name);
 
-        return dm_ioctl_run(name, DM_DEV_REMOVE, &dm, sizeof(dm));
+        r = dm_ioctl_run(name, DM_DEV_REMOVE, &dm, sizeof(dm));
+        if (r < 0)
+                return log_error_errno(r, "DM ioctl failed.");
+
+        return 0;
 }
 
 /* Calls dm ioctl to remove a device. */
