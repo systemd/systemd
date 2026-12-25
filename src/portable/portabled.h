@@ -17,6 +17,10 @@ typedef struct Manager {
         LIST_HEAD(Operation, operations);
         unsigned n_operations;
 
+        sd_varlink_server *varlink_server;
+        LIST_HEAD(UpdateNotification, notifications);
+        unsigned n_unit_job_connections;
+
         RuntimeScope runtime_scope;
         char *state_dir;
 } Manager;

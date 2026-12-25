@@ -10,6 +10,7 @@ systemd_portabled_sources = files(
         'portabled-image-bus.c',
         'portabled-image.c',
         'portabled-operation.c',
+        'portabled-varlink.c',
         'portabled.c',
 )
 
