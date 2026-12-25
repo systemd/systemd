@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sd-json.h"
+#include "string-util.h"
 #include "strv.h"
 #include "tests.h"
 #include "user-record.h"
@@ -111,6 +112,27 @@ TEST(nss_user_alias_fuzzy_match) {
         match.fuzzy_names = ASSERT_NOT_NULL(strv_new("ternal"));
 
         ASSERT_TRUE(user_record_match(u, &match));
+        userdb_match_done(&match);
+}
+
+TEST(nss_user_alias_fuzzy_match_too_long) {
+        static const struct passwd pwd = {
+                .pw_name = (char*) "canonical",
+                .pw_uid = 1000,
+                .pw_gid = 1000,
+                .pw_gecos = (char*) "canonical",
+                .pw_dir = (char*) "/home/canonical",
+                .pw_shell = (char*) "/bin/bash",
+        };
+        _cleanup_(user_record_unrefp) UserRecord *u = NULL;
+        _cleanup_free_ char *long_name = NULL;
+        UserDBMatch match = USERDB_MATCH_NULL;
+
+        ASSERT_OK(nss_passwd_to_user_record(&pwd, /* spwd= */ NULL, "external-login", &u));
+        long_name = ASSERT_NOT_NULL(strrep("x", 64));
+        match.fuzzy_names = ASSERT_NOT_NULL(strv_new(long_name));
+
+        ASSERT_FALSE(user_record_match(u, &match));
         userdb_match_done(&match);
 }
 
