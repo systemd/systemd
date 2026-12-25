@@ -1,0 +1,1085 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+
+# Message catalog for systemd's own messages
+# Japanese translation
+
+# The catalog format is documented on
+# https://systemd.io/CATALOG
+
+# For an explanation why we do all this, see https://xkcd.com/1024/
+
+-- f77379a8490b408bbe5f6940505a777b
+Subject: ジャーナルが開始されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムジャーナルのプロセスが起動し、書き込み用にジャーナルファイルを開いて、
+リクエストを処理できる状態になりました。
+
+-- d93fb3c9c24d451a97cea615ce59c00b
+Subject: ジャーナルが停止されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムジャーナルのプロセスが終了し、現在アクティブなジャーナルファイルを
+すべて閉じました。
+
+-- ec387f577b844b8fa948f33cad9a75e6
+Subject: ジャーナルが使用しているディスク領域
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+@JOURNAL_NAME@ (@JOURNAL_PATH@) は現在 @CURRENT_USE_PRETTY@ を使用しています。
+使用量の上限は @MAX_USE_PRETTY@ に設定されています。
+少なくとも @DISK_KEEP_FREE_PRETTY@ を空き領域として残します（現在利用可能なディスク領域は @DISK_AVAILABLE_PRETTY@）。
+そのため、実際に適用される使用量の上限は @LIMIT_PRETTY@ で、そのうち @AVAILABLE_PRETTY@ がまだ利用可能です。
+
+ジャーナルが使用するディスク領域の上限は、/etc/systemd/journald.confの
+SystemMaxUse=、SystemKeepFree=、SystemMaxFileSize=、RuntimeMaxUse=、
+RuntimeKeepFree=、RuntimeMaxFileSize=の各設定で変更できます。
+詳細はjournald.conf(5)を参照してください。
+
+-- a596d6fe7bfa4994828e72309e95d61e
+Subject: サービスからのメッセージが抑制されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:journald.conf(5)
+
+あるサービスが一定時間内に出力したログメッセージが多すぎたため、
+そのサービスからのメッセージが破棄されました。
+
+破棄されたのは該当するサービスからのメッセージのみで、
+他のサービスのメッセージには影響しません。
+
+メッセージが破棄される条件となる上限は、/etc/systemd/journald.confの
+RateLimitIntervalSec=とRateLimitBurst=、またはユニットファイルの
+LogRateLimitIntervalSec=とLogRateLimitBurst=で設定できます。
+詳細はjournald.conf(5)およびsystemd.exec(5)を参照してください。
+
+-- e9bf28e6e834481bb6f48f548ad13606
+Subject: ジャーナルメッセージが失われました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ジャーナルシステムの処理が追いつかなかったため、
+カーネルメッセージが失われました。
+
+-- fc2e22bc6ee647b6b90729ab34a250b1
+Subject: プロセス @COREDUMP_PID@ (@COREDUMP_COMM@) がコアダンプしました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:core(5)
+
+プロセス @COREDUMP_PID@ (@COREDUMP_COMM@) がクラッシュし、コアダンプしました。
+
+これは通常、クラッシュしたプログラムのプログラミング上の誤りを示しており、
+バグとしてそのベンダーに報告すべきものです。
+
+-- 5aadd8e954dc4b1a8c954d63fd9e1137
+Subject: コアファイルが @SIZE_LIMIT@ バイトに切り詰められました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:coredump.conf(5)
+
+このプロセスは、systemd-coredump(8)による処理と保存の上限として設定された
+サイズを超えるメモリをマップしていました。先頭の @SIZE_LIMIT@ バイトのみが
+保存されています。このコアは引き続き利用できる可能性がありますが、
+gdb(1)などの各種ツールはファイルが切り詰められていると警告します。
+
+-- 8d45620c1a4348dbb17410da57c60c66
+Subject: ユーザー @USER_ID@ の新しいセッション @SESSION_ID@ が作成されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+ユーザー @USER_ID@ に対して、IDが @SESSION_ID@ の新しいセッションが
+作成されました。
+
+このセッションのリーダープロセスは @LEADER@ です。
+
+-- 3354939424b4456d9802ca8333ed424a
+Subject: セッション @SESSION_ID@ が終了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+IDが @SESSION_ID@ のセッションが終了しました。
+
+-- fcbefc5da23d428093f97c82a9290f7b
+Subject: 新しいシート @SEAT_ID@ が利用可能になりました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+新しいシート @SEAT_ID@ が設定され、利用可能になりました。
+
+-- e7852bfe46784ed0accde04bc864c2d5
+Subject: シート @SEAT_ID@ が削除されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:sd-login(3)
+
+シート @SEAT_ID@ が削除され、利用できなくなりました。
+
+-- b2bcbaf5edf948e093ce50bbea0e81ec
+Subject: @SEAT_ID@ でSecure Attention Key (SAK)が押されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-logind.service(8)
+
+@SEAT_ID@ でSecure Attention Key (SAK)であるCtrl+Alt+Shift+Escが押されました。
+
+SAKが押されたことは、セキュアなログインダイアログまたはグリーターを
+表示するよう、ユーザーがシステムに明示的に要求したことを示します。
+
+-- c7a787079b354eaaa9e77b371893cd27
+Subject: 時刻の変更
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムクロックが、1970年1月1日から @REALTIME@ マイクロ秒後の時刻に
+変更されました。
+
+-- 45f82f4aef7a4bbf942ce861d1f20990
+Subject: タイムゾーンが @TIMEZONE@ に変更されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムのタイムゾーンが @TIMEZONE@ に変更されました。
+
+-- b07a249cd024414a82dd00cd181378ff
+Subject: システムの起動が完了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ブート時に起動するようキューに入れられたシステムサービスが、すべて
+起動されました。ただし、サービスが起動処理をまだ完了していない可能性が
+あるため、マシンがアイドル状態になったとは限りません。
+
+カーネルの起動には @KERNEL_USEC@ マイクロ秒かかりました。
+
+initrdの起動には @INITRD_USEC@ マイクロ秒かかりました。
+
+ユーザー空間の起動には @USERSPACE_USEC@ マイクロ秒かかりました。
+
+-- eed00a68ffd84e31882105fd973abdd1
+Subject: ユーザーマネージャーの起動が完了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユーザー @_UID@ のユーザーマネージャーインスタンスが起動しました。
+起動するようキューに入れられたサービスは、すべて起動されました。
+ただし、他のサービスがまだ起動中であったり、後から起動されたりする
+可能性があります。
+
+マネージャーの起動には @USERSPACE_USEC@ マイクロ秒かかりました。
+
+-- 6bbd95ee977941e497c48be27c254128
+Subject: システムがスリープ状態 @SLEEP@ に入りました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムがスリープ状態 @SLEEP@ に入りました。
+
+-- 8811e6df2a8e40f58a94cea26f8ebf14
+Subject: システムがスリープ状態 @SLEEP@ から復帰しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムがスリープ状態 @SLEEP@ から復帰しました。
+
+-- 98268866d1d54a499c4e98921d93bc40
+Subject: システムのシャットダウンが開始されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムのシャットダウンが開始されました。これよりすべてのシステムサービスが
+終了され、すべてのファイルシステムがアンマウントされます。
+
+-- c14aaf76ec284a5fa1f105f88dfb061c
+Subject: システムのファクトリーリセットが開始されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+システムのファクトリーリセットが開始されました。実際に実行される処理は
+実装依存ですが、通常はシステムの状態と設定をベンダーのデフォルトに戻します。
+
+-- d9ec5e95e4b646aaaea2fd05214edbda
+Subject: コンテナのinitがクラッシュしました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+コンテナのinitがクラッシュし、終了しました。
+クラッシュの詳細はコンテナマネージャーから取得できます。
+
+-- 3ed0163e868a4417ab8b9e210407a96c
+Subject: クラッシュ後のシステムの再起動に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+クラッシュ後にsystemdが再起動を試みましたが、失敗しました。
+
+-- 645c735537634ae0a32b15a7c6cba7d4
+Subject: initの実行が凍結されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+致命的なエラーが発生したため、systemdは実行を凍結しました。
+
+-- 5addb3a06a734d3396b794bf98fb2d01
+Subject: コアダンプが無効な状態でinitが致命的なシグナルを受信しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdは致命的なシグナルを受信しましたが、コアダンプは無効になっています。
+
+-- 5c9e98de4ab94c6a9d04d0ad793bd903
+Subject: initが致命的なシグナルを受信しましたが、forkに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdは致命的なシグナルを受信しましたが、コアをダンプするためのforkに
+失敗しました。
+
+-- 5e6f1f5e4db64a0eaee3368249d20b94
+Subject: initが不明な送信元プロセスから致命的なシグナルを受信しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 83f84b35ee264f74a3896a9717af34cb
+Subject: initが自身のプロセスから致命的なシグナルを受信しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 3a73a98baf5b4b199929e3226c0be783
+Subject: initが他のプロセスから致命的なシグナルを受信しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 2ed18d4f78ca47f0a9bc25271c26adb4
+Subject: initが致命的なシグナルを受信しましたが、waitpid()に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdは致命的なシグナルを受信しましたが、コアをダンプしようとした際に
+waitpid()が失敗しました。
+
+-- 56b1cd96f24246c5b607666fda952356
+Subject: initが致命的なシグナルを受信しましたが、コアダンプに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 4ac7566d4d7548f4981f629a28f0f829
+Subject: initが致命的なシグナルを受信し、コアダンプしました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 38e8b1e039ad469291b18b44c553a5b7
+Subject: initがクラッシュシェルのforkに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdがクラッシュし、クラッシュシェルのforkに失敗しました。
+
+-- 872729b47dbe473eb768ccecd477beda
+Subject: クラッシュシェルの実行に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdがクラッシュし、クラッシュシェルの起動に失敗しました。
+
+-- 658a67adc1c940b3b3316e7e8628834a
+Subject: マネージャーがSELinuxポリシーの読み込みに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- e6f456bd92004d9580160b2207555186
+Subject: バッテリー残量が極めて少ないため、充電器の接続を待っています
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+バッテリー残量が極めて少なくなっています。充電器を接続してください。
+接続しない場合、システムは10秒後に電源を切ります。
+
+-- 267437d33fdd41099ad76221cc24a335
+Subject: バッテリー残量が極めて少ないため、電源を切ります
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 79e05b67bc4545d1922fe47107ee60c5
+Subject: マネージャーがメインループの実行に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- dbb136b10ef4457ba47a795d62f108c9
+Subject: ユーザーマネージャーが$XDG_RUNTIME_DIRのパスの特定に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- ed158c2df8884fa584eead2d902c1032
+Subject: initがusermode helperのcapability bounding setの削減に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 42695b500df048298bee37159caa9f2e
+Subject: initがcapability bounding setの削減に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- bfc2430724ab44499735b4f94cca9295
+Subject: ユーザーマネージャーが新しい特権の取得の無効化に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 59288af523be43a28d494e41e26e4510
+Subject: マネージャーがデフォルトターゲットの起動に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 689b4fcc97b4486ea5da92db69c9e314
+Subject: マネージャーがデフォルトターゲットのisolateに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 5ed836f1766f4a8a9fc5da45aae23b29
+Subject: マネージャーが渡されたファイルディスクリプターの収集に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 6a40fbfbd2ba4b8db02fb40c9cd090d7
+Subject: initが環境変数の調整に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 0e54470984ac419689743d957a119e2e
+Subject: マネージャーオブジェクトの割り当てに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- d67fa9f847aa4b048a2ae33535331adb
+Subject: マネージャーがSmackのonlycapリストの書き込みに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- af55a6f75b544431b72649f36ff6d62c
+Subject: システムのシャットダウン中に重大なエラーが発生しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- d18e0339efb24a068d9c1060221048c2
+Subject: initがvalgrind helperのforkに失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+-- 7d4958e842da4a758f6c1cdc7b36dcc5
+Subject: ユニット @UNIT@ の起動ジョブが実行を開始しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の起動ジョブが実行を開始しました。
+
+ジョブIDは @JOB_ID@ です。
+
+-- 39f53479d3a045ac8e11786248231fbf
+Subject: ユニット @UNIT@ の起動ジョブが正常に完了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の起動ジョブが正常に完了しました。
+
+ジョブIDは @JOB_ID@ です。
+
+-- be02cf6855d2428ba40df7e9d022f03d
+Subject: ユニット @UNIT@ の起動ジョブが失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の起動ジョブが失敗して終了しました。
+
+ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
+
+-- de5b426a63be47a7b6ac3eaac82e2f6f
+Subject: ユニット @UNIT@ の停止ジョブが実行を開始しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の停止ジョブが実行を開始しました。
+
+ジョブIDは @JOB_ID@ です。
+
+-- 9d1aaa27d60140bd96365438aad20286
+Subject: ユニット @UNIT@ の停止ジョブが完了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の停止ジョブが完了しました。
+
+ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
+
+-- d34d037fff1847e6ae669a370e694725
+Subject: ユニット @UNIT@ の再読み込みジョブが実行を開始しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の再読み込みジョブが実行を開始しました。
+
+ジョブIDは @JOB_ID@ です。
+
+-- 7b05ebc668384222baa8881179cfda54
+Subject: ユニット @UNIT@ の再読み込みジョブが完了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ の再読み込みジョブが完了しました。
+
+ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
+
+-- 641257651c1b4ec9a8624d7a40a9e1e7
+Subject: プロセス @EXECUTABLE@ を実行できませんでした
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+プロセス @EXECUTABLE@ を実行できず、失敗しました。
+
+このプロセスが返したエラー番号は @ERRNO@ です。
+
+-- 0027229ca0644181a76c4e92458afa2e
+Subject: 1つ以上のメッセージをsyslogに転送できませんでした
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+journaldと並行して動作しているsyslogサービスに、1つ以上のメッセージを
+転送できませんでした。これは通常、syslogの実装が、キューに入れられる
+メッセージの速度に追いつけていないことを示します。
+
+-- 1dee0369c7fc4736b7099b38ecb46ee7
+Subject: マウントポイントが空ではありません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+マウントポイント（/etc/fstabの第2フィールド、またはsystemdユニットファイルの
+Where=フィールド）として指定されたディレクトリ @WHERE@ が空ではありません。
+マウント自体には支障ありませんが、このディレクトリに元からあるファイルには
+アクセスできなくなります。マウントによって隠されたファイルを見るには、
+下層のファイルシステムを別の場所に手動でマウントしてください。
+
+-- 1edabb4eda2a49c19bc0206f24b43889
+Subject: マウントポイントのパスにシンボリックリンクが含まれています
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+マウントポイントのパス（/etc/fstabの第2フィールド、またはsystemdユニット
+ファイルのWhere=フィールド）として指定されたパス @WHERE@ が正規化されて
+いません。つまり、パスの要素に1つ以上のシンボリックリンクが含まれています。
+マウントが確立されると、カーネルが公開するマウントテーブルの情報と要求された
+パスが食い違ってしまうため、これは基本的にサポートされておらず、このような
+マウントの試みは拒否されます。マウントを要求する前にパスを正規化してください。
+
+-- 24d8d4452573402496068381a6312df2
+Subject: 仮想マシンまたはコンテナが起動しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+リーダーPIDが @LEADER@ の仮想マシン @NAME@ が起動し、利用可能になりました。
+
+-- 58432bd3bace477cb514b56381b8a758
+Subject: 仮想マシンまたはコンテナが終了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+リーダーPIDが @LEADER@ の仮想マシン @NAME@ がシャットダウンされました。
+
+-- 36db2dfa5a9045e1bd4af5f93e1cf057
+Subject: サーバーが対応していないため、DNSSECモードが無効化されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+Documentation: man:resolved.conf(5)
+
+リゾルバーサービス（systemd-resolved.service）は、設定されたDNSサーバーが
+DNSSECに対応していないことを検出したため、DNSSEC検証を無効にしました。
+
+このイベントは、resolved.confでDNSSEC=allow-downgradeが設定されていて、
+設定されたDNSサーバーがDNSSECと互換性がない場合に発生します。
+このモードではDNSSECダウングレード攻撃が可能になることに注意してください。
+攻撃者が、このようなダウングレードを引き起こすDNS応答を通信経路に
+挿入することで、システムのDNSSEC検証を無効化できる可能性があるためです。
+
+このイベントは、DNSサーバーが実際にDNSSECと互換性がないこと、または
+攻撃者がこのようなダウングレード攻撃に成功したことを示している可能性が
+あります。
+
+-- 1675d7f172174098b1108bf8c7dc8f5d
+Subject: DNSSEC検証に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+
+DNSの問い合わせまたはリソースレコードセットがDNSSEC検証に失敗しました。
+これは通常、使用された通信経路が改ざんされたことを示します。
+
+-- 4d4408cfd0d144859184d1e65d7c8a65
+Subject: DNSSEC trust anchorが失効しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-resolved.service(8)
+
+DNSSEC trust anchorが失効しました。新しいtrust anchorを設定するか、
+オペレーティングシステムを更新して、更新されたDNSSEC trust anchorを
+提供する必要があります。
+
+-- 5eb03494b6584870a536b337290809b3
+Subject: ユニットの自動再起動がスケジュールされました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニットに設定されたRestart=の結果として、ユニット @UNIT@ の自動再起動が
+スケジュールされました。
+
+-- ae8f7b866b0347b9af31fe1c80b127c0
+Subject: ユニットの実行で消費されたリソース
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ が完了し、示されたリソースを消費しました。
+
+-- 7ad2d189f7e94e70a38c781354912448
+Subject: ユニットが成功しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ は正常に'dead'状態になりました。
+
+-- 0e4284a0caca4bfc81c0bb6786972673
+Subject: ユニットがスキップされました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ はExecCondition=コマンドの失敗によりスキップされ、
+結果'@UNIT_RESULT@'で'dead'状態になりました。
+
+-- d9b373ed55a64feb8242e02dbe79a49c
+Subject: ユニットが失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ は結果'@UNIT_RESULT@'で'failed'状態になりました。
+
+-- 98e322203f7a4ed290d09fe03c09fe15
+Subject: ユニットのプロセスが終了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ に属する @COMMAND@= のプロセスが終了しました。
+
+プロセスの終了コードは'@EXIT_CODE@'、終了ステータスは @EXIT_STATUS@ です。
+
+-- 50876a9db00f4c40bde1a2ad381c3a1b
+Subject: システムが問題を引き起こす可能性のある構成になっています
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+以下の「タグ」が付く可能性があります：
+- "unmerged-usr" - /bin、/sbin、/lib*が、/usr/以下の対応するディレクトリへの
+  シンボリックリンクになっていない
+- "unmerged-bin" - /usr/sbinが/usr/bin/へのシンボリックリンクになっていない
+- "var-run-bad" - /var/runが/run/へのシンボリックリンクになっていない
+- "local-hwclock" - ローカルのハードウェアクロック（RTC）が、UTCではなく
+  ローカルタイムに設定されている
+- "support-ended" - ベンダーが宣言したサポート終了日を過ぎてシステムが
+  稼働している
+- "old-kernel" - このバージョンのsystemdがサポートする最低バージョンよりも
+  古いカーネルでシステムが稼働している
+- "overflowuid-not-65534" - カーネルが（NFSやユーザー名前空間で）「不明な」
+  ユーザーに使用するユーザーIDが65534ではない
+- "overflowgid-not-65534" - カーネルが（NFSやユーザー名前空間で）「不明な」
+  ユーザーに使用するグループIDが65534ではない
+- "short-uid-range" - 実行中のsystemdインスタンスに割り当てられたUIDの範囲が
+  0…65534に満たない
+- "short-gid-range" - 実行中のsystemdインスタンスに割り当てられたGIDの範囲が
+  0…65534に満たない
+現在のシステムには @TAINT@ のタグが付いています。
+
+-- fe6faa94e7774663a0da52717891d8ef
+Subject: ユニット @UNIT@ のプロセスがOOM killerによって強制終了されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ユニット @UNIT@ のプロセスが、Linuxカーネルのout-of-memory (OOM) killerによって
+強制終了されました。これは通常、システムのメモリが不足し、メモリを解放する
+必要があったことを示します。@UNIT@ に関連するプロセスが、終了させるのに
+最適なプロセスとして選ばれ、カーネルによって強制終了されました。
+
+なお、メモリの逼迫が @UNIT@ によって引き起こされたとは限りません。
+
+-- b61fdac612e94b9182285b998843061f
+Subject: 厳格なユーザー名/グループ名の規則に合致しないユーザー名/グループ名 @USER_GROUP_NAME@ を受け入れます
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/USER_NAMES
+
+ユーザー名/グループ名 @USER_GROUP_NAME@ が指定されました。これは緩和された
+ユーザー名/グループ名の規則では受け入れられますが、厳格な規則には
+合致しません。
+
+厳格なユーザー名/グループ名の規則を正規表現で表すと、次のとおりです：
+
+^[a-zA-Z_][a-zA-Z0-9_-]{0,30}$
+
+緩和されたユーザー名/グループ名の規則は、次のものを除くすべての名前を
+受け入れます：空文字列、NULバイト・制御文字・コロン・スラッシュを含む名前、
+有効なUTF-8でない名前、先頭または末尾に空白がある名前、文字列"."と".."、
+数字のみの文字列、ハイフンで始まり残りが数字のみの文字列。
+
+-- 1b3bb94037f04bbf81028e135a12d293
+Subject: パス'@MOUNT_POINT@'から有効なユニット名を生成できませんでした
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+次のマウントポイントのパスを、有効な.mountユニット名に変換できませんでした：
+
+    @MOUNT_POINT@
+
+これは通常、マウントポイントのパスが、有効なユニット名として許容される
+長さを超えていることを意味します。
+
+systemdは、システム上に現れるすべてのマウントポイントに対して、.mountユニットを
+動的に合成します。その際、単純なエスケープアルゴリズムが適用されます。
+絶対パス名を使い、すべての"/"を"-"に置き換えます（先頭の"/"は削除されます）。
+さらに、英数字以外の文字（および":"、"-"、"_"、"."、"\"のいずれか）は、
+"\xNN"に置き換えられます。"NN"はその文字の16進コードです。最後に".mount"が
+付加されます。得られた文字列は、有効なユニット名であるために256文字未満で
+なければなりません。この制限は、すべてのユニット名をファイル名としても
+使えるようにするためのものです。エスケープ後の長さがこの上限を超える
+マウントポイントが現れた場合、ユニットに対応付けることはできません。
+この場合、systemdはユニットを合成せず、そのマウントポイントをsystemdで
+管理することはできません。そのマウントポイントはサービスマネージャーの
+ユニット一覧に現れず、したがってシステムのシャットダウン時に安全かつ自動的に
+解除されることもありません。
+
+このような長すぎるマウントポイントのパスは避けることが推奨されます。
+それでも使用する場合は、systemdとは独立に管理してください。つまり、
+マウントの確立と、システムのシャットダウン時の自動的な解除を、
+他のソフトウェアで行ってください。
+
+-- b480325f9c394a7b802c231e51a2752c
+Subject: 特殊なユーザー @OFFENDING_USER@ が設定されています。これは安全ではありません！
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/UIDS-GIDS
+
+ユニット @UNIT@ は、User=@OFFENDING_USER@ を使用するよう設定されています。
+
+これは安全ではありません。Linuxベースのオペレーティングシステムにおける
+ユーザー @OFFENDING_USER@ の主な目的は、他のどのローカルユーザーにも
+対応付けられないファイルの所有者となることです。このユーザーは、
+NFSクライアントやLinuxのユーザー名前空間などで使用されます。
+ユニットのプロセスをこのユーザーとして実行すると、本来対応付けられない
+そのようなファイルに対する読み取りアクセス、さらには書き込みアクセスまで
+得てしまう可能性があります。
+
+特にNFSを使用しているシステムやコンテナを実行しているシステムでは、
+このユーザーでサービスを実行しないことを強く推奨します。systemd-sysusersで
+静的に、またはサービスのDynamicUser=設定で動的に、そのサービス専用の
+ユーザーIDを割り当ててください。
+
+-- 1c0454c1bd2241e0ac6fefb4bc631433
+Subject: systemd-udev-settle.serviceは非推奨です
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemdのサービスユニットsystemd-udev-settle.serviceの使用は非推奨です。
+このサービスは、他のサブシステムが従来想定してきた保証を提供することなく、
+ブートプロセスに人為的な遅延を挿入します。このサービスに依存すると
+競合状態を招くため、これを利用したり依存したりすることは一般にバグです。
+
+従来、このサービスの役割は、システムが持つすべてのデバイスの検出と初期化が
+完了するまで待機し、その段階が終わるまでブートを遅らせることでした。
+しかし、現在のシステムやハードウェアは一般にそのようには動作しません。
+ハードウェアはいつでも現れる可能性があり、検出と初期化にかかる時間も
+さまざまです。そのため、「すべてのデバイス」が何を意味し、それらがいつ
+見つかったと言えるのかが明確でない以上、「すべてのデバイス」が処理される
+までブートを正しく遅らせることは、一般にはもはや不可能です。これは特に、
+USBハードウェアやネットワーク接続のハードウェアを使用する場合に
+当てはまります。
+
+特定のハードウェア（ネットワークデバイスやブロックデバイスなど）を必要とする
+現代的なソフトウェアは、必要とする特定のデバイスが現れることだけを待ち、
+それ以外については、ブートプロセスを遅らせることなく、ブート中および
+実行中にデバイスが現れるたびに非同期に初期化するよう動作すべきです。
+
+そのように動作せず、今もsystemd-udev-settle.serviceをブートプロセスに
+引き込んでいるのであれば、それは当該ソフトウェアの欠陥です。
+
+以下のユニットに対して、systemd-udev-settle.serviceに依存せず、
+ホットプラグ方式で動作するよう更新を求めるバグ報告を行ってください：
+
+    @OFFENDING_UNITS@
+
+-- 7c8a41f37b764941a0e1780b1be2f037
+Subject: 初回の時刻同期
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+今回のブートで初めてNTP同期が確立され、ローカルのシステムクロックの調整が
+開始されました。
+
+-- 3f7d5ef3e54f4302b4f0b143bb270cab
+Subject: TPM PCRが拡張されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Trusted Platform Module (TPM)のPlatform Configuration Register (PCR) @PCR@ が、
+バンク @BANKS@ において、文字列'@MEASURING@'で拡張されました。
+
+システムの状態、構成、およびプロパティは、システムの状態と識別情報の
+ローカルおよびリモートでのアテステーションを可能にするため、
+セキュリティチップに不可逆な方法で暗号学的に計測されます。
+
+たとえば、システムが新しい実行フェーズに移行するたびに、PCRは異なる文字列で
+拡張されます。これにより、TPMに紐付けられたシークレットやその他のリソースの
+セキュリティポリシーが、特定の実行フェーズに限定されるようになります。
+
+-- 4c2e46d266a747c6ac1460aa54484fa7
+Subject: TPM NvPCRが拡張されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Trusted Platform Module (TPM)の不揮発性インデックス（NV index）に格納される
+追加のPlatform Configuration Register (PCR) @NVPCR@ が、
+文字列'@MEASURING@'で拡張されました。
+
+システムの状態、構成、およびプロパティは、システムの状態と識別情報の
+ローカルおよびリモートでのアテステーションを可能にするため、
+セキュリティチップに不可逆な方法で暗号学的に計測されます。
+
+-- f9b0be465ad540d0850ad32172d57c21
+Subject: メモリがトリムされました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+プロセス @_PID@ (@_COMM@) のメモリがトリムされました。
+
+ユーザーの要求またはメモリ逼迫イベントの結果として、プロセスのメモリが
+トリムされました。不要な割り当てキャッシュやその他のリソースがOSカーネルに
+返却され、OSの他のコンポーネントから利用できるようになりました。
+
+@TRIMMED_BYTES@ のメモリがOSに返却されました。これには @TRIMMED_USEC@
+マイクロ秒（μs）かかりました。
+
+-- a8fa8dacdb1d443e9503b8be367a6adb
+Subject: SysVサービスが見つかりました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+ネイティブのsystemdユニットを持たないSystem Vサービススクリプト @SYSVSCRIPT@ が
+システム上で見つかりました。互換性のために、ユニットファイル @UNIT@ が
+自動生成されました。
+
+自動生成されたこれらの互換用ユニットファイルは、ネイティブのユニットファイルの
+代わりにはならないことに注意してください。一般にシステムを遅くし
+（不要な同期ポイントが追加されるため）、堅牢性に劣り（SysVサービスは
+ライフサイクルを適切に追跡できず、自動的に再起動することもできないため）、
+安全性にも劣ります（サンドボックスによる制限を適用できないため）。
+
+systemdにおけるSystem Vサービスの互換サポートは非推奨です。該当する
+パッケージを更新し、適切なネイティブのsystemdユニットファイルを提供するように
+してください。必要であればベンダーに連絡してください。System Vサービスの
+互換サポートは非推奨であり、近いうちに削除されます。
+
+-- 187c62eb1e7f463bb530394f52cb090f
+Subject: ポータブルサービスが接続されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/PORTABLE_SERVICES/
+
+新しいポータブルサービス @PORTABLE_ROOT@
+（エクステンション：@PORTABLE_EXTENSION@）がシステムに接続され、利用可能に
+なりました。接続されているポータブルサービスの一覧は'portablectl list'で
+確認できます。
+
+-- 76c5c754d628490d8ecba4c9d042112b
+Subject: ポータブルサービスが切り離されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/PORTABLE_SERVICES/
+
+ポータブルサービス @PORTABLE_ROOT@
+（エクステンション：@PORTABLE_EXTENSION@）がシステムから切り離され、
+利用できなくなりました。接続されているポータブルサービスの一覧は
+'portablectl list'で確認できます。
+
+-- ad7089f928ac4f7ea00c07457d47ba8a
+Subject: TPMへのSRKの登録中に認可エラーが発生しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-setup.service(8)
+
+Trusted Platform Module (TPM)へのStorage Root Key (SRK)の登録中に、
+認可エラーが発生しました。多くの場合、これはTPMのOwner hierarchyに
+PIN/パスワード（authValue）が設定されていることを意味します。
+
+このような場合、TPMへのSRKの自動登録はサポートされません。
+Owner hierarchyのPIN/パスワードによる保護を解除するには、
+'tpm2_changeauth -c o -p <OLDPW> ""'のようなコマンドを実行してください。
+
+-- 8d813b6becf04b859d99760cbb56dff1
+Subject: TPMへのEKの登録中に認可エラーが発生しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-setup.service(8)
+
+Trusted Platform Module (TPM)へのEndorsement Key (EK)の登録中に、
+認可エラーが発生しました。多くの場合、これはTPMのOwner hierarchyまたは
+Endorsement hierarchy、あるいはその両方に、PIN/パスワード（authValue）が
+設定されていることを意味します。
+
+このような場合、TPMへのEKの自動登録はサポートされません。
+Owner hierarchyまたはEndorsement hierarchyのPIN/パスワードによる保護を
+解除するには、'tpm2_changeauth -c <o,e> -p <OLDPW> ""'のようなコマンドを
+実行してください。
+
+-- 9cf56b8baf9546cf9478783a8de42113
+Subject: systemd-networkdが管理するsysctlを外部のプロセスが変更しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+systemd-networkdが管理するsysctl設定 @SYSCTL@ が、無関係な別のプロセス
+（"@OBJECT_COMM@"、PID @OBJECT_PID@）によって変更されました。これは管理主体の
+競合を表しており、後で問題を引き起こす可能性が高いです。
+
+値は"@NEWVALUE@"に変更されましたが、本来は"@OURVALUE@"であるべきです。
+
+-- 438188861e0b427a9d638a90487a0ca6
+Subject: TPMのクリアが要求されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-tpm2-clear.service(8)
+
+TPMセキュリティチップをクリアする要求が、ファームウェアに対して発行されました。
+これは通常、包括的なファクトリーリセット操作の一環として行われます。
+これにより、次回のブート時にファームウェアが、ユーザーに対話的に確認を
+求めたうえでTPMをリセットします。
+
+TPMをクリアすると、ディスク全体の暗号化キーを含め、TPMに紐付けられた
+すべてのキーが無効になります。そのため、関連するリソースへのアクセスを
+他の手段で維持できるよう注意してください。
+
+-- 7e3ed2117b184dee91b825cfdff46b6e
+Subject: ブートローダーのEFI変数の消去が要求されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-efivars-clear.service(8)
+
+ブートローダーおよびsystemdが所有するすべてのEFI変数を消去する要求が、
+systemd-bootに対して発行されました。これは通常、包括的なファクトリーリセット
+操作の一環として行われます。これにより、次回のブート時にsystemd-bootが
+これらの変数を消去し（別の設定がされていない限り、ユーザーに対話的に
+確認を求めたうえで）、再起動します。
+
+-- 1f4e0a44a88649939aaea34fc6da8c95
+Subject: プロセス @COREDUMP_PID@ (@COREDUMP_COMM@) が異常終了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-coredump(8)
+
+プロセス @COREDUMP_PID@ (@COREDUMP_COMM@) が異常終了し、スタックトレースが
+生成されました。
+
+これは通常、クラッシュしたプログラムのプログラミング上の誤りを示しており、
+バグとしてそのベンダーに報告すべきものです。問題が発生した箇所を示す
+プログラムのスタックトレースが利用可能で、問題の追跡に使用できます。
+
+-- d989611b15e44c9dbf31e3c81256e4ed
+Subject: systemd-oomdがユニット @UNIT@ の1つ以上のプロセスを強制終了しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd-oomd.service(8)
+
+システムのメモリ不足に対処するため、ユニット @UNIT@ の1つ以上のプロセスが
+systemd-oomdによって強制終了されました。これは通常、システムのメモリが
+不足し、systemd-oomdがメモリの逼迫を緩和するために1つ以上のプロセスを
+終了させると判断したことを示します。
+
+なお、メモリの逼迫が @UNIT@ によって引き起こされたとは限りません。
+
+-- 010190138f494e29a0ef6669749531aa
+Subject: デバイス @DEVICE@ の有効なユニット名を生成できません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+識別情報を有効なsystemdユニット名に変換できないカーネルデバイス @DEVICE@ が
+見つかりました。これは通常、デバイス階層（バスのネストが深すぎるなど）
+またはドライバーに問題があることを示します。
+
+このようなデバイスに対しては、下層のカーネルデバイスの状態に追従する
+.deviceユニットは作成されません。そのため、そのようなユニットへの依存関係を
+満たすことはできません。
+
+-- 7db73c8af0d94eeb822ae04323fe6ab6
+Subject: システムクロックが変更されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1) man:systemd-timesyncd.service(8)
+
+システムクロックが動かされました（方向：@DIRECTION@）。新しい時刻は、
+エポックから @REALTIME_USEC@ マイクロ秒後です。
+
+通常、これはシステムクロックに重大な設定ミスがある場合、またはバッテリーで
+バックアップされたハードウェアクロックがシステムにない（もしくはバッテリーが
+切れている）場合にのみ発生します。
+
+-- 8739789eca064325af15a8ed0ecfc556
+Subject: ハードウェアウォッチドッグデバイスへのキープアライブの送信に失敗しました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+ハードウェアウォッチドッグデバイス @WATCHDOG_DEVICE@ へのキープアライブ
+メッセージの送信中にエラーが発生しました。これは通常、ドライバーまたは
+ハードウェアの問題を示します。
+
+ウォッチドッグハードウェアにキープアライブメッセージを定期的に送信できないと、
+システムが自動的に再起動される可能性があります。
+
+-- 375ac151ef9d4de39068b3efbfed0cee
+Subject: 設定されたウォッチドッグデバイスを開けませんでした
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+ハードウェアウォッチドッグデバイス @WATCHDOG_DEVICE@ を開く際にエラーが
+発生しました。これは通常、無効な設定（ローカルシステムに合っていない
+設定など）、またはドライバーやハードウェアの問題を示します。
+
+ウォッチドッグのサポートが設定されていても、ウォッチドッグハードウェアを
+開けない場合、システムはウォッチドッグ機構によって保護されません。
+
+-- f27a3f94406a4783b946a9bc849e9452
+Subject: ユニットのordering cycleが見つかりました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+ordering cycle（順序依存関係の循環）を含むユニットトランザクション
+（ID @TRANSACTION_ID@）が開始されました。つまり、起動を要求されたユニット
+（直接、またはWants=やRequires=などの依存関係を通じて間接的に要求された
+もの）が、After=/Before=によって別のユニットより前に順序付けられている一方で、
+その別のユニットもまた、何らかの依存関係によって（直接的または間接的に）
+前者より前に順序付けられています。
+
+ordering cycleは少なくとも2つのユニットで構成されますが、さらに多くの
+ユニットが関与することもあります。ユニットを別のユニットの前と後の両方で
+実行することは概念上不可能であり、前か後のどちらか一方に厳密に順序付ける
+必要があるため、ordering cycleは一般にユニット定義のバグを示します。
+
+ordering cycleはログメッセージに示されています。トランザクションを少なくとも
+部分的に成功させるため、トランザクションからユニットのジョブを削除する試みが
+行われます。このような循環の解消は問題を修正するものではなく、結果の悪影響を
+抑えるための試みにすぎないことに注意してください。
+
+正しい修正方法は、該当する循環を分析し、関与しているユニットファイルの
+1つ以上から適切なAfter=またはBefore=の行を削除して、適切な箇所で循環を
+断ち切ることです。
+
+-- 5084367542f7472dbc6a94125d5debce
+Subject: ordering cycleのためユニットのジョブが削除されました
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+トランザクションに追加されたユニット間のordering cycle（順序依存関係の循環）に
+対処するため、トランザクションからジョブが削除されました。
+
+削除されたジョブは、ユニット @DELETED_UNIT@ の'@DELETED_TYPE@'です。
+
+ジョブの削除は、ordering cycleの悪影響を最小限に抑えるために行われます。
+根本的な問題、すなわち関与しているユニットファイルのバグを修正するものでは
+ありません。削除されたジョブは、トランザクション内の他のユニットが動作する
+うえで不可欠なものである可能性があり、その結果、それらのユニットが
+失敗することがあります。
+
+-- b3112ddad19045538c76685ba5918a80
+Subject: ユニット間のordering cycleを解消できません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1)
+
+トランザクションの一部としてジョブがキューに入れられたユニット間の
+ordering cycle（順序依存関係の循環）の解消を試みましたが、成功しませんでした。
+トランザクションは失敗します。
+
+-- 3405205d368e49feb5ab3925fee13874
+Subject: システム以外のユーザーまたはグループがデバイスの所有権に使用されています
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: man:systemd(1) man:systemd-udevd(8) man:systemd-networkd(8)
+
+systemd-udevdまたはsystemd-networkdが管理するデバイスの所有権が、
+「通常の」（システム以外の）ユーザーまたはグループに割り当てられています。
+これは現在のところ互換性のために許可されていますが、非推奨であり、
+避けるべきです。デバイスノードの所有権は、ACL、グループ、アクセスモードの
+変更や、ラベルまたは拡張属性の設定を行う特権を与えます。udevとユーザーの
+両方がこれらの属性を変更できることになるため、管理の競合が生じます。
+さらに、デバイスノードはブートの早い段階で現れますが、通常のユーザーは
+もっと後になってから現れることがあります。
+
+systemd-udevdが管理するデバイスについては、代わりに"uaccess"/"xaccess"の
+仕組みを使用して、デバイスノードへの限定的かつ一時的なアクセスを与えることが
+推奨されます。sd-login(3)を参照してください。
+
+-- ab984ea008964fb88d6e389fb513fb94
+Subject: TPMのNV index領域が枯渇したため、NvPCRを初期化できません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Trusted Platform Module (TPM)のNV index領域が枯渇したため、追加のNvPCR、
+すなわち不揮発性インデックス（NV index）に格納される追加の
+Platform Configuration Register (PCR)を初期化できませんでした。
+
+これは通常、TPMで利用可能な永続的なNV indexメモリが、他のリソースに
+占有されているか、極めて限られていることを意味します。TPMをリセットすると
+領域を回復できる可能性があります（ただし、TPMに紐付けられたすべてのキーと
+リソースが無効になります）。
+
+-- 8f07a5b814ca4762b89fcc3082e48aed
+Subject: ローカルのTPMはNV indexを利用したPCRをサポートしていません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+Trusted Platform Module (TPM)のNV indexのサポートが限定的すぎるため、
+NV indexを利用した追加のPCRを適切に実装できません。NvPCRは割り当ても
+初期化もされず、このシステムでは利用できません。
+
+-- eac6d394c925493deac2ba99f3c2bb11
+Subject: @FEATURE@ のオプションの依存関係がインストールされていません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+
+要求された機能 @FEATURE@ は、実行時に読み込まれるオプションのコンポーネント
+（たとえばdlopen(3)で開かれる共有ライブラリ）に依存していますが、
+そのコンポーネントがこのシステムにインストールされていません。
+
+その結果、@FEATURE@ は利用できず、スキップされるか、無効化されるか、
+フォールバックモードに縮退します。不足している具体的な依存関係については
+付随するログメッセージを参照し、それをインストールして @FEATURE@ を
+有効にしてください。
+
+-- 02728c8edba14c4d998d6c619bab8e3c
+Subject: グループまたはACLの負のパーミッションはサポートされていません
+Defined-By: systemd
+Support: %SUPPORT_URL%
+Documentation: https://systemd.io/UIDS-GIDS
+
+ファイルまたはディレクトリのアクセスモードまたはACLが、所有グループ、
+またはACLに記載されたユーザーやグループに対して、"other"のパーミッションが
+それ以外の全員に与えるよりも少ないアクセス権しか与えていません。
+
+このような負のパーミッションはサポートされていません。プロセスは、
+たとえばユーザー名前空間内で、補助グループを捨てたり、他のUIDやGIDに
+切り替えたりすることができ、その時点で"other"のパーミッションが
+適用されるようになります。したがって、グループのメンバーシップやACLの
+エントリーは、アクセスを与えるためにのみ使用でき、アクセスを奪うためには
+使用できません。アクセスを制限するには、代わりに"other"からパーミッションを
+削除してください。

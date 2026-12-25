@@ -78,7 +78,7 @@ trebalo bi se prijaviti razvijatelju kao greška.
 Subject: Nova sesija @SESSION_ID@ je stvorena za korisnika @USER_ID@
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Nova sesija sa ID @SESSION_ID@ je stvorena za korisnika @USER_ID@.
 
@@ -88,7 +88,7 @@ Glavni proces sesije je @LEADER@.
 Subject: Sesija @SESSION_ID@ je prekinuta
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Sesija sa ID @SESSION_ID@ je prekinuta.
 
@@ -96,7 +96,7 @@ Sesija sa ID @SESSION_ID@ je prekinuta.
 Subject: Novo sjedište @SEAT_ID@ je sada dostupno
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Novo sjedište @SEAT_ID@ je podešeno i sada je dostupno.
 
@@ -104,7 +104,7 @@ Novo sjedište @SEAT_ID@ je podešeno i sada je dostupno.
 Subject: Sjedište @SEAT_ID@ je sada uklonjeno
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: sd-login(3)
+Documentation: man:sd-login(3)
 
 Sjedište @SEAT_ID@ je uklonjeno i više nije dostupno.
 
@@ -264,7 +264,7 @@ isključen.
 Subject: DNSSEC način je isključen, jer ga poslužitelj ne podržava
 Defined-By: systemd
 Support: %SUPPORT_URL%
-Documentation: man:systemd-resolved.service(8) resolved.conf(5)
+Documentation: man:systemd-resolved.service(8) man:resolved.conf(5)
 
 Usluga razrješavanja (systemd-resolved.service) je otkrila da
 podešeni DNS poslužitelj ne podržava DNSSEC, i DNSSEC, kao rezultat
