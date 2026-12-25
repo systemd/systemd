@@ -1484,7 +1484,7 @@ static int bus_append_capabilities(sd_bus_message *m, const char *field, const c
         }
 
         r = capability_set_from_string(p, &sum);
-        if (r < 0)
+        if (r <= 0)
                 return parse_log_error(r, field, eq);
 
         sum = invert ? ~sum : sum;

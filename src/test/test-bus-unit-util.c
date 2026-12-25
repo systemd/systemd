@@ -654,8 +654,14 @@ TEST(execute_properties) {
 
                         "CapabilityBoundingSet=CAP_NET_BIND_SERVICE",
                         "CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_TIME",
+                        "CapabilityBoundingSet=",
+                        "CapabilityBoundingSet=~",
+                        "-EINVAL CapabilityBoundingSet=~CAP_SYS_ADMN",
+                        "-EINVAL CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMN",
                         "AmbientCapabilities=CAP_NET_BIND_SERVICE",
                         "AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_TIME",
+                        "-EINVAL AmbientCapabilities=none",
+                        "-EINVAL AmbientCapabilities=~CAP_SYS_ADMN",
 
                         "CPUAffinity=0-3",
                         "CPUAffinity=0,2,4,6",
