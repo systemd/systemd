@@ -13,6 +13,7 @@
 #include "bus-unit-util.h"
 #include "bus-util.h"
 #include "capability-list.h"
+#include "capability-util.h"
 #include "cgroup-setup.h"
 #include "cgroup-util.h"
 #include "condition.h"
@@ -1472,11 +1473,17 @@ static int bus_append_string_with_ignore(sd_bus_message *m, const char *field, c
         return 1;
 }
 
-static int bus_append_capabilities(sd_bus_message *m, const char *field, const char *eq) {
+static uint64_t capability_initial_value(const char *field) {
+        return streq(field, "CapabilityBoundingSet") ? CAP_MASK_ALL : 0;
+}
+
+static int parse_capabilities(const char *field, const char *eq, uint64_t initial, uint64_t *current) {
         uint64_t sum = 0;
         bool invert = false;
         const char *p = eq;
         int r;
+
+        assert(current);
 
         if (*p == '~') {
                 invert = true;
@@ -1487,7 +1494,23 @@ static int bus_append_capabilities(sd_bus_message *m, const char *field, const c
         if (r <= 0)
                 return parse_log_error(r, field, eq);
 
-        sum = invert ? ~sum : sum;
+        if (sum == 0 || *current == initial)
+                *current = invert ? ~sum : sum;
+        else if (invert)
+                *current &= ~sum;
+        else
+                *current |= sum;
+
+        return 0;
+}
+
+static int bus_append_capabilities(sd_bus_message *m, const char *field, const char *eq) {
+        uint64_t initial = capability_initial_value(field), sum = initial;
+        int r;
+
+        r = parse_capabilities(field, eq, initial, &sum);
+        if (r < 0)
+                return r;
 
         r = sd_bus_message_append(m, "(sv)", field, "t", sum);
         if (r < 0)
@@ -1629,36 +1652,65 @@ static int bus_append_address_families(sd_bus_message *m, const char *field, con
         return bus_append_filter_list_full(m, field, eq, /* address_families= */ true);
 }
 
-static int bus_append_namespace_list(sd_bus_message *m, const char *field, const char *eq) {
+static int parse_namespace_list(const char *field, const char *eq, uint64_t *ret, bool *initialized) {
         bool invert = false;
         unsigned long all = UPDATE_FLAG(NAMESPACE_FLAGS_ALL, CLONE_NEWUSER, !streq(field, "DelegateNamespaces"));
         unsigned long flags;
         int r;
 
-        /* An empty assignment resets the restriction, just as RestrictNamespaces=no does. */
-        r = isempty(eq) ? 0 : parse_boolean(eq);
-        if (r > 0)
+        assert(ret);
+        assert(initialized);
+
+        if (isempty(eq)) {
+                *ret = streq(field, "RestrictNamespaces") ? all : 0;
+                *initialized = false;
+                return 0;
+        }
+
+        r = parse_boolean(eq);
+        if (r > 0) {
                 /* RestrictNamespaces= value gets stored into a field with reverse semantics (the
                  * namespaces which are retained), so RestrictNamespaces=true means we retain no
                  * access to any namespaces and vice-versa. */
-                flags = streq(field, "RestrictNamespaces") ? 0 : all;
-        else if (r == 0)
-                flags = streq(field, "RestrictNamespaces") ? all : 0;
-        else {
-                if (eq[0] == '~') {
-                        invert = true;
-                        eq++;
-                }
-
-                r = namespace_flags_from_string(eq, &flags);
-                if (r < 0)
-                        return parse_log_error(r, field, eq);
+                *ret = streq(field, "RestrictNamespaces") ? 0 : all;
+                *initialized = true;
+                return 0;
+        } else if (r == 0) {
+                *ret = streq(field, "RestrictNamespaces") ? all : 0;
+                *initialized = true;
+                return 0;
         }
 
-        if (invert)
-                flags = (~flags) & all;
+        if (eq[0] == '~') {
+                invert = true;
+                eq++;
+        }
 
-        r = sd_bus_message_append(m, "(sv)", field, "t", (uint64_t) flags);
+        r = namespace_flags_from_string(eq, &flags);
+        if (r < 0)
+                return parse_log_error(r, field, eq);
+
+        if (!*initialized)
+                *ret = invert ? (~flags) & all : flags;
+        else if (invert)
+                *ret &= ~flags;
+        else
+                *ret |= flags;
+
+        *initialized = true;
+        return 0;
+}
+
+static int bus_append_namespace_list(sd_bus_message *m, const char *field, const char *eq) {
+        uint64_t flags;
+        bool initialized = false;
+        int r;
+
+        r = parse_namespace_list(field, eq, &flags, &initialized);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_message_append(m, "(sv)", field, "t", flags);
         if (r < 0)
                 return bus_log_create_error(r);
 
@@ -3144,13 +3196,85 @@ int bus_append_unit_property_assignment(sd_bus_message *m, UnitType t, const cha
                                "Unknown assignment: %s", assignment);
 }
 
+static const char* property_assignment_value(const char *assignment, const char *field) {
+        const char *eq = startswith(assignment, field);
+
+        return eq && *eq == '=' ? eq + 1 : NULL;
+}
+
+static const BusProperty* find_exec_bitmask_property(UnitType t, const char *assignment) {
+        for (const BusProperty** tables = ASSERT_PTR(unit_type_properties[t]); *tables; tables++)
+                for (const BusProperty *item = *tables; item->convert; item++) {
+                        if (!item->name ||
+                            (item->convert != bus_append_capabilities &&
+                             item->convert != bus_append_namespace_list))
+                                continue;
+
+                        if (property_assignment_value(assignment, item->name))
+                                return item;
+                }
+
+        return NULL;
+}
+
+static int bus_append_exec_bitmask_property(
+                sd_bus_message *m,
+                const BusProperty *item,
+                char * const *assignments,
+                char * const *last) {
+
+        const char *field = item->name;
+        bool initialized = false;
+        uint64_t initial = item->convert == bus_append_capabilities ? capability_initial_value(field) : 0;
+        uint64_t value = initial;
+        int r;
+
+        for (char * const *i = assignments; i <= last; i++) {
+                const char *eq = property_assignment_value(*i, field);
+
+                if (!eq)
+                        continue;
+
+                if (item->convert == bus_append_capabilities)
+                        r = parse_capabilities(field, eq, initial, &value);
+                else
+                        r = parse_namespace_list(field, eq, &value, &initialized);
+                if (r < 0)
+                        return r;
+        }
+
+        r = sd_bus_message_append(m, "(sv)", field, "t", value);
+        if (r < 0)
+                return bus_log_create_error(r);
+
+        return 1;
+}
+
 int bus_append_unit_property_assignment_many(sd_bus_message *m, UnitType t, char * const *l) {
         int r;
 
         assert(m);
+        assert(t >= 0 && t < _UNIT_TYPE_MAX);
 
         STRV_FOREACH(i, l) {
-                r = bus_append_unit_property_assignment(m, t, *i);
+                const BusProperty *item = find_exec_bitmask_property(t, *i);
+
+                if (item) {
+                        bool repeated = false;
+
+                        for (char * const *j = i + 1; *j; j++)
+                                if (property_assignment_value(*j, item->name)) {
+                                        repeated = true;
+                                        break;
+                                }
+
+                        if (repeated)
+                                continue;
+
+                        r = bus_append_exec_bitmask_property(m, item, l, i);
+                } else
+                        r = bus_append_unit_property_assignment(m, t, *i);
+
                 if (r < 0)
                         return r;
         }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/capability.h>
 #include <stdarg.h>
 
 #include "sd-bus.h"
@@ -17,6 +18,20 @@
 
 static sd_bus *arg_bus = NULL;
 STATIC_DESTRUCTOR_REGISTER(arg_bus, sd_bus_unrefp);
+
+static void assert_uint64_property(sd_bus_message *m, const char *property, uint64_t expected) {
+        const char *name;
+        uint64_t value;
+
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'r', "sv"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(m, "s", &name));
+        ASSERT_STREQ(name, property);
+        ASSERT_OK_POSITIVE(sd_bus_message_enter_container(m, 'v', "t"));
+        ASSERT_OK_POSITIVE(sd_bus_message_read(m, "t", &value));
+        ASSERT_EQ(value, expected);
+        ASSERT_OK(sd_bus_message_exit_container(m));
+        ASSERT_OK(sd_bus_message_exit_container(m));
+}
 
 static void assert_directory_property(
                 sd_bus_message *m,
@@ -214,6 +229,111 @@ TEST(restrict_namespaces_empty) {
         xsprintf(expected, "%" PRIu64, (uint64_t) NAMESPACE_FLAGS_ALL);
         test_setting(UNIT_SERVICE, "RestrictNamespaces=", "RestrictNamespaces", "t", expected);
         test_setting(UNIT_SERVICE, "RestrictNamespaces=no", "RestrictNamespaces", "t", expected);
+}
+
+TEST(repeated_exec_bitmask_properties) {
+        static const struct {
+                const char *first, *second, *third, *field;
+                uint64_t expected;
+        } cases[] = {
+                { "CapabilityBoundingSet=CAP_CHOWN CAP_SETUID", "CapabilityBoundingSet=~CAP_SYS_ADMIN",
+                  NULL, "CapabilityBoundingSet", (UINT64_C(1) << CAP_CHOWN) | (UINT64_C(1) << CAP_SETUID) },
+                { "CapabilityBoundingSet=CAP_CHOWN CAP_SETUID", "CapabilityBoundingSet=~CAP_SETUID",
+                  NULL, "CapabilityBoundingSet", UINT64_C(1) << CAP_CHOWN },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=~CAP_CHOWN",
+                  NULL, "CapabilityBoundingSet", 0 },
+                { "AmbientCapabilities=CAP_CHOWN", "AmbientCapabilities=CAP_SETUID",
+                  NULL, "AmbientCapabilities", (UINT64_C(1) << CAP_CHOWN) | (UINT64_C(1) << CAP_SETUID) },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=~net",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL & ~(CLONE_NEWUSER | CLONE_NEWNET) },
+                { "DelegateNamespaces=net", "DelegateNamespaces=mnt",
+                  NULL, "DelegateNamespaces", CLONE_NEWNET | CLONE_NEWNS },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=no",
+                  NULL, "RestrictNamespaces", NAMESPACE_FLAGS_ALL },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=",
+                  NULL, "CapabilityBoundingSet", 0 },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=~",
+                  NULL, "CapabilityBoundingSet", UINT64_MAX },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet= ",
+                  NULL, "CapabilityBoundingSet", 0 },
+                { "RestrictNamespaces=~user", "RestrictNamespaces=", "RestrictNamespaces=net",
+                  "RestrictNamespaces", CLONE_NEWNET },
+                { "RestrictNamespaces=yes", "RestrictNamespaces=net", NULL,
+                  "RestrictNamespaces", CLONE_NEWNET },
+                { "RestrictNamespaces=no", "RestrictNamespaces=~net", NULL,
+                  "RestrictNamespaces", NAMESPACE_FLAGS_ALL & ~CLONE_NEWNET },
+                { "DelegateNamespaces=net", "DelegateNamespaces=", "DelegateNamespaces=~net",
+                  "DelegateNamespaces", (NAMESPACE_FLAGS_ALL & ~CLONE_NEWUSER) & ~CLONE_NEWNET },
+                { "CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=~CAP_CHOWN",
+                  "CapabilityBoundingSet=CAP_SETUID",
+                  "CapabilityBoundingSet", UINT64_C(1) << CAP_SETUID },
+                { "AmbientCapabilities=CAP_CHOWN", "AmbientCapabilities=~CAP_CHOWN",
+                  "AmbientCapabilities=CAP_SETUID",
+                  "AmbientCapabilities", UINT64_C(1) << CAP_SETUID },
+                { "AmbientCapabilities=", "AmbientCapabilities=~CAP_CHOWN",
+                  NULL, "AmbientCapabilities", ~(UINT64_C(1) << CAP_CHOWN) },
+        };
+
+        FOREACH_ELEMENT(c, cases) {
+                _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+                char **assignments = STRV_MAKE(c->first, c->second, c->third);
+
+                ASSERT_OK(sd_bus_message_new(arg_bus, &m, SD_BUS_MESSAGE_METHOD_CALL));
+                ASSERT_OK(bus_append_unit_property_assignment_many(m, UNIT_SERVICE, assignments));
+                ASSERT_OK(sd_bus_message_seal(m, 1, /* timeout_usec= */ 0));
+                ASSERT_OK(sd_bus_message_rewind(m, /* complete= */ true));
+                assert_uint64_property(m, c->field, c->expected);
+                ASSERT_OK_POSITIVE(sd_bus_message_at_end(m, /* complete= */ true));
+        }
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        char **distinct = STRV_MAKE("CapabilityBoundingSet=CAP_CHOWN", "AmbientCapabilities=CAP_SETUID");
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &m, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_OK(bus_append_unit_property_assignment_many(m, UNIT_SERVICE, distinct));
+        ASSERT_OK(sd_bus_message_seal(m, 1, /* timeout_usec= */ 0));
+        ASSERT_OK(sd_bus_message_rewind(m, /* complete= */ true));
+        assert_uint64_property(m, "CapabilityBoundingSet", UINT64_C(1) << CAP_CHOWN);
+        assert_uint64_property(m, "AmbientCapabilities", UINT64_C(1) << CAP_SETUID);
+        ASSERT_OK_POSITIVE(sd_bus_message_at_end(m, /* complete= */ true));
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *interleaved_message = NULL;
+        char **interleaved = STRV_MAKE(
+                        "RestrictNamespaces=~user",
+                        "AmbientCapabilities=CAP_CHOWN",
+                        "TimerSlackNSec=1ms",
+                        "RestrictNamespaces=~net");
+        ASSERT_OK(sd_bus_message_new(arg_bus, &interleaved_message, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_OK(bus_append_unit_property_assignment_many(interleaved_message, UNIT_SERVICE, interleaved));
+        ASSERT_OK(sd_bus_message_seal(interleaved_message, 1, /* timeout_usec= */ 0));
+        ASSERT_OK(sd_bus_message_rewind(interleaved_message, /* complete= */ true));
+        assert_uint64_property(interleaved_message, "AmbientCapabilities", UINT64_C(1) << CAP_CHOWN);
+        assert_uint64_property(interleaved_message, "TimerSlackNSec", UINT64_C(1000000));
+        assert_uint64_property(interleaved_message, "RestrictNamespaces",
+                               NAMESPACE_FLAGS_ALL & ~(CLONE_NEWUSER | CLONE_NEWNET));
+        ASSERT_OK_POSITIVE(sd_bus_message_at_end(interleaved_message, /* complete= */ true));
+
+        char* const* const invalid_cases[] = {
+                STRV_MAKE("CapabilityBoundingSet=CAP_CHOWN", "CapabilityBoundingSet=CAP_SYS_ADMN"),
+                STRV_MAKE("CapabilityBoundingSet=CAP_SYS_ADMN", "CapabilityBoundingSet=CAP_CHOWN"),
+                STRV_MAKE("RestrictNamespaces=foo", "RestrictNamespaces=net"),
+        };
+
+        FOREACH_ELEMENT(assignments, invalid_cases) {
+                _cleanup_(sd_bus_message_unrefp) sd_bus_message *invalid_message = NULL;
+
+                ASSERT_OK(sd_bus_message_new(arg_bus, &invalid_message, SD_BUS_MESSAGE_METHOD_CALL));
+                ASSERT_ERROR(bus_append_unit_property_assignment_many(
+                                invalid_message, UNIT_SERVICE, *assignments), EINVAL);
+        }
+
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *scope_message = NULL;
+        char **scope = STRV_MAKE("RestrictNamespaces=~user");
+
+        ASSERT_OK(sd_bus_message_new(arg_bus, &scope_message, SD_BUS_MESSAGE_METHOD_CALL));
+        ASSERT_ERROR(bus_append_unit_property_assignment_many(scope_message, UNIT_SCOPE, scope), EINVAL);
 }
 
 /* The tests data below is in a format intended to be easy to read and write:
