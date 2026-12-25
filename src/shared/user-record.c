@@ -2851,88 +2851,6 @@ void userdb_match_done(UserDBMatch *match) {
 }
 
 #define USER_NAME_FUZZY_DISTANCE_MAX 2U
-#define USER_NAME_FUZZY_BAND (2U * USER_NAME_FUZZY_DISTANCE_MAX + 1U)
-#define USER_NAME_FUZZY_INF (USER_NAME_FUZZY_DISTANCE_MAX + 1U)
-
-static size_t user_name_fuzzy_edit_get(
-                const size_t row[USER_NAME_FUZZY_BAND],
-                size_t row_index,
-                size_t column,
-                size_t n_columns) {
-
-        size_t distance;
-
-        distance = row_index > column ? row_index - column : column - row_index;
-        if (column > n_columns || distance > USER_NAME_FUZZY_DISTANCE_MAX)
-                return USER_NAME_FUZZY_INF;
-
-        return row[column + USER_NAME_FUZZY_DISTANCE_MAX - row_index];
-}
-
-static bool user_name_fuzzy_distance_leq_2(const char *a, const char *b) {
-        size_t rows[3][USER_NAME_FUZZY_BAND], *prev2, *prev, *cur;
-        size_t n = strlen(a), m = strlen(b);
-
-        /* Check the optimal string alignment distance within a band around the diagonal, so the cost stays
-         * linear in the input length instead of quadratic for long user and group record fields. */
-
-        if (n > m ? n - m > USER_NAME_FUZZY_DISTANCE_MAX : m - n > USER_NAME_FUZZY_DISTANCE_MAX)
-                return false;
-        if (n == 0 || m == 0)
-                return n + m <= USER_NAME_FUZZY_DISTANCE_MAX;
-
-        for (size_t i = 0; i < ELEMENTSOF(rows); i++)
-                for (size_t j = 0; j < USER_NAME_FUZZY_BAND; j++)
-                        rows[i][j] = USER_NAME_FUZZY_INF;
-
-        prev2 = rows[0];
-        prev = rows[1];
-        cur = rows[2];
-
-        for (size_t j = 0; j <= MIN(m, (size_t) USER_NAME_FUZZY_DISTANCE_MAX); j++)
-                prev[j + USER_NAME_FUZZY_DISTANCE_MAX] = j;
-
-        for (size_t i = 1; i <= n; i++) {
-                size_t lo, hi;
-
-                for (size_t j = 0; j < USER_NAME_FUZZY_BAND; j++)
-                        cur[j] = USER_NAME_FUZZY_INF;
-
-                lo = i > USER_NAME_FUZZY_DISTANCE_MAX ? i - USER_NAME_FUZZY_DISTANCE_MAX : 0;
-                hi = MIN(m, i + USER_NAME_FUZZY_DISTANCE_MAX);
-
-                for (size_t j = lo; j <= hi; j++) {
-                        size_t best;
-
-                        if (j == 0)
-                                best = i;
-                        else {
-                                best = MIN(
-                                                USER_NAME_FUZZY_INF,
-                                                MIN(user_name_fuzzy_edit_get(prev, i - 1, j, m) + 1,
-                                                    user_name_fuzzy_edit_get(cur, i, j - 1, m) + 1));
-
-                                best = MIN(best,
-                                           user_name_fuzzy_edit_get(prev, i - 1, j - 1, m) + (a[i - 1] != b[j - 1]));
-
-                                if (i > 1 && j > 1 &&
-                                    a[i - 2] == b[j - 1] && a[i - 1] == b[j - 2])
-                                        best = MIN(best, user_name_fuzzy_edit_get(prev2, i - 2, j - 2, m) + 1);
-
-                                best = MIN(best, USER_NAME_FUZZY_INF);
-                        }
-
-                        cur[j + USER_NAME_FUZZY_DISTANCE_MAX - i] = best;
-                }
-
-                size_t *tmp = prev2;
-                prev2 = prev;
-                prev = cur;
-                cur = tmp;
-        }
-
-        return user_name_fuzzy_edit_get(prev, n, m, m) <= USER_NAME_FUZZY_DISTANCE_MAX;
-}
 
 bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) {
         assert(names || n_names == 0);
@@ -2954,10 +2872,11 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
                 STRV_FOREACH(i, matches) {
                         size_t lc_len = strlen(*i);
 
-                        /* A needle that is more than two characters longer than the name cannot be a
-                         * substring of it, and its Levenshtein distance is at least the length difference,
-                         * hence it can never be below 3. Skip it before copying and lowercasing it. */
-                        if (lc_len > lcn_len + 2)
+                        /* A needle that is more than USER_NAME_FUZZY_DISTANCE_MAX characters longer than
+                         * the name cannot be a substring of it, and its edit distance is at least the
+                         * length difference. Skip it before copying and lowercasing it. */
+                        if (lc_len > lcn_len &&
+                            lc_len - lcn_len > USER_NAME_FUZZY_DISTANCE_MAX)
                                 continue;
 
                         _cleanup_free_ char *lc = strdup(*i);
@@ -2970,11 +2889,18 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
                         if (strstr(lcn, lc))
                                 return true;
 
-                        /* Then do some fuzzy string comparison (but only if the needle is non-trivially long and
-                         * its length is close enough to the name to possibly be within the distance limit) */
-                        if (lc_len >= 5 && lcn_len <= lc_len + 2 &&
-                            user_name_fuzzy_distance_leq_2(lcn, lc))
-                                return true;
+                        /* Then do some fuzzy string comparison (but only if the needle is non-trivially
+                         * long). The bounded distance check also rejects inputs whose lengths differ by
+                         * more than the limit. */
+                        if (lc_len >= 5) {
+                                ssize_t d = strlevenshtein_bounded_n(
+                                                lcn, lcn_len, lc, lc_len, USER_NAME_FUZZY_DISTANCE_MAX);
+
+                                if (d < 0)
+                                        return false;
+                                if ((size_t) d <= USER_NAME_FUZZY_DISTANCE_MAX)
+                                        return true;
+                        }
                 }
         }
 

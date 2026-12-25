@@ -1671,6 +1671,121 @@ ssize_t strlevenshtein(const char *x, const char *y) {
         return t1[yl];
 }
 
+static size_t strlevenshtein_bounded_get(
+                const size_t *row,
+                size_t row_index,
+                size_t column,
+                size_t max_distance) {
+
+        size_t offset = ABS_DIFF(row_index, column);
+
+        if (offset > max_distance)
+                return max_distance + 1;
+
+        return row[column >= row_index ? max_distance + offset : max_distance - offset];
+}
+
+ssize_t strlevenshtein_bounded_n(
+                const char *x, size_t xl,
+                const char *y, size_t yl,
+                size_t max_distance) {
+
+        _cleanup_free_ size_t *rows = NULL;
+        size_t *prev2, *prev, *cur, band, inf;
+        size_t n, m;
+
+        /* This is inspired from the Linux kernel's Levenshtein implementation, and computes the optimal
+         * string alignment distance within a band around the diagonal, so the cost stays linear in the
+         * input length instead of quadratic for long strings. */
+
+        if (streq_ptr(x, y))
+                return 0;
+        if (xl > SSIZE_MAX || yl > SSIZE_MAX)
+                return -E2BIG;
+        if (max_distance >= (size_t) SSIZE_MAX)
+                return -E2BIG;
+
+        n = xl;
+        m = yl;
+
+        if (max_distance >= MAX(n, m))
+                return strlevenshtein(x, y);
+
+        inf = max_distance + 1;
+        if (ABS_DIFF(n, m) > max_distance)
+                return (ssize_t) inf;
+
+        if (n == 0 || m == 0)
+                return (ssize_t) inf;
+
+        band = 2 * max_distance + 1;
+        if (band > SIZE_MAX / 3)
+                return -E2BIG;
+
+        rows = new0(size_t, 3 * band);
+        if (!rows)
+                return -ENOMEM;
+
+        for (size_t i = 0; i < 3 * band; i++)
+                rows[i] = inf;
+
+        prev2 = rows;
+        prev = rows + band;
+        cur = rows + 2 * band;
+
+        for (size_t j = 0; j <= MIN(m, max_distance); j++)
+                prev[j + max_distance] = j;
+
+        for (size_t i = 1; i <= n; i++) {
+                size_t lo, hi;
+
+                for (size_t j = 0; j < band; j++)
+                        cur[j] = inf;
+
+                lo = i > max_distance ? i - max_distance : 0;
+                hi = i > m ? m : (m - i > max_distance ? i + max_distance : m);
+
+                for (size_t j = lo; j <= hi; j++) {
+                        size_t best;
+
+                        if (j == 0)
+                                best = i;
+                        else {
+                                size_t del = strlevenshtein_bounded_get(prev, i - 1, j, max_distance) + 1;
+                                size_t ins = strlevenshtein_bounded_get(cur, i, j - 1, max_distance) + 1;
+                                size_t diag = strlevenshtein_bounded_get(prev, i - 1, j - 1, max_distance) +
+                                              (x[i - 1] != y[j - 1]);
+
+                                best = MIN(inf, MIN(del, ins));
+                                best = MIN(best, diag);
+
+                                if (i > 1 && j > 1 &&
+                                    x[i - 2] == y[j - 1] && x[i - 1] == y[j - 2]) {
+                                        size_t transposed = strlevenshtein_bounded_get(
+                                                prev2, i - 2, j - 2, max_distance) + 1;
+
+                                        best = MIN(best, transposed);
+                                }
+
+                                best = MIN(best, inf);
+                        }
+
+                        cur[j + max_distance - i] = best;
+                }
+
+                size_t *tmp = prev2;
+                prev2 = prev;
+                prev = cur;
+                cur = tmp;
+        }
+
+        return (ssize_t) strlevenshtein_bounded_get(prev, n, m, max_distance);
+}
+
+ssize_t strlevenshtein_bounded(const char *x, const char *y, size_t max_distance) {
+        return strlevenshtein_bounded_n(x, strlen_ptr(x), y, strlen_ptr(y), max_distance);
+}
+
 char* strrstr_internal(const char *haystack, const char *needle) {
         /* Like strstr() but returns the last rather than the first occurrence of "needle" in "haystack". */
 
