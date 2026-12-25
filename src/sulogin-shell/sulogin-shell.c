@@ -16,6 +16,7 @@
 #include "initrd-util.h"
 #include "log.h"
 #include "main-func.h"
+#include "path-util.h"
 #include "pidref.h"
 #include "proc-cmdline.h"
 #include "process-util.h"
@@ -77,14 +78,19 @@ static int start_target(sd_bus *bus, const char *target) {
 static int fork_wait(const char* const cmdline[]) {
         int r;
 
+        _cleanup_free_ char *path = NULL;
+        r = find_executable(cmdline[0], &path);
+        if (r < 0)
+                return log_error_errno(r, "%s binary is not available: %m", cmdline[0]);
+
         _cleanup_(pidref_done) PidRef pidref = PIDREF_NULL;
         r = pidref_safe_fork("(sulogin)", FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGTERM|FORK_RLIMIT_NOFILE_SAFE|FORK_LOG, &pidref);
         if (r < 0)
                 return r;
         if (r == 0) {
                 /* Child */
-                execv(cmdline[0], (char**) cmdline);
-                log_error_errno(errno, "Failed to execute %s: %m", cmdline[0]);
+                execv(path, (char**) cmdline);
+                log_error_errno(errno, "Failed to execute %s: %m", path);
                 _exit(EXIT_FAILURE); /* Operational error */
         }
 
@@ -99,7 +105,7 @@ static void print_mode(const char* mode) {
 
 static int run(int argc, char *argv[]) {
         const char* sulogin_cmdline[] = {
-                SULOGIN,
+                "sulogin",
                 NULL,             /* --force */
                 NULL
         };
