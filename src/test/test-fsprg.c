@@ -298,43 +298,41 @@ TEST(fsprg) {
         struct iovec *states = new0(struct iovec, n_states);
         CLEANUP_ARRAY(states, n_states, iovec_array_free);
 
-        if (dlopen_libcrypto(LOG_DEBUG) >= 0) {
-                struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
-                        state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
-                        key = IOVEC_ALLOCA(32);
+        struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
+                state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
+                key = IOVEC_ALLOCA(32);
 
-                generate_seed(&seed);
+        generate_seed(&seed);
 
-                /* Generate states by fsprg_generate_state() */
-                for (size_t i = 0; i < n_states; i++) {
-                        ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, i, &seed, &state));
+        /* Generate states by fsprg_generate_state() */
+        for (size_t i = 0; i < n_states; i++) {
+                ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, i, &seed, &state));
 
-                        /* Verify state */
-                        if (i < ELEMENTSOF(expected_state))
-                                ASSERT_IOVEC_EQ(&state, &IOVEC_MAKE(expected_state[i], sizeof(expected_state[i])));
+                /* Verify state */
+                if (i < ELEMENTSOF(expected_state))
+                        ASSERT_IOVEC_EQ(&state, &IOVEC_MAKE(expected_state[i], sizeof(expected_state[i])));
 
-                        /* Verify key */
-                        ASSERT_OK(fsprg_get_key(&state, &key));
-                        if (i < ELEMENTSOF(expected_key))
-                                ASSERT_IOVEC_EQ(&key, &IOVEC_MAKE(expected_key[i], sizeof(expected_key[i])));
+                /* Verify key */
+                ASSERT_OK(fsprg_get_key(&state, &key));
+                if (i < ELEMENTSOF(expected_key))
+                        ASSERT_IOVEC_EQ(&key, &IOVEC_MAKE(expected_key[i], sizeof(expected_key[i])));
 
-                        /* Verify epoch */
-                        uint64_t epoch;
-                        ASSERT_OK(fsprg_get_epoch(&state, &epoch));
-                        ASSERT_EQ(epoch, (uint64_t) i);
+                /* Verify epoch */
+                uint64_t epoch;
+                ASSERT_OK(fsprg_get_epoch(&state, &epoch));
+                ASSERT_EQ(epoch, (uint64_t) i);
 
-                        ASSERT_NOT_NULL(iovec_memdup(&state, &states[i]));
-                }
+                ASSERT_NOT_NULL(iovec_memdup(&state, &states[i]));
+        }
 
-                /* Generate state by fsprg_generate_state(0) */
-                ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, /* epoch= */ 0, &seed, &state));
-                ASSERT_IOVEC_EQ(&state, &states[0]);
+        /* Generate state by fsprg_generate_state(0) */
+        ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, /* epoch= */ 0, &seed, &state));
+        ASSERT_IOVEC_EQ(&state, &states[0]);
 
-                /* Generate states by fsprg_evolve() */
-                for (unsigned i = 1; i < n_states; i++) {
-                        ASSERT_OK(fsprg_evolve(&state));
-                        ASSERT_IOVEC_EQ(&state, &states[i]);
-                }
+        /* Generate states by fsprg_evolve() */
+        for (unsigned i = 1; i < n_states; i++) {
+                ASSERT_OK(fsprg_evolve(&state));
+                ASSERT_IOVEC_EQ(&state, &states[i]);
         }
 }
 
@@ -353,49 +351,45 @@ TEST(hmac) {
 
         size_t n_tags = 20;
 
-#if HAVE_OPENSSL
-        if (dlopen_libcrypto(LOG_DEBUG) >= 0) {
-                struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
-                        state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
-                        key = IOVEC_ALLOCA(KEY_LENGTH),
-                        tag = IOVEC_ALLOCA(TAG_LENGTH);
+        struct iovec seed = IOVEC_ALLOCA(FSPRG_RECOMMENDED_SEEDLEN),
+                state = IOVEC_ALLOCA(fsprg_state_size(FSPRG_RECOMMENDED_SECPAR)),
+                key = IOVEC_ALLOCA(KEY_LENGTH),
+                tag = IOVEC_ALLOCA(TAG_LENGTH);
 
-                generate_seed(&seed);
+        generate_seed(&seed);
 
-                /* Calculate initial state */
-                ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, /* epoch= */ 0, &seed, &state));
+        /* Calculate initial state */
+        ASSERT_OK(fsprg_generate_state(FSPRG_RECOMMENDED_SECPAR, /* epoch= */ 0, &seed, &state));
 
-                /* Allocate HMAC */
-                _cleanup_(EVP_MAC_freep) EVP_MAC *hmac = ASSERT_NOT_NULL(sym_EVP_MAC_fetch(/* libctx= */ NULL, "HMAC", /* properties= */ NULL));
-                _cleanup_(EVP_MAC_CTX_freep) EVP_MAC_CTX *hmac_ctx = ASSERT_NOT_NULL(sym_EVP_MAC_CTX_new(hmac));
-                _cleanup_(OSSL_PARAM_BLD_freep) OSSL_PARAM_BLD *bld = ASSERT_NOT_NULL(sym_OSSL_PARAM_BLD_new());
-                ASSERT_OK_POSITIVE(sym_OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_MAC_PARAM_DIGEST, "SHA256", /* bsize= */ 0));
-                _cleanup_(OSSL_PARAM_freep) OSSL_PARAM *params = ASSERT_NOT_NULL(sym_OSSL_PARAM_BLD_to_param(bld));
+        /* Allocate HMAC */
+        _cleanup_(EVP_MAC_freep) EVP_MAC *hmac = ASSERT_NOT_NULL(sym_EVP_MAC_fetch(/* libctx= */ NULL, "HMAC", /* properties= */ NULL));
+        _cleanup_(EVP_MAC_CTX_freep) EVP_MAC_CTX *hmac_ctx = ASSERT_NOT_NULL(sym_EVP_MAC_CTX_new(hmac));
+        _cleanup_(OSSL_PARAM_BLD_freep) OSSL_PARAM_BLD *bld = ASSERT_NOT_NULL(sym_OSSL_PARAM_BLD_new());
+        ASSERT_OK_POSITIVE(sym_OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_MAC_PARAM_DIGEST, "SHA256", /* bsize= */ 0));
+        _cleanup_(OSSL_PARAM_freep) OSSL_PARAM *params = ASSERT_NOT_NULL(sym_OSSL_PARAM_BLD_to_param(bld));
 
-                for (size_t i = 0; i < n_tags; i++) {
-                        /* Initialize HMAC with fsprg key */
-                        ASSERT_OK(fsprg_get_key(&state, &key));
-                        ASSERT_OK_POSITIVE(sym_EVP_MAC_init(hmac_ctx, key.iov_base, key.iov_len, params));
+        for (size_t i = 0; i < n_tags; i++) {
+                /* Initialize HMAC with fsprg key */
+                ASSERT_OK(fsprg_get_key(&state, &key));
+                ASSERT_OK_POSITIVE(sym_EVP_MAC_init(hmac_ctx, key.iov_base, key.iov_len, params));
 
-                        /* Put dummy data */
-                        _cleanup_(iovec_done) struct iovec data =
-                                IOVEC_MAKE_STRING(ASSERT_NOT_NULL(asprintf_safe("dummy data: %zu, hoge hoge hoge hoge hoge", i)));
-                        ASSERT_OK_POSITIVE(sym_EVP_MAC_update(hmac_ctx, data.iov_base, data.iov_len));
+                /* Put dummy data */
+                _cleanup_(iovec_done) struct iovec data =
+                        IOVEC_MAKE_STRING(ASSERT_NOT_NULL(asprintf_safe("dummy data: %zu, hoge hoge hoge hoge hoge", i)));
+                ASSERT_OK_POSITIVE(sym_EVP_MAC_update(hmac_ctx, data.iov_base, data.iov_len));
 
-                        /* Finalize HMAC and generate tag. */
-                        size_t len;
-                        ASSERT_OK_POSITIVE(sym_EVP_MAC_final(hmac_ctx, tag.iov_base, &len, tag.iov_len));
-                        ASSERT_EQ(len, tag.iov_len);
+                /* Finalize HMAC and generate tag. */
+                size_t len;
+                ASSERT_OK_POSITIVE(sym_EVP_MAC_final(hmac_ctx, tag.iov_base, &len, tag.iov_len));
+                ASSERT_EQ(len, tag.iov_len);
 
-                        /* Verify tag */
-                        if (i < ELEMENTSOF(expected_tag))
-                                ASSERT_IOVEC_EQ(&tag, &IOVEC_MAKE(expected_tag[i], sizeof(expected_tag[i])));
+                /* Verify tag */
+                if (i < ELEMENTSOF(expected_tag))
+                        ASSERT_IOVEC_EQ(&tag, &IOVEC_MAKE(expected_tag[i], sizeof(expected_tag[i])));
 
-                        /* Increment epoch */
-                        ASSERT_OK(fsprg_evolve(&state));
-                }
+                /* Increment epoch */
+                ASSERT_OK(fsprg_evolve(&state));
         }
-#endif
 }
 
 static int intro(void) {
