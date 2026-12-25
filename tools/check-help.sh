@@ -9,6 +9,9 @@ set -o pipefail
 
 BINARY="${1:?}"
 export SYSTEMD_LOG_LEVEL=info
+# Escape sequences would count towards the output width.
+export SYSTEMD_COLORS=0
+export SYSTEMD_URLIFY=0
 
 if [[ ! -x "$BINARY" ]]; then
     echo "$BINARY is not an executable"
