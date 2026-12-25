@@ -2865,8 +2865,17 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
                         return -ENOMEM;
 
                 ascii_strlower(lcn);
+                size_t lcn_len = strlen(lcn);
 
                 STRV_FOREACH(i, matches) {
+                        size_t lc_len = strlen(*i);
+
+                        /* A needle that is more than two characters longer than the name cannot be a
+                         * substring of it, and its Levenshtein distance is at least the length difference,
+                         * hence it can never be below 3. Skip it before copying and lowercasing it. */
+                        if (lc_len > lcn_len + 2)
+                                continue;
+
                         _cleanup_free_ char *lc = strdup(*i);
                         if (!lc)
                                 return -ENOMEM;
@@ -2878,7 +2887,7 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
                                 return true;
 
                         /* Then do some fuzzy string comparison (but only if the needle is non-trivially long) */
-                        if (strlen(lc) >= 5 && strlevenshtein(lcn, lc) < 3)
+                        if (lc_len >= 5 && strlevenshtein(lcn, lc) < 3)
                                 return true;
                 }
         }
