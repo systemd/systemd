@@ -267,6 +267,20 @@ int config_parse_dns(
         }
 }
 
+int dnssec_negative_trust_anchor_add(Set **anchors, const char *name) {
+        char *normalized;
+        int r;
+
+        assert(anchors);
+        assert(name);
+
+        r = dns_name_normalize(name, /* flags= */ 0, &normalized);
+        if (r < 0)
+                return r;
+
+        return set_ensure_consume(anchors, &dns_name_hash_ops_free, normalized);
+}
+
 int config_parse_dnssec_negative_trust_anchors(
                 const char *unit,
                 const char *filename,
@@ -305,16 +319,12 @@ int config_parse_dnssec_negative_trust_anchors(
                 if (r == 0)
                         return 0;
 
-                r = dns_name_is_valid(w);
-                if (r <= 0) {
+                r = dnssec_negative_trust_anchor_add(nta, w);
+                if (r == -ENOMEM)
+                        return log_oom();
+                if (r < 0)
                         log_syntax(unit, LOG_WARNING, filename, line, r,
                                    "%s is not a valid domain name, ignoring.", w);
-                        continue;
-                }
-
-                r = set_ensure_consume(nta, &dns_name_hash_ops_free, TAKE_PTR(w));
-                if (r < 0)
-                        return log_oom();
         }
 }
 
