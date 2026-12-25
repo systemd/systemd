@@ -1420,19 +1420,6 @@ libqrencode_cflags = declare_dependency(
 )
 conf.set10('HAVE_QRENCODE', libqrencode.found())
 
-feature = get_option('gcrypt')
-libgcrypt = dependency('libgcrypt',
-                       required : feature.disabled() ? feature : false)
-conf.set10('HAVE_GCRYPT', libgcrypt.found())
-if libgcrypt.found()
-        libgcrypt_cflags = declare_dependency(
-                dependencies : libgcrypt.partial_dependency(includes: true, compile_args: true),
-                compile_args : '-DSYSTEMD_CFLAGS_MARKER_LIBGCRYPT',
-        )
-else
-        libgcrypt_cflags = []
-endif
-
 libgnutls = dependency('gnutls',
                        version : '>= 3.1.4',
                        required : get_option('gnutls'))
@@ -3482,7 +3469,6 @@ foreach tuple : [
         ['SMACK'],
         ['blkid'],
         ['elfutils'],
-        ['gcrypt'],
         ['gnutls'],
         ['libarchive'],
         ['libbpf'],
