@@ -215,6 +215,27 @@ TEST(restrict_namespaces_empty) {
         test_setting(UNIT_SERVICE, "RestrictNamespaces=no", "RestrictNamespaces", "t", expected);
 }
 
+TEST(capabilities_invalid) {
+        _cleanup_free_ char *all = NULL;
+
+        ASSERT_GT(asprintf(&all, "%" PRIu64, UINT64_MAX), 0);
+        test_setting(UNIT_SERVICE, "CapabilityBoundingSet=", "CapabilityBoundingSet", "t", "0");
+        test_setting(UNIT_SERVICE, "CapabilityBoundingSet=~", "CapabilityBoundingSet", "t", all);
+
+        const char* const *invalid = STRV_MAKE_CONST(
+                        "CapabilityBoundingSet=~CAP_SYS_ADMN",
+                        "CapabilityBoundingSet=CAP_CHOWN CAP_SYS_ADMN",
+                        "AmbientCapabilities=none",
+                        "AmbientCapabilities=~CAP_SYS_ADMN");
+
+        STRV_FOREACH(i, invalid) {
+                _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+
+                ASSERT_OK(sd_bus_message_new(arg_bus, &m, SD_BUS_MESSAGE_METHOD_CALL));
+                ASSERT_ERROR(bus_append_unit_property_assignment(m, UNIT_SERVICE, *i), EINVAL);
+        }
+}
+
 /* The tests data below is in a format intended to be easy to read and write:
  * Examples can be plain or prefixed with a negative numeric error code:
  * - unadorned examples must return 1 (success),
