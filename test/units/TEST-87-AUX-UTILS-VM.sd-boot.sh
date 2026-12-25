@@ -324,16 +324,14 @@ EOF
     fi
 
     # Build a UKI that has NO .cmdline in the base sections, only inside profile @0, and sign both
-    # systemd-boot and the UKI with the test key. Use root= + rootfstype=nonexistent + loglevel=7 markers
-    # because mount_root_generic() runs after ttyS0 is initialized (unlike the 0.000s "Kernel command line:"
-    # log), rootfstype=nonexistent forces "VFS: Cannot open root device ..." even on kernels with no built-in
-    # block filesystems, and loglevel=7 ensures KERN_WARNING printk() is not suppressed on distros like Arch
-    # that default to console_loglevel=4.
+    # systemd-boot and the UKI with the test key. loglevel=6 keeps the command line (KERN_NOTICE) and
+    # warnings, without spending most of the nested VM's boot printing KERN_INFO messages over serial.
+    # rootfstype=nonexistent forces a root device diagnostic even without built-in block filesystems.
     ukify build \
         --linux="$kernel" \
         --stub="$stub" \
         --section=".profile:ID=p0" \
-        --section=".cmdline:console=$console loglevel=7 root=signed_profile_cmdline rootfstype=nonexistent" \
+        --section=".cmdline:console=$console loglevel=6 root=signed_profile_cmdline rootfstype=nonexistent" \
         --output="$sbdir/test-uki.unsigned.efi"
 
     "$sbsign" sign \
@@ -359,7 +357,7 @@ EOF
     mcopy -o -i "$sbdir/disk.raw@@$esp_offset" "$sbdir/test-uki.efi" ::/test-uki.efi
 
     local entry
-    entry=$'io.systemd.boot.entries-extra:uki.conf=title Stub Profile UINT_MAX Test\nefi /test-uki.efi\noptions @4294967295 console='"$console"$' loglevel=7 root=attacker_cmdline rootfstype=nonexistent'
+    entry=$'io.systemd.boot.entries-extra:uki.conf=title Stub Profile UINT_MAX Test\nefi /test-uki.efi\noptions @4294967295 console='"$console"$' loglevel=6 root=attacker_cmdline rootfstype=nonexistent'
 
     # Boot once: systemd-boot auto-enrolls the test Secure Boot keys, reboots into enforcing Secure Boot,
     # and autoboots our entry without showing the menu. Use serial console transport so kernels that build
@@ -384,8 +382,16 @@ EOF
         exit 1
     fi
 
-    # Wait for the Linux kernel to panic after failing to mount root, which prints the effective root= value.
-    if ! timeout 300 bash -c "until grep -a >/dev/null 'VFS: Unable to mount root fs' '$WORKDIR/vmspawn.log'; do sleep .5; done"; then
+    # Check root= as soon as the kernel prints its command line. If the serial console misses that early
+    # message, we can still get the root device name when the kernel fails to mount it.
+    local cmdline='Kernel command line: (.* )?root='
+    local vfs='VFS: (Cannot open root device|Unable to mount root fs on) '
+    local signed_re="${cmdline}signed_profile_cmdline([[:space:]]|$)|${vfs}\"signed_profile_cmdline\""
+    local attacker_re="${cmdline}attacker_cmdline([[:space:]]|$)|${vfs}\"attacker_cmdline\""
+
+    # shellcheck disable=SC2016
+    if ! timeout 300 bash -c 'until grep -aE "$1" "$2" >/dev/null; do sleep .5; done' \
+            bash "$signed_re|$attacker_re|VFS: Unable to mount root fs" "$WORKDIR/vmspawn.log"; then
         echo "Kernel did not boot or print root= option. Full vmspawn log:"
         cat "$WORKDIR/vmspawn.log"
         exit 1
@@ -393,12 +399,12 @@ EOF
 
     stop_vm
 
-    if grep -a -E >/dev/null 'VFS: (Cannot open root device|Unable to mount root fs on) "attacker_cmdline"' "$WORKDIR/vmspawn.log"; then
+    if grep -aE >/dev/null "$attacker_re" "$WORKDIR/vmspawn.log"; then
         echo "Secure Boot cmdline lock bypassed via @4294967295! Full vmspawn log:"
         cat "$WORKDIR/vmspawn.log"
         exit 1
     fi
-    if ! grep -a -E >/dev/null 'VFS: (Cannot open root device|Unable to mount root fs on) "signed_profile_cmdline"' "$WORKDIR/vmspawn.log"; then
+    if ! grep -aE >/dev/null "$signed_re" "$WORKDIR/vmspawn.log"; then
         echo "Expected signed profile cmdline not found! Full vmspawn log:"
         cat "$WORKDIR/vmspawn.log"
         exit 1
