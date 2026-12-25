@@ -76,6 +76,9 @@ static int run(int argc, char *argv[]) {
 
         COMPRESS_DEFAULT_NOTE;
         LIBACL_NOTE(recommended);
+#if ENABLE_COREDUMP_BPF
+        LIBBPF_NOTE(suggested);
+#endif
         LIBDW_NOTE(suggested);
         LIBELF_NOTE(suggested);
         LIBSELINUX_NOTE(recommended);

@@ -6,15 +6,18 @@
 #endif
 
 #include <dwarf.h>
+#include <elf.h>
 #include <elfutils/libdwelf.h>
 #include <elfutils/libdwfl.h>
 #include <libelf.h>
+#include <sys/stat.h>
 #endif
 #include <unistd.h>
 
 #include "sd-json.h"
 
 #include "alloc-util.h"
+#include "chase.h"
 #include "coredump-util.h"
 #include "dlfcn-util.h"
 #include "elf-util.h"
@@ -30,6 +33,7 @@
 #include "path-util.h"
 #include "process-util.h"
 #include "set.h"
+#include "sort-util.h"
 #include "string-util.h"
 
 #define FRAMES_MAX 64
@@ -78,6 +82,13 @@ static DLSYM_PROTOTYPE(dwfl_report_end) = NULL;
 static DLSYM_PROTOTYPE(dwfl_standard_find_debuginfo) = NULL;
 static DLSYM_PROTOTYPE(dwfl_thread_getframes) = NULL;
 static DLSYM_PROTOTYPE(dwfl_thread_tid) = NULL;
+
+#if ENABLE_COREDUMP_BPF
+static DLSYM_PROTOTYPE(dwfl_attach_state) = NULL;
+static DLSYM_PROTOTYPE(dwfl_linux_proc_maps_report) = NULL;
+static DLSYM_PROTOTYPE(dwfl_thread_state_register_pc) = NULL;
+static DLSYM_PROTOTYPE(dwfl_thread_state_registers) = NULL;
+#endif
 
 /* libelf symbols */
 static DLSYM_PROTOTYPE(elf_begin) = NULL;
@@ -132,6 +143,12 @@ int dlopen_dw(int log_level) {
                         DLSYM_ARG(dwfl_thread_tid),
                         DLSYM_ARG(dwfl_thread_getframes),
                         DLSYM_ARG(dwfl_getthreads),
+#if ENABLE_COREDUMP_BPF
+                        DLSYM_ARG(dwfl_attach_state),
+                        DLSYM_ARG(dwfl_linux_proc_maps_report),
+                        DLSYM_ARG(dwfl_thread_state_register_pc),
+                        DLSYM_ARG(dwfl_thread_state_registers),
+#endif
                         DLSYM_ARG(dwfl_offline_section_address));
         if (r <= 0)
                 return r;
@@ -197,6 +214,12 @@ typedef struct StackContext {
         sd_json_variant **package_metadata;
         sd_json_variant **dlopen_metadata;
         Set **modules;
+#if ENABLE_COREDUMP_BPF
+        const ElfStackSnapshot *snapshot;
+        const char *root;
+        bool incomplete;
+        bool frames_mismatch;
+#endif
 } StackContext;
 
 static void stack_context_done(StackContext *c) {
@@ -217,23 +240,34 @@ static void stack_context_done(StackContext *c) {
 
 DEFINE_TRIVIAL_CLEANUP_FUNC_FULL_RENAME(Elf *, sym_elf_end, elf_endp, NULL);
 
-static int frame_callback(Dwfl_Frame *frame, void *userdata) {
-        StackContext *c = ASSERT_PTR(userdata);
-        Dwarf_Addr pc, pc_adjusted;
+#if ENABLE_COREDUMP_BPF
+static int snapshot_mapping_compare(const ElfStackMapping *key, const ElfStackMapping *mapping) {
+        if (key->start < mapping->start)
+                return -1;
+        return key->start >= mapping->end ? 1 : 0;
+}
+
+static const ElfStackMapping* snapshot_find_mapping(const ElfStackSnapshot *snapshot, uint64_t address) {
+        const ElfStackMapping key = { .start = address };
+        return typesafe_bsearch(&key, snapshot->mappings, snapshot->n_mappings, snapshot_mapping_compare);
+}
+#endif
+
+static bool print_frame(StackContext *c, Dwarf_Addr pc, bool is_activation) {
+        Dwarf_Addr pc_adjusted = pc - (is_activation ? 0 : 1);
         const char *fname = NULL, *symbol = NULL;
         Dwfl_Module *module;
-        bool is_activation;
         uint64_t module_offset = 0;
 
-        assert(frame);
-
-        if (c->n_frame >= FRAMES_MAX)
-                return DWARF_CB_ABORT;
-
-        if (!sym_dwfl_frame_pc(frame, &pc, &is_activation))
-                return DWARF_CB_ABORT;
-
-        pc_adjusted = pc - (is_activation ? 0 : 1);
+#if ENABLE_COREDUMP_BPF
+        /* A damaged return address must not count as a caller and suppress the ELF fallback. The
+         * faulting PC itself may be unmapped, e.g. after calling a null function pointer. */
+        if (c->snapshot && c->n_frame > 0) {
+                const ElfStackMapping *mapping = snapshot_find_mapping(c->snapshot, pc_adjusted);
+                if (pc == 0 || !mapping || !mapping->executable)
+                        return false;
+        }
+#endif
 
         module = sym_dwfl_addrmodule(c->dwfl, pc_adjusted);
         if (module) {
@@ -276,8 +310,30 @@ static int frame_callback(Dwfl_Frame *frame, void *userdata) {
         if (c->m.f)
                 fprintf(c->m.f, "#%-2u 0x%016" PRIx64 " %s (%s + 0x%" PRIx64 ")\n", c->n_frame, (uint64_t) pc, strna(symbol), strna(fname), module_offset);
         c->n_frame++;
+        return true;
+}
 
-        return DWARF_CB_OK;
+static int frame_callback(Dwfl_Frame *frame, void *userdata) {
+        StackContext *c = ASSERT_PTR(userdata);
+        Dwarf_Addr pc;
+        bool is_activation;
+
+        assert(frame);
+
+        if (c->n_frame >= FRAMES_MAX || !sym_dwfl_frame_pc(frame, &pc, &is_activation))
+                return DWARF_CB_ABORT;
+
+#if ENABLE_COREDUMP_BPF
+        if (c->snapshot) {
+                if (c->n_frame == 0 && pc != c->snapshot->pc)
+                        return DWARF_CB_ABORT;
+
+                if (c->n_frame < c->snapshot->n_frames && pc != c->snapshot->frames[c->n_frame])
+                        c->frames_mismatch = true;
+        }
+#endif
+
+        return print_frame(c, pc, is_activation) ? DWARF_CB_OK : DWARF_CB_ABORT;
 }
 
 static int thread_callback(Dwfl_Thread *thread, void *userdata) {
@@ -306,6 +362,202 @@ static int thread_callback(Dwfl_Thread *thread, void *userdata) {
 
         return DWARF_CB_OK;
 }
+
+#if ENABLE_COREDUMP_BPF
+static int snapshot_thread(Dwfl_Thread *thread, void *userdata) {
+        return sym_dwfl_thread_getframes(thread, frame_callback, userdata) == 0 ? DWARF_CB_OK : DWARF_CB_ABORT;
+}
+
+static pid_t snapshot_next_thread(Dwfl *dwfl, void *userdata, void **thread_arg) {
+        const StackContext *c = ASSERT_PTR(userdata);
+
+        if (*thread_arg)
+                return 0;
+
+        *thread_arg = userdata;
+        return c->snapshot->tid;
+}
+
+static bool snapshot_read_memory(Dwfl *dwfl, Dwarf_Addr address, Dwarf_Word *result, void *userdata) {
+        StackContext *c = ASSERT_PTR(userdata);
+        const ElfStackSnapshot *snapshot = c->snapshot;
+
+        if (address < snapshot->stack_address || snapshot->stack_size < sizeof(*result) ||
+            address - snapshot->stack_address > snapshot->stack_size - sizeof(*result)) {
+                c->incomplete = true;
+                return false;
+        }
+
+        memcpy(result, snapshot->stack + (address - snapshot->stack_address), sizeof(*result));
+        return true;
+}
+
+static bool snapshot_set_registers(Dwfl_Thread *thread, void *userdata) {
+        const StackContext *c = ASSERT_PTR(userdata);
+        const ElfStackSnapshot *snapshot = c->snapshot;
+
+        if (!sym_dwfl_thread_state_registers(thread, /* firstreg= */ 0, snapshot->n_registers, snapshot->registers))
+                return false;
+
+        sym_dwfl_thread_state_register_pc(thread, snapshot->pc);
+
+#if defined(__aarch64__)
+        /* XPACLRI (HINT #7) reveals the instruction PAC mask for user addresses (bit 55 clear).
+         * The instruction is a NOP on CPUs without pointer authentication. */
+        const Dwarf_Word user_bits = (UINT64_C(1) << 55) - 1;
+        Dwarf_Word address = user_bits;
+        asm ("mov x30, %0\n\t"
+             "hint #7\n\t"
+             "mov %0, x30"
+             : "+r" (address) : : "x30");
+
+        /* elfutils uses register -2 to pass the instruction PAC mask from its own AArch64 backends. */
+        const Dwarf_Word pac_mask = user_bits ^ address;
+        if (pac_mask != 0 && !sym_dwfl_thread_state_registers(thread, /* firstreg= */ -2, 1, &pac_mask))
+                log_debug("The loaded libdw does not support passing the AArch64 PAC mask.");
+#endif
+
+        return true;
+}
+
+static int snapshot_set_module_userdata(Dwfl_Module *module, void **userdata, const char *name, Dwarf_Addr base, void *arg) {
+        *userdata = arg;
+        return DWARF_CB_OK;
+}
+
+static int snapshot_find_elf(
+                Dwfl_Module *module,
+                void **userdata,
+                const char *name,
+                Dwarf_Addr base,
+                char **file_name,
+                Elf **elf) {
+
+        const StackContext *c = *userdata;
+        struct stat st;
+
+        if (!c || name[0] != '/')
+                return -1;
+
+        const ElfStackMapping *mapping = snapshot_find_mapping(c->snapshot, base);
+        if (!mapping || mapping->start != base || mapping->inode == 0)
+                return -1;
+
+        _cleanup_close_ int fd = chase_and_open(
+                        name, c->root, CHASE_PREFIX_ROOT|CHASE_MUST_BE_REGULAR, O_RDONLY|O_NONBLOCK,
+                        /* ret_path= */ NULL);
+        if (fd < 0) {
+                log_debug_errno(fd, "Failed to open mapped ELF file '%s': %m", name);
+                errno = -fd;
+                return -1;
+        }
+        if (fstat(fd, &st) < 0)
+                return -1;
+        if (st.st_dev != mapping->device || st.st_ino != mapping->inode) {
+                log_debug("Ignoring mapped ELF file '%s' with a different device or inode.", name);
+                errno = ESTALE;
+                return -1;
+        }
+
+        /* dwfl_attach_state() infers the architecture from the modules. A process may also
+         * have mapped foreign ELF files as data. Only supply modules matching our registers. */
+#if defined(__aarch64__)
+        const uint16_t machine = EM_AARCH64;
+#elif defined(__x86_64__)
+        const uint16_t machine = EM_X86_64;
+#endif
+        Elf64_Ehdr header;
+        if (pread(fd, &header, sizeof(header), 0) != sizeof(header) ||
+            header.e_ident[EI_CLASS] != ELFCLASS64 || header.e_machine != machine) {
+                errno = ENOEXEC;
+                return -1;
+        }
+
+        char *path = strdup(name);
+        if (!path)
+                return -1;
+
+        *file_name = path;
+        return TAKE_FD(fd);
+}
+
+typedef struct StackResult {
+        size_t size;
+        unsigned n_frames;
+        int incomplete;
+} StackResult;
+
+static int parse_stack(const char *root, const ElfStackSnapshot *snapshot, char **ret, StackResult *ret_result) {
+        static const Dwfl_Thread_Callbacks thread_callbacks = {
+                .next_thread = snapshot_next_thread,
+                .memory_read = snapshot_read_memory,
+                .set_initial_registers = snapshot_set_registers,
+        };
+        const Dwfl_Callbacks callbacks = {
+                .find_elf = snapshot_find_elf,
+                .find_debuginfo = sym_dwfl_standard_find_debuginfo,
+        };
+        _cleanup_(stack_context_done) StackContext c = { .snapshot = snapshot, .root = root };
+        size_t size;
+        int r;
+
+        assert(ret);
+
+        if (!memstream_init(&c.m))
+                return -ENOMEM;
+
+        sym_elf_version(EV_CURRENT);
+
+        c.dwfl = sym_dwfl_begin(&callbacks);
+        if (!c.dwfl)
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "dwfl_begin() failed: %s", sym_dwfl_errmsg(-1));
+
+        if (!empty_or_root(root)) {
+                if (!sym_dwfl_set_sysroot)
+                        return -EOPNOTSUPP;
+                if (sym_dwfl_set_sysroot(c.dwfl, root) < 0)
+                        return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "dwfl_set_sysroot() failed: %s", sym_dwfl_errmsg(-1));
+        }
+
+        r = sym_dwfl_linux_proc_maps_report(c.dwfl, snapshot->maps);
+        if (r > 0)
+                return -r;
+        if (r < 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "dwfl_linux_proc_maps_report() failed: %s", sym_dwfl_errmsg(-1));
+
+        if (sym_dwfl_report_end(c.dwfl, /* removed= */ NULL, NULL) != 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "dwfl_report_end() failed: %s", sym_dwfl_errmsg(-1));
+
+        if (sym_dwfl_getmodules(c.dwfl, snapshot_set_module_userdata, &c, /* offset= */ 0) < 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "dwfl_getmodules() failed: %s", sym_dwfl_errmsg(-1));
+
+        fprintf(c.m.f, "Stack trace of thread " PID_FMT ":\n", snapshot->tid);
+        if (!sym_dwfl_attach_state(c.dwfl, /* elf= */ NULL, snapshot->pid, &thread_callbacks, &c) ||
+            sym_dwfl_getthreads(c.dwfl, snapshot_thread, &c) != 0 || c.n_frame <= 1)
+                c.incomplete = true;
+
+        /* Frame pointers can reach beyond the captured stack, but a missing frame pointer can silently
+         * skip a caller. Only use a longer chain if it agrees with every PC already found by libdwfl. */
+        if (c.incomplete && !c.frames_mismatch)
+                while (c.n_frame < MIN(snapshot->n_frames, (size_t) FRAMES_MAX))
+                        if (!print_frame(&c, snapshot->frames[c.n_frame], c.n_frame == 0))
+                                break;
+
+        if (c.n_frame == 0)
+                return log_debug_errno(SYNTHETIC_ERRNO(ENODATA), "Failed to unwind stack snapshot: %s", sym_dwfl_errmsg(-1));
+
+        int k = memstream_finalize(&c.m, ret, &size);
+        if (k < 0)
+                return k;
+
+        *ret_result = (StackResult) {
+                .size = size,
+                .n_frames = c.n_frame,
+                .incomplete = c.incomplete,
+        };
+        return 0;
+}
+#endif
 
 static char* build_package_reference(
                 const char *type,
@@ -815,11 +1067,15 @@ static int parse_elf(
 
 #endif
 
-int parse_elf_object(
+struct ElfStackSnapshot;
+
+static int parse_elf_forked(
                 int fd,
                 const char *executable,
                 const char *root,
                 bool fork_disable_dump,
+                const struct ElfStackSnapshot *snapshot,
+                bool *ret_incomplete,
                 char **ret,
                 sd_json_variant **ret_package_metadata,
                 sd_json_variant **ret_dlopen_metadata) {
@@ -864,18 +1120,15 @@ int parse_elf_object(
                         return r;
         }
 
-        /* Parsing possibly malformed data is crash-happy, so fork. In case we crash,
-         * the core file will not be lost, and the messages will still be attached to
-         * the journal. Reading the elf object might be slow, but it still has an upper
-         * bound since the core files have an upper size limit. It's also not doing any
-         * system call or interacting with the system in any way, besides reading from
-         * the file descriptor and writing into these four pipes. */
+        /* Parse potentially malformed data in a separate process so the caller can still submit
+         * the core and journal metadata if the parser crashes. */
         r = pidref_safe_fork_full(
                         "(sd-parse-elf)",
                         /* stdio_fds= */ NULL,
                         (int[]) { fd, error_pipe[1], return_pipe[1], package_metadata_pipe[1], dlopen_metadata_pipe[1] },
                         5,
-                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|FORK_WAIT|FORK_REOPEN_LOG,
+                        FORK_RESET_SIGNALS|FORK_CLOSE_ALL_FDS|FORK_NEW_MOUNTNS|FORK_MOUNTNS_SLAVE|FORK_NEW_USERNS|
+                        FORK_WAIT|FORK_REOPEN_LOG|(snapshot ? FORK_DEATHSIG_SIGKILL : 0),
                         /* ret= */ NULL);
         if (r < 0) {
                 if (r == -EPROTO) { /* We should have the errno from the child, but don't clobber original error */
@@ -901,6 +1154,26 @@ int parse_elf_object(
                                 report_errno_and_exit(error_pipe[1], r);
                 }
 
+#if ENABLE_COREDUMP_BPF
+                if (snapshot) {
+                        StackResult result;
+
+                        r = parse_stack(root, snapshot, &buf, &result);
+                        if (r < 0)
+                                report_errno_and_exit(error_pipe[1], r);
+
+                        /* The result determines whether to request an ELF core. A short write must
+                         * fail the whole operation, even if it included some complete frames. */
+                        if (result.size > COREDUMP_PIPE_MAX)
+                                report_errno_and_exit(error_pipe[1], -E2BIG);
+
+                        (void) fcntl(return_pipe[1], F_SETPIPE_SZ, sizeof(result) + result.size);
+                        r = loop_write(return_pipe[1], &result, sizeof(result));
+                        if (r >= 0)
+                                r = loop_write(return_pipe[1], buf, result.size);
+                        report_errno_and_exit(error_pipe[1], r);
+                }
+#endif
                 r = parse_elf(
                                 fd,
                                 executable,
@@ -975,6 +1248,34 @@ int parse_elf_object(
         package_metadata_pipe[1] = safe_close(package_metadata_pipe[1]);
         dlopen_metadata_pipe[1] = safe_close(dlopen_metadata_pipe[1]);
 
+#if ENABLE_COREDUMP_BPF
+        if (snapshot) {
+                StackResult result;
+
+                r = loop_read_exact(return_pipe[0], &result, sizeof(result), /* do_poll= */ false);
+                if (r < 0)
+                        return r;
+                if (result.n_frames == 0 || result.n_frames > FRAMES_MAX || !IN_SET(result.incomplete, 0, 1) ||
+                    result.size == 0 || result.size > COREDUMP_PIPE_MAX)
+                        return -EBADMSG;
+
+                buf = new(char, result.size + 1);
+                if (!buf)
+                        return -ENOMEM;
+
+                r = loop_read_exact(return_pipe[0], buf, result.size, /* do_poll= */ false);
+                if (r < 0)
+                        return r;
+                if (memchr(buf, 0, result.size))
+                        return -EBADMSG;
+
+                buf[result.size] = 0;
+                *ret = TAKE_PTR(buf);
+                *ret_incomplete = result.incomplete;
+                return (int) result.n_frames;
+        }
+#endif
+
         if (ret) {
                 _cleanup_fclose_ FILE *in = NULL;
 
@@ -1023,3 +1324,29 @@ int parse_elf_object(
         return log_error_errno(SYNTHETIC_ERRNO(EOPNOTSUPP), "elfutils disabled, parsing ELF objects not supported");
 #endif
 }
+
+int parse_elf_object(
+                int fd,
+                const char *executable,
+                const char *root,
+                bool fork_disable_dump,
+                char **ret,
+                sd_json_variant **ret_package_metadata,
+                sd_json_variant **ret_dlopen_metadata) {
+
+        return parse_elf_forked(fd, executable, root, fork_disable_dump, /* snapshot= */ NULL,
+                                /* ret_incomplete= */ NULL, ret, ret_package_metadata, ret_dlopen_metadata);
+}
+
+#if ENABLE_COREDUMP_BPF
+int parse_elf_stack(const char *root, const ElfStackSnapshot *snapshot, char **ret, bool *ret_incomplete) {
+        assert(snapshot);
+        assert(snapshot->maps);
+        assert(ret);
+        assert(ret_incomplete);
+
+        return parse_elf_forked(fileno(snapshot->maps), /* executable= */ NULL, root, /* fork_disable_dump= */ true,
+                                snapshot, ret_incomplete, ret,
+                                /* ret_package_metadata= */ NULL, /* ret_dlopen_metadata= */ NULL);
+}
+#endif

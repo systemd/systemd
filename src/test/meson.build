@@ -334,11 +334,14 @@ executables += [
                 # build with minimal optimizations to make the stack trace predictable no matter
                 # what we build the rest of systemd with
                 'override_options' : ['b_sanitize=none', 'strip=false', 'debug=true'],
-                'c_args' : ['-fno-sanitize=all', '-fno-optimize-sibling-calls', '-O1'],
+                'c_args' : ['-fno-sanitize=all', '-fno-optimize-sibling-calls', '-fno-omit-frame-pointer',
+                            '-fasynchronous-unwind-tables', '-O1'],
         },
         test_template + {
                 'sources' : files('test-coredump-thread.c'),
                 'type' : 'manual',
+                'c_args' : cc.get_supported_arguments('-fomit-frame-pointer', '-fasynchronous-unwind-tables',
+                                                      '-fno-optimize-sibling-calls'),
         },
         test_template + {
                 'sources' : files('test-creds.c'),

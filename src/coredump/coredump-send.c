@@ -11,6 +11,7 @@
 #include "iovec-util.h"
 #include "iovec-wrapper.h"
 #include "log.h"
+#include "memory-util.h"
 #include "namespace-util.h"
 #include "path-util.h"
 #include "pidfd-util.h"
@@ -223,12 +224,17 @@ static int receive_ucred(int transport_fd, struct ucred *ret_ucred) {
         return 0;
 }
 
-int coredump_send_to_container(CoredumpContext *context) {
+int coredump_should_forward(CoredumpContext *context, PidRef *ret_leader) {
         int r;
 
         assert(context);
 
-        if (context->same_pidns)
+        /* Do the namespace check as part of routing so it shares the BPF report deadline. An
+         * indeterminate destination must not be mistaken for a local crash in bpf-first mode. */
+        context->same_pidns = pidref_in_same_namespace(/* pid1= */ NULL, &context->pidref, NAMESPACE_PID);
+        if (context->same_pidns < 0)
+                return log_debug_errno(context->same_pidns, "Failed to check PID namespace of crashing process: %m");
+        if (context->same_pidns > 0)
                 return 0;
 
         /* We need to avoid a situation where the attacker crashes a SUID process or a root daemon and
@@ -246,6 +252,24 @@ int coredump_send_to_container(CoredumpContext *context) {
         r = can_forward_coredump(&context->pidref, &leader_pid);
         if (r <= 0)
                 return r;
+
+        if (ret_leader)
+                *ret_leader = TAKE_PIDREF(leader_pid);
+        return 1;
+}
+
+int coredump_send_to_container(CoredumpContext *context) {
+        int r;
+
+        assert(context);
+
+        _cleanup_(pidref_done) PidRef leader_pid = PIDREF_NULL;
+        r = coredump_should_forward(context, &leader_pid);
+        if (r <= 0)
+                return r;
+
+        /* Keep the raw snapshot out of the process entering the container's namespaces. */
+        context->bpf_sample = erase_and_free(context->bpf_sample);
 
         _cleanup_close_ int pidnsfd = -EBADF, mntnsfd = -EBADF, netnsfd = -EBADF, usernsfd = -EBADF, rootfd = -EBADF;
         _cleanup_(pidref_done) PidRef child = PIDREF_NULL;

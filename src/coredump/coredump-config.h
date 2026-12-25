@@ -32,8 +32,17 @@ typedef enum CoredumpStorage {
         _COREDUMP_STORAGE_INVALID = -EINVAL,
 } CoredumpStorage;
 
+typedef enum CoredumpBacktraceMode {
+        COREDUMP_BACKTRACE_CORE,
+        COREDUMP_BACKTRACE_BPF_FIRST,
+        COREDUMP_BACKTRACE_BPF_ONLY,
+        _COREDUMP_BACKTRACE_MAX,
+        _COREDUMP_BACKTRACE_INVALID = -EINVAL,
+} CoredumpBacktraceMode;
+
 struct CoredumpConfig {
         CoredumpStorage storage;
+        CoredumpBacktraceMode backtrace_mode;
         bool compress;
         uint64_t process_size_max;
         uint64_t external_size_max;
@@ -43,15 +52,16 @@ struct CoredumpConfig {
         bool enter_namespace;
 };
 
-#define COREDUMP_CONFIG_NULL                            \
-        (CoredumpConfig) {                              \
-                .storage = COREDUMP_STORAGE_EXTERNAL,   \
-                .compress = true,                       \
-                .process_size_max = PROCESS_SIZE_MAX,   \
-                .external_size_max = EXTERNAL_SIZE_MAX, \
-                .journal_size_max = JOURNAL_SIZE_MAX,   \
-                .keep_free = UINT64_MAX,                \
-                .max_use = UINT64_MAX,                  \
+#define COREDUMP_CONFIG_NULL                                \
+        (CoredumpConfig) {                                  \
+                .storage = COREDUMP_STORAGE_EXTERNAL,       \
+                .backtrace_mode = COREDUMP_BACKTRACE_CORE,  \
+                .compress = true,                           \
+                .process_size_max = PROCESS_SIZE_MAX,       \
+                .external_size_max = EXTERNAL_SIZE_MAX,     \
+                .journal_size_max = JOURNAL_SIZE_MAX,       \
+                .keep_free = UINT64_MAX,                    \
+                .max_use = UINT64_MAX,                      \
         }
 
 int coredump_parse_config(CoredumpConfig *config);
@@ -61,3 +71,4 @@ uint64_t coredump_storage_size_max(const CoredumpConfig *config);
 const struct ConfigPerfItem* coredump_gperf_lookup(const char *str, GPERF_LEN_TYPE length);
 
 CONFIG_PARSER_PROTOTYPE(config_parse_coredump_storage);
+CONFIG_PARSER_PROTOTYPE(config_parse_backtrace_mode);

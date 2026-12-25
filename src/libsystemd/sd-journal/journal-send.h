@@ -5,6 +5,7 @@
 
 int journal_fd_nonblock(bool nonblock);
 void close_journal_fd(void);
+int journal_sendv_full(const struct iovec *iov, int n, bool strict);
 
 /* We declare sd_journal_stream_fd() as async-signal-safe. So instead of strjoin(), which calls malloc()
  * internally, use a macro + alloca(). */

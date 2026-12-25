@@ -3,5 +3,6 @@
 
 #include "forward.h"
 
+typedef struct CoredumpBPFSample CoredumpBPFSample;
 typedef struct CoredumpConfig CoredumpConfig;
 typedef struct CoredumpContext CoredumpContext;

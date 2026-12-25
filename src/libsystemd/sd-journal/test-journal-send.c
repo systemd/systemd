@@ -9,6 +9,8 @@
 #include "alloc-util.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "iovec-util.h"
+#include "journal-def.h"
 #include "journal-send.h"
 #include "memfd-util.h"
 #include "memory-util.h"
@@ -122,6 +124,10 @@ TEST(journal_send_huge) {
                 ASSERT_OK_ERRNO(mount("tmpfs", "/run", "tmpfs", /* mountflags= */ 0, "mode=0755"));
                 ASSERT_OK(mkdir_p("/run/systemd/journal", 0755));
 
+                struct iovec message = IOVEC_MAKE_STRING(HUGE_MESSAGE);
+                ASSERT_OK_ZERO(sd_journal_sendv(&message, 1));
+                ASSERT_ERROR(journal_sendv_full(&message, 1, /* strict= */ true), ENOENT);
+
                 sock = ASSERT_OK(xsocket_full(AF_UNIX, SOCK_DGRAM, /* protocol= */ 0, XSOCKET_ACCEPT_FD));
                 r = ASSERT_OK(sockaddr_un_set_path(&sa.un, "/run/systemd/journal/socket"));
                 ASSERT_OK_ERRNO(bind(sock, &sa.sa, r));
@@ -130,6 +136,14 @@ TEST(journal_send_huge) {
                 memcpy(huge, HUGE_FIELD, STRLEN(HUGE_FIELD));
                 memset(huge + STRLEN(HUGE_FIELD), 'x', HUGE_SIZE - STRLEN(HUGE_FIELD) - 1);
                 huge[HUGE_SIZE - 1] = '\0';
+
+                /* The fields alone fit exactly. Their framing puts the entry over the limit. */
+                assert_cc(ENTRY_SIZE_UNPRIV_MAX / 2 <= HUGE_SIZE);
+                struct iovec fields[] = {
+                        IOVEC_MAKE(huge, ENTRY_SIZE_UNPRIV_MAX / 2),
+                        IOVEC_MAKE(huge, ENTRY_SIZE_UNPRIV_MAX / 2),
+                };
+                ASSERT_ERROR(journal_sendv_full(fields, ELEMENTSOF(fields), /* strict= */ true), E2BIG);
 
                 ASSERT_OK_ZERO(sd_journal_send(HUGE_MESSAGE, huge, NULL));
 

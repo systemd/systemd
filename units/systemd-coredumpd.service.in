@@ -25,7 +25,7 @@ Type=notify-reload
 ExecCondition={{LIBEXECDIR}}/systemd-coredump --check-requirements
 ExecStart={{LIBEXECDIR}}/systemd-coredump --manager
 
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SETGID CAP_SETPCAP CAP_SETUID CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_SYS_PTRACE
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_SETGID CAP_SETPCAP CAP_SETUID CAP_SYS_ADMIN CAP_SYS_CHROOT CAP_SYS_PTRACE
 FileDescriptorStoreMax=512
 FileDescriptorStorePreserve=yes
 IPAddressDeny=any
@@ -55,6 +55,9 @@ StateDirectory=systemd/coredump
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service @mount
+{% if ENABLE_COREDUMP_BPF %}
+SystemCallFilter=bpf perf_event_open
+{% endif %}
 TimeoutStopSec=6min
 {{SERVICE_WATCHDOG}}
 

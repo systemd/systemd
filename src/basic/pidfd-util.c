@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include <linux/magic.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <threads.h>
 #include <unistd.h>
@@ -114,6 +115,14 @@ int pidfd_info_mask_is_supported(uint64_t mask) {
                         return (cached = -EOPNOTSUPP);
                 if (r < 0)
                         return r;
+
+                // FIXME: This compatibility code path shall be removed once kernel 7.1
+                //        becomes the new minimal baseline
+                if (FLAGS_SET(info.mask, PIDFD_INFO_SUPPORTED_MASK) && info.supported_mask == 0)
+                        /* Linux 6.19 and 7.0 wrote supported_mask at the end of the v2 layout. */
+                        memcpy(&info.supported_mask,
+                               (const uint8_t*) &info + PIDFD_INFO_SIZE_VER2 - sizeof(info.supported_mask),
+                               sizeof(info.supported_mask));
 
                 if (FLAGS_SET(info.mask, PIDFD_INFO_SUPPORTED_MASK) &&
                     FLAGS_SET(info.supported_mask, PIDFD_INFO_SUPPORTED_MASK))

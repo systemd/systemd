@@ -15,6 +15,7 @@
 #include "fileio.h"
 #include "io-util.h"
 #include "iovec-util.h"
+#include "journal-def.h"
 #include "journal-send.h"
 #include "memfd-util.h"
 #include "process-util.h"
@@ -209,7 +210,7 @@ _public_ int sd_journal_send(const char *format, ...) {
         return sd_journal_sendv(iov, n_iov);
 }
 
-_public_ int sd_journal_sendv(const struct iovec *iov, int n) {
+int journal_sendv_full(const struct iovec *iov, int n, bool strict) {
         PROTECT_ERRNO;
         int fd, r;
         _cleanup_close_ int buffer_fd = -EBADF;
@@ -284,6 +285,12 @@ _public_ int sd_journal_sendv(const struct iovec *iov, int n) {
                 w[j++] = IOVEC_MAKE_STRING("\n");
         }
 
+        /* A short-lived coredump helper may exit before journald can identify its unit and grant
+         * it the higher size limit. In strict mode count the entire encoded entry, including framing. */
+        size_t size = strict ? iovec_total_size(w, j) : 0;
+        if (size > ENTRY_SIZE_UNPRIV_MAX)
+                return -E2BIG;
+
         fd = journal_fd();
         if (_unlikely_(fd < 0))
                 return fd;
@@ -295,8 +302,9 @@ _public_ int sd_journal_sendv(const struct iovec *iov, int n) {
         if (k >= 0)
                 return 0;
 
-        /* Fail silently if the journal is not available */
-        if (errno == ENOENT)
+        /* The public API succeeds when journald is absent. Callers making a fallback decision
+         * based on whether the complete entry was queued need to distinguish that case. */
+        if (!strict && errno == ENOENT)
                 return 0;
 
         if (!IN_SET(errno, EMSGSIZE, ENOBUFS, EAGAIN))
@@ -308,19 +316,25 @@ _public_ int sd_journal_sendv(const struct iovec *iov, int n) {
         if (buffer_fd < 0)
                 return buffer_fd;
 
-        n = writev(buffer_fd, w, j);
-        if (n < 0)
+        k = writev(buffer_fd, w, j);
+        if (k < 0)
                 return -errno;
+        if (strict && (size_t) k != size)
+                return -EIO;
 
         r = memfd_set_sealed(buffer_fd);
         if (r < 0)
                 return r;
 
         r = send_one_fd_sa(fd, buffer_fd, mh.msg_name, mh.msg_namelen, /* flags= */ 0);
-        if (r == -ENOENT)
+        if (!strict && r == -ENOENT)
                 /* Fail silently if the journal is not available */
                 return 0;
         return r;
+}
+
+_public_ int sd_journal_sendv(const struct iovec *iov, int n) {
+        return journal_sendv_full(iov, n, /* strict= */ false);
 }
 
 static int fill_iovec_perror_and_send(const char *message, int skip, struct iovec iov[]) {
