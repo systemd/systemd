@@ -89,6 +89,15 @@ CHANGES WITH 264 in spe:
           on whether the system is a confidential computing VM. For example,
           CONDITION_COCO=no hides a profile in confidential VMs.
 
+        Changes in systemd-resolved and resolvectl:
+
+        * The io.systemd.Resolve.Monitor Varlink interface of systemd-resolved
+          is now served on the main socket
+          /run/systemd/resolve/io.systemd.Resolve, along with the other
+          interfaces, and systemd-resolved-monitor.socket has been removed.
+          For compatibility, /run/systemd/resolve/io.systemd.Resolve.Monitor
+          is now a symlink to the main socket.
+
         Changes in systemd-sysupdate:
 
         * A new Update() Varlink method allows triggering updates, similar to

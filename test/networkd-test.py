@@ -69,7 +69,6 @@ def setUpModule():
         'systemd-networkd-varlink.socket',
         'systemd-networkd-varlink-metrics.socket',
         'systemd-networkd.service',
-        'systemd-resolved-monitor.socket',
         'systemd-resolved-varlink.socket',
         'systemd-resolved.service',
     ]:
