@@ -1672,6 +1672,48 @@ TEST(strlevenshtein) {
         ASSERT_OK_EQ(strlevenshtein("sunday", "saturday"), 3);
 }
 
+TEST(strlevenshtein_bounded) {
+        static const struct {
+                const char *x, *y;
+        } cases[] = {
+                { NULL, NULL },
+                { "", "" },
+                { "", NULL },
+                { NULL, "" },
+                { "a", "a" },
+                { "a", "b" },
+                { "a", "" },
+                { "", "a" },
+                { "xxx", "xxx" },
+                { "xxx", "yyy" },
+                { "xx", "xxx" },
+                { "x", "xxx" },
+                { "sitting", "kitten" },
+                { "sunday", "saturday" },
+                { "canonical", "canonical" },
+                { "canonical", "canonicalxy" },
+                { "canonical", "canonicalxyz" },
+                { "canonical", "caonica" },
+                { "canonical", "cnaonicla" },
+                { "canonical", "canonixyz" },
+        };
+
+        for (size_t i = 0; i < ELEMENTSOF(cases); i++)
+                for (size_t max_distance = 0; max_distance <= 4; max_distance++) {
+                        ssize_t d = strlevenshtein(cases[i].x, cases[i].y);
+                        ssize_t expected;
+
+                        ASSERT_OK(d);
+                        expected = d <= (ssize_t) max_distance ? d : (ssize_t) max_distance + 1;
+                        ASSERT_EQ(strlevenshtein_bounded(cases[i].x, cases[i].y, max_distance), expected);
+                        ASSERT_EQ(strlevenshtein_bounded_n(
+                                                cases[i].x, strlen_ptr(cases[i].x),
+                                                cases[i].y, strlen_ptr(cases[i].y),
+                                                max_distance),
+                                  expected);
+                }
+}
+
 TEST(strrstr) {
         ASSERT_NULL(strrstr(NULL, NULL));
         ASSERT_NULL(strrstr("foo", NULL));

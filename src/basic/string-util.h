@@ -325,6 +325,10 @@ bool version_is_valid(const char *s, VersionFlags flags) _pure_;
 
 ssize_t strlevenshtein(const char *x, const char *y);
 
+/* Returns the edit distance if it is <= max_distance, or max_distance + 1 otherwise. */
+ssize_t strlevenshtein_bounded(const char *x, const char *y, size_t max_distance);
+ssize_t strlevenshtein_bounded_n(const char *x, size_t xl, const char *y, size_t yl, size_t max_distance);
+
 char* strrstr_internal(const char *haystack, const char *needle) _pure_;
 #define strrstr(haystack, needle) \
         const_generic(haystack, strrstr_internal(haystack, needle))
