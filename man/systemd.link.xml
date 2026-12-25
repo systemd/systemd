@@ -202,9 +202,9 @@
           <para>A whitespace-separated list of shell-style globs matching the device type, as exposed by
           <command>networkctl list</command>. If the list is prefixed with a "!", the test is inverted.
           Some valid values are <literal>ether</literal>, <literal>loopback</literal>, <literal>wlan</literal>, <literal>wwan</literal>.
-          Valid types are named either from the udev <literal>DEVTYPE</literal> attribute, or
-          <literal>ARPHRD_</literal> macros in <filename>linux/if_arp.h</filename>, so this is not comprehensive.
-          </para>
+          The type is the udev <literal>DEVTYPE</literal> if set, otherwise the name of the hardware type
+          from <filename>linux/if_arp.h</filename> in lowercase without the <literal>ARPHRD_</literal> prefix.
+          See also <varname>Kind=</varname> below.</para>
 
           <xi:include href="version-info.xml" xpointer="v211"/>
         </listitem>
@@ -218,9 +218,15 @@
           <command>ip -d link show <replaceable>INTERFACE</replaceable></command>. If the list is
           prefixed with a "!", the test is inverted. Some valid values are <literal>bond</literal>,
           <literal>bridge</literal>, <literal>gre</literal>, <literal>tun</literal>,
-          <literal>veth</literal>. Valid kinds are given by netlink's <literal>IFLA_INFO_KIND</literal>
-          attribute, so this is not comprehensive.
-          </para>
+          <literal>veth</literal>. The kind is given by the <literal>IFLA_INFO_KIND</literal> netlink
+          attribute. See
+          <citerefentry><refentrytitle>systemd.netdev</refentrytitle><manvolnum>5</manvolnum></citerefentry>
+          for the kinds of virtual devices that <command>systemd-networkd</command> can create.</para>
+
+          <para>For example, <command>networkctl status</command> shows <literal>Type: ether</literal>
+          and <literal>Kind: dummy</literal> for a dummy interface. Use <varname>Kind=dummy</varname> to
+          match only dummy interfaces. <varname>Type=ether</varname> also matches other Ethernet devices,
+          including physical Ethernet interfaces.</para>
 
           <xi:include href="version-info.xml" xpointer="v251"/>
         </listitem>
