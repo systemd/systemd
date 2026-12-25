@@ -2755,7 +2755,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
     - 1.x is stable and has a hard dependency on gnutls
     - 2.x is in development and has openssl support
     - Worth testing against 2.x in our CI?
-  - port fsprg over to openssl
 
 - **unit files:**
   - allow port=0 in .socket units
