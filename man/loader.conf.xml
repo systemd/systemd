@@ -486,6 +486,25 @@ sbvarsign --attr "${attr}" --key KEK.key --cert KEK.pem --output db.auth db db.e
 
         <xi:include href="version-info.xml" xpointer="v259"/></listitem>
       </varlistentry>
+
+      <varlistentry>
+        <term>menu-foreground</term>
+        <term>menu-background</term>
+
+        <listitem><para>Set the foreground and background colors used to draw the boot menu,
+        as one of the EFI console colors: <literal>black</literal>, <literal>blue</literal>,
+        <literal>green</literal>, <literal>cyan</literal>, <literal>red</literal>,
+        <literal>magenta</literal>, <literal>brown</literal>, <literal>lightgray</literal>,
+        <literal>darkgray</literal>, <literal>lightblue</literal>, <literal>lightgreen</literal>,
+        <literal>lightcyan</literal>, <literal>lightred</literal>, <literal>lightmagenta</literal>,
+        <literal>yellow</literal>, <literal>white</literal>. The selected entry is drawn with the
+        foreground and background swapped.</para>
+
+        <para>If unspecified, the colors compiled into the boot loader are used, see the
+        <literal>efi-color-normal</literal> meson option.</para>
+
+        <xi:include href="version-info.xml" xpointer="v263"/></listitem>
+      </varlistentry>
     </variablelist>
   </refsect1>
 
