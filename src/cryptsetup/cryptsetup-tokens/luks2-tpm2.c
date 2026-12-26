@@ -6,8 +6,10 @@
 #include "ask-password-api.h"
 #include "crypto-util.h"
 #include "env-util.h"
+#include "format-util.h"
 #include "hexdecoct.h"
 #include "libfido2-util.h"
+#include "limits-util.h"
 #include "log.h"
 #include "luks2-tpm2.h"
 #include "parse-util.h"
@@ -134,6 +136,20 @@ int acquire_luks2_key(
 
         assert(iovec_is_valid(salt));
         assert(ret_decrypted_key);
+
+        if (argon2id) {
+                assert(argon2id_params);
+
+                /* Check before looking up hardware or asking for a PIN, so we skip this token early and let
+                 * libcryptsetup move on to other tokens or fall back to passphrase unlocking. */
+                uint64_t mem = physical_memory();
+                if (argon2id_params->memcost_bytes > mem)
+                        return log_warning_errno(
+                                        SYNTHETIC_ERRNO(EPERM),
+                                        "Argon2id memory cost (%s) exceeds physical memory (%s), skipping TPM2 token.",
+                                        FORMAT_BYTES(argon2id_params->memcost_bytes),
+                                        FORMAT_BYTES(mem));
+        }
 
         if (!device) {
                 r = tpm2_find_device_auto(&auto_device);

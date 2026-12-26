@@ -7,6 +7,7 @@
 #include "hexdecoct.h"
 #include "iovec-util.h"
 #include "libfido2-util.h"
+#include "limits-util.h"
 #include "memory-util.h"
 #include "ordered-set.h"
 #include "random-util.h"
@@ -1434,6 +1435,172 @@ TEST(make_parse_luks2_json_fido2) {
         ASSERT_FALSE(iovec_is_set(&parsed_tag));
         ASSERT_NULL(parsed_rp);
         ASSERT_NULL(parsed_alg);
+}
+
+TEST(make_parse_luks2_json_argon2id) {
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
+        Argon2IdParameters parsed_ap = {};
+        TPM2Flags parsed_flags = 0;
+
+        DEFINE_HEX_PTR(blob_data, "00112233445566778899aabbccddeeff");
+        DEFINE_HEX_PTR(policy_hash_data, "17b7703d9d00776310ba032e88c1a8c2a9c630ebdd799db622f6631530789175");
+        DEFINE_HEX_PTR(salt_data, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+        struct iovec blob = IOVEC_MAKE(blob_data, blob_data_len);
+        struct iovec policy_hash = IOVEC_MAKE(policy_hash_data, policy_hash_data_len);
+        struct iovec salt = IOVEC_MAKE(salt_data, salt_data_len);
+
+        uint64_t mem = physical_memory();
+        ASSERT_LT(mem, UINT64_MAX);
+
+        Argon2IdParameters ap = {
+                .memcost_bytes = mem <= UINT64_MAX / 2 ? mem * 2 : UINT64_MAX,
+                .iterations = 4,
+                .lanes = 2,
+        };
+
+        /* Parsing must succeed even when memcost exceeds this host's RAM (e.g., for cryptsetup luksDump). */
+        ASSERT_OK(tpm2_make_luks2_json(
+                                  /* keyslot= */ 3,
+                                  /* hash_pcr_mask= */ UINT32_C(1) << 7,
+                                  /* pcr_bank= */ TPM2_ALG_SHA256,
+                                  /* pubkey= */ NULL,
+                                  /* pubkey_policy_ref= */ NULL,
+                                  /* pubkey_pcr_mask= */ 0,
+                                  /* primary_alg= */ TPM2_ALG_ECC,
+                                  &blob, /* n_blobs= */ 1,
+                                  &policy_hash, /* n_policy_hash= */ 1,
+                                  &salt,
+                                  /* srk= */ NULL,
+                                  /* pcrlock_nv= */ NULL,
+                                  TPM2_FLAGS_USE_PIN|TPM2_FLAGS_USE_ARGON2ID,
+                                  &ap,
+                                  /* fido2_cid= */ NULL,
+                                  /* fido2_public_key= */ NULL,
+                                  /* fido2_public_key_algorithm= */ NULL,
+                                  /* fido2_public_key_tag= */ NULL,
+                                  /* fido2_flags= */ 0,
+                                  &v));
+
+        ASSERT_OK(tpm2_parse_luks2_json(
+                                  v,
+                                  /* ret_keyslot= */ NULL,
+                                  /* ret_hash_pcr_mask= */ NULL,
+                                  /* ret_pcr_bank= */ NULL,
+                                  /* ret_pubkey= */ NULL,
+                                  /* ret_pubkey_policy_ref= */ NULL,
+                                  /* ret_pubkey_pcr_mask= */ NULL,
+                                  /* ret_primary_alg= */ NULL,
+                                  /* ret_blobs= */ NULL,
+                                  /* ret_n_blobs= */ NULL,
+                                  /* ret_policy_hash= */ NULL,
+                                  /* ret_n_policy_hash= */ NULL,
+                                  /* ret_salt= */ NULL,
+                                  /* ret_srk= */ NULL,
+                                  /* ret_pcrlock_nv= */ NULL,
+                                  &parsed_flags,
+                                  &parsed_ap,
+                                  /* ret_fido2_cid= */ NULL,
+                                  /* ret_fido2_rp_id= */ NULL,
+                                  /* ret_fido2_public_key= */ NULL,
+                                  /* ret_fido2_public_key_algorithm= */ NULL,
+                                  /* ret_fido2_public_key_tag= */ NULL,
+                                  /* ret_fido2_flags= */ NULL));
+
+        ASSERT_TRUE(FLAGS_SET(parsed_flags, TPM2_FLAGS_USE_PIN|TPM2_FLAGS_USE_ARGON2ID));
+        ASSERT_EQ(parsed_ap.memcost_bytes, ap.memcost_bytes);
+        ASSERT_EQ(parsed_ap.iterations, ap.iterations);
+        ASSERT_EQ(parsed_ap.lanes, ap.lanes);
+
+        /* Also verify callers that don't query argon2id_params (such as cryptsetup_token_dump()). */
+        parsed_flags = 0;
+        ASSERT_OK(tpm2_parse_luks2_json(
+                                  v,
+                                  /* ret_keyslot= */ NULL,
+                                  /* ret_hash_pcr_mask= */ NULL,
+                                  /* ret_pcr_bank= */ NULL,
+                                  /* ret_pubkey= */ NULL,
+                                  /* ret_pubkey_policy_ref= */ NULL,
+                                  /* ret_pubkey_pcr_mask= */ NULL,
+                                  /* ret_primary_alg= */ NULL,
+                                  /* ret_blobs= */ NULL,
+                                  /* ret_n_blobs= */ NULL,
+                                  /* ret_policy_hash= */ NULL,
+                                  /* ret_n_policy_hash= */ NULL,
+                                  /* ret_salt= */ NULL,
+                                  /* ret_srk= */ NULL,
+                                  /* ret_pcrlock_nv= */ NULL,
+                                  &parsed_flags,
+                                  /* ret_argon2id_params= */ NULL,
+                                  /* ret_fido2_cid= */ NULL,
+                                  /* ret_fido2_rp_id= */ NULL,
+                                  /* ret_fido2_public_key= */ NULL,
+                                  /* ret_fido2_public_key_algorithm= */ NULL,
+                                  /* ret_fido2_public_key_tag= */ NULL,
+                                  /* ret_fido2_flags= */ NULL));
+        ASSERT_TRUE(FLAGS_SET(parsed_flags, TPM2_FLAGS_USE_ARGON2ID));
+
+        /* Derivation must refuse parameters that exceed physical memory instead of attempting to allocate. */
+        _cleanup_(iovec_done_erase) struct iovec key1 = {};
+        _cleanup_(erase_and_freep) char *b64_pin = NULL;
+        ASSERT_ERROR(tpm2_argon2id_derive_split("1234", &salt, &parsed_ap, &key1, &b64_pin), ENOMEM);
+        ASSERT_FALSE(iovec_is_set(&key1));
+        ASSERT_NULL(b64_pin);
+
+        /* Argon2id without salt must still be rejected. */
+        _cleanup_(sd_json_variant_unrefp) sd_json_variant *no_salt = sd_json_variant_ref(v);
+        ASSERT_OK(sd_json_variant_filter(&no_salt, STRV_MAKE("tpm2_salt")));
+        ASSERT_ERROR(tpm2_parse_luks2_json(
+                                  no_salt,
+                                  /* ret_keyslot= */ NULL,
+                                  /* ret_hash_pcr_mask= */ NULL,
+                                  /* ret_pcr_bank= */ NULL,
+                                  /* ret_pubkey= */ NULL,
+                                  /* ret_pubkey_policy_ref= */ NULL,
+                                  /* ret_pubkey_pcr_mask= */ NULL,
+                                  /* ret_primary_alg= */ NULL,
+                                  /* ret_blobs= */ NULL,
+                                  /* ret_n_blobs= */ NULL,
+                                  /* ret_policy_hash= */ NULL,
+                                  /* ret_n_policy_hash= */ NULL,
+                                  /* ret_salt= */ NULL,
+                                  /* ret_srk= */ NULL,
+                                  /* ret_pcrlock_nv= */ NULL,
+                                  /* ret_flags= */ NULL,
+                                  /* ret_argon2id_params= */ NULL,
+                                  /* ret_fido2_cid= */ NULL,
+                                  /* ret_fido2_rp_id= */ NULL,
+                                  /* ret_fido2_public_key= */ NULL,
+                                  /* ret_fido2_public_key_algorithm= */ NULL,
+                                  /* ret_fido2_public_key_tag= */ NULL,
+                                  /* ret_fido2_flags= */ NULL), EINVAL);
+
+        /* Incomplete Argon2id parameters must still be rejected. */
+        ASSERT_OK(sd_json_variant_filter(&v, STRV_MAKE("tpm2_argon2id_lanes")));
+        ASSERT_ERROR(tpm2_parse_luks2_json(
+                                  v,
+                                  /* ret_keyslot= */ NULL,
+                                  /* ret_hash_pcr_mask= */ NULL,
+                                  /* ret_pcr_bank= */ NULL,
+                                  /* ret_pubkey= */ NULL,
+                                  /* ret_pubkey_policy_ref= */ NULL,
+                                  /* ret_pubkey_pcr_mask= */ NULL,
+                                  /* ret_primary_alg= */ NULL,
+                                  /* ret_blobs= */ NULL,
+                                  /* ret_n_blobs= */ NULL,
+                                  /* ret_policy_hash= */ NULL,
+                                  /* ret_n_policy_hash= */ NULL,
+                                  /* ret_salt= */ NULL,
+                                  /* ret_srk= */ NULL,
+                                  /* ret_pcrlock_nv= */ NULL,
+                                  /* ret_flags= */ NULL,
+                                  /* ret_argon2id_params= */ NULL,
+                                  /* ret_fido2_cid= */ NULL,
+                                  /* ret_fido2_rp_id= */ NULL,
+                                  /* ret_fido2_public_key= */ NULL,
+                                  /* ret_fido2_public_key_algorithm= */ NULL,
+                                  /* ret_fido2_public_key_tag= */ NULL,
+                                  /* ret_fido2_flags= */ NULL), EUCLEAN);
 }
 
 TEST(calculate_policy_nv_written) {
