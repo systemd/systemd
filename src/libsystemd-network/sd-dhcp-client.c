@@ -93,22 +93,21 @@ int sd_dhcp_client_set_request_broadcast(sd_dhcp_client *client, int broadcast) 
         return 0;
 }
 
+bool dhcp_option_can_request(uint8_t option) {
+        return !IN_SET(option,
+                       SD_DHCP_OPTION_PAD,
+                       SD_DHCP_OPTION_OVERLOAD,
+                       SD_DHCP_OPTION_MESSAGE_TYPE,
+                       SD_DHCP_OPTION_PARAMETER_REQUEST_LIST,
+                       SD_DHCP_OPTION_END);
+}
+
 int sd_dhcp_client_set_request_option(sd_dhcp_client *client, uint8_t option) {
         assert_return(client, -EINVAL);
         assert_return(!sd_dhcp_client_is_running(client), -EBUSY);
 
-        switch (option) {
-
-        case SD_DHCP_OPTION_PAD:
-        case SD_DHCP_OPTION_OVERLOAD:
-        case SD_DHCP_OPTION_MESSAGE_TYPE:
-        case SD_DHCP_OPTION_PARAMETER_REQUEST_LIST:
-        case SD_DHCP_OPTION_END:
+        if (!dhcp_option_can_request(option))
                 return -EINVAL;
-
-        default:
-                ;
-        }
 
         return set_ensure_put(&client->req_opts, /* hash_ops= */ NULL, UINT8_TO_PTR(option));
 }

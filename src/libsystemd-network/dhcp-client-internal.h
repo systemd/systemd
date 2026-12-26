@@ -69,6 +69,8 @@ struct sd_dhcp_client {
         bool send_release;
 };
 
+bool dhcp_option_can_request(uint8_t option);
+
 int dhcp_client_set_state_callback(
                 sd_dhcp_client *client,
                 sd_dhcp_client_callback_t cb,
