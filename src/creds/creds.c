@@ -1434,11 +1434,35 @@ static int vl_method_encrypt(sd_varlink *link, sd_json_variant *parameters, sd_v
         if (r < 0)
                 return r;
 
+        bool explicit_system_key = !sd_id128_is_null(p.with_key) &&
+                !sd_id128_equal(p.with_key, CRED_AES256_GCM_BY_NULL) &&
+                !CRED_KEY_IS_SCOPED(p.with_key);
+
+        /* Map an explicitly requested key to its scoped variant for user scope, like parse_argv()
+         * does for --uid=, and refuse keys that have no scoped variant. */
+        if (p.scope == CREDENTIAL_USER && !sd_id128_is_null(p.with_key)) {
+                if (sd_id128_equal(p.with_key, _CRED_AUTO))
+                        p.with_key = _CRED_AUTO_SCOPED;
+                else if (sd_id128_in_set(p.with_key, CRED_AES256_GCM_BY_HOST, CRED_AES256_GCM_BY_HOST_SCOPED))
+                        p.with_key = CRED_AES256_GCM_BY_HOST_SCOPED;
+                else if (sd_id128_in_set(p.with_key, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED))
+                        p.with_key = CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED;
+                else if (sd_id128_in_set(p.with_key, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED))
+                        p.with_key = CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED;
+                else if (sd_id128_in_set(p.with_key, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_PINNED_SRK, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED_PINNED_SRK))
+                        p.with_key = CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_SCOPED_PINNED_SRK;
+                else if (sd_id128_in_set(p.with_key, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_PINNED_SRK, CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED_PINNED_SRK))
+                        p.with_key = CRED_AES256_GCM_BY_HOST_AND_TPM2_HMAC_WITH_PK_SCOPED_PINNED_SRK;
+                else if (!sd_id128_equal(p.with_key, CRED_AES256_GCM_BY_NULL))
+                        return sd_varlink_error_invalid_parameter_name(link, "withKey");
+        }
+
         /* Relax security requirements if peer wants to encrypt credentials for themselves, but only
          * with a user-scoped (or null) key: an explicitly requested system key (host/TPM2) must go
          * through polkit even when the credential is scoped to the peer's own UID. */
-        bool own_scope = p.scope == CREDENTIAL_USER && p.uid == peer_uid &&
-                (sd_id128_is_null(p.with_key) || sd_id128_equal(p.with_key, CRED_AES256_GCM_BY_NULL));
+        bool own_scope = !explicit_system_key && p.scope == CREDENTIAL_USER && p.uid == peer_uid &&
+                (sd_id128_is_null(p.with_key) || CRED_KEY_IS_SCOPED(p.with_key) ||
+                 sd_id128_equal(p.with_key, CRED_AES256_GCM_BY_NULL));
 
         if (!own_scope || !timestamp_fresh) {
                 /* Insist on PK if client wants to encrypt for another user or the system, or if the timestamp was explicitly overridden. */
