@@ -1712,6 +1712,13 @@ TEST(strlevenshtein_bounded) {
                                                 max_distance),
                                   expected);
                 }
+
+        ASSERT_OK_EQ(strlevenshtein_bounded_n("abc", 1, "abc", 3, 4), 2);
+        ASSERT_OK_EQ(strlevenshtein_bounded_n("abc", 3, "abc", 1, 4), 2);
+
+        char x[] = { 'a', 'b', 'c' }, y[] = { 'a', 'b', 'd' };
+        ASSERT_OK_EQ(strlevenshtein_bounded_n(x, sizeof(x), y, sizeof(y), 4), 1);
+        ASSERT_OK_EQ(strlevenshtein_bounded_n(x, sizeof(x), x, sizeof(x), 4), 0);
 }
 
 TEST(strrstr) {

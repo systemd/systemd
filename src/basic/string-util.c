@@ -1601,26 +1601,18 @@ bool version_is_valid(const char *s, VersionFlags flags) {
         return in_charset(s, charset);
 }
 
-ssize_t strlevenshtein(const char *x, const char *y) {
+static ssize_t strlevenshtein_full_n(const char *x, size_t xl, const char *y, size_t yl) {
         _cleanup_free_ size_t *t0 = NULL, *t1 = NULL, *t2 = NULL;
-        size_t xl, yl;
 
         /* This is inspired from the Linux kernel's Levenshtein implementation */
 
-        if (streq_ptr(x, y))
+        if (xl == yl && (xl == 0 || memcmp(x, y, xl) == 0))
                 return 0;
-
-        xl = strlen_ptr(x);
-        if (xl > SSIZE_MAX)
+        if (xl > SSIZE_MAX || yl > SSIZE_MAX)
                 return -E2BIG;
-
-        yl = strlen_ptr(y);
-        if (yl > SSIZE_MAX)
-                return -E2BIG;
-
-        if (isempty(x))
+        if (xl == 0)
                 return yl;
-        if (isempty(y))
+        if (yl == 0)
                 return xl;
 
         /* The distance is symmetric, hence let's size the buffers based on the shorter string. */
@@ -1671,6 +1663,10 @@ ssize_t strlevenshtein(const char *x, const char *y) {
         return t1[yl];
 }
 
+ssize_t strlevenshtein(const char *x, const char *y) {
+        return strlevenshtein_full_n(x, strlen_ptr(x), y, strlen_ptr(y));
+}
+
 static size_t strlevenshtein_bounded_get(
                 const size_t *row,
                 size_t row_index,
@@ -1698,7 +1694,7 @@ ssize_t strlevenshtein_bounded_n(
          * string alignment distance within a band around the diagonal, so the cost stays linear in the
          * input length instead of quadratic for long strings. */
 
-        if (streq_ptr(x, y))
+        if (xl == yl && (xl == 0 || memcmp(x, y, xl) == 0))
                 return 0;
         if (xl > SSIZE_MAX || yl > SSIZE_MAX)
                 return -E2BIG;
@@ -1709,7 +1705,7 @@ ssize_t strlevenshtein_bounded_n(
         m = yl;
 
         if (max_distance >= MAX(n, m))
-                return strlevenshtein(x, y);
+                return strlevenshtein_full_n(x, xl, y, yl);
 
         inf = max_distance + 1;
         if (ABS_DIFF(n, m) > max_distance)
