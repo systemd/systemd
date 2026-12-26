@@ -494,3 +494,7 @@ libshared = shared_library(
                         userspace],
         install : true,
         install_dir : pkglibdir)
+
+# Fuzz targets for src/shared code (linked via fuzz_template → libshared)
+simple_fuzzers += files('fuzz-unit-install.c')
+
