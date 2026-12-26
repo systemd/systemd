@@ -265,6 +265,11 @@
           <literal>Supported netdev kinds</literal> section for the
           valid keys.</para>
 
+          <para>To match an existing interface by the kind reported by the kernel, see
+          <varname>Kind=</varname> in the [Match] section of
+          <citerefentry><refentrytitle>systemd.network</refentrytitle><manvolnum>5</manvolnum></citerefentry>.
+          The reported kind may differ from the value specified here.</para>
+
           <xi:include href="version-info.xml" xpointer="v211"/>
         </listitem>
       </varlistentry>
