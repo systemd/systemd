@@ -176,9 +176,7 @@ static void vl_on_disconnect(sd_varlink_server *s, sd_varlink *link, void *userd
         }
 
         Manager *m = ASSERT_PTR(sd_varlink_server_get_userdata(s));
-        DnsServiceBrowser *sb = hashmap_get(m->dns_service_browsers, link);
-        if (sb)
-                dns_service_browser_detach(sb);
+        dns_unsubscribe_browse_service(m, link);
 }
 
 static void vl_on_notification_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata) {
@@ -1255,9 +1253,11 @@ static int vl_method_browse_services(sd_varlink* link, sd_json_variant* paramete
         if (validate_and_mangle_query_flags(m, &p.flags, /* name= */ NULL, /* ok= */ 0))
                 return sd_varlink_error_invalid_parameter_name(link, "flags");
 
+        /* dns_subscribe_browse_service() sends the InvalidParameter replies itself, and sd-varlink
+         * replies with any other error. */
         r = dns_subscribe_browse_service(m, link, p.domain, p.type, p.ifindex, p.flags);
         if (r < 0)
-                return sd_varlink_error_errno(link, r);
+                return r;
 
         return 1;
 }

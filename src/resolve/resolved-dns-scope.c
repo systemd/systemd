@@ -166,10 +166,13 @@ DnsScope* dns_scope_free(DnsScope *s) {
         dns_cache_flush(&s->cache);
         dns_zone_flush(&s->zone);
 
-        /* Clear records of mDNS service browse subscriber, since cache bas been flushed */
-        dns_browse_services_purge(s->manager, s->family);
-
         LIST_REMOVE(scopes, s->manager->dns_scopes, s);
+
+        /* After the unlink above, so that the reconciliation does not walk this half-freed scope.
+         * Only mDNS caches feed the browse subscriptions. */
+        if (s->protocol == DNS_PROTOCOL_MDNS)
+                dns_browse_services_purge(s->manager, s->family, dns_scope_ifindex(s));
+
         return mfree(s);
 }
 
