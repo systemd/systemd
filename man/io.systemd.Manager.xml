@@ -1,0 +1,333 @@
+<?xml version='1.0'?>
+<!DOCTYPE refentry PUBLIC "-//OASIS//DTD DocBook XML V4.5//EN"
+  "http://www.oasis-open.org/docbook/xml/4.5/docbookx.dtd" >
+<!-- SPDX-License-Identifier: LGPL-2.1-or-later -->
+
+<refentry id="io.systemd.Manager"
+    xmlns:xi="http://www.w3.org/2001/XInclude">
+  <refentryinfo>
+    <title>io.systemd.Manager</title>
+    <productname>systemd</productname>
+  </refentryinfo>
+
+  <refmeta>
+    <refentrytitle>io.systemd.Manager</refentrytitle>
+    <manvolnum>5</manvolnum>
+  </refmeta>
+
+  <refnamediv>
+    <refname>io.systemd.Manager</refname>
+    <refpurpose>Inspect and control the service manager</refpurpose>
+  </refnamediv>
+
+  <refsect1>
+    <title>Description</title>
+
+    <para><interfacename>io.systemd.Manager</interfacename> is part of the systemd Varlink API. This is
+    underdocumented, a contribution is welcome to expand this description.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Interface Definition</title>
+
+    <para>The following interface definition is exposed:</para>
+
+    <programlisting varlink-interface="io.systemd.Manager">
+<emphasis role="varlink-keyword">interface</emphasis> io.systemd.Manager
+
+<emphasis role="varlink-keyword">type</emphasis> LogTarget(
+	console,
+	kmsg,
+	journal,
+	syslog,
+	console_prefixed,
+	journal_or_kmsg,
+	syslog_or_kmsg,
+	auto,
+	null
+)
+
+<emphasis role="varlink-keyword">type</emphasis> OOMPolicy(
+	continue,
+	stop,
+	kill
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ExecOutputType(
+	inherit,
+	null,
+	tty,
+	kmsg,
+	kmsg_console,
+	journal,
+	journal_console,
+	socket,
+	fd,
+	file,
+	append,
+	truncate,
+	broker,
+	broker_log
+)
+
+<emphasis role="varlink-keyword">type</emphasis> CGroupPressureWatch(
+	no,
+	yes,
+	auto,
+	skip
+)
+
+<emphasis role="varlink-keyword">type</emphasis> EmergencyAction(
+	none,
+	exit,
+	exit_force,
+	reboot,
+	reboot_force,
+	reboot_immediate,
+	poweroff,
+	poweroff_force,
+	poweroff_immediate,
+	soft_reboot,
+	soft_reboot_force,
+	kexec,
+	kexec_force,
+	halt,
+	halt_force,
+	halt_immediate
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ManagerContext(
+	ShowStatus: bool,
+	LogLevel: LogLevelStruct,
+	LogTarget: LogTarget,
+	Environment: ?[]string,
+	DefaultStandardOutput: ExecOutputType,
+	DefaultStandardError: ExecOutputType,
+	ServiceWatchdogs: bool,
+	DefaultTimerAccuracyUSec: int,
+	DefaultTimeoutStartUSec: int,
+	DefaultTimeoutStopUSec: int,
+	DefaultTimeoutAbortUSec: int,
+	DefaultDeviceTimeoutUSec: int,
+	DefaultRestartUSec: int,
+	DefaultStartLimit: ?RateLimit,
+	DefaultIOAccounting: bool,
+	DefaultIPAccounting: bool,
+	DefaultMemoryAccounting: bool,
+	DefaultTasksAccounting: bool,
+	DefaultLimits: ResourceLimitTable,
+	DefaultTasksMax: int,
+	DefaultMemoryPressureThresholdUSec: int,
+	DefaultMemoryPressureWatch: CGroupPressureWatch,
+	DefaultCPUPressureThresholdUSec: int,
+	DefaultCPUPressureWatch: CGroupPressureWatch,
+	DefaultIOPressureThresholdUSec: int,
+	DefaultIOPressureWatch: CGroupPressureWatch,
+	RuntimeWatchdogUSec: ?int,
+	RebootWatchdogUSec: ?int,
+	KExecWatchdogUSec: ?int,
+	RuntimeWatchdogPreUSec: ?int,
+	RuntimeWatchdogPreGovernor: ?string,
+	WatchdogDevice: ?string,
+	TimerSlackNSec: int,
+	DefaultOOMPolicy: OOMPolicy,
+	DefaultOOMScoreAdjust: int,
+	DefaultRestrictSUIDSGID: bool,
+	CtrlAltDelBurstAction: EmergencyAction,
+	ConfirmSpawn: ?string,
+	ControlGroup: ?string,
+	DefaultMemoryZSwapWriteback: bool
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ManagerRuntime(
+	Version: string,
+	Architecture: string,
+	Features: string,
+	Taints: ?[]string,
+	UnitPath: []string,
+	Virtualization: string,
+	ConfidentialVirtualization: string,
+	FirmwareTimestamp: ?Timestamp,
+	LoaderTimestamp: ?Timestamp,
+	KernelTimestamp: ?Timestamp,
+	InitRDTimestamp: ?Timestamp,
+	UserspaceTimestamp: ?Timestamp,
+	FinishTimestamp: ?Timestamp,
+	ShutdownStartTimestamp: ?Timestamp,
+	ShutdownFinishTimestamp: ?Timestamp,
+	PreviousShutdownStartTimestamp: ?Timestamp,
+	PreviousShutdownFinishTimestamp: ?Timestamp,
+	PreviousShutdownLateStartTimestamp: ?Timestamp,
+	PreviousShutdownLateFinishTimestamp: ?Timestamp,
+	SecurityStartTimestamp: ?Timestamp,
+	SecurityFinishTimestamp: ?Timestamp,
+	GeneratorsStartTimestamp: ?Timestamp,
+	GeneratorsFinishTimestamp: ?Timestamp,
+	UnitsLoadStartTimestamp: ?Timestamp,
+	UnitsLoadFinishTimestamp: ?Timestamp,
+	UnitsLoadTimestamp: ?Timestamp,
+	InitRDSecurityStartTimestamp: ?Timestamp,
+	InitRDSecurityFinishTimestamp: ?Timestamp,
+	InitRDGeneratorsStartTimestamp: ?Timestamp,
+	InitRDGeneratorsFinishTimestamp: ?Timestamp,
+	InitRDUnitsLoadStartTimestamp: ?Timestamp,
+	InitRDUnitsLoadFinishTimestamp: ?Timestamp,
+	NNames: int,
+	NFailedUnits: int,
+	NJobs: int,
+	NInstalledJobs: int,
+	NFailedJobs: int,
+	TransactionsWithOrderingCycle: ?[]int,
+	Progress: float,
+	WatchdogLastPingTimestamp: ?Timestamp,
+	SystemState: string,
+	ExitCode: int,
+	SoftRebootsCount: int,
+	KExecCount: int,
+	ReloadCount: int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> Timestamp(
+	realtime: ?int,
+	monotonic: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceLimit(
+	soft: ?int,
+	hard: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> ResourceLimitTable(
+	CPU: ?ResourceLimit,
+	FSIZE: ?ResourceLimit,
+	DATA: ?ResourceLimit,
+	STACK: ?ResourceLimit,
+	CORE: ?ResourceLimit,
+	RSS: ?ResourceLimit,
+	NOFILE: ?ResourceLimit,
+	AS: ?ResourceLimit,
+	NPROC: ?ResourceLimit,
+	MEMLOCK: ?ResourceLimit,
+	LOCKS: ?ResourceLimit,
+	SIGPENDING: ?ResourceLimit,
+	MSGQUEUE: ?ResourceLimit,
+	NICE: ?ResourceLimit,
+	RTPRIO: ?ResourceLimit,
+	RTTIME: ?ResourceLimit
+)
+
+<emphasis role="varlink-keyword">type</emphasis> RateLimit(
+	intervalUSec: ?int,
+	burst: ?int
+)
+
+<emphasis role="varlink-keyword">type</emphasis> LogLevelStruct(
+	console: string,
+	kmsg: string,
+	syslog: string,
+	journal: string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Describe() -&gt; (
+	context: ManagerContext,
+	runtime: ManagerRuntime
+)
+
+<emphasis role="varlink-keyword">method</emphasis> Reexecute() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Reload() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> EnqueueMarkedJobs() -&gt; (
+	unitID: ?string,
+	jobID: ?int,
+	error: ?string,
+	errorMessage: ?string
+)
+
+<emphasis role="varlink-keyword">method</emphasis> PowerOff() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Reboot() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> Halt() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> KExec() -&gt; ()
+
+<emphasis role="varlink-keyword">method</emphasis> SoftReboot(
+	root: ?string
+) -&gt; ()
+
+<emphasis role="varlink-keyword">error</emphasis> RateLimitReached()
+</programlisting>
+
+    <!--Autogenerated cross-references for systemd.directives, do not edit-->
+
+    <variablelist class="varlink-interface" generated="True" extra-ref="io.systemd.Manager"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LogTarget"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="OOMPolicy"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ExecOutputType"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="CGroupPressureWatch"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="EmergencyAction"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ManagerContext"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ManagerRuntime"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="Timestamp"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceLimit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="ResourceLimitTable"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="RateLimit"/>
+
+    <variablelist class="varlink-type" generated="True" extra-ref="LogLevelStruct"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Describe()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Reexecute()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Reload()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="EnqueueMarkedJobs()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="PowerOff()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Reboot()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="Halt()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="KExec()"/>
+
+    <variablelist class="varlink-method" generated="True" extra-ref="SoftReboot()"/>
+
+    <variablelist class="varlink-error" generated="True" extra-ref="RateLimitReached"/>
+
+    <itemizedlist generated="True"><title>Symbols and fields</title><listitem><para><literal>ShowStatus</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#LogColor=</para></listitem><listitem><para><literal>LogLevel</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#LogColor=</para></listitem><listitem><para><literal>LogTarget</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#LogColor=</para></listitem><listitem><para><literal>Environment</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#ManagerEnvironment=</para></listitem><listitem><para><literal>DefaultStandardOutput</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultStandardOutput=</para></listitem><listitem><para><literal>DefaultStandardError</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultStandardError=</para></listitem><listitem><para><literal>ServiceWatchdogs</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#ServiceWatchdogs=</para></listitem><listitem><para><literal>DefaultTimerAccuracyUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTimerAccuracySec=</para></listitem><listitem><para><literal>DefaultTimeoutStartUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTimeoutStartSec=</para></listitem><listitem><para><literal>DefaultTimeoutStopUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTimeoutStopSec=</para></listitem><listitem><para><literal>DefaultTimeoutAbortUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTimeoutAbortSec=</para></listitem><listitem><para><literal>DefaultDeviceTimeoutUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultDeviceTimeoutSec=</para></listitem><listitem><para><literal>DefaultRestartUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultRestartSec=</para></listitem><listitem><para><literal>DefaultStartLimit</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultStartLimit=</para></listitem><listitem><para><literal>DefaultIOAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultIOAccounting=</para></listitem><listitem><para><literal>DefaultIPAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultIPAccounting=</para></listitem><listitem><para><literal>DefaultMemoryAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultMemoryAccounting=</para></listitem><listitem><para><literal>DefaultTasksAccounting</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTasksAccounting=</para></listitem><listitem><para><literal>DefaultLimits</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultLimitCPU=</para></listitem><listitem><para><literal>DefaultTasksMax</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultTasksMax=</para></listitem><listitem><para><literal>DefaultMemoryPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultMemoryPressureThresholdUSec=</para></listitem><listitem><para><literal>DefaultMemoryPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultMemoryPressureWatch=</para></listitem><listitem><para><literal>DefaultCPUPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultCPUPressureThresholdUSec=</para></listitem><listitem><para><literal>DefaultCPUPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultCPUPressureWatch=</para></listitem><listitem><para><literal>DefaultIOPressureThresholdUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultIOPressureThresholdUSec=</para></listitem><listitem><para><literal>DefaultIOPressureWatch</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultIOPressureWatch=</para></listitem><listitem><para><literal>RuntimeWatchdogUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#RuntimeWatchdogSec=</para></listitem><listitem><para><literal>RebootWatchdogUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#RebootWatchdogSec=</para></listitem><listitem><para><literal>KExecWatchdogUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#KExecWatchdogSec=</para></listitem><listitem><para><literal>RuntimeWatchdogPreUSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#RuntimeWatchdogPreSec=</para></listitem><listitem><para><literal>RuntimeWatchdogPreGovernor</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#RuntimeWatchdogPreGovernor=</para></listitem><listitem><para><literal>WatchdogDevice</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#WatchdogDevice=</para></listitem><listitem><para><literal>TimerSlackNSec</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#TimerSlackNSec=</para></listitem><listitem><para><literal>DefaultOOMPolicy</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultOOMPolicy=</para></listitem><listitem><para><literal>DefaultOOMScoreAdjust</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultOOMScoreAdjust=</para></listitem><listitem><para><literal>DefaultRestrictSUIDSGID</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultRestrictSUIDSGID=</para></listitem><listitem><para><literal>CtrlAltDelBurstAction</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#CtrlAltDelBurstAction=</para></listitem><listitem><para><literal>ConfirmSpawn</literal>: The console on which systemd asks for confirmation when spawning processes</para></listitem><listitem><para><literal>ControlGroup</literal>: Root of the control group hierarchy that the manager is running in</para></listitem><listitem><para><literal>DefaultMemoryZSwapWriteback</literal>: https://www.freedesktop.org/software/systemd/man/263/systemd-system.conf.html#DefaultMemoryZSwapWriteback=</para></listitem><listitem><para><literal>Version</literal>: The version string of the running systemd instance</para></listitem><listitem><para><literal>Architecture</literal>: A short ID string describing the architecture the systemd instance is running on</para></listitem><listitem><para><literal>Features</literal>: The features that have been enabled and disabled for this build</para></listitem><listitem><para><literal>Taints</literal>: An array of strings describing the taints applied to the running system</para></listitem><listitem><para><literal>UnitPath</literal>: The unit search path</para></listitem><listitem><para><literal>Virtualization</literal>: A short ID string describing the virtualization technology the system runs in</para></listitem><listitem><para><literal>ConfidentialVirtualization</literal>: A short ID string describing the confidential virtualization technology the system runs in</para></listitem><listitem><para><literal>FirmwareTimestamp</literal>: Timestamp when the firmware first began execution</para></listitem><listitem><para><literal>LoaderTimestamp</literal>: Timestamp when the boot loader first began execution</para></listitem><listitem><para><literal>KernelTimestamp</literal>: Timestamp when the kernel first began execution</para></listitem><listitem><para><literal>InitRDTimestamp</literal>: Timestamp when the initrd first began execution</para></listitem><listitem><para><literal>UserspaceTimestamp</literal>: Timestamp when the initrd first began execution</para></listitem><listitem><para><literal>FinishTimestamp</literal>: Timestamp when the system finished booting up</para></listitem><listitem><para><literal>ShutdownStartTimestamp</literal>: Timestamp when shutdown began, i.e. when units started to be stopped</para></listitem><listitem><para><literal>ShutdownFinishTimestamp</literal>: Timestamp when all units finished stopping during shutdown</para></listitem><listitem><para><literal>PreviousShutdownStartTimestamp</literal>: Timestamp when the previous boot began stopping units, restored across a kexec-based live update</para></listitem><listitem><para><literal>PreviousShutdownFinishTimestamp</literal>: Timestamp when the previous boot finished stopping units, restored across a kexec-based live update</para></listitem><listitem><para><literal>PreviousShutdownLateStartTimestamp</literal>: Timestamp when systemd-shutdown began execution during the previous boot, restored across a kexec-based live update</para></listitem><listitem><para><literal>PreviousShutdownLateFinishTimestamp</literal>: Timestamp when systemd-shutdown was about to kexec into the current kernel, restored across a kexec-based live update</para></listitem><listitem><para><literal>SecurityStartTimestamp</literal>: Timestamp when the manager started uploading security policies to the kernel</para></listitem><listitem><para><literal>SecurityFinishTimestamp</literal>: Timestamp when the manager finished uploading security policies to the kernel</para></listitem><listitem><para><literal>GeneratorsStartTimestamp</literal>: Timestamp when the manager started executing generators</para></listitem><listitem><para><literal>GeneratorsFinishTimestamp</literal>: Timestamp when the manager finished executing generators</para></listitem><listitem><para><literal>UnitsLoadStartTimestamp</literal>: Timestamp when the manager first started loading units</para></listitem><listitem><para><literal>UnitsLoadFinishTimestamp</literal>: Timestamp when the manager first finished loading units</para></listitem><listitem><para><literal>UnitsLoadTimestamp</literal>: Timestamp when the manager last started loading units</para></listitem><listitem><para><literal>InitRDSecurityStartTimestamp</literal>: Timestamp when the manager started uploading security policies to the kernel in the initrd</para></listitem><listitem><para><literal>InitRDSecurityFinishTimestamp</literal>: Timestamp when the manager finished uploading security policies to the kernel in the initrd</para></listitem><listitem><para><literal>InitRDGeneratorsStartTimestamp</literal>: Timestamp when the manager started executing generators in the initrd</para></listitem><listitem><para><literal>InitRDGeneratorsFinishTimestamp</literal>: Timestamp when the manager finished executing generators in the initrd</para></listitem><listitem><para><literal>InitRDUnitsLoadStartTimestamp</literal>: Timestamp when the manager first started loading units in the initrd</para></listitem><listitem><para><literal>InitRDUnitsLoadFinishTimestamp</literal>: Timestamp when the manager first finished loading units in the initrd</para></listitem><listitem><para><literal>NNames</literal>: The amount of unique unit names currently loaded</para></listitem><listitem><para><literal>NFailedUnits</literal>: The amount of failed units</para></listitem><listitem><para><literal>NJobs</literal>: The amount of currently queued jobs</para></listitem><listitem><para><literal>NInstalledJobs</literal>: The total amount of queued jobs</para></listitem><listitem><para><literal>NFailedJobs</literal>: The total amount of failed jobs</para></listitem><listitem><para><literal>TransactionsWithOrderingCycle</literal>: IDs of transactions that encountered ordering cycle</para></listitem><listitem><para><literal>Progress</literal>: Boot progress as a floating point value between 0.0 and 1.0</para></listitem><listitem><para><literal>WatchdogLastPingTimestamp</literal>: Timestamp when the hardware watchdog was last pinged</para></listitem><listitem><para><literal>SystemState</literal>: Current state of the system</para></listitem><listitem><para><literal>ExitCode</literal>: Exit code of the manager</para></listitem><listitem><para><literal>SoftRebootsCount</literal>: Encodes how many soft-reboots were successfully completed</para></listitem><listitem><para><literal>KExecCount</literal>: Encodes how many consecutive kexec reboots were successfully completed since the last full boot. Zero if the Live Update Orchestrator is not available.</para></listitem><listitem><para><literal>ReloadCount</literal>: Number of successfully completed configuration reloads</para></listitem><listitem><para><literal>realtime</literal>: Timestamp in µs in the CLOCK_REALTIME clock (wallclock)</para></listitem><listitem><para><literal>monotonic</literal>: Timestamp in µs in the CLOCK_MONOTONIC clock</para></listitem><listitem><para><literal>soft</literal>: The soft resource limit. RLIM_INFINITY is mapped to unset value</para></listitem><listitem><para><literal>hard</literal>: The hard resource limit. RLIM_INFINITY is mapped to unset value</para></listitem><listitem><para><literal>CPU</literal>: See setrlimit(2) for details</para></listitem><listitem><para><literal>intervalUSec</literal>: The ratelimit interval</para></listitem><listitem><para><literal>burst</literal>: The ratelimit burst</para></listitem><listitem><para><literal>console</literal>: 'console' target log level</para></listitem><listitem><para><literal>kmsg</literal>: 'kmsg' target log level</para></listitem><listitem><para><literal>syslog</literal>: 'syslog' target log level</para></listitem><listitem><para><literal>journal</literal>: 'journal' target log level</para></listitem><listitem><para><literal>context</literal>: Configuration of the manager</para></listitem><listitem><para><literal>runtime</literal>: Runtime information of the manager</para></listitem><listitem><para><literal>Reexecute()</literal>: Reexecute the main manager process</para></listitem><listitem><para><literal>Reload()</literal>: Reload the manager configuration</para></listitem><listitem><para><literal>EnqueueMarkedJobs()</literal>: Enqueue all marked jobs</para></listitem><listitem><para><literal>unitID</literal>: Enqueued unit ID</para></listitem><listitem><para><literal>jobID</literal>: ID of enqueued job (if successful)</para></listitem><listitem><para><literal>error</literal>: Varlink error ID (on failure)</para></listitem><listitem><para><literal>errorMessage</literal>: Job enqueue error message (on failure)</para></listitem><listitem><para><literal>PowerOff()</literal>: Power off the system</para></listitem><listitem><para><literal>Reboot()</literal>: Reboot the system</para></listitem><listitem><para><literal>Halt()</literal>: Halt the system</para></listitem><listitem><para><literal>KExec()</literal>: Reboot the system via kexec</para></listitem><listitem><para><literal>SoftReboot()</literal>: Soft-reboot the userspace</para></listitem><listitem><para><literal>root</literal>: New root directory for the soft reboot</para></listitem></itemizedlist>
+
+    <!--End of Autogenerated section-->
+
+    </refsect1>
+
+  <refsect1>
+    <title>Examples</title>
+
+    <para><screen>varlinkctl introspect <replaceable>SERVICE</replaceable> io.systemd.Manager</screen> shows the
+    interface definition as served by <replaceable>SERVICE</replaceable>, and
+    <screen>varlinkctl call <replaceable>SERVICE</replaceable> io.systemd.Manager.Describe '{}'</screen>
+    invokes its <function>Describe()</function> method.</para>
+  </refsect1>
+
+  <refsect1><title>History</title><para>The io.systemd.Manager interface was added in version 258.</para><para><function>Describe()</function>, <varname>LogLevelStruct</varname>, <varname>ManagerContext</varname>, <varname>ManagerRuntime</varname>, <varname>RateLimit</varname>, <varname>ResourceLimit</varname>, <varname>ResourceLimitTable</varname>, and <varname>Timestamp</varname> were added in version 258.</para><para><varname>RateLimitReached</varname>, <function>Reexecute()</function>, and <function>Reload()</function> were added in version 259.</para><para><function>EnqueueMarkedJobs()</function> was added in version 260.</para><para><varname>CGroupPressureWatch</varname>, <varname>EmergencyAction</varname>, <varname>ExecOutputType</varname>, <function>Halt()</function>, <function>KExec()</function>, <varname>LogTarget</varname>, <varname>OOMPolicy</varname>, <function>PowerOff()</function>, <function>Reboot()</function>, and <function>SoftReboot()</function> were added in version 261.</para></refsect1><refsect1>
+    <title>See Also</title>
+    <para><simplelist type="inline">
+      <member><citerefentry><refentrytitle>varlinkctl</refentrytitle><manvolnum>1</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.varlink</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+      <member><citerefentry><refentrytitle>systemd.directives</refentrytitle><manvolnum>7</manvolnum></citerefentry></member>
+    </simplelist></para>
+  </refsect1>
+</refentry>
