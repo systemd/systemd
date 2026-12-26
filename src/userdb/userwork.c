@@ -36,6 +36,7 @@ COMMAND(
 #define CONNECTION_IDLE_USEC (15 * USEC_PER_SEC)
 #define LISTEN_IDLE_USEC (90 * USEC_PER_SEC)
 #define FUZZY_NAMES_MAX 64U
+#define FUZZY_NAME_LENGTH_MAX 256U
 
 typedef struct LookupParameters {
         const char *name;
@@ -53,9 +54,36 @@ static void lookup_parameters_done(LookupParameters *p) {
         userdb_match_done(&p->match);
 }
 
-static int json_dispatch_fuzzy_names(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
-        if (sd_json_variant_is_array(variant) && sd_json_variant_elements(variant) > FUZZY_NAMES_MAX)
-                return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "JSON field '%s' contains too many entries, refusing.", strna(name));
+static int json_dispatch_fuzzy_names(
+                const char *name,
+                sd_json_variant *variant,
+                sd_json_dispatch_flags_t flags,
+                void *userdata) {
+        if (sd_json_variant_is_array(variant)) {
+                size_t n = sd_json_variant_elements(variant);
+
+                if (n > FUZZY_NAMES_MAX)
+                        return json_log(
+                                        variant,
+                                        flags,
+                                        SYNTHETIC_ERRNO(E2BIG),
+                                        "JSON field '%s' contains too many entries, refusing.",
+                                        strna(name));
+
+                for (size_t i = 0; i < n; i++) {
+                        sd_json_variant *e = sd_json_variant_by_index(variant, i);
+
+                        if (sd_json_variant_is_string(e) &&
+                            strlen(sd_json_variant_string(e)) > FUZZY_NAME_LENGTH_MAX)
+                                return json_log(
+                                                variant,
+                                                flags,
+                                                SYNTHETIC_ERRNO(E2BIG),
+                                                "JSON field '%s' contains an entry that is too long, "
+                                                "refusing.",
+                                                strna(name));
+                }
+        }
 
         return sd_json_dispatch_strv(name, variant, flags, userdata);
 }
