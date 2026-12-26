@@ -56,6 +56,9 @@ typedef enum Uapi16Validity {
 /* Builds the JSON array for the "features" field, sorted as the specification recommends */
 int uapi16_features_build_json(ManifestField features, sd_json_variant **ret);
 
+/* Removes the fields of all features not listed in 'keep' from a JSON file object */
+int uapi16_object_json_strip_features(sd_json_variant **v, ManifestField keep);
+
 /* The ordering of file objects a manifest declares in the "order" field of its root file object */
 typedef enum Uapi16Order {
         UAPI16_ORDER_CODEPOINT,
@@ -66,6 +69,9 @@ typedef enum Uapi16Order {
 
 DECLARE_STRING_TABLE_LOOKUP(uapi16_order, Uapi16Order);
 
+/* See manifest-util.h for Uapi16Complete */
+DECLARE_STRING_TABLE_LOOKUP(uapi16_complete, Uapi16Complete);
+
 typedef struct Uapi16Object {
         char *name;
         char *media_type;
@@ -75,6 +81,10 @@ typedef struct Uapi16Object {
         /* The ordering the manifest declares. Only set on the root file object, _UAPI16_ORDER_INVALID if not
          * declared, and _UAPI16_ORDER_UNKNOWN if declared to a value we do not know. */
         Uapi16Order order;
+        /* The completeness the manifest declares. Only set on the root file object,
+         * _UAPI16_COMPLETE_INVALID if not declared (i.e. UAPI16_COMPLETE_YES is implied). Values we do not
+         * know are mapped to UAPI16_COMPLETE_NO, as the specification requires. */
+        Uapi16Complete complete;
         mode_t type;  /* the inode type, i.e. S_IFREG, S_IFDIR, … – but no access mode bits */
         uint64_t size;
         mode_t mode;  /* the access bits, without inode type */
@@ -123,12 +133,16 @@ typedef struct Uapi16Object {
         usec_t valid_since_usec, valid_until_usec;
         Uapi16Validity validity;
 
-        /* NB: we omit a bunch of UAPI.16 specified fields we currently don't intend to consume.  */
+        /* NB: we omit a bunch of UAPI.16 specified fields we currently don't intend to consume. For
+         * consumers that need them anyway, the complete JSON object the above was parsed from is
+         * referenced here. */
+        sd_json_variant *json;
 } Uapi16Object;
 
 #define UAPI16_OBJECT_NULL (const Uapi16Object) {     \
                 .features = _MANIFEST_FIELD_INVALID,  \
                 .order = _UAPI16_ORDER_INVALID,       \
+                .complete = _UAPI16_COMPLETE_INVALID, \
                 .size = UINT64_MAX,                   \
                 .mode = MODE_INVALID,                 \
                 .uid = UID_INVALID,                   \
@@ -175,7 +189,8 @@ static inline bool uapi16_manifest_filename_is_suffixed(const char *name) {
 /* The maximum length of the "name" field of a file object, in bytes */
 #define UAPI16_NAME_MAX 4095U
 
-/* Validates the "name" field of a file object: a normalized relative path, that is not reserved. */
+/* Validates the "name" field of a file object: a normalized relative path, that is not reserved. Returns
+ * false for NULL. */
 bool uapi16_name_is_valid(const char *s) _pure_;
 
 /* Validates the name of an extended attribute (without namespace prefix) */
@@ -218,6 +233,11 @@ int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n);
 int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **ret);
 
 void uapi16_object_done(Uapi16Object *o);
+void uapi16_object_done_many(Uapi16Object *objects, size_t n);
+
+/* Sorts the objects by name, component by component, i.e. in the order manifest_make() generates them in.
+ * Objects without a name (i.e. the leading object of a manifest) are sorted first. */
+void uapi16_object_sort_many(Uapi16Object *objects, size_t n);
 int uapi16_object_check_validity(Uapi16Object *o);
 
 /* Parses a file object. 'root' must be NULL when parsing the root file object of a manifest (i.e. its first
@@ -270,14 +290,26 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(Uapi16Signer*, uapi16_signer_free);
  * leading object describing the manifest itself. The handler may take possession of fields of the object. */
 typedef int (*uapi16_object_handler_t)(Uapi16Object *o, size_t index, void *userdata);
 
+typedef enum Uapi16ReadStatus {
+        UAPI16_READ_UNSIGNED             = 0,     /* manifest carries no signature object */
+        UAPI16_READ_SIGNED               = 1,     /* manifest carries a signature that was successfully verified */
+        UAPI16_READ_UNVERIFIED_SIGNATURE = 2,     /* manifest carries signature objects, but none was verified */
+        _UAPI16_READ_STATUS_MAX,
+        _UAPI16_READ_STATUS_INVALID = -EINVAL,
+        _UAPI16_READ_STATUS_ERRNO_MAX = -ERRNO_MAX, /* ensure full range of errno fits into this enum */
+} Uapi16ReadStatus;
+
 /* Reads a UAPI.16 manifest from the specified stream, record by record, without ever holding more than one
  * record in memory, and enforces the structure of the manifest (leading object, file objects in tree order
  * and in the declared ordering, signature objects only after file objects, trailer last). Objects of unknown
  * media types are skipped. If certificates are
  * specified, a PKCS#7 signature by one of them is required. Note that it is only known at the very end
  * whether the signature checks out, i.e. after the handler has been called for all file objects: callers
- * must discard what they collected if this returns an error. */
-int uapi16_manifest_read(
+ * must discard what they collected if this returns an error. Returns UAPI16_READ_SIGNED if certificates
+ * were specified and a signature verified against one of them, UAPI16_READ_UNVERIFIED_SIGNATURE if no
+ * certificates were specified but the manifest carries signature objects (of any mechanism, which are
+ * not checked in that case), UAPI16_READ_UNSIGNED if it carries none, or a negative errno on failure. */
+Uapi16ReadStatus uapi16_manifest_read(
                 FILE *f,
                 X509 *const *certificates,
                 size_t n_certificates,
