@@ -1141,6 +1141,12 @@ int config_parse_dhcp_request_options(
                         continue;
                 }
 
+                if (ltype == AF_INET6 && !dhcp6_option_can_request(i)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "DHCPv6 option cannot be requested, ignoring assignment: %s", n);
+                        continue;
+                }
+
                 r = set_ensure_put(ltype == AF_INET ? &network->dhcp_request_options : &network->dhcp6_request_options,
                                    /* hash_ops= */ NULL, UINT32_TO_PTR(i));
                 if (r < 0)
