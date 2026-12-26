@@ -387,6 +387,12 @@ EOF
     systemd-nspawn --resolv-conf=help
     systemd-nspawn --timezone=help
 
+    # The payload's resource limits must not depend on the caller's, regardless of whether .nspawn files are read
+    for settings in yes no; do
+        assert_eq "$(ulimit -Sn 512; systemd-nspawn --register=no --directory="$root" --settings="$settings" --pipe bash -c 'ulimit -Sn')" "1024"
+        assert_eq "$(systemd-nspawn --register=no --directory="$root" --settings="$settings" --rlimit=NOFILE=77 --pipe bash -c 'ulimit -Sn')" "77"
+    done
+
     # Handling of invalid arguments
     opts=(
         bind
