@@ -103,6 +103,21 @@ static int suitable_home_record(UserRecord *hr) {
         return 0;
 }
 
+static int home_apply_record_defaults(Home *h, UserRecord *hr) {
+        assert(h);
+        assert(hr);
+
+        /* If the user record has no explicit list, use the defaults loaded from homed.conf.
+         * Only set the in-memory field so the defaults are not saved as a per-user override. */
+        if (!hr->self_modifiable_blobs && user_record_disposition(hr) == USER_REGULAR) {
+                hr->self_modifiable_blobs = strv_copy(h->manager->self_modifiable_blobs);
+                if (!hr->self_modifiable_blobs)
+                        return -ENOMEM;
+        }
+
+        return 0;
+}
+
 int home_new(Manager *m, UserRecord *hr, const char *sysfs, Home **ret) {
         _cleanup_(home_freep) Home *home = NULL;
         _cleanup_free_ char *nm = NULL, *ns = NULL, *blob = NULL;
@@ -187,6 +202,10 @@ int home_new(Manager *m, UserRecord *hr, const char *sysfs, Home **ret) {
         }
 
         r = user_record_clone(hr, USER_RECORD_LOAD_MASK_SECRET|USER_RECORD_PERMISSIVE, &home->record);
+        if (r < 0)
+                return r;
+
+        r = home_apply_record_defaults(home, home->record);
         if (r < 0)
                 return r;
 
@@ -351,6 +370,10 @@ int home_set_record(Home *h, UserRecord *hr) {
         other = hashmap_get(h->manager->homes_by_uid, UID_TO_PTR(hr->uid));
         if (other && other != h)
                 return -EBUSY;
+
+        r = home_apply_record_defaults(h, hr);
+        if (r < 0)
+                return r;
 
         if (h->uid != hr->uid) {
                 r = hashmap_remove_and_replace(h->manager->homes_by_uid, UID_TO_PTR(h->uid), UID_TO_PTR(hr->uid), h);

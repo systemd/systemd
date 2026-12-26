@@ -1301,6 +1301,22 @@ int per_machine_match(sd_json_variant *entry, sd_json_dispatch_flags_t flags) {
         return false;
 }
 
+static int json_dispatch_self_modifiable_blobs(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
+        char ***blobs = ASSERT_PTR(userdata);
+
+        /* An explicitly empty list disables the defaults, unlike an unset list. */
+        if (sd_json_variant_is_array(variant) && sd_json_variant_elements(variant) == 0) {
+                _cleanup_strv_free_ char **empty = strv_new(NULL);
+
+                if (!empty)
+                        return json_log_oom(variant, flags);
+
+                return strv_free_and_replace(*blobs, empty);
+        }
+
+        return sd_json_dispatch_strv(name, variant, flags, userdata);
+}
+
 static int dispatch_per_machine(const char *name, sd_json_variant *variant, sd_json_dispatch_flags_t flags, void *userdata) {
 
         static const sd_json_dispatch_field per_machine_dispatch_table[] = {
@@ -1382,7 +1398,7 @@ static int dispatch_per_machine(const char *name, sd_json_variant *variant, sd_j
                 { "pkcs11TokenUri",             SD_JSON_VARIANT_ARRAY,         dispatch_pkcs11_uri_array,            offsetof(UserRecord, pkcs11_token_uri),              0              },
                 { "fido2HmacCredential",        SD_JSON_VARIANT_ARRAY,         dispatch_fido2_hmac_credential_array, 0,                                                   0              },
                 { "selfModifiableFields",       SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_fields),        SD_JSON_STRICT },
-                { "selfModifiableBlobs",        SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_blobs),         SD_JSON_STRICT },
+                { "selfModifiableBlobs",        SD_JSON_VARIANT_ARRAY,         json_dispatch_self_modifiable_blobs,  offsetof(UserRecord, self_modifiable_blobs),         SD_JSON_STRICT },
                 { "selfModifiablePrivileged",   SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_privileged),    SD_JSON_STRICT },
                 { "tmpLimit",                   _SD_JSON_VARIANT_TYPE_INVALID, dispatch_tmpfs_limit,                 offsetof(UserRecord, tmp_limit),                     0,             },
                 { "tmpLimitScale",              _SD_JSON_VARIANT_TYPE_INVALID, dispatch_tmpfs_limit_scale,           offsetof(UserRecord, tmp_limit),                     0,             },
@@ -1754,7 +1770,7 @@ int user_record_load(UserRecord *h, sd_json_variant *v, UserRecordLoadFlags load
                 { "fido2HmacCredential",        SD_JSON_VARIANT_ARRAY,         dispatch_fido2_hmac_credential_array, 0,                                                   0              },
                 { "recoveryKeyType",            SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, recovery_key_type),             0              },
                 { "selfModifiableFields",       SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_fields),        SD_JSON_STRICT },
-                { "selfModifiableBlobs",        SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_blobs),         SD_JSON_STRICT },
+                { "selfModifiableBlobs",        SD_JSON_VARIANT_ARRAY,         json_dispatch_self_modifiable_blobs,  offsetof(UserRecord, self_modifiable_blobs),         SD_JSON_STRICT },
                 { "selfModifiablePrivileged",   SD_JSON_VARIANT_ARRAY,         sd_json_dispatch_strv,                offsetof(UserRecord, self_modifiable_privileged),    SD_JSON_STRICT },
                 { "tmpLimit",                   _SD_JSON_VARIANT_TYPE_INVALID, dispatch_tmpfs_limit,                 offsetof(UserRecord, tmp_limit),                     0,             },
                 { "tmpLimitScale",              _SD_JSON_VARIANT_TYPE_INVALID, dispatch_tmpfs_limit_scale,           offsetof(UserRecord, tmp_limit),                     0,             },
@@ -2349,21 +2365,25 @@ const char** user_record_self_modifiable_fields(UserRecord *h) {
         return user_record_disposition(h) == USER_REGULAR ? (const char**) default_fields : NULL;
 }
 
-const char** user_record_self_modifiable_blobs(UserRecord *h) {
-        static const char *const default_blobs[] = {
-                /* For display purposes */
+const char** user_record_default_self_modifiable_blobs(void) {
+        static const char* default_blobs[] = {
                 "avatar",
                 "login-background",
-                NULL
+                NULL,
         };
 
+        return default_blobs;
+}
+
+const char** user_record_self_modifiable_blobs(UserRecord *h) {
         assert(h);
 
         /* Note that we intentionally distinguish between NULL and an empty array here */
         if (h->self_modifiable_blobs)
                 return (const char**) h->self_modifiable_blobs;
 
-        return user_record_disposition(h) == USER_REGULAR ? (const char**) default_blobs : NULL;
+        return user_record_disposition(h) == USER_REGULAR ?
+                user_record_default_self_modifiable_blobs() : NULL;
 }
 
 const char** user_record_self_modifiable_privileged(UserRecord *h) {
