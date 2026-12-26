@@ -37,6 +37,7 @@
 #include "id128-util.h"
 #include "install.h"
 #include "iovec-util.h"
+#include "job.h"
 #include "load-dropin.h"
 #include "load-fragment.h"
 #include "log.h"
@@ -5945,7 +5946,9 @@ static void unit_update_dependency_mask(Hashmap *deps, Unit *other, UnitDependen
 }
 
 void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
+        bool modified = false;
         Hashmap *deps;
+
         assert(u);
 
         /* Removes all dependencies u has on other units marked for ownership by 'mask'. */
@@ -5992,14 +5995,30 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
                                 /* The unit 'other' may not be wanted by the unit 'u'. */
                                 unit_submit_to_stop_when_unneeded_queue(other);
 
+                                /* If an ordering dependency between 'u' and 'other' was just removed, a
+                                 * waiting job that was previously held back (and popped from run_queue)
+                                 * may now be runnable, or a job may now be eligible for GC. Re-enqueue
+                                 * it now, as 'u' finishing later will no longer find 'other' in its
+                                 * Before=/After= set. */
+                                if (other->job) {
+                                        job_add_to_run_queue(other->job);
+                                        job_add_to_gc_queue(other->job);
+                                }
+
                                 u->dependency_generation++;
                                 other->dependency_generation++;
+                                modified = true;
 
                                 done = false;
                                 break;
                         }
 
                 } while (!done);
+        }
+
+        if (modified && u->job) {
+                job_add_to_run_queue(u->job);
+                job_add_to_gc_queue(u->job);
         }
 }
 
