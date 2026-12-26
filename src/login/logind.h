@@ -162,6 +162,7 @@ int manager_spawn_autovt(Manager *m, unsigned vtnr);
 bool manager_shall_kill(Manager *m, const char *user);
 
 bool manager_get_idle_hint(Manager *m, dual_timestamp *ret_timestamp);
+int manager_schedule_idle_action(Manager *m, usec_t elapse);
 
 int manager_get_user_by_pid(Manager *m, pid_t pid, User **ret);
 int manager_get_session_by_pidref(Manager *m, const PidRef *pid, Session **ret);
