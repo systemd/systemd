@@ -45,6 +45,7 @@ typedef struct Timer {
         usec_t next_elapse_realtime;
         usec_t next_elapse_monotonic_or_boottime;
         dual_timestamp last_trigger;
+        usec_t skipped_on_active_usec;
 
         TimerState state, deserialized_state;
 
