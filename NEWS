@@ -81,6 +81,17 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        * The meson options -Dagetty-path=, -Dkexec-path=, -Dkmod-path=,
+          -Dloadkeys-path=, -Dquotacheck-path=, -Dquotaon-path=, and
+          -Dsetfont-path=, which have been deprecated and ignored since v263,
+          have been removed. Builds that still specify them now fail at
+          configure time.
+
+        * The meson option -Dsulogin-path= has been deprecated and is ignored.
+          It will be removed in a future release. systemd-sulogin-shell now
+          looks up the sulogin binary at runtime in $PATH instead of using a
+          path hardcoded at build time.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
