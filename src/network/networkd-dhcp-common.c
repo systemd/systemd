@@ -11,6 +11,7 @@
 #include "alloc-util.h"
 #include "bus-error.h"
 #include "bus-locator.h"
+#include "dhcp-client-internal.h"
 #include "dhcp6-option.h"
 #include "escape.h"
 #include "extract-word.h"
@@ -1138,6 +1139,12 @@ int config_parse_dhcp_request_options(
                 if (i < 1 || i >= UINT8_MAX) {
                         log_syntax(unit, LOG_WARNING, filename, line, 0,
                                    "DHCP request option is invalid, valid range is 1-254, ignoring assignment: %s", n);
+                        continue;
+                }
+
+                if (ltype == AF_INET && !dhcp_option_can_request(i)) {
+                        log_syntax(unit, LOG_WARNING, filename, line, 0,
+                                   "DHCPv4 option cannot be requested, ignoring assignment: %s", n);
                         continue;
                 }
 
