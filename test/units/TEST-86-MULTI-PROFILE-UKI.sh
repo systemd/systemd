@@ -366,7 +366,7 @@ elif [[ "$ID" == "profile1" ]]; then
     fi
 
     # The renamed UKI with the boot counter has to be what systemd-boot booted.
-    [[ "$(basename "$STUB_PATH")" == Multi-Profile+* ]]
+    [[ "$(basename "$STUB_PATH")" == Multi-Profile+2-1.efi ]]
     # The profile ID is "Profile2", the lower case entry ID has to match it anyway.
     bootctl set-default "multi-profile.efi@profile2"
     reboot
