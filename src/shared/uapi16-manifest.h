@@ -66,6 +66,9 @@ typedef enum Uapi16Order {
 
 DECLARE_STRING_TABLE_LOOKUP(uapi16_order, Uapi16Order);
 
+/* See manifest-util.h for Uapi16Complete */
+DECLARE_STRING_TABLE_LOOKUP(uapi16_complete, Uapi16Complete);
+
 typedef struct Uapi16Object {
         char *name;
         char *media_type;
@@ -75,6 +78,10 @@ typedef struct Uapi16Object {
         /* The ordering the manifest declares. Only set on the root file object, _UAPI16_ORDER_INVALID if not
          * declared, and _UAPI16_ORDER_UNKNOWN if declared to a value we do not know. */
         Uapi16Order order;
+        /* The completeness the manifest declares. Only set on the root file object,
+         * _UAPI16_COMPLETE_INVALID if not declared (i.e. UAPI16_COMPLETE_YES is implied). Values we do not
+         * know are mapped to UAPI16_COMPLETE_NO, as the specification requires. */
+        Uapi16Complete complete;
         mode_t type;  /* the inode type, i.e. S_IFREG, S_IFDIR, … – but no access mode bits */
         uint64_t size;
         mode_t mode;  /* the access bits, without inode type */
@@ -129,6 +136,7 @@ typedef struct Uapi16Object {
 #define UAPI16_OBJECT_NULL (const Uapi16Object) {     \
                 .features = _MANIFEST_FIELD_INVALID,  \
                 .order = _UAPI16_ORDER_INVALID,       \
+                .complete = _UAPI16_COMPLETE_INVALID, \
                 .size = UINT64_MAX,                   \
                 .mode = MODE_INVALID,                 \
                 .uid = UID_INVALID,                   \
@@ -218,7 +226,12 @@ int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n);
 int uapi16_xattrs_build_json(const Uapi16Xattr *x, size_t n, sd_json_variant **ret);
 
 void uapi16_object_done(Uapi16Object *o);
+void uapi16_object_done_many(Uapi16Object *objects, size_t n);
 int uapi16_object_check_validity(Uapi16Object *o);
+
+/* Returns true if the complete contents of the object are available as they are in the file named after the
+ * object itself, relative to the manifest's location. */
+bool uapi16_object_is_plain_file(const Uapi16Object *o) _pure_;
 
 /* Parses a file object. 'root' must be NULL when parsing the root file object of a manifest (i.e. its first
  * object), and point to the already parsed root file object otherwise, since the manifest-wide fields
@@ -270,17 +283,26 @@ DEFINE_TRIVIAL_CLEANUP_FUNC(Uapi16Signer*, uapi16_signer_free);
  * leading object describing the manifest itself. The handler may take possession of fields of the object. */
 typedef int (*uapi16_object_handler_t)(Uapi16Object *o, size_t index, void *userdata);
 
+/* Returns the directories a file object located in the directory 'parent' is located in, below the
+ * directory 'top' (or the root directory if NULL), which 'parent' must be located in, too, outermost first,
+ * and including 'parent' itself. These are the directories entered implicitly, i.e. without their own file
+ * object, by manifests that are not complete when a file object located in them follows one located in
+ * 'top'. */
+int uapi16_directories_between(const char *top, const char *parent, char ***ret);
+
 /* Reads a UAPI.16 manifest from the specified stream, record by record, without ever holding more than one
  * record in memory, and enforces the structure of the manifest (leading object, file objects in tree order
  * and in the declared ordering, signature objects only after file objects, trailer last). Objects of unknown
  * media types are skipped. If certificates are
  * specified, a PKCS#7 signature by one of them is required. Note that it is only known at the very end
  * whether the signature checks out, i.e. after the handler has been called for all file objects: callers
- * must discard what they collected if this returns an error. */
+ * must discard what they collected if this returns an error. Problems with the manifest are logged at
+ * 'log_level', except for those found during signature verification. */
 int uapi16_manifest_read(
                 FILE *f,
                 X509 *const *certificates,
                 size_t n_certificates,
+                int log_level,
                 uapi16_object_handler_t handler,
                 void *userdata);
 

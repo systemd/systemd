@@ -17,6 +17,7 @@ _arguments \
     '(-S --suffix)'{-S+,--suffix=}'[Look for specified suffix]:suffix' \
     '*'{-t+,--type=}'[Look for specified inode type]:type:(reg dir lnk chr blk fifo sock)' \
     "--match-xattr=[Skip entries whose user.uapi.match_* xattrs don't match the system]:boolean:(yes no)" \
+    '--manifest=[Enumerate entries via the Uapi16Manifest file in the .v/ directory]:mode:(yes no auto)' \
     '(-p --print)'{-p+,--print=}'[Print selected WHAT rather than path]:what:(filename version type arch tries all)' \
     '--resolve=[Canonicalize the result path]:boolean:(yes no)' \
     '*:path:_files'

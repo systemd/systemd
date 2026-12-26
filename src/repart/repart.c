@@ -68,6 +68,7 @@
 #include "parse-argument.h"
 #include "parse-helpers.h"
 #include "parse-util.h"
+#include "path-util.h"
 #include "pretty-print.h"
 #include "process-util.h"
 #include "random-util.h"
@@ -205,7 +206,7 @@ static char *arg_tpm2_pcrlock = NULL;
 static bool arg_split = false;
 static bool arg_manifest = false;
 static bool arg_manifest_gpt = false;
-static ManifestField arg_manifest_fields = _MANIFEST_FIELD_DEFAULT;
+static ManifestField arg_manifest_fields = _MANIFEST_FIELD_INVALID; /* → _MANIFEST_FIELD_DEFAULT if not specified */
 static char *arg_manifest_private_key = NULL;
 static KeySourceType arg_manifest_private_key_source_type = OPENSSL_KEY_SOURCE_FILE;
 static char *arg_manifest_private_key_source = NULL;
@@ -7576,7 +7577,7 @@ static int do_copy_files(Context *context, Partition *p, const char *root) {
                                                 /* userdata= */ NULL);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to copy '%s%s' to '%s%s': %m",
-                                                       strempty(arg_copy_source), line->source, strempty(root), line->target);
+                                                       empty_or_root_to_empty(arg_copy_source), line->source, empty_or_root_to_empty(root), line->target);
                 } else {
                         _cleanup_free_ char *dn = NULL, *fn = NULL;
 
@@ -8068,6 +8069,36 @@ static int partition_manifest_write(Context *context, Partition *p, const char *
         c.certificate = context->manifest_certificate;
         c.private_key = context->manifest_private_key;
 #endif
+
+        /* mke2fs always creates lost+found/ in the root directory of the file system, reusing the one in
+         * the staging directory if there is one (in which case it is listed in the manifest anyway). Hence
+         * list the directory it creates on its own too, with the access mode and ownership it uses. It
+         * stamps it with $SOURCE_DATE_EPOCH if set, otherwise with the current time, which we cannot know
+         * here, hence the modification time is omitted then. An epoch of 0 is only honoured by e2fsprogs
+         * versions that support $SOURCE_DATE_EPOCH, older ones use the current time (see
+         * make_filesystem()), hence omit the modification time in that case too. */
+        ManifestSynthetic lost_found = {
+                .name = "lost+found",
+                .stat = {
+                        .stx_mask = STATX_TYPE|STATX_MODE|STATX_UID|STATX_GID,
+                        .stx_mode = S_IFDIR|0700,
+                        .stx_uid = 0,
+                        .stx_gid = 0,
+                },
+        };
+        if (staging && STR_IN_SET(p->format, "ext2", "ext3", "ext4")) {
+                usec_t ts = parse_source_date_epoch();
+                if (ts != USEC_INFINITY && ts >= USEC_PER_SEC) {
+                        lost_found.stat.stx_mask |= STATX_MTIME;
+                        lost_found.stat.stx_mtime = (struct statx_timestamp) {
+                                .tv_sec = ts / USEC_PER_SEC,
+                                .tv_nsec = (ts % USEC_PER_SEC) * NSEC_PER_USEC,
+                        };
+                }
+
+                c.synthetic = &lost_found;
+                c.n_synthetic = 1;
+        }
 
         r = manifest_make(&c, dir_fd);
         if (r < 0)
@@ -9666,12 +9697,15 @@ static int context_manifest_gpt(Context *context) {
         if (r < 0)
                 return log_error_errno(r, "Failed to build features JSON array: %m");
 
-        /* The root object carries the fields of the GPT header */
+        /* The root object carries the fields of the GPT header. The manifest only lists the image and its
+         * split artifacts, while the directory it is placed in typically contains other artifacts too (and
+         * the manifest itself), hence declare it as not complete. */
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *v = NULL;
         r = sd_json_buildo(
                         &v,
                         SD_JSON_BUILD_PAIR("mediaType", JSON_BUILD_CONST_STRING(UAPI16_MANIFEST_MEDIA_TYPE)),
                         SD_JSON_BUILD_PAIR_VARIANT("features", features),
+                        SD_JSON_BUILD_PAIR_STRING("complete", uapi16_complete_to_string(UAPI16_COMPLETE_NO)),
                         SD_JSON_BUILD_PAIR_UUID("gptDiskUuid", context->disk_uuid));
         if (r < 0)
                 return log_error_errno(r, "Failed to build JSON object: %m");
@@ -12665,6 +12699,9 @@ static int parse_argv(int argc, char *argv[]) {
                         *p = gpt_partition_type_override_architecture(*p, arg_architecture);
         }
 
+        if (arg_manifest_fields < 0)
+                arg_manifest_fields = _MANIFEST_FIELD_DEFAULT;
+
         if (arg_append_fstab && !arg_generate_fstab)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No --generate-fstab= specified for --append-fstab=%s.", append_mode_to_string(arg_append_fstab));
 
@@ -12851,7 +12888,7 @@ static int find_root(Context *context) {
                                 if (r == -EUCLEAN)
                                         return btrfs_log_dev_root(LOG_ERR, r, p);
                                 if (r != -ENODEV)
-                                        return log_error_errno(r, "Failed to determine backing device of %s%s: %m", strempty(arg_root), p);
+                                        return log_error_errno(r, "Failed to determine backing device of %s%s: %m", empty_or_root_to_empty(arg_root), p);
                         } else
                                 return 0;
                 }

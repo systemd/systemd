@@ -4542,7 +4542,7 @@ static int pin_rootfs(
                               pick_filter_image_raw,
                               ELEMENTSOF(pick_filter_image_raw),
                               /* match_root= */ NULL,
-                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                               &result);
                 if (r < 0) {
                         *reterr_path = strdup(context->root_image);
@@ -4586,7 +4586,7 @@ static int pin_rootfs(
                               pick_filter_image_dir,
                               ELEMENTSOF(pick_filter_image_dir),
                               /* match_root= */ NULL,
-                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                               &result);
                 if (r < 0) {
                         *reterr_path = strdup(context->root_directory);
@@ -4618,7 +4618,7 @@ static int pin_rootfs(
                               pick_filter_image_mstack,
                               /* n_filters= */ 1,
                               /* match_root= */ NULL,
-                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE,
+                              PICK_ARCHITECTURE|PICK_TRIES|PICK_RESOLVE|PICK_UAPI16_MANIFEST_AUTO,
                               &result);
                 if (r < 0) {
                         *reterr_path = strdup(context->root_mstack);
