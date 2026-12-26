@@ -62,6 +62,11 @@
 id-input:i2c:*:name:*Mouse:
  ID_INPUT_POINTINGSTICK=0
 
+# Any USB device with a System Control suffix in the name is not a joystick. The
+# kernel gives it hat axes if its declared usage range includes the D-pad.
+id-input:usb:*:name:*System Control:
+ ID_INPUT_JOYSTICK=
+
 # Code Mercenaries Hard- und Software GmbH Virtual RC USB
 id-input:modalias:input:b0003v07C0p1125*
  ID_INPUT_MOUSE=
