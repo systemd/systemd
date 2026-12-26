@@ -2,9 +2,9 @@
 
 ACTION=="remove", GOTO="persistent_input_end"
 SUBSYSTEM!="input", GOTO="persistent_input_end"
-SUBSYSTEMS=="bluetooth", ENV{ID_BUS}="bluetooth", GOTO="persistent_input_end"
+SUBSYSTEMS=="bluetooth", ENV{ID_BUS}="bluetooth", GOTO="persistent_input_bus_end"
 # Bluetooth devices don't always have the bluetooth subsystem
-ATTRS{id/bustype}=="0005", ENV{ID_BUS}="bluetooth", GOTO="persistent_input_end"
+ATTRS{id/bustype}=="0005", ENV{ID_BUS}="bluetooth", GOTO="persistent_input_bus_end"
 
 # we have to assign the most specific bus, so first check for leaf buses
 SUBSYSTEMS=="i2c", ENV{ID_BUS}="i2c"
@@ -23,6 +23,8 @@ SUBSYSTEMS=="pci", ENV{ID_BUS}=="", ENV{ID_BUS}="pci"
 SUBSYSTEMS=="acpi", ENV{ID_BUS}=="", ENV{ID_BUS}="acpi"
 SUBSYSTEMS=="platform", ENV{ID_BUS}=="", ENV{ID_BUS}="platform"
 
+LABEL="persistent_input_bus_end"
+
 # determine class name for persistent symlinks
 ENV{ID_INPUT_KEYBOARD}=="?*", ENV{.INPUT_CLASS}="kbd"
 ENV{ID_INPUT_MOUSE}=="?*", ENV{.INPUT_CLASS}="mouse"
@@ -31,6 +33,12 @@ ENV{ID_INPUT_TABLET}=="?*", ENV{.INPUT_CLASS}="mouse"
 ENV{ID_INPUT_JOYSTICK}=="?*", ENV{.INPUT_CLASS}="joystick"
 DRIVERS=="pcspkr", ENV{.INPUT_CLASS}="spkr"
 ATTRS{name}=="*dvb*|*DVB*|* IR *", ENV{.INPUT_CLASS}="ir"
+
+# by-id links for Bluetooth devices, named after the device address in the uniq attribute. There are no
+# by-path links, since all devices would share the path of the Bluetooth adapter.
+ENV{ID_BUS}=="bluetooth", KERNEL=="mouse*|js*", ENV{.INPUT_CLASS}=="?*", ATTRS{uniq}=="?*", SYMLINK+="input/by-id/$env{ID_BUS}-$attr{uniq}-$env{.INPUT_CLASS}"
+ENV{ID_BUS}=="bluetooth", KERNEL=="event*", ENV{.INPUT_CLASS}=="?*", ATTRS{uniq}=="?*", SYMLINK+="input/by-id/$env{ID_BUS}-$attr{uniq}-event-$env{.INPUT_CLASS}"
+ENV{ID_BUS}=="bluetooth", GOTO="persistent_input_end"
 
 # fill empty serial number
 ENV{.INPUT_CLASS}=="?*", ENV{ID_SERIAL}=="", ENV{ID_SERIAL}="noserial"
