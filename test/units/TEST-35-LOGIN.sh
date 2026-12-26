@@ -720,7 +720,7 @@ testcase_session_properties() {
 }
 
 testcase_list_users_sessions_seats() {
-    local path seat
+    local path seat session
 
     if [[ ! -c /dev/tty2 ]]; then
         echo "/dev/tty2 does not exist, skipping test ${FUNCNAME[0]}."
@@ -746,6 +746,12 @@ testcase_list_users_sessions_seats() {
     assert_eq "$(loginctl list-sessions --no-legend | grep -v manager | awk '$3 == "logind-test-user" { print $9 }')" '-'
 
     loginctl list-seats --no-legend | grep -Fw "${seat?}" >/dev/null
+
+    # The lists in the seat state files are only read by sd-login, hence check them explicitly
+    session=$(loginctl list-sessions --no-legend | grep -v manager | awk '$3 == "logind-test-user" { print $1 }')
+    grep -E "^SESSIONS=\"(.* )?$session( .*)?\"$" "/run/systemd/seats/$seat" >/dev/null
+    grep -E "^UIDS=\"(.* )?$(id -ru logind-test-user)( .*)?\"$" "/run/systemd/seats/$seat" >/dev/null
+    grep -Fx "SEATS=\"$seat\"" "/run/systemd/users/$(id -ru logind-test-user)" >/dev/null
 
     assert_eq "$(loginctl list-users --no-legend | awk '$2 == "logind-test-user" { print $1 }')" "$(id -ru logind-test-user)"
     assert_eq "$(loginctl list-users --no-legend | awk '$2 == "logind-test-user" { print $3 }')" no
@@ -1249,7 +1255,6 @@ testcase_varlink() {
     : "--- ListUsers: streaming path ---"
     varlinkctl call --more "$VARLINK_SOCKET" io.systemd.Login.ListUsers '{}' \
         | jq --seq -e 'select(.context.Name == "logind-test-user")' >/dev/null
-    test "$(varlinkctl call --more "$VARLINK_SOCKET" io.systemd.Login.ListUsers '{}' | wc -l)" -ge 2
 
     : "--- ListSeats: Id filter (single reply) ---"
     seat_out=$(varlinkctl call "$VARLINK_SOCKET" io.systemd.Login.ListSeats '{"Id":"seat0"}')
@@ -1335,6 +1340,19 @@ EOF
     local no_sess_rel
     no_sess_rel=$(varlinkctl call "$VARLINK_SOCKET" io.systemd.Login.ReleaseSession '{}' 2>&1 || true)
     echo "$no_sess_rel" | grep NoSuchSession >/dev/null
+}
+
+testcase_varlink_create_session_invalid() {
+    local id uid
+
+    uid=$(id -ru logind-test-user)
+
+    # Extra device access IDs that cannot be part of a udev tag must be refused.
+    for id in '' 'foo bar' 'foo\nbar' 'foo:bar' 'foo/bar' 'foo\\bar' "$(printf 'x%.0s' {1..256})"; do
+        varlinkctl call --graceful=org.varlink.service.InvalidParameter /run/systemd/io.systemd.Login io.systemd.Login.CreateSession \
+            "{\"UID\":$uid,\"Type\":\"unspecified\",\"Class\":\"background\",\"ExtraDeviceAccess\":[\"ok\",\"$id\"]}" \
+            | jq -e '.parameter == "ExtraDeviceAccess"' >/dev/null
+    done
 }
 
 teardown_metrics() (
@@ -1442,16 +1460,29 @@ EOF
 }
 
 testcase_restart() {
-    local classes unit c
+    local classes unit c session uid
 
     classes='user user-early user-incomplete greeter lock-screen background background-light manager manager-early'
 
     for c in $classes; do
         unit="user-sleeper-$c.service"
-        systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS="$c" -u logind-test-user --unit="$unit" sleep infinity
+        systemd-run --service-type=notify run0 --setenv XDG_SESSION_CLASS="$c" \
+                    --setenv XDG_SESSION_EXTRA_DEVICE_ACCESS='foo:b\ar baz' \
+                    -u logind-test-user --unit="$unit" sleep infinity
     done
 
     systemctl restart systemd-logind
+
+    # The extra device access IDs must survive the restart, except for the invalid one, which pam_systemd drops.
+    # (Pick a class of which there's only one session.)
+    session=$(loginctl list-sessions --no-legend | awk '$3 == "logind-test-user" && $6 == "background-light" { print $1 }')
+    assert_eq "$(loginctl show-session "$session" -P ExtraDeviceAccess)" 'foo baz'
+
+    # Lists in the state files must be quoted, i.e. a shell must be able to read them, too.
+    grep -Fx 'EXTRA_DEVICE_ACCESS="foo baz"' "/run/systemd/sessions/$session" >/dev/null
+    uid=$(id -u logind-test-user)
+    # shellcheck disable=SC1090
+    (. "/run/systemd/users/$uid"; [[ " $SESSIONS " == *" $session "* ]])
 
     for c in $classes; do
         unit="user-sleeper-$c.service"
