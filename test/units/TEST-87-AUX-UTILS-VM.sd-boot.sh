@@ -318,10 +318,14 @@ for name in ('PK.auth', 'KEK.auth', 'db.auth'):
     (outdir / name).write_bytes(auth_hdr + esl)
 EOF
 
-    local console="ttyS0"
-    if [[ "$(uname -m)" == "aarch64" ]]; then
-        console="ttyAMA0"
-    fi
+    # On x86 the nested VM can stall before ttyS0 takes over. Use QEMU's COM1 directly so we see
+    # the kernel command line as soon as it is printed, whichever command line the stub picked.
+    local console_args
+    case "$EFI_ARCH" in
+        x64|ia32) console_args="earlycon=uart8250,io,0x3f8,115200n8 console=ttyS0" ;;
+        aa64|arm) console_args="console=ttyAMA0" ;;
+        *)        console_args="console=ttyS0" ;;
+    esac
 
     # Build a UKI that has NO .cmdline in the base sections, only inside profile @0, and sign both
     # systemd-boot and the UKI with the test key. loglevel=6 keeps the command line (KERN_NOTICE) and
@@ -331,7 +335,7 @@ EOF
         --linux="$kernel" \
         --stub="$stub" \
         --section=".profile:ID=p0" \
-        --section=".cmdline:console=$console loglevel=6 root=signed_profile_cmdline rootfstype=nonexistent" \
+        --section=".cmdline:loglevel=6 $console_args root=signed_profile_cmdline rootfstype=nonexistent" \
         --output="$sbdir/test-uki.unsigned.efi"
 
     "$sbsign" sign \
@@ -357,7 +361,7 @@ EOF
     mcopy -o -i "$sbdir/disk.raw@@$esp_offset" "$sbdir/test-uki.efi" ::/test-uki.efi
 
     local entry
-    entry=$'io.systemd.boot.entries-extra:uki.conf=title Stub Profile UINT_MAX Test\nefi /test-uki.efi\noptions @4294967295 console='"$console"$' loglevel=6 root=attacker_cmdline rootfstype=nonexistent'
+    entry=$'io.systemd.boot.entries-extra:uki.conf=title Stub Profile UINT_MAX Test\nefi /test-uki.efi\noptions @4294967295 loglevel=6 '"$console_args root=attacker_cmdline rootfstype=nonexistent"
 
     # Boot once: systemd-boot auto-enrolls the test Secure Boot keys, reboots into enforcing Secure Boot,
     # and autoboots our entry without showing the menu. Use serial console transport so kernels that build
