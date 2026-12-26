@@ -37,6 +37,7 @@
 #include "id128-util.h"
 #include "install.h"
 #include "iovec-util.h"
+#include "job.h"
 #include "load-dropin.h"
 #include "load-fragment.h"
 #include "log.h"
@@ -5932,20 +5933,26 @@ int unit_fork_and_watch_rm_rf(Unit *u, char **paths, PidRef *ret_pid) {
         return 0;
 }
 
-static void unit_update_dependency_mask(Hashmap *deps, Unit *other, UnitDependencyInfo di) {
+static bool unit_update_dependency_mask(Hashmap *deps, Unit *other, UnitDependencyInfo di) {
         assert(deps);
         assert(other);
 
-        if (di.origin_mask == 0 && di.destination_mask == 0)
+        if (di.origin_mask == 0 && di.destination_mask == 0) {
                 /* No bit set anymore, let's drop the whole entry */
                 assert_se(hashmap_remove(deps, other));
-        else
-                /* Mask was reduced, let's update the entry */
-                assert_se(hashmap_update(deps, other, di.data) == 0);
+                return true;
+        }
+
+        /* Mask was reduced, let's update the entry */
+        assert_se(hashmap_update(deps, other, di.data) == 0);
+        return false;
 }
 
 void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
+        bool requeue_u = false;
         Hashmap *deps;
+        void *dt;
+
         assert(u);
 
         /* Removes all dependencies u has on other units marked for ownership by 'mask'. */
@@ -5953,7 +5960,9 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
         if (mask == 0)
                 return;
 
-        HASHMAP_FOREACH(deps, u->dependencies) {
+        HASHMAP_FOREACH_KEY(deps, dt, u->dependencies) {
+                bool is_ordering = (unit_dependency_to_atom(UNIT_DEPENDENCY_FROM_PTR(dt)) &
+                                    (UNIT_ATOM_BEFORE | UNIT_ATOM_AFTER)) != 0;
                 bool done;
 
                 do {
@@ -5964,12 +5973,13 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
 
                         HASHMAP_FOREACH_KEY(di.data, other, deps) {
                                 Hashmap *other_deps;
+                                bool dropped;
 
                                 if (FLAGS_SET(~mask, di.origin_mask))
                                         continue;
 
                                 di.origin_mask &= ~mask;
-                                unit_update_dependency_mask(deps, other, di);
+                                dropped = unit_update_dependency_mask(deps, other, di);
 
                                 /* We updated the dependency from our unit to the other unit now. But most
                                  * dependencies imply a reverse dependency. Hence, let's delete that one
@@ -5992,6 +6002,17 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
                                 /* The unit 'other' may not be wanted by the unit 'u'. */
                                 unit_submit_to_stop_when_unneeded_queue(other);
 
+                                /* If an ordering dependency between 'u' and 'other' was just dropped while
+                                 * both units have installed jobs, a waiting job that was previously held
+                                 * back (and popped from run_queue) may now be runnable, or a job may now be
+                                 * eligible for GC. Re-enqueue it now, as 'u' finishing later will no longer
+                                 * find 'other' in its Before=/After= set. */
+                                if (dropped && is_ordering && u->job && other->job) {
+                                        job_add_to_run_queue(other->job);
+                                        job_add_to_gc_queue(other->job);
+                                        requeue_u = true;
+                                }
+
                                 u->dependency_generation++;
                                 other->dependency_generation++;
 
@@ -6000,6 +6021,11 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
                         }
 
                 } while (!done);
+        }
+
+        if (requeue_u) {
+                job_add_to_run_queue(u->job);
+                job_add_to_gc_queue(u->job);
         }
 }
 
