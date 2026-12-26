@@ -77,19 +77,10 @@ id-input:modalias:input:b0003v2516p01C9*
  ID_INPUT=0
  ID_INPUT_MOUSE=0
 
-# Focus Lab CTRL87 keyboard (wired) and its 2.4 GHz dongle
-id-input:modalias:input:b0003v36B0p2002*
-id-input:modalias:input:b0003v36B0p2009*
- ID_INPUT_JOYSTICK=0
-
 # GOLD WARRIOR SIM PhoenixRC 10411R
 id-input:modalias:input:b0003v1781p0898*
  ID_INPUT_ACCELEROMETER=
  ID_INPUT_JOYSTICK=1
-
-# Hangsheng R75 QMK
-id-input:modalias:input:b0003v342DpE483*
- ID_INPUT_JOYSTICK=0
 
 # K809 Bluetooth keyboard
 id-input:bluetooth:v0957p0007:name:K809 Keyboard:*
