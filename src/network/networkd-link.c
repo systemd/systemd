@@ -1287,7 +1287,7 @@ static int link_drop_dynamic_config(Link *link, Network *network) {
         return r;
 }
 
-static int link_configure(Link *link) {
+static int link_configure(Link *link, bool disconnect_modem) {
         int r;
 
         assert(link);
@@ -1413,7 +1413,7 @@ static int link_configure(Link *link) {
         if (r < 0)
                 return r;
 
-        r = link_modem_reconfigure(link);
+        r = link_modem_reconfigure(link, disconnect_modem);
         if (r < 0)
                 return r;
 
@@ -1613,7 +1613,11 @@ int link_reconfigure_impl(Link *link, LinkReconfigurationFlag flags) {
         link_set_state(link, LINK_STATE_INITIALIZED);
         link->activated = false;
 
-        r = link_configure(link);
+        /* The settings in [MobileNetwork] are only applied when a new modem connection is established. Hence,
+         * even if we are requested to keep the modem connection, drop it when the .network file is changed. */
+        r = link_configure(
+                        link,
+                        /* disconnect_modem= */ network != old_network || !FLAGS_SET(flags, LINK_RECONFIGURE_KEEP_MODEM));
         if (r < 0)
                 return r;
 
