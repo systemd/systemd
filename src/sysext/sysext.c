@@ -38,6 +38,7 @@
 #include "fs-util.h"
 #include "hashmap.h"
 #include "host-properties.h"
+#include "id128-util.h"
 #include "image-policy.h"
 #include "initrd-util.h"
 #include "label-util.h"                 /* IWYU pragma: keep */
@@ -129,6 +130,7 @@ static ImageClass arg_image_class = IMAGE_SYSEXT;
 /* redirect_dir=on and noatime prevent unnecessary upcopies, metacopy=off prevents broken
  * files from partial upcopies after umount, index=off allows reuse of the upper/work dirs */
 #define MUTABLE_EXTENSIONS_MOUNT_OPTIONS "redirect_dir=on,noatime,metacopy=off,index=off"
+#define READ_ONLY_EXTENSIONS_MOUNT_OPTIONS "noatime,metacopy=off,index=off"
 
 STATIC_DESTRUCTOR_REGISTER(arg_root, freep);
 STATIC_DESTRUCTOR_REGISTER(arg_image_policy, image_policy_freep);
@@ -398,6 +400,38 @@ static int is_our_mount_point(
 
         if (st.st_dev != dev) {
                 log_debug("Hierarchy '%s' reports a different device major/minor than what we are seeing, assuming offline copy.", p);
+                return false;
+        }
+
+        /* Device numbers are reused quickly, hence if we stored the file system UUID of the overlayfs too,
+         * check that as well. Older versions of systemd-sysext did not store it, and older kernels do not
+         * assign or expose overlayfs UUIDs, hence skip this check gracefully if it is not available.
+         *
+         * Note that we query the UUID of the file system first, and only look for the stored UUID if that
+         * worked: if the overlayfs has no UUID we never wrote the file, hence a file of that name would
+         * have to come from a lower layer, and we should not look at it. */
+        sd_id128_t actual_uuid;
+        r = id128_get_fs_uuid(p, &actual_uuid);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to get file system UUID of '%s', not checking it: %m", p);
+                return true;
+        }
+
+        _cleanup_free_ char *uuid_path = path_join(p, image_class_info[image_class].dot_directory_name, "uuid");
+        if (!uuid_path)
+                return log_oom();
+
+        sd_id128_t uuid;
+        r = id128_read(uuid_path, ID128_FORMAT_ANY|ID128_REFUSE_NULL, &uuid);
+        if (r == -ENOENT) {
+                log_debug("Hierarchy '%s' does not carry a %s/uuid file, not checking file system UUID.", p, image_class_info[image_class].dot_directory_name);
+                return true;
+        }
+        if (r < 0)
+                return log_error_errno(r, "Failed to read file system UUID stored in '%s/uuid' file on '%s': %m", image_class_info[image_class].dot_directory_name, p);
+
+        if (!sd_id128_equal(uuid, actual_uuid)) {
+                log_debug("Hierarchy '%s' reports a different file system UUID than what we are seeing, assuming offline copy.", p);
                 return false;
         }
 
@@ -727,6 +761,7 @@ static int mount_overlayfs(
                 char **layers,
                 const char *upper_dir,
                 const char *work_dir,
+                bool read_only,
                 const char *mount_options) {
 
         _cleanup_free_ char *options = NULL;
@@ -736,6 +771,7 @@ static int mount_overlayfs(
 
         assert(where);
         assert((upper_dir && work_dir) || (!upper_dir && !work_dir));
+        assert(read_only || upper_dir);
 
         options = strdup("lowerdir=");
         if (!options)
@@ -758,16 +794,27 @@ static int mount_overlayfs(
                 if (r < 0)
                         return r;
 
-                flags &= ~MS_RDONLY;
-
                 r = append_overlayfs_path_option(&options, ",", "workdir", work_dir);
                 if (r < 0)
                         return r;
 
-                if (!mount_options)
+                if (!read_only)
+                        flags &= ~MS_RDONLY;
+
+                if (read_only) {
+                        /* In the read-only case our metadata directory serves as upper directory. Turn off
+                         * the index feature in that case too, since it otherwise might refuse lower
+                         * directories that are in use as upper or work directory by other overlayfs
+                         * instances. Since there was no upper directory in the read-only case originally
+                         * (and hence no index), always turn it off, also if mount options are explicitly
+                         * configured (these are appended, hence can still override this). Do not set
+                         * redirect_dir=on though, since it is pointless without writes, and the kernel
+                         * refuses it without privileges in the initial user namespace. */
+                        if (!strextend(&options, ",", mount_options ? "index=off" : READ_ONLY_EXTENSIONS_MOUNT_OPTIONS))
+                                return log_oom();
+                } else if (!mount_options)
                         mount_options = MUTABLE_EXTENSIONS_MOUNT_OPTIONS;
         }
-
 
         if (!isempty(mount_options) && !strextend(&options, ",", mount_options))
                 return log_oom();
@@ -1262,26 +1309,46 @@ static int hierarchy_as_lower_dir(const Context *c, OverlayFSPaths *op) {
         return 0;
 }
 
-static int determine_bottom_lower_dirs(const Context *c, OverlayFSPaths *op, dev_t *ret_backing_devnum) {
+static int determine_bottom_lower_dirs(
+                const Context *c,
+                OverlayFSPaths *op,
+                dev_t *ret_backing_devnum,
+                sd_id128_t *ret_backing_uuid) {
+
         int r;
 
         assert(c);
         assert(op);
         assert(ret_backing_devnum);
+        assert(ret_backing_uuid);
 
         r = hierarchy_as_lower_dir(c, op);
         if (r < 0)
                 return r;
-        if (!r) {
-                if (strv_extend(&op->lower_dirs, op->resolved_hierarchy) < 0)
-                        return log_oom();
-
-                r = get_block_device(op->resolved_hierarchy, ret_backing_devnum);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to get block device of '%s': %m", op->resolved_hierarchy);
-        } else
+        if (r > 0) {
                 *ret_backing_devnum = 0;
+                *ret_backing_uuid = SD_ID128_NULL;
+                return 0;
+        }
 
+        if (strv_extend(&op->lower_dirs, op->resolved_hierarchy) < 0)
+                return log_oom();
+
+        dev_t devnum;
+        r = get_block_device(op->resolved_hierarchy, &devnum);
+        if (r < 0)
+                return log_error_errno(r, "Failed to get block device of '%s': %m", op->resolved_hierarchy);
+
+        /* Not all file systems expose their UUID via FS_IOC_GETFSUUID, hence handle this gracefully */
+        sd_id128_t uuid;
+        r = id128_get_fs_uuid(op->resolved_hierarchy, &uuid);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to get file system UUID of '%s', ignoring: %m", op->resolved_hierarchy);
+                uuid = SD_ID128_NULL;
+        }
+
+        *ret_backing_devnum = devnum;
+        *ret_backing_uuid = uuid;
         return 0;
 }
 
@@ -1290,7 +1357,8 @@ static int determine_lower_dirs(
                 OverlayFSPaths *op,
                 char **paths,
                 const char *meta_path,
-                dev_t *ret_backing_devnum) {
+                dev_t *ret_backing_devnum,
+                sd_id128_t *ret_backing_uuid) {
 
         int r;
 
@@ -1298,6 +1366,7 @@ static int determine_lower_dirs(
         assert(op);
         assert(meta_path);
         assert(ret_backing_devnum);
+        assert(ret_backing_uuid);
 
         r = determine_top_lower_dirs(c, op, meta_path);
         if (r < 0)
@@ -1307,7 +1376,7 @@ static int determine_lower_dirs(
         if (r < 0)
                 return r;
 
-        r = determine_bottom_lower_dirs(c, op, ret_backing_devnum);
+        r = determine_bottom_lower_dirs(c, op, ret_backing_devnum, ret_backing_uuid);
         if (r < 0)
                 return r;
 
@@ -1426,6 +1495,33 @@ static int extension_has_meta_directory(const Context *c, const char *extension_
         return false;
 }
 
+static int mkdir_and_label(const char *path, const char *label_path, int *ret_fd) {
+        int r;
+
+        assert(path);
+        assert(label_path);
+
+        /* Creates the specified directory (and its parents), and labels it as if it was 'label_path', and
+         * optionally returns an fd to it. Note that we cannot use xopenat() with XO_LABEL here: that labels
+         * the inode after its own path, not after 'label_path', and does not create parent directories. */
+
+        r = mkdir_p(path, 0700);
+        if (r < 0)
+                return log_error_errno(r, "Failed to make directory '%s': %m", path);
+
+        _cleanup_close_ int fd = xopenat(AT_FDCWD, path, O_DIRECTORY);
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open directory '%s': %m", path);
+
+        r = mac_selinux_fix_full(fd, /* inode_path= */ NULL, label_path, /* flags= */ 0, /* label_context= */ NULL);
+        if (r < 0)
+                return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", path);
+
+        if (ret_fd)
+                *ret_fd = TAKE_FD(fd);
+        return 0;
+}
+
 static int mount_overlayfs_with_op(
                 OverlayFSPaths *op,
                 ImageClass image_class,
@@ -1434,8 +1530,10 @@ static int mount_overlayfs_with_op(
                 const char *meta_path,
                 const char *mount_options) {
 
+        _cleanup_free_ char *meta_work_dir = NULL;
+        const char *top_layer = NULL, *upper_dir, *work_dir;
+        char **layers;
         int r;
-        const char *top_layer = NULL;
 
         assert(op);
         assert(overlay_path);
@@ -1451,17 +1549,10 @@ static int mount_overlayfs_with_op(
         if (r < 0)
                 return log_error_errno(r, "Failed to make directory '%s': %m", overlay_path);
 
-        r = mkdir_p(meta_path, 0700);
+        _cleanup_close_ int atfd = -EBADF;
+        r = mkdir_and_label(meta_path, op->hierarchy, &atfd);
         if (r < 0)
-                return log_error_errno(r, "Failed to make directory '%s': %m", meta_path);
-
-        _cleanup_close_ int atfd = xopenat(AT_FDCWD, meta_path, O_DIRECTORY);
-        if (atfd < 0)
-                return log_error_errno(atfd, "Failed to open directory '%s': %m", meta_path);
-
-        r = mac_selinux_fix_full(atfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
-        if (r < 0)
-                return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", meta_path);
+                return r;
 
         /* Create the metadata directory in our meta layer already now, and mark it opaque, so that
          * overlayfs does not merge it with directories of the same name in the layers below (i.e. the
@@ -1488,22 +1579,46 @@ static int mount_overlayfs_with_op(
                 return log_error_errno(r, "Failed to mark '%s/%s' as opaque: %m", meta_path, dot_dir);
 
         if (op->upper_dir && op->work_dir) {
-                r = mkdir_p(op->work_dir, 0700);
+                r = mkdir_and_label(op->work_dir, op->hierarchy, /* ret_fd= */ NULL);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to make directory '%s': %m", op->work_dir);
-
-                _cleanup_close_ int dfd = xopenat(AT_FDCWD, op->work_dir, O_DIRECTORY);
-                if (dfd < 0)
-                        return log_error_errno(dfd, "Failed to open directory '%s': %m", op->work_dir);
-
-                r = mac_selinux_fix_full(dfd, /* inode_path= */ NULL, op->hierarchy, /* flags= */ 0, /* label_context= */ NULL);
-                if (r < 0)
-                        return log_error_errno(r, "Failed to fix SELinux label for '%s': %m", op->work_dir);
+                        return r;
 
                 top_layer = op->upper_dir;
+
+                upper_dir = op->upper_dir;
+                work_dir = op->work_dir;
+                layers = op->lower_dirs;
         } else {
                 assert(!strv_isempty(op->lower_dirs));
                 top_layer = op->lower_dirs[0];
+
+                if (path_equal(top_layer, meta_path) && strv_length(op->lower_dirs) >= 2) {
+                        /* overlayfs only assigns a UUID to its superblock (as exposed via FS_IOC_GETFSUUID)
+                         * if it has an upper directory. Hence, for read-only overlays, use our metadata
+                         * directory (which is the top layer anyway, and which is located on our temporary
+                         * workspace) as upper directory, and mount the overlayfs read-only. Since the
+                         * directory is freshly created the kernel (6.6 and newer) generates a new UUID for
+                         * it, with its default uuid=auto logic.
+                         *
+                         * Note that this means that the overlayfs may be remounted writable later (which
+                         * the kernel refuses for overlayfs instances without upper directory), in which
+                         * case writes end up in our metadata directory. Only privileged code may do that,
+                         * which could just as well mount something else on top, hence we accept that. */
+                        r = work_dir_for_hierarchy(op->hierarchy, meta_path, &meta_work_dir);
+                        if (r < 0)
+                                return r;
+
+                        r = mkdir_and_label(meta_work_dir, op->hierarchy, /* ret_fd= */ NULL);
+                        if (r < 0)
+                                return r;
+
+                        upper_dir = meta_path;
+                        work_dir = meta_work_dir;
+                        layers = op->lower_dirs + 1;
+                } else {
+                        upper_dir = work_dir = NULL;
+                        layers = op->lower_dirs;
+                }
         }
 
         /* Overlayfs merged directory has the same mode as the top layer (either first lowerdir in options in
@@ -1513,7 +1628,15 @@ static int mount_overlayfs_with_op(
         if (chmod(top_layer, op->hierarchy_mode) < 0)
                 return log_error_errno(errno, "Failed to set permissions of '%s' to %04o: %m", top_layer, op->hierarchy_mode);
 
-        r = mount_overlayfs(image_class, noexec, overlay_path, op->lower_dirs, op->upper_dir, op->work_dir, mount_options);
+        r = mount_overlayfs(
+                        image_class,
+                        noexec,
+                        overlay_path,
+                        layers,
+                        upper_dir,
+                        work_dir,
+                        /* read_only= */ !op->upper_dir,
+                        mount_options);
         if (r < 0)
                 return r;
 
@@ -1610,6 +1733,69 @@ static int write_dev_file(ImageClass image_class, const char *meta_path, const c
         return 0;
 }
 
+static int write_meta_uuid_file(
+                ImageClass image_class,
+                const char *meta_path,
+                const char *hierarchy,
+                const char *fname,
+                sd_id128_t uuid) {
+
+        int r;
+
+        assert(meta_path);
+        assert(hierarchy);
+        assert(fname);
+        assert(!sd_id128_is_null(uuid));
+
+        _cleanup_free_ char *f = path_join(meta_path, image_class_info[image_class].dot_directory_name, fname);
+        if (!f)
+                return log_oom();
+
+        _cleanup_free_ char *hierarchy_path = path_join(hierarchy, image_class_info[image_class].dot_directory_name, fname);
+        if (!hierarchy_path)
+                return log_oom();
+
+        r = write_string_file_full(AT_FDCWD, f, SD_ID128_TO_UUID_STRING(uuid), WRITE_STRING_FILE_CREATE|WRITE_STRING_FILE_LABEL, /* ts= */ NULL, hierarchy_path);
+        if (r < 0)
+                return log_error_errno(r, "Failed to write '%s': %m", f);
+
+        return 0;
+}
+
+static int write_uuid_file(ImageClass image_class, const char *meta_path, const char *overlay_path, const char *hierarchy) {
+        int r;
+
+        assert(meta_path);
+        assert(overlay_path);
+        assert(hierarchy);
+
+        /* Similar to write_dev_file(), but stores the UUID of the new file system, if it has one. Unlike the
+         * device number this is not reused if the file system is unmounted and a new one mounted (at least
+         * as long as the upper directory is freshly created, as for read-only and ephemeral merges: for
+         * persistent upper directories overlayfs stores the UUID in an xattr on it, and reuses it on later
+         * mounts), hence provides a stronger check. Older kernels do not assign a UUID to overlayfs or do
+         * not expose it via FS_IOC_GETFSUUID, hence handle that gracefully. */
+        sd_id128_t uuid;
+        r = id128_get_fs_uuid(overlay_path, &uuid);
+        if (r < 0) {
+                log_debug_errno(r, "Failed to get file system UUID of '%s', not storing it: %m", overlay_path);
+                return 0;
+        }
+
+        return write_meta_uuid_file(image_class, meta_path, hierarchy, "uuid", uuid);
+}
+
+static int write_backing_uuid_file(ImageClass image_class, const char *meta_path, const char *hierarchy, sd_id128_t backing_uuid) {
+        assert(meta_path);
+        assert(hierarchy);
+
+        if (sd_id128_is_null(backing_uuid))
+                return 0;
+
+        /* Like write_backing_file(), but stores the UUID of the backing file system, if it has one */
+        return write_meta_uuid_file(image_class, meta_path, hierarchy, "backing_uuid", backing_uuid);
+}
+
 static int write_backing_file(ImageClass image_class, const char *meta_path, const char *overlay_path, const char *hierarchy, dev_t backing) {
         int r;
 
@@ -1687,7 +1873,8 @@ static int store_info_in_meta(
                 const char *overlay_path,
                 const char *work_dir,
                 const char *hierarchy,
-                dev_t backing) {
+                dev_t backing,
+                sd_id128_t backing_uuid) {
 
         int r;
 
@@ -1710,11 +1897,19 @@ static int store_info_in_meta(
         if (r < 0)
                 return r;
 
+        r = write_uuid_file(c->image_class, meta_path, overlay_path, hierarchy);
+        if (r < 0)
+                return r;
+
         r = write_work_dir_file(c, meta_path, work_dir, hierarchy);
         if (r < 0)
                 return r;
 
         r = write_backing_file(c->image_class, meta_path, overlay_path, hierarchy, backing);
+        if (r < 0)
+                return r;
+
+        r = write_backing_uuid_file(c->image_class, meta_path, hierarchy, backing_uuid);
         if (r < 0)
                 return r;
 
@@ -1791,8 +1986,9 @@ static int merge_hierarchy(
         if (r < 0)
                 return r;
 
-        dev_t backing;
-        r = determine_lower_dirs(c, op, used_paths, meta_path, &backing);
+        sd_id128_t backing_uuid = SD_ID128_NULL;
+        dev_t backing = 0;
+        r = determine_lower_dirs(c, op, used_paths, meta_path, &backing, &backing_uuid);
         if (r < 0)
                 return r;
 
@@ -1808,7 +2004,7 @@ static int merge_hierarchy(
         if (r < 0)
                 return r;
 
-        r = store_info_in_meta(c, extensions, origin_content, meta_path, overlay_path, op->work_dir, op->hierarchy, backing);
+        r = store_info_in_meta(c, extensions, origin_content, meta_path, overlay_path, op->work_dir, op->hierarchy, backing, backing_uuid);
         if (r < 0)
                 return r;
 
@@ -2579,9 +2775,17 @@ static int merge_subprocess(
 
         /* Create overlayfs mounts for all hierarchies */
         STRV_FOREACH(h, c->hierarchies) {
-                _cleanup_free_ char *meta_path = NULL, *overlay_path = NULL, *merge_hierarchy_workspace = NULL, *submounts_path = NULL;
+                _cleanup_free_ char *meta_path = NULL, *overlay_path = NULL, *merge_hierarchy_workspace = NULL, *submounts_path = NULL, *f = NULL;
 
-                meta_path = path_join(workspace, "meta", *h); /* The place where to store metadata about this instance */
+                /* The place where to store metadata about this instance. Note that we flatten the hierarchy
+                 * path into a single path component here: the metadata directory is used as upper directory
+                 * of read-only overlayfs instances, and upper directories of nested hierarchies (e.g. /usr/
+                 * and /usr/local/) must not be nested in each other. */
+                f = hierarchy_as_single_path_component(*h);
+                if (!f)
+                        return log_oom();
+
+                meta_path = path_join(workspace, "meta", f);
                 if (!meta_path)
                         return log_oom();
 
@@ -2793,8 +2997,8 @@ static int verb_status(int argc, char *argv[], uintptr_t _data, void *userdata) 
                 if (!l)
                         return log_oom();
 
-                if (stat(*p, &st) < 0)
-                        return log_error_errno(errno, "Failed to stat() '%s': %m", *p);
+                if (stat(resolved, &st) < 0)
+                        return log_error_errno(errno, "Failed to stat() '%s': %m", resolved);
 
                 r = table_add_many(
                                 t,

@@ -505,9 +505,15 @@ All tools:
   override the overlayfs mount options applied for hierarchies managed by
   `systemd-sysext`. Similarly, `$SYSTEMD_CONFEXT_OVERLAYFS_MOUNT_OPTIONS` works
   for confext images and supports the systemd-confext multi-call functionality
-  of sysext. Read-only hierarchies have no mount options added by
-  default. Mutable hierarchies have the following mount options added by
-  default: `redirect_dir=on,noatime,metacopy=off,index=off`.
+  of sysext. If not set, the following mount options are added by default
+  for mutable hierarchies: `redirect_dir=on,noatime,metacopy=off,index=off`,
+  and the following for read-only hierarchies:
+  `noatime,metacopy=off,index=off`. Note that read-only hierarchies are
+  mounted with an upper directory too (the metadata directory, so that the
+  `overlayfs` instance gets a file system UUID assigned), hence options that
+  are only valid without an upper directory cannot be used. For read-only
+  hierarchies `index=off` is always added in front of the configured
+  options.
 
 `systemd-tmpfiles`:
 
