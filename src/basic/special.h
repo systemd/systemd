@@ -3,6 +3,8 @@
 
 #define SPECIAL_DEFAULT_TARGET "default.target"
 #define SPECIAL_INITRD_TARGET "initrd.target"
+#define SPECIAL_INITRD_SWITCH_ROOT_TARGET "initrd-switch-root.target"
+#define SPECIAL_INITRD_SWITCH_ROOT_SERVICE "initrd-switch-root.service"
 
 /* Shutdown targets */
 #define SPECIAL_UMOUNT_TARGET "umount.target"

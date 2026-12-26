@@ -207,9 +207,9 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   sigrt@<parameter>.target. i.e. like SIGPWR and sigpwr.target but with
   a 32bit param
 
-- in unit files add a new knob RestartKillSignal= for configuring an
-  alternative signal to send instead of KillSignal= if a start job is queued
-  already. REstartTimeoutSec= that applies here.
+- use RestartKillSignal= instead of KillSignal= also if a start job is queued
+  already while the unit is being stopped, not just for restart jobs. Also add
+  RestartTimeoutSec= or so that applies then instead of TimeoutStopSec=.
 
 - service health varlink dir, per-service policy on what should happen if
   varlink dir fails: reboot, count down vpick, invalidat whole system

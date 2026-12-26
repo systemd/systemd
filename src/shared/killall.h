@@ -3,4 +3,4 @@
 
 #include "forward.h"
 
-int broadcast_signal(int sig, bool wait_for_exit, bool send_sighup, usec_t timeout);
+int broadcast_signal(int sig, StopMotivation motivation, bool wait_for_exit, bool send_sighup, usec_t timeout);
