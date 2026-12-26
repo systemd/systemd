@@ -235,6 +235,7 @@ simple_tests += files(
         'test-sysctl-util.c',
         'test-terminal-util.c',
         'test-tests.c',
+        'test-threadref.c',
         'test-tmpfile-util.c',
         'test-udev-util.c',
         'test-uid-classification.c',

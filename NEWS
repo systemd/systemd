@@ -15,6 +15,12 @@ CHANGES WITH 264 in spe:
           descriptors were dropped. This prevents clients from receiving file
           descriptors they did not ask for.
 
+        * sd_bus_creds_new_from_pidfd() now refuses PID file descriptors
+          referring to threads (i.e. those allocated with PIDFD_THREAD) with
+          EBADR. Previously, these were accepted, but the TID was then
+          treated like a PID. The same applies to the D-Bus APIs of PID 1,
+          systemd-logind and systemd-machined that take PID file descriptors.
+
         * systemd-journald (with ForwardToSocket=) and
           systemd-journal-upload now include the new __BOOTTIME_TIMESTAMP=
           field in the entries they send. Older versions of
