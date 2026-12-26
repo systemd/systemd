@@ -1434,8 +1434,11 @@ static int vl_method_encrypt(sd_varlink *link, sd_json_variant *parameters, sd_v
         if (r < 0)
                 return r;
 
-        /* Relax security requirements if peer wants to encrypt credentials for themselves */
-        bool own_scope = p.scope == CREDENTIAL_USER && p.uid == peer_uid;
+        /* Relax security requirements if peer wants to encrypt credentials for themselves, but only
+         * with a user-scoped (or null) key: an explicitly requested system key (host/TPM2) must go
+         * through polkit even when the credential is scoped to the peer's own UID. */
+        bool own_scope = p.scope == CREDENTIAL_USER && p.uid == peer_uid &&
+                (sd_id128_is_null(p.with_key) || sd_id128_equal(p.with_key, CRED_AES256_GCM_BY_NULL));
 
         if (!own_scope || !timestamp_fresh) {
                 /* Insist on PK if client wants to encrypt for another user or the system, or if the timestamp was explicitly overridden. */
