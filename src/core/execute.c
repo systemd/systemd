@@ -2771,7 +2771,7 @@ static int exec_shared_runtime_make(
         if (c->private_tmp == PRIVATE_TMP_CONNECTED &&
             !prefixed_path_strv_contains(c->inaccessible_paths, "/tmp")) {
 
-                r = setup_tmp_dir_one(id, "/tmp", &tmp_dir);
+                r = setup_tmp_dir_one(m->runtime_scope, id, "/tmp", &tmp_dir);
                 if (r < 0)
                         return r;
         }
@@ -2780,7 +2780,7 @@ static int exec_shared_runtime_make(
             !prefixed_path_strv_contains(c->inaccessible_paths, "/var/tmp") &&
             !prefixed_path_strv_contains(c->inaccessible_paths, "/var")) {
 
-                r = setup_tmp_dir_one(id, "/var/tmp", &var_tmp_dir);
+                r = setup_tmp_dir_one(m->runtime_scope, id, "/var/tmp", &var_tmp_dir);
                 if (r < 0)
                         return r;
         }

@@ -160,9 +160,10 @@ int remount_idmap(
                 uid_t dest_owner,
                 RemountIdmapping idmapping);
 
-/* Creates a mount point (without any parents) based on the source path or mode - i.e., a file or a directory */
-int make_mount_point_inode_from_mode(int dir_fd, const char *dest, mode_t source_mode, mode_t target_mode);
-int make_mount_point_inode_from_path(const char *source, const char *dest, mode_t mode);
+/* Creates a mount point (without any parents) based on the source path or mode - i.e., a file or a directory.
+ * If 'label' is true, directories get the label the policy database assigns to the destination path. */
+int make_mount_point_inode_from_mode(int dir_fd, const char *dest, mode_t source_mode, mode_t target_mode, bool label);
+int make_mount_point_inode_from_path(const char *source, const char *dest, mode_t mode, bool label);
 
 unsigned long credentials_fs_mount_flags(bool ro) _const_;
 int fsmount_credentials_fs(int *ret_fsfd);

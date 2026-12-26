@@ -1200,7 +1200,8 @@ static void mount_enter_mounting(Mount *m) {
                         fd,
                         fn,
                         source_is_dir ? S_IFDIR : S_IFREG,
-                        m->directory_mode);
+                        m->directory_mode,
+                        /* label= */ true);
         if (r < 0 && r != -EEXIST)
                 log_unit_warning_errno(UNIT(m), r, "Failed to create mount point '%s', ignoring: %m", m->where);
 
