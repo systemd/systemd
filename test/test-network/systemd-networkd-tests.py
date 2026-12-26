@@ -402,7 +402,6 @@ def save_active_units():
         'systemd-networkd-varlink.socket',
         'systemd-networkd-varlink-metrics.socket',
         'systemd-networkd.service',
-        'systemd-resolved-monitor.socket',
         'systemd-resolved-varlink.socket',
         'systemd-resolved.service',
         'systemd-timesyncd.service',
@@ -433,10 +432,6 @@ def restore_active_units():
     if 'systemd-networkd-varlink-metrics.socket' in active_units:
         call('systemctl stop systemd-networkd-varlink-metrics.socket')
         has_network_socket = True
-
-    if 'systemd-resolved-monitor.socket' in active_units:
-        call('systemctl stop systemd-resolved-monitor.socket')
-        has_resolve_socket = True
 
     if 'systemd-resolved-varlink.socket' in active_units:
         call('systemctl stop systemd-resolved-varlink.socket')

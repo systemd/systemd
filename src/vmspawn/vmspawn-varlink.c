@@ -377,7 +377,7 @@ static void vl_disconnect(sd_varlink_server *server, sd_varlink *link, void *use
          * Non-subscriber connections (one-shot commands like Pause, Describe) must not be unref'd
          * here — their extra ref is consumed by the async completion callback. Only unref, never
          * close — the server handles close after this callback returns (matching resolved's
-         * vl_on_notification_disconnect pattern).
+         * vl_on_disconnect pattern).
          *
          * Use hashmap_remove2() so the returned key (non-NULL iff the entry was present)
          * disambiguates "no filter subscriber" (value=NULL) from "not a subscriber". */
