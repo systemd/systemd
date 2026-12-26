@@ -11,12 +11,12 @@
 Description=Varlink SFTP Server (root, read-write)
 Documentation=man:varlinkctl(1)
 Requires=varlink-sftp-root.socket
-ConditionPathExists={{SFTP_SERVER}}
 
 [Service]
 Type=notify
+Environment=PATH={{SFTP_SERVER_SEARCH_PATH}}
 # -e makes it log to stderr (which ends up in the journal)
-ExecStart=varlinkctl serve --polkit-action=io.systemd.sftp.root io.systemd.Sftp.Root.Connect -- {{SFTP_SERVER}} -e
+ExecStart=varlinkctl serve --polkit-action=io.systemd.sftp.root io.systemd.Sftp.Root.Connect -- sftp-server -e
 
 NoNewPrivileges=yes
 PrivateNetwork=yes
