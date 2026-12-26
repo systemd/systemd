@@ -1186,16 +1186,26 @@ static int manager_dispatch_reload_signal(sd_event_source *s, const struct signa
                 m->config = config;
 
                 HASHMAP_FOREACH(ctx, m->monitored_mem_pressure_cgroup_contexts) {
+                        bool reset_observation = false;
+
                         if (!ctx->mem_pressure_limit_overridden &&
                             ctx->mem_pressure_limit != config.default_mem_pressure_limit) {
                                 ctx->mem_pressure_limit = config.default_mem_pressure_limit;
-
-                                /* Start a new observation window for the updated threshold. */
-                                ctx->mem_pressure_limit_hit_start = 0;
+                                reset_observation = true;
                         }
 
-                        if (!ctx->mem_pressure_duration_overridden)
+                        if (!ctx->mem_pressure_duration_overridden &&
+                            ctx->mem_pressure_duration_usec != config.default_mem_pressure_duration_usec) {
                                 ctx->mem_pressure_duration_usec = config.default_mem_pressure_duration_usec;
+                                reset_observation = true;
+                        }
+
+                        if (reset_observation) {
+                                /* Start a new observation window for the updated pressure policy. */
+                                ctx->mem_pressure_limit_hit_start = 0;
+                                ctx->mem_pressure_accumulated_usec = 0;
+                                ctx->mem_pressure_below_limit_start = 0;
+                        }
                 }
         }
 
