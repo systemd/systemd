@@ -962,6 +962,93 @@ TEST(dnr) {
         };
         ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(invalid3), invalid3));
         ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EMSGSIZE);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory with an empty value: malformed (RFC9460 § 8 lists one or more keys) */
+        static uint8_t mand_empty[] = {
+                0, 37,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 0,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_empty), mand_empty));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory listing itself (key 0): malformed */
+        static uint8_t mand_key0[] = {
+                0, 39,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 2, 0, 0,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_key0), mand_key0));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory list not in increasing order: malformed. port is present so only the order
+         * check can reject the record. */
+        static uint8_t mand_order[] = {
+                0, 47,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 4, 0, 3, 0, 1,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+                0, 3, 0, 2, 0, 53,
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_order), mand_order));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory listing an unsupported key: incompatible, instance skipped (not malformed) */
+        static uint8_t mand_unknown[] = {
+                0, 43,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 2, 0xff, 0xa4,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+                0xff, 0xa4, 0, 0,
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_unknown), mand_unknown));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), ENODATA);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory listing a supported key that is absent: malformed (self-consistency, § 2.4.3) */
+        static uint8_t mand_absent[] = {
+                0, 39,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 2, 0, 3,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_absent), mand_absent));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
+
+        dhcp_message_remove_option(m, SD_DHCP_OPTION_V4_DNR);
+
+        /* mandatory with an odd value length: malformed */
+        static uint8_t mand_odd[] = {
+                0, 40,
+                0, 8,
+                17, 3, 'f', 'o', 'o', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+                4, 192, 0, 2, 8,
+                0, 0, 0, 3, 0, 1, 1,
+                0, 1, 0, 4, 3, 'd', 'o', 't',
+        };
+        ASSERT_OK(dhcp_message_append_option(m, SD_DHCP_OPTION_V4_DNR, ELEMENTSOF(mand_odd), mand_odd));
+        ASSERT_ERROR(dhcp_message_get_option_dnr(m, /* ret_n_resolvers= */ NULL, /* ret_resolvers= */ NULL), EBADMSG);
 }
 
 TEST(dump_vendor) {
