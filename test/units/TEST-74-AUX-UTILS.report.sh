@@ -52,24 +52,103 @@ testcase_cgroup() {
     varlinkctl --more call /run/systemd/report/io.systemd.CGroup io.systemd.Metrics.Describe {}
 
     cgroup_describe=$(varlinkctl --more --json=short call /run/systemd/report/io.systemd.CGroup io.systemd.Metrics.Describe {})
-    for family_type in PressureAvg10:gauge PressureStallSeconds:counter; do
-        assert_metric_type_eq "$cgroup_describe" "io.systemd.CGroup.${family_type%:*}" "${family_type#*:}"
+    for family_type in \
+        PressureAvg10:gauge PressureAvg60:gauge PressureAvg300:gauge \
+        PressureStallSeconds:counter CpuUsage:counter \
+        MemoryUsage:gauge MemoryStatBytes:gauge MemoryStatEvents:counter \
+        IOBytes:counter IOOperations:counter; do
+        assert_metric_type_eq "$cgroup_describe" \
+            "io.systemd.CGroup.${family_type%:*}" "${family_type#*:}"
     done
+
+    TEST_UNIT="test-report-psi-$RANDOM.service"
+    trap 'systemctl stop "$TEST_UNIT"' EXIT
+    systemd-run --unit="$TEST_UNIT" --service-type=exec \
+        -p CPUAccounting=yes -p MemoryAccounting=yes -p IOAccounting=yes \
+        sleep infinity
+    test_cgroup="/sys/fs/cgroup$(systemctl show -P ControlGroup "$TEST_UNIT")"
+
+    cgroup_metrics=$(varlinkctl --more --json=short call /run/systemd/report/io.systemd.CGroup io.systemd.Metrics.List {})
 
     # CpuUsage emits one row per (cgroup, type) where type is total, user, or system.
     # Confirm all three are present and numeric.
-    cgroup_metrics=$(varlinkctl --more --json=short call /run/systemd/report/io.systemd.CGroup io.systemd.Metrics.List {})
-    assert_metric_value_is_number "$cgroup_metrics" io.systemd.CGroup.CpuUsage --field type total
-    assert_metric_value_is_number "$cgroup_metrics" io.systemd.CGroup.CpuUsage --field type user
-    assert_metric_value_is_number "$cgroup_metrics" io.systemd.CGroup.CpuUsage --field type system
+    for type in total user system; do
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuUsage \
+            --object "$TEST_UNIT" --field type "$type"
+    done
 
-    PSI_UNIT="test-report-psi-$RANDOM.service"
-    trap 'systemctl stop "$PSI_UNIT"' EXIT
-    systemd-run --unit="$PSI_UNIT" --service-type=exec sleep infinity
-    psi_cgroup="/sys/fs/cgroup$(systemctl show -P ControlGroup "$PSI_UNIT")"
+    # Confirm all expected values from CpuBandwidthStats & CpuBandwidthStatsPeriods
+    # are present & numeric. Some values aren't present on all systems.
+    if grep '^burst_usec ' "$test_cgroup/cpu.stat" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStats \
+            --object "$TEST_UNIT" --field type burst
+    fi
+
+    if grep '^throttled_usec ' "$test_cgroup/cpu.stat" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStats \
+            --object "$TEST_UNIT" --field type throttled
+    fi
+
+    if [[ -f "$test_cgroup/cpu.stat.local" ]] &&
+        grep '^throttled_usec ' "$test_cgroup/cpu.stat.local" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStats \
+            --object "$TEST_UNIT" --field type throttled_local
+    fi
+
+    if grep '^nr_periods ' "$test_cgroup/cpu.stat" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStatsPeriods \
+            --object "$TEST_UNIT" --field type nr_periods
+    fi
+
+    if grep '^nr_bursts ' "$test_cgroup/cpu.stat" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStatsPeriods \
+            --object "$TEST_UNIT" --field type nr_bursts
+    fi
+
+    if grep '^nr_throttled ' "$test_cgroup/cpu.stat" >/dev/null; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.CpuBandwidthStatsPeriods \
+            --object "$TEST_UNIT" --field type nr_throttled
+    fi
+
+    # Confirm memory reporting works properly.
+    if [[ -f "$test_cgroup/memory.current" ]]; then
+        assert_metric_value_is_number "$cgroup_metrics" \
+            io.systemd.CGroup.MemoryUsage \
+            --object "$TEST_UNIT" --field type current
+    fi
+
+    if [[ -f "$test_cgroup/memory.stat" ]]; then
+        for entry in MemoryStatBytes:anon MemoryStatEvents:pgfault; do
+            family="${entry%:*}"
+            type="${entry#*:}"
+
+            if grep "^$type " "$test_cgroup/memory.stat" >/dev/null; then
+                assert_metric_value_is_number "$cgroup_metrics" \
+                    "io.systemd.CGroup.$family" \
+                    --object "$TEST_UNIT" --field type "$type"
+            fi
+        done
+    fi
+
+    # Confirm I/O reporting works properly.
+    if [[ -f "$test_cgroup/io.stat" ]]; then
+        for family in IOBytes IOOperations; do
+            for type in read write discard; do
+                assert_metric_value_is_number "$cgroup_metrics" \
+                    "io.systemd.CGroup.$family" --object "$TEST_UNIT" --field type "$type"
+            done
+        done
+    fi
 
     if cat /proc/pressure/cpu /proc/pressure/io /proc/pressure/memory >/dev/null 2>&1 &&
-           cpu_pressure=$(cat "$psi_cgroup/cpu.pressure" 2>/dev/null); then
+           cpu_pressure=$(cat "$test_cgroup/cpu.pressure" 2>/dev/null); then
         cgroup_metrics=$(varlinkctl --more --json=short call /run/systemd/report/io.systemd.CGroup io.systemd.Metrics.List {})
 
         for resource in cpu memory io; do
@@ -81,7 +160,13 @@ testcase_cgroup() {
 
             for type in "${types[@]}"; do
                 assert_metric_values_in_range "$cgroup_metrics" io.systemd.CGroup.PressureAvg10 0 100 \
-                    --object "$PSI_UNIT" --field resource "$resource" --field type "$type"
+                    --object "$TEST_UNIT" --field resource "$resource" --field type "$type"
+
+                assert_metric_values_in_range "$cgroup_metrics" io.systemd.CGroup.PressureAvg60 0 100 \
+                    --object "$TEST_UNIT" --field resource "$resource" --field type "$type"
+
+                assert_metric_values_in_range "$cgroup_metrics" io.systemd.CGroup.PressureAvg300 0 100 \
+                    --object "$TEST_UNIT" --field resource "$resource" --field type "$type"
 
                 # The stall counter only grows, so the value sampled above cannot exceed what the unit's
                 # own pressure file (in microseconds) shows now. Allow 1us for floating-point rounding
@@ -91,14 +176,14 @@ testcase_cgroup() {
                         for (i = 2; i <= NF; i++)
                             if (sub(/^total=/, "", $i)) { printf "%.17g\n", ($i + 1) / 1e6; found = 1; exit }
                     }
-                    END { exit !found }' "$psi_cgroup/$resource.pressure")"
+                    END { exit !found }' "$test_cgroup/$resource.pressure")"
                 assert_metric_values_in_range "$cgroup_metrics" io.systemd.CGroup.PressureStallSeconds 0 "$stall_max" \
-                    --object "$PSI_UNIT" --field resource "$resource" --field type "$type"
+                    --object "$TEST_UNIT" --field resource "$resource" --field type "$type"
             done
         done
     fi
 
-    systemctl stop "$PSI_UNIT"
+    systemctl stop "$TEST_UNIT"
     trap - EXIT
 }
 
