@@ -163,6 +163,35 @@ testcase_kill() {
     timeout 10 bash -c "while systemctl is-active -q '$unit'; do sleep 0.1; done"
 }
 
+testcase_reset_failed() {
+    local unit="varlinkctl-reset-failed-$RANDOM.service" result
+
+    # shellcheck disable=SC2064
+    trap "systemctl reset-failed '$unit' || :" RETURN
+
+    varlinkctl call --graceful=io.systemd.Unit.NoSuchUnit /run/systemd/io.systemd.Manager io.systemd.Unit.ResetFailed \
+        '{"name": "non-existent.service"}' |& grep "io.systemd.Unit.NoSuchUnit"
+
+    (! systemd-run --wait --unit="$unit" false)
+    systemctl is-failed "$unit"
+
+    # Unprivileged clients must be refused. Polkit's pidfd subjects require kernel >= 6.5 and polkit >= 124.
+    if [[ -f /usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service ]] &&
+       { ! systemd-analyze compare-versions "$(uname -r)" ge 6.5 ||
+         ! systemd-analyze compare-versions "$(pkcheck --version | awk '{print $3}')" ge 124; }; then
+        echo "Skipping unprivileged ResetFailed check: Polkit pidfd subjects are not supported"
+    else
+        result="$( (! run0 -u testuser varlinkctl --no-ask-password call /run/systemd/io.systemd.Manager \
+            io.systemd.Unit.ResetFailed "{\"name\": \"$unit\"}" 2>&1) )"
+        grep -F -e 'org.varlink.service.PermissionDenied' \
+                -e 'io.systemd.InteractiveAuthenticationRequired' <<<"$result"
+        systemctl is-failed "$unit"
+    fi
+
+    varlinkctl call /run/systemd/io.systemd.Manager io.systemd.Unit.ResetFailed "{\"name\": \"$unit\"}"
+    (! systemctl is-failed "$unit")
+}
+
 testcase_user_manager() {
     # test io.systemd.Unit in user manager
     testuser_uid=$(id -u testuser)
