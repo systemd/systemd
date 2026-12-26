@@ -314,9 +314,7 @@
     <para><command>systemd-resolved</command> limits the number of retries for each transaction.
     The retry policy depends on the protocol used.</para>
 
-    <para>For unicast DNS, if a server does not respond, the resolver normally tries the next server
-    in the same lookup scope. It may cycle through the list of servers multiple times before reaching
-    the retry limit. A query may also time out before this limit is reached.</para>
+    <para>For unicast DNS, see the discussion of DNS server selection below.</para>
 
     <para>For LLMNR and MulticastDNS, the resolver retries queries on the same link. For continuous
     MulticastDNS queries used by DNS-SD service browsing, the resolver schedules subsequent queries
@@ -403,7 +401,11 @@ search foobar.com barbar.com
       resolver typically must first probe server feature sets when talking to a server, which takes time.
       This different behaviour implies that listed DNS servers per lookup scope must be equivalent in the
       zones they serve, so that sending a query to one of them will yield the same results as sending it to
-      another configured DNS server.</para></listitem>
+      another configured DNS server.</para>
+
+      <para>When retrying a single query, <command>systemd-resolved</command> may cycle through the list
+      of DNS servers multiple times before reaching the retry limit. The query may time out before that
+      limit is reached.</para></listitem>
     </itemizedlist>
   </refsect1>
 
