@@ -22,7 +22,7 @@
   "nura": {
     "repository": "https://gitlab.nura.eco/nura/pmaports",
     "ref": "main",
-    "commit": "9758632276a494f2d0fab5d49a8f2c8dd7351d0b"
+    "commit": "9fdaf1a49587971957722829c0386a71909c6b66"
   },
   "opensuse": {
     "repository": "https://github.com/bmwiedemann/openSUSE",
