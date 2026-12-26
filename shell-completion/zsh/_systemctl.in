@@ -552,6 +552,7 @@ _sys_arguments=(
     '(-l --full)'{-l,--full}"[Don't ellipsize unit names on output]"
     '--show-types[When showing sockets, show socket type]'
     '--check-inhibitors[Specify if inhibitors should be checked]:mode:_systemctl_check_inhibitors'
+    '--apply-offline-update[Apply a registered offline system update before shutting down or rebooting]'
     '(-q --quiet)'{-q,--quiet}'[Suppress output]'
     '(-v --verbose)'{-v,--verbose}'[Show unit logs while executing operation]'
     '--no-warn[Suppress several warnings shown by default]'

@@ -681,7 +681,9 @@ int write_env_file_label(int dir_fd, const char *fname, char **headers, char **l
         STRV_FOREACH(i, l)
                 write_env_var(f, *i);
 
-        r = flink_tmpfile_at(f, dir_fd, p, fname, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+        r = flink_tmpfile_at(
+                        f, dir_fd, p, fname,
+                        (FLAGS_SET(flags, WRITE_ENV_FILE_NO_REPLACE) ? 0 : LINK_TMPFILE_REPLACE)|LINK_TMPFILE_SYNC);
         if (r < 0)
                 return r;
 

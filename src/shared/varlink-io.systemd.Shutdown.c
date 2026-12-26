@@ -7,27 +7,37 @@ static SD_VARLINK_DEFINE_METHOD(
                 PowerOff,
                 VARLINK_DEFINE_POLKIT_INPUT,
                 SD_VARLINK_FIELD_COMMENT("Skip active inhibitors and force the operation"),
-                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
+                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Apply a registered offline update first"),
+                SD_VARLINK_DEFINE_INPUT(applyOfflineUpdate, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 static SD_VARLINK_DEFINE_METHOD(
                 Reboot,
                 VARLINK_DEFINE_POLKIT_INPUT,
                 SD_VARLINK_FIELD_COMMENT("Skip active inhibitors and force the operation"),
-                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
+                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Apply a registered offline update first"),
+                SD_VARLINK_DEFINE_INPUT(applyOfflineUpdate, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 static SD_VARLINK_DEFINE_METHOD(
                 Halt,
                 VARLINK_DEFINE_POLKIT_INPUT,
                 SD_VARLINK_FIELD_COMMENT("Skip active inhibitors and force the operation"),
-                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
+                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Apply a registered offline update first"),
+                SD_VARLINK_DEFINE_INPUT(applyOfflineUpdate, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 static SD_VARLINK_DEFINE_METHOD(
                 KExec,
                 VARLINK_DEFINE_POLKIT_INPUT,
                 SD_VARLINK_FIELD_COMMENT("Skip active inhibitors and force the operation"),
-                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
+                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Apply a registered offline update first"),
+                SD_VARLINK_DEFINE_INPUT(applyOfflineUpdate, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 static SD_VARLINK_DEFINE_METHOD(
                 SoftReboot,
                 VARLINK_DEFINE_POLKIT_INPUT,
                 SD_VARLINK_FIELD_COMMENT("Skip active inhibitors and force the operation"),
-                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
+                SD_VARLINK_DEFINE_INPUT(skipInhibitors, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE),
+                SD_VARLINK_FIELD_COMMENT("Apply a registered offline update first"),
+                SD_VARLINK_DEFINE_INPUT(applyOfflineUpdate, SD_VARLINK_BOOL, SD_VARLINK_NULLABLE));
 
 static SD_VARLINK_DEFINE_ERROR(AlreadyInProgress);
 static SD_VARLINK_DEFINE_ERROR(

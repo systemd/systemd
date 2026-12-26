@@ -108,6 +108,7 @@
     <filename>display-manager.service</filename>,
     <filename>init.scope</filename>,
     <filename>syslog.socket</filename>,
+    <filename>system-update-begin.service</filename>,
     <filename>system-update-cleanup.service</filename>
   </para></refsynopsisdiv>
 
@@ -877,6 +878,7 @@ WantedBy=sleep.target</programlisting>
         <varlistentry>
           <term><filename>system-update.target</filename></term>
           <term><filename>system-update-pre.target</filename></term>
+          <term><filename>system-update-begin.service</filename></term>
           <term><filename>system-update-cleanup.service</filename></term>
           <listitem>
             <para>A special target unit that is used for offline system updates.
@@ -897,6 +899,15 @@ WantedBy=sleep.target</programlisting>
             <filename>system-update.target</filename> is reached,
             <filename>system-update-cleanup.service</filename> will remove the symlinks and reboot
             the machine.</para>
+
+            <para>For updates registered with
+            <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>,
+            <filename>/etc/system-update</filename> is a regular file.
+            <filename>system-update-begin.service</filename> moves it to
+            <filename>/run/systemd/system-update.state</filename> early in the update boot, and
+            <filename>system-update-cleanup.service</filename> executes the operation recorded there, hence
+            the update services must not reboot the machine themselves. See
+            <citerefentry><refentrytitle>systemd.offline-updates</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
 
             <xi:include href="version-info.xml" xpointer="v186"/>
           </listitem>
