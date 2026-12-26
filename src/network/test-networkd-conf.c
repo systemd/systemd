@@ -4,6 +4,7 @@
 #include "hexdecoct.h"
 #include "net-condition.h"
 #include "networkd-address.h"
+#include "networkd-dhcp-common.h"
 #include "networkd-dhcp-server-static-lease.h"
 #include "networkd-manager.h"
 #include "networkd-network.h"
@@ -239,6 +240,30 @@ TEST(config_parse_address) {
         test_config_parse_address_one("::1/-1", AF_INET6, /* n_addresses= */ 0, NULL, /* prefixlen= */ 0);
 }
 
+TEST(config_parse_dhcp4_request_options) {
+        Network network = {};
+
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv4", 1, "RequestOptions",
+                                                    AF_INET, "52 53 55", &network, &network));
+        ASSERT_TRUE(set_isempty(network.dhcp_request_options));
+
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv4", 1, "RequestOptions",
+                                                    AF_INET, "1 52 53 55 6", &network, &network));
+        ASSERT_EQ(set_size(network.dhcp_request_options), 2U);
+        ASSERT_TRUE(set_contains(network.dhcp_request_options, UINT32_TO_PTR(1)));
+        ASSERT_TRUE(set_contains(network.dhcp_request_options, UINT32_TO_PTR(6)));
+
+        /* In DHCPv6, options 52 and 55 can be requested. */
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv6", 1, "RequestOptions",
+                                                    AF_INET6, "52 55", &network, &network));
+        ASSERT_EQ(set_size(network.dhcp6_request_options), 2U);
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(52)));
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(55)));
+
+        set_free(network.dhcp_request_options);
+        set_free(network.dhcp6_request_options);
+}
+
 static void test_config_parse_dhcp_static_lease_one(
                 const char *hwaddr,
                 const char *client_identifier,
@@ -354,6 +379,29 @@ TEST(config_parse_dhcp_static_lease) {
         test_config_parse_dhcp_static_lease_one("12:34:56:78:9a:bc", "duid", "0x12345678", "vendor", "00:xy", /* expected= */ NULL, /* expected_size= */ 0);
         test_config_parse_dhcp_static_lease_one("12:34:56:78:9a:bc", "hoge", "0x12345678", "vendor", "00:00:ab:11", /* expected= */ NULL, /* expected_size= */ 0);
         test_config_parse_dhcp_static_lease_one("12:34:56:78:9a:bc", "mac", /* iaid= */ NULL, "hoge", /* duid_rawdata= */ NULL, /* expected= */ NULL, /* expected_size= */ 0);
+}
+
+TEST(config_parse_dhcp_request_options) {
+        Network network = {};
+
+        /* Option 1 is the client identifier in DHCPv6 and cannot be requested. */
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv6", 1, "RequestOptions",
+                                                    AF_INET6, "1", &network, &network));
+        ASSERT_TRUE(set_isempty(network.dhcp6_request_options));
+
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv6", 1, "RequestOptions",
+                                                    AF_INET6, "23 1 24", &network, &network));
+        ASSERT_EQ(set_size(network.dhcp6_request_options), 2U);
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(23)));
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(24)));
+
+        /* In DHCPv4 option 1 requests the subnet mask. */
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv4", 1, "RequestOptions",
+                                                    AF_INET, "1", &network, &network));
+        ASSERT_TRUE(set_contains(network.dhcp_request_options, UINT32_TO_PTR(1)));
+
+        set_free(network.dhcp_request_options);
+        set_free(network.dhcp6_request_options);
 }
 
 TEST(config_parse_match_ifnames) {
