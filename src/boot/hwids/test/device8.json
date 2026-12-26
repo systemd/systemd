@@ -1,0 +1,8 @@
+{
+    "type": "devicetree",
+    "name": "Device 8",
+    "compatible": "test,device-8-soc-a-generic",
+    "hwids": [
+        "1504a854-7a5e-5539-a283-b1e17fc472b0"
+    ]
+}

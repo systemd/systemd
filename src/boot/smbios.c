@@ -60,6 +60,30 @@ typedef struct {
 
 typedef struct {
         SmbiosHeader header;
+        uint8_t socket_designation;
+        uint8_t processor_type;
+        uint8_t processor_family;
+        uint8_t processor_manufacturer;
+        uint64_t processor_id;
+        uint8_t processor_version;
+        uint8_t voltage;
+        uint16_t external_clock;
+        uint16_t max_speed;
+        uint16_t current_speed;
+        uint8_t status;
+        uint8_t processor_upgrade;
+        uint16_t l1_cache_handle;
+        uint16_t l2_cache_handle;
+        uint16_t l3_cache_handle;
+        uint8_t serial_number;
+        uint8_t asset_tag;
+        uint8_t part_number;
+} _packed_ SmbiosTableType4;
+
+assert_cc(offsetof(SmbiosTableType4, part_number) == 0x22);
+
+typedef struct {
+        SmbiosHeader header;
         uint8_t count;
         char contents[];
 } _packed_ SmbiosTableType11;
@@ -287,6 +311,12 @@ void smbios_raw_info_populate(RawSmbiosInfo *ret_info) {
                 ret_info->baseboard_manufacturer = NULL;
                 ret_info->baseboard_product = NULL;
         }
+
+        const SmbiosTableType4 *type4 = (const SmbiosTableType4 *) get_smbios_table(/* type= */ 4, sizeof(SmbiosTableType4), &left);
+        if (type4)
+                ret_info->processor_part_number = smbios_get_string(&type4->header, type4->part_number, left);
+        else
+                ret_info->processor_part_number = NULL;
 }
 
 void smbios_raw_info_get_cached(RawSmbiosInfo *ret_info) {
