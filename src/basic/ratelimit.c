@@ -54,6 +54,25 @@ usec_t ratelimit_end(const RateLimit *rl) {
         return usec_add(rl->begin, rl->interval);
 }
 
+bool ratelimit_exceeded_at(const RateLimit *rl, usec_t ts) {
+        assert(rl);
+
+        if (!ratelimit_configured(rl))
+                return false;
+
+        /* Same notion of the current window as ratelimit_below_at() */
+        if (rl->begin <= 0 || usec_sub_unsigned(ts, rl->begin) > rl->interval)
+                return false;
+
+        return rl->num > rl->burst;
+}
+
+void ratelimit_restart_window_at(RateLimit *rl, usec_t ts) {
+        assert(rl);
+
+        rl->begin = ts;
+}
+
 usec_t ratelimit_left(const RateLimit *rl) {
         assert(rl);
 

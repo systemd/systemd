@@ -37,7 +37,7 @@
 
 static char *arg_image_root = NULL;
 static ImportVerify arg_verify = IMPORT_VERIFY_SIGNATURE;
-static ImportFlags arg_import_flags = IMPORT_PULL_SETTINGS | IMPORT_PULL_ROOTHASH | IMPORT_PULL_ROOTHASH_SIGNATURE | IMPORT_PULL_VERITY | IMPORT_BTRFS_SUBVOL | IMPORT_BTRFS_QUOTA | IMPORT_CONVERT_QCOW2 | IMPORT_SYNC;
+static ImportFlags arg_import_flags = IMPORT_PULL_SETTINGS | IMPORT_PULL_ROOTHASH | IMPORT_PULL_ROOTHASH_SIGNATURE | IMPORT_PULL_VERITY | IMPORT_BTRFS_SUBVOL | IMPORT_BTRFS_QUOTA | IMPORT_CONVERT_QCOW2 | IMPORT_SYNC | IMPORT_PULL_SOURCE_XATTRS;
 static uint64_t arg_offset = UINT64_MAX, arg_size_max = UINT64_MAX;
 static uint64_t arg_source_offset = 0, arg_source_size = UINT64_MAX;
 static Compression arg_compression = _COMPRESSION_INVALID;
@@ -398,9 +398,9 @@ static int set_http_headers_from_stream(FILE *f, const char *name) {
         if (r < 0)
                 return log_error_errno(r, "Failed to parse HTTP header fields from %s: %m", name);
 
-        STRV_FOREACH_PAIR(a, b, l)
-                if (http_field_name_is_client_owned(*a))
-                        return log_error_errno(SYNTHETIC_ERRNO(EPERM), "HTTP header field '%s' is managed by systemd-pull itself, refusing.", *a);
+        const char *owned = http_headers_find_client_owned(l);
+        if (owned)
+                return log_error_errno(SYNTHETIC_ERRNO(EPERM), "HTTP header field '%s' is managed by systemd-pull itself, refusing.", owned);
 
         arg_http_headers = TAKE_PTR(l);
         return 0;
@@ -606,6 +606,15 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         SET_FLAG(arg_import_flags, IMPORT_SYNC, r);
                         break;
 
+                OPTION_LONG("source-xattrs", "BOOL",
+                            "Controls whether to record the source URL and ETag in extended attributes "
+                            "of downloaded files"):
+                        r = parse_boolean_argument("--source-xattrs=", opts.arg, /* ret= */ NULL);
+                        if (r < 0)
+                                return r;
+                        SET_FLAG(arg_import_flags, IMPORT_PULL_SOURCE_XATTRS, r);
+                        break;
+
                 OPTION_LONG("zero-fill", "BOOL", "Controls whether to fill up the destination range with zeroes"):
                         r = parse_boolean_argument("--zero-fill=", opts.arg, /* ret= */ NULL);
                         if (r < 0)
@@ -642,6 +651,9 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                 OPTION_LONG("source-offset", "BYTES", "Offset of the range of the decoded data to write"): {
                         uint64_t u;
 
+                        /* Unlike --source-size= this is deliberately parsed as plain number, without
+                         * suffixes like "K": it is a position, not a size, and we use parse_size() for sizes
+                         * only. */
                         r = safe_atou64(opts.arg, &u);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --source-offset= argument: %s", opts.arg);
@@ -655,7 +667,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                 OPTION_LONG("source-size", "BYTES", "Size of the range of the decoded data to write"): {
                         uint64_t u;
 
-                        r = safe_atou64(opts.arg, &u);
+                        r = parse_size(opts.arg, 1024, &u);
                         if (r < 0)
                                 return log_error_errno(r, "Failed to parse --source-size= argument: %s", opts.arg);
                         if (!FILE_SIZE_VALID(u))

@@ -117,6 +117,7 @@ typedef struct PullJob {
         ImportDigest decoded_digest; /* digest of the decoded data, to verify if enabled */
 
         bool sync;
+        bool source_xattrs; /* Record source URL and ETag in user.source_url/user.source_etag xattrs */
         bool force_memory;
         bool zero_fill;
 

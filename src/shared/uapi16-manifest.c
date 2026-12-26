@@ -9,6 +9,7 @@
 
 #include "alloc-util.h"
 #include "bitfield.h"
+#include "compress.h"
 #include "conf-files.h"
 #include "crypto-util.h"
 #include "errno-util.h"
@@ -18,6 +19,7 @@
 #include "hexdecoct.h"
 #include "iovec-util.h"
 #include "json-util.h"
+#include "memory-util.h"
 #include "path-util.h"
 #include "sha256.h"
 #include "sort-util.h"
@@ -43,6 +45,170 @@ void uapi16_contents_done(Uapi16Contents *c) {
         iovec_done(&c->encoded_sha256);
         iovec_done(&c->original_sha256);
         c->encoding = mfree(c->encoding);
+}
+
+bool uapi16_encoding_is_supported(const char *encoding) {
+        /* The compression algorithms systemd-pull and systemd-import can decode, by their canonical names,
+         * which is what we pass on to them via --compression= */
+        Compression c = compression_from_string(encoding);
+        return c >= 0 && c != COMPRESSION_NONE && compression_supported(c);
+}
+
+int uapi16_contents_pull_options(
+                const Uapi16Contents *c,
+                const struct iovec *file_sha256,
+                uint64_t file_size,
+                char ***options) {
+
+        int r;
+
+        assert(c);
+        assert(options);
+
+        /* Appends the systemd-pull options that select the part of the decoded source "c" that makes up a
+         * file of the specified size and SHA256 digest (either may be unset), and that verify it. */
+
+        bool range = uapi16_contents_is_range(c, file_size);
+
+        /* If the file is cut out of a source that is not encoded, verifying the file's own digest (see below)
+         * is sufficient, and allows systemd-pull to acquire only the range of the source that makes up the
+         * file, via an HTTP range request, instead of the whole source. */
+        const struct iovec *verify = NULL;
+        if (iovec_is_set(&c->encoded_sha256) && !(range && !c->encoding && iovec_is_set(file_sha256)))
+                verify = &c->encoded_sha256;
+        else if (!range && !c->encoding && iovec_is_set(file_sha256))
+                /* The source is the file and nothing else, hence the file's digest is the source's */
+                verify = file_sha256;
+
+        if (verify) {
+                _cleanup_free_ char *digest = hexmem(verify->iov_base, verify->iov_len);
+                if (!digest)
+                        return -ENOMEM;
+
+                r = strv_extendf(options, "--verify=%s", digest);
+        } else
+                r = strv_extend(options, "--verify=no");
+        if (r < 0)
+                return r;
+
+        if (iovec_is_set(file_sha256) && (c->encoding || range)) {
+                /* The digests checked so far cover the encoded data or the whole source only (if any),
+                 * hence also check the decoded data cut down to the file against the file's digest */
+                _cleanup_free_ char *digest = hexmem(file_sha256->iov_base, file_sha256->iov_len);
+                if (!digest)
+                        return -ENOMEM;
+
+                r = strv_extendf(options, "--verify-decoded=%s", digest);
+                if (r < 0)
+                        return r;
+        }
+
+        if (c->offset != 0) {
+                r = strv_extendf(options, "--source-offset=%" PRIu64, c->offset);
+                if (r < 0)
+                        return r;
+        }
+
+        if (range && file_size != UINT64_MAX) {
+                r = strv_extendf(options, "--source-size=%" PRIu64, file_size);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+int uapi16_contents_import_options(
+                const Uapi16Contents *c,
+                const struct iovec *file_sha256,
+                uint64_t file_size,
+                char ***options) {
+
+        int r;
+
+        assert(c);
+        assert(options);
+
+        /* Appends the systemd-import options that select the part of the decoded inline data of source "c"
+         * that makes up a file of the specified size and SHA256 digest (either may be unset), and that
+         * verify it. Unencoded inline data is cut down and checked by uapi16_contents_extract_literal()
+         * already, hence this is only necessary for encoded inline data. */
+
+        if (!c->encoding)
+                return 0;
+
+        if (c->offset != 0) {
+                r = strv_extendf(options, "--source-offset=%" PRIu64, c->offset);
+                if (r < 0)
+                        return r;
+        }
+
+        if (uapi16_contents_is_range(c, file_size) && file_size != UINT64_MAX) {
+                r = strv_extendf(options, "--source-size=%" PRIu64, file_size);
+                if (r < 0)
+                        return r;
+        }
+
+        if (iovec_is_set(file_sha256)) {
+                /* The digest checked by uapi16_contents_extract_literal() covers the encoded data only */
+                _cleanup_free_ char *digest = hexmem(file_sha256->iov_base, file_sha256->iov_len);
+                if (!digest)
+                        return -ENOMEM;
+
+                r = strv_extendf(options, "--verify-decoded=%s", digest);
+                if (r < 0)
+                        return r;
+        }
+
+        return 0;
+}
+
+int uapi16_contents_extract_literal(
+                const Uapi16Contents *c,
+                const char *name,
+                const struct iovec *file_sha256,
+                uint64_t file_size,
+                struct iovec *ret) {
+
+        assert(c);
+        assert(uapi16_contents_has_literal(c));
+        assert(name);
+        assert(ret);
+
+        /* Checks the inline data of source "c" against its own digest. If it is not encoded, also cuts out
+         * the part that makes up a file of the specified size, and checks that against the file's digest.
+         * Encoded data cannot be cut into, it is returned in full, and decoding, cutting and checking it is
+         * left to systemd-import, see uapi16_contents_import_options(). The returned data points into "c".
+         * Logs about failures. */
+
+        struct iovec data = c->literal;
+
+        if (iovec_is_set(&c->encoded_sha256) &&
+            memcmp_nn(SHA256_DIRECT(data.iov_base, data.iov_len), SHA256_DIGEST_SIZE,
+                      c->encoded_sha256.iov_base, c->encoded_sha256.iov_len) != 0)
+                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' does not match its SHA256 digest, refusing.", name);
+
+        if (!c->encoding) {
+                if (c->offset > data.iov_len)
+                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' is shorter than the offset of the file in it, refusing.", name);
+
+                iovec_inc(&data, c->offset);
+
+                if (file_size != UINT64_MAX) {
+                        if (data.iov_len < file_size)
+                                return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' is shorter than the file, refusing.", name);
+
+                        data.iov_len = file_size;
+                }
+
+                if (iovec_is_set(file_sha256) &&
+                    memcmp_nn(SHA256_DIRECT(data.iov_base, data.iov_len), SHA256_DIGEST_SIZE,
+                              file_sha256->iov_base, file_sha256->iov_len) != 0)
+                        return log_error_errno(SYNTHETIC_ERRNO(EBADMSG), "Inline data of '%s' does not match the file's SHA256 digest, refusing.", name);
+        }
+
+        *ret = data;
+        return 0;
 }
 
 void uapi16_xattr_done(Uapi16Xattr *x) {
@@ -628,6 +794,14 @@ int uapi16_xattr_array_sort(Uapi16Xattr *x, size_t n) {
         return 0;
 }
 
+const Uapi16Xattr* uapi16_xattr_array_find(const Uapi16Xattr *x, size_t n, const char *name) {
+        assert(x || n == 0);
+        assert(name);
+
+        const Uapi16Xattr key = { .name = (char*) name };
+        return typesafe_bsearch(&key, x, n, xattr_compare);
+}
+
 static int json_dispatch_xattr_value(sd_json_variant *variant, sd_json_dispatch_flags_t flags, const char *name, struct iovec *ret) {
         int r;
 
@@ -1134,16 +1308,21 @@ static int uapi16_object_apply_features(sd_json_variant *v, sd_json_dispatch_fla
         }
 
         /* If the features are listed, absent partition attribute flag fields mean the flags are cleared. But
-         * only where these fields are defined at all, see uapi16_object_validate(). */
+         * only where these fields are defined at all, see uapi16_object_validate(). An absent "gptFlags"
+         * however follows the named flag fields: it has exactly those flags set whose field is true, hence
+         * is 0 if none of them is. This is determined last, so that the defaults of the named fields
+         * apply. */
         if (o->type == S_IFREG) {
-                if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAGS) && !o->gpt_flags_set) {
-                        o->gpt_flags = 0;
-                        o->gpt_flags_set = true;
-                }
                 if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAG_NO_AUTO) && o->gpt_no_auto < 0)
                         o->gpt_no_auto = false;
                 if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAG_GROWFS) && o->gpt_growfs < 0)
                         o->gpt_growfs = false;
+                if (FLAGS_SET(o->features, MANIFEST_FIELD_GPT_FLAGS) && !o->gpt_flags_set) {
+                        o->gpt_flags = (o->gpt_no_auto > 0 ? SD_GPT_FLAG_NO_AUTO : 0) |
+                                       (o->read_only > 0 ? SD_GPT_FLAG_READ_ONLY : 0) |
+                                       (o->gpt_growfs > 0 ? SD_GPT_FLAG_GROWFS : 0);
+                        o->gpt_flags_set = true;
+                }
         }
 
         /* The individual partition attribute flag fields must be consistent with the raw flags. This is

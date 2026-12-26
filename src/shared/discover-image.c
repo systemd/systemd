@@ -686,11 +686,10 @@ static int image_make(
                         log_debug_errno(block_fd, "Failed to open block device '%s', ignoring: %m", path);
                 else {
                         if (!read_only) {
-                                int state = 0;
-
-                                if (ioctl(block_fd, BLKROGET, &state) < 0)
-                                        log_debug_errno(errno, "Failed to issue BLKROGET on device '%s', ignoring: %m", path);
-                                else if (state)
+                                r = blockdev_get_read_only(block_fd);
+                                if (r < 0)
+                                        log_debug_errno(r, "Failed to issue BLKROGET on device '%s', ignoring: %m", path);
+                                else if (r > 0)
                                         read_only = true;
                         }
 

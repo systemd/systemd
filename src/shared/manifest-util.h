@@ -164,6 +164,10 @@ ManifestField manifest_field_from_uapi16_feature(const char *s) _pure_;
 int manifest_fields_from_string(const char *s, ManifestField *fields);
 int manifest_fields_to_string(ManifestField f, char **ret);
 
+/* The Linux inode flags and FAT attributes the specified fields cover */
+unsigned manifest_fields_to_inode_flags(ManifestField f) _const_;
+uint32_t manifest_fields_to_fat_attrs(ManifestField f) _const_;
+
 const char* manifest_hash_to_string(ManifestHash i) _const_;
 ManifestHash manifest_hash_from_string(const char *s) _pure_;
 size_t manifest_hash_size(ManifestHash h) _const_;
