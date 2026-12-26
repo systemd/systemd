@@ -1670,7 +1670,7 @@ static int address_acquire(Link *link, const Address *address, union in_addr_uni
         assert(address);
         assert(ret);
 
-        r = address_acquire_from_dhcp_server_leases_file(link, address, ret);
+        r = address_acquire_from_dhcp_server(link, address, ret);
         if (!IN_SET(r, -ENOENT, -ENXIO, -EINVAL))
                 return r;
 

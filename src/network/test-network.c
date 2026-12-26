@@ -1,15 +1,21 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <linux/if_arp.h>
 #include <net/if.h>
 
+#include "sd-dhcp-server.h"
 #include "sd-netlink.h"
 
 #include "alloc-util.h"
 #include "conf-parser.h"
+#include "dhcp-server-lease-internal.h"
 #include "hashmap.h"
 #include "hostname-setup.h"
 #include "netlink-util.h"
 #include "network-internal.h"
+#include "networkd-address.h"
+#include "networkd-dhcp-server.h"
+#include "networkd-link.h"
 #include "networkd-manager.h"
 #include "networkd-queue.h"
 #include "networkd-route.h"
@@ -18,6 +24,7 @@
 #include "ordered-set.h"
 #include "strv.h"
 #include "tests.h"
+#include "time-util.h"
 #include "vrf.h"
 
 TEST(deserialize_in_addr) {
@@ -311,6 +318,55 @@ TEST(dhcp_hostname_shorten_overlong) {
         /* overlong fqdn, cut to first dot, empty result error */
         ASSERT_ERROR(shorten_overlong(".test-dhcp-this-one-here-is-a-very-very-long-hostname.example.com", &s), EDOM);
         ASSERT_NULL(s);
+}
+
+/* A DHCP server's own client holds the address the server leased to it, which is in the server's subnet by
+ * design. Nothing else is the server's: not the same address on another link, nor another address in the
+ * subnet that a DHCP client got from another server using the same address, e.g. a router on an uplink. */
+TEST(dhcp_server_leased_to) {
+        _cleanup_(sd_dhcp_server_unrefp) sd_dhcp_server *server = NULL;
+        _cleanup_(sd_dhcp_server_lease_unrefp) sd_dhcp_server_lease *lease = NULL;
+        struct in_addr server_address = { .s_addr = htobe32(UINT32_C(10) << 24 | 1) };
+        Link client = {
+                .hw_addr.length = ETH_ALEN,
+                .hw_addr.bytes = { 2, 0, 0, 0, 0, 1 },
+        };
+        Link uplink = {
+                .hw_addr.length = ETH_ALEN,
+                .hw_addr.bytes = { 2, 0, 0, 0, 0, 2 },
+        };
+        Address leased = {
+                .family = AF_INET,
+                .source = NETWORK_CONFIG_SOURCE_DHCP4,
+                .in_addr.in.s_addr = htobe32(UINT32_C(10) << 24 | 57),
+                .prefixlen = 24,
+                .provider.in = server_address,
+        };
+        Address from_router = leased, configured = leased;
+
+        from_router.in_addr.in.s_addr = htobe32(UINT32_C(10) << 24 | 58);
+        configured.source = NETWORK_CONFIG_SOURCE_STATIC;
+
+        ASSERT_OK(sd_dhcp_server_new(&server, 1));
+        ASSERT_NOT_NULL(lease = new(sd_dhcp_server_lease, 1));
+        *lease = (sd_dhcp_server_lease) {
+                .n_ref = 1,
+                .address = leased.in_addr.in.s_addr,
+                .htype = ARPHRD_ETHER,
+                .hw_addr = client.hw_addr,
+                .expiration = usec_add(now(CLOCK_BOOTTIME), USEC_PER_DAY),
+                .client_id.size = 2,
+                .client_id.raw = { 1, 1 },
+        };
+        ASSERT_OK(dhcp_server_put_lease(server, lease, /* is_static= */ false));
+        TAKE_PTR(lease);
+
+        ASSERT_TRUE(dhcp_server_leased_to(server, &client, &leased));
+        ASSERT_FALSE(dhcp_server_leased_to(server, &uplink, &leased));
+        ASSERT_FALSE(dhcp_server_leased_to(server, &uplink, &from_router));
+        ASSERT_FALSE(dhcp_server_leased_to(server, &client, &configured));
+        ASSERT_FALSE(dhcp_server_leased_to(/* server= */ NULL, &client, &leased));
+        ASSERT_FALSE(dhcp_server_leased_to(server, /* link= */ NULL, &leased));
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
