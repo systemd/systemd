@@ -153,6 +153,8 @@ static int run(int argc, char *argv[]) {
                        r < 0 ? r : SYNTHETIC_ERRNO(ENOENT),
                        "Unable to resume from device '%s' (" DEVNUM_FORMAT_STR ") offset %" PRIu64 ", continuing boot process.",
                        arg_info.device, DEVNUM_FORMAT_VAL(st.st_rdev), arg_info.offset);
+        if (!arg_info.cmdline && arg_info.efi)
+                (void) clear_resume_config_and_warn();
         return r;
 }
 
