@@ -371,10 +371,25 @@ TEST(config_parse_dhcp_request_options) {
         ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(23)));
         ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(24)));
 
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv4", 1, "RequestOptions",
+                                                    AF_INET, "52 53 55", &network, &network));
+        ASSERT_TRUE(set_isempty(network.dhcp_request_options));
+
         /* In DHCPv4 option 1 requests the subnet mask. */
         ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv4", 1, "RequestOptions",
-                                                    AF_INET, "1", &network, &network));
+                                                    AF_INET, "1 52 53 55 6", &network, &network));
+        ASSERT_EQ(set_size(network.dhcp_request_options), 2U);
         ASSERT_TRUE(set_contains(network.dhcp_request_options, UINT32_TO_PTR(1)));
+        ASSERT_TRUE(set_contains(network.dhcp_request_options, UINT32_TO_PTR(6)));
+
+        network.dhcp6_request_options = set_free(network.dhcp6_request_options);
+
+        /* In DHCPv6, options 52 and 55 can be requested. */
+        ASSERT_OK(config_parse_dhcp_request_options("network", "test.network", 1, "DHCPv6", 1, "RequestOptions",
+                                                    AF_INET6, "52 55", &network, &network));
+        ASSERT_EQ(set_size(network.dhcp6_request_options), 2U);
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(52)));
+        ASSERT_TRUE(set_contains(network.dhcp6_request_options, UINT32_TO_PTR(55)));
 
         set_free(network.dhcp_request_options);
         set_free(network.dhcp6_request_options);

@@ -12,6 +12,7 @@
 #include "dhcp-client-internal.h"
 #include "dhcp-client-send.h"
 #include "dhcp-lease-internal.h"
+#include "dhcp-protocol.h"
 #include "dns-domain.h"
 #include "errno-util.h"
 #include "event-util.h"
@@ -97,18 +98,8 @@ int sd_dhcp_client_set_request_option(sd_dhcp_client *client, uint8_t option) {
         assert_return(client, -EINVAL);
         assert_return(!sd_dhcp_client_is_running(client), -EBUSY);
 
-        switch (option) {
-
-        case SD_DHCP_OPTION_PAD:
-        case SD_DHCP_OPTION_OVERLOAD:
-        case SD_DHCP_OPTION_MESSAGE_TYPE:
-        case SD_DHCP_OPTION_PARAMETER_REQUEST_LIST:
-        case SD_DHCP_OPTION_END:
+        if (!dhcp_option_can_request(option))
                 return -EINVAL;
-
-        default:
-                ;
-        }
 
         return set_ensure_put(&client->req_opts, /* hash_ops= */ NULL, UINT8_TO_PTR(option));
 }
