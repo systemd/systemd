@@ -271,6 +271,9 @@ typedef struct Unit {
         /* Freezer state */
         sd_bus_message *pending_freezer_invocation;
         FreezerState freezer_state;
+        /* The freezer state the unit was in when the thaw in progress was started, to go back to if it is
+         * canceled. Only valid while thawing. */
+        FreezerState freezer_thaw_origin;
 
         /* Job timeout and action to take */
         EmergencyAction job_timeout_action;

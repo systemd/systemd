@@ -127,6 +127,8 @@ int unit_serialize_state(Unit *u, FILE *f, FDSet *fds, bool switching_root) {
         (void) serialize_id128(f, "invocation-id", u->invocation_id);
 
         (void) serialize_item(f, "freezer-state", freezer_state_to_string(u->freezer_state));
+        if (u->freezer_thaw_origin >= 0)
+                (void) serialize_item(f, "freezer-thaw-origin", freezer_state_to_string(u->freezer_thaw_origin));
 
         (void) serialize_markers(f, u->markers);
 
@@ -335,6 +337,9 @@ int unit_deserialize_state(Unit *u, FILE *f, FDSet *fds) {
                         continue;
 
                 } else if (MATCH_DESERIALIZE("freezer-state", l, v, freezer_state_from_string, u->freezer_state))
+                        continue;
+
+                else if (MATCH_DESERIALIZE("freezer-thaw-origin", l, v, freezer_state_from_string, u->freezer_thaw_origin))
                         continue;
 
                 else if (streq(l, "markers")) {
