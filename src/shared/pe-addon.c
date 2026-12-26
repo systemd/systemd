@@ -2,10 +2,15 @@
 
 #include <fcntl.h>
 
+#include "creds-util.h"
+#include "efi-loader.h"
 #include "fd-util.h"
+#include "format-util.h"
 #include "fs-util.h"
+#include "initrd-cpio.h"
 #include "iovec-util.h"
 #include "log.h"
+#include "machine-credential.h"
 #include "memfd-util.h"
 #include "pe-addon.h"
 #include "pe-binary.h"
@@ -94,4 +99,41 @@ int pe_addon_make(
                 return log_error_errno(r, "Failed to write addon: %m");
 
         return 0;
+}
+
+bool pe_addon_name_valid(const char *name) {
+        /* The name ends up in a file name, together with the suffix, hence make sure that fits too */
+        return efi_loader_entry_name_valid(name) &&
+                strlen(name) <= NAME_MAX - STRLEN(".addon.efi");
+}
+
+int pe_addon_make_credentials(
+                const char *stub_path,
+                const char *cmdline,
+                const MachineCredentialContext *creds,
+                int output_fd) {
+
+        int r;
+
+        assert(stub_path);
+        assert(creds);
+        assert(output_fd >= 0);
+
+        /* The credentials are subject to the same limit at boot, hence refuse what would be dropped there */
+        uint64_t total;
+        r = machine_credential_context_total_size(creds, &total);
+        if (r < 0)
+                return log_error_errno(r, "Failed to determine total size of credentials: %m");
+        if (total > CREDENTIALS_TOTAL_SIZE_MAX)
+                return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "Credentials are %s in total, which exceeds the limit of %s.",
+                                       FORMAT_BYTES(total), FORMAT_BYTES(CREDENTIALS_TOTAL_SIZE_MAX));
+
+        _cleanup_(iovec_done_erase) struct iovec cpio = {};
+        if (creds->n_credentials > 0) {
+                r = initrd_cpio_credentials_to_memory(creds, &cpio);
+                if (r < 0)
+                        return r;
+        }
+
+        return pe_addon_make(stub_path, cmdline, &cpio, output_fd);
 }

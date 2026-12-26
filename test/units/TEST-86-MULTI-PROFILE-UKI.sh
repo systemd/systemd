@@ -40,6 +40,10 @@ TOFU_CRT=/root/tofu-keyring.crt
 # The modified stage replaces the key addon with one that contains this certificate instead.
 TOFU_PLANTED_CRT=/root/tofu-planted.crt
 
+# The TOFU stages boot the tofu profile via this UAPI.1 Type #1 entry, which passes an unsigned addon of its
+# own to the stub via an 'extra' line
+TOFU_ENTRY=tofu-entry.conf
+
 # Prints a string (list) EFI variable of systemd-stub, one entry per line
 stub_variable() {
     local f="/sys/firmware/efi/efivars/$1-$LOADER_GUID"
@@ -51,7 +55,7 @@ stub_variable() {
 }
 
 # Whether trusting addons on first use can be tested: it needs Secure Boot (unsigned addons are loaded by the
-# firmware otherwise), a stub that supports it, and the tools to build addons.
+# firmware otherwise), a stub that supports it, and the tools to build addons and the Type #1 entry.
 tofu_supported() {
     local sb="/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
     local features="/sys/firmware/efi/efivars/StubFeatures-$LOADER_GUID"
@@ -61,6 +65,7 @@ tofu_supported() {
     (( ($(od -An -tu8 -j4 -N8 "$features" | tr -d ' ') >> 14) & 1 )) || return 1
     [[ -f "/usr/lib/systemd/boot/efi/addon$(bootctl --print-efi-architecture).efi.stub" ]] || return 1
     command -v openssl >/dev/null || return 1
+    command -v jq >/dev/null || return 1
     command -v systemd-sbsign >/dev/null || command -v /usr/lib/systemd/systemd-sbsign >/dev/null || return 1
 }
 
@@ -73,6 +78,45 @@ tofu_addon() {
         --cmdline="$cmdline" \
         --output="$(bootctl --print-esp-path)/loader/addons/$name.addon.efi" \
         "$@"
+}
+
+# The Type #1 entry and its addons have to be on the partition the UKI is on
+tofu_entry_root() {
+    local esp
+    esp="$(bootctl --print-esp-path)"
+
+    if [[ "$CURRENT_UKI" == "$esp"/* ]]; then
+        echo "$esp"
+    else
+        bootctl --print-boot-path
+    fi
+}
+
+tofu_entry_addon() {
+    local name="${1:?}" cmdline="${2:?}" root
+    root="$(tofu_entry_root)"
+
+    mkdir -p "$root/tofu-entry"
+    ukify build \
+        --stub="/usr/lib/systemd/boot/efi/addon$(bootctl --print-efi-architecture).efi.stub" \
+        --cmdline="$cmdline" \
+        --output="$root/tofu-entry/$name.addon.efi"
+    echo "extra /tofu-entry/$name.addon.efi" >>"$root/loader/entries/$TOFU_ENTRY"
+}
+
+tofu_entry() {
+    local root profile
+    root="$(tofu_entry_root)"
+    profile="$(bootctl list --json=short | jq -r '.[] | select((.id | ascii_downcase) == "multi-profile.efi@tofu") | .profile')"
+    [[ -n "$profile" && "$profile" != null ]]
+
+    mkdir -p "$root/loader/entries"
+    cat >"$root/loader/entries/$TOFU_ENTRY" <<EOF
+title TOFU via Type #1 entry
+uki ${CURRENT_UKI#"$root"}
+profile $profile
+EOF
+    tofu_entry_addon tofu-entry tofuentry=1
 }
 
 # This function succeeds if the test can provision a certificate in an addon and check that it arrives in
@@ -143,16 +187,18 @@ tofu_keys_check() {
 tofu_addons_check() {
     if [[ -e "$TOFU_CRT" ]]; then
         [[ "$(stub_variable StubTofuAddons)" == "$(printf '%s\n' \
-            '\loader\addons\tofu-keys.addon.efi' '\loader\addons\tofu-unsigned.addon.efi')" ]]
+            '\loader\addons\tofu-keys.addon.efi' '\loader\addons\tofu-unsigned.addon.efi' tofu-entry.addon.efi)" ]]
         tofu_keys_check
     else
-        [[ "$(stub_variable StubTofuAddons)" == '\loader\addons\tofu-unsigned.addon.efi' ]]
+        [[ "$(stub_variable StubTofuAddons)" == "$(printf '%s\n' \
+            '\loader\addons\tofu-unsigned.addon.efi' tofu-entry.addon.efi)" ]]
     fi
 }
 
 tofu_cleanup() {
     rm -f "$(bootctl --print-esp-path)"/loader/addons/tofu-*.addon.efi "$TOFU_STAGE" \
-        "$TOFU_CRT" "$TOFU_PLANTED_CRT"
+        "$TOFU_CRT" "$TOFU_PLANTED_CRT" "$(tofu_entry_root)/loader/entries/$TOFU_ENTRY"
+    rm -rf "$(tofu_entry_root)/tofu-entry"
 }
 
 tofu_done() {
@@ -200,6 +246,7 @@ if [[ "$ID" == "tofu" ]]; then
             [[ "$(stub_variable StubTofuState)" == enrolled ]]
             tofu_addons_check
             grep tofuunsigned=1 /proc/cmdline
+            grep tofuentry=1 /proc/cmdline
             (! grep tofuwrongkey=1 /proc/cmdline)
             echo verify >"$TOFU_STAGE"
             reboot
@@ -210,10 +257,14 @@ if [[ "$ID" == "tofu" ]]; then
             [[ "$(stub_variable StubTofuState)" == verified ]]
             tofu_addons_check
             grep tofuunsigned=1 /proc/cmdline
+            grep tofuentry=1 /proc/cmdline
             (! grep tofuwrongkey=1 /proc/cmdline)
 
-            # Replace it with a modified one, which must not be trusted
+            # Replace it with a modified one, which must not be trusted. Also pass another unsigned addon
+            # via the boot entry, which wasn't there when the record was written, and hence must not be
+            # trusted either.
             tofu_addon tofu-unsigned tofuunsigned=2
+            tofu_entry_addon tofu-entry-late tofuentrylate=1
             echo modified >"$TOFU_STAGE"
             reboot
             exit 0
@@ -222,10 +273,13 @@ if [[ "$ID" == "tofu" ]]; then
             [[ "$(stub_variable StubTofuState)" == verified ]]
             (! grep tofuunsigned= /proc/cmdline)
             (! grep tofuwrongkey=1 /proc/cmdline)
+            (! grep tofuentrylate=1 /proc/cmdline)
+            grep tofuentry=1 /proc/cmdline
 
             if [[ -e "$TOFU_CRT" ]]; then
                 # The untouched key addon is unaffected by the rejection of its modified neighbour
-                [[ "$(stub_variable StubTofuAddons)" == '\loader\addons\tofu-keys.addon.efi' ]]
+                [[ "$(stub_variable StubTofuAddons)" == "$(printf '%s\n' \
+                    '\loader\addons\tofu-keys.addon.efi' tofu-entry.addon.efi)" ]]
                 tofu_keys_check
 
                 # Replace the key addon with one carrying a different certificate, as an attacker with
@@ -239,14 +293,15 @@ if [[ "$ID" == "tofu" ]]; then
                 exit 0
             fi
 
-            (! stub_variable StubTofuAddons)
+            [[ "$(stub_variable StubTofuAddons)" == tofu-entry.addon.efi ]]
             tofu_done
             ;;
         planted)
             [[ "$(stub_variable StubTofuState)" == verified ]]
-            (! stub_variable StubTofuAddons)
+            [[ "$(stub_variable StubTofuAddons)" == tofu-entry.addon.efi ]]
             (! grep tofuunsigned= /proc/cmdline)
             (! grep tofuwrongkey=1 /proc/cmdline)
+            (! grep tofuentrylate=1 /proc/cmdline)
 
             # The planted certificate and the certificate enrolled on the earlier boots are neither a
             # credential nor in the keyring. keyctl writes into a file, so that a failure to list the
@@ -415,8 +470,9 @@ elif [[ "$ID" == "Profile2" ]]; then
                 -subj /CN=tofu-enrolled-key -days 2 -keyout /dev/null -out "$TOFU_CRT"
             tofu_key_addon "$TOFU_CRT"
         fi
+        tofu_entry
         echo enroll >"$TOFU_STAGE"
-        bootctl set-default "multi-profile.efi@tofu"
+        bootctl set-default "$TOFU_ENTRY"
         reboot
         exit 0
     else

@@ -214,3 +214,47 @@ EFI_STATUS addon_media_find(EFI_DEVICE_PATH ***ret_paths, size_t *ret_n_paths) {
         *ret_n_paths = n_paths;
         return EFI_SUCCESS;
 }
+
+EFI_STATUS addon_media_read(const EFI_DEVICE_PATH *dp, char **ret_buffer, size_t *ret_size) {
+        EFI_LOAD_FILE2_PROTOCOL *load_file;
+        EFI_HANDLE handle = NULL;
+        EFI_STATUS err;
+
+        assert(dp);
+        assert(ret_buffer);
+        assert(ret_size);
+
+        /* Reads the contents of an addon passed by the boot loader, as returned by addon_media_find(), via
+         * its LoadFile2 protocol. This doesn't load it as an image, and hence does not involve the
+         * firmware's signature checks. */
+
+        EFI_DEVICE_PATH *remaining = (EFI_DEVICE_PATH *) dp;
+        err = BS->LocateDevicePath(MAKE_GUID_PTR(EFI_LOAD_FILE2_PROTOCOL), &remaining, &handle);
+        if (err != EFI_SUCCESS)
+                return err;
+        if (!handle || !remaining)
+                return EFI_NOT_FOUND;
+
+        err = BS->HandleProtocol(handle, MAKE_GUID_PTR(EFI_LOAD_FILE2_PROTOCOL), (void **) &load_file);
+        if (err != EFI_SUCCESS)
+                return err;
+
+        size_t size = 0;
+        err = load_file->LoadFile(load_file, remaining, /* BootPolicy= */ false, &size, /* Buffer= */ NULL);
+        if (err == EFI_SUCCESS) /* Only an empty addon fits into no buffer, and that's not a valid PE file */
+                return EFI_LOAD_ERROR;
+        if (err != EFI_BUFFER_TOO_SMALL)
+                return err;
+
+        _cleanup_free_ char *buffer = xmalloc(size);
+        size_t n = size;
+        err = load_file->LoadFile(load_file, remaining, /* BootPolicy= */ false, &n, buffer);
+        if (err != EFI_SUCCESS)
+                return err;
+        if (n != size) /* The addon changed between the two calls, refuse */
+                return EFI_LOAD_ERROR;
+
+        *ret_buffer = TAKE_PTR(buffer);
+        *ret_size = size;
+        return EFI_SUCCESS;
+}

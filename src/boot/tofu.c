@@ -302,7 +302,7 @@ void tofu_enroll(TofuContext *c, const void *buffer, size_t size, const char16_t
         uint8_t hash[SHA256_DIGEST_SIZE];
         sha256_direct(buffer, size, hash);
 
-        if (hash_is_recorded(c, hash)) /* The same addon in both directories */
+        if (hash_is_recorded(c, hash)) /* The same addon in more than one place */
                 return;
 
         if (c->n_hashes >= TOFU_HASHES_MAX)

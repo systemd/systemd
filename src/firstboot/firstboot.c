@@ -22,20 +22,16 @@
 #include "creds-util.h"
 #include "dissect-image.h"
 #include "dlopen-note.h"
-#include "efi-loader.h"
 #include "env-file.h"
 #include "errno-util.h"
 #include "fd-util.h"
 #include "fileio.h"
 #include "firstboot-util.h"
-#include "format-util.h"
 #include "fs-util.h"
 #include "glyph-util.h"
 #include "hostname-setup.h"
 #include "hostname-util.h"
 #include "image-policy.h"
-#include "initrd-cpio.h"
-#include "iovec-util.h"
 #include "json-util.h"
 #include "kbd-util.h"
 #include "label-util.h"
@@ -1695,14 +1691,6 @@ static int write_addon(void) {
         if (creds.n_credentials == 0 && isempty(arg_kernel_cmdline))
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No settings specified, refusing to write an empty addon.");
 
-        /* The credentials are subject to the same limit at boot, hence refuse what would be dropped there */
-        uint64_t total = 0;
-        FOREACH_ARRAY(k, creds.credentials, creds.n_credentials)
-                total += k->size;
-        if (total > CREDENTIALS_TOTAL_SIZE_MAX)
-                return log_error_errno(SYNTHETIC_ERRNO(E2BIG), "Credentials are %s in total, which exceeds the limit of %s.",
-                                       FORMAT_BYTES(total), FORMAT_BYTES(CREDENTIALS_TOTAL_SIZE_MAX));
-
         /* Serialize against other instances writing into the same image. An OFD lock, so that it cannot
          * get into the way of mtools, should it take a BSD lock on the image itself. */
         _cleanup_close_ int image_fd = xopenat(AT_FDCWD, arg_image, O_RDWR);
@@ -1712,13 +1700,6 @@ static int write_addon(void) {
         r = lock_generic(image_fd, LOCK_UNPOSIX, LOCK_EX);
         if (r < 0)
                 return log_error_errno(r, "Failed to lock image '%s': %m", arg_image);
-
-        _cleanup_(iovec_done_erase) struct iovec cpio = {};
-        if (creds.n_credentials > 0) {
-                r = initrd_cpio_credentials_to_memory(&creds, &cpio);
-                if (r < 0)
-                        return r;
-        }
 
         /* Find the partition the stub will look for addons on, without mounting anything: dissect the
          * partition table only. The stub loads addons from the partition the UKI was loaded from, which is
@@ -1749,7 +1730,7 @@ static int write_addon(void) {
                 return log_error_errno(addon_fd, "Failed to create temporary file '%s': %m", addon_path);
 
         const char *stub = secure_getenv("SYSTEMD_ADDON_STUB") ?: PE_ADDON_STUB_PATH;
-        r = pe_addon_make(stub, arg_kernel_cmdline, &cpio, addon_fd);
+        r = pe_addon_make_credentials(stub, arg_kernel_cmdline, &creds, addon_fd);
         if (r < 0)
                 return r;
 
@@ -1813,7 +1794,7 @@ static int parse_argv(int argc, char *argv[]) {
                 OPTION_LONG("addon", "NAME", "Write settings as PE addon into the boot partition of the image"):
                         /* The name becomes a file name on a FAT file system, which mtools has its own
                          * ideas about, hence be as strict as for boot loader entries */
-                        if (!efi_loader_entry_name_valid(opts.arg))
+                        if (!pe_addon_name_valid(opts.arg))
                                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "Invalid addon name: %s", opts.arg);
 
                         r = free_and_strdup_warn(&arg_addon, opts.arg);

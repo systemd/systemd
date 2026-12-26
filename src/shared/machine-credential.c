@@ -40,6 +40,20 @@ MachineCredential* machine_credential_find(MachineCredentialContext *ctx, const 
         return NULL;
 }
 
+int machine_credential_context_total_size(const MachineCredentialContext *ctx, uint64_t *ret) {
+        uint64_t total = 0;
+
+        assert(ctx);
+        assert(ret);
+
+        FOREACH_ARRAY(cred, ctx->credentials, ctx->n_credentials)
+                if (!INC_SAFE(&total, cred->size))
+                        return -EOVERFLOW;
+
+        *ret = total;
+        return 0;
+}
+
 int machine_credential_add(
                 MachineCredentialContext *ctx,
                 const char *id,
