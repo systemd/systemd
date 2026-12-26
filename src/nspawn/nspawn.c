@@ -6173,7 +6173,7 @@ static int initialize_rlimits(void) {
 
         for (rl = 0; rl < _RLIMIT_MAX; rl++) {
                 /* Let's only fill in what the user hasn't explicitly configured anyway */
-                if ((arg_settings_mask & (SETTING_RLIMIT_FIRST << rl)) == 0) {
+                if (!arg_rlimit[rl]) {
                         const struct rlimit *v;
                         struct rlimit buffer;
 
