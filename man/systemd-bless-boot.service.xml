@@ -48,6 +48,9 @@
 
     <para>Note that if the system was booted via kexec and LUO is available and enabled, this service will
     skip marking the boot entry as good or bad, since kexec bypasses the EFI boot loader entirely.</para>
+
+    <para>After a soft-reboot, this service also skips marking the boot entry as good, since the EFI boot
+    loader has not been invoked again.</para>
   </refsect1>
 
   <refsect1>
