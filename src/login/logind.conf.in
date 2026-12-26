@@ -17,8 +17,8 @@
 # See logind.conf(5) for details.
 
 [Login]
-#NAutoVTs=6
-#ReserveVT=6
+#NAutoVTs={{ 6 if ENABLE_GETTY else 0 }}
+#ReserveVT={{ 6 if ENABLE_GETTY else 0 }}
 #KillUserProcesses={{ "yes" if KILL_USER_PROCESSES else "no" }}
 #KillOnlyUsers=
 #KillExcludeUsers=root

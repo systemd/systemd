@@ -37,8 +37,8 @@
 void manager_reset_config(Manager *m) {
         assert(m);
 
-        m->n_autovts = 6;
-        m->reserve_vt = 6;
+        m->n_autovts = ENABLE_GETTY ? 6 : 0;
+        m->reserve_vt = ENABLE_GETTY ? 6 : 0;
         m->remove_ipc = true;
         m->inhibit_delay_max = 5 * USEC_PER_SEC;
         m->user_stop_delay = 10 * USEC_PER_SEC;

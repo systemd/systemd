@@ -3,6 +3,7 @@
 executables += [
         generator_template + {
                 'name' : 'systemd-getty-generator',
+                'conditions' : ['ENABLE_GETTY'],
                 'sources' : files('getty-generator.c'),
         },
 ]
