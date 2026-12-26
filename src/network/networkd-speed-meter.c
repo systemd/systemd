@@ -107,12 +107,12 @@ void link_get_bit_rates(Link *link, uint64_t *ret_tx, uint64_t *ret_rx) {
         assert(manager->speed_meter_usec_new > manager->speed_meter_usec_old);
         interval_sec = (double) (manager->speed_meter_usec_new - manager->speed_meter_usec_old) / USEC_PER_SEC;
 
-        if (link->stats_new.tx_bytes > link->stats_old.tx_bytes)
+        if (link->stats_new.tx_bytes >= link->stats_old.tx_bytes)
                 *ret_tx = (uint64_t) ((link->stats_new.tx_bytes - link->stats_old.tx_bytes) / interval_sec);
         else
                 *ret_tx = (uint64_t) ((UINT64_MAX - (link->stats_old.tx_bytes - link->stats_new.tx_bytes)) / interval_sec);
 
-        if (link->stats_new.rx_bytes > link->stats_old.rx_bytes)
+        if (link->stats_new.rx_bytes >= link->stats_old.rx_bytes)
                 *ret_rx = (uint64_t) ((link->stats_new.rx_bytes - link->stats_old.rx_bytes) / interval_sec);
         else
                 *ret_rx = (uint64_t) ((UINT64_MAX - (link->stats_old.rx_bytes - link->stats_new.rx_bytes)) / interval_sec);
