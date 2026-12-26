@@ -24,6 +24,7 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "format-table.h"
+#include "format-util.h"
 #include "fs-util.h"
 #include "hexdecoct.h"
 #include "hmac.h"
@@ -12616,6 +12617,14 @@ int tpm2_argon2id_derive_split(
         assert(ret_key1);
         assert(ret_b64_pin);
 
+        uint64_t mem = physical_memory();
+        if (argon2id_params->memcost_bytes > mem)
+                return log_debug_errno(
+                                SYNTHETIC_ERRNO(ENOMEM),
+                                "Argon2id memory cost (%s) exceeds physical memory (%s).",
+                                FORMAT_BYTES(argon2id_params->memcost_bytes),
+                                FORMAT_BYTES(mem));
+
         r = kdf_argon2id_derive(
                         &IOVEC_MAKE_STRING(pin),
                         salt,
@@ -13245,9 +13254,6 @@ int tpm2_parse_luks2_json(
         if (t.argon2id.memcost_bytes > 0 && t.argon2id.iterations > 0 && t.argon2id.lanes > 0) {
                 if (!iovec_is_set(&t.salt))
                         return log_debug_errno(SYNTHETIC_ERRNO(EINVAL), "Argon2id PIN requires salt in LUKS2 token.");
-
-                if (t.argon2id.memcost_bytes > physical_memory())
-                        return log_debug_errno(SYNTHETIC_ERRNO(EUCLEAN), "Argon2id memory cost exceeds physical memory.");
 
                 SET_FLAG(flags, TPM2_FLAGS_USE_ARGON2ID, true);
         } else if (t.argon2id.memcost_bytes > 0 || t.argon2id.iterations > 0 || t.argon2id.lanes > 0)

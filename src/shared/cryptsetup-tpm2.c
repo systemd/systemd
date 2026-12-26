@@ -8,8 +8,10 @@
 #include "cryptsetup-tpm2.h"
 #include "cryptsetup-util.h"
 #include "fileio.h"
+#include "format-util.h"
 #include "hexdecoct.h"
 #include "libfido2-util.h"
+#include "limits-util.h"
 #include "log.h"
 #include "random-util.h"
 #include "strv.h"
@@ -253,10 +255,25 @@ int acquire_tpm2_key(
         _cleanup_(sd_json_variant_unrefp) sd_json_variant *signature_json = NULL;
         _cleanup_(iovec_done) struct iovec loaded_blob = {};
         _cleanup_free_ char *auto_device = NULL;
+        bool argon2id = FLAGS_SET(flags, TPM2_FLAGS_USE_ARGON2ID);
         bool fido2 = FLAGS_SET(flags, TPM2_FLAGS_USE_FIDO2);
         /* With TPM2+FIDO2, if both want a PIN, it's the same one, see enroll_tpm2(). */
         bool shared_pin = fido2 && FLAGS_SET(flags, TPM2_FLAGS_USE_PIN) && FLAGS_SET(fido2_flags, FIDO2ENROLL_PIN);
         int r;
+
+        if (argon2id) {
+                assert(argon2id_params);
+
+                /* Check before looking up hardware or asking for a PIN, so callers move on to other slots
+                 * or fall back to passphrase unlocking. */
+                uint64_t mem = physical_memory();
+                if (argon2id_params->memcost_bytes > mem)
+                        return log_warning_errno(
+                                        SYNTHETIC_ERRNO(EPERM),
+                                        "Argon2id memory cost (%s) exceeds physical memory (%s), skipping TPM2 token.",
+                                        FORMAT_BYTES(argon2id_params->memcost_bytes),
+                                        FORMAT_BYTES(mem));
+        }
 
         if (!device) {
                 r = tpm2_find_device_auto(&auto_device);
@@ -395,7 +412,6 @@ int acquire_tpm2_key(
                 return r;
         }
 
-        bool argon2id = FLAGS_SET(flags, TPM2_FLAGS_USE_ARGON2ID);
         const char *pin_once = pin;
 
         for (int i = 5;; i--) {
