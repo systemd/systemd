@@ -439,14 +439,14 @@ static void vl_disconnect(sd_varlink_server *s, sd_varlink *link, void *userdata
                         break;
                 }
 
-        /* Also drop any unit-change varlink reference streaming to this link.
-         * A varlink link attaches to at most one unit, so stop after the first match. */
+        /* An AcquireReference() call may pin multiple units through the same connection. */
         Unit *u;
-        HASHMAP_FOREACH(u, m->units)
-                if (u->varlink_unit_change == link) {
+        HASHMAP_FOREACH(u, m->units) {
+                unit_remove_varlink_ref(u, link);
+
+                if (u->varlink_unit_change == link)
                         u->varlink_unit_change = sd_varlink_unref(u->varlink_unit_change);
-                        break;
-                }
+        }
 
         /* A polkit query of this connection is pointless now, hence cancel it. On reload the method call
          * is passed on and dispatched again, which starts a new query. */
@@ -466,7 +466,9 @@ int manager_setup_varlink_server(Manager *m) {
          * io.systemd.Unit.StartTransient() to accept stdio fds. */
         sd_varlink_server_flags_t flags = SD_VARLINK_SERVER_INHERIT_USERDATA|SD_VARLINK_SERVER_ALLOW_FD_PASSING_INPUT;
         if (MANAGER_IS_SYSTEM(m))
-                flags |= SD_VARLINK_SERVER_ACCOUNT_UID;
+                /* The PTY broker holds one root connection per shell unit. Keep the global limit and the
+                 * per-UID limit for unprivileged clients, but don't restrict root to the latter. */
+                flags |= SD_VARLINK_SERVER_ACCOUNT_UID|SD_VARLINK_SERVER_ACCOUNT_UID_EXCLUDE_ROOT;
 
         r = varlink_server_new(&s, flags, m);
         if (r < 0)
@@ -502,6 +504,7 @@ int manager_setup_varlink_server(Manager *m) {
                         "io.systemd.Unit.SetProperties", vl_method_set_unit_properties,
                         "io.systemd.Unit.StartTransient", vl_method_start_transient_unit,
                         "io.systemd.Unit.Kill", vl_method_kill_unit,
+                        "io.systemd.Unit.AcquireReference", vl_method_acquire_reference,
                         "io.systemd.service.Ping", varlink_method_ping,
                         "io.systemd.service.GetEnvironment", varlink_method_get_environment);
         if (r < 0)

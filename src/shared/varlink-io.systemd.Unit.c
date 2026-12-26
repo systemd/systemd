@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include "bus-polkit.h"
 #include "varlink-idl-common.h"
 #include "varlink-io.systemd.Job.h"
 #include "varlink-io.systemd.Unit.h"
@@ -2091,6 +2092,13 @@ static SD_VARLINK_DEFINE_METHOD(
                 SD_VARLINK_FIELD_COMMENT("If set, queue the signal with this value (see sigqueue(3)). Only allowed with realtime signals, and not with 'cgroup' or 'cgroup_fail', since queued signals are only sent to the main and control processes."),
                 SD_VARLINK_DEFINE_INPUT(value, SD_VARLINK_INT, SD_VARLINK_NULLABLE));
 
+static SD_VARLINK_DEFINE_METHOD_FULL(
+                AcquireReference,
+                SD_VARLINK_REQUIRES_MORE,
+                SD_VARLINK_FIELD_COMMENT("Names of units to keep loaded. An empty notification acknowledges that all references were acquired; they are released when the connection closes. Units need not exist yet, allowing a reference to be acquired before StartTransient()."),
+                SD_VARLINK_DEFINE_INPUT(names, SD_VARLINK_STRING, SD_VARLINK_ARRAY),
+                VARLINK_DEFINE_POLKIT_INPUT);
+
 SD_VARLINK_DEFINE_INTERFACE(
                 io_systemd_Unit,
                 "io.systemd.Unit",
@@ -2104,6 +2112,8 @@ SD_VARLINK_DEFINE_INTERFACE(
                 &vl_method_StartTransient,
                 SD_VARLINK_SYMBOL_COMMENT("Send a UNIX signal to the processes of a unit"),
                 &vl_method_Kill,
+                SD_VARLINK_SYMBOL_COMMENT("Keep units loaded for the lifetime of a streaming method call."),
+                &vl_method_AcquireReference,
                 SD_VARLINK_SYMBOL_COMMENT("Which processes of a unit to signal"),
                 &vl_type_KillWhom,
                 &vl_type_RateLimit,
