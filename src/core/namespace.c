@@ -12,6 +12,7 @@
 #include "alloc-util.h"
 #include "base-filesystem.h"
 #include "bitfield.h"
+#include "capability-util.h"
 #include "chase.h"
 #include "cryptsetup-util.h"
 #include "dev-setup.h"
@@ -3376,7 +3377,7 @@ static int make_tmp_prefix(const char *prefix) {
         return 0;
 }
 
-int setup_tmp_dir_one(const char *id, const char *prefix, char **ret_path) {
+int setup_tmp_dir_one(RuntimeScope scope, const char *id, const char *prefix, char **ret_path) {
         _cleanup_free_ char *d = NULL;
         sd_id128_t boot_id;
         bool rw = true;
@@ -3423,11 +3424,15 @@ int setup_tmp_dir_one(const char *id, const char *prefix, char **ret_path) {
                         return r;
                 }
 
-                r = label_fix_full(AT_FDCWD, inner_dir, prefix, /* flags= */ 0, /* label_context= */ NULL);
-                if (r < 0) {
-                        (void) rmdir(inner_dir);
-                        (void) rmdir(d);
-                        return r;
+                /* An unprivileged user manager is not necessarily permitted to set the label of the system
+                 * directory. */
+                if (scope == RUNTIME_SCOPE_SYSTEM || have_effective_cap(CAP_SYS_ADMIN) > 0) {
+                        r = label_fix_full(AT_FDCWD, inner_dir, prefix, /* flags= */ 0, /* label_context= */ NULL);
+                        if (r < 0) {
+                                (void) rmdir(inner_dir);
+                                (void) rmdir(d);
+                                return r;
+                        }
                 }
         } else {
                 /* Trouble: we failed to create the directory. Instead of failing, let's simulate /tmp being
