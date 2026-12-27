@@ -242,6 +242,40 @@ coredumpctl debug --debugger=/bin/true "$CORE_TEST_BIN"
 SYSTEMD_DEBUGGER=/bin/true coredumpctl debug "$CORE_TEST_BIN"
 coredumpctl debug --debugger=/bin/true --debugger-arguments="-this --does --not 'do anything' -a -t --all" "${CORE_TEST_BIN##*/}"
 
+# If the executable was replaced by a different build, it must not be passed to gdb (issue #44835)
+get_build_id() {
+    systemd-analyze inspect-elf --json=short "${1:?}" | jq -r '.. | .buildId? // empty'
+}
+OTHER_BIN=/usr/lib/systemd/tests/unit-tests/manual/test-coredump-thread
+if BUILD_ID="$(get_build_id "$CORE_TEST_BIN")" && [[ -n "$BUILD_ID" ]] &&
+    OTHER_BUILD_ID="$(get_build_id "$OTHER_BIN")" && [[ -n "$OTHER_BUILD_ID" ]] &&
+    [[ "$BUILD_ID" != "$OTHER_BUILD_ID" ]]; then
+    mkdir -p /tmp/fake-debugger
+    printf '#!/usr/bin/env bash\nprintf "arg:%%s\\n" "$@"\n' >/tmp/fake-debugger/gdb
+    chmod +x /tmp/fake-debugger/gdb
+    cp /tmp/fake-debugger/gdb /tmp/fake-debugger/other
+
+    # Same build, the executable is passed
+    coredumpctl debug -q --debugger=/tmp/fake-debugger/gdb "$CORE_TEST_BIN" >/tmp/debugger-args
+    grep -Fx "arg:$CORE_TEST_BIN" /tmp/debugger-args >/dev/null
+    grep -Fx "arg:-c" /tmp/debugger-args >/dev/null
+
+    # Different build, gdb only gets the core file, other debuggers still get both
+    mv "$CORE_TEST_BIN" "$CORE_TEST_BIN.orig"
+    cp "$OTHER_BIN" "$CORE_TEST_BIN"
+    coredumpctl debug --debugger=/tmp/fake-debugger/gdb "$CORE_TEST_BIN" |& tee /tmp/debugger-args
+    (! grep -Fx "arg:$CORE_TEST_BIN" /tmp/debugger-args >/dev/null)
+    grep -Fx "arg:-c" /tmp/debugger-args >/dev/null
+    grep -F "'$CORE_TEST_BIN' is not the build that crashed" /tmp/debugger-args >/dev/null
+    coredumpctl debug -q --debugger=/tmp/fake-debugger/other "$CORE_TEST_BIN" >/tmp/debugger-args
+    grep -Fx "arg:$CORE_TEST_BIN" /tmp/debugger-args >/dev/null
+    mv -f "$CORE_TEST_BIN.orig" "$CORE_TEST_BIN"
+
+    rm -rf /tmp/fake-debugger /tmp/debugger-args
+else
+    echo "Test binaries have no distinct build IDs, skipping replaced executable test"
+fi
+
 coredumpctl dump "$CORE_TEST_BIN" >/tmp/core.redirected
 test -s /tmp/core.redirected
 coredumpctl dump -o /tmp/core.output "${CORE_TEST_BIN##*/}"
