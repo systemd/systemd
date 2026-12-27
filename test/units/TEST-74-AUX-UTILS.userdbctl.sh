@@ -59,6 +59,23 @@ assert_eq "$(userdbctl user 2147418110 -j | jq -r .userName)" foreign-65534
 (! userdbctl --uuid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa user root)
 (! userdbctl --uuid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa group root)
 
+# The Multiplexer rejects fuzzyNames with more than 64 entries or entries longer than 256 characters
+LONG_FUZZY_NAME="$(printf 'x%.0s' {1..256})"
+FUZZY_NAME_256="$(jq -cn --arg long "$LONG_FUZZY_NAME" '[$long, "root"]')"
+FUZZY_NAME_257="$(jq -cn --arg long "${LONG_FUZZY_NAME}x" '[$long, "root"]')"
+FUZZY_NAMES_64="$(jq -cn '[range(63) | "x"] + ["root"]')"
+FUZZY_NAMES_65="$(jq -cn '[range(64) | "x"] + ["root"]')"
+
+call_get_user_record() {
+    varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord \
+        "$(jq -cn --argjson fuzzy "$1" '{userName: "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" >/dev/null
+}
+
+call_get_user_record "$FUZZY_NAME_256"
+(! call_get_user_record "$FUZZY_NAME_257")
+call_get_user_record "$FUZZY_NAMES_64"
+(! call_get_user_record "$FUZZY_NAMES_65")
+
 # Make sure that -F shows same data as if we'd ask directly
 userdbctl user root -j | userdbctl -F- user | cmp - <(userdbctl user root)
 userdbctl user test-74-userdbctl -j | userdbctl -F- user | cmp - <(userdbctl user test-74-userdbctl)

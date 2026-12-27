@@ -2850,6 +2850,8 @@ void userdb_match_done(UserDBMatch *match) {
         strv_free(match->fuzzy_names);
 }
 
+#define USER_NAME_FUZZY_DISTANCE_MAX 2U
+
 bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) {
         assert(names || n_names == 0);
 
@@ -2862,14 +2864,24 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
 
                 _cleanup_free_ char *lcn = strdup(*n);
                 if (!lcn)
-                        return -ENOMEM;
+                        return false;
 
                 ascii_strlower(lcn);
+                size_t lcn_len = strlen(lcn);
 
                 STRV_FOREACH(i, matches) {
+                        size_t lc_len = strlen(*i);
+
+                        /* A needle that is more than USER_NAME_FUZZY_DISTANCE_MAX characters longer than
+                         * the name cannot be a substring of it, and its edit distance is at least the
+                         * length difference. Skip it before copying and lowercasing it. */
+                        if (lc_len > lcn_len &&
+                            lc_len - lcn_len > USER_NAME_FUZZY_DISTANCE_MAX)
+                                continue;
+
                         _cleanup_free_ char *lc = strdup(*i);
                         if (!lc)
-                                return -ENOMEM;
+                                return false;
 
                         ascii_strlower(lc);
 
@@ -2877,9 +2889,18 @@ bool user_name_fuzzy_match(const char *names[], size_t n_names, char **matches) 
                         if (strstr(lcn, lc))
                                 return true;
 
-                        /* Then do some fuzzy string comparison (but only if the needle is non-trivially long) */
-                        if (strlen(lc) >= 5 && strlevenshtein(lcn, lc) < 3)
-                                return true;
+                        /* Then do some fuzzy string comparison (but only if the needle is non-trivially
+                         * long). The bounded distance check also rejects inputs whose lengths differ by
+                         * more than the limit. */
+                        if (lc_len >= 5) {
+                                ssize_t d = strlevenshtein_bounded_n(
+                                                lcn, lcn_len, lc, lc_len, USER_NAME_FUZZY_DISTANCE_MAX);
+
+                                if (d < 0)
+                                        return false;
+                                if ((size_t) d <= USER_NAME_FUZZY_DISTANCE_MAX)
+                                        return true;
+                        }
                 }
         }
 
