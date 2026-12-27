@@ -39,12 +39,15 @@
 
     <variablelist>
       <varlistentry>
-        <term><option>sign</option></term>
+        <term><option>sign</option> <optional><replaceable>BINARY</replaceable></optional></term>
 
         <listitem><para>Signs the given PE binary for EFI Secure Boot. Takes a path to a PE binary as its
-        argument. If the PE binary already has a certificate table, the new signature will be added to it.
-        Otherwise, a new certificate table will be created. The signed PE binary will be written to the path
-        specified with <option>--output=</option>.</para>
+        argument. If not specified, reads the binary from STDIN instead. If the PE binary already has a
+        certificate table, the new signature will be added to it. Otherwise, a new certificate table will be
+        created. The signed PE binary will be written to the path specified with
+        <option>--output=</option>.</para>
+
+        <para>Reading the PE binary from STDIN is supported since version 264.</para>
 
         <xi:include href="version-info.xml" xpointer="v257"/>
         </listitem>
@@ -61,7 +64,9 @@
         <term><option>--output=<replaceable>PATH</replaceable></option></term>
 
         <listitem><para>Specifies the path where to write the signed PE binary or the data to be signed
-        offline when using the <option>--prepare-offline-signing</option> option.</para>
+        offline when using the <option>--prepare-offline-signing</option> option. If <literal>-</literal>
+        is specified, the output is written to STDOUT instead. Writing to STDOUT is supported since version
+        264.</para>
 
         <xi:include href="version-info.xml" xpointer="v257"/></listitem>
       </varlistentry>
