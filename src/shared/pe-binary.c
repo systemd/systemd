@@ -6,7 +6,9 @@
 #include "alloc-util.h"
 #include "copy.h"
 #include "crypto-util.h"
+#include "data-fd-util.h"
 #include "fd-util.h"
+#include "format-util.h"
 #include "hexdecoct.h"
 #include "log.h"
 #include "memfd-util.h"
@@ -543,6 +545,25 @@ int pe_is_native_fd(int fd) {
                 return r;
 
         return pe_is_native(pe_header);
+}
+
+int pe_acquire_fd(const char *path, uint64_t max_size) {
+        /* Returns a seekable fd for the PE binary at the given path, or for the one read from stdin if
+         * path is NULL. Logs on failure. */
+
+        int fd;
+
+        if (path)
+                fd = open_seekable_data_fd(AT_FDCWD, path, max_size);
+        else
+                fd = seekable_data_fd(STDIN_FILENO, max_size);
+        if (fd == -EFBIG)
+                return log_error_errno(fd, "PE binary %s is larger than the maximum supported size of %s.",
+                                       path ?: "from stdin", FORMAT_BYTES(max_size));
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open %s: %m", path ?: "stdin");
+
+        return fd;
 }
 
 /* Implements:
