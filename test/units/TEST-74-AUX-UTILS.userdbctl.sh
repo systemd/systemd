@@ -66,15 +66,37 @@ FUZZY_NAME_257="$(jq -cn --arg long "${LONG_FUZZY_NAME}x" '[$long, "root"]')"
 FUZZY_NAMES_64="$(jq -cn '[range(63) | "x"] + ["root"]')"
 FUZZY_NAMES_65="$(jq -cn '[range(64) | "x"] + ["root"]')"
 
-call_get_user_record() {
-    varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer io.systemd.UserDatabase.GetUserRecord \
-        "$(jq -cn --argjson fuzzy "$1" '{userName: "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" >/dev/null
+call_get_record() {
+    local method="$1" name_field="$2" fuzzy="$3"
+
+    varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer \
+        "io.systemd.UserDatabase.$method" \
+        "$(jq -cn --argjson fuzzy "$fuzzy" --arg field "$name_field" \
+            '{($field): "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" >/dev/null
 }
 
-call_get_user_record "$FUZZY_NAME_256"
-(! call_get_user_record "$FUZZY_NAME_257")
-call_get_user_record "$FUZZY_NAMES_64"
-(! call_get_user_record "$FUZZY_NAMES_65")
+assert_fuzzy_names_refused() {
+    local method="$1" name_field="$2" fuzzy="$3"
+
+    varlinkctl call --graceful=org.varlink.service.InvalidParameter \
+        /run/systemd/userdb/io.systemd.Multiplexer \
+        "io.systemd.UserDatabase.$method" \
+        "$(jq -cn --argjson fuzzy "$fuzzy" --arg field "$name_field" \
+            '{($field): "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" |
+        jq -e '.parameter == "fuzzyNames"' >/dev/null
+}
+
+test_fuzzy_names_limits() {
+    local method="$1" name_field="$2"
+
+    call_get_record "$method" "$name_field" "$FUZZY_NAME_256"
+    assert_fuzzy_names_refused "$method" "$name_field" "$FUZZY_NAME_257"
+    call_get_record "$method" "$name_field" "$FUZZY_NAMES_64"
+    assert_fuzzy_names_refused "$method" "$name_field" "$FUZZY_NAMES_65"
+}
+
+test_fuzzy_names_limits GetUserRecord userName
+test_fuzzy_names_limits GetGroupRecord groupName
 
 # Make sure that -F shows same data as if we'd ask directly
 userdbctl user root -j | userdbctl -F- user | cmp - <(userdbctl user root)
