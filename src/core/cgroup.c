@@ -4529,7 +4529,7 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
         /* We keep the previous bpf link fds stashed until we reattach anew, to close the window where
          * the cgroup restrictions would otherwise be lifted. */
 
-        if (STR_IN_SET(key, "ipv4-socket-bind-bpf-link-fd", "ipv6-socket-bind-bpf-link-fd")) {
+        if (STR_IN_SET(key, "ipv4-socket-bind-bpf-link", "ipv6-socket-bind-bpf-link")) {
                 _cleanup_close_ int fd = -EBADF;
 
                 fd = deserialize_fd(fds, value);
