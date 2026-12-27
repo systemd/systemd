@@ -1397,17 +1397,38 @@ static void unit_modify_nft_set(Unit *u, bool add) {
 static void cgroup_apply_socket_bind(Unit *u) {
         assert(u);
 
+        /* The target mask may carry this BPF bit because of siblings even if the unit itself is not
+         * loaded, and bpf_socket_bind_install() closes the links stashed across daemon-reload/reexec
+         * even when it installs nothing. Do not touch them unless the unit is loaded, see
+         * unit_update_cgroup(). */
+        if (u->load_state != UNIT_LOADED)
+                return;
+
         (void) bpf_socket_bind_install(u);
 }
 
 static void cgroup_apply_restrict_network_interfaces(Unit *u) {
         assert(u);
 
+        /* The target mask may carry this BPF bit because of siblings even if the unit itself is not
+         * loaded, and bpf_restrict_ifaces_install() closes the links stashed across daemon-reload/reexec
+         * even when it installs nothing. Do not touch them unless the unit is loaded, see
+         * unit_update_cgroup(). */
+        if (u->load_state != UNIT_LOADED)
+                return;
+
         (void) bpf_restrict_ifaces_install(u);
 }
 
 static void cgroup_apply_bind_network_interface(Unit *u) {
         assert(u);
+
+        /* The target mask may carry this BPF bit because of siblings even if the unit itself is not
+         * loaded, and bpf_bind_network_interface_install() closes the links stashed across
+         * daemon-reload/reexec even when it installs nothing. Do not touch them unless the unit is loaded,
+         * see unit_update_cgroup(). */
+        if (u->load_state != UNIT_LOADED)
+                return;
 
         (void) bpf_bind_network_interface_install(u);
 }
@@ -2200,10 +2221,17 @@ static int unit_update_cgroup(
         cgroup_context_apply(u, target_mask, state);
         /* Close any stashed BPF link fds left over from before daemon-reload/reexec in case the
          * corresponding setting was removed and the install function that normally closes them did not
-         * run: SocketBindAllow=/SocketBindDeny=, RestrictNetworkInterfaces=, BindNetworkInterface=. */
-        crt->initial_socket_bind_link_fds = fdset_free(crt->initial_socket_bind_link_fds);
-        crt->initial_restrict_ifaces_link_fds = fdset_free(crt->initial_restrict_ifaces_link_fds);
-        crt->initial_bind_network_interface_link_fd = safe_close(crt->initial_bind_network_interface_link_fd);
+         * run: SocketBindAllow=/SocketBindDeny=, RestrictNetworkInterfaces=, BindNetworkInterface=.
+         *
+         * Only do this for loaded units. If a running unit is masked or its unit file is removed before
+         * daemon-reload, it is no longer UNIT_LOADED and unit_get_own_mask() returns 0, but its
+         * configuration is not authoritative anymore. Keep the stashed links in that case, so that the
+         * sandbox stays in effect until the unit stops. */
+        if (u->load_state == UNIT_LOADED) {
+                crt->initial_socket_bind_link_fds = fdset_free(crt->initial_socket_bind_link_fds);
+                crt->initial_restrict_ifaces_link_fds = fdset_free(crt->initial_restrict_ifaces_link_fds);
+                crt->initial_bind_network_interface_link_fd = safe_close(crt->initial_bind_network_interface_link_fd);
+        }
         cgroup_xattr_apply(u);
 
         /* For most units we expect that pressure monitoring is set up before the unit is started and we
