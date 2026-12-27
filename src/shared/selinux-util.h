@@ -91,6 +91,7 @@ bool mac_selinux_enforcing(void);
 int mac_selinux_init(void);
 int mac_selinux_init_lazy(void);
 void mac_selinux_maybe_reload(void);
+void mac_selinux_disable_labelling(void);
 void mac_selinux_finish(void);
 
 void mac_selinux_disable_logging(void);

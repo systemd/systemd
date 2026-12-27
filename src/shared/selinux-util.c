@@ -352,20 +352,29 @@ void mac_selinux_maybe_reload(void) {
 #endif
 }
 
-void mac_selinux_finish(void) {
-
+void mac_selinux_disable_labelling(void) {
 #if HAVE_SELINUX
+        /* Without the label database inodes we create or fix up keep the label the policy assigns. Everything
+         * else, for example determining the label of a peer, continues to work. */
+
         if (label_hnd) {
                 sym_selabel_close(label_hnd);
                 label_hnd = NULL;
         }
 
+        initialized = UNINITIALIZED;
+#endif
+}
+
+void mac_selinux_finish(void) {
+
+        mac_selinux_disable_labelling();
+
+#if HAVE_SELINUX
         if (sym_selinux_status_close)
                 sym_selinux_status_close();
 
         have_status_page = false;
-
-        initialized = false;
 #endif
 }
 

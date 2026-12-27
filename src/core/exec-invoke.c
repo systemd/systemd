@@ -6942,6 +6942,10 @@ int exec_invoke(
                  * Users with CAP_SYS_ADMIN can set up user namespaces last because they will be able to
                  * set up all of the other namespaces (i.e. network, mount, UTS) without a user namespace. */
 
+                /* An unprivileged user manager is not necessarily permitted to set the SELinux labels of the
+                 * system paths we replace. Hence keep the labels the policy assigns on creation. */
+                mac_selinux_disable_labelling();
+
                 if (context->user_namespace_path && runtime->shared->userns_storage_socket[0] >= 0) {
                         *exit_status = EXIT_USER;
                         return log_error_errno(SYNTHETIC_ERRNO(EPERM), "UserNamespacePath= is configured, but user namespace setup not permitted");

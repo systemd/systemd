@@ -60,6 +60,17 @@ CONTEXT="$(stat -c %C /proc/sys/kernel/core_pattern)"
 (! systemd-run --wait --pipe -p ConditionSecurity='selinux' false)
 systemd-run --wait --pipe -p ConditionSecurity='!selinux' false
 
+# Private mounts carry the labels of the directories they replace, except in unprivileged user managers
+DIRS=(/tmp /var/tmp /dev /var/lib)
+HOST_LABELS="$(stat -c %C "${DIRS[@]}")"
+SANDBOX=(--wait --pipe -p PrivateTmp=yes -p PrivateDevices=yes -p TemporaryFileSystem=/var/lib stat -c %C "${DIRS[@]}")
+LABELS="$(systemd-run "${SANDBOX[@]}")"
+assert_eq "$LABELS" "$HOST_LABELS"
+LABELS="$(systemd-run --user --machine=.host "${SANDBOX[@]}")"
+assert_eq "$LABELS" "$HOST_LABELS"
+LABELS="$(systemd-run --user --machine=testuser@.host "${SANDBOX[@]}")"
+(! grep -Fx "$HOST_LABELS" <<<"$LABELS")
+
 # Pass a unique --machine= name on each invocation to avoid "already loaded" flakiness
 NSPAWN_ARGS=(systemd-nspawn -q --volatile=yes --directory=/ --bind-ro=/etc --inaccessible=/etc/machine-id)
 [[ "$("${NSPAWN_ARGS[@]}" --machine="nspawn-test-0" cat /proc/self/attr/current | tr -d '\0')" != "$CONTEXT" ]]
