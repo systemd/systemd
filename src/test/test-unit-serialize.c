@@ -7,6 +7,7 @@
 #include "device.h"
 #include "fd-util.h"
 #include "fdset.h"
+#include "fs-util.h"
 #include "manager.h"
 #include "rm-rf.h"
 #include "serialize.h"
@@ -144,7 +145,7 @@ TEST(deserialize_socket_bind_bpf_link) {
                 char val[DECIMAL_STR_MAX(int) + 1];
                 int fd;
 
-                fd = ASSERT_OK_ERRNO(open("/dev/null", O_RDONLY | O_CLOEXEC));
+                fd = ASSERT_OK(xopenat(AT_FDCWD, "/dev/null", O_RDONLY));
                 ASSERT_OK(fdset_put(fds, fd));
                 xsprintf(val, "%i", fd);
 
