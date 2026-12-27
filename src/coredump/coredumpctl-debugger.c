@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "sd-journal.h"
@@ -10,6 +11,8 @@
 #include "coredumpctl-info.h"
 #include "coredumpctl-journal.h"
 #include "coredumpctl-util.h"
+#include "elf-util.h"
+#include "fd-util.h"
 #include "fs-util.h"
 #include "log.h"
 #include "path-util.h"
@@ -18,6 +21,33 @@
 #include "signal-util.h"
 #include "string-util.h"
 #include "strv.h"
+
+static bool executable_was_replaced(const char *exe, const char *core) {
+        int r;
+
+        assert(exe);
+        assert(core);
+
+        /* If we cannot tell, assume that it is still the same build. */
+
+        _cleanup_close_ int core_fd = xopenat_full(AT_FDCWD, core, O_RDONLY, XO_REGULAR, MODE_INVALID);
+        if (core_fd < 0) {
+                log_debug_errno(core_fd, "Failed to open core dump '%s', not checking build ID: %m", core);
+                return false;
+        }
+
+        _cleanup_close_ int exe_fd = xopenat_full(AT_FDCWD, exe, O_RDONLY, XO_REGULAR, MODE_INVALID);
+        if (exe_fd < 0) {
+                log_debug_errno(exe_fd, "Failed to open executable '%s', not checking build ID: %m", exe);
+                return false;
+        }
+
+        r = elf_core_executable_differs(core_fd, exe_fd);
+        if (r < 0)
+                log_debug_errno(r, "Failed to check if '%s' is the build that crashed, assuming it is: %m", exe);
+
+        return r > 0;
+}
 
 int verb_run_debug(int argc, char *argv[], uintptr_t _data, void *userdata) {
         static const struct sigaction sa = {
@@ -96,19 +126,32 @@ int verb_run_debug(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 return r;
 
         assert(!path == !!temp);
-        r = strv_extend_many(&debugger_call, exe, "-c", path ?: temp);
+
+        bool is_gdb = path_equal_filename(arg_debugger, "gdb");
+        if (is_gdb && executable_was_replaced(exe, path ?: temp)) {
+                /* gdb uses the executable we specify as is, and the backtrace is garbage if it's the wrong
+                 * one. If invoked with the core file only, it looks for the right one by its build ID. */
+                if (!arg_quiet)
+                        log_notice("'%s' is not the build that crashed, not passing it to gdb.", exe);
+        } else {
+                r = strv_extend(&debugger_call, exe);
+                if (r < 0)
+                        return log_oom();
+        }
+
+        r = strv_extend_many(&debugger_call, "-c", path ?: temp);
         if (r < 0)
                 return log_oom();
 
         if (arg_root) {
-                if (streq(arg_debugger, "gdb")) {
+                if (is_gdb) {
                         const char *sysroot_cmd;
                         sysroot_cmd = strjoina("set sysroot ", arg_root);
 
                         r = strv_extend_many(&debugger_call, "-iex", sysroot_cmd);
                         if (r < 0)
                                 return log_oom();
-                } else if (streq(arg_debugger, "lldb")) {
+                } else if (path_equal_filename(arg_debugger, "lldb")) {
                         const char *sysroot_cmd;
                         sysroot_cmd = strjoina("platform select --sysroot ", arg_root, " host");
 
