@@ -51,6 +51,19 @@ testcase_sign_systemd_boot() {
     # Make sure appending signatures to an existing certificate table works as well.
     /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output /tmp/sdboot /tmp/sdboot
     sbverify --cert /tmp/sb.crt /tmp/sdboot
+
+    # Make sure reading the PE binary from stdin works, both from a regular file and from a pipe.
+    /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output /tmp/sdboot-stdin <"$SD_BOOT"
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdin
+    cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output /tmp/sdboot-stdin
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdin
+
+    # Make sure writing the signed PE binary to stdout works, also combined with reading from stdin.
+    /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output - "$SD_BOOT" >/tmp/sdboot-stdout
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdout
+    cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output - | cat >/tmp/sdboot-stdout
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdout
+    rm -f /tmp/sdboot-stdin /tmp/sdboot-stdout
 }
 
 testcase_sign_systemd_boot_offline() {
@@ -72,6 +85,19 @@ testcase_sign_systemd_boot_offline() {
         "$SD_BOOT"
 
     sbverify --cert /tmp/sb.crt /tmp/sdboot
+
+    # Same again, but read the PE binary from stdin in both steps.
+    cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --output /tmp/signed-data.bin --prepare-offline-signing
+    openssl dgst -sha256 -sign /tmp/sb.key -out /tmp/signed-data.sig /tmp/signed-data.bin
+    cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign \
+        sign \
+        --certificate /tmp/sb.crt \
+        --output /tmp/sdboot-stdin \
+        --signed-data /tmp/signed-data.bin \
+        --signed-data-signature /tmp/signed-data.sig
+
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdin
+    rm -f /tmp/sdboot-stdin
 }
 
 run_testcases

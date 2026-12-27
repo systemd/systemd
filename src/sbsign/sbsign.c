@@ -10,7 +10,6 @@
 #include "build.h"
 #include "copy.h"
 #include "crypto-util.h"
-#include "data-fd-util.h"
 #include "dlopen-note.h"
 #include "fd-util.h"
 #include "fileio.h"
@@ -69,8 +68,11 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         return version();
 
                 OPTION_LONG("output", "PATH",
-                            "Where to write the signed PE binary"):
-                        r = parse_path_argument(opts.arg, /* suppress_root= */ false, &arg_output);
+                            "Where to write the signed PE binary, or '-' for stdout"):
+                        if (streq(opts.arg, "-"))
+                                r = free_and_strdup_warn(&arg_output, opts.arg);
+                        else
+                                r = parse_path_argument(opts.arg, /* suppress_root= */ false, &arg_output);
                         if (r < 0)
                                 return r;
 
@@ -143,7 +145,30 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
         return 1;
 }
 
-VERB(verb_sign, "sign", "EXEFILE\0", 2, 2, 0,
+static int finalize_output(int fd, const char *tmp, bool to_stdout) {
+        int r;
+
+        assert(fd >= 0);
+
+        if (to_stdout) {
+                if (lseek(fd, 0, SEEK_SET) < 0)
+                        return log_error_errno(errno, "Failed to seek to beginning of temporary file: %m");
+
+                r = copy_bytes(fd, STDOUT_FILENO, UINT64_MAX, /* copy_flags= */ 0);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to write to stdout: %m");
+
+                return 0;
+        }
+
+        r = link_tmpfile(fd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+        if (r < 0)
+                return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+
+        return 0;
+}
+
+VERB(verb_sign, "sign", "[EXEFILE]\0", VERB_ANY, 2, 0,
      "Sign the given binary for EFI Secure Boot");
 static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
@@ -151,14 +176,12 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(X509_freep) X509 *certificate = NULL;
         _cleanup_(x509_attribute_free_manyp) STACK_OF(X509_ATTRIBUTE) *signed_attributes = NULL;
         _cleanup_(iovec_done) struct iovec signed_attributes_signature = {};
+        const char *input = argc >= 2 ? argv[1] : NULL;
         int r;
 
         r = dlopen_libcrypto(LOG_ERR);
         if (r < 0)
                 return r;
-
-        if (argc < 2)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No input file specified");
 
         if (!arg_certificate)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
@@ -225,25 +248,34 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 signed_attributes_signature = IOVEC_MAKE(TAKE_PTR(content), contentsz);
         }
 
-        _cleanup_close_ int srcfd = open_seekable_data_fd(AT_FDCWD, argv[1], PE_IMAGE_SIZE_MAX);
+        _cleanup_close_ int srcfd = pe_acquire_fd(input, PE_IMAGE_SIZE_MAX);
         if (srcfd < 0)
-                return log_error_errno(srcfd, "Failed to open %s: %m", argv[1]);
+                return srcfd;
+
+        bool to_stdout = streq(arg_output, "-");
+        const char *output_name = to_stdout ? "stdout" : arg_output;
 
         _cleanup_(unlink_and_freep) char *tmp = NULL;
-        _cleanup_close_ int dstfd = open_tmpfile_linkable(arg_output, O_RDWR, &tmp);
+        _cleanup_close_ int dstfd = -EBADF;
+        if (to_stdout)
+                dstfd = open_tmpfile_unlinkable(/* directory= */ NULL, O_RDWR|O_CLOEXEC);
+        else
+                dstfd = open_tmpfile_linkable(arg_output, O_RDWR, &tmp);
         if (dstfd < 0)
                 return log_error_errno(dstfd, "Failed to open temporary file: %m");
 
-        r = fchmod_umask(dstfd, 0666);
-        if (r < 0)
-                log_debug_errno(r, "Failed to change temporary file mode: %m");
+        if (!to_stdout) {
+                r = fchmod_umask(dstfd, 0666);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to change temporary file mode: %m");
+        }
 
         if (arg_prepare_offline_signing) {
                 _cleanup_free_ void *pehash = NULL;
                 size_t pehashsz;
                 r = pe_hash(srcfd, sym_EVP_sha256(), &pehash, &pehashsz);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to hash PE binary %s: %m", argv[1]);
+                        return log_error_errno(r, "Failed to hash PE binary: %m");
 
                 _cleanup_free_ uint8_t *idcraw = NULL;
                 size_t idcrawsz = 0; /* avoid false maybe-uninitialized warning */
@@ -277,27 +309,27 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to write PKCS#7 DER-encoded signed attributes blob to temporary file: %m");
 
-                r = link_tmpfile(dstfd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+                r = finalize_output(dstfd, tmp, to_stdout);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+                        return r;
 
-                log_info("Wrote PKCS#7 DER-encoded signed attributes blob to %s", arg_output);
+                log_info("Wrote PKCS#7 DER-encoded signed attributes blob to %s", output_name);
                 return 0;
         }
 
         r = copy_bytes(srcfd, dstfd, UINT64_MAX, /* copy_flags= */ 0);
         if (r < 0)
-                return log_error_errno(r, "Failed to copy %s to %s: %m", argv[1], tmp);
+                return log_error_errno(r, "Failed to copy PE binary to temporary file: %m");
 
         r = authenticode_sign_pe_full(dstfd, certificate, private_key, &signed_attributes, &signed_attributes_signature);
         if (r < 0)
-                return log_error_errno(r, "Failed to sign %s: %m", argv[1]);
+                return log_error_errno(r, "Failed to sign PE binary: %m");
 
-        r = link_tmpfile(dstfd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+        r = finalize_output(dstfd, tmp, to_stdout);
         if (r < 0)
-                return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+                return r;
 
-        log_info("Wrote signed PE binary to %s", arg_output);
+        log_info("Wrote signed PE binary to %s", output_name);
         return 0;
 }
 

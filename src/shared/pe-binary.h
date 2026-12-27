@@ -181,6 +181,8 @@ bool pe_is_addon(const PeHeader *pe_header, const IMAGE_SECTION_HEADER *sections
 bool pe_is_native(const PeHeader *pe_header);
 int pe_is_native_fd(int fd);
 
+int pe_acquire_fd(const char *path, uint64_t max_size);
+
 int pe_checksum(int fd, uint32_t *ret);
 
 #if HAVE_OPENSSL

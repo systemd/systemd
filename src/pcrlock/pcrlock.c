@@ -20,7 +20,6 @@
 #include "conf-files.h"
 #include "creds-util.h"
 #include "crypto-util.h"
-#include "data-fd-util.h"
 #include "device-private.h"
 #include "dirent-util.h"
 #include "dlopen-note.h"
@@ -5044,22 +5043,6 @@ static int verb_unlock_gpt(int argc, char *argv[], uintptr_t _data, void *userda
         return unlink_pcrlock(PCRLOCK_GPT_PATH);
 }
 
-static int acquire_pe_fd(const char *path) {
-        int fd;
-
-        if (path)
-                fd = open_seekable_data_fd(AT_FDCWD, path, PCRLOCK_PE_INPUT_MAX);
-        else
-                fd = seekable_data_fd(STDIN_FILENO, PCRLOCK_PE_INPUT_MAX);
-        if (fd == -EFBIG)
-                return log_error_errno(fd, "PE/UKI binary %s is larger than the maximum supported size of %s.",
-                                       path ?: "from stdin", FORMAT_BYTES(PCRLOCK_PE_INPUT_MAX));
-        if (fd < 0)
-                return log_error_errno(fd, "Failed to open %s: %m", path ?: "stdin");
-
-        return fd;
-}
-
 VERB(verb_lock_pe, "lock-pe", "[BINARY]\0", VERB_ANY, 2, 0,
      "Generate a .pcrlock file from PE binary");
 static int verb_lock_pe(int argc, char *argv[], uintptr_t _data, void *userdata) {
@@ -5070,7 +5053,7 @@ static int verb_lock_pe(int argc, char *argv[], uintptr_t _data, void *userdata)
         // FIXME: Maybe also generate a matching EV_EFI_VARIABLE_AUTHORITY records here for each signature that
         //        covers this PE plus its hash, as alternatives under the same component name
 
-        fd = acquire_pe_fd(argc >= 2 ? argv[1] : NULL);
+        fd = pe_acquire_fd(argc >= 2 ? argv[1] : NULL, PCRLOCK_PE_INPUT_MAX);
         if (fd < 0)
                 return fd;
 
@@ -5371,7 +5354,7 @@ static int verb_lock_uki(int argc, char *argv[], uintptr_t _data, void *userdata
         if (arg_pcr_mask != 0)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "PCR not configurable for UKI lock down.");
 
-        fd = acquire_pe_fd(argc >= 2 ? argv[1] : NULL);
+        fd = pe_acquire_fd(argc >= 2 ? argv[1] : NULL, PCRLOCK_PE_INPUT_MAX);
         if (fd < 0)
                 return fd;
 
