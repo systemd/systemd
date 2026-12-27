@@ -14,6 +14,7 @@
 #include "dlopen-note.h"
 #include "fd-util.h"
 #include "fileio.h"
+#include "format-util.h"
 #include "fs-util.h"
 #include "io-util.h"
 #include "log.h"
@@ -21,6 +22,7 @@
 #include "parse-argument.h"
 #include "pe-binary.h"
 #include "string-util.h"
+#include "terminal-util.h"
 #include "tmpfile-util.h"
 #include "verbs.h"
 
@@ -50,6 +52,22 @@ COMMAND(
 );
 
 VERB_COMMON_HELP_AUTO_HIDDEN();
+
+static int acquire_pe_fd(const char *path) {
+        int fd;
+
+        if (path)
+                fd = open_seekable_data_fd(AT_FDCWD, path, PE_IMAGE_SIZE_MAX);
+        else
+                fd = seekable_data_fd(STDIN_FILENO, PE_IMAGE_SIZE_MAX);
+        if (fd == -EFBIG)
+                return log_error_errno(fd, "PE binary %s is larger than the maximum supported size of %s.",
+                                       path ?: "from stdin", FORMAT_BYTES(PE_IMAGE_SIZE_MAX));
+        if (fd < 0)
+                return log_error_errno(fd, "Failed to open %s: %m", path ?: "stdin");
+
+        return fd;
+}
 
 static int parse_argv(int argc, char *argv[], char ***ret_args) {
         assert(argc >= 0);
@@ -143,7 +161,7 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
         return 1;
 }
 
-VERB(verb_sign, "sign", "EXEFILE\0", 2, 2, 0,
+VERB(verb_sign, "sign", "[BINARY]\0", VERB_ANY, 2, 0,
      "Sign the given binary for EFI Secure Boot");
 static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(openssl_ask_password_ui_freep) OpenSSLAskPasswordUI *ui = NULL;
@@ -151,14 +169,16 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
         _cleanup_(X509_freep) X509 *certificate = NULL;
         _cleanup_(x509_attribute_free_manyp) STACK_OF(X509_ATTRIBUTE) *signed_attributes = NULL;
         _cleanup_(iovec_done) struct iovec signed_attributes_signature = {};
+        const char *input = argc >= 2 ? argv[1] : NULL;
         int r;
 
         r = dlopen_libcrypto(LOG_ERR);
         if (r < 0)
                 return r;
 
-        if (argc < 2)
-                return log_error_errno(SYNTHETIC_ERRNO(EINVAL), "No input file specified");
+        if (!input && isatty_safe(STDIN_FILENO))
+                return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
+                                       "No input file specified and stdin is a terminal, refusing.");
 
         if (!arg_certificate)
                 return log_error_errno(SYNTHETIC_ERRNO(EINVAL),
@@ -225,9 +245,9 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 signed_attributes_signature = IOVEC_MAKE(TAKE_PTR(content), contentsz);
         }
 
-        _cleanup_close_ int srcfd = open_seekable_data_fd(AT_FDCWD, argv[1], PE_IMAGE_SIZE_MAX);
+        _cleanup_close_ int srcfd = acquire_pe_fd(input);
         if (srcfd < 0)
-                return log_error_errno(srcfd, "Failed to open %s: %m", argv[1]);
+                return srcfd;
 
         _cleanup_(unlink_and_freep) char *tmp = NULL;
         _cleanup_close_ int dstfd = open_tmpfile_linkable(arg_output, O_RDWR, &tmp);
@@ -243,7 +263,7 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 size_t pehashsz;
                 r = pe_hash(srcfd, sym_EVP_sha256(), &pehash, &pehashsz);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to hash PE binary %s: %m", argv[1]);
+                        return log_error_errno(r, "Failed to hash PE binary: %m");
 
                 _cleanup_free_ uint8_t *idcraw = NULL;
                 size_t idcrawsz = 0; /* avoid false maybe-uninitialized warning */
@@ -285,13 +305,16 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 return 0;
         }
 
-        r = copy_bytes(srcfd, dstfd, UINT64_MAX, /* copy_flags= */ 0);
+        /* For a regular file on stdin, srcfd shares the file offset with stdin, which might not be at the
+         * beginning. pe_hash() reads from offset 0, so copy from there as well. */
+        uint64_t offset = 0;
+        r = copy_bytes_offset(srcfd, &offset, dstfd, /* toffset= */ NULL, UINT64_MAX, /* copy_flags= */ 0);
         if (r < 0)
-                return log_error_errno(r, "Failed to copy %s to %s: %m", argv[1], tmp);
+                return log_error_errno(r, "Failed to copy PE binary to %s: %m", tmp);
 
         r = authenticode_sign_pe_full(dstfd, certificate, private_key, &signed_attributes, &signed_attributes_signature);
         if (r < 0)
-                return log_error_errno(r, "Failed to sign %s: %m", argv[1]);
+                return log_error_errno(r, "Failed to sign PE binary: %m");
 
         r = link_tmpfile(dstfd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
         if (r < 0)
