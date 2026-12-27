@@ -722,15 +722,17 @@ static int setup_periodic_timer(Manager *m, sd_event *event) {
         return sd_event_source_set_floating(s, true);
 }
 
-int link_modem_reconfigure(Link *link) {
+int link_modem_reconfigure(Link *link, bool disconnect) {
         Modem *modem;
         int r;
 
         assert(link);
 
         if (link_get_modem(link, &modem) >= 0) {
-                modem_simple_disconnect(modem);
-                /* .network has changed: start (re)connect if failed before. */
+                if (disconnect)
+                        modem_simple_disconnect(modem);
+
+                /* Start (re)connect if failed before. */
                 if (modem->reconnect_state == MODEM_RECONNECT_WAITING &&
                     modem->state_fail_reason == MM_MODEM_STATE_FAILED_REASON_NONE) {
                         modem->reconnect_state = MODEM_RECONNECT_SCHEDULED;
