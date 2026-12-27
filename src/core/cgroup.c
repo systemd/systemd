@@ -2198,9 +2198,12 @@ static int unit_update_cgroup(
 
         /* Set attributes */
         cgroup_context_apply(u, target_mask, state);
-        /* Close any stashed socket-bind BPF link fds left over from before daemon-reload/reexec in case
-         * SocketBindAllow=/SocketBindDeny= was removed and bpf_socket_bind_install() did not run. */
+        /* Close any stashed BPF link fds left over from before daemon-reload/reexec in case the
+         * corresponding setting was removed and the install function that normally closes them did not
+         * run: SocketBindAllow=/SocketBindDeny=, RestrictNetworkInterfaces=, BindNetworkInterface=. */
         crt->initial_socket_bind_link_fds = fdset_free(crt->initial_socket_bind_link_fds);
+        crt->initial_restrict_ifaces_link_fds = fdset_free(crt->initial_restrict_ifaces_link_fds);
+        crt->initial_bind_network_interface_link_fd = safe_close(crt->initial_bind_network_interface_link_fd);
         cgroup_xattr_apply(u);
 
         /* For most units we expect that pressure monitoring is set up before the unit is started and we
