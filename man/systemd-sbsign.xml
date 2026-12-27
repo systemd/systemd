@@ -64,7 +64,9 @@
         <term><option>--output=<replaceable>PATH</replaceable></option></term>
 
         <listitem><para>Specifies the path where to write the signed PE binary or the data to be signed
-        offline when using the <option>--prepare-offline-signing</option> option.</para>
+        offline when using the <option>--prepare-offline-signing</option> option. If <literal>-</literal>
+        is specified, the output is written to STDOUT instead. Writing to STDOUT is supported since version
+        264.</para>
 
         <xi:include href="version-info.xml" xpointer="v257"/></listitem>
       </varlistentry>
