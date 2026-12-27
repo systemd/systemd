@@ -287,7 +287,7 @@ int machine_get_addresses(Machine *machine, struct local_address **ret_addresses
         case MACHINE_CONTAINER: {
                 _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
                 _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
-                _cleanup_close_ int netns_fd = -EBADF;
+                _cleanup_close_ int netns_fd = -EBADF, userns_fd = -EBADF;
                 int r;
 
                 r = pidref_in_same_namespace(/* pid1= */ NULL, &machine->leader, NAMESPACE_NET);
@@ -300,7 +300,7 @@ int machine_get_addresses(Machine *machine, struct local_address **ret_addresses
                                           /* ret_pidns_fd= */ NULL,
                                           /* ret_mntns_fd= */ NULL,
                                           &netns_fd,
-                                          /* ret_userns_fd= */ NULL,
+                                          machine_needs_userns(machine) ? &userns_fd : NULL,
                                           /* ret_root_fd= */ NULL);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to open namespace: %m");
@@ -309,15 +309,20 @@ int machine_get_addresses(Machine *machine, struct local_address **ret_addresses
                 if (r < 0)
                         return log_debug_errno(r, "Failed to call socketpair(): %m");
 
-                r = namespace_fork("(sd-addrns)",
-                                   "(sd-addr)",
-                                   FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
-                                   /* pidns_fd= */ -EBADF,
-                                   /* mntns_fd= */ -EBADF,
-                                   netns_fd,
-                                   /* userns_fd= */ -EBADF,
-                                   /* root_fd= */ -EBADF,
-                                   &child);
+                /* The child only queries netlink, hence it's fine to keep our UID/GID if root isn't mapped. */
+                r = namespace_fork_full(
+                                "(sd-addrns)",
+                                "(sd-addr)",
+                                /* except_fds= */ NULL,
+                                /* n_except_fds= */ 0,
+                                FORK_RESET_SIGNALS|FORK_DEATHSIG_SIGKILL,
+                                /* pidns_fd= */ -EBADF,
+                                /* mntns_fd= */ -EBADF,
+                                netns_fd,
+                                userns_fd,
+                                /* root_fd= */ -EBADF,
+                                NAMESPACE_ENTER_KEEP_UID_GID_IF_ROOT_UNMAPPED,
+                                &child);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to fork(): %m");
                 if (r == 0) {
@@ -403,7 +408,7 @@ int machine_get_os_release(Machine *machine, char ***ret_os_release) {
                 break;
 
         case MACHINE_CONTAINER: {
-                _cleanup_close_ int mntns_fd = -EBADF, root_fd = -EBADF, pidns_fd = -EBADF;
+                _cleanup_close_ int mntns_fd = -EBADF, root_fd = -EBADF, pidns_fd = -EBADF, userns_fd = -EBADF;
                 _cleanup_(pidref_done) PidRef child = PIDREF_NULL;
                 _cleanup_close_pair_ int pair[2] = EBADF_PAIR;
                 _cleanup_fclose_ FILE *f = NULL;
@@ -412,7 +417,7 @@ int machine_get_os_release(Machine *machine, char ***ret_os_release) {
                                           &pidns_fd,
                                           &mntns_fd,
                                           /* ret_netns_fd= */ NULL,
-                                          /* ret_userns_fd= */ NULL,
+                                          machine_needs_userns(machine) ? &userns_fd : NULL,
                                           &root_fd);
                 if (r < 0)
                         return log_debug_errno(r, "Failed to open namespace: %m");
@@ -427,7 +432,7 @@ int machine_get_os_release(Machine *machine, char ***ret_os_release) {
                                    pidns_fd,
                                    mntns_fd,
                                    /* netns_fd= */ -EBADF,
-                                   /* userns_fd= */ -EBADF,
+                                   userns_fd,
                                    root_fd,
                                    &child);
                 if (r < 0)
