@@ -37,6 +37,7 @@
 #include "id128-util.h"
 #include "install.h"
 #include "iovec-util.h"
+#include "job.h"
 #include "load-dropin.h"
 #include "load-fragment.h"
 #include "log.h"
@@ -5945,7 +5946,10 @@ static void unit_update_dependency_mask(Hashmap *deps, Unit *other, UnitDependen
 }
 
 void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
+        bool requeue_u = false;
         Hashmap *deps;
+        void *dt;
+
         assert(u);
 
         /* Removes all dependencies u has on other units marked for ownership by 'mask'. */
@@ -5953,7 +5957,9 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
         if (mask == 0)
                 return;
 
-        HASHMAP_FOREACH(deps, u->dependencies) {
+        HASHMAP_FOREACH_KEY(deps, dt, u->dependencies) {
+                bool is_ordering = (unit_dependency_to_atom(UNIT_DEPENDENCY_FROM_PTR(dt)) &
+                                    (UNIT_ATOM_BEFORE | UNIT_ATOM_AFTER)) != 0;
                 bool done;
 
                 do {
@@ -5992,6 +5998,17 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
                                 /* The unit 'other' may not be wanted by the unit 'u'. */
                                 unit_submit_to_stop_when_unneeded_queue(other);
 
+                                /* If an ordering dependency between 'u' and 'other' was just dropped while
+                                 * 'other' has an installed job, a waiting job that was previously held back
+                                 * (and popped from run_queue) may now be runnable, or a job may now be
+                                 * eligible for GC. Re-enqueue it now, as 'u' finishing later will no longer
+                                 * find 'other' in its Before=/After= set. */
+                                if (is_ordering && di.origin_mask == 0 && di.destination_mask == 0 && other->job) {
+                                        job_add_to_run_queue(other->job);
+                                        job_add_to_gc_queue(other->job);
+                                        requeue_u = true;
+                                }
+
                                 u->dependency_generation++;
                                 other->dependency_generation++;
 
@@ -6000,6 +6017,11 @@ void unit_remove_dependencies(Unit *u, UnitDependencyMask mask) {
                         }
 
                 } while (!done);
+        }
+
+        if (requeue_u && u->job) {
+                job_add_to_run_queue(u->job);
+                job_add_to_gc_queue(u->job);
         }
 }
 

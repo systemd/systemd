@@ -4,12 +4,14 @@
 
 #include "sd-bus.h"
 
+#include "job.h"
 #include "manager.h"
 #include "manager-dump.h"
 #include "rm-rf.h"
 #include "service.h"
 #include "slice.h"
 #include "special.h"
+#include "target.h"
 #include "tests.h"
 #include "unit-serialize.h"
 
@@ -288,6 +290,96 @@ TEST(engine) {
         ASSERT_NULL(unit_has_dependency(sauce, UNIT_ATOM_REFERENCED_BY, tomato));
         ASSERT_NULL(unit_has_dependency(fruit, UNIT_ATOM_REFERENCED_BY, tomato));
         ASSERT_NOT_NULL(unit_has_dependency(zupa, UNIT_ATOM_REFERENCED_BY, tomato));
+}
+
+static Unit* new_test_target(Manager *m, const char *name) {
+        Unit *u = NULL;
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Target), name, &u));
+        u->load_state = UNIT_LOADED;
+        return u;
+}
+
+TEST(remove_dependencies_run_queue) {
+        _cleanup_(rm_rf_physical_and_freep) char *runtime_dir = NULL;
+        _cleanup_(manager_freep) Manager *m = NULL;
+        Unit *blocker, *waiter, *idle;
+        Job *j_blocker, *j_waiter;
+        int r;
+
+        ASSERT_NOT_NULL(runtime_dir = setup_fake_runtime_dir());
+
+        r = manager_new(RUNTIME_SCOPE_USER, MANAGER_TEST_RUN_BASIC, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_tests_skipped_errno(r, "manager_new");
+        ASSERT_OK(r);
+        ASSERT_OK(manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL));
+
+        /* Case 1: blocker owns UNIT_BEFORE on waiter (e.g. a mount unit before remote-fs.target). */
+        blocker = new_test_target(m, "blocker1.target");
+        waiter = new_test_target(m, "waiter1.target");
+
+        ASSERT_OK(unit_add_dependency(blocker, UNIT_WANTS, waiter, /* add_reference= */ true, UNIT_DEPENDENCY_UDEV));
+        ASSERT_OK(unit_add_dependency(blocker, UNIT_BEFORE, waiter, /* add_reference= */ true,
+                                      UNIT_DEPENDENCY_MOUNT_FILE | UNIT_DEPENDENCY_MOUNTINFO));
+
+        ASSERT_OK_ZERO(manager_add_job(m, JOB_START, blocker, JOB_REPLACE, /* reterr_error= */ NULL, &j_blocker));
+        ASSERT_OK_ZERO(manager_add_job(m, JOB_START, waiter, JOB_REPLACE, /* reterr_error= */ NULL, &j_waiter));
+
+        /* Simulate run_queue dispatching waiter while blocker is still pending: waiter is popped from
+         * run_queue and remains in JOB_WAITING. */
+        ASSERT_TRUE(j_waiter->in_run_queue);
+        ASSERT_ERROR(job_run_and_invalidate(j_waiter), EAGAIN);
+        ASSERT_EQ(j_waiter->state, JOB_WAITING);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+
+        /* Removing a non-ordering dependency or only one mask bit of a shared ordering dependency must not
+         * unnecessarily re-enqueue waiter's job. */
+        unit_remove_dependencies(blocker, UNIT_DEPENDENCY_UDEV);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+        unit_remove_dependencies(blocker, UNIT_DEPENDENCY_MOUNTINFO);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+
+        /* Dynamically dropping the ordering edge from blocker must re-enqueue waiter's job. */
+        unit_remove_dependencies(blocker, UNIT_DEPENDENCY_MOUNT_FILE);
+        ASSERT_TRUE(j_waiter->in_run_queue);
+
+        ASSERT_OK(job_run_and_invalidate(j_waiter));
+        ASSERT_NULL(waiter->job);
+        ASSERT_EQ(TARGET(waiter)->state, TARGET_ACTIVE);
+        ASSERT_EQ(j_blocker->state, JOB_WAITING);
+        manager_clear_jobs(m);
+
+        /* Case 2: waiter itself owns UNIT_AFTER on blocker (and on an idle unit with no job). */
+        blocker = new_test_target(m, "blocker2.target");
+        waiter = new_test_target(m, "waiter2.target");
+        idle = new_test_target(m, "idle2.target");
+
+        ASSERT_OK(unit_add_dependency(waiter, UNIT_WANTS, blocker, /* add_reference= */ true, UNIT_DEPENDENCY_UDEV));
+        ASSERT_OK(unit_add_dependency(waiter, UNIT_AFTER, idle, /* add_reference= */ true, UNIT_DEPENDENCY_MOUNT_FILE));
+        ASSERT_OK(unit_add_dependency(waiter, UNIT_AFTER, blocker, /* add_reference= */ true, UNIT_DEPENDENCY_MOUNTINFO));
+
+        ASSERT_OK_ZERO(manager_add_job(m, JOB_START, blocker, JOB_REPLACE, /* reterr_error= */ NULL, &j_blocker));
+        ASSERT_OK_ZERO(manager_add_job(m, JOB_START, waiter, JOB_REPLACE, /* reterr_error= */ NULL, &j_waiter));
+
+        ASSERT_TRUE(j_waiter->in_run_queue);
+        ASSERT_ERROR(job_run_and_invalidate(j_waiter), EAGAIN);
+        ASSERT_EQ(j_waiter->state, JOB_WAITING);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+
+        /* Removing a non-ordering edge or an ordering edge to a unit with no job must not re-enqueue waiter. */
+        unit_remove_dependencies(waiter, UNIT_DEPENDENCY_UDEV);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+        unit_remove_dependencies(waiter, UNIT_DEPENDENCY_MOUNT_FILE);
+        ASSERT_FALSE(j_waiter->in_run_queue);
+
+        unit_remove_dependencies(waiter, UNIT_DEPENDENCY_MOUNTINFO);
+        ASSERT_TRUE(j_waiter->in_run_queue);
+
+        ASSERT_OK(job_run_and_invalidate(j_waiter));
+        ASSERT_NULL(waiter->job);
+        ASSERT_EQ(TARGET(waiter)->state, TARGET_ACTIVE);
+        ASSERT_EQ(j_blocker->state, JOB_WAITING);
 }
 
 static int intro(void) {
