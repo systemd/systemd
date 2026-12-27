@@ -53,6 +53,7 @@ typedef enum LinkConfiguringReason {
 typedef enum LinkReconfigurationFlag {
         LINK_RECONFIGURE_UNCONDITIONALLY = 1 << 0, /* Reconfigure an interface even if .network file is unchanged. */
         LINK_RECONFIGURE_CLEANLY         = 1 << 1, /* Drop all existing configs before reconfiguring. Otherwise, reuse existing configs as possible as we can. */
+        LINK_RECONFIGURE_KEEP_MODEM      = 1 << 2, /* Do not disconnect the modem if .network file is unchanged. */
 } LinkReconfigurationFlag;
 
 typedef struct Link {
