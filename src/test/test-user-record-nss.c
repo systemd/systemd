@@ -147,6 +147,7 @@ TEST(nss_user_alias_fuzzy_match_boundary) {
         _cleanup_(userdb_match_done) UserDBMatch distance_three = USERDB_MATCH_NULL;
         _cleanup_(userdb_match_done) UserDBMatch longer = USERDB_MATCH_NULL;
         _cleanup_(userdb_match_done) UserDBMatch shorter = USERDB_MATCH_NULL;
+        _cleanup_(userdb_match_done) UserDBMatch shorter_three = USERDB_MATCH_NULL;
         _cleanup_(userdb_match_done) UserDBMatch transposed = USERDB_MATCH_NULL;
         _cleanup_(userdb_match_done) UserDBMatch two_transpositions = USERDB_MATCH_NULL;
 
@@ -155,6 +156,7 @@ TEST(nss_user_alias_fuzzy_match_boundary) {
         distance_three.fuzzy_names = ASSERT_NOT_NULL(strv_new("canonixyz"));
         longer.fuzzy_names = ASSERT_NOT_NULL(strv_new("canonicalxy"));
         shorter.fuzzy_names = ASSERT_NOT_NULL(strv_new("caonica"));
+        shorter_three.fuzzy_names = ASSERT_NOT_NULL(strv_new("caonic"));
         transposed.fuzzy_names = ASSERT_NOT_NULL(strv_new("cnaonical"));
         two_transpositions.fuzzy_names = ASSERT_NOT_NULL(strv_new("cnaonicla"));
 
@@ -162,6 +164,7 @@ TEST(nss_user_alias_fuzzy_match_boundary) {
         ASSERT_FALSE(user_record_match(u, &distance_three));
         ASSERT_TRUE(user_record_match(u, &longer));
         ASSERT_TRUE(user_record_match(u, &shorter));
+        ASSERT_FALSE(user_record_match(u, &shorter_three));
         ASSERT_TRUE(user_record_match(u, &transposed));
         ASSERT_TRUE(user_record_match(u, &two_transpositions));
 }
