@@ -99,7 +99,7 @@ static MountParameters* get_mount_parameters(Mount *m) {
         return get_mount_parameters_fragment(m);
 }
 
-static bool mount_is_network(const MountParameters *p) {
+static bool mount_parameters_is_network(const MountParameters *p) {
         assert(p);
 
         if (fstab_test_option(p->options, "_netdev\0"))
@@ -109,6 +109,22 @@ static bool mount_is_network(const MountParameters *p) {
                 return true;
 
         return false;
+}
+
+static bool mount_is_network(const Mount *m, const MountParameters *p) {
+        assert(m);
+        assert(p);
+
+        if (mount_parameters_is_network(p))
+                return true;
+
+        /* _netdev is a userspace option that never appears in /proc/self/mountinfo, and may not be merged
+         * from /run/mount/utab either (e.g. before utab is updated, or when a mount helper such as FUSE
+         * alters the mount source string so libmount cannot match the utab entry). Honor _netdev from the
+         * unit fragment unconditionally, as documented in systemd.mount(5), mirroring mount_is_nofail(). */
+        return p != &m->parameters_fragment &&
+               m->from_fragment &&
+               fstab_test_option(m->parameters_fragment.options, "_netdev\0");
 }
 
 static bool mount_is_nofail(const Mount *m) {
@@ -265,7 +281,7 @@ static int mount_add_mount_dependencies(Mount *m) {
         pm = get_mount_parameters_fragment(m);
         if (pm && pm->what &&
             path_is_absolute(pm->what) &&
-            (mount_is_bind(pm) || mount_is_loop(pm) || !mount_is_network(pm))) {
+            (mount_is_bind(pm) || mount_is_loop(pm) || !mount_parameters_is_network(pm))) {
 
                 r = unit_add_mounts_for(UNIT(m), pm->what, UNIT_DEPENDENCY_FILE, UNIT_MOUNT_REQUIRES);
                 if (r < 0)
@@ -427,7 +443,7 @@ static int mount_add_default_ordering_dependencies(Mount *m, MountParameters *p,
                 after = SPECIAL_LOCAL_FS_PRE_TARGET;
                 before = SPECIAL_INITRD_USR_FS_TARGET;
 
-        } else if (mount_is_network(p)) {
+        } else if (mount_is_network(m, p)) {
                 after = SPECIAL_REMOTE_FS_PRE_TARGET;
                 before = SPECIAL_REMOTE_FS_TARGET;
 
@@ -469,7 +485,7 @@ static int mount_add_default_network_dependencies(Mount *m, MountParameters *p, 
 
         assert(m);
 
-        if (!mount_is_network(p))
+        if (!mount_is_network(m, p))
                 return 0;
 
         /* We order ourselves after network.target. This is primarily useful at shutdown: services that take
