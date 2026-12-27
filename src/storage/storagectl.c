@@ -707,7 +707,7 @@ static int run_as_mount_helper(int argc, char *argv[]) {
 
         /* NB: we do not honour $PATH here, since as plugin to /bin/mount we might be called in a setuid()
          * context, and hence don't want to chain to programs potentially under user control. */
-        execv("/bin/mount", cmdline);
+        execv(MOUNT_PATH, cmdline);
         return log_error_errno(errno, "Failed to execute mount tool: %m");
 }
 
