@@ -59,6 +59,45 @@ assert_eq "$(userdbctl user 2147418110 -j | jq -r .userName)" foreign-65534
 (! userdbctl --uuid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa user root)
 (! userdbctl --uuid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa group root)
 
+# The Multiplexer rejects fuzzyNames with more than 64 entries or entries longer than 256 characters
+LONG_FUZZY_NAME="$(printf 'x%.0s' {1..256})"
+FUZZY_NAME_256="$(jq -cn --arg long "$LONG_FUZZY_NAME" '[$long, "root"]')"
+FUZZY_NAME_257="$(jq -cn --arg long "${LONG_FUZZY_NAME}x" '[$long, "root"]')"
+FUZZY_NAMES_64="$(jq -cn '[range(63) | "x"] + ["root"]')"
+FUZZY_NAMES_65="$(jq -cn '[range(64) | "x"] + ["root"]')"
+
+call_get_record() {
+    local method="$1" name_field="$2" fuzzy="$3"
+
+    varlinkctl call /run/systemd/userdb/io.systemd.Multiplexer \
+        "io.systemd.UserDatabase.$method" \
+        "$(jq -cn --argjson fuzzy "$fuzzy" --arg field "$name_field" \
+            '{($field): "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" >/dev/null
+}
+
+assert_fuzzy_names_refused() {
+    local method="$1" name_field="$2" fuzzy="$3"
+
+    varlinkctl call --graceful=org.varlink.service.InvalidParameter \
+        /run/systemd/userdb/io.systemd.Multiplexer \
+        "io.systemd.UserDatabase.$method" \
+        "$(jq -cn --argjson fuzzy "$fuzzy" --arg field "$name_field" \
+            '{($field): "root", service: "io.systemd.Multiplexer", fuzzyNames: $fuzzy}')" |
+        jq -e '.parameter == "fuzzyNames"' >/dev/null
+}
+
+test_fuzzy_names_limits() {
+    local method="$1" name_field="$2"
+
+    call_get_record "$method" "$name_field" "$FUZZY_NAME_256"
+    assert_fuzzy_names_refused "$method" "$name_field" "$FUZZY_NAME_257"
+    call_get_record "$method" "$name_field" "$FUZZY_NAMES_64"
+    assert_fuzzy_names_refused "$method" "$name_field" "$FUZZY_NAMES_65"
+}
+
+test_fuzzy_names_limits GetUserRecord userName
+test_fuzzy_names_limits GetGroupRecord groupName
+
 # Make sure that -F shows same data as if we'd ask directly
 userdbctl user root -j | userdbctl -F- user | cmp - <(userdbctl user root)
 userdbctl user test-74-userdbctl -j | userdbctl -F- user | cmp - <(userdbctl user test-74-userdbctl)
