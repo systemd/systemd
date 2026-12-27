@@ -242,11 +242,11 @@ int bpf_socket_bind_serialize(Unit *u, FILE *f, FDSet *fds) {
         if (!crt)
                 return 0;
 
-        r = bpf_serialize_link(f, fds, "ipv4-socket-bind-bpf-link", crt->ipv4_socket_bind_link);
+        r = bpf_serialize_link(f, fds, BPF_SOCKET_BIND_IPV4_LINK_KEY, crt->ipv4_socket_bind_link);
         if (r < 0)
                 return r;
 
-        return bpf_serialize_link(f, fds, "ipv6-socket-bind-bpf-link", crt->ipv6_socket_bind_link);
+        return bpf_serialize_link(f, fds, BPF_SOCKET_BIND_IPV6_LINK_KEY, crt->ipv6_socket_bind_link);
 }
 
 #else /* ! BPF_FRAMEWORK */
@@ -255,7 +255,7 @@ int bpf_socket_bind_supported(void) {
 }
 
 int bpf_socket_bind_add_initial_link_fd(Unit *u, int fd) {
-        return 0;
+        return -EOPNOTSUPP;
 }
 
 int bpf_socket_bind_install(Unit *u) {

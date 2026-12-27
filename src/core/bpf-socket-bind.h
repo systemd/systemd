@@ -3,6 +3,9 @@
 
 #include "core-forward.h"
 
+#define BPF_SOCKET_BIND_IPV4_LINK_KEY "ipv4-socket-bind-bpf-link"
+#define BPF_SOCKET_BIND_IPV6_LINK_KEY "ipv6-socket-bind-bpf-link"
+
 int bpf_socket_bind_supported(void);
 
 /* Add BPF link fd created before daemon-reload or daemon-reexec.  FDs will be closed at the end of
