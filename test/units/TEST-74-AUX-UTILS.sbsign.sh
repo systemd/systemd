@@ -57,7 +57,13 @@ testcase_sign_systemd_boot() {
     sbverify --cert /tmp/sb.crt /tmp/sdboot-stdin
     cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output /tmp/sdboot-stdin
     sbverify --cert /tmp/sb.crt /tmp/sdboot-stdin
-    rm -f /tmp/sdboot-stdin
+
+    # Make sure writing the signed PE binary to stdout works, also combined with reading from stdin.
+    /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output - "$SD_BOOT" >/tmp/sdboot-stdout
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdout
+    cat "$SD_BOOT" | /usr/lib/systemd/systemd-sbsign sign --certificate /tmp/sb.crt --private-key /tmp/sb.key --output - | cat >/tmp/sdboot-stdout
+    sbverify --cert /tmp/sb.crt /tmp/sdboot-stdout
+    rm -f /tmp/sdboot-stdin /tmp/sdboot-stdout
 }
 
 testcase_sign_systemd_boot_offline() {

@@ -68,8 +68,11 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
                         return version();
 
                 OPTION_LONG("output", "PATH",
-                            "Where to write the signed PE binary"):
-                        r = parse_path_argument(opts.arg, /* suppress_root= */ false, &arg_output);
+                            "Where to write the signed PE binary, or '-' for stdout"):
+                        if (streq(opts.arg, "-"))
+                                r = free_and_strdup_warn(&arg_output, opts.arg);
+                        else
+                                r = parse_path_argument(opts.arg, /* suppress_root= */ false, &arg_output);
                         if (r < 0)
                                 return r;
 
@@ -140,6 +143,29 @@ static int parse_argv(int argc, char *argv[], char ***ret_args) {
 
         *ret_args = option_parser_get_args(&opts);
         return 1;
+}
+
+static int finalize_output(int fd, const char *tmp, bool to_stdout) {
+        int r;
+
+        assert(fd >= 0);
+
+        if (to_stdout) {
+                if (lseek(fd, 0, SEEK_SET) < 0)
+                        return log_error_errno(errno, "Failed to seek to beginning of temporary file: %m");
+
+                r = copy_bytes(fd, STDOUT_FILENO, UINT64_MAX, /* copy_flags= */ 0);
+                if (r < 0)
+                        return log_error_errno(r, "Failed to write to stdout: %m");
+
+                return 0;
+        }
+
+        r = link_tmpfile(fd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+        if (r < 0)
+                return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+
+        return 0;
 }
 
 VERB(verb_sign, "sign", "[EXEFILE]\0", VERB_ANY, 2, 0,
@@ -226,14 +252,23 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
         if (srcfd < 0)
                 return srcfd;
 
+        bool to_stdout = streq(arg_output, "-");
+        const char *output_name = to_stdout ? "stdout" : arg_output;
+
         _cleanup_(unlink_and_freep) char *tmp = NULL;
-        _cleanup_close_ int dstfd = open_tmpfile_linkable(arg_output, O_RDWR, &tmp);
+        _cleanup_close_ int dstfd = -EBADF;
+        if (to_stdout)
+                dstfd = open_tmpfile_unlinkable(/* directory= */ NULL, O_RDWR|O_CLOEXEC);
+        else
+                dstfd = open_tmpfile_linkable(arg_output, O_RDWR, &tmp);
         if (dstfd < 0)
                 return log_error_errno(dstfd, "Failed to open temporary file: %m");
 
-        r = fchmod_umask(dstfd, 0666);
-        if (r < 0)
-                log_debug_errno(r, "Failed to change temporary file mode: %m");
+        if (!to_stdout) {
+                r = fchmod_umask(dstfd, 0666);
+                if (r < 0)
+                        log_debug_errno(r, "Failed to change temporary file mode: %m");
+        }
 
         if (arg_prepare_offline_signing) {
                 _cleanup_free_ void *pehash = NULL;
@@ -274,27 +309,27 @@ static int verb_sign(int argc, char *argv[], uintptr_t _data, void *userdata) {
                 if (r < 0)
                         return log_error_errno(r, "Failed to write PKCS#7 DER-encoded signed attributes blob to temporary file: %m");
 
-                r = link_tmpfile(dstfd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+                r = finalize_output(dstfd, tmp, to_stdout);
                 if (r < 0)
-                        return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+                        return r;
 
-                log_info("Wrote PKCS#7 DER-encoded signed attributes blob to %s", arg_output);
+                log_info("Wrote PKCS#7 DER-encoded signed attributes blob to %s", output_name);
                 return 0;
         }
 
         r = copy_bytes(srcfd, dstfd, UINT64_MAX, /* copy_flags= */ 0);
         if (r < 0)
-                return log_error_errno(r, "Failed to copy PE binary to %s: %m", tmp);
+                return log_error_errno(r, "Failed to copy PE binary to temporary file: %m");
 
         r = authenticode_sign_pe_full(dstfd, certificate, private_key, &signed_attributes, &signed_attributes_signature);
         if (r < 0)
                 return log_error_errno(r, "Failed to sign PE binary: %m");
 
-        r = link_tmpfile(dstfd, tmp, arg_output, LINK_TMPFILE_REPLACE|LINK_TMPFILE_SYNC);
+        r = finalize_output(dstfd, tmp, to_stdout);
         if (r < 0)
-                return log_error_errno(r, "Failed to link temporary file to %s: %m", arg_output);
+                return r;
 
-        log_info("Wrote signed PE binary to %s", arg_output);
+        log_info("Wrote signed PE binary to %s", output_name);
         return 0;
 }
 
