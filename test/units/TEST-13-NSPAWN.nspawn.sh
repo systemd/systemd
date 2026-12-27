@@ -2044,6 +2044,99 @@ testcase_unpriv_dir() {
     rm -rf "$root"
 }
 
+testcase_unpriv_dir_gid_matches_uid() {
+    local root primary
+
+    if ! can_do_rootless_nspawn; then
+        echo "Skipping rootless test..."
+        return 0
+    fi
+
+    # The mapping of the directory's group must be derived from the client's groups, not from its UID: a group
+    # the client isn't a member of must not become accessible just because its GID matches the client's UID.
+    assert_eq "$(getent group testuser | cut -d: -f3)" "$(id -u testuser)"
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.unpriv-gid.XXX)"
+    create_dummy_container "$root"
+    chmod 0755 "$root"
+    chown -hR testuser:testuser "$root"
+    chown testuser:testuser "$root/.."
+    primary="nspawn-$RANDOM"
+    groupadd "$primary"
+
+    # As member of the group: mapped
+    run0 --pipe -u testuser -g "$primary" --property=SupplementaryGroups=testuser \
+        systemd-nspawn --pipe --register=no -D "$root" --private-network \
+            bash -xec '[[ "$(stat -c %u:%g /)" == 0:0 ]]; touch /member'
+    assert_eq "$(stat -c %U:%G "$root/member")" "testuser:testuser"
+
+    # Same directory, but not a member of the group: not mapped. When switching the primary group the user loses
+    # access to the original one, let's make sure that's really the case.
+    assert_eq "$(run0 --pipe -u testuser -g "$primary" id -Gn)" "$primary"
+    run0 --pipe -u testuser -g "$primary" \
+        systemd-nspawn --pipe --register=no -D "$root" --private-network \
+            bash -xec '[[ "$(stat -c %u:%g /)" == 0:65534 ]]; (! touch /non-member)'
+    [[ ! -e "$root/non-member" ]]
+
+    chown root:root "$root/.."
+    rm -rf "$root"
+    groupdel "$primary"
+}
+
+testcase_unpriv_dir_idmapped_group() {
+    local root mnt member other uid member_gid other_gid
+
+    if ! can_do_rootless_nspawn; then
+        echo "Skipping rootless test..."
+        return 0
+    fi
+
+    # mountfsd needs open_tree_attr() to drop the ID mapping of a mount
+    if systemd-analyze compare-versions "$(uname -r)" lt 6.15; then
+        echo "Kernel cannot drop ID mappings of mounts, skipping test..."
+        return 0
+    fi
+
+    root="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.unpriv-idmap.XXX)"
+    mnt="$(mktemp -d /var/lib/machines/TEST-13-NSPAWN.unpriv-idmap-mnt.XXX)"
+    create_dummy_container "$root"
+    chmod 0755 "$root"
+    chown testuser:testuser "$root/.."
+    member="nspawn-$RANDOM-member"
+    other="$member-other"
+    groupadd "$member"
+    groupadd "$other"
+    uid="$(id -u testuser)"
+    member_gid="$(getent group "$member" | cut -d: -f3)"
+    other_gid="$(getent group "$other" | cut -d: -f3)"
+
+    # An ID-mapped mount that doesn't change the owner or group of the directory is fine
+    chown -hR "testuser:$member" "$root"
+    mount --bind -o X-mount.idmap="u:$uid:$uid:1 g:$member_gid:$member_gid:1" "$root" "$mnt"
+    assert_eq "$(stat -c %U:%G "$mnt")" "testuser:$member"
+    run0 --pipe -u testuser --property=SupplementaryGroups="$member" \
+        systemd-nspawn --pipe --register=no -D "$mnt" --private-network \
+            bash -xec '[[ "$(stat -c %u:%g /)" == 0:0 ]]'
+    umount "$mnt"
+
+    # But if the user is only a member of the group the directory appears to be owned by, and not of the one
+    # that owns it once the ID mapping is dropped, the mount must be refused. Only change the group of the
+    # top-level directory, so that the container would be able to start if the mount was not refused.
+    chown -hR testuser:testuser "$root"
+    chown "testuser:$other" "$root"
+    mount --bind -o X-mount.idmap="u:$uid:$uid:1 g:$other_gid:$member_gid:1" "$root" "$mnt"
+    assert_eq "$(stat -c %U:%G "$mnt")" "testuser:$member"
+    (! run0 --pipe -u testuser --property=SupplementaryGroups="$member" \
+        systemd-nspawn --pipe --register=no -D "$mnt" --private-network true)
+    umount "$mnt"
+
+    chown root:root "$root/.."
+    rmdir "$mnt"
+    rm -rf "$root"
+    groupdel "$member"
+    groupdel "$other"
+}
+
 testcase_link_journal_host() {
     local root hoge i
 
