@@ -298,6 +298,8 @@ static int run(int argc, char *argv[]) {
         LIBBLKID_NOTE(recommended);
         LIBCRYPTO_NOTE(suggested);
         LIBCRYPTSETUP_NOTE(suggested);
+        LIBDW_NOTE(suggested);
+        LIBELF_NOTE(suggested);
         LIBMOUNT_NOTE(recommended);
         TPM2_NOTE(suggested);
 
