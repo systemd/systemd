@@ -166,6 +166,10 @@
         variable. Use the <option>--debugger-arguments=</option> option to pass extra
         command line arguments to the debugger.</para>
 
+        <para>If the build ID of the executable differs from the one in the core dump, for example because of
+        a package upgrade, <command>gdb</command> is invoked with the core dump only, so that it can look for
+        the matching executable itself.</para>
+
         <xi:include href="version-info.xml" xpointer="v239"/></listitem>
       </varlistentry>
 
