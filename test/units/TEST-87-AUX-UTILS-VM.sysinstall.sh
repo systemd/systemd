@@ -672,4 +672,30 @@ testcase_sysinstall_device_auto_argument_errors() {
     assert_in "--device-auto-timeout= cannot be infinite" "$out"
 }
 
+testcase_sysinstall_default_definitions() {
+    local rc=0 out
+
+    WORKDIR="$(mktemp --directory /tmp/test-sysinstall.XXXXXXXXXX)"
+    LOOPDEV=""
+    TARGETDEV=""
+    UNIT=""
+    MOUNTED=0
+
+    echo "WORKDIR=$WORKDIR"
+    trap 'rm -f /run/repart.sysinstall.d/00-test.conf; cleanup' RETURN
+
+    # needs 512M but we intentionally give a smaller 256M.
+    mkdir -p /run/repart.sysinstall.d
+    printf '[Partition]\nType=esp\nSizeMinBytes=512M\n' >/run/repart.sysinstall.d/00-test.conf
+    truncate -s 256M "$WORKDIR/target.img"
+
+    out="$(timeout 30 systemd-sysinstall --welcome=no --chrome=no --confirm=no --variables=no --reboot=no --mute-console=no "$WORKDIR/target.img" 2>&1)" || rc=$?
+    echo "$out"
+
+    # it must fail (not succeed or timeout).
+    assert_neq "$rc" 0
+    assert_neq "$rc" 124
+    assert_in "not large enough" "$out"
+}
+
 run_testcases
