@@ -4862,6 +4862,11 @@ static int apply_mount_namespace(
                 .mountfsd_link = mountfsd_link,
         };
 
+        /* A user manager is not necessarily permitted to set the labels of the system paths we replace. Hence
+         * turn off labelling from here on, and keep the labels the policy assigns on creation. */
+        if (params->runtime_scope != RUNTIME_SCOPE_SYSTEM)
+                mac_selinux_finish();
+
         r = setup_namespace(&parameters, reterr_path);
         /* If we couldn't set up the namespace this is probably due to a missing capability. setup_namespace() reports
          * that with a special, recognizable error ENOANO. In this case, silently proceed, but only if exclusively
