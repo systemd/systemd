@@ -2198,6 +2198,9 @@ static int unit_update_cgroup(
 
         /* Set attributes */
         cgroup_context_apply(u, target_mask, state);
+        /* Close any stashed socket-bind BPF link fds left over from before daemon-reload/reexec in case
+         * SocketBindAllow=/SocketBindDeny= was removed and bpf_socket_bind_install() did not run. */
+        crt->initial_socket_bind_link_fds = fdset_free(crt->initial_socket_bind_link_fds);
         cgroup_xattr_apply(u);
 
         /* For most units we expect that pressure monitoring is set up before the unit is started and we
@@ -4529,7 +4532,7 @@ int cgroup_runtime_deserialize_one(Unit *u, const char *key, const char *value, 
         /* We keep the previous bpf link fds stashed until we reattach anew, to close the window where
          * the cgroup restrictions would otherwise be lifted. */
 
-        if (STR_IN_SET(key, "ipv4-socket-bind-bpf-link", "ipv6-socket-bind-bpf-link")) {
+        if (STR_IN_SET(key, BPF_SOCKET_BIND_IPV4_LINK_KEY, BPF_SOCKET_BIND_IPV6_LINK_KEY)) {
                 _cleanup_close_ int fd = -EBADF;
 
                 fd = deserialize_fd(fds, value);

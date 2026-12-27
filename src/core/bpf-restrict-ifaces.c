@@ -215,6 +215,6 @@ int bpf_restrict_ifaces_serialize(Unit *u, FILE *f, FDSet *fds) {
 }
 
 int bpf_restrict_ifaces_add_initial_link_fd(Unit *u, int fd) {
-        return 0;
+        return -EOPNOTSUPP;
 }
 #endif
