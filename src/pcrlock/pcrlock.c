@@ -543,15 +543,15 @@ static int event_log_record_parse_variable_data(
 
         const UEFI_VARIABLE_DATA *vdata = rec->firmware_payload;
 
-        if (vdata->unicodeNameLength > (SIZE_MAX - offsetof(UEFI_VARIABLE_DATA, unicodeNameLength)) / 2)
+        size_t m;
+        if (!MUL_SAFE(&m, vdata->unicodeNameLength, 2) ||
+            !INC_SAFE(&m, offsetof(UEFI_VARIABLE_DATA, unicodeName)))
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Unicode name length too large.");
 
-        size_t m = offsetof(UEFI_VARIABLE_DATA, unicodeName) + vdata->unicodeNameLength * 2;
-
-        if (vdata->variableDataLength > SIZE_MAX - m)
+        if (!INC_SAFE(&m, vdata->variableDataLength))
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Oversize EFI variable data size.");
 
-        if (rec->firmware_payload_size != m + vdata->variableDataLength)
+        if (rec->firmware_payload_size != m)
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "EFI variable data has wrong size.");
 
         p16 = memdup(vdata->unicodeName, vdata->unicodeNameLength * 2); /* Copy out, to align properly */
