@@ -224,16 +224,8 @@ create_dummy_container() {
     coverage_create_nspawn_dropin "$root"
 }
 
-can_do_rootless_nspawn() {
-    # Our create_dummy_ddi() uses squashfs and openssl.
-    command -v mksquashfs &&
-    command -v openssl &&
-
-    # Need to have bpf-lsm
-    grep -q bpf /sys/kernel/security/lsm &&
-    # ...and libbpf installed
-    find /usr/lib* -name "libbpf.so.*" 2>/dev/null | grep . >/dev/null &&
-
+# Checks if unprivileged clients can acquire mounts from mountfsd for user namespaces from nsresourced
+can_do_unpriv_mountfsd() {
     # Ensure mountfsd/nsresourced are listening
     systemctl start systemd-mountfsd.socket systemd-nsresourced.socket &&
 
@@ -252,6 +244,19 @@ can_do_rootless_nspawn() {
            '{"name":"test-supported","size":65536,"userNamespaceFileDescriptor":0}' \
            2>&1 || true) |
         grep "io.systemd.NamespaceResource.UserNamespaceInterfaceNotSupported" >/dev/null
+}
+
+can_do_rootless_nspawn() {
+    # Our create_dummy_ddi() uses squashfs and openssl.
+    command -v mksquashfs &&
+    command -v openssl &&
+
+    # Need to have bpf-lsm
+    grep -q bpf /sys/kernel/security/lsm &&
+    # ...and libbpf installed
+    find /usr/lib* -name "libbpf.so.*" 2>/dev/null | grep . >/dev/null &&
+
+    can_do_unpriv_mountfsd
 }
 
 # Bump the reboot counter and call systemctl with the given arguments
