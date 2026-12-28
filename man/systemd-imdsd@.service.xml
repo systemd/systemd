@@ -236,6 +236,18 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>systemd.imds.privileged_source_port=</varname></term>
+        <listitem>
+          <para>Takes a boolean. If true, data is requested from a privileged local src port (below 1024), for
+          IMDS endpoints that only answer some requests from such ports. Such connections are reset when
+          closed, so that the ports are free again right away. Defaults to false, in which case the kernel
+          picks the local port.</para>
+
+          <xi:include href="version-info.xml" xpointer="v264"/>
+        </listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>systemd.imds.key.hostname=</varname></term>
         <term><varname>systemd.imds.key.region=</varname></term>
         <term><varname>systemd.imds.key.zone=</varname></term>
@@ -287,6 +299,7 @@
         <term><varname>imds.extra_header…</varname></term>
         <term><varname>imds.address_ipv4</varname></term>
         <term><varname>imds.address_ipv6</varname></term>
+        <term><varname>imds.privileged_source_port</varname></term>
         <term><varname>imds.key_hostname</varname></term>
         <term><varname>imds.key_region</varname></term>
         <term><varname>imds.key_zone</varname></term>

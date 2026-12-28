@@ -60,6 +60,14 @@ IMDSD=(/usr/lib/systemd/systemd-imdsd --vendor=test --data-url=http://192.168.47
 assert_eq "$("${IMDSD[@]}" --well-known=hostname)" "piff"
 assert_eq "$("${IMDSD[@]}" --well-known=userdata)" "$USERDATA"
 assert_eq "$("${IMDSD[@]}" /hostname)" "piff"
+
+# Data is requested from a port the kernel picks, unless a privileged port is asked for
+port="$("${IMDSD[@]}" --cache=no /source-port)"
+(( port >= 1024 ))
+port="$("${IMDSD[@]}" --cache=no --privileged-source-port=yes /source-port)"
+(( port < 1024 ))
+# The connection was reset when closed, so the port is not left in TIME-WAIT
+(! ss -Htan state time-wait "( sport = :$port )" | grep . >/dev/null)
 assert_eq "$("${IMDSD[@]}" /userdata)" "$USERDATA"
 
 # systemd.imds=0 turns imdsd off (EXIT_NOTCONFIGURED), systemd.imds=1 keeps it on, and invalid values are ignored

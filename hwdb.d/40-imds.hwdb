@@ -15,6 +15,9 @@
 #                               → Additional HTTP headers to pass when requesting a data field (full header, including ":")
 #   IMDS_ADDRESS_IPV4=          → IPv4 address of the IMDS server
 #   IMDS_ADDRESS_IPV6=          → IPv6 address of the IMDS server
+#   IMDS_PRIVILEGED_SOURCE_PORT=1
+#                               → Send data requests from a privileged port (below 1024), for servers that only
+#                                 answer some requests from such ports
 #
 # Well-known IMDS keys:
 #   IMDS_KEY_HOSTNAME=          → IMDS key for the hostname
@@ -114,6 +117,7 @@ dmi:*:svnScaleway:*
  IMDS_DATA_URL=http://169.254.42.42
  IMDS_ADDRESS_IPV4=169.254.42.42
  IMDS_ADDRESS_IPV6=fd00:42::42
+ IMDS_PRIVILEGED_SOURCE_PORT=1
  IMDS_KEY_USERDATA=/user_data
 
 # https://www.tencentcloud.com/document/product/213/4934?lang=en
