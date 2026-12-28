@@ -234,6 +234,35 @@ static int add_locales_for_musl(Set *locales) {
 }
 #endif
 
+static int locale_is_utf8(const char *name) {
+        assert(name);
+
+        if (endswith(name, "UTF-8") || strstr(name, ".UTF-8@"))
+                return true;
+
+        /* Some locales only exist in UTF-8 and carry no codeset in their name (e.g. mn_MN), hence ask
+         * libc for the codeset instead of going by the name. */
+        _cleanup_(freelocalep) locale_t loc = newlocale(LC_CTYPE_MASK, name, (locale_t) 0);
+        if (loc == (locale_t) 0)
+                return errno == ENOMEM ? -ENOMEM : false;
+
+        return streq_ptr(nl_langinfo_l(CODESET, loc), "UTF-8");
+}
+
+static int locale_has_utf8_alias(Set *locales, const char *name) {
+        assert(locales);
+        assert(name);
+
+        /* localedef adds locales without a codeset in their name to the archive twice, e.g. as mn_MN and as
+         * mn_MN.utf8. Check if the variant with the codeset is listed, too. */
+        const char *modifier = strchrnul(name, '@');
+        _cleanup_free_ char *alias = NULL;
+        if (asprintf(&alias, "%.*s.UTF-8%s", (int) (modifier - name), name, modifier) < 0)
+                return -ENOMEM;
+
+        return set_contains(locales, alias);
+}
+
 int get_locales(char ***ret) {
         _cleanup_set_free_ Set *locales = NULL;
         int r;
@@ -258,11 +287,26 @@ int get_locales(char ***ret) {
                 return r;
 #endif
 
+        /* Filter out non-UTF-8 locales, because it's 2019, by default */
+        bool list_all = secure_getenv_bool_default("SYSTEMD_LIST_NON_UTF8_LOCALES",
+                                                   /* default_value= */ false);
+
         char *locale;
         SET_FOREACH(locale, locales) {
                 r = locale_is_installed(locale);
                 if (r < 0)
                         return r;
+                if (r > 0 && !list_all) {
+                        r = locale_is_utf8(locale);
+                        if (r < 0)
+                                return r;
+                        if (r > 0) {
+                                r = locale_has_utf8_alias(locales, locale);
+                                if (r < 0)
+                                        return r;
+                                r = !r;
+                        }
+                }
                 if (r == 0)
                         free(set_remove(locales, locale));
         }
@@ -270,18 +314,6 @@ int get_locales(char ***ret) {
         _cleanup_strv_free_ char **l = set_to_strv(&locales);
         if (!l)
                 return -ENOMEM;
-
-        if (!secure_getenv_bool_default("SYSTEMD_LIST_NON_UTF8_LOCALES", /* default_value= */ false)) {
-                /* Filter out non-UTF-8 locales, because it's 2019, by default */
-                char **b = l;
-                STRV_FOREACH(a, l)
-                        if (endswith(*a, "UTF-8") || strstr(*a, ".UTF-8@"))
-                                *(b++) = *a;
-                        else
-                                free(*a);
-
-                *b = NULL;
-        }
 
         strv_sort(l);
 
