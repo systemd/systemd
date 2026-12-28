@@ -543,7 +543,7 @@ static int event_log_record_parse_variable_data(
 
         const UEFI_VARIABLE_DATA *vdata = rec->firmware_payload;
 
-        if (vdata->unicodeNameLength > (SIZE_MAX - offsetof(UEFI_VARIABLE_DATA, unicodeNameLength)) / 2)
+        if (vdata->unicodeNameLength > (SIZE_MAX - offsetof(UEFI_VARIABLE_DATA, unicodeName)) / 2)
                 return log_debug_errno(SYNTHETIC_ERRNO(EBADMSG), "Unicode name length too large.");
 
         size_t m = offsetof(UEFI_VARIABLE_DATA, unicodeName) + vdata->unicodeNameLength * 2;
