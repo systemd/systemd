@@ -2431,9 +2431,14 @@ static int udev_rule_apply_token_to_event(
         }
         case TK_M_TAG:
         case TK_M_PARENTS_TAG: {
-                bool have_tag = false;
+                /* For the device being processed, only check the tags set by the current event, so that tags
+                 * dropped with TAG-= or TAG= do not match. The current tags of a parent device are the ones
+                 * set by its last event, whatever that was. Hence, check all tags of the parent device. */
+                bool have_tag = false, all = dev != event->dev;
 
-                FOREACH_DEVICE_CURRENT_TAG(dev, val) {
+                for (const char *val = all ? sd_device_get_tag_first(dev) : sd_device_get_current_tag_first(dev);
+                     val;
+                     val = all ? sd_device_get_tag_next(dev) : sd_device_get_current_tag_next(dev)) {
                         have_tag = true;
                         if (token_match_string(event, token, val, /* log_result= */ false) == (token->op == OP_MATCH))
                                 return log_event_result(event, token, token->op == OP_MATCH);
