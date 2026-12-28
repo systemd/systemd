@@ -189,6 +189,15 @@ static const char * const dhcp_option_code_table[] = {
 
 DEFINE_STRING_TABLE_LOOKUP_TO_STRING(dhcp_option_code, int);
 
+bool dhcp_option_can_request(uint8_t option) {
+        return !IN_SET(option,
+                       SD_DHCP_OPTION_PAD,
+                       SD_DHCP_OPTION_OVERLOAD,
+                       SD_DHCP_OPTION_MESSAGE_TYPE,
+                       SD_DHCP_OPTION_PARAMETER_REQUEST_LIST,
+                       SD_DHCP_OPTION_END);
+}
+
 static const char* const dhcp_state_table[_DHCP_STATE_MAX] = {
         [DHCP_STATE_STOPPED]              = "stopped",
         [DHCP_STATE_INIT]                 = "initialization",
