@@ -81,6 +81,13 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        * In udev rules, TAGS now checks all tags of parent devices again, as
+          it did before v253, instead of only the tags set by the last event
+          of the parent device. This also means that a tag removed from a
+          parent device with TAG-= still matches in rules for its child
+          devices. For the event device itself, still only the current tags
+          are checked.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
