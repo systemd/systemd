@@ -12,6 +12,7 @@
 #include "confidential-virt.h"
 #include "errno-util.h"
 #include "glyph-util.h"
+#include "install.h"
 #include "json-util.h"
 #include "manager.h"
 #include "path-util.h"
@@ -75,6 +76,27 @@ static int log_level_build_json(sd_json_variant **ret, const char *name, void *u
 
         *ret = TAKE_PTR(v);
         return 0;
+}
+
+static int default_target_build_json(sd_json_variant **ret, const char *name, void *userdata) {
+        Manager *m = ASSERT_PTR(userdata);
+        _cleanup_free_ char *target = NULL;
+        int r;
+
+        assert(ret);
+
+        /* Like GetDefaultTarget() on D-Bus, except that the field is left out instead of failing the whole
+         * call when there's no usable default target, e.g. because default.target is missing. */
+        r = unit_file_get_default(m->runtime_scope, /* root_dir= */ NULL, &target);
+        if (ERRNO_IS_NEG_RESOURCE(r))
+                return r;
+        if (r < 0) {
+                log_debug_errno(r, "Failed to determine the default target, ignoring: %m");
+                *ret = NULL;
+                return 0;
+        }
+
+        return sd_json_variant_new_string(ret, target);
 }
 
 static int manager_context_build_json(sd_json_variant **ret, const char *name, void *userdata) {
@@ -201,7 +223,8 @@ static int manager_runtime_build_json(sd_json_variant **ret, const char *name, v
                 SD_JSON_BUILD_PAIR_UNSIGNED("ExitCode", m->return_value),
                 SD_JSON_BUILD_PAIR_UNSIGNED("SoftRebootsCount", m->soft_reboots_count),
                 SD_JSON_BUILD_PAIR_UNSIGNED("KExecCount", m->kexec_count),
-                SD_JSON_BUILD_PAIR_UNSIGNED("ReloadCount", m->reload_count));
+                SD_JSON_BUILD_PAIR_UNSIGNED("ReloadCount", m->reload_count),
+                JSON_BUILD_PAIR_CALLBACK_NON_NULL("DefaultTarget", default_target_build_json, m));
 }
 
 int vl_method_describe_manager(sd_varlink *link, sd_json_variant *parameters, sd_varlink_method_flags_t flags, void *userdata) {

@@ -204,7 +204,9 @@ static SD_VARLINK_DEFINE_STRUCT_TYPE(
                 SD_VARLINK_FIELD_COMMENT("Encodes how many consecutive kexec reboots were successfully completed since the last full boot. Zero if the Live Update Orchestrator is not available."),
                 SD_VARLINK_DEFINE_FIELD(KExecCount, SD_VARLINK_INT, 0),
                 SD_VARLINK_FIELD_COMMENT("Number of successfully completed configuration reloads"),
-                SD_VARLINK_DEFINE_FIELD(ReloadCount, SD_VARLINK_INT, 0));
+                SD_VARLINK_DEFINE_FIELD(ReloadCount, SD_VARLINK_INT, 0),
+                SD_VARLINK_FIELD_COMMENT("The unit that default.target is an alias for, as shown by systemctl get-default. Unset if there is none, e.g. because default.target is missing."),
+                SD_VARLINK_DEFINE_FIELD(DefaultTarget, SD_VARLINK_STRING, SD_VARLINK_NULLABLE));
 
 static SD_VARLINK_DEFINE_METHOD(
                 Describe,
