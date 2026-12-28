@@ -12,6 +12,7 @@
 #include "sd-bus.h"
 #include "sd-daemon.h"
 #include "sd-event.h"
+#include "sd-future.h"
 #include "sd-id128.h"
 #include "sd-json.h"
 #include "sd-varlink.h"
@@ -145,6 +146,7 @@ typedef struct SSHInfo {
 typedef struct ShutdownInfo {
         SSHInfo *ssh_info;
         PidRef *pidref;
+        sd_future **fiber;
 } ShutdownInfo;
 
 static bool arg_quiet = false;
@@ -1252,15 +1254,12 @@ static int bus_open_in_machine(sd_bus **ret, unsigned cid, unsigned port, const 
         return 0;
 }
 
-static int shutdown_vm_graceful(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
+static int shutdown_vm_fiber(void *userdata) {
         _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus = NULL;
         _cleanup_(sd_bus_error_free) sd_bus_error error = SD_BUS_ERROR_NULL;
         ShutdownInfo *shutdown_info = ASSERT_PTR(userdata);
         SSHInfo *ssh_info = ASSERT_PTR(shutdown_info->ssh_info);
         int r;
-
-        assert(s);
-        assert(si);
 
         /* If we don't have the vsock address and the SSH key, go to fallback */
         if (ssh_info->cid == VMADDR_CID_ANY || !ssh_info->private_key_path)
@@ -1280,11 +1279,22 @@ static int shutdown_vm_graceful(sd_event_source *s, const struct signalfd_siginf
                 goto fallback;
         }
 
+        /* Otherwise vmspawn can't exit until ssh has connected, as the event loop flushes the bus first */
+        (void) sd_bus_set_close_on_exit(bus, false);
+        r = sd_bus_attach_event(bus, sd_fiber_get_event(), SD_EVENT_PRIORITY_NORMAL);
+        if (r < 0) {
+                log_warning_errno(r, "Failed to attach VM bus to event loop, ignoring: %m");
+                goto fallback;
+        }
+
         r = bus_call_method(bus, bus_login_mgr, "PowerOff", &error, /* ret_reply= */ NULL, "b", false);
         if (r >= 0) {
                 log_info("Requested powering off VM through D-Bus.");
                 return 0;
         }
+        /* Stop here if vmspawn is exiting */
+        if (sd_event_get_exit_code(sd_fiber_get_event(), /* ret= */ NULL) >= 0)
+                return r;
 
         log_warning_errno(r, "Failed to shutdown VM via logind, ignoring: %s", bus_error_message(&error, r));
         sd_bus_error_free(&error);
@@ -1294,6 +1304,8 @@ static int shutdown_vm_graceful(sd_event_source *s, const struct signalfd_siginf
                 log_info("Requested powering off VM through D-Bus.");
                 return 0;
         }
+        if (sd_event_get_exit_code(sd_fiber_get_event(), /* ret= */ NULL) >= 0)
+                return r;
 
         log_warning_errno(r, "Failed to shutdown VM via systemd, ignoring: %s", bus_error_message(&error, r));
 
@@ -1313,7 +1325,33 @@ fallback:
                 }
         }
 
-        return sd_event_exit(sd_event_source_get_event(s), /* code= */ 0);
+        return sd_event_exit(sd_fiber_get_event(), /* code= */ 0);
+}
+
+static int shutdown_vm_graceful(sd_event_source *s, const struct signalfd_siginfo *si, void *userdata) {
+        ShutdownInfo *shutdown_info = ASSERT_PTR(userdata);
+        int r;
+
+        assert(s);
+        assert(si);
+
+        if (*shutdown_info->fiber && sd_future_state(*shutdown_info->fiber) == SD_FUTURE_PENDING) {
+                log_info("Already asking the VM to shut down, ignoring SIG%s.", signal_to_string(si->ssi_signo));
+                return 0;
+        }
+
+        *shutdown_info->fiber = sd_future_unref(*shutdown_info->fiber);
+
+        /* The VM's PID 1 might need us to read a notification before it can answer, so don't block here */
+        r = sd_fiber_new(sd_event_source_get_event(s), "shutdown-vm", shutdown_vm_fiber, shutdown_info,
+                         shutdown_info->fiber);
+        if (r < 0) {
+                log_error_errno(r, "Failed to start fiber to shut down VM, terminating: %m");
+                return sd_event_exit(sd_event_source_get_event(s), r);
+        }
+
+        /* We can't free the fiber while it runs, so let it free itself in case the event loop fails */
+        return sd_fiber_set_floating(*shutdown_info->fiber, true);
 }
 
 /* QEMU's stdio is the console PTY, which nothing reads before the PTY forwarder starts. When we fail before
@@ -4461,9 +4499,11 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                 .private_key_path = ssh_private_key_path,
                 .port = 22,
         };
+        _cleanup_(sd_future_unrefp) sd_future *shutdown_fiber = NULL;
         ShutdownInfo shutdown_info = {
                 .ssh_info = &ssh_info,
                 .pidref = &child_pidref,
+                .fiber = &shutdown_fiber,
         };
 
         (void) sd_event_add_signal(event, /* ret= */ NULL, SIGINT | SD_EVENT_SIGNAL_PROCMASK, shutdown_vm_graceful, &shutdown_info);
