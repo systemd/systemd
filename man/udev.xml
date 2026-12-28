@@ -936,6 +936,11 @@
           <listitem>
             <para>Search the devpath upwards for a device with matching tag. If the operator is
             <literal>!=</literal>, the token returns true only if there is no tag matched.</para>
+
+            <para>For parent devices, all tags are checked that were attached since the device appeared, even
+            if the last event of the parent device did not set them again, or removed them with
+            <literal>-=</literal>. For the event device itself, only the current list of tags is
+            checked.</para>
           </listitem>
         </varlistentry>
       </variablelist>
@@ -1100,8 +1105,9 @@
           <para>Attach a tag to a device. With <literal>+=</literal>, the tag is added to the current list of
           tags; with <literal>-=</literal>, the tag is removed from the current list of tags only — it
           remains in the stored <literal>TAGS</literal> property and in the tag index, so libudev monitor and
-          enumeration filters still match it. With <literal>=</literal>, tags added by earlier rules during
-          the current event are dropped, and the value is assigned.</para>
+          enumeration filters, and <varname>TAGS</varname> matches of child devices, still match it. With
+          <literal>=</literal>, tags added by earlier rules during the current event are dropped, and the
+          value is assigned.</para>
           <para>This is used to filter events for users of libudev's monitor functionality, or to enumerate a
           group of tagged devices. The implementation can only work efficiently if only a few tags are
           attached to a device. It is only meant to be used in contexts with specific device filter
