@@ -1788,9 +1788,6 @@ _public_ void sd_bus_close(sd_bus *bus) {
         if (bus_origin_changed(bus))
                 return;
 
-        /* Don't leave ssh hanging around */
-        pidref_done_sigterm_wait(&bus->busexec_pidref);
-
         bus_set_state(bus, BUS_CLOSED);
 
         sd_bus_detach_event(bus);
@@ -1800,6 +1797,9 @@ _public_ void sd_bus_close(sd_bus *bus) {
         bus_reset_queues(bus);
 
         bus_close_fds(bus);
+
+        /* Wait last, or the event loop might end up waiting for the child too */
+        pidref_done_sigterm_wait(&bus->busexec_pidref);
 }
 
 _public_ sd_bus* sd_bus_close_unref(sd_bus *bus) {
@@ -1818,6 +1818,9 @@ _public_ sd_bus* sd_bus_flush_close_unref(sd_bus *bus) {
                 return NULL;
         if (bus_origin_changed(bus))
                 return NULL;
+
+        /* Detach first, or the event loop might end up waiting for the child too */
+        sd_bus_detach_event(bus);
 
         /* Have to do this before flush() to prevent hang */
         pidref_done_sigterm_wait(&bus->busexec_pidref);
