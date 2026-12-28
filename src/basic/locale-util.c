@@ -234,6 +234,16 @@ static int add_locales_for_musl(Set *locales) {
 }
 #endif
 
+static bool locale_codeset_is_utf8(const char *name) {
+        /* Some locales only exist in UTF-8 and carry no codeset in their name (e.g. mn_MN), hence ask
+         * libc for the codeset instead of going by the name. */
+        _cleanup_(freelocalep) locale_t loc = newlocale(LC_CTYPE_MASK, name, (locale_t) 0);
+        if (loc == (locale_t) 0)
+                return false;
+
+        return streq_ptr(nl_langinfo_l(CODESET, loc), "UTF-8");
+}
+
 int get_locales(char ***ret) {
         _cleanup_set_free_ Set *locales = NULL;
         int r;
@@ -275,7 +285,7 @@ int get_locales(char ***ret) {
                 /* Filter out non-UTF-8 locales, because it's 2019, by default */
                 char **b = l;
                 STRV_FOREACH(a, l)
-                        if (endswith(*a, "UTF-8") || strstr(*a, ".UTF-8@"))
+                        if (endswith(*a, "UTF-8") || strstr(*a, ".UTF-8@") || locale_codeset_is_utf8(*a))
                                 *(b++) = *a;
                         else
                                 free(*a);
