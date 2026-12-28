@@ -417,6 +417,13 @@ CHANGES WITH 263:
           Previously such matches never succeeded. The negated forms, e.g.
           SYMLINK!="", change accordingly.
 
+        * In udev rules, TAGS now checks all tags of parent devices again, as
+          it did before v253, instead of only the tags set by the last event
+          of the parent device. This also means that a tag removed from a
+          parent device with TAG-= still matches in rules for its child
+          devices. For the event device itself, still only the current tags
+          are checked.
+
         * systemd-udevd now validates more of a rule's keys when the rule file
           is parsed, rather than only when the rule is applied. Rules that were
           previously accepted but could never match, or that used an invalid
