@@ -1475,4 +1475,141 @@ EOF
     homectl remove idgrouptest2
 }
 
+can_mount_idmapped_directory() {
+    # 'run0 -u' requires systemd NSS module.
+    if ! check_nss_module systemd; then
+        return 1
+    fi
+
+    # Replacing the ID mapping of a mount requires open_tree_attr()
+    if systemd-analyze compare-versions "$(uname -r)" lt 6.15; then
+        echo "Kernel cannot replace ID mappings of mounts, skipping mountfsd test."
+        return 1
+    fi
+
+    # Ensure mountfsd/nsresourced are available and listening
+    if ! systemctl start systemd-mountfsd.socket systemd-nsresourced.socket ||
+            [[ ! -S /run/systemd/io.systemd.MountFileSystem ]] ||
+            [[ ! -S /run/systemd/userdb/io.systemd.NamespaceResource ]]; then
+        echo "mountfsd/nsresourced not available, skipping mountfsd test."
+        return 1
+    fi
+
+    # Unprivileged operation of mountfsd requires pidfd support in polkit
+    if ! systemd-analyze compare-versions "$(pkcheck --version | awk '{print $3}')" ge 124; then
+        echo "polkit too old, skipping mountfsd test."
+        return 1
+    fi
+
+    if (SYSTEMD_LOG_TARGET=console varlinkctl call \
+            /run/systemd/userdb/io.systemd.NamespaceResource \
+            io.systemd.NamespaceResource.AllocateUserRange \
+            '{"name":"test-supported","size":65536,"userNamespaceFileDescriptor":0}' 2>&1 || true) |
+                grep "io.systemd.NamespaceResource.UserNamespaceInterfaceNotSupported" >/dev/null; then
+        echo "User namespace interface not supported, skipping mountfsd test."
+        return 1
+    fi
+}
+
+mount_directory_as() {
+    local user="${1:?}" directory="${2:?}" mode="${3:?}"
+
+    # Acquires a mount of the directory for a new user namespace, and shows the owner as seen in there. Pick a
+    # new name for the user namespace each time, since nsresourced releases the old one asynchronously.
+    run0 --property=SetCredential=pam.authtok.systemd-run0:quux --chdir=/ -u "$user" --pipe \
+        unshare --user varlinkctl --exec call \
+            --push-fd=/proc/self/ns/user \
+            /run/systemd/userdb/io.systemd.NamespaceResource \
+            io.systemd.NamespaceResource.AllocateUserRange \
+            "{\"name\":\"test-homed-$RANDOM\",\"size\":65536,\"userNamespaceFileDescriptor\":0}" \
+            -- varlinkctl --exec call \
+                --push-fd="$directory" \
+                --push-fd=/proc/self/ns/user \
+                /run/systemd/io.systemd.MountFileSystem \
+                io.systemd.MountFileSystem.MountDirectory \
+                "{\"directoryFileDescriptor\":0,\"userNamespaceFileDescriptor\":1,\"mode\":\"$mode\"}" \
+                -- stat -Lc %u:%g /proc/self/fd/3
+}
+
+testcase_mountfsd_directory() {
+    local create_output="/tmp/mountfsdtest.create" mode output
+
+    if ! can_mount_idmapped_directory; then
+        return 0
+    fi
+
+    # LUKS homes store the user's files as owned by "nobody" and ID map that to the user. mountfsd has to
+    # recognize a directory in there as the user's and map it to root in a user namespace of theirs.
+    if ! NEWPASSWORD=quux homectl create mountfsdtest \
+            --storage=luks \
+            --disk-size=256M \
+            --luks-discard=yes \
+            --luks-pbkdf-type=pbkdf2 \
+            --luks-pbkdf-time-cost=1ms \
+            -P >"$create_output" 2>&1; then
+        if grep -F "System does not support selected storage backend" "$create_output" >/dev/null; then
+            cat "$create_output"
+            echo "LUKS storage backend not supported, skipping mountfsd test."
+            return 0
+        fi
+
+        cat "$create_output" >&2
+        return 1
+    fi
+
+    run0 --property=SetCredential=pam.authtok.systemd-run0:quux -u mountfsdtest mkdir dir
+    test "$(mount_directory_as mountfsdtest /home/mountfsdtest/dir root)" = 0:0
+
+    # All other mappings must be refused, since they don't take the on-disk owner into account
+    for mode in identity foreign; do
+        output="$( (! mount_directory_as mountfsdtest /home/mountfsdtest/dir "$mode") 2>&1)"
+        grep "MountDirectory() failed: Operation not permitted" <<<"$output" >/dev/null
+    done
+
+    systemctl stop user@"$(id -u mountfsdtest)".service
+    homectl deactivate mountfsdtest ||:
+    wait_for_state mountfsdtest inactive
+    homectl remove mountfsdtest
+    rm -f "$create_output"
+}
+
+testcase_mountfsd_directory_group() {
+    local dir output uid
+
+    if ! can_mount_idmapped_directory; then
+        return 0
+    fi
+
+    dir="$(mktemp -d /var/tmp/mountfsd-group.XXXXXX)"
+    # shellcheck disable=SC2064
+    trap "umount '$dir/mnt' 2>/dev/null || :; rm -rf '$dir'" RETURN ERR
+    chmod 0755 "$dir"
+    mkdir "$dir/src" "$dir/mnt"
+
+    # Map only the owner to the user, but not the group, which is still root. The user must not get access to
+    # that group via mountfsd.
+    uid="$(id -u testuser)"
+    if ! mount --bind -o "X-mount.idmap=u:0:$uid:1 g:$uid:$uid:1" "$dir/src" "$dir/mnt"; then
+        echo "ID mapped mounts not supported, skipping mountfsd group test."
+        return 0
+    fi
+    test "$(stat -c %u "$dir/mnt")" = "$uid"
+
+    output="$( (! mount_directory_as testuser "$dir/mnt" root) 2>&1)"
+    grep "MountDirectory() failed: Operation not permitted" <<<"$output" >/dev/null
+
+    # If the group is mapped to the user's as well everything is fine
+    umount "$dir/mnt"
+    mount --bind -o "X-mount.idmap=u:0:$uid:1 g:0:$(id -g testuser):1" "$dir/src" "$dir/mnt"
+    test "$(mount_directory_as testuser "$dir/mnt" root)" = 0:0
+
+    # The mapping for groups is the same as for users, hence the GID on disk must match the UID
+    umount "$dir/mnt"
+    chgrp 1 "$dir/src"
+    mount --bind -o "X-mount.idmap=u:0:$uid:1 g:1:$(id -g testuser):1" "$dir/src" "$dir/mnt"
+    test "$(stat -c %u:%g "$dir/mnt")" = "$uid:$(id -g testuser)"
+    output="$( (! mount_directory_as testuser "$dir/mnt" root) 2>&1)"
+    grep "MountDirectory() failed: Operation not permitted" <<<"$output" >/dev/null
+}
+
 run_testcases
