@@ -1350,6 +1350,18 @@ static int register_session(
                          "id=%s object_path=%s runtime_path=%s seat=%s vtnr=%u original_uid=%u",
                          id, strna(object_path), runtime_path, real_seat, real_vtnr, original_uid);
 
+        /* Remember the ID of the session we just registered, so that we can release it when it is closed. We
+         * do not rely on $XDG_SESSION_ID for that, since the environment block might be changed by others. */
+        _cleanup_free_ char *id_copy = strdup(id);
+        if (!id_copy)
+                return pam_log_oom(pamh);
+
+        r = sym_pam_set_data(pamh, "systemd.session-id", id_copy, pam_cleanup_free);
+        if (r != PAM_SUCCESS)
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to set PAM session ID data: @PAMERR@");
+
+        TAKE_PTR(id_copy);
+
         /* Please update manager_default_environment() in core/manager.c accordingly if more session envvars
          * shall be added. */
 
@@ -1694,11 +1706,17 @@ static int open_osc_context(pam_handle_t *pamh, const char *session_type, UserRe
         else
                 tty_opath_fd = fd_move_above_stdio(tty_opath_fd);
 
+        /* This is only set if we registered a session */
+        const char *session_id = NULL;
+        r = sym_pam_get_data(pamh, "systemd.session-id", (const void**) &session_id);
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM session ID data: @PAMERR@");
+
         _cleanup_free_ char *osc = NULL;
         sd_id128_t osc_id;
         r = osc_context_open_session(
                         ur->user_name,
-                        sym_pam_getenv(pamh, "XDG_SESSION_ID"),
+                        session_id,
                         &osc,
                         &osc_id);
         if (r < 0)
@@ -1997,7 +2015,6 @@ _public_ PAM_EXTERN int pam_sm_close_session(
                 int argc, const char **argv) {
 
         bool debug = false;
-        const char *id;
         int r;
 
         assert(pamh);
@@ -2027,8 +2044,12 @@ _public_ PAM_EXTERN int pam_sm_close_session(
 
         (void) sym_pam_set_data(pamh, "systemd.inhibit-fd", /* data= */ NULL, /* cleanup= */ NULL);
 
-        id = sym_pam_getenv(pamh, "XDG_SESSION_ID");
-        if (id) {
+        /* Only release the session if we registered it ourselves */
+        const char *id = NULL;
+        r = sym_pam_get_data(pamh, "systemd.session-id", (const void**) &id);
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM session ID data: @PAMERR@");
+        if (r == PAM_SUCCESS && id) {
                 _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
                 bool done = false;
 
