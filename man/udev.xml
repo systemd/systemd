@@ -847,9 +847,12 @@
         <varlistentry>
           <term><varname>TAG</varname></term>
           <listitem>
-            <para>Match against one of device tags. It can be used once a TAG key has been set in one of the
-            preceding rules. There may be multiple tags; only one needs to match. If the operator is
-            <literal>!=</literal>, the token returns true only if there is no tag matched.</para>
+            <para>Match against one of the current tags of the event device, i.e. the tags set by the
+            <varname>TAG</varname> assignment key in preceding rules during the current event (also exposed
+            as the <literal>CURRENT_TAGS</literal> property). Tags set only during earlier events of the
+            device are not tested, even though they remain in the <literal>TAGS</literal> property. There may
+            be multiple tags; only one needs to match. If the operator is <literal>!=</literal>, the token
+            returns true only if there is no tag matched.</para>
           </listitem>
         </varlistentry>
 
@@ -934,8 +937,14 @@
         <varlistentry>
           <term><varname>TAGS</varname></term>
           <listitem>
-            <para>Search the devpath upwards for a device with matching tag. If the operator is
-            <literal>!=</literal>, the token returns true only if there is no tag matched.</para>
+            <para>Search the devpath upwards for a device with a matching current tag. As with
+            <varname>TAG</varname>, only the current tags are tested: for the event device, the tags set by
+            preceding rules during the current event, and for each parent device, the tags set during the
+            most recent event of that device, as stored in its <literal>CURRENT_TAGS</literal> property. A
+            tag that is set on a parent device only on <literal>add</literal> events is hence no longer
+            matched once another event, e.g. <literal>change</literal> or <literal>bind</literal>, has been
+            processed for that device. If the operator is <literal>!=</literal>, the token returns true only
+            if there is no tag matched.</para>
           </listitem>
         </varlistentry>
       </variablelist>
