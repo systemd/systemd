@@ -54,22 +54,30 @@
     directly below one of the <filename>pcrlock.d/</filename> directories listed above describes a boot
     component. <command>systemd-pcrlock</command> sorts these files and subdirectories together
     lexicographically by name, regardless of which top-level directory contains them. Earlier names
-    correspond to measurements made earlier in the boot process. By convention, a file is named
-    <literal><replaceable>NNN</replaceable>-<replaceable>component</replaceable>.pcrlock</literal>, where
-    <replaceable>NNN</replaceable> is a three-digit decimal number, for example
-    <filename>750-enter-initrd.pcrlock</filename>.</para>
+    correspond to measurements made earlier in the boot process. By convention, component files are named
+    <literal><replaceable>NNN</replaceable>-<replaceable>component</replaceable>.pcrlock</literal> and
+    component subdirectories
+    <literal><replaceable>NNN</replaceable>-<replaceable>component</replaceable>.pcrlock.d/</literal>,
+    where <replaceable>NNN</replaceable> is a three-digit decimal number.</para>
 
     <para>Each <filename>*.pcrlock</filename> file inside a component's <filename>*.pcrlock.d/</filename>
     subdirectory describes one <emphasis>variant</emphasis> of that component. For example, to allow
     either of two kernel versions, place <filename>6.5.5.pcrlock</filename> and
     <filename>6.5.7.pcrlock</filename> in <filename>/etc/pcrlock.d/650-kernel.pcrlock.d/</filename>.
     Both variants occupy the same position in the boot sequence, determined by
-    <filename>650-kernel.pcrlock.d/</filename>.</para>
+    <filename>650-kernel.pcrlock.d/</filename>. A top-level file named
+    <filename>650-kernel.pcrlock</filename> would add another variant of the same component.</para>
 
-    <para>Variant files from identically named component subdirectories are collected across all top-level
-    directories. If two <filename>*.pcrlock</filename> files have the same path relative to
-    <filename>pcrlock.d/</filename>, the file in the directory listed first above takes precedence.
-    This applies to both component files and variant files.</para>
+    <para><command>systemd-pcrlock</command> collects variants from identically named component
+    subdirectories across all top-level directories. If regular files have the same path relative to
+    <filename>pcrlock.d/</filename>, the file in the directory that appears earlier in the list above
+    takes precedence.</para>
+
+    <para>If the highest-priority top-level entry for a given name is an empty file or a symbolic link
+    to <filename>/dev/null</filename>, it masks all lower-priority entries of that name. This can mask
+    either a component file or an entire component subdirectory. Inside a component subdirectory, a link to
+    <filename>/dev/null</filename> is ignored, so a lower-priority variant of the same name can still
+    be loaded. An empty variant file takes precedence but fails to parse.</para>
 
     <para>Components may have any number of variants. If a PCR ends up with more than eight alternative
     values, <command>systemd-pcrlock</command> expresses them in the TPM2 access policy as a balanced tree of
