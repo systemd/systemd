@@ -149,57 +149,57 @@ Desligamento do sistema foi inicializado. O desligamento se iniciou e todos
 os serviços do sistema foram terminados e todos os sistemas desmontados.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Unidade @UNIT@ sendo iniciado
+Subject: Unidade @UNIT:USER_UNIT@ sendo iniciado
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ está sendo iniciada.
+A unidade @UNIT:USER_UNIT@ está sendo iniciada.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Unidade @UNIT@ concluiu a inicialização
+Subject: Unidade @UNIT:USER_UNIT@ concluiu a inicialização
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ concluiu a inicialização.
+A unidade @UNIT:USER_UNIT@ concluiu a inicialização.
 
 The start-up result is @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Unidade @UNIT@ sendo desligado
+Subject: Unidade @UNIT:USER_UNIT@ sendo desligado
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ está sendo desligada.
+A unidade @UNIT:USER_UNIT@ está sendo desligada.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: A unidade @UNIT@ concluiu o desligamento
+Subject: A unidade @UNIT:USER_UNIT@ concluiu o desligamento
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ concluiu o desligamento.
+A unidade @UNIT:USER_UNIT@ concluiu o desligamento.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: A unidade @UNIT@ falhou
+Subject: A unidade @UNIT:USER_UNIT@ falhou
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ falhou.
+A unidade @UNIT:USER_UNIT@ falhou.
 
 O resultado é @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Unidade @UNIT@ iniciou recarregamento de sua configuração
+Subject: Unidade @UNIT:USER_UNIT@ iniciou recarregamento de sua configuração
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ iniciou o recarregamento de sua configuração.
+A unidade @UNIT:USER_UNIT@ iniciou o recarregamento de sua configuração.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Unidade @UNIT@ concluiu recarregamento de sua configuração
+Subject: Unidade @UNIT:USER_UNIT@ concluiu recarregamento de sua configuração
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A unidade @UNIT@ concluiu o recarregamento de sua configuração.
+A unidade @UNIT:USER_UNIT@ concluiu o recarregamento de sua configuração.
 
 O resultado é @JOB_RESULT@.
 

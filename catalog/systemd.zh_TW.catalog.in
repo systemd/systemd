@@ -147,57 +147,57 @@ Systemd 關閉已經開始。關閉已開始且所有系統服務
 都已結束，所有的檔案系統也都已被卸載。
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: 單位 @UNIT@ 已開始啟動
+Subject: 單位 @UNIT:USER_UNIT@ 已開始啟動
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已開始啟動。
+單位 @UNIT:USER_UNIT@ 已開始啟動。
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: 單位 @UNIT@ 啟動已結束
+Subject: 單位 @UNIT:USER_UNIT@ 啟動已結束
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 啟動已結束。
+單位 @UNIT:USER_UNIT@ 啟動已結束。
 
 啟動結果為 @JOB_RESULT@。
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: 單位 @UNIT@ 已開始關閉
+Subject: 單位 @UNIT:USER_UNIT@ 已開始關閉
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已開始關閉。
+單位 @UNIT:USER_UNIT@ 已開始關閉。
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: 單位 @UNIT@ 已關閉結束
+Subject: 單位 @UNIT:USER_UNIT@ 已關閉結束
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已關閉結束。
+單位 @UNIT:USER_UNIT@ 已關閉結束。
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: 單位 @UNIT@ 已失敗
+Subject: 單位 @UNIT:USER_UNIT@ 已失敗
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已失敗。
+單位 @UNIT:USER_UNIT@ 已失敗。
 
 結果為 @JOB_RESULT@。
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: 單位 @UNIT@ 已開始重新載入其設定
+Subject: 單位 @UNIT:USER_UNIT@ 已開始重新載入其設定
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已開始重新載入其設定
+單位 @UNIT:USER_UNIT@ 已開始重新載入其設定
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: 單位 @UNIT@ 已結束重新載入其設定
+Subject: 單位 @UNIT:USER_UNIT@ 已結束重新載入其設定
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-單位 @UNIT@ 已結束重新載入其設定
+單位 @UNIT:USER_UNIT@ 已結束重新載入其設定
 
 結果為 @JOB_RESULT@。
 

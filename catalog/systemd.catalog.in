@@ -367,76 +367,107 @@ Defined-By: systemd
 Support: %SUPPORT_URL%
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: A start job for unit @UNIT@ has begun execution
+Subject: A start job for unit @UNIT:USER_UNIT@ has begun execution
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A start job for unit @UNIT@ has begun execution.
+A start job for unit @UNIT:USER_UNIT@ has begun execution.
 
 The job identifier is @JOB_ID@.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: A start job for unit @UNIT@ has finished successfully
+Subject: A start job for unit @UNIT:USER_UNIT@ has finished successfully
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A start job for unit @UNIT@ has finished successfully.
+A start job for unit @UNIT:USER_UNIT@ has finished successfully.
 
 The job identifier is @JOB_ID@.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: A start job for unit @UNIT@ has failed
+Subject: Unit @UNIT:USER_UNIT@ could not be started
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.unit(5)
+Documentation: man:systemd.mount(5)
 
-A start job for unit @UNIT@ has finished with a failure.
+A service, file system, or other system resource did not start. The first
+words of the message tell where to look:
+
+- "Failed to ...": its own messages, shortly before this one, usually give
+  the reason.
+- "Timed out waiting for device ...": check that the device is connected. If
+  it was replaced or formatted, a setting may still ask for the old one,
+  often a line in /etc/fstab.
+- "Timed out ...", for anything else: it took too long to start.
+- "Dependency failed for ...": something it needs did not start. Solve that
+  first.
+
+For a disk that is not always connected, add the option "nofail" to its line
+in /etc/fstab.
+
+"systemctl [--user] status @UNIT:USER_UNIT@" shows the unit's state, last
+messages and links to its documentation, if it has any.
 
 The job identifier is @JOB_ID@ and the job result is @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: A stop job for unit @UNIT@ has begun execution
+Subject: A stop job for unit @UNIT:USER_UNIT@ has begun execution
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A stop job for unit @UNIT@ has begun execution.
+A stop job for unit @UNIT:USER_UNIT@ has begun execution.
 
 The job identifier is @JOB_ID@.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: A stop job for unit @UNIT@ has finished
+Subject: A stop job for unit @UNIT:USER_UNIT@ has finished
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A stop job for unit @UNIT@ has finished.
+A stop job for unit @UNIT:USER_UNIT@ has finished.
 
 The job identifier is @JOB_ID@ and the job result is @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: A reload job for unit @UNIT@ has begun execution
+Subject: A reload job for unit @UNIT:USER_UNIT@ has begun execution
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A reload job for unit @UNIT@ has begun execution.
+A reload job for unit @UNIT:USER_UNIT@ has begun execution.
 
 The job identifier is @JOB_ID@.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: A reload job for unit @UNIT@ has finished
+Subject: A reload job for unit @UNIT:USER_UNIT@ has finished
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A reload job for unit @UNIT@ has finished.
+A reload job for unit @UNIT:USER_UNIT@ has finished.
 
 The job identifier is @JOB_ID@ and the job result is @JOB_RESULT@.
 
 -- 641257651c1b4ec9a8624d7a40a9e1e7
-Subject: Process @EXECUTABLE@ could not be executed
+Subject: Program @EXECUTABLE@ could not be executed
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.exec(5)
 
-The process @EXECUTABLE@ could not be executed and failed.
+A unit was preparing to run a program, but something went wrong before the
+program could start, so there are no messages from the program itself.
 
-The error number returned by this process is @ERRNO@.
+The error in the message belongs to the step that failed, which the message
+names. For example:
+
+- "EXEC", or "Unable to locate executable": the program is missing or may
+  not be executed. If it is a script, the program named in its first line
+  may be missing. Check that the software is installed completely.
+- "CHDIR": the unit's working directory is missing or cannot be entered.
+- "USER": the user that the unit runs as may not exist.
+
+See "Process Exit Codes" in systemd.exec(5) for the other steps.
+
+See errno(3) for error number @ERRNO@.
 
 -- 0027229ca0644181a76c4e92458afa2e
 Subject: One or more messages could not be forwarded to syslog
@@ -533,7 +564,7 @@ Subject: Automatic restarting of a unit has been scheduled
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Automatic restarting of the unit @UNIT@ has been scheduled, as a result of
+Automatic restarting of the unit @UNIT:USER_UNIT@ has been scheduled, as a result of
 the configured Restart= setting for the unit.
 
 -- ae8f7b866b0347b9af31fe1c80b127c0
@@ -541,36 +572,53 @@ Subject: Resources consumed by unit runtime
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-The unit @UNIT@ completed and consumed the indicated resources.
+The unit @UNIT:USER_UNIT@ completed and consumed the indicated resources.
 
 -- 7ad2d189f7e94e70a38c781354912448
 Subject: Unit succeeded
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-The unit @UNIT@ has successfully entered the 'dead' state.
+The unit @UNIT:USER_UNIT@ has successfully entered the 'dead' state.
 
 -- 0e4284a0caca4bfc81c0bb6786972673
 Subject: Unit skipped
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-The unit @UNIT@ was skipped due to an ExecCondition= command failure, and has
+The unit @UNIT:USER_UNIT@ was skipped due to an ExecCondition= command failure, and has
 entered the 'dead' state with result '@UNIT_RESULT@'.
 
 -- d9b373ed55a64feb8242e02dbe79a49c
 Subject: Unit failed
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.exec(5)
+Documentation: man:systemd.service(5)
 
-The unit @UNIT@ has entered the 'failed' state with result '@UNIT_RESULT@'.
+A unit, such as a service, could not be started or did not end as it should.
+It may have been restarted automatically since. The result in the message
+tells what happened:
+
+- "exit-code": a program reported an error. Its own messages, shortly before
+  this one, usually give the reason.
+- "signal" or "core-dump": a program crashed or was ended from outside.
+- "timeout": the unit took too long to start or to stop.
+- "oom-kill": the system ran out of memory.
+- "start-limit-hit": the unit was started too often in a short time, usually
+  because it failed each time. Look at the earlier failures.
+
+See "$SERVICE_RESULT" in systemd.exec(5) for the other results.
+
+"systemctl [--user] status @UNIT:USER_UNIT@" shows the unit's state, last
+messages and links to its documentation, if it has any.
 
 -- 98e322203f7a4ed290d09fe03c09fe15
 Subject: Unit process exited
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-An @COMMAND@= process belonging to unit @UNIT@ has exited.
+An @COMMAND@= process belonging to unit @UNIT:USER_UNIT@ has exited.
 
 The process' exit code is '@EXIT_CODE@' and its exit status is @EXIT_STATUS@.
 
@@ -601,17 +649,17 @@ The following "tags" are possible:
 Current system is tagged as @TAINT@.
 
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: A process of @UNIT@ unit has been killed by the OOM killer.
+Subject: A process of @UNIT:USER_UNIT@ unit has been killed by the OOM killer.
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-A process of unit @UNIT@ has been killed by the Linux kernel out-of-memory (OOM)
+A process of unit @UNIT:USER_UNIT@ has been killed by the Linux kernel out-of-memory (OOM)
 killer logic. This usually indicates that the system is low on memory and that
-memory needed to be freed. A process associated with @UNIT@ has been determined
+memory needed to be freed. A process associated with @UNIT:USER_UNIT@ has been determined
 as the best process to terminate and has been forcibly terminated by the
 kernel.
 
-Note that the memory pressure might or might not have been caused by @UNIT@.
+Note that the memory pressure might or might not have been caused by @UNIT:USER_UNIT@.
 
 -- b61fdac612e94b9182285b998843061f
 Subject: Accepting user/group name @USER_GROUP_NAME@, which does not match strict user/group name rules.
@@ -893,17 +941,17 @@ indicates where the issue was encountered, which may be used to track down the
 problem.
 
 -- d989611b15e44c9dbf31e3c81256e4ed
-Subject: systemd-oomd killed one or more processes in unit @UNIT@
+Subject: systemd-oomd killed one or more processes in unit @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: man:systemd-oomd.service(8)
 
-One or more processes in the @UNIT@ unit have been killed by systemd-oomd, in
+One or more processes in the @UNIT:USER_UNIT@ unit have been killed by systemd-oomd, in
 order to counter an out-of-memory situation on the system. This usually
 indicates that the system is low on memory and systemd-oomd decided to
 terminate one or more processes to reduce memory pressure.
 
-Note that the memory pressure might or might not have been caused by @UNIT@.
+Note that the memory pressure might or might not have been caused by @UNIT:USER_UNIT@.
 
 -- 010190138f494e29a0ef6669749531aa
 Subject: No valid unit name can be generated for device @DEVICE@

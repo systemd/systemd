@@ -145,57 +145,57 @@ Support: %SUPPORT_URL%
 системске услуге су окончане и сви системи датотека откачени.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Јединица @UNIT@ је почела са покретањем
+Subject: Јединица @UNIT:USER_UNIT@ је почела са покретањем
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је почела са покретањем.
+Јединица @UNIT:USER_UNIT@ је почела са покретањем.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Јединица @UNIT@ је завршила са покретањем
+Subject: Јединица @UNIT:USER_UNIT@ је завршила са покретањем
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је завршила са покретањем.
+Јединица @UNIT:USER_UNIT@ је завршила са покретањем.
 
 Исход покретања је @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Јединица @UNIT@ је почела са гашењем
+Subject: Јединица @UNIT:USER_UNIT@ је почела са гашењем
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је почела са гашењем.
+Јединица @UNIT:USER_UNIT@ је почела са гашењем.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Јединица @UNIT@ је завршила са гашењем
+Subject: Јединица @UNIT:USER_UNIT@ је завршила са гашењем
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је завршила са гашењем.
+Јединица @UNIT:USER_UNIT@ је завршила са гашењем.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Јединица @UNIT@ је пукла
+Subject: Јединица @UNIT:USER_UNIT@ је пукла
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је пукла.
+Јединица @UNIT:USER_UNIT@ је пукла.
 
 Исход је @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Јединица @UNIT@ је почела са поновним учитавањем свог подешавања
+Subject: Јединица @UNIT:USER_UNIT@ је почела са поновним учитавањем свог подешавања
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је почела са поновним учитавањем свог подешавања
+Јединица @UNIT:USER_UNIT@ је почела са поновним учитавањем свог подешавања
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Јединица @UNIT@ је завршила са поновним учитавањем свог подешавања
+Subject: Јединица @UNIT:USER_UNIT@ је завршила са поновним учитавањем свог подешавања
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Јединица @UNIT@ је завршила са поновним учитавањем свог подешавања
+Јединица @UNIT:USER_UNIT@ је завршила са поновним учитавањем свог подешавања
 
 Исход је @JOB_RESULT@.
 
