@@ -141,6 +141,11 @@ static bool value_node_test(
                 if (streq_ptr(node->value.str, value_str))
                         return true;
 
+                /* The bus driver has no unique name, it always uses its well-known name as sender. Hence the
+                 * comparison above is already authoritative for it. */
+                if (streq(node->value.str, "org.freedesktop.DBus"))
+                        return false;
+
                 if (m->creds.mask & SD_BUS_CREDS_WELL_KNOWN_NAMES) {
                         /* on kdbus we have the well known names list
                          * in the credentials, let's make use of that
