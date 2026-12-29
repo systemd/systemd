@@ -2706,6 +2706,7 @@ foreach dict : executables
                         'objects' : kwargs.get('objects', []) + exe.extract_objects(exe_sources),
                         'link_with' : link_with_static,
                         'link_args' : dict.get('link_args_static', kwargs.get('link_args', [])),
+                        'install_rpath' : '',
                 }
 
                 exe_static = executable(
@@ -2946,6 +2947,7 @@ foreach dict : modules
                         'sources' : [],
                         'objects' : kwargs.get('objects', []) + lib.extract_objects(dict.get('sources', [])),
                         'link_with' : link_with_static,
+                        'install_rpath' : '',
                         'install' : false,
                         'build_by_default' : false,
                 }
