@@ -65,8 +65,10 @@
     either of two kernel versions, place <filename>6.5.5.pcrlock</filename> and
     <filename>6.5.7.pcrlock</filename> in <filename>/etc/pcrlock.d/650-kernel.pcrlock.d/</filename>.
     Both variants occupy the same position in the boot sequence, determined by
-    <filename>650-kernel.pcrlock.d/</filename>. A top-level file named
-    <filename>650-kernel.pcrlock</filename> would add another variant of the same component.</para>
+    <filename>650-kernel.pcrlock.d/</filename>. A top-level <filename>650-kernel.pcrlock</filename>
+    file has the same component ID, <literal>650-kernel</literal>, but is not always grouped with these
+    variants. Place all variants in <filename>650-kernel.pcrlock.d/</filename> to ensure they are
+    treated as alternatives.</para>
 
     <para><command>systemd-pcrlock</command> collects variants from identically named component
     subdirectories across all top-level directories. If regular files have the same path relative to
