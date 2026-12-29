@@ -207,6 +207,7 @@ typedef enum DirectoryType {
         DIRECTORY_CACHE,
         DIRECTORY_LOGS,
         DIRECTORY_SHARED,
+        DIRECTORY_CONFIGURATION,
         _DIRECTORY_TYPE_MAX,
 } DirectoryType;
 
@@ -304,19 +305,21 @@ static int specifier_directory(
         };
 
         static const struct table_entry paths_system[] = {
-                [DIRECTORY_RUNTIME] = { SD_PATH_SYSTEM_RUNTIME            },
-                [DIRECTORY_STATE] =   { SD_PATH_SYSTEM_STATE_PRIVATE      },
-                [DIRECTORY_CACHE] =   { SD_PATH_SYSTEM_STATE_CACHE        },
-                [DIRECTORY_LOGS] =    { SD_PATH_SYSTEM_STATE_LOGS         },
-                [DIRECTORY_SHARED] =  { SD_PATH_SYSTEM_SHARED             },
+                [DIRECTORY_RUNTIME] =       { SD_PATH_SYSTEM_RUNTIME            },
+                [DIRECTORY_STATE] =         { SD_PATH_SYSTEM_STATE_PRIVATE      },
+                [DIRECTORY_CACHE] =         { SD_PATH_SYSTEM_STATE_CACHE        },
+                [DIRECTORY_LOGS] =          { SD_PATH_SYSTEM_STATE_LOGS         },
+                [DIRECTORY_SHARED] =        { SD_PATH_SYSTEM_SHARED             },
+                [DIRECTORY_CONFIGURATION] = { SD_PATH_SYSTEM_CONFIGURATION      },
         };
 
         static const struct table_entry paths_user[] = {
-                [DIRECTORY_RUNTIME] = { SD_PATH_USER_RUNTIME              },
-                [DIRECTORY_STATE] =   { SD_PATH_USER_STATE_PRIVATE        },
-                [DIRECTORY_CACHE] =   { SD_PATH_USER_STATE_CACHE          },
-                [DIRECTORY_LOGS] =    { SD_PATH_USER_STATE_PRIVATE, "log" },
-                [DIRECTORY_SHARED] =  { SD_PATH_USER_SHARED               },
+                [DIRECTORY_RUNTIME] =       { SD_PATH_USER_RUNTIME              },
+                [DIRECTORY_STATE] =         { SD_PATH_USER_STATE_PRIVATE        },
+                [DIRECTORY_CACHE] =         { SD_PATH_USER_STATE_CACHE          },
+                [DIRECTORY_LOGS] =          { SD_PATH_USER_STATE_PRIVATE, "log" },
+                [DIRECTORY_SHARED] =        { SD_PATH_USER_SHARED               },
+                [DIRECTORY_CONFIGURATION] = { SD_PATH_USER_CONFIGURATION        },
         };
 
         const struct table_entry *paths;
@@ -4708,11 +4711,12 @@ static int parse_line(
         const Specifier specifier_table[] = {
                 { 'h', specifier_user_home,       NULL },
 
-                { 'C', specifier_directory,       UINT_TO_PTR(DIRECTORY_CACHE)   },
-                { 'D', specifier_directory,       UINT_TO_PTR(DIRECTORY_SHARED)  },
-                { 'L', specifier_directory,       UINT_TO_PTR(DIRECTORY_LOGS)    },
-                { 'S', specifier_directory,       UINT_TO_PTR(DIRECTORY_STATE)   },
-                { 't', specifier_directory,       UINT_TO_PTR(DIRECTORY_RUNTIME) },
+                { 'C', specifier_directory,       UINT_TO_PTR(DIRECTORY_CACHE)         },
+                { 'D', specifier_directory,       UINT_TO_PTR(DIRECTORY_SHARED)        },
+                { 'E', specifier_directory,       UINT_TO_PTR(DIRECTORY_CONFIGURATION) },
+                { 'L', specifier_directory,       UINT_TO_PTR(DIRECTORY_LOGS)          },
+                { 'S', specifier_directory,       UINT_TO_PTR(DIRECTORY_STATE)         },
+                { 't', specifier_directory,       UINT_TO_PTR(DIRECTORY_RUNTIME)       },
 
                 COMMON_SYSTEM_SPECIFIERS,
                 COMMON_CREDS_SPECIFIERS(arg_runtime_scope),
