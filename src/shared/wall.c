@@ -10,13 +10,17 @@
 #include "fs-util.h"
 #include "hostname-setup.h"
 #include "io-util.h"
+#if ENABLE_UTMP
 #include "path-util.h"
+#endif
 #include "string-util.h"
 #include "strv.h"
 #include "terminal-util.h"
 #include "time-util.h"
 #include "user-util.h"
+#if ENABLE_UTMP
 #include "utmp-wtmp.h"
+#endif
 #include "wall.h"
 
 #if ENABLE_UTMP || ENABLE_LOGIND
