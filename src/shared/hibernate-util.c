@@ -7,6 +7,7 @@
 #include <linux/fs.h>
 #include <linux/magic.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include "alloc-util.h"
 #include "blockdev-util.h"
@@ -17,12 +18,14 @@
 #include "fd-util.h"
 #include "fileio.h"
 #include "fs-util.h"
+#include "fstab-util.h"
 #include "hibernate-util.h"
 #include "log.h"
 #include "parse-util.h"
 #include "path-util.h"
 #include "proc-cmdline.h"
 #include "stat-util.h"
+#include "string-util.h"
 
 #define HIBERNATION_SWAP_THRESHOLD 0.98
 
@@ -118,6 +121,40 @@ int read_fiemap(int fd, struct fiemap **ret) {
         return 0;
 }
 
+static int read_resume_cmdline_devno(dev_t *ret) {
+        _cleanup_free_ char *value = NULL, *node = NULL;
+        struct stat st;
+        int r;
+
+        assert(ret);
+
+        /* Returns > 0 if resume= is set on the kernel command line, and 0 if not. */
+
+        r = proc_cmdline_get_key("resume", PROC_CMDLINE_VALUE_OPTIONAL, &value);
+        if (r < 0)
+                return log_debug_errno(r, "Failed to read 'resume=' kernel command line option: %m");
+        if (r == 0 || isempty(value)) {
+                *ret = 0;
+                return 0;
+        }
+
+        node = fstab_node_to_udev_node(value);
+        if (!node)
+                return log_oom_debug();
+
+        if (stat(node, &st) < 0)
+                return log_debug_errno(errno, "Failed to stat resume device '%s': %m", node);
+
+        r = stat_verify_block(&st);
+        if (r < 0)
+                return log_debug_errno(r, "Resume device '%s' is not a block device: %m", node);
+
+        *ret = st.st_rdev;
+        return 1;
+}
+
+/* Returns > 0 if the kernel knows about the resume device, and 0 if not. In the latter case the device
+ * might still be returned, if it is specified on the kernel command line. */
 static int read_resume_config(dev_t *ret_devno, uint64_t *ret_offset) {
         _cleanup_free_ char *devno_str = NULL, *offset_str = NULL;
         uint64_t offset;
@@ -150,6 +187,15 @@ static int read_resume_config(dev_t *ret_devno, uint64_t *ret_offset) {
         if (r < 0)
                 return log_debug_errno(r, "Failed to parse /sys/power/resume_offset '%s': %m", offset_str);
 
+        bool configured = devno != 0;
+        if (!configured) {
+                /* systemd-hibernate-resume doesn't tell the kernel about the device on measured systems if
+                 * there's nothing to resume from. Do honour the user's choice nonetheless. */
+                r = read_resume_cmdline_devno(&devno);
+                if (r < 0)
+                        return r;
+        }
+
         if (devno == 0 && offset > 0)
                 return log_debug_errno(SYNTHETIC_ERRNO(ENOMEDIUM),
                                        "Found populated /sys/power/resume_offset (%" PRIu64 ") but /sys/power/resume is not set, refusing.",
@@ -158,7 +204,7 @@ static int read_resume_config(dev_t *ret_devno, uint64_t *ret_offset) {
         *ret_devno = devno;
         *ret_offset = offset;
 
-        return 0;
+        return configured;
 }
 
 /* entry in /proc/swaps */
@@ -362,6 +408,7 @@ static bool swap_can_hold_image(const SwapEntry *s, uint64_t active) {
  *  1 - Values are set in /sys/power/resume and /sys/power/resume_offset.
  *
  *  0 - No values are set in /sys/power/resume and /sys/power/resume_offset.
+ *      If resume= is specified on the kernel command line, ret will represent that swap. Otherwise,
  *      ret will represent the highest priority swap that can hold the hibernation image. If no swap is
  *      large enough, ret will represent the highest priority swap with most remaining space.
  *
@@ -383,6 +430,7 @@ int find_suitable_hibernation_device_full(HibernationDevice *ret_device, uint64_
         r = read_resume_config(&resume_config_devno, &resume_config_offset);
         if (r < 0)
                 return r;
+        bool configured = r > 0;
 
         r = read_swap_entries(&entries);
         if (r < 0)
@@ -428,7 +476,7 @@ int find_suitable_hibernation_device_full(HibernationDevice *ret_device, uint64_
 
         if (!entry) {
                 if (resume_config_devno > 0)
-                        return log_debug_errno(SYNTHETIC_ERRNO(ESTALE), "Cannot find swap entry corresponding to /sys/power/resume.");
+                        return log_debug_errno(SYNTHETIC_ERRNO(ESTALE), "Cannot find swap entry corresponding to configured resume device.");
 
                 return log_debug_errno(SYNTHETIC_ERRNO(ENOSPC), "No swap space available for hibernation.");
         }
@@ -457,7 +505,7 @@ int find_suitable_hibernation_device_full(HibernationDevice *ret_device, uint64_
                 *ret_used = entry->used;
         }
 
-        return resume_config_devno > 0;
+        return configured;
 }
 
 int hibernation_is_safe(void) {
@@ -496,6 +544,82 @@ int hibernation_is_safe(void) {
                 return -ENOSPC;
 
         return resume_set;
+}
+
+/* When the kernel writes a hibernation image it replaces the swap signature, i.e. the last 10 bytes of the first
+ * page of the swap area, by its own, and stores the original one right before it. It puts the original one back
+ * before it reads the image. See HIBERNATE_SIG, struct swsusp_header and swsusp_check() in
+ * kernel/power/swap.c. */
+typedef struct HibernationSignatures {
+        char original[10];
+        char current[10];
+} HibernationSignatures;
+
+assert_cc(sizeof(HibernationSignatures) == 20);
+
+static int read_hibernation_signatures(int fd, uint64_t offset, HibernationSignatures *ret, uint64_t *ret_pos) {
+        uint64_t pos;
+        ssize_t n;
+
+        assert(fd >= 0);
+        assert(ret);
+
+        /* The offset is in memory pages, like /sys/power/resume_offset. Returns > 0 if the signature indicates
+         * a hibernation image, and 0 if not. */
+
+        if (!MUL_SAFE(&pos, offset, page_size()) ||
+            !INC_SAFE(&pos, page_size() - sizeof(HibernationSignatures)) ||
+            pos > INT64_MAX - sizeof(HibernationSignatures))
+                return -EOVERFLOW;
+
+        n = pread(fd, ret, sizeof(*ret), pos);
+        if (n < 0)
+                return -errno;
+        if ((size_t) n < sizeof(*ret)) /* Too small for a swap area at this offset */
+                return false;
+
+        if (ret_pos)
+                *ret_pos = pos;
+
+        return memcmp(ret->current, "S1SUSPEND", sizeof(ret->current)) == 0;
+}
+
+int hibernation_image_present(int fd, uint64_t offset) {
+        HibernationSignatures s;
+
+        return read_hibernation_signatures(fd, offset, &s, /* ret_pos= */ NULL);
+}
+
+int hibernation_image_invalidate(int fd, uint64_t offset) {
+        HibernationSignatures s;
+        uint64_t pos;
+        ssize_t n;
+        int r;
+
+        /* Makes sure the kernel (and we) won't find a hibernation image anymore, by putting the original swap
+         * signature back, like the kernel does. Returns > 0 if there was an image, and 0 if not. */
+
+        r = read_hibernation_signatures(fd, offset, &s, &pos);
+        if (r <= 0)
+                return r;
+
+        /* These are the ones the kernel would replace. If it's anything else, just clear the signature. */
+        if (memcmp(s.original, "SWAPSPACE2", sizeof(s.original)) == 0 ||
+            memcmp(s.original, "SWAP-SPACE", sizeof(s.original)) == 0)
+                memcpy(s.current, s.original, sizeof(s.current));
+        else
+                zero(s.current);
+
+        n = pwrite(fd, s.current, sizeof(s.current), pos + offsetof(HibernationSignatures, current));
+        if (n < 0)
+                return -errno;
+        if ((size_t) n < sizeof(s.current))
+                return -EIO;
+
+        if (fsync(fd) < 0)
+                return -errno;
+
+        return true;
 }
 
 int write_resume_config(dev_t devno, uint64_t offset, const char *device) {
