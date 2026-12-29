@@ -795,9 +795,18 @@
 
         <listitem><para>Controls the OS separator measurements made by
         <citerefentry><refentrytitle>systemd-pcrosseparator.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
-        Takes one of <literal>pre-initrd</literal> or <literal>no</literal>. If <literal>pre-initrd</literal>
-        (the default) the <literal>os-separator</literal> word is measured into PCRs 0-7, 9, 12-14 when the
-        initrd initializes. If <literal>no</literal> no OS separator measurement is made.</para>
+        Takes one of <literal>pre-initrd</literal>, <literal>post-initrd</literal>, <literal>both</literal> or
+        <literal>no</literal>. If <literal>pre-initrd</literal> (the default) the <literal>os-separator</literal>
+        word is measured into PCRs 0-7, 9, 12-14 when the initrd initializes. If <literal>post-initrd</literal>
+        the <literal>os-initrd-separator</literal> word is measured into the same PCRs when the initrd
+        transitions into the host OS. If <literal>both</literal> both measurements are made. If
+        <literal>no</literal> no OS separator measurement is made. A boolean value is also accepted, where a
+        true value is equivalent to <literal>pre-initrd</literal> and a false value to
+        <literal>no</literal>.</para>
+
+        <para>Note that with <literal>post-initrd</literal> or <literal>both</literal> the affected PCRs differ
+        between the initrd and the booted host OS. TPM policies pinned to literal values of these PCRs read in
+        the host OS can then not be satisfied from the initrd.</para>
 
         <xi:include href="version-info.xml" xpointer="v264"/></listitem>
       </varlistentry>

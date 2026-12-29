@@ -15,6 +15,7 @@ static SD_VARLINK_DEFINE_ENUM_TYPE(
                 SD_VARLINK_DEFINE_ENUM_VALUE(dm_verity),
                 SD_VARLINK_DEFINE_ENUM_VALUE(imds_userdata),
                 SD_VARLINK_DEFINE_ENUM_VALUE(os_separator),
+                SD_VARLINK_DEFINE_ENUM_VALUE(os_initrd_separator),
                 SD_VARLINK_DEFINE_ENUM_VALUE(login));
 
 static SD_VARLINK_DEFINE_METHOD(

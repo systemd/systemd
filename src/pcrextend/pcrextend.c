@@ -64,13 +64,17 @@ COMMAND(
 typedef enum OsSeparatorMode {
         OS_SEPARATOR_NO,          /* Make no OS separator measurement at all. */
         OS_SEPARATOR_PRE_INITRD,  /* Measure the "os-separator" when the initrd initializes. */
+        OS_SEPARATOR_POST_INITRD, /* Measure the "os-initrd-separator" when the initrd transitions into the host OS. */
+        OS_SEPARATOR_BOTH,        /* Make both of the above measurements. */
         _OS_SEPARATOR_MODE_MAX,
         _OS_SEPARATOR_MODE_INVALID = -EINVAL,
 } OsSeparatorMode;
 
 static const char* const os_separator_mode_table[_OS_SEPARATOR_MODE_MAX] = {
-        [OS_SEPARATOR_NO]         = "no",
-        [OS_SEPARATOR_PRE_INITRD] = "pre-initrd",
+        [OS_SEPARATOR_NO]          = "no",
+        [OS_SEPARATOR_PRE_INITRD]  = "pre-initrd",
+        [OS_SEPARATOR_POST_INITRD] = "post-initrd",
+        [OS_SEPARATOR_BOTH]        = "both",
 };
 
 /* A true boolean maps to the default "pre-initrd" behaviour, a false boolean to "no" (index 0). */
@@ -103,6 +107,19 @@ static int os_separator_mode_from_cmdline(OsSeparatorMode *ret) {
         return 0;
 }
 
+/* Returns whether the OS separator measurement with the given event type is enabled by the configured
+ * "systemd.pcrosseparator=" policy. */
+static bool os_separator_mode_enables(OsSeparatorMode mode, Tpm2UserspaceEventType event) {
+        switch (event) {
+        case TPM2_EVENT_OS_SEPARATOR:
+                return IN_SET(mode, OS_SEPARATOR_PRE_INITRD, OS_SEPARATOR_BOTH);
+        case TPM2_EVENT_OS_INITRD_SEPARATOR:
+                return IN_SET(mode, OS_SEPARATOR_POST_INITRD, OS_SEPARATOR_BOTH);
+        default:
+                assert_not_reached();
+        }
+}
+
 /* Returns true if the OS separator measurement with the given event type should be skipped. The
  * "systemd.pcrosseparator=" kernel command line option is only honored for invocations by systemd (i.e. the
  * "systemd-pcrosseparator.service" unit), so that a manual "systemd-pcrextend" call is never silently
@@ -113,7 +130,7 @@ static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret
 
         assert(ret);
 
-        if (event != TPM2_EVENT_OS_SEPARATOR || !invoked_by_systemd()) {
+        if (!IN_SET(event, TPM2_EVENT_OS_SEPARATOR, TPM2_EVENT_OS_INITRD_SEPARATOR) || !invoked_by_systemd()) {
                 *ret = false;
                 return 0;
         }
@@ -122,7 +139,7 @@ static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret
         if (r < 0)
                 return r;
 
-        *ret = mode == OS_SEPARATOR_NO;
+        *ret = !os_separator_mode_enables(mode, event);
         return 0;
 }
 
