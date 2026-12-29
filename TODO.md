@@ -211,6 +211,67 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   alternative signal to send instead of KillSignal= if a start job is queued
   already. REstartTimeoutSec= that applies here.
 
+- **security model:** (i.e. close the gaps between the code and docs/SECURITY_MODEL.md)
+  - fw_cfg: measure system credentials imported from qemu's fw_cfg to PCR 12
+    before use, like we already do for other sources of credentials
+  - imds: measure all fields "systemd-imds --import" makes use of, not just the
+    userdata, i.e. also the SSH key, the hostname and the public IP addresses
+  - imds: refuse to import the data if a TPM is available but measuring fails.
+    Currently the failure is ignored.
+  - imds: apply systemd.import_credentials_filter= to credentials imported from
+    IMDS too
+  - smbios: when booted without systemd-boot/systemd-stub (i.e. direct kernel
+    boot), or if they failed to measure the SMBIOS type 11 data, measure
+    credentials acquired from there from userspace before use, also outside of
+    confidential VMs
+  - networkd: measure DHCP lease details before applying them, at least in the
+    initrd. Figure out what to do about IPv6 router advertisements and DNS
+    replies.
+  - add a test that ensures each source of system credentials results in a
+    measurement, so that new sources cannot be added without one
+  - pcrlock: warn loudly if PCR 4 is dropped from the policy while PCR 11 is
+    kept, since PCR 11 is of little value then
+  - cryptenroll: find a way to bind to both a signed PCR 11 policy and a
+    pcrlock policy without splitting the key into individually unlockable parts
+  - cryptenroll: update the PCR recommendations in the man page: suggest
+    covering PCR 4 whenever PCR 11 is used
+  - factory reset: also reset the parts of the ESP that are not authenticated,
+    i.e. loader.conf, Type #1 entries, credentials encrypted with the null key
+    and unsigned addons, which are otherwise trusted on first use again if the
+    UKI sets TOFU= (see the item about a factory reset plugin for the ESP below)
+  - factory reset: also erase our EFI variables if systemd-boot is not used, i.e.
+    if the firmware invokes a UKI directly. In particular this matters for the
+    StubTofuRecord-* variables, which are not accessible to the OS, hence
+    systemd-stub probably needs to do this.
+  - sd-boot: document in loader.conf(5) that the file is not authenticated, and
+    that neither "editor no" nor "secure-boot-enroll off" are security
+    concepts. Currently it suggests to turn off the editor if unauthorized
+    persons can access the machine.
+  - sd-boot: add a comment to the loader.conf parser that no options may be
+    added that weaken SecureBoot validation or measurements
+  - sd-boot: extend fuzzing of the parsers that process data from the ESP before
+    authentication: fuzz-efi-osrel covers the key/value parser, but the
+    sd-boot code for loader.conf, Type #1 entries, UKI profiles and the PE
+    section table (src/boot/pe.c) is not covered
+  - audit all remaining uses of getenv() and its wrappers (getenv_bool(),
+    getenv_path_list(), …), and convert those that are neither about presentation
+    nor about state passed between components to secure_getenv(). Start with
+    code that ends up in NSS and PAM modules. Then add a check to CI that
+    refuses new uses of getenv() outside of an allowlist.
+  - portabled: apply an image policy when attaching images, not only when
+    inspecting them
+  - ptyfwd: on disconnect, flush the input queue of the originating terminal
+    (i.e. use TCSAFLUSH or tcflush()), so that late replies to terminal queries
+    do not end up in the shell. Also reset the terminal if colors are turned
+    off, and reset the modes a soft terminal reset does not reliably cover, for
+    example mouse reporting, bracketed paste and the alternate screen
+  - measure when we end up in emergency mode or resume from hibernation, and
+    figure out sealing to PCRs across kexec and soft-reboot (see the items about
+    these below)
+  - mount everything with MS_NOSUID by default, except for /usr/ and the places
+    where OS trees are stored (see the item about mounting the root fs with
+    MS_NOSUID below)
+
 - service health varlink dir, per-service policy on what should happen if
   varlink dir fails: reboot, count down vpick, invalidat whole system
 
@@ -1763,8 +1824,12 @@ SPDX-License-Identifier: LGPL-2.1-or-later
   uidmap that blocks out anything outside 0…1000 (i.e. system users) and similar.
 
 - mount the root fs with MS_NOSUID by default, and then mount /usr/ without
-  both so that suid executables can only be placed there. Do this already in
+  it so that suid executables can only be placed there. Do this already in
   the initrd. If /usr/ is not split out create a bind mount automatically.
+  Similarly, exclude /var/lib/machines/ and other places where OS trees are
+  stored, since containers need working suid executables in their own /usr/.
+  Since mount flags are per mount, also set MS_NOSUID on /home/, /srv/, /var/
+  and so on if they are separate file systems.
 
 - mount: turn dependency information from /proc/self/mountinfo into dependency information between systemd units.
 
