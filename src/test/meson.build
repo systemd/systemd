@@ -131,6 +131,7 @@ simple_tests += files(
         'test-hash-funcs.c',
         'test-hexdecoct.c',
         'test-hexdump.c',
+        'test-hibernate-util.c',
         'test-hmac.c',
         'test-hostname-setup.c',
         'test-hostname-util.c',

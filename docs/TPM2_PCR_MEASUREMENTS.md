@@ -360,6 +360,17 @@ during various times of the boot process. Specifically, the strings
 measured, in this order. (These are regular units, and administrators may
 choose to define additional/different phases.)
 
+If a hibernation image is found on the resume device,
+`systemd-hibernate-resume.service` additionally measures the string "hibernate-thaw" (via `systemd-pcrextend`'s
+Varlink interface) after "enter-initrd", immediately before asking the kernel to
+resume. If the resume succeeds, the initrd is replaced by the hibernated system,
+which continues where it left off. Hence "leave-initrd", "sysinit" and "ready"
+are not measured in that case, and the next phase measured is "shutdown", once
+the resumed system is shut down. If the measurement or the resume fails the
+system is rebooted, i.e. "hibernate-thaw" is never followed by "leave-initrd". If
+there is no hibernation image, "hibernate-thaw" is not measured, and the boot
+continues as usual.
+
 → **Measured hash** covers the phase string (in UTF-8, without trailing NUL
 bytes).
 

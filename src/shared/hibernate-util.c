@@ -7,6 +7,7 @@
 #include <linux/fs.h>
 #include <linux/magic.h>
 #include <sys/ioctl.h>
+#include <unistd.h>
 
 #include "alloc-util.h"
 #include "blockdev-util.h"
@@ -496,6 +497,34 @@ int hibernation_is_safe(void) {
                 return -ENOSPC;
 
         return resume_set;
+}
+
+int hibernation_image_present(int fd, uint64_t offset) {
+        /* When the kernel writes a hibernation image it replaces the swap signature, i.e. the last 10 bytes
+         * of the first page of the swap area, by its own, and puts the original one back before it reads the
+         * image. See HIBERNATE_SIG, struct swsusp_header and swsusp_check() in kernel/power/swap.c.
+         *
+         * The offset is in memory pages, like /sys/power/resume_offset. */
+
+        static const char signature[10] = "S1SUSPEND";
+        char buf[sizeof(signature)];
+        uint64_t pos;
+        ssize_t n;
+
+        assert(fd >= 0);
+
+        if (!MUL_SAFE(&pos, offset, page_size()) ||
+            !INC_SAFE(&pos, page_size() - sizeof(signature)) ||
+            pos > INT64_MAX - sizeof(signature))
+                return -EOVERFLOW;
+
+        n = pread(fd, buf, sizeof(buf), pos);
+        if (n < 0)
+                return -errno;
+        if ((size_t) n < sizeof(buf)) /* Too small for a swap area at this offset */
+                return false;
+
+        return memcmp(buf, signature, sizeof(signature)) == 0;
 }
 
 int write_resume_config(dev_t devno, uint64_t offset, const char *device) {

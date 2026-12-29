@@ -66,6 +66,12 @@
     software TPM fallback is in use, as the software TPM only becomes available after the extension images
     are merged, hence such images cannot be unlocked in the initrd in that case.</para>
 
+    <para>Under the same conditions the generator also orders
+    <citerefentry><refentrytitle>systemd-hibernate-resume.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+    after these units, so that the <literal>hibernate-thaw</literal> boot phase is measured after
+    <literal>enter-initrd</literal>. If the software TPM fallback is in use the resume takes place before the
+    software TPM becomes available, and is hence not measured.</para>
+
     <para><command>systemd-tpm2-generator</command> implements
     <citerefentry><refentrytitle>systemd.generator</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
   </refsect1>
