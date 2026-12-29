@@ -194,6 +194,36 @@ void pam_bus_data_disconnectp(PamBusData **_d) {
         /* Note, the pam_set_data() call will invalidate 'd', don't access here anymore */
 }
 
+static int pam_open_system_bus(sd_bus **ret) {
+        _cleanup_(sd_bus_close_unrefp) sd_bus *bus = NULL;
+        int r;
+
+        assert(ret);
+
+        /* Much like sd_bus_open_system(), but always uses the default address of the system bus, and doesn't
+         * check the environment. PAM modules run within arbitrary programs, which manage their environment
+         * block in their own ways, and we always want to talk to the same services regardless of that. */
+
+        r = sd_bus_new(&bus);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_set_address(bus, DEFAULT_SYSTEM_BUS_ADDRESS);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_set_bus_client(bus, true);
+        if (r < 0)
+                return r;
+
+        r = sd_bus_start(bus);
+        if (r < 0)
+                return r;
+
+        *ret = TAKE_PTR(bus);
+        return 0;
+}
+
 int pam_acquire_bus_connection(
                 pam_handle_t *pamh,
                 const char *module_name,
@@ -229,7 +259,7 @@ int pam_acquire_bus_connection(
                 .pam_handle = pamh,
         };
 
-        r = sd_bus_open_system(&d->bus);
+        r = pam_open_system_bus(&d->bus);
         if (r < 0)
                 return pam_syslog_errno(pamh, LOG_ERR, r, "Failed to connect to system bus: %m");
 
