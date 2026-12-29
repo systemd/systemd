@@ -14,6 +14,7 @@
 #include "main-func.h"
 #include "parse-argument.h"
 #include "pcrextend-util.h"
+#include "proc-cmdline.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -56,6 +57,90 @@ COMMAND(
 );
 
 #define EXTENSION_STRING_SAFE_LIMIT 1024
+
+/* Controls which of the OS separator measurements the "systemd-pcrosseparator.service" unit makes, via the
+ * "systemd.pcrosseparator=" kernel command line option. */
+typedef enum OsSeparatorMode {
+        OS_SEPARATOR_PRE_INITRD,  /* Measure the "os-separator" when the initrd initializes. */
+        OS_SEPARATOR_POST_INITRD, /* Measure the "os-initrd-separator" when the initrd transitions into the host OS. */
+        OS_SEPARATOR_BOTH,        /* Make both of the above measurements. */
+        OS_SEPARATOR_NO,          /* Make no OS separator measurement at all. */
+        _OS_SEPARATOR_MODE_MAX,
+        _OS_SEPARATOR_MODE_INVALID = -EINVAL,
+} OsSeparatorMode;
+
+static const char* const os_separator_mode_table[_OS_SEPARATOR_MODE_MAX] = {
+        [OS_SEPARATOR_PRE_INITRD]  = "pre-initrd",
+        [OS_SEPARATOR_POST_INITRD] = "post-initrd",
+        [OS_SEPARATOR_BOTH]        = "both",
+        [OS_SEPARATOR_NO]          = "no",
+};
+
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING(os_separator_mode, OsSeparatorMode);
+
+#define OS_SEPARATOR_MODE_DEFAULT OS_SEPARATOR_PRE_INITRD
+
+static int os_separator_mode_from_cmdline(OsSeparatorMode *ret) {
+        _cleanup_free_ char *value = NULL;
+        int r;
+
+        assert(ret);
+
+        r = proc_cmdline_get_key("systemd.pcrosseparator", PROC_CMDLINE_STRIP_RD_PREFIX, &value);
+        if (r < 0)
+                return log_error_errno(r, "Failed to read systemd.pcrosseparator= kernel command line option: %m");
+        if (r == 0 || !value) {
+                *ret = OS_SEPARATOR_MODE_DEFAULT;
+                return 0;
+        }
+
+        OsSeparatorMode m = os_separator_mode_from_string(value);
+        if (m < 0) {
+                log_warning("Invalid systemd.pcrosseparator= value '%s', using default.", value);
+                *ret = OS_SEPARATOR_MODE_DEFAULT;
+                return 0;
+        }
+
+        *ret = m;
+        return 0;
+}
+
+/* Returns true if the measurement with the given event type should be skipped according to the
+ * "systemd.pcrosseparator=" kernel command line option. For non-separator event types this is always false. */
+static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret) {
+        OsSeparatorMode mode;
+        int r;
+
+        assert(ret);
+
+        if (!IN_SET(event, TPM2_EVENT_OS_SEPARATOR, TPM2_EVENT_OS_INITRD_SEPARATOR)) {
+                *ret = false;
+                return 0;
+        }
+
+        r = os_separator_mode_from_cmdline(&mode);
+        if (r < 0)
+                return r;
+
+        switch (mode) {
+        case OS_SEPARATOR_PRE_INITRD:
+                *ret = event != TPM2_EVENT_OS_SEPARATOR;
+                break;
+        case OS_SEPARATOR_POST_INITRD:
+                *ret = event != TPM2_EVENT_OS_INITRD_SEPARATOR;
+                break;
+        case OS_SEPARATOR_BOTH:
+                *ret = false;
+                break;
+        case OS_SEPARATOR_NO:
+                *ret = true;
+                break;
+        default:
+                assert_not_reached();
+        }
+
+        return 0;
+}
 
 static int parse_argv(int argc, char *argv[], char ***ret_args) {
         assert(argc >= 0);
@@ -576,6 +661,17 @@ static int run(int argc, char *argv[]) {
         /* Override with explicitly configured event type */
         if (arg_event_type >= 0)
                 event = arg_event_type;
+
+        /* The OS separator measurements can be disabled via the "systemd.pcrosseparator=" kernel command line
+         * option. */
+        bool skip;
+        r = os_separator_measurement_skip(event, &skip);
+        if (r < 0)
+                return r;
+        if (skip) {
+                log_info("OS separator measurement disabled via systemd.pcrosseparator=, skipping.");
+                return EXIT_SUCCESS;
+        }
 
         if (arg_graceful && !tpm2_is_mostly_supported()) {
                 log_notice("No complete TPM2 support detected, exiting gracefully.");
