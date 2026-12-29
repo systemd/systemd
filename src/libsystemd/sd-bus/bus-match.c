@@ -141,6 +141,11 @@ static bool value_node_test(
                 if (streq_ptr(node->value.str, value_str))
                         return true;
 
+                /* The bus driver and the local pseudo-service have no unique names, they always use their
+                 * well-known names as sender. Hence the comparison above is already authoritative for them. */
+                if (STR_IN_SET(node->value.str, "org.freedesktop.DBus", "org.freedesktop.DBus.Local"))
+                        return false;
+
                 if (m->creds.mask & SD_BUS_CREDS_WELL_KNOWN_NAMES) {
                         /* on kdbus we have the well known names list
                          * in the credentials, let's make use of that
