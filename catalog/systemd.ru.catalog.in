@@ -213,63 +213,63 @@ Support: %SUPPORT_URL%
 
 # Subject: Unit @UNIT@ has begun with start-up
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Начинается запуск юнита @UNIT@
+Subject: Начинается запуск юнита @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Начат процесс запуска юнита @UNIT@.
+Начат процесс запуска юнита @UNIT:USER_UNIT@.
 
-# Subject: Unit @UNIT@ has finished start-up
+# Subject: Unit @UNIT:USER_UNIT@ has finished start-up
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Запуск юнита @UNIT@ завершен
+Subject: Запуск юнита @UNIT:USER_UNIT@ завершен
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Процесс запуска юнита @UNIT@ был завершен.
+Процесс запуска юнита @UNIT:USER_UNIT@ был завершен.
 
 Результат: @JOB_RESULT@.
 
-# Subject: Unit @UNIT@ has begun shutting down
+# Subject: Unit @UNIT:USER_UNIT@ has begun shutting down
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Начинается остановка юнита @UNIT@
+Subject: Начинается остановка юнита @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Начат процесс остановки юнита @UNIT@.
+Начат процесс остановки юнита @UNIT:USER_UNIT@.
 
-# Subject: Unit @UNIT@ has finished shutting down
+# Subject: Unit @UNIT:USER_UNIT@ has finished shutting down
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Завершена остановка юнита @UNIT@.
+Subject: Завершена остановка юнита @UNIT:USER_UNIT@.
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Процесс остановки юнита @UNIT@ был завершен.
+Процесс остановки юнита @UNIT:USER_UNIT@ был завершен.
 
-# Subject: Unit @UNIT@ has failed
+# Subject: Unit @UNIT:USER_UNIT@ has failed
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Ошибка юнита @UNIT@
+Subject: Ошибка юнита @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Произошел сбой юнита @UNIT@.
+Произошел сбой юнита @UNIT:USER_UNIT@.
 
 Результат: @JOB_RESULT@.
 
-# Subject: Unit @UNIT@ has begun with reloading its configuration
+# Subject: Unit @UNIT:USER_UNIT@ has begun with reloading its configuration
 -- d34d037fff1847e6ae669a370e694725
-Subject: Юнит @UNIT@ начал перечитывать свои настройки
+Subject: Юнит @UNIT:USER_UNIT@ начал перечитывать свои настройки
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Юнит @UNIT@ начал процесс перечитывания своей конфигурации.
+Юнит @UNIT:USER_UNIT@ начал процесс перечитывания своей конфигурации.
 
-# Subject: Unit @UNIT@ has finished reloading its configuration
+# Subject: Unit @UNIT:USER_UNIT@ has finished reloading its configuration
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Юнит @UNIT@ завершил перечитывание своих настроек
+Subject: Юнит @UNIT:USER_UNIT@ завершил перечитывание своих настроек
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Юнит @UNIT@ завершил процесс перечитывания своей конфигурации.
+Юнит @UNIT:USER_UNIT@ завершил процесс перечитывания своей конфигурации.
 
 Результат: @JOB_RESULT@.
 
@@ -370,7 +370,7 @@ Subject: Назначен автоматический перезапуск юн
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Назначен автоматический перезапуск юнита @UNIT@, так как для него был задан 
+Назначен автоматический перезапуск юнита @UNIT:USER_UNIT@, так как для него был задан
 параметр Restart=.
 
 # Subject: Resources consumed by unit runtime
@@ -379,7 +379,7 @@ Subject: Потребленные юнитом ресурсы
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Юнит @UNIT@ завершен. Приводится статистика по потребленным им ресурсам.
+Юнит @UNIT:USER_UNIT@ завершен. Приводится статистика по потребленным им ресурсам.
 
 # Subject: The system is configured in a way that might cause problems
 -- 50876a9db00f4c40bde1a2ad381c3a1b
