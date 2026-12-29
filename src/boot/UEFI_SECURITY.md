@@ -20,9 +20,10 @@ When SecureBoot is enabled, these components are designed to avoid loading, exec
 unauthenticated payloads that could compromise the boot process, with special care taken for anything that
 could affect the system before `ExitBootServices()` has been called. For example, when additional resources
 are loaded, if running with SecureBoot enabled, they will be validated before use. The only exceptions are
-the bootloader's own textual configuration files, and metadata parsed out of kernel images for display purposes
-only. There are no build time or runtime configuration options that can be set to weaken the security model
-of these components when SecureBoot is enabled.
+the bootloader's own textual configuration files, and metadata parsed out of kernel images for display
+purposes only. There are no build time or runtime configuration options that can be set to weaken the
+security model of these components when SecureBoot is enabled, except for what the signed payload itself opts
+into: a UKI may enable trusting unsigned addons on first use, see below.
 
 The role of `systemd-boot` is to discover next stage components in the ESP (and XBOOTLDR if present), via
 filesystem enumeration or explicit configuration files, and present a menu to the user to choose the next
@@ -76,12 +77,23 @@ down the kernel command line under SecureBoot should use signed UKIs with an emb
 strings described below may still append to it).
 
 Another mechanism is supported by `systemd-boot` and `systemd-stub` to add additional payloads to the boot
-process: "addons". Addons are PE signed binaries that can carry kernel command line arguments or DeviceTree
-blobs (more payload types might be added in the future).
-In contrast to the user-specified additions in the Type #1 case
-described above, these addons are loaded through the UEFI image loading protocol, and thus are subject to
-signature validation, and will be rejected if not signed or if the signature is invalid, following the
-standard SecureBoot model. They are also measured in the TPM.
+process: "addons". Addons are PE signed binaries that can carry kernel command line arguments, DeviceTree
+blobs, initrds or CPU microcode (more payload types might be added in the future). In contrast to the
+user-specified additions in the Type #1 case described above, these addons are loaded through the UEFI image
+loading protocol, and thus are subject to signature validation, and will be rejected if not signed or if the
+signature is invalid, following the standard SecureBoot model. They are also measured in the TPM.
+
+There is one opt-in exception for `systemd-stub`: if the booted UKI profile sets `TOFU=` in its (signed)
+`.profile` section, addons that carry no signature at all are trusted on first use. The hashes of the
+unsigned addons found on the first boot with SecureBoot enabled are recorded in an EFI variable that is not
+accessible to the OS, and only addons with a recorded hash are accepted from then on. Addons with an invalid
+signature, and those revoked via `dbx` or `MokListX`, are never accepted this way. Such addons are read and
+parsed by `systemd-stub` itself, are never executed as PE binaries, and are measured into PCR 12. They may
+carry a kernel command line, initrds, CPU microcode and a DeviceTree blob (`.dtb`), and must hence be
+considered trusted code once recorded. The automatically selected `.dtbauto` and `.efifw` sections are not
+supported in them. Without this setting, which is off by default, unsigned addons are always rejected. This
+must not be enabled in UKIs signed with a key that existing installations already trust. See
+[systemd-stub(7)](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html) for details.
 
 `systemd-boot` will also load file system drivers that are stored in the ESP, to allow enhancing the
 firmware's capabilities. These are again PE signed binaries and will be verified using the appropriate

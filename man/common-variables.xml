@@ -191,14 +191,18 @@
       under <citerefentry
       project='man-pages'><refentrytitle>sudo</refentrytitle><manvolnum>8</manvolnum></citerefentry> or
       <citerefentry
-      project='die-net'><refentrytitle>pkexec</refentrytitle><manvolnum>1</manvolnum></citerefentry>, the
-      pager becomes a security boundary. Care must be taken that only programs with strictly limited
-      functionality are used as pagers, and unintended interactive features like opening or creation of new
-      files or starting of subprocesses are not allowed. "Secure mode" for the pager may be enabled as
-      described below, <emphasis>if the pager supports that</emphasis> (most pagers are not written in a way
-      that takes this into consideration). It is recommended to either explicitly enable "secure mode" or to
-      completely disable the pager using <option>--no-pager</option> or <varname>PAGER=cat</varname> when
-      allowing untrusted users to execute commands with elevated privileges.</para>
+      project='die-net'><refentrytitle>pkexec</refentrytitle><manvolnum>1</manvolnum></citerefentry>, these
+      features are available with elevated privileges too. "Secure mode" turns them off, <emphasis>if the
+      pager supports that</emphasis> (most pagers do not).</para>
+
+      <para>Note that "secure mode" is a best-effort safety feature that reduces the risk of accidentally
+      running commands or modifying files with elevated privileges. It is not a security boundary: systemd's
+      tools are not designed to contain users who are permitted to invoke them with elevated privileges, and
+      the pager is only one of many ways in which such users might acquire further privileges. Do not permit
+      untrusted users to invoke these tools with elevated privileges, not even if restricted to specific
+      command lines, and regardless of whether "secure mode" is enabled or the pager is turned off. See
+      <ulink url="https://systemd.io/SECURITY_MODEL">Security Model</ulink> for details and
+      alternatives.</para>
 
       <para>This option takes a boolean argument. When set to true, the "secure mode" of the pager is
       enabled. In "secure mode", <option>LESSSECURE=1</option> will be set when invoking the pager, which
@@ -224,8 +228,9 @@
       treating it is a common interface.</para></footnote>). In those cases,
       <varname>SYSTEMD_PAGERSECURE=1</varname> will be set and pagers which are not known to implement
       "secure mode" will not be used at all. Note that this autodetection only covers the most common
-      mechanisms to elevate privileges and is intended as convenience. It is recommended to explicitly set
-      <varname>$SYSTEMD_PAGERSECURE</varname> or disable the pager.</para>
+      mechanisms to elevate privileges and is intended as convenience. If "secure mode" shall be used in
+      other cases too, set <varname>$SYSTEMD_PAGERSECURE</varname> explicitly, or disable the pager with
+      <option>--no-pager</option> or <varname>PAGER=cat</varname>.</para>
 
       <para>Note that if the <varname>$SYSTEMD_PAGER</varname> or <varname>$PAGER</varname> variables are to
       be honoured, other than to disable the pager, <varname>$SYSTEMD_PAGERSECURE</varname> must be set
