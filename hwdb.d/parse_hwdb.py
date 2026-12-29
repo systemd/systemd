@@ -299,6 +299,7 @@ def property_grammar():
         ('IMDS_EXTRA_HEADER', name_literal),
         ('IMDS_ADDRESS_IPV4', name_literal),
         ('IMDS_ADDRESS_IPV6', name_literal),
+        ('IMDS_PRIVILEGED_SOURCE_PORT', zero_one),
         ('IMDS_KEY_HOSTNAME', name_literal),
         ('IMDS_KEY_REGION', name_literal),
         ('IMDS_KEY_ZONE', name_literal),
