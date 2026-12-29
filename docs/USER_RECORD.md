@@ -321,7 +321,9 @@ and its value to set for the user's login session, in a format compatible with
 [`putenv()`](https://man7.org/linux/man-pages/man3/putenv.3.html). Any
 environment variable listed here is automatically set by
 [`pam_systemd`](https://www.freedesktop.org/software/systemd/man/latest/pam_systemd.html)
-for all login sessions of the user.
+for all login sessions of the user. Note that environment variables `pam_systemd`
+initializes on its own (such as `$XDG_SESSION_ID`, `$XDG_RUNTIME_DIR` or `$HOME`)
+take precedence over those listed here.
 
 `timeZone` → A string indicating a preferred timezone to use for the user. When
 logging in
