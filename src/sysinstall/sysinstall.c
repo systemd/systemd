@@ -937,7 +937,7 @@ static int prompt_confirm(void) {
         return 0;
 }
 
-static int validate_run(sd_varlink **repart_link, const char *node) {
+static int validate_run(sd_varlink **repart_link, const char *node, char **definitions) {
         int r;
 
         assert(repart_link);
@@ -953,7 +953,7 @@ static int validate_run(sd_varlink **repart_link, const char *node) {
                                 node,
                                 try_erase,
                                 /* dry_run= */ true,
-                                arg_definitions,
+                                definitions,
                                 &min_size,
                                 &current_size,
                                 &need_free,
@@ -2158,7 +2158,7 @@ static int run(int argc, char *argv[]) {
                 if (r < 0)
                         return r;
 
-                r = validate_run(&repart_link, arg_node);
+                r = validate_run(&repart_link, arg_node, context.definitions);
                 if (r < 0)
                         return r;
         } else if (arg_device_auto) {
@@ -2170,7 +2170,7 @@ static int run(int argc, char *argv[]) {
                 if (r < 0)
                         return r;
 
-                r = validate_run(&repart_link, arg_node);
+                r = validate_run(&repart_link, arg_node, context.definitions);
                 if (r < 0)
                         return r;
         } else {
@@ -2181,7 +2181,7 @@ static int run(int argc, char *argv[]) {
                                 /* node= */ NULL,
                                 /* erase= */ true,
                                 /* dry_run= */ true,
-                                arg_definitions,
+                                context.definitions,
                                 &min_size,
                                 /* current_size= */ NULL,
                                 /* need_free= */ NULL,
@@ -2201,7 +2201,7 @@ static int run(int argc, char *argv[]) {
                         if (r < 0)
                                 return r;
 
-                        r = validate_run(&repart_link, node);
+                        r = validate_run(&repart_link, node, context.definitions);
                         if (IN_SET(r, -ENOSPC, -E2BIG, -EHWPOISON)) /* Device is no fit, pick other */
                                 continue;
                         if (r < 0)
