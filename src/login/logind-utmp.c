@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#if ENABLE_UTMP
+
 #include <sys/inotify.h>
 
 #include "sd-event.h"
@@ -13,7 +15,6 @@
 #include "utmp-wtmp.h"
 
 int manager_read_utmp(Manager *m) {
-#if ENABLE_UTMP
         assert(m);
 
         if (utmpxname(UTMPX_FILE) < 0)
@@ -83,13 +84,8 @@ int manager_read_utmp(Manager *m) {
                 log_debug("Acquired TTY information '%s' from utmp for session '%s'.", s->tty, s->id);
                 session_save(s);
         }
-
-#else
-        return 0;
-#endif
 }
 
-#if ENABLE_UTMP
 static int manager_dispatch_utmp(sd_event_source *s, const struct inotify_event *event, void *userdata) {
         Manager *m = ASSERT_PTR(userdata);
 
@@ -101,10 +97,8 @@ static int manager_dispatch_utmp(sd_event_source *s, const struct inotify_event 
         (void) manager_read_utmp(m);
         return 0;
 }
-#endif
 
 void manager_connect_utmp(Manager *m) {
-#if ENABLE_UTMP
         sd_event_source *s = NULL;
         int r;
 
@@ -131,16 +125,29 @@ void manager_connect_utmp(Manager *m) {
 
         sd_event_source_unref(m->utmp_event_source);
         m->utmp_event_source = s;
-#endif
 }
 
 void manager_reconnect_utmp(Manager *m) {
-#if ENABLE_UTMP
         assert(m);
 
         if (m->utmp_event_source)
                 return;
 
         manager_connect_utmp(m);
-#endif
 }
+
+#else /* ENABLE_UTMP */
+
+#include "logind-utmp.h"
+
+int manager_read_utmp(Manager *m) {
+        return 0;
+}
+
+void manager_connect_utmp(Manager *m) {
+}
+
+void manager_reconnect_utmp(Manager *m) {
+}
+
+#endif

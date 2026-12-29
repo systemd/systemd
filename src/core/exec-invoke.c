@@ -92,7 +92,9 @@
 #include "terminal-util.h"
 #include "uid-range.h"
 #include "user-util.h"
+#if ENABLE_UTMP
 #include "utmp-wtmp.h"
+#endif
 #include "vpick.h"
 
 #define IDLE_TIMEOUT_USEC (5*USEC_PER_SEC)
