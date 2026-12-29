@@ -639,6 +639,8 @@ void varlink_unit_send_change_signal(Unit *u) {
 void varlink_job_send_change_signal(Job *j) {
         assert(j);
 
+        varlink_job_notify_subscribers(j);
+
         if (!j->varlink || !j->varlink_notify_job_changes)
                 return;
 
@@ -684,6 +686,8 @@ void varlink_job_send_removed_signal(Job *j) {
         int r;
 
         assert(j);
+
+        varlink_job_notify_subscribers(j);
 
         if (!j->varlink)
                 return;
@@ -784,6 +788,8 @@ void varlink_unit_detach_all_clients(Manager *m) {
 
         HASHMAP_FOREACH(u, m->units)
                 u->varlink_unit_change = sd_varlink_unref(u->varlink_unit_change);
+
+        varlink_job_detach_all_subscribers(m);
 }
 
 static JSON_DISPATCH_ENUM_DEFINE(dispatch_job_mode, JobMode, job_mode_from_string);

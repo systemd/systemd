@@ -30,6 +30,7 @@
 #include "unit-serialize.h"
 #include "user-util.h"
 #include "varlink.h"
+#include "varlink-job.h"
 #include "varlink-serialize.h"
 
 int manager_open_serialization(Manager *m, FILE **ret_f) {
@@ -251,6 +252,10 @@ int manager_serialize(
         r = varlink_serialize_connection_id(m->pending_reload_message_vl, "varlink-pending-reload-connection", f);
         if (r < 0)
                 log_warning_errno(r, "Failed to serialize varlink connection of pending reload, ignoring: %m");
+
+        r = varlink_job_serialize_subscribers(m, f);
+        if (r < 0)
+                log_warning_errno(r, "Failed to serialize varlink connections of job subscribers, ignoring: %m");
 
         r = varlink_polkit_registry_serialize(m->polkit_registry, "varlink-polkit-connection", f);
         if (r < 0)
@@ -861,7 +866,10 @@ int manager_deserialize(Manager *m, FILE *f, FDSet *fds) {
                                 m->pending_reload_message_vl = sd_varlink_ref(link);
                         }
 
-                } else if ((val = startswith(l, "varlink-polkit-connection="))) {
+                } else if ((val = startswith(l, "varlink-job-subscriber-connection=")))
+                        varlink_job_deserialize_subscriber(m, val);
+
+                else if ((val = startswith(l, "varlink-polkit-connection="))) {
                         sd_varlink *link;
 
                         if (manager_varlink_claim_connection(m, val, /* flags= */ 0, &link) < 0)
