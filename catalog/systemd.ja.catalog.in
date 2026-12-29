@@ -372,65 +372,65 @@ Defined-By: systemd
 Support: %SUPPORT_URL%
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: ユニット @UNIT@ の起動ジョブが実行を開始しました
+Subject: ユニット @UNIT:USER_UNIT@ の起動ジョブが実行を開始しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の起動ジョブが実行を開始しました。
+ユニット @UNIT:USER_UNIT@ の起動ジョブが実行を開始しました。
 
 ジョブIDは @JOB_ID@ です。
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: ユニット @UNIT@ の起動ジョブが正常に完了しました
+Subject: ユニット @UNIT:USER_UNIT@ の起動ジョブが正常に完了しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の起動ジョブが正常に完了しました。
+ユニット @UNIT:USER_UNIT@ の起動ジョブが正常に完了しました。
 
 ジョブIDは @JOB_ID@ です。
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: ユニット @UNIT@ の起動ジョブが失敗しました
+Subject: ユニット @UNIT:USER_UNIT@ の起動ジョブが失敗しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の起動ジョブが失敗して終了しました。
+ユニット @UNIT:USER_UNIT@ の起動ジョブが失敗して終了しました。
 
 ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: ユニット @UNIT@ の停止ジョブが実行を開始しました
+Subject: ユニット @UNIT:USER_UNIT@ の停止ジョブが実行を開始しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の停止ジョブが実行を開始しました。
+ユニット @UNIT:USER_UNIT@ の停止ジョブが実行を開始しました。
 
 ジョブIDは @JOB_ID@ です。
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: ユニット @UNIT@ の停止ジョブが完了しました
+Subject: ユニット @UNIT:USER_UNIT@ の停止ジョブが完了しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の停止ジョブが完了しました。
+ユニット @UNIT:USER_UNIT@ の停止ジョブが完了しました。
 
 ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: ユニット @UNIT@ の再読み込みジョブが実行を開始しました
+Subject: ユニット @UNIT:USER_UNIT@ の再読み込みジョブが実行を開始しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の再読み込みジョブが実行を開始しました。
+ユニット @UNIT:USER_UNIT@ の再読み込みジョブが実行を開始しました。
 
 ジョブIDは @JOB_ID@ です。
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: ユニット @UNIT@ の再読み込みジョブが完了しました
+Subject: ユニット @UNIT:USER_UNIT@ の再読み込みジョブが完了しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ の再読み込みジョブが完了しました。
+ユニット @UNIT:USER_UNIT@ の再読み込みジョブが完了しました。
 
 ジョブIDは @JOB_ID@ で、ジョブの結果は @JOB_RESULT@ です。
 
@@ -533,7 +533,7 @@ Subject: ユニットの自動再起動がスケジュールされました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニットに設定されたRestart=の結果として、ユニット @UNIT@ の自動再起動が
+ユニットに設定されたRestart=の結果として、ユニット @UNIT:USER_UNIT@ の自動再起動が
 スケジュールされました。
 
 -- ae8f7b866b0347b9af31fe1c80b127c0
@@ -541,21 +541,21 @@ Subject: ユニットの実行で消費されたリソース
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ が完了し、示されたリソースを消費しました。
+ユニット @UNIT:USER_UNIT@ が完了し、示されたリソースを消費しました。
 
 -- 7ad2d189f7e94e70a38c781354912448
 Subject: ユニットが成功しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ は正常に'dead'状態になりました。
+ユニット @UNIT:USER_UNIT@ は正常に'dead'状態になりました。
 
 -- 0e4284a0caca4bfc81c0bb6786972673
 Subject: ユニットがスキップされました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ はExecCondition=コマンドの失敗によりスキップされ、
+ユニット @UNIT:USER_UNIT@ はExecCondition=コマンドの失敗によりスキップされ、
 結果'@UNIT_RESULT@'で'dead'状態になりました。
 
 -- d9b373ed55a64feb8242e02dbe79a49c
@@ -563,14 +563,14 @@ Subject: ユニットが失敗しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ は結果'@UNIT_RESULT@'で'failed'状態になりました。
+ユニット @UNIT:USER_UNIT@ は結果'@UNIT_RESULT@'で'failed'状態になりました。
 
 -- 98e322203f7a4ed290d09fe03c09fe15
 Subject: ユニットのプロセスが終了しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ に属する @COMMAND@= のプロセスが終了しました。
+ユニット @UNIT:USER_UNIT@ に属する @COMMAND@= のプロセスが終了しました。
 
 プロセスの終了コードは'@EXIT_CODE@'、終了ステータスは @EXIT_STATUS@ です。
 
@@ -601,16 +601,16 @@ Support: %SUPPORT_URL%
 現在のシステムには @TAINT@ のタグが付いています。
 
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: ユニット @UNIT@ のプロセスがOOM killerによって強制終了されました
+Subject: ユニット @UNIT:USER_UNIT@ のプロセスがOOM killerによって強制終了されました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-ユニット @UNIT@ のプロセスが、Linuxカーネルのout-of-memory (OOM) killerによって
+ユニット @UNIT:USER_UNIT@ のプロセスが、Linuxカーネルのout-of-memory (OOM) killerによって
 強制終了されました。これは通常、システムのメモリが不足し、メモリを解放する
-必要があったことを示します。@UNIT@ に関連するプロセスが、終了させるのに
+必要があったことを示します。@UNIT:USER_UNIT@ に関連するプロセスが、終了させるのに
 最適なプロセスとして選ばれ、カーネルによって強制終了されました。
 
-なお、メモリの逼迫が @UNIT@ によって引き起こされたとは限りません。
+なお、メモリの逼迫が @UNIT:USER_UNIT@ によって引き起こされたとは限りません。
 
 -- b61fdac612e94b9182285b998843061f
 Subject: 厳格なユーザー名/グループ名の規則に合致しないユーザー名/グループ名 @USER_GROUP_NAME@ を受け入れます
@@ -891,17 +891,17 @@ Documentation: man:systemd-coredump(8)
 プログラムのスタックトレースが利用可能で、問題の追跡に使用できます。
 
 -- d989611b15e44c9dbf31e3c81256e4ed
-Subject: systemd-oomdがユニット @UNIT@ の1つ以上のプロセスを強制終了しました
+Subject: systemd-oomdがユニット @UNIT:USER_UNIT@ の1つ以上のプロセスを強制終了しました
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: man:systemd-oomd.service(8)
 
-システムのメモリ不足に対処するため、ユニット @UNIT@ の1つ以上のプロセスが
+システムのメモリ不足に対処するため、ユニット @UNIT:USER_UNIT@ の1つ以上のプロセスが
 systemd-oomdによって強制終了されました。これは通常、システムのメモリが
 不足し、systemd-oomdがメモリの逼迫を緩和するために1つ以上のプロセスを
 終了させると判断したことを示します。
 
-なお、メモリの逼迫が @UNIT@ によって引き起こされたとは限りません。
+なお、メモリの逼迫が @UNIT:USER_UNIT@ によって引き起こされたとは限りません。
 
 -- 010190138f494e29a0ef6669749531aa
 Subject: デバイス @DEVICE@ の有効なユニット名を生成できません

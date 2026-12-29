@@ -163,57 +163,57 @@ Pačaŭsia praces vykliučennia sistemy.
 Spyniajucca ŭsie sistemnyja servisy i demantujucca fajlavyja sistemy.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Junit @UNIT@ zapuskajecca
+Subject: Junit @UNIT:USER_UNIT@ zapuskajecca
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Pačaŭsia praces zapusku junita @UNIT@.
+Pačaŭsia praces zapusku junita @UNIT:USER_UNIT@.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Junit @UNIT@ zapusciŭsia
+Subject: Junit @UNIT:USER_UNIT@ zapusciŭsia
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Praces zapusku junita @UNIT@ zavieršany.
+Praces zapusku junita @UNIT:USER_UNIT@ zavieršany.
 
 Vynik: @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Junit @UNIT@ spyniajecca
+Subject: Junit @UNIT:USER_UNIT@ spyniajecca
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Pačaŭsia praces spyniennia junita @UNIT@.
+Pačaŭsia praces spyniennia junita @UNIT:USER_UNIT@.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Junit @UNIT@ spynieny
+Subject: Junit @UNIT:USER_UNIT@ spynieny
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Praces spyniennia junita @UNIT@ zavieršany.
+Praces spyniennia junita @UNIT:USER_UNIT@ zavieršany.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Zboj junita @UNIT@
+Subject: Zboj junita @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Zboj junita @UNIT@.
+Zboj junita @UNIT:USER_UNIT@.
 
 Vynik: @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Junit @UNIT@ pieračytvaje svaju kanfihuracyju
+Subject: Junit @UNIT:USER_UNIT@ pieračytvaje svaju kanfihuracyju
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Junit @UNIT@ pačaŭ pieračytvać svaju kanfihuracyju.
+Junit @UNIT:USER_UNIT@ pačaŭ pieračytvać svaju kanfihuracyju.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Junit @UNIT@ pieračytaŭ svaju kanfihuracyju
+Subject: Junit @UNIT:USER_UNIT@ pieračytaŭ svaju kanfihuracyju
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Junit @UNIT@ pieračytaŭ svaju kanfihuracyju.
+Junit @UNIT:USER_UNIT@ pieračytaŭ svaju kanfihuracyju.
 
 Vynik: @JOB_RESULT@.
 

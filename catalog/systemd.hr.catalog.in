@@ -160,57 +160,57 @@ Pokrenuto je isključivanje sustava. Isključivanje je sada pokrenuto,
 sve usluge sustava su prekinute i svi datotečni sustavi su odmontirani.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Jedinica @UNIT@ je započela pokretanje
+Subject: Jedinica @UNIT:USER_UNIT@ je započela pokretanje
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je započela pokretanje.
+Jedinica @UNIT:USER_UNIT@ je započela pokretanje.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Jedinica @UNIT@ je završila pokretanje
+Subject: Jedinica @UNIT:USER_UNIT@ je završila pokretanje
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je završila pokretanje.
+Jedinica @UNIT:USER_UNIT@ je završila pokretanje.
 
 Rezultat pokretanja je @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Jedinica @UNIT@ je započela isključivanje
+Subject: Jedinica @UNIT:USER_UNIT@ je započela isključivanje
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je započela isključivanje.
+Jedinica @UNIT:USER_UNIT@ je započela isključivanje.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Jedinica @UNIT@ je završila isključivanje
+Subject: Jedinica @UNIT:USER_UNIT@ je završila isključivanje
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je završila isključivanje.
+Jedinica @UNIT:USER_UNIT@ je završila isključivanje.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Jedinica @UNIT@ nije uspjela
+Subject: Jedinica @UNIT:USER_UNIT@ nije uspjela
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ nije uspjela.
+Jedinica @UNIT:USER_UNIT@ nije uspjela.
 
 Rezultat je @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Jedinica @UNIT@ je započela ponovno učitavati podešavanja
+Subject: Jedinica @UNIT:USER_UNIT@ je započela ponovno učitavati podešavanja
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je započela ponovno učitavati podešavanja
+Jedinica @UNIT:USER_UNIT@ je započela ponovno učitavati podešavanja
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Jedinica @UNIT@ je završila ponovno učitavati podešavanja
+Subject: Jedinica @UNIT:USER_UNIT@ je završila ponovno učitavati podešavanja
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jedinica @UNIT@ je završila ponovno učitavati podešavanja
+Jedinica @UNIT:USER_UNIT@ je završila ponovno učitavati podešavanja
 
 Rezultat je @JOB_RESULT@.
 

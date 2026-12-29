@@ -146,57 +146,57 @@ Systemnedlukning er blevet påbegyndt. Nedlukningen er nu begyndt og
 alle system services er blevet afbrudt og alle filsystemer afmonteret.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Enhed @UNIT@ har påbegyndt opstart
+Subject: Enhed @UNIT:USER_UNIT@ har påbegyndt opstart
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ er begyndt at starte op.
+Enhed @UNIT:USER_UNIT@ er begyndt at starte op.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Enhed @UNIT@ har færdiggjort opstart
+Subject: Enhed @UNIT:USER_UNIT@ har færdiggjort opstart
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ er færdig med at starte op.
+Enhed @UNIT:USER_UNIT@ er færdig med at starte op.
 
 Resultat for opstart er @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Enhed @UNIT@ har påbegyndt nedlukning
+Subject: Enhed @UNIT:USER_UNIT@ har påbegyndt nedlukning
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ har påbegyndt nedlukning.
+Enhed @UNIT:USER_UNIT@ har påbegyndt nedlukning.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Enhed @UNIT@ har færdiggjort nedlukning
+Subject: Enhed @UNIT:USER_UNIT@ har færdiggjort nedlukning
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ har færdiggjort nedlukning.
+Enhed @UNIT:USER_UNIT@ har færdiggjort nedlukning.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Enhed @UNIT@ har fejlet
+Subject: Enhed @UNIT:USER_UNIT@ har fejlet
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ har fejlet.
+Enhed @UNIT:USER_UNIT@ har fejlet.
 
 Resultatet er @JOB_RESULT@
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Enhed @UNIT@ har påbegyndt genindlæsning af sin konfiguration
+Subject: Enhed @UNIT:USER_UNIT@ har påbegyndt genindlæsning af sin konfiguration
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ er begyndt at genindlæse sin konfiguration
+Enhed @UNIT:USER_UNIT@ er begyndt at genindlæse sin konfiguration
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Enhed @UNIT@ har færdiggjort genindlæsning af sin konfiguration
+Subject: Enhed @UNIT:USER_UNIT@ har færdiggjort genindlæsning af sin konfiguration
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Enhed @UNIT@ er færdig med at genindlæse sin konfiguration
+Enhed @UNIT:USER_UNIT@ er færdig med at genindlæse sin konfiguration
 
 Resultatet er: @JOB_RESULT@.
 
