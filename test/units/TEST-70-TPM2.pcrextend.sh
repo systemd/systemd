@@ -134,3 +134,57 @@ diff /tmp/newpcr15 \
      <(cat /tmp/oldpcr15 <(echo -n "file-system:$FS_WORD" | openssl dgst -binary -sha256) | openssl dgst -binary -sha256)
 
 rm -f /tmp/oldpcr{16,15} /tmp/newpcr{16,15}
+
+# Test the systemd.pcrosseparator= kernel command line option. It controls the OS separator measurements,
+# but only for invocations by systemd, which we fake via SYSTEMD_EXEC_PID=*. The measured event type
+# (os-separator / os-initrd-separator) is picked via --event-type=.
+#
+# Returns 0 if the invocation changed PCR 16 (i.e. a measurement was made), 1 if PCR 16 stayed unchanged
+# (i.e. the measurement was skipped).
+pcrosseparator_measures() {
+    local mode="${1:?}" event_type="${2:?}"
+    local -a cmdline_env=()
+
+    if [[ "$mode" != "unset" ]]; then
+        cmdline_env=("SYSTEMD_PROC_CMDLINE=systemd.pcrosseparator=$mode")
+    fi
+
+    tpm2_pcrread sha256:16 -Q -o /tmp/oldpcr16
+    env "${cmdline_env[@]}" \
+        SYSTEMD_EXEC_PID='*' \
+        SYSTEMD_FORCE_MEASURE=1 \
+        "$SD_PCREXTEND" --pcr=16 --event-type="$event_type" "$event_type"
+    tpm2_pcrread sha256:16 -Q -o /tmp/newpcr16
+
+    ! cmp --quiet /tmp/oldpcr16 /tmp/newpcr16
+}
+
+# Expected behaviour: "<mode> <os-separator result> <os-initrd-separator result>", where 1 means the
+# measurement is made and 0 means it is skipped.
+while read -r mode pre post; do
+    [[ -z "$mode" ]] && continue
+
+    if pcrosseparator_measures "$mode" os-separator; then measured_pre=1; else measured_pre=0; fi
+    if pcrosseparator_measures "$mode" os-initrd-separator; then measured_post=1; else measured_post=0; fi
+
+    assert_eq "$measured_pre" "$pre"
+    assert_eq "$measured_post" "$post"
+done <<EOF
+pre-initrd  1 0
+post-initrd 0 1
+both        1 1
+no          0 0
+unset       1 0
+invalid     1 0
+EOF
+
+# The kernel command line option must be ignored for manual (non-systemd) invocations: even with
+# systemd.pcrosseparator=no an os-separator measurement is still made when SYSTEMD_EXEC_PID is unset.
+tpm2_pcrread sha256:16 -Q -o /tmp/oldpcr16
+SYSTEMD_PROC_CMDLINE=systemd.pcrosseparator=no \
+    SYSTEMD_FORCE_MEASURE=1 \
+    "$SD_PCREXTEND" --pcr=16 --event-type=os-separator os-separator
+tpm2_pcrread sha256:16 -Q -o /tmp/newpcr16
+(! cmp --quiet /tmp/oldpcr16 /tmp/newpcr16)
+
+rm -f /tmp/oldpcr16 /tmp/newpcr16

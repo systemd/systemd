@@ -26,3 +26,8 @@ ExecStart={{LIBEXECDIR}}/systemd-pcrextend --graceful \
                 --pcr=6 --pcr=7 --pcr=9 --pcr=12 --pcr=13 --pcr=14 \
                 --event-type=os-separator \
                 os-separator
+ExecStop={{LIBEXECDIR}}/systemd-pcrextend --graceful \
+                --pcr=0 --pcr=1 --pcr=2 --pcr=3 --pcr=4 --pcr=5 \
+                --pcr=6 --pcr=7 --pcr=9 --pcr=12 --pcr=13 --pcr=14 \
+                --event-type=os-initrd-separator \
+                os-initrd-separator
