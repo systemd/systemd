@@ -564,6 +564,7 @@ char* shell_maybe_quote(const char *s, ShellEscapeFlags flags) {
         char *buf, *t;
 
         assert(s);
+        assert(!FLAGS_SET(flags, SHELL_ESCAPE_POSIX | SHELL_ESCAPE_UNIT));
 
         /* Encloses a string in quotes if necessary to make it OK as a shell string. */
 
@@ -597,7 +598,8 @@ char* shell_maybe_quote(const char *s, ShellEscapeFlags flags) {
         t = mempcpy(t, s, p - s);
 
         t = strcpy_backslash_escaped(t, p,
-                                     FLAGS_SET(flags, SHELL_ESCAPE_POSIX) ? SHELL_NEED_ESCAPE_POSIX : SHELL_NEED_ESCAPE);
+                                     FLAGS_SET(flags, SHELL_ESCAPE_POSIX) ? SHELL_NEED_ESCAPE_POSIX :
+                                     FLAGS_SET(flags, SHELL_ESCAPE_UNIT) ? UNIT_NEED_ESCAPE : SHELL_NEED_ESCAPE);
 
         if (FLAGS_SET(flags, SHELL_ESCAPE_POSIX))
                 *(t++) = '\'';

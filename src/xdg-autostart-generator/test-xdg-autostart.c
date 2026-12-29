@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "alloc-util.h"
+#include "extract-word.h"
 #include "fd-util.h"
 #include "string-util.h"
+#include "strv.h"
 #include "tests.h"
 #include "tmpfile-util.h"
 #include "user-util.h"
@@ -21,6 +23,10 @@ static void test_xdg_format_exec_start_one(const char *exec, const char *expecte
         xdg_autostart_format_exec_start(exec, &out);
         log_info("In: '%s', out: '%s', expected: '%s'", exec, out, expected);
         ASSERT_STREQ(out, expected);
+
+        /* Check that the unit file parser accepts all escape sequences we generated. */
+        _cleanup_strv_free_ char **argv = NULL;
+        ASSERT_OK(strv_split_full(&argv, out, /* separators= */ NULL, EXTRACT_UNQUOTE | EXTRACT_CUNESCAPE));
 }
 
 TEST(xdg_format_exec_start) {
@@ -38,6 +44,11 @@ TEST(xdg_format_exec_start) {
         test_xdg_format_exec_start_one("/bin/sleep %X \"%Y\"", "/bin/sleep %%X %%Y");
 
         test_xdg_format_exec_start_one("/bin/sleep \";\\\"\"", "/bin/sleep \";\\\"\"");
+
+        /* $ and ` must not be escaped, as the unit file parser does not know \$ and \`. */
+        test_xdg_format_exec_start_one("/bin/sh -c \"echo \\\"\\`whoami\\`\\\" \\\"\\$HOME\\\"\"",
+                                       "/bin/sh -c \"echo \\\"`whoami`\\\" \\\"$HOME\\\"\"");
+        test_xdg_format_exec_start_one("/bin/sh -c '\"$HOME/foo\"'", "/bin/sh -c \"\\\"$HOME/foo\\\"\"");
 
         /* tilde is expanded only if standalone or at the start of a path */
         expected1 = strjoin("/bin/ls ", home);
