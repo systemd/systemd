@@ -81,6 +81,15 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        Changes in systemd-pcrphase:
+
+        * A new "systemd.pcrosseparator=" kernel command line option controls
+          the OS separator measurements made by
+          "systemd-pcrosseparator.service". It accepts either "pre-initrd" (the
+          default, matching the previous behaviour, where the "os-separator"
+          word is measured into PCRs 0-7, 9, 12-14 when the initrd initializes)
+          or "no" (where no OS separator measurement is made).
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements

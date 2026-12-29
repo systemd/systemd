@@ -5,6 +5,7 @@
 #include "sd-varlink.h"
 
 #include "alloc-util.h"
+#include "argv-util.h"
 #include "build.h"
 #include "crypto-util.h"
 #include "dlopen-note.h"
@@ -14,6 +15,7 @@
 #include "main-func.h"
 #include "parse-argument.h"
 #include "pcrextend-util.h"
+#include "proc-cmdline.h"
 #include "string-table.h"
 #include "string-util.h"
 #include "strv.h"
@@ -56,6 +58,73 @@ COMMAND(
 );
 
 #define EXTENSION_STRING_SAFE_LIMIT 1024
+
+/* The policy configured via the "systemd.pcrosseparator=" kernel command line option: which of the OS
+ * separator measurements should actually be made. */
+typedef enum OsSeparatorMode {
+        OS_SEPARATOR_NO,          /* Make no OS separator measurement at all. */
+        OS_SEPARATOR_PRE_INITRD,  /* Measure the "os-separator" when the initrd initializes. */
+        _OS_SEPARATOR_MODE_MAX,
+        _OS_SEPARATOR_MODE_INVALID = -EINVAL,
+} OsSeparatorMode;
+
+static const char* const os_separator_mode_table[_OS_SEPARATOR_MODE_MAX] = {
+        [OS_SEPARATOR_NO]         = "no",
+        [OS_SEPARATOR_PRE_INITRD] = "pre-initrd",
+};
+
+/* A true boolean maps to the default "pre-initrd" behaviour, a false boolean to "no" (index 0). */
+DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING_WITH_BOOLEAN(os_separator_mode, OsSeparatorMode, OS_SEPARATOR_PRE_INITRD);
+
+#define OS_SEPARATOR_MODE_DEFAULT OS_SEPARATOR_PRE_INITRD
+
+static int os_separator_mode_from_cmdline(OsSeparatorMode *ret) {
+        _cleanup_free_ char *value = NULL;
+        int r;
+
+        assert(ret);
+
+        r = proc_cmdline_get_key("systemd.pcrosseparator", PROC_CMDLINE_STRIP_RD_PREFIX, &value);
+        if (r < 0)
+                return log_error_errno(r, "Failed to read systemd.pcrosseparator= kernel command line option: %m");
+        if (r == 0 || !value) {
+                *ret = OS_SEPARATOR_MODE_DEFAULT;
+                return 0;
+        }
+
+        OsSeparatorMode m = os_separator_mode_from_string(value);
+        if (m < 0) {
+                log_warning("Invalid systemd.pcrosseparator= value '%s', using default.", value);
+                *ret = OS_SEPARATOR_MODE_DEFAULT;
+                return 0;
+        }
+
+        *ret = m;
+        return 0;
+}
+
+/* Returns true if the OS separator measurement with the given event type should be skipped. The
+ * "systemd.pcrosseparator=" kernel command line option is only honored for invocations by systemd (i.e. the
+ * "systemd-pcrosseparator.service" unit), so that a manual "systemd-pcrextend" call is never silently
+ * skipped. For non-separator event types this is always false. */
+static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret) {
+        OsSeparatorMode mode;
+        int r;
+
+        assert(ret);
+
+        if (event != TPM2_EVENT_OS_SEPARATOR || !invoked_by_systemd()) {
+                *ret = false;
+                return 0;
+        }
+
+        r = os_separator_mode_from_cmdline(&mode);
+        if (r < 0)
+                return r;
+
+        *ret = mode == OS_SEPARATOR_NO;
+        return 0;
+}
 
 static int parse_argv(int argc, char *argv[], char ***ret_args) {
         assert(argc >= 0);
@@ -576,6 +645,17 @@ static int run(int argc, char *argv[]) {
         /* Override with explicitly configured event type */
         if (arg_event_type >= 0)
                 event = arg_event_type;
+
+        /* The OS separator measurements made by "systemd-pcrosseparator.service" can be disabled via the
+         * "systemd.pcrosseparator=" kernel command line option. */
+        bool skip;
+        r = os_separator_measurement_skip(event, &skip);
+        if (r < 0)
+                return r;
+        if (skip) {
+                log_info("OS separator measurement disabled via systemd.pcrosseparator=, skipping.");
+                return EXIT_SUCCESS;
+        }
 
         if (arg_graceful && !tpm2_is_mostly_supported()) {
                 log_notice("No complete TPM2 support detected, exiting gracefully.");

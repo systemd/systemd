@@ -68,7 +68,9 @@
     <para><filename>systemd-pcrosseparator.service</filename> is a system service that measures the word
     <literal>os-separator</literal> into PCRs 0-7, 9, 12-14. This acts as additional separator measurement
     separating pre-boot (i.e. firmware + bootloader) measurements from OS measurements, and in particular
-    "seals" off the firmware PCRs.</para>
+    "seals" off the firmware PCRs. This measurement may be disabled via the
+    <varname>systemd.pcrosseparator=</varname> kernel command line option, see
+    <citerefentry><refentrytitle>kernel-command-line</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
 
     <para><filename>systemd-pcrproduct.service</filename> is a system service that measures the firmware
     product UUID (as provided by one of SMBIOS, Devicetree, …) into a NvPCR named

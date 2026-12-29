@@ -791,6 +791,18 @@
       </varlistentry>
 
       <varlistentry>
+        <term><varname>systemd.pcrosseparator=</varname></term>
+
+        <listitem><para>Controls the OS separator measurements made by
+        <citerefentry><refentrytitle>systemd-pcrosseparator.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>.
+        Takes one of <literal>pre-initrd</literal> or <literal>no</literal>. If <literal>pre-initrd</literal>
+        (the default) the <literal>os-separator</literal> word is measured into PCRs 0-7, 9, 12-14 when the
+        initrd initializes. If <literal>no</literal> no OS separator measurement is made.</para>
+
+        <xi:include href="version-info.xml" xpointer="v264"/></listitem>
+      </varlistentry>
+
+      <varlistentry>
         <term><varname>ifname=</varname></term>
         <term><varname>net.ifname_policy=</varname></term>
 
