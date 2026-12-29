@@ -1170,6 +1170,15 @@ static int vmspawn_dispatch_vsock_connections(sd_event_source *source, int fd, u
                 return 0;
         }
 
+        /* sd_notify() always binds to a privileged port when talking AF_VSOCK, if it has the privileges to.
+         * Hence insist on that, so that unprivileged code inside the VM cannot send us notifications. */
+        if (peer.vm.svm_port > VSOCK_PORT_PRIVILEGED_MAX) {
+                log_ratelimit_warning(NOTIFY_LOG_RATELIMIT,
+                                      "Got notification connection from unprivileged VSOCK port %u, ignoring.",
+                                      peer.vm.svm_port);
+                return 0;
+        }
+
         event = sd_event_source_get_event(source);
         if (!event)
                 return log_error_errno(SYNTHETIC_ERRNO(ENOENT), "Failed to retrieve event from event source, exiting task");
