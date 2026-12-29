@@ -4,6 +4,10 @@ CHANGES WITH 264 in spe:
 
         Announcements of Future Feature Removals and Incompatible Changes:
 
+        * UTMP support will be completely removed in a future release, as it is
+          not Y2038 safe and there are better alternatives available that
+          should be used instead.
+
         Feature Removals and Incompatible Changes:
 
         * sd-varlink clients now refuse file descriptors on the AF_UNIX
@@ -80,6 +84,11 @@ CHANGES WITH 264 in spe:
         * The meson option -Dgcrypt= has been deprecated and is ignored. It
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
+
+        * The meson option -Dutmp now defaults to false, in preparation for
+          removal in a future version. It is deprecated as it is not Y2038
+          safe, and better alternatives are available providing the same
+          (or better) functionality.
 
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
