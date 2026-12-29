@@ -92,6 +92,11 @@
 #define RETRY_MAX_USEC (3U * USEC_PER_SEC)
 #define RETRY_MAX 10U
 
+/* The local port range to make outgoing connections from: the same range bindresvport() uses, i.e. the upper
+ * half of the privileged ports. Note that libcurl wants these as "long". */
+#define LOCAL_PORT_MIN 512L
+#define LOCAL_PORT_MAX 1023L
+
 /* Which endpoint configuration source has been used, in order of preference */
 typedef enum EndpointSource {
         ENDPOINT_USER,           /* Explicit command line options */
@@ -1157,10 +1162,14 @@ static int context_acquire_data(Context *c) {
         if (sym_curl_easy_setopt(easy, CURLOPT_SOCKOPTDATA, c) != CURLE_OK)
                 return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt function userdata.");
 
-        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORT, 1L) != CURLE_OK)
+        /* Some IMDS implementations (Scaleway) only provide userdata to clients connecting from a privileged
+         * port. Stay away from the lower half of the privileged range however: libcurl tries the ports in
+         * order, and the ones we used remain in TIME-WAIT state for a while, during which local services such
+         * as sshd might be unable to bind to them. */
+        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORT, LOCAL_PORT_MIN) != CURLE_OK)
                 return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port");
 
-        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORTRANGE, 1023L) != CURLE_OK)
+        if (sym_curl_easy_setopt(easy, CURLOPT_LOCALPORTRANGE, LOCAL_PORT_MAX - LOCAL_PORT_MIN + 1L) != CURLE_OK)
                 return context_log_errno(c, LOG_ERR, SYNTHETIC_ERRNO(EIO), "Failed to set CURL setsockopt local port range");
 
         r = curl_glue_perform_async(c->glue, easy, curl_on_finished, c, &c->slot_data);
