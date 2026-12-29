@@ -385,11 +385,29 @@ A start job for unit @UNIT:USER_UNIT@ has finished successfully.
 The job identifier is @JOB_ID@.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: A start job for unit @UNIT:USER_UNIT@ has failed
+Subject: Unit @UNIT:USER_UNIT@ could not be started
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.unit(5)
+Documentation: man:systemd.mount(5)
 
-A start job for unit @UNIT:USER_UNIT@ has finished with a failure.
+A service, file system, or other system resource did not start. The first
+words of the message tell where to look:
+
+- "Failed to ...": its own messages, shortly before this one, usually give
+  the reason.
+- "Timed out waiting for device ...": check that the device is connected. If
+  it was replaced or formatted, a setting may still ask for the old one,
+  often a line in /etc/fstab.
+- "Timed out ...", for anything else: it took too long to start.
+- "Dependency failed for ...": something it needs did not start. Solve that
+  first.
+
+For a disk that is not always connected, add the option "nofail" to its line
+in /etc/fstab.
+
+"systemctl [--user] status @UNIT:USER_UNIT@" shows the unit's state, last
+messages and links to its documentation, if it has any.
 
 The job identifier is @JOB_ID@ and the job result is @JOB_RESULT@.
 
@@ -430,13 +448,26 @@ A reload job for unit @UNIT:USER_UNIT@ has finished.
 The job identifier is @JOB_ID@ and the job result is @JOB_RESULT@.
 
 -- 641257651c1b4ec9a8624d7a40a9e1e7
-Subject: Process @EXECUTABLE@ could not be executed
+Subject: Program @EXECUTABLE@ could not be executed
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.exec(5)
 
-The process @EXECUTABLE@ could not be executed and failed.
+A unit was preparing to run a program, but something went wrong before the
+program could start, so there are no messages from the program itself.
 
-The error number returned by this process is @ERRNO@.
+The error in the message belongs to the step that failed, which the message
+names. For example:
+
+- "EXEC", or "Unable to locate executable": the program is missing or may
+  not be executed. If it is a script, the program named in its first line
+  may be missing. Check that the software is installed completely.
+- "CHDIR": the unit's working directory is missing or cannot be entered.
+- "USER": the user that the unit runs as may not exist.
+
+See "Process Exit Codes" in systemd.exec(5) for the other steps.
+
+See errno(3) for error number @ERRNO@.
 
 -- 0027229ca0644181a76c4e92458afa2e
 Subject: One or more messages could not be forwarded to syslog
@@ -562,8 +593,25 @@ entered the 'dead' state with result '@UNIT_RESULT@'.
 Subject: Unit failed
 Defined-By: systemd
 Support: %SUPPORT_URL%
+Documentation: man:systemd.exec(5)
+Documentation: man:systemd.service(5)
 
-The unit @UNIT:USER_UNIT@ has entered the 'failed' state with result '@UNIT_RESULT@'.
+A unit, such as a service, could not be started or did not end as it should.
+It may have been restarted automatically since. The result in the message
+tells what happened:
+
+- "exit-code": a program reported an error. Its own messages, shortly before
+  this one, usually give the reason.
+- "signal" or "core-dump": a program crashed or was ended from outside.
+- "timeout": the unit took too long to start or to stop.
+- "oom-kill": the system ran out of memory.
+- "start-limit-hit": the unit was started too often in a short time, usually
+  because it failed each time. Look at the earlier failures.
+
+See "$SERVICE_RESULT" in systemd.exec(5) for the other results.
+
+"systemctl [--user] status @UNIT:USER_UNIT@" shows the unit's state, last
+messages and links to its documentation, if it has any.
 
 -- 98e322203f7a4ed290d09fe03c09fe15
 Subject: Unit process exited
