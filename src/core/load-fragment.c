@@ -2627,7 +2627,7 @@ int config_parse_user_group_compat(
                 log_struct(LOG_NOTICE,
                            LOG_MESSAGE("%s:%u: Special user %s configured, this is not safe!", filename, line, k),
                            LOG_MESSAGE_ID(SD_MESSAGE_NOBODY_USER_UNSUITABLE_STR),
-                           LOG_ITEM("UNIT=%s", unit),
+                           LOG_UNIT_ID(u),
                            LOG_ITEM("OFFENDING_USER=%s", k),
                            LOG_ITEM("CONFIG_FILE=%s", filename),
                            LOG_ITEM("CONFIG_LINE=%u", line));
