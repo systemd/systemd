@@ -18,17 +18,14 @@ fi
 # Exit status the guest test runner reports on success (its unit's SuccessActionExitStatus=). vmspawn
 # forwards the guest PID1's EXIT_STATUS over the vsock notify socket and exits with it.
 _COCO_GUEST_PASS=123
-# vsock port the host listens on for the guest's per-check result records, distinct from vmspawn's own
-# (kernel-assigned) notify port. The host binds CID_ANY:PORT; the guest connects to CID 2 (host):PORT.
-_COCO_RESULT_PORT=4321
 
-# _coco_guest_unit COCO_TYPE UNITS_DIR TESTCASES
+# _coco_guest_unit COCO_TYPE UNITS_DIR TESTCASES RESULT_PORT
 # Emit the one-shot unit that runs the guest test runner: passes the coco type, result port and
 # the requested checks via the environment, and relays the aggregate verdict via
 # SuccessAction/EXIT_STATUS. Its output, including the trace and why an assertion failed, goes to
 # the console as well, which the host dumps when the guest fails.
 _coco_guest_unit() {
-    local coco_type="${1:?}" units_dir="${2:?}" testcases="${3:?}"
+    local coco_type="${1:?}" units_dir="${2:?}" testcases="${3:?}" result_port="${4:?}"
     cat <<EOF
 [Unit]
 Description=coco guest self-check
@@ -41,7 +38,7 @@ FailureActionExitStatus=1
 Type=oneshot
 StandardOutput=journal+console
 Environment=COCO_TYPE=$coco_type
-Environment=COCO_RESULT_PORT=$_COCO_RESULT_PORT
+Environment=COCO_RESULT_PORT=$result_port
 Environment="COCO_TESTCASES=$testcases"
 ExecStart=$units_dir/guest-test-runner.sh
 EOF
@@ -182,19 +179,24 @@ vmspawn_boot_coco() {
     local machine="${1:?}" coco_type="${2:?}" workdir="${3:?}" testcases="${4:?}"
     shift 4
 
-    local units_dir results console guest_unit guest_dropin rc=0 listener_pid=""
+    local units_dir results console guest_unit guest_dropin result_port rc=0 listener_pid=""
     units_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
     results="$workdir/results"
     console="$workdir/console.log"
     : >"$results"
 
-    guest_unit="$(_coco_guest_unit "$coco_type" "$units_dir" "$testcases")"
+    # vsock port the host listens on for the guest's records. The host binds CID_ANY:PORT; the guest
+    # connects to CID 2 (host):PORT. Containers share the vsock port space with the host, so use a random
+    # port: with a fixed one we could receive the records of a guest of another test run on the same host.
+    result_port=$((1024 + SRANDOM % 1000000000))
+
+    guest_unit="$(_coco_guest_unit "$coco_type" "$units_dir" "$testcases" "$result_port")"
     guest_dropin="$(_coco_guest_dropin)"
 
     # Collect the records the guest ships over vsock (single connection, guest closes when done):
     # per-check results and any artifacts the checks exported. The per-check breakdown is
     # best-effort: the aggregate exit status below is the authoritative pass/fail.
-    socat -u "VSOCK-LISTEN:$_COCO_RESULT_PORT" "OPEN:$results,creat" &
+    socat -u "VSOCK-LISTEN:$result_port" "OPEN:$results,creat" &
     listener_pid=$!
 
     timeout -k 30 300 systemd-vmspawn \
