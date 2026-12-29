@@ -97,7 +97,7 @@ def test_uninitialized_t():
     )
 
 
-def test_content(line, expected, *, user, extra={}, subpath='/arg', path_cb=None):
+def test_content(line, expected, *, user, extra={}, subpath='/arg', path_cb=None, check_cb=None):
     d = tempfile.TemporaryDirectory(prefix='test-content.', dir=temp_dir.name)
     if path_cb is not None:
         path_cb(d.name, subpath)
@@ -107,6 +107,8 @@ def test_content(line, expected, *, user, extra={}, subpath='/arg', path_cb=None
     content = open(arg).read()
     print(f'expect: {expected!r}\nactual: {content!r}')
     assert content == expected
+    if check_cb is not None:
+        check_cb(d.name, subpath)
 
 
 def test_valid_specifiers(*, user):
@@ -220,17 +222,29 @@ def file(parent, subpath):
         f.write(content.encode())
 
 
+def dangling_symlink(parent, subpath):
+    first_component = subpath.split('/')[1]
+    os.symlink('missing', parent + '/' + first_component)
+
+
 def valid_symlink(parent, subpath):
     target = 'link-target'
-    link_path = parent + target
+    link_path = parent + '/' + target
     os.makedirs(link_path, mode=0o755, exist_ok=True)
     first_component = subpath.split('/')[1]
     path = parent + '/' + first_component
     os.symlink(target, path, target_is_directory=True)
 
 
+def check_valid_symlink(parent, subpath):
+    # The symlink must have been followed, not replaced.
+    path = parent + '/' + subpath.split('/')[1]
+    assert os.path.islink(path)
+    assert os.readlink(path) == 'link-target'
+
+
 def test_hard_cleanup(*, user):
-    type_cbs = [None, file, mkdir, symlink]
+    type_cbs = [None, file, mkdir, symlink, dangling_symlink]
     if 'mkfifo' in dir(os):
         type_cbs.append(mkfifo)
 
@@ -241,7 +255,14 @@ def test_hard_cleanup(*, user):
 
     # Test the case that a valid symlink is in the path.
     label = 'valid_symlink-deep'
-    test_content('f= {} - - - - ' + label, label, user=user, subpath='/deep/1/2', path_cb=valid_symlink)
+    test_content(
+        'f= {} - - - - ' + label,
+        label,
+        user=user,
+        subpath='/deep/1/2',
+        path_cb=valid_symlink,
+        check_cb=check_valid_symlink,
+    )
 
 
 def test_base64():
