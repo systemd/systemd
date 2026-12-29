@@ -173,6 +173,13 @@ def test_valid_specifiers(*, user):
                  xdg_data_home if user else '/usr/share',
                  user=user)  # fmt: skip
 
+    xdg_config_home = os.getenv('XDG_CONFIG_HOME')
+    if xdg_config_home is None and user:
+        xdg_config_home = os.path.join(home, '.config')
+    test_content('f {} - - - - %E',
+                 xdg_config_home if user else '/etc',
+                 user=user)  # fmt: skip
+
     test_content('f {} - - - - %L',
                  os.path.join(xdg_state_home, 'log') if user else '/var/log',
                  user=user)  # fmt: skip
