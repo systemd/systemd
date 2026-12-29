@@ -143,57 +143,57 @@ Support: %SUPPORT_URL%
 关机已开始，所有系统服务均已结束，所有文件系统已卸载。
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: @UNIT@ 单元已开始启动
+Subject: @UNIT:USER_UNIT@ 单元已开始启动
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已开始启动。
+@UNIT:USER_UNIT@ 单元已开始启动。
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: @UNIT@ 单元已结束启动
+Subject: @UNIT:USER_UNIT@ 单元已结束启动
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已结束启动。
+@UNIT:USER_UNIT@ 单元已结束启动。
 
 启动结果为“@JOB_RESULT@”。
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: @UNIT@ 单元已开始停止操作
+Subject: @UNIT:USER_UNIT@ 单元已开始停止操作
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已开始停止操作。
+@UNIT:USER_UNIT@ 单元已开始停止操作。
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: @UNIT@ 单元已结束停止操作
+Subject: @UNIT:USER_UNIT@ 单元已结束停止操作
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已结束停止操作。
+@UNIT:USER_UNIT@ 单元已结束停止操作。
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: @UNIT@ 单元已失败
+Subject: @UNIT:USER_UNIT@ 单元已失败
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已失败。
+@UNIT:USER_UNIT@ 单元已失败。
 
 结果为“@JOB_RESULT@”。
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: @UNIT@ 单元已开始重新载入其配置
+Subject: @UNIT:USER_UNIT@ 单元已开始重新载入其配置
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已开始重新载入其配置。
+@UNIT:USER_UNIT@ 单元已开始重新载入其配置。
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: @UNIT@ 单元已结束配置重载入
+Subject: @UNIT:USER_UNIT@ 单元已结束配置重载入
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-@UNIT@ 单元已结束配置重载入操作。
+@UNIT:USER_UNIT@ 单元已结束配置重载入操作。
 
 结果为“@JOB_RESULT@”。
 

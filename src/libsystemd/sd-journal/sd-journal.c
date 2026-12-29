@@ -3832,22 +3832,35 @@ _public_ int sd_journal_reliable_fd(sd_journal *j) {
         return !j->on_network;
 }
 
-static char *lookup_field(const char *field, void *userdata) {
+static char *lookup_field(const char *fields, void *userdata) {
         sd_journal *j = ASSERT_PTR(userdata);
-        const void *data;
-        size_t size, d;
+        _cleanup_strv_free_ char **l = NULL;
         int r;
 
-        assert(field);
+        assert(fields);
 
-        r = sd_journal_get_data(j, field, &data, &size);
-        if (r < 0 ||
-            size > REPLACE_VAR_MAX)
-                return strdup(field);
+        /* Takes a colon-separated list of field names, and returns the value of the first one that the
+         * current entry has, or the first name if it has none of them. */
 
-        d = strlen(field) + 1;
+        l = strv_split(fields, ":");
+        if (!l)
+                return NULL;
 
-        return strndup((const char*) data + d, size - d);
+        STRV_FOREACH(field, l) {
+                const void *data;
+                size_t size, d;
+
+                r = sd_journal_get_data(j, *field, &data, &size);
+                if (r < 0 ||
+                    size > REPLACE_VAR_MAX)
+                        continue;
+
+                d = strlen(*field) + 1;
+
+                return strndup((const char*) data + d, size - d);
+        }
+
+        return strdup(l[0]);
 }
 
 static int journal_get_catalog_file(sd_journal *j, CatalogFile **ret) {

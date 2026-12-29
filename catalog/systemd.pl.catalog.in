@@ -378,65 +378,65 @@ Defined-By: systemd
 Support: %SUPPORT_URL%
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Rozpoczęto wykonywanie zadania uruchamiania dla jednostki @UNIT@
+Subject: Rozpoczęto wykonywanie zadania uruchamiania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Rozpoczęto wykonywanie zadania uruchamiania dla jednostki @UNIT@.
+Rozpoczęto wykonywanie zadania uruchamiania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Pomyślnie ukończono zadanie uruchamiania dla jednostki @UNIT@
+Subject: Pomyślnie ukończono zadanie uruchamiania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Pomyślnie ukończono zadanie uruchamiania dla jednostki @UNIT@.
+Pomyślnie ukończono zadanie uruchamiania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Zadanie uruchamiania dla jednostki @UNIT@ się nie powiodło
+Subject: Zadanie uruchamiania dla jednostki @UNIT:USER_UNIT@ się nie powiodło
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Zadanie uruchamiania dla jednostki @UNIT@ zostało ukończone z niepowodzeniem.
+Zadanie uruchamiania dla jednostki @UNIT:USER_UNIT@ zostało ukończone z niepowodzeniem.
 
 Identyfikator zadania: @JOB_ID@, wynik zadania: @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Rozpoczęto wykonywanie zadania zatrzymania dla jednostki @UNIT@
+Subject: Rozpoczęto wykonywanie zadania zatrzymania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Rozpoczęto wykonywanie zadania zatrzymania dla jednostki @UNIT@.
+Rozpoczęto wykonywanie zadania zatrzymania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Ukończono zadanie zatrzymania dla jednostki @UNIT@
+Subject: Ukończono zadanie zatrzymania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Ukończono zadanie zatrzymania dla jednostki @UNIT@.
+Ukończono zadanie zatrzymania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@, wynik zadania: @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Rozpoczęto wykonywanie zadania ponownego wczytania dla jednostki @UNIT@
+Subject: Rozpoczęto wykonywanie zadania ponownego wczytania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Rozpoczęto wykonywanie zadania ponownego wczytania dla jednostki @UNIT@.
+Rozpoczęto wykonywanie zadania ponownego wczytania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Ukończono zadanie ponownego wczytania dla jednostki @UNIT@
+Subject: Ukończono zadanie ponownego wczytania dla jednostki @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Ukończono zadanie ponownego wczytania dla jednostki @UNIT@.
+Ukończono zadanie ponownego wczytania dla jednostki @UNIT:USER_UNIT@.
 
 Identyfikator zadania: @JOB_ID@, wynik zadania: @JOB_RESULT@.
 
@@ -541,28 +541,28 @@ Defined-By: systemd
 Support: %SUPPORT_URL%
 
 W wyniki skonfigurowania ustawienia Restart= zaplanowano automatyczne ponowne
-uruchamianie jednostki @UNIT@.
+uruchamianie jednostki @UNIT:USER_UNIT@.
 
 -- ae8f7b866b0347b9af31fe1c80b127c0
 Subject: Zasoby zużyte przez uruchomienie jednostki
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jednostka @UNIT@ została ukończona, zużywając wskazane zasoby.
+Jednostka @UNIT:USER_UNIT@ została ukończona, zużywając wskazane zasoby.
 
 -- 7ad2d189f7e94e70a38c781354912448
 Subject: Jednostka się powiodła
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jednostka @UNIT@ pomyślnie przeszła do stanu „dead” (martwego).
+Jednostka @UNIT:USER_UNIT@ pomyślnie przeszła do stanu „dead” (martwego).
 
 -- 0e4284a0caca4bfc81c0bb6786972673
 Subject: Pominięto jednostkę
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jednostka @UNIT@ została pominięta z powodu niepowodzenia
+Jednostka @UNIT:USER_UNIT@ została pominięta z powodu niepowodzenia
 polecenia ExecCondition=, i przeszła do stanu „dead” (martwego)
 z wynikiem „@UNIT_RESULT@”.
 
@@ -571,7 +571,7 @@ Subject: Jednostka się nie powiodła
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Jednostka @UNIT@ przeszła do stanu „failed” (niepowodzenia)
+Jednostka @UNIT:USER_UNIT@ przeszła do stanu „failed” (niepowodzenia)
 z wynikiem „@UNIT_RESULT@”.
 
 -- 98e322203f7a4ed290d09fe03c09fe15
@@ -579,7 +579,7 @@ Subject: Proces jednostki zakończył działanie
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Proces @COMMAND@= należący do jednostki @UNIT@ zakończył działanie.
+Proces @COMMAND@= należący do jednostki @UNIT:USER_UNIT@ zakończył działanie.
 
 Kod wyjścia procesu: „@EXIT_CODE@”, jego stan wyjścia: @EXIT_STATUS@.
 
@@ -614,18 +614,18 @@ Możliwe są następujące „etykiety”:
 Obecny system ma etykietę „@TAINT@”.
 
 -- fe6faa94e7774663a0da52717891d8ef
-Subject: Proces jednostki @UNIT@ został zakończony przez OOM Killer
+Subject: Proces jednostki @UNIT:USER_UNIT@ został zakończony przez OOM Killer
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Proces jednostki @UNIT@ został zakończony przez mechanizm kończenia
+Proces jednostki @UNIT:USER_UNIT@ został zakończony przez mechanizm kończenia
 procesów przy braku pamięci (OOM) jądra Linux. Zwykle wskazuje to,
 że system ma mało pamięci i należało ją zwolnić. Proces powiązany
-z jednostką @UNIT@ został uznany za najlepszy do zakończenia
+z jednostką @UNIT:USER_UNIT@ został uznany za najlepszy do zakończenia
 i jądro wymusiło zakończenie jego działania.
 
 Proszę zauważyć, że brak pamięci mógł nie zostać spowodowany
-przez jednostkę @UNIT@.
+przez jednostkę @UNIT:USER_UNIT@.
 
 -- b61fdac612e94b9182285b998843061f
 Subject: Przyjmowanie nazwy użytkownika/grupy @USER_GROUP_NAME@, która nie zgadza się ze ścisłymi regułami nazw użytkowników/grup.
@@ -876,18 +876,18 @@ który wskazuje, gdzie wystąpił błąd, co może być przydatne do ustalenia
 szczegółów problemu.
 
 -- d989611b15e44c9dbf31e3c81256e4ed
-Subject: Usługa systemd-oomd zakończyła co najmniej jeden proces w jednostce @UNIT@
+Subject: Usługa systemd-oomd zakończyła co najmniej jeden proces w jednostce @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 Documentation: man:systemd-oomd.service(8)
 
-Co najmniej jeden proces w jednostce @UNIT@ został zakończony przez usługę
+Co najmniej jeden proces w jednostce @UNIT:USER_UNIT@ został zakończony przez usługę
 systemd-oomd w celu przeciwdziałania sytuacji braku pamięci w systemie. Zwykle
 wskazuje to, że system ma mało pamięci i usługa systemd-oomd zdecydowała się
 zakończyć co najmniej jeden proces, aby zmniejszyć brak pamięci.
 
 Proszę zauważyć, że brak pamięci mógł nie zostać spowodowany
-przez jednostkę @UNIT@.
+przez jednostkę @UNIT:USER_UNIT@.
 
 -- 010190138f494e29a0ef6669749531aa
 Subject: Dla urządzenia @DEVICE@ nie można utworzyć prawidłowej nazwy jednostki

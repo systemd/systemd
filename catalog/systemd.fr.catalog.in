@@ -180,53 +180,53 @@ services du système sont terminés et tous les systèmes de fichiers sont
 démontés.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: L'unité (unit) @UNIT@ a commencé à démarrer
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a commencé à démarrer
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a commencé à démarrer.
+L'unité (unit) @UNIT:USER_UNIT@ a commencé à démarrer.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: L'unité (unit) @UNIT@ a terminé son démarrage
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a terminé son démarrage
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a terminé son démarrage, avec le résultat @JOB_RESULT@.
+L'unité (unit) @UNIT:USER_UNIT@ a terminé son démarrage, avec le résultat @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: L'unité (unit) @UNIT@ a commencé à s'arrêter
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a commencé à s'arrêter
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a commencé à s'arrêter.
+L'unité (unit) @UNIT:USER_UNIT@ a commencé à s'arrêter.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: L'unité (unit) @UNIT@ a terminé son arrêt
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a terminé son arrêt
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a terminé son arrêt.
+L'unité (unit) @UNIT:USER_UNIT@ a terminé son arrêt.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: L'unité (unit) @UNIT@ a échoué
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a échoué
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a échoué, avec le résultat @JOB_RESULT@.
+L'unité (unit) @UNIT:USER_UNIT@ a échoué, avec le résultat @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: L'unité (unit) @UNIT@ a commencé à recharger sa configuration
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a commencé à recharger sa configuration
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a commencé à recharger sa configuration.
+L'unité (unit) @UNIT:USER_UNIT@ a commencé à recharger sa configuration.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: L'unité (unit) @UNIT@ a terminé de recharger configuration
+Subject: L'unité (unit) @UNIT:USER_UNIT@ a terminé de recharger configuration
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ a terminé de recharger configuration,
+L'unité (unit) @UNIT:USER_UNIT@ a terminé de recharger configuration,
 avec le résultat @JOB_RESULT@.
 
 -- 641257651c1b4ec9a8624d7a40a9e1e7
@@ -321,7 +321,7 @@ Subject: Le redémarrage automatique d'une unité (unit) a été planifié
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Le redémarrage automatique de l'unité (unit) @UNIT@ a été planifié, en
+Le redémarrage automatique de l'unité (unit) @UNIT:USER_UNIT@ a été planifié, en
 raison de sa configuration avec le paramètre Restart=.
 
 -- ae8f7b866b0347b9af31fe1c80b127c0
@@ -329,7 +329,7 @@ Subject: Ressources consommées durant l'éxécution de l'unité (unit)
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-L'unité (unit) @UNIT@ s'est arrêtée et a consommé les ressources indiquées.
+L'unité (unit) @UNIT:USER_UNIT@ s'est arrêtée et a consommé les ressources indiquées.
 
 -- 50876a9db00f4c40bde1a2ad381c3a1b
 Subject: Le système est configuré d'une manière qui pourrait causer des problèmes

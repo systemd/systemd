@@ -79,6 +79,9 @@ The text format of the .catalog files is as follows:
 * When a catalog entry is printed on screen for a specific log entry simple variable replacements are applied.
 Journal field names enclosed in @ will be replaced by their values, if such a field is available in an entry.
 If such a field is not defined in an entry the enclosing @ will be dropped but the variable name is kept.
+Multiple field names may be specified, separated by colons, for example `@UNIT:USER_UNIT@`.
+The variable is then replaced by the value of the first field that is available in the entry, or by the first name if none of them is.
+Versions before 264 do not support such lists, and show them unmodified.
 See [systemd's own message catalog](https://github.com/systemd/systemd/blob/main/catalog/systemd.catalog.in) for a complete example for a catalog file.
 
 ## Adding Message Catalog Support to Your Program
