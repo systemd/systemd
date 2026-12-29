@@ -50,23 +50,26 @@
     and <literal>content_type</literal> record fields are not used and ignored if present. Each pcrlock file
     defines one set of expected, ordered PCR measurements of a specific component of the boot.</para>
 
-    <para>*.pcrlock files may be placed in various <filename>.d/</filename> drop-in directories (see above
-    for a full list). All matching files discovered in these directories are sorted alphabetically by their
-    file name (without taking the actual directory they were found in into account): pcrlock files with
-    alphabetically earlier names are expected to cover measurements done before those with alphabetically
-    later names. In order to make positioning pcrlock files in the boot process convenient the files are
-    expected (by convention, this is not enforced) to be named
-    <literal><replaceable>NNN</replaceable>-<replaceable>component</replaceable>.pcrlock</literal> (where
-    <replaceable>NNN</replaceable> is a three-digit decimal number), for example
+    <para>Each <filename>*.pcrlock</filename> file or <filename>*.pcrlock.d/</filename> subdirectory
+    directly below one of the <filename>pcrlock.d/</filename> directories listed above describes a boot
+    component. <command>systemd-pcrlock</command> sorts these files and subdirectories together
+    lexicographically by name, regardless of which top-level directory contains them. Earlier names
+    correspond to measurements made earlier in the boot process. By convention, a file is named
+    <literal><replaceable>NNN</replaceable>-<replaceable>component</replaceable>.pcrlock</literal>, where
+    <replaceable>NNN</replaceable> is a three-digit decimal number, for example
     <filename>750-enter-initrd.pcrlock</filename>.</para>
 
-    <para>For various components of the boot process more than one alternative pcrlock file shall be
-    supported (i.e. "variants"). For example to cover multiple kernels installed in parallel in the access
-    policy, or multiple versions of the boot loader. This can be done by placing
-    <filename>*.pcrlock.d/*.pcrlock</filename> in the drop-in dirs, i.e. a common directory for a specific
-    component, that contains one or more pcrlock files each covering one <emphasis>variant</emphasis> of the
-    component. Example: <filename>650-kernel.pcrlock.d/6.5.5-200.fc38.x86_64.pcrlock</filename> and
-    <filename>650-kernel.pcrlock.d/6.5.7-100.fc38.x86_64.pcrlock</filename></para>
+    <para>Each <filename>*.pcrlock</filename> file inside a component's <filename>*.pcrlock.d/</filename>
+    subdirectory describes one <emphasis>variant</emphasis> of that component. For example, to allow
+    either of two kernel versions, place <filename>6.5.5.pcrlock</filename> and
+    <filename>6.5.7.pcrlock</filename> in <filename>/etc/pcrlock.d/650-kernel.pcrlock.d/</filename>.
+    Both variants occupy the same position in the boot sequence, determined by
+    <filename>650-kernel.pcrlock.d/</filename>.</para>
+
+    <para>Variant files from identically named component subdirectories are collected across all top-level
+    directories. If two <filename>*.pcrlock</filename> files have the same path relative to
+    <filename>pcrlock.d/</filename>, the file in the directory listed first above takes precedence.
+    This applies to both component files and variant files.</para>
 
     <para>Components may have any number of variants. If a PCR ends up with more than eight alternative
     values, <command>systemd-pcrlock</command> expresses them in the TPM2 access policy as a balanced tree of
