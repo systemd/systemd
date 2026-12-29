@@ -3342,10 +3342,21 @@ static int rm_if_wrong_type_safe(
         if (!arg_dry_run) {
                 if ((st.st_mode & S_IFMT) == S_IFDIR) {
                         _cleanup_close_ int child_fd = -EBADF;
+                        struct stat child_st;
 
-                        child_fd = xopenat(parent_fd, name, O_NOCTTY | O_DIRECTORY);
+                        /* We determined above that this is a directory and not a symlink, hence don't follow
+                         * symlinks here, and validate that we pinned the very inode we checked. */
+                        child_fd = xopenat(parent_fd, name, O_NOCTTY | O_DIRECTORY | O_NOFOLLOW);
                         if (child_fd < 0)
                                 return log_error_errno(child_fd, "Failed to open \"%s/%s\": %m", parent_name ?: "...", name);
+
+                        if (fstat(child_fd, &child_st) < 0)
+                                return log_error_errno(errno, "Failed to stat \"%s/%s\": %m", parent_name ?: "...", name);
+
+                        if (!stat_inode_same(&st, &child_st))
+                                return log_error_errno(SYNTHETIC_ERRNO(ESTALE),
+                                                       "\"%s/%s\" was replaced while we were looking at it, refusing to remove it.",
+                                                       parent_name ?: "...", name);
 
                         r = rm_rf_children(TAKE_FD(child_fd), REMOVE_ROOT|REMOVE_SUBVOLUME|REMOVE_PHYSICAL, &st);
                         if (r < 0)
@@ -3394,6 +3405,8 @@ static int mkdir_parents_rm_if_wrong_type(mode_t child_mode, const char *path) {
         /* Check every parent directory in the path, except the last component */
         for (const char *e = path;;) {
                 _cleanup_close_ int next_fd = -EBADF;
+                struct stat next_st;
+                bool created = false;
                 char t[path_len + 1];
                 const char *s;
 
@@ -3423,19 +3436,23 @@ static int mkdir_parents_rm_if_wrong_type(mode_t child_mode, const char *path) {
                                         (void) fd_get_path(parent_fd, &parent_name);
                                         return log_error_errno(r, "Failed to mkdir \"%s\" at \"%s\": %m", t, strnull(parent_name));
                                 }
+
+                                created = true;
                         }
                 } else if (r < 0)
                         /* rm_if_wrong_type_safe already logs errors. */
                         return r;
 
-                next_fd = xopenat(parent_fd, t, O_NOCTTY | O_DIRECTORY);
+                /* Symlinks to directories are OK for pre-existing parents, but if we just created the
+                 * directory ourselves it cannot be a symlink. */
+                next_fd = xopenat(parent_fd, t, O_NOCTTY | O_DIRECTORY | (created ? O_NOFOLLOW : 0));
                 if (next_fd < 0) {
                         _cleanup_free_ char *parent_name = NULL;
 
                         (void) fd_get_path(parent_fd, &parent_name);
                         return log_error_errno(next_fd, "Failed to open \"%s\" at \"%s\": %m", t, strnull(parent_name));
                 }
-                r = RET_NERRNO(fstat(next_fd, &parent_st));
+                r = RET_NERRNO(fstat(next_fd, &next_st));
                 if (r < 0) {
                         _cleanup_free_ char *parent_name = NULL;
 
@@ -3443,7 +3460,19 @@ static int mkdir_parents_rm_if_wrong_type(mode_t child_mode, const char *path) {
                         return log_error_errno(r, "Failed to stat \"%s\" at \"%s\": %m", t, strnull(parent_name));
                 }
 
+                /* rm_if_wrong_type_safe() checked the transition by name, let's check it again for the inode we
+                 * actually pinned. Skip this for directories we just created: those are owned by us, regardless
+                 * of who owns the parent. */
+                if (!created && stat_unsafe_transition(&parent_st, &next_st)) {
+                        _cleanup_free_ char *parent_name = NULL;
+
+                        (void) fd_get_path(parent_fd, &parent_name);
+                        return log_error_errno(SYNTHETIC_ERRNO(ENOLINK),
+                                               "Unsafe transition from \"%s\" to \"%s\".", strnull(parent_name), t);
+                }
+
                 close_and_replace(parent_fd, next_fd);
+                parent_st = next_st;
         }
 }
 
