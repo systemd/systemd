@@ -1803,8 +1803,6 @@ SPDX-License-Identifier: LGPL-2.1-or-later
 - measure some string via pcrphase whenever we end up booting into emergency
   mode.
 
-- measure some string via pcrphase whenever we resume from hibernate
-
 - Merge systemd-creds options --uid= (which accepts user names) and --user.
 
 - merge unit_kill_common() and unit_kill_context()

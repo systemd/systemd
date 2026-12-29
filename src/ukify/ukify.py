@@ -706,6 +706,7 @@ KNOWN_PHASES = (
     'ready',
     'shutdown',
     'final',
+    'hibernate-thaw',
 )
 
 

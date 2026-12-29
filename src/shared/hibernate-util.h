@@ -8,6 +8,7 @@ typedef struct HibernationDevice {
         dev_t devno;
         uint64_t offset; /* in memory pages */
         char *path;
+        bool in_kernel; /* already configured in /sys/power/resume & /sys/power/resume_offset */
 } HibernationDevice;
 
 void hibernation_device_done(HibernationDevice *hibernation_device);
@@ -18,6 +19,9 @@ static inline int find_suitable_hibernation_device(HibernationDevice *ret) {
 }
 
 int hibernation_is_safe(void);
+
+int hibernation_image_present(int fd, uint64_t offset);
+int hibernation_image_invalidate(int fd, uint64_t offset);
 
 int write_resume_config(dev_t devno, uint64_t offset, const char *device);
 
