@@ -66,10 +66,13 @@
     PCR 15.</para>
 
     <para><filename>systemd-pcrosseparator.service</filename> is a system service that measures the word
-    <literal>os-separator</literal> into PCRs 0-7, 9, 12-14. This acts as additional separator measurement
-    separating pre-boot (i.e. firmware + bootloader) measurements from OS measurements, and in particular
-    "seals" off the firmware PCRs. This measurement may be disabled via the
-    <varname>systemd.pcrosseparator=</varname> kernel command line option, see
+    <literal>os-separator</literal> into PCRs 0-7, 9, 12-14 when the initrd initializes, and optionally the word
+    <literal>os-initrd-separator</literal> into the same PCRs when the initrd is about to transition into the
+    host OS. These act as additional separator measurements separating pre-boot (i.e. firmware + bootloader)
+    measurements from initrd measurements, and initrd measurements from the host OS measurements
+    respectively, and in particular "seal" off the firmware PCRs. Which of these measurements are made is
+    controlled by the <varname>systemd.pcrosseparator=</varname> kernel command line option (by default only
+    the <literal>os-separator</literal> measurement is made), see
     <citerefentry><refentrytitle>kernel-command-line</refentrytitle><manvolnum>7</manvolnum></citerefentry>.</para>
 
     <para><filename>systemd-pcrproduct.service</filename> is a system service that measures the firmware

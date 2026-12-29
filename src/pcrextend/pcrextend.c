@@ -62,14 +62,18 @@ COMMAND(
  * "systemd.pcrosseparator=" kernel command line option. */
 typedef enum OsSeparatorMode {
         OS_SEPARATOR_PRE_INITRD,  /* Measure the "os-separator" when the initrd initializes. */
+        OS_SEPARATOR_POST_INITRD, /* Measure the "os-initrd-separator" when the initrd transitions into the host OS. */
+        OS_SEPARATOR_BOTH,        /* Make both of the above measurements. */
         OS_SEPARATOR_NO,          /* Make no OS separator measurement at all. */
         _OS_SEPARATOR_MODE_MAX,
         _OS_SEPARATOR_MODE_INVALID = -EINVAL,
 } OsSeparatorMode;
 
 static const char* const os_separator_mode_table[_OS_SEPARATOR_MODE_MAX] = {
-        [OS_SEPARATOR_PRE_INITRD] = "pre-initrd",
-        [OS_SEPARATOR_NO]         = "no",
+        [OS_SEPARATOR_PRE_INITRD]  = "pre-initrd",
+        [OS_SEPARATOR_POST_INITRD] = "post-initrd",
+        [OS_SEPARATOR_BOTH]        = "both",
+        [OS_SEPARATOR_NO]          = "no",
 };
 
 DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING(os_separator_mode, OsSeparatorMode);
@@ -109,7 +113,7 @@ static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret
 
         assert(ret);
 
-        if (event != TPM2_EVENT_OS_SEPARATOR) {
+        if (!IN_SET(event, TPM2_EVENT_OS_SEPARATOR, TPM2_EVENT_OS_INITRD_SEPARATOR)) {
                 *ret = false;
                 return 0;
         }
@@ -118,7 +122,23 @@ static int os_separator_measurement_skip(Tpm2UserspaceEventType event, bool *ret
         if (r < 0)
                 return r;
 
-        *ret = mode == OS_SEPARATOR_NO;
+        switch (mode) {
+        case OS_SEPARATOR_PRE_INITRD:
+                *ret = event != TPM2_EVENT_OS_SEPARATOR;
+                break;
+        case OS_SEPARATOR_POST_INITRD:
+                *ret = event != TPM2_EVENT_OS_INITRD_SEPARATOR;
+                break;
+        case OS_SEPARATOR_BOTH:
+                *ret = false;
+                break;
+        case OS_SEPARATOR_NO:
+                *ret = true;
+                break;
+        default:
+                assert_not_reached();
+        }
+
         return 0;
 }
 
