@@ -94,6 +94,10 @@ int pam_acquire_bus_connection(
                 PamBusData **ret_pam_bus_data);
 int pam_get_bus_data(pam_handle_t *pamh, const char *module_name, PamBusData **ret);
 
+int pam_save_environ(pam_handle_t *pamh);
+int pam_swap_environ(pam_handle_t *pamh, char ***ret_previous);
+void pam_restore_environp(char ***previous);
+
 void pam_cleanup_free(pam_handle_t *pamh, void *data, int error_status);
 void pam_cleanup_close(pam_handle_t *pamh, void *data, int error_status);
 

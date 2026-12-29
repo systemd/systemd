@@ -1867,6 +1867,11 @@ _public_ PAM_EXTERN int pam_sm_open_session(
 
         pam_log_setup();
 
+        /* Save the environment block as it is now, so that we can use it again when the session is closed */
+        r = pam_save_environ(pamh);
+        if (r != PAM_SUCCESS)
+                return r;
+
         uint64_t default_capability_bounding_set = CAP_MASK_UNSET, default_capability_ambient_set = CAP_MASK_UNSET;
         const char *class_pam = NULL, *type_pam = NULL, *desktop_pam = NULL, *area_pam = NULL, *inhibit_what_pam = NULL, *inhibit_why_pam = NULL;
         bool debug = false;
@@ -2022,6 +2027,13 @@ _public_ PAM_EXTERN int pam_sm_close_session(
         r = dlopen_libpam(LOG_DEBUG);
         if (r < 0)
                 return PAM_SERVICE_ERR;
+
+        /* The application might have changed its environment block since the session was opened, for example
+         * to prepare it for the session's processes. Hence switch back to the original one while we run. */
+        _cleanup_(pam_restore_environp) char **previous_environ = POINTER_MAX;
+        r = pam_swap_environ(pamh, &previous_environ);
+        if (r != PAM_SUCCESS)
+                return r;
 
         pam_log_setup();
 
