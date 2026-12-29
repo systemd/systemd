@@ -847,9 +847,12 @@
         <varlistentry>
           <term><varname>TAG</varname></term>
           <listitem>
-            <para>Match against one of device tags. It can be used once a TAG key has been set in one of the
-            preceding rules. There may be multiple tags; only one needs to match. If the operator is
-            <literal>!=</literal>, the token returns true only if there is no tag matched.</para>
+            <para>Match against one of the current tags of the event device, i.e. the tags set by the
+            <varname>TAG</varname> assignment key in preceding rules during the current event (also exposed
+            as the <literal>CURRENT_TAGS</literal> property). Tags set only during earlier events of the
+            device are not tested, even though they remain in the <literal>TAGS</literal> property. There may
+            be multiple tags; only one needs to match. If the operator is <literal>!=</literal>, the token
+            returns true only if there is no tag matched.</para>
           </listitem>
         </varlistentry>
 
@@ -934,8 +937,14 @@
         <varlistentry>
           <term><varname>TAGS</varname></term>
           <listitem>
-            <para>Search the devpath upwards for a device with matching tag. If the operator is
-            <literal>!=</literal>, the token returns true only if there is no tag matched.</para>
+            <para>Search the devpath upwards for a device with a matching current tag. As with
+            <varname>TAG</varname>, only the current tags are tested: for the event device, the tags set by
+            preceding rules during the current event, and for each parent device, the tags set during the
+            most recent event of that device, as stored in its <literal>CURRENT_TAGS</literal> property. A
+            tag that is set on a parent device only on <literal>add</literal> events is hence no longer
+            matched once another event, e.g. <literal>change</literal> or <literal>bind</literal>, has been
+            processed for that device. If the operator is <literal>!=</literal>, the token returns true only
+            if there is no tag matched.</para>
           </listitem>
         </varlistentry>
       </variablelist>
@@ -1634,6 +1643,72 @@
     created are removed after the rules have been processed. Assignments that manage the device node
     (<varname>NAME</varname>, <varname>SYMLINK</varname>, <varname>OWNER</varname>, <varname>GROUP</varname>,
     <varname>MODE</varname>) have no effect.</para>
+  </refsect1>
+
+  <refsect1>
+    <title>Recommendations for Writing Rules</title>
+
+    <para>The rules are processed anew for every event of a device, and what they assign is mostly not
+    carried over from one event to the next: the properties, the symlinks, and the current tags of a device
+    are those assigned while its most recent event was processed. Also, an <literal>add</literal> event is
+    usually not the last event of a device. The kernel emits a <literal>bind</literal> event when a driver is
+    bound to the device and <literal>change</literal> events when its state changes, and further events may
+    be synthesized, e.g. by <command>udevadm trigger</command>, whose default action is
+    <literal>change</literal>.</para>
+
+    <para>Hence, rules that set up a device should be applied on all events except for
+    <literal>remove</literal>, rather than only on <literal>add</literal>, or only on <literal>add</literal>
+    and <literal>change</literal>. This also covers actions that may be introduced by future kernels. In the
+    following example, a USB device is tagged, and a symlink is created for the TTY device it
+    provides:</para>
+
+    <programlisting># Recommended
+ACTION!="remove", SUBSYSTEM=="usb", ATTR{idVendor}=="1234", ATTR{idProduct}=="5678", TAG+="example"
+ACTION!="remove", SUBSYSTEM=="tty", TAGS=="example", SYMLINK+="example-tty"
+
+# Not recommended
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="1234", ATTR{idProduct}=="5678", TAG+="example"
+ACTION=="add", SUBSYSTEM=="tty", TAGS=="example", SYMLINK+="example-tty"</programlisting>
+
+    <para>With the rules marked as not recommended above, the following happens when another event, e.g.
+    <literal>change</literal> or <literal>bind</literal>, is processed for a device after its
+    <literal>add</literal> event:</para>
+
+    <itemizedlist>
+      <listitem>
+        <para>Symlinks created with <varname>SYMLINK</varname> are removed. In the example above,
+        <filename>/dev/example-tty</filename> disappears on the next event of the TTY device.</para>
+      </listitem>
+
+      <listitem>
+        <para>Tags set with <varname>TAG</varname> remain in the <literal>TAGS</literal> property, but are no
+        longer among the current tags of the device, and hence are no longer matched by the
+        <varname>TAG</varname> and <varname>TAGS</varname> match keys. In the example above, the second rule
+        no longer matches once another event of the USB device has been processed.</para>
+      </listitem>
+
+      <listitem>
+        <para>Properties set with <varname>ENV</varname> are dropped, unless they are restored with
+        <varname>IMPORT{db}</varname>.</para>
+      </listitem>
+
+      <listitem>
+        <para>Access control lists (ACLs) requested with the <literal>uaccess</literal> tag (see
+        <citerefentry><refentrytitle>sd-login</refentrytitle><manvolnum>3</manvolnum></citerefentry>) are not
+        updated. systemd-udevd applies them only when an event of the device is processed with the tag among
+        its current tags, and
+        <citerefentry><refentrytitle>systemd-logind.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        triggers <literal>change</literal> events for that purpose when the active session of a seat changes.
+        If the tag is set only on <literal>add</literal> events, e.g. a user who logs in after the device
+        appeared is not granted access to it. Hence, set the tag as follows, in a rules file that is ordered
+        before <filename>73-seat-late.rules</filename>:</para>
+
+        <programlisting>ACTION!="remove", SUBSYSTEM=="hidraw", TAG+="uaccess"</programlisting>
+      </listitem>
+    </itemizedlist>
+
+    <para>Matching a specific action is still appropriate for operations that should be performed only once,
+    e.g. for a program that is run with <varname>RUN</varname> when a device appears.</para>
   </refsect1>
 
   <refsect1>
