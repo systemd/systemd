@@ -7,6 +7,7 @@
 #include "bus-message.h"
 #include "log.h"
 #include "memory-util.h"
+#include "string-util.h"
 #include "tests.h"
 
 static bool mask[32];
@@ -213,6 +214,47 @@ TEST(match) {
                 if (i >= BUS_MATCH_MESSAGE_TYPE)
                         ASSERT_EQ((int) bus_match_node_type_from_string(x, strlen(x)), (int) i);
         }
+}
+
+static void test_match_sender_one(sd_bus *bus, const char *sender, unsigned expected[], unsigned n_expected) {
+        _cleanup_(bus_match_free) BusMatchNode root = {
+                .type = BUS_MATCH_ROOT,
+        };
+        _cleanup_(sd_bus_message_unrefp) sd_bus_message *m = NULL;
+        sd_bus_slot slots[5] = {};
+
+        log_info("/* %s(%s) */", __func__, strna(sender));
+
+        ASSERT_OK(match_add(slots, &root, "sender='org.freedesktop.DBus'", 1));
+        ASSERT_OK(match_add(slots, &root, "sender='foo.bar'", 2));
+        ASSERT_OK(match_add(slots, &root, "sender=':1.5'", 3));
+        ASSERT_OK(match_add(slots, &root, "interface='bar.x'", 4));
+
+        ASSERT_OK(sd_bus_message_new_signal(bus, &m, "/foo/bar", "bar.x", "waldo"));
+        if (sender)
+                ASSERT_OK(sd_bus_message_set_sender(m, sender));
+        ASSERT_OK(sd_bus_message_seal(m, 1, /* timeout_usec= */ 0));
+
+        zero(mask);
+        ASSERT_OK_ZERO(bus_match_run(/* bus= */ NULL, &root, m));
+        ASSERT_TRUE(mask_contains(expected, n_expected));
+}
+
+TEST(match_sender) {
+        _cleanup_(sd_bus_flush_close_unrefp) sd_bus *bus = NULL;
+        int r;
+
+        r = test_bus_open(&bus);
+        if (r < 0)
+                return (void) log_tests_skipped_errno(r, "Failed to open bus");
+
+        /* We cannot map unique names to well-known names, hence any unique name matches 'foo.bar'. The bus
+         * driver's name must be matched literally however. */
+        test_match_sender_one(bus, "org.freedesktop.DBus", (unsigned[]) { 1, 4 }, 2);
+        test_match_sender_one(bus, ":1.5", (unsigned[]) { 2, 3, 4 }, 3);
+        test_match_sender_one(bus, ":1.6", (unsigned[]) { 2, 4 }, 2);
+        test_match_sender_one(bus, "foo.bar", (unsigned[]) { 2, 4 }, 2);
+        test_match_sender_one(bus, /* sender= */ NULL, (unsigned[]) { 4 }, 1);
 }
 
 DEFINE_TEST_MAIN(LOG_INFO);
