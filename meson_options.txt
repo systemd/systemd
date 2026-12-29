@@ -283,7 +283,7 @@ option('userdb', type : 'boolean',
        description : 'install the systemd-userdbd stack')
 option('ukify', type : 'feature', deprecated : { 'true' : 'enabled', 'false' : 'disabled' },
        description : 'install ukify')
-option('utmp', type : 'boolean',
+option('utmp', type : 'boolean', value: false,
        description : 'support for utmp/wtmp log handling')
 option('validatefs', type : 'feature',
        description : 'install systemd-validatefs and associated files')
