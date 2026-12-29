@@ -365,6 +365,14 @@ TEST(mount_option_supported) {
         ASSERT_TRUE(r >= 0 || r == -EAGAIN || ERRNO_IS_NEG_PRIVILEGE(r));
 }
 
+TEST(fstype_is_blockdev_backed) {
+        ASSERT_TRUE(fstype_is_blockdev_backed("ext4"));
+        ASSERT_FALSE(fstype_is_blockdev_backed("9p"));
+        ASSERT_FALSE(fstype_is_blockdev_backed("virtiofs"));
+        ASSERT_FALSE(fstype_is_blockdev_backed("vboxsf"));
+        ASSERT_FALSE(fstype_is_blockdev_backed("overlay"));
+}
+
 TEST(fstype_can_discard) {
         ASSERT_TRUE(fstype_can_discard("ext4"));
         ASSERT_FALSE(fstype_can_discard("squashfs"));
