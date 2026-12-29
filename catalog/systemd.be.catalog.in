@@ -160,57 +160,57 @@ Support: %SUPPORT_URL%
 Спыняюцца ўсе сістэмныя сэрвісы і дэмантуюцца файлавыя сістэмы.
 
 -- 7d4958e842da4a758f6c1cdc7b36dcc5
-Subject: Юніт @UNIT@ запускаецца
+Subject: Юніт @UNIT:USER_UNIT@ запускаецца
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Пачаўся працэс запуску юніта @UNIT@.
+Пачаўся працэс запуску юніта @UNIT:USER_UNIT@.
 
 -- 39f53479d3a045ac8e11786248231fbf
-Subject: Юніт @UNIT@ запусціўся
+Subject: Юніт @UNIT:USER_UNIT@ запусціўся
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Працэс запуску юніта @UNIT@ завершаны.
+Працэс запуску юніта @UNIT:USER_UNIT@ завершаны.
 
 Вынік: @JOB_RESULT@.
 
 -- de5b426a63be47a7b6ac3eaac82e2f6f
-Subject: Юніт @UNIT@ спыняецца
+Subject: Юніт @UNIT:USER_UNIT@ спыняецца
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Пачаўся працэс спынення юніта @UNIT@.
+Пачаўся працэс спынення юніта @UNIT:USER_UNIT@.
 
 -- 9d1aaa27d60140bd96365438aad20286
-Subject: Юніт @UNIT@ спынены
+Subject: Юніт @UNIT:USER_UNIT@ спынены
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Працэс спынення юніта @UNIT@ завершаны.
+Працэс спынення юніта @UNIT:USER_UNIT@ завершаны.
 
 -- be02cf6855d2428ba40df7e9d022f03d
-Subject: Збой юніта @UNIT@
+Subject: Збой юніта @UNIT:USER_UNIT@
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Збой юніта @UNIT@.
+Збой юніта @UNIT:USER_UNIT@.
 
 Вынік: @JOB_RESULT@.
 
 -- d34d037fff1847e6ae669a370e694725
-Subject: Юніт @UNIT@ перачытвае сваю канфігурацыю
+Subject: Юніт @UNIT:USER_UNIT@ перачытвае сваю канфігурацыю
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Юніт @UNIT@ пачаў перачытваць сваю канфігурацыю.
+Юніт @UNIT:USER_UNIT@ пачаў перачытваць сваю канфігурацыю.
 
 -- 7b05ebc668384222baa8881179cfda54
-Subject: Юніт @UNIT@ перачытаў сваю канфігурацыю
+Subject: Юніт @UNIT:USER_UNIT@ перачытаў сваю канфігурацыю
 Defined-By: systemd
 Support: %SUPPORT_URL%
 
-Юніт @UNIT@ перачытаў сваю канфігурацыю.
+Юніт @UNIT:USER_UNIT@ перачытаў сваю канфігурацыю.
 
 Вынік: @JOB_RESULT@.
 
