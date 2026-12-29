@@ -4,7 +4,7 @@
 
 [copr:copr.fedorainfracloud.org:katexochen:coconut-svsm]
 name=Copr repo for coconut-svsm owned by katexochen
-baseurl=https://download.copr.fedorainfracloud.org/results/katexochen/coconut-svsm/fedora-rawhide-$basearch/
+baseurl=https://download.copr.fedorainfracloud.org/results/katexochen/coconut-svsm/fedora-$releasever-$basearch/
 type=rpm-md
 skip_if_unavailable=False
 gpgcheck=1
@@ -12,5 +12,6 @@ gpgkey=https://download.copr.fedorainfracloud.org/results/katexochen/coconut-svs
 repo_gpgcheck=0
 enabled=1
 enabled_metadata=1
-# Only take the packages the coco profile installs, never replace distribution packages.
-includepkgs=coconut-svsm* qemu-coconut*
+# Only take the packages the coco tests need. snpguest is only built for Fedora 45, where the
+# distribution package is too old for TEST-94-COCO.
+includepkgs=coconut-svsm* qemu-coconut* snpguest*
