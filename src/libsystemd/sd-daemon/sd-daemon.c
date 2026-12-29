@@ -454,7 +454,7 @@ static int vsock_bind_privileged_port(int fd) {
         union sockaddr_union sa = {
                 .vm.svm_family = AF_VSOCK,
                 .vm.svm_cid = VMADDR_CID_ANY,
-                .vm.svm_port = 1023,
+                .vm.svm_port = VSOCK_PORT_PRIVILEGED_MAX,
         };
         int r;
 

@@ -52,6 +52,7 @@
 #include "kernel-image.h"
 #include "lock-util.h"
 #include "log.h"
+#include "log-ratelimit.h"
 #include "machine-bind-user.h"
 #include "machine-credential.h"
 #include "machine-register.h"
@@ -74,6 +75,7 @@
 #include "ptybroker-client.h"
 #include "ptyfwd.h"
 #include "random-util.h"
+#include "ratelimit.h"
 #include "rm-rf.h"
 #include "set.h"
 #include "sha256.h"
@@ -118,6 +120,9 @@
 #define TDX_QGS_UNIX_SOCKET_PATH "/run/tdx-qgs/qgs.socket"
 #define TDX_QGS_VSOCK_CID        "2"
 #define TDX_QGS_VSOCK_PORT       "4050"
+
+/* Anyone on the host may connect to our notification socket, hence don't let them flood the logs */
+#define NOTIFY_LOG_RATELIMIT ((const RateLimit) { .interval = 60 * USEC_PER_SEC, .burst = 3 })
 
 /* First and one-past-last pcie.0 device-numbers used for multifunction-packed
  * pcie-root-ports. Sits above the auto-assigned virtio devices (0x01-0x03) and
@@ -1028,10 +1033,15 @@ static int open_vsock(void) {
         return TAKE_FD(vsock_fd);
 }
 
+typedef struct NotifyServerData {
+        unsigned cid; /* The CID of our VM, we'll only accept notifications from there */
+        int exit_status; /* The exit status reported by the VM, or INT_MAX if none was reported yet */
+} NotifyServerData;
+
 typedef struct NotifyConnectionData {
         char buffer[NOTIFY_BUFFER_MAX+1];
         size_t full;
-        int *exit_status;
+        NotifyServerData *server;
 } NotifyConnectionData;
 
 static int read_vsock_notify(NotifyConnectionData *d, int fd) {
@@ -1092,7 +1102,7 @@ static int read_vsock_notify(NotifyConnectionData *d, int fd) {
                 if (r < 0)
                         log_warning_errno(r, "Failed to parse exit status from %s, ignoring: %m", p);
                 else
-                        *d->exit_status = k;
+                        d->server->exit_status = k;
         }
 
         return 1; /* done */
@@ -1125,25 +1135,47 @@ static int vmspawn_dispatch_notify_fd(sd_event_source *source, int fd, uint32_t 
 }
 
 static int vmspawn_dispatch_vsock_connections(sd_event_source *source, int fd, uint32_t revents, void *userdata) {
+        NotifyServerData *server = ASSERT_PTR(userdata);
         _cleanup_close_ int conn_fd = -EBADF;
         sd_event *event;
         int r;
 
         assert(source);
         assert(fd >= 0);
-        assert(userdata);
 
         if (revents != EPOLLIN) {
                 log_warning("Got unexpected poll event for VSOCK fd.");
                 return 0;
         }
 
-        conn_fd = accept4(fd, NULL, NULL, SOCK_CLOEXEC|SOCK_NONBLOCK);
+        union sockaddr_union peer = {};
+        socklen_t peer_len = sizeof(peer);
+        conn_fd = accept4(fd, &peer.sa, &peer_len, SOCK_CLOEXEC|SOCK_NONBLOCK);
         if (conn_fd < 0) {
                 if (ERRNO_IS_TRANSIENT(errno))
                         return 0;
 
                 log_warning_errno(errno, "Failed to accept connection from VSOCK connection, ignoring: %m");
+                return 0;
+        }
+
+        /* We listen on VMADDR_CID_ANY, hence other VMs and local processes can connect to us too. Only
+         * process notifications that originate from our own VM. */
+        assert(peer_len >= sizeof(peer.vm));
+        assert(peer.vm.svm_family == AF_VSOCK);
+        if (peer.vm.svm_cid != server->cid) {
+                log_ratelimit_warning(NOTIFY_LOG_RATELIMIT,
+                                      "Got notification connection from unexpected VSOCK CID %u (expected %u), ignoring.",
+                                      peer.vm.svm_cid, server->cid);
+                return 0;
+        }
+
+        /* sd_notify() always binds to a privileged port when talking AF_VSOCK, if it has the privileges to.
+         * Hence insist on that, so that unprivileged code inside the VM cannot send us notifications. */
+        if (peer.vm.svm_port > VSOCK_PORT_PRIVILEGED_MAX) {
+                log_ratelimit_warning(NOTIFY_LOG_RATELIMIT,
+                                      "Got notification connection from unprivileged VSOCK port %u, ignoring.",
+                                      peer.vm.svm_port);
                 return 0;
         }
 
@@ -1156,7 +1188,7 @@ static int vmspawn_dispatch_vsock_connections(sd_event_source *source, int fd, u
                 return log_oom();
 
         *d = (NotifyConnectionData) {
-                .exit_status = userdata,
+                .server = server,
         };
 
         /* add a new floating task to read from the connection */
@@ -1185,15 +1217,16 @@ static int vmspawn_dispatch_vsock_connections(sd_event_source *source, int fd, u
         return 0;
 }
 
-static int setup_notify_parent(sd_event *event, int fd, int *exit_status, sd_event_source **ret_notify_event_source) {
+static int setup_notify_parent(sd_event *event, int fd, NotifyServerData *server, sd_event_source **ret_notify_event_source) {
         int r;
 
         assert(event);
         assert(fd >= 0);
-        assert(exit_status);
+        assert(server);
+        assert(VSOCK_CID_IS_REGULAR(server->cid));
         assert(ret_notify_event_source);
 
-        r = sd_event_add_io(event, ret_notify_event_source, fd, EPOLLIN, vmspawn_dispatch_vsock_connections, exit_status);
+        r = sd_event_add_io(event, ret_notify_event_source, fd, EPOLLIN, vmspawn_dispatch_vsock_connections, server);
         if (r < 0)
                 return log_error_errno(r, "Failed to allocate notify socket event source: %m");
 
@@ -4448,9 +4481,12 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
                         return log_error_errno(r, "Failed to attach user bus to event loop: %m");
         }
 
-        int exit_status = INT_MAX;
+        NotifyServerData notify_server = {
+                .cid = child_cid,
+                .exit_status = INT_MAX,
+        };
         if (use_vsock) {
-                r = setup_notify_parent(event, notify_sock_fd, &exit_status, &notify_event_source);
+                r = setup_notify_parent(event, notify_sock_fd, &notify_server, &notify_event_source);
                 if (r < 0)
                         return log_error_errno(r, "Failed to setup event loop to handle VSOCK notify events: %m");
         }
@@ -4522,13 +4558,13 @@ static int run_virtual_machine(int kvm_device_fd, int vhost_device_fd) {
         unregister_machine_with_fallback_and_log(&machine_ctx, arg_machine);
 
         if (use_vsock) {
-                if (exit_status == INT_MAX) {
+                if (notify_server.exit_status == INT_MAX) {
                         log_debug("Couldn't retrieve inner EXIT_STATUS from VSOCK");
                         return EXIT_SUCCESS;
                 }
-                if (exit_status != 0)
-                        log_warning("Non-zero exit code received: %d", exit_status);
-                return exit_status;
+                if (notify_server.exit_status != 0)
+                        log_warning("Non-zero exit code received: %d", notify_server.exit_status);
+                return notify_server.exit_status;
         }
 
         return 0;
