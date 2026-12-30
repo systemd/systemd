@@ -57,6 +57,10 @@ usb:v36BCp0001*
 usb:v03F0p098D*
  SOUND_FORM_FACTOR=headset
 
+# Cloud III Wireless
+usb:v03F0p05B7*
+ SOUND_FORM_FACTOR=headset
+
 ###########################################################
 # Logitech
 ###########################################################
