@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LGPL-2.1-or-later
 #
-# Guest memory resizing with systemd-vmspawn.
+# Guest memory resizing and guest notifications with systemd-vmspawn.
 # Boots full guests from the built image.
 
 set -eux
