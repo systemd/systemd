@@ -754,6 +754,73 @@ EOF
     fi
 }
 
+get_kbmode() {
+    # 0x4B44 = KDGKBMODE (read the keyboard mode)
+    python3 -c 'import fcntl, sys; print(int.from_bytes(fcntl.ioctl(open("/dev/tty1"), 0x4B44, bytes(4)), sys.byteorder))'
+}
+
+set_kbmode() {
+    # 0x4B45 = KDSKBMODE (set the keyboard mode)
+    python3 -c 'import fcntl, sys; fcntl.ioctl(open("/dev/tty1"), 0x4B45, int(sys.argv[1]))' "$1"
+}
+
+# Issue: https://github.com/systemd/systemd/issues/45678
+testcase_vconsole_setup_kbmode_race() {
+    local old new pid
+
+    if systemd-detect-virt --quiet --container || [[ ! -c /dev/tty1 ]] || ! command -v python3 >/dev/null; then
+        echo "No virtual console or python3, skipping test."
+        return 0
+    fi
+
+    old=$(get_kbmode)
+    # 3 = K_UNICODE (on)
+    set_kbmode 3
+
+    # hold the lock
+    flock /dev/console sleep 10 & sleep 1
+    /usr/lib/systemd/systemd-vconsole-setup /dev/tty1 &
+    pid=$!
+    # it is now waiting for the lock
+    sleep 2
+
+    # 4 = K_OFF, as logind would do
+    set_kbmode 4
+
+    # wait for vconsole (explicitly)
+    wait "$pid"
+
+    new=$(get_kbmode)
+    set_kbmode "$old"
+    # it must still be off
+    assert_eq "$new" 4
+}
+
+testcase_vconsole_logind_kbmode_race() {
+    if systemd-detect-virt --quiet --container || [[ ! -c /dev/tty2 ]]; then
+        echo "No virtual console, skipping test."
+        return 0
+    fi
+
+    # logind must wait for the console lock before setting K_OFF, but give up after 4s.
+    # The lock is held for 10s and TakeControl is called after 1s,
+    # so it should take about 4s.
+    trap 'rm -f /tmp/take-control.sh' RETURN
+    cat >/tmp/take-control.sh <<'EOF'
+set -eux
+flock /dev/console sleep 10 &
+sleep 1
+start=$SECONDS
+busctl call org.freedesktop.login1 /org/freedesktop/login1/session/self org.freedesktop.login1.Session TakeControl b false
+(( SECONDS - start >= 2 && SECONDS - start < 8 ))
+wait
+EOF
+
+    # run the script as a login session on tty2 (spare console in test VM).
+    systemd-run --wait -p PAMName=login -p TTYPath=/dev/tty2 -p StandardInput=tty \
+        -p StandardOutput=journal -p StandardError=journal bash /tmp/take-control.sh
+}
+
 # Make sure the content of kbd-model-map is the one that the tests expect
 # regardless of the version installed on the distro where the testsuite is
 # running on.
