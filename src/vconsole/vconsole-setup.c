@@ -800,7 +800,7 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
         assert(c);
 
         /* Returns 1 on success, negative errno (already logged) on failure, or 0 if the source VC got hung up
-         * while we were at it, in which case the caller should retry with a freshly opened fd. */
+         * (in which case the caller should retry with a freshly opened fd), or 2 if it became busy. */
 
         /* Take lock around the remaining operation to avoid being interrupted by a tty reset operation
          * performed for services with TTYVHangup=yes. */
@@ -809,6 +809,17 @@ static int setup_vcs(int fd, const char *vc, unsigned idx, Context *c, bool utf8
                 log_debug_errno(lock_fd, "Device /dev/console does not exist, proceeding without lock: %m");
         else if (lock_fd < 0)
                 log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
+
+        int r = verify_vc_kbmode(fd);
+
+        /* -EBUSY: the keyboard was turned off. -EIO: the VC was hung up. Both while we waited for the lock,
+         * so let the caller retry with a new fd but not in the case for -EBUSY with a console named.  */
+        if (r == -EBUSY)
+                return 2;
+        if (r == -EIO)
+                return 0;
+        if (r < 0)
+                return log_error_errno(r, "Failed to check keyboard mode of %s: %m", vc);
 
         (void) toggle_utf8_vc(vc, fd, utf8);
 
@@ -883,15 +894,21 @@ static int run(int argc, char **argv) {
 
         for (unsigned attempt = 1;; attempt++) {
                 r = setup_vcs(fd, vc, idx, &c, utf8);
-                if (r != 0)
+
+                /* The requested VC is busy so no need to retry it. */
+                if (r == 2 && args[0]) {
+                        log_notice("Virtual console %s is busy, leaving it alone.", vc);
+                        return 0;
+                }
+                if (r != 0 && r != 2)
                         return r;
 
                 if (attempt >= VC_SETUP_ATTEMPTS_MAX)
                         return log_error_errno(SYNTHETIC_ERRNO(EIO),
-                                               "Virtual console %s was hung up while being configured, giving up after %u attempts.",
+                                               "Virtual console %s was hung up or became busy while being configured, giving up after %u attempts.",
                                                vc, attempt);
 
-                log_notice("Virtual console %s was hung up while being configured, retrying (attempt %u/%u).",
+                log_notice("Virtual console %s was hung up or became busy while being configured, retrying (attempt %u/%u).",
                            vc, attempt + 1, VC_SETUP_ATTEMPTS_MAX);
 
                 fd = safe_close(fd);
