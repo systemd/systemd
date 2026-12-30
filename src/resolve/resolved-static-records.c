@@ -87,7 +87,7 @@ static int load_static_record_file(const ConfFile *cf, Hashmap **records, Set **
         if (set_contains(*stats, &cf->st))
                 return 0;
 
-        _cleanup_free_ struct stat *st_copy = memdup(&cf->st, sizeof(cf->st));
+        _cleanup_free_ struct stat *st_copy = newdup(struct stat, &cf->st, 1);
         if (!st_copy)
                 return log_oom();
 
