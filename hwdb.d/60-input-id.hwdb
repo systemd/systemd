@@ -104,6 +104,8 @@ id-input:modalias:input:b0003v04B3p301Ee0100-e0,1,2,4*
 id-input:modalias:input:b0003v046DpC088e0111-e0,1,2,3,*
 # G502 X Lightspeed
 id-input:modalias:input:b0003v046DpC098e0111-e0,1,2,3,*
+# G502 X Plus
+id-input:modalias:input:b0003v046DpC095e0111*
 # PRO X3 SUPERSTRIKE
 id-input:modalias:input:b0003v046DpC0A9e0111-e0,1,2,3,*
  ID_INPUT_KEYBOARD=0
