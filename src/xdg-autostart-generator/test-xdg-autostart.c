@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
 #include "alloc-util.h"
+#include "escape.h"
 #include "extract-word.h"
 #include "fd-util.h"
 #include "string-util.h"
@@ -24,9 +25,12 @@ static void test_xdg_format_exec_start_one(const char *exec, const char *expecte
         log_info("In: '%s', out: '%s', expected: '%s'", exec, out, expected);
         ASSERT_STREQ(out, expected);
 
-        /* Check that the unit file parser accepts all escape sequences we generated. */
+        /* Check that the unit file parser accepts all escape sequences we generated, and that quoting the
+         * parsed arguments again gives the same line. */
         _cleanup_strv_free_ char **argv = NULL;
         ASSERT_OK(strv_split_full(&argv, out, /* separators= */ NULL, EXTRACT_UNQUOTE | EXTRACT_CUNESCAPE));
+        _cleanup_free_ char *requoted = ASSERT_NOT_NULL(quote_command_line(argv, SHELL_ESCAPE_EMPTY | SHELL_ESCAPE_UNIT));
+        ASSERT_STREQ(requoted, out);
 }
 
 TEST(xdg_format_exec_start) {
