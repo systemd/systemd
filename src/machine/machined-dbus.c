@@ -357,7 +357,7 @@ static int machine_add_from_params(
 
         if (n_netif > 0) {
                 assert_cc(sizeof(int32_t) == sizeof(int));
-                m->netif = memdup(netif, sizeof(int32_t) * n_netif);
+                m->netif = newdup(int, netif, n_netif);
                 if (!m->netif) {
                         r = -ENOMEM;
                         goto fail;

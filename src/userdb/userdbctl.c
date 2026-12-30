@@ -1601,8 +1601,7 @@ static int parse_argv(int argc, char *argv[], char ***remaining_args) {
                 if (!l)
                         return log_oom();
 
-                strv_free(arg_services);
-                arg_services = l;
+                strv_free_and_replace(arg_services, l);
         }
 
         OptionParser opts = { argc, argv, OPTION_PARSER_RETURN_POSITIONAL_ARGS };

@@ -278,8 +278,7 @@ static int raw_pull_maybe_convert_qcow2(RawPull *p) {
         if (r < 0)
                 return log_error_errno(r, "Failed to convert qcow2 image: %m");
 
-        unlink_and_free(p->temp_path);
-        p->temp_path = TAKE_PTR(t);
+        free_and_replace_full(p->temp_path, t, unlink_and_free);
         close_and_replace(p->raw_job->disk_fd, converted_fd);
 
         return 1;

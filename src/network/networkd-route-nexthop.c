@@ -401,8 +401,7 @@ int route_adjust_nexthops(Route *route, Link *link) {
                 TAKE_PTR(nh);
         }
 
-        ordered_set_free(route->nexthops);
-        route->nexthops = TAKE_PTR(nexthops);
+        free_and_replace_full(route->nexthops, nexthops, ordered_set_free);
         return true; /* updated */
 }
 
@@ -762,9 +761,7 @@ static int route_parse_nexthops(Route *route, const struct rtnexthop *rtnh, size
                 rtnh = RTNH_NEXT(rtnh);
         }
 
-        ordered_set_free(route->nexthops);
-        route->nexthops = TAKE_PTR(nexthops);
-        return 0;
+        return free_and_replace_full(route->nexthops, nexthops, ordered_set_free);
 }
 
 int route_nexthops_read_netlink_message(Route *route, sd_netlink_message *message) {

@@ -292,10 +292,9 @@ static int tpm2_generate_report_try(
                 if (!name_dup)
                         return log_oom_debug();
 
-                _cleanup_free_ TPMS_NV_PUBLIC *nv_public = new0(TPMS_NV_PUBLIC, 1);
+                _cleanup_free_ TPMS_NV_PUBLIC *nv_public = newdup(TPMS_NV_PUBLIC, &n->public->nvPublic, 1);
                 if (!nv_public)
                         return log_oom_debug();
-                memcpy(nv_public, &n->public->nvPublic, sizeof(TPMS_NV_PUBLIC));
 
                 _cleanup_free_ char *authenticated_data = strdup(n->authenticated_data);
                 if (!authenticated_data)
@@ -603,10 +602,9 @@ int tpm2_generate_report(
                         return log_debug_errno(SYNTHETIC_ERRNO(EINVAL),
                                                "Supplied object is not a restricted signing key");
 
-                pubkey = new0(TPMT_PUBLIC, 1);
+                pubkey = newdup(TPMT_PUBLIC, &public->publicArea, 1);
                 if (!pubkey)
                         return log_oom_debug();
-                memcpy(pubkey, &public->publicArea, sizeof(TPMT_PUBLIC));
         }
 
         if (external_data) {

@@ -77,8 +77,7 @@ static int set_handler(sd_bus *bus, const char *path, const char *interface, con
 
         ASSERT_NOT_NULL(n = strdup(s));
 
-        free(c->something);
-        c->something = n;
+        free_and_replace(c->something, n);
 
         return 1;
 }

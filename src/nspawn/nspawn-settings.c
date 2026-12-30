@@ -1134,8 +1134,7 @@ int config_parse_set_credential(
         /* As in unit files, a later assignment overrides an earlier one for the same credential. */
         MachineCredential *cred = machine_credential_find(&settings->credentials, id);
         if (cred) {
-                erase_and_free(cred->data);
-                cred->data = TAKE_PTR(value);
+                free_and_replace_full(cred->data, value, erase_and_free);
                 cred->size = l;
                 return 0;
         }

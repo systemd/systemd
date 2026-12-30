@@ -985,9 +985,7 @@ static int parse_exec_address(sd_bus *b, const char **p, char **guid) {
         return 0;
 
 fail:
-        for (j = 0; j < n_argv; j++)
-                free(argv[j]);
-
+        free_many_charp(argv, n_argv);
         free(argv);
         free(path);
         return r;

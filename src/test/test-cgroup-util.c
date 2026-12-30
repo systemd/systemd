@@ -496,13 +496,11 @@ TEST(cg_get_keyed_attribute) {
 
         ASSERT_OK_ZERO(cg_get_keyed_attribute("/init.scope", "cpu.stat",
                                               STRV_MAKE("usage_usec", "user_usec", "system_usec"), vals3));
-        for (size_t i = 0; i < 3; i++)
-                free(vals3[i]);
+        free_many_charp(vals3, 3);
 
         ASSERT_OK_ZERO(cg_get_keyed_attribute("/init.scope", "cpu.stat",
                                               STRV_MAKE("system_usec", "user_usec", "usage_usec"), vals3a));
-        for (size_t i = 0; i < 3; i++)
-                free(vals3a[i]);
+        free_many_charp(vals3a, 3);
 }
 
 TEST(bfq_weight_conversion) {

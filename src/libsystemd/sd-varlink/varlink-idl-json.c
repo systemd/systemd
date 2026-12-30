@@ -71,8 +71,7 @@ static int comment_append(char **pending, const char *comment) {
                 if (!trimmed)
                         return -ENOMEM;
 
-                free(*line);
-                *line = trimmed;
+                free_and_replace(*line, trimmed);
         }
 
         normalized = strv_join(lines, "\n");

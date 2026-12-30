@@ -212,8 +212,7 @@ static int raw_import_maybe_convert_qcow2(RawImport *i) {
         if (r < 0)
                 return log_error_errno(r, "Failed to convert qcow2 image: %m");
 
-        unlink_and_free(i->temp_path);
-        i->temp_path = TAKE_PTR(t);
+        free_and_replace_full(i->temp_path, t, unlink_and_free);
         close_and_replace(i->output_fd, converted_fd);
 
         return 1;

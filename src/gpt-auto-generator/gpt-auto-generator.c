@@ -1365,8 +1365,7 @@ static int parse_proc_cmdline_item(const char *key, const char *value, void *dat
                 if (r < 0)
                         return log_error_errno(r, "Failed to parse image filter: %s", value);
 
-                image_filter_free(arg_image_filter);
-                arg_image_filter = TAKE_PTR(f);
+                free_and_replace_full(arg_image_filter, f, image_filter_free);
 
         } else if (streq(key, "systemd.swap")) {
 

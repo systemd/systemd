@@ -703,8 +703,7 @@ typedef void* SectionHashArray[_UNIFIED_SECTION_MAX];
 static void section_hash_array_done(SectionHashArray *array) {
         assert(array);
 
-        for (size_t i = 0; i < _UNIFIED_SECTION_MAX; i++)
-                free((*array)[i]);
+        free_many(*array, _UNIFIED_SECTION_MAX);
 }
 
 int uki_hash_section(

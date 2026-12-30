@@ -725,8 +725,7 @@ static int dispatch_pkcs11_key_data(const char *name, sd_json_variant *variant, 
                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "Encrypted PKCS#11 key is empty.");
         }
 
-        erase_and_free(k->data);
-        k->data = b;
+        free_and_replace_full(k->data, b, erase_and_free);
         k->size = l;
 
         return 0;
@@ -875,8 +874,7 @@ static int dispatch_fido2_hmac_salt_value(const char *name, sd_json_variant *var
                 return json_log(variant, flags, SYNTHETIC_ERRNO(EINVAL), "FIDO2 salt is empty.");
         }
 
-        erase_and_free(k->salt);
-        k->salt = b;
+        free_and_replace_full(k->salt, b, erase_and_free);
         k->salt_size = l;
 
         return 0;
