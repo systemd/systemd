@@ -69,16 +69,12 @@ static int get_handler(sd_bus *bus, const char *path, const char *interface, con
 static int set_handler(sd_bus *bus, const char *path, const char *interface, const char *property, sd_bus_message *value, void *userdata, sd_bus_error *reterr_error) {
         struct context *c = userdata;
         const char *s;
-        char *n;
 
         log_info("property set for %s called", property);
 
         ASSERT_OK(sd_bus_message_read(value, "s", &s));
 
-        ASSERT_NOT_NULL(n = strdup(s));
-
-        free(c->something);
-        c->something = n;
+        ASSERT_OK(free_and_strdup(&c->something, s));
 
         return 1;
 }
