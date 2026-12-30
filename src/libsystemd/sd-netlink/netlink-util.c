@@ -679,6 +679,39 @@ int netlink_open_family(sd_netlink **ret, int family) {
         return 0;
 }
 
+int netlink_drain_fd(int fd) {
+        size_t n_dropped = 0;
+        bool overrun = false;
+
+        assert(fd >= 0);
+
+        for (;;) {
+                ssize_t n = recv(fd, NULL, 0, MSG_DONTWAIT | MSG_TRUNC);
+                if (n == 0)
+                        break;
+                if (n > 0) {
+                        n_dropped++;
+                        continue;
+                }
+                if (errno == EINTR)
+                        continue;
+                if (errno == ENOBUFS) {
+                        overrun = true;
+                        continue;
+                }
+                if (errno == EAGAIN)
+                        break;
+
+                return -errno;
+        }
+
+        if (n_dropped > 0 || overrun)
+                log_debug("sd-netlink: dropped %zu stale datagrams from socket%s.",
+                          n_dropped, overrun ? " (after buffer overrun)" : "");
+
+        return 0;
+}
+
 static bool serial_used(sd_netlink *nl, uint32_t serial) {
         assert(nl);
 
