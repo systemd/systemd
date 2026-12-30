@@ -81,6 +81,15 @@ CHANGES WITH 264 in spe:
           will be removed in a future release. libgcrypt has only been used by
           a unit test since v262, and is now not used at all.
 
+        Changes in the system and service manager:
+
+        * PrivateUsers=yes/self now maps a unit's supplementary group IDs into
+          its user namespace when the service manager has CAP_SETGID in the
+          parent user namespace. Previously those groups were present in the
+          process credentials but appeared as the kernel overflow group ID.
+          Explicit SupplementaryGroups= entries are mapped before groups from
+          the user database when kernel mapping limits are reached.
+
         Changes in systemd-boot, systemd-stub, bootctl and ukify:
 
         * UKI profiles gained CONDITION_COCO=, which complements
