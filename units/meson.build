@@ -131,7 +131,7 @@ units = [
           'symlinks' : ['sysinit.target.wants/'],
         },
         {
-          'file' : 'ldconfig.service',
+          'file' : 'ldconfig.service.in',
           'conditions' : ['ENABLE_LDCONFIG'],
           'symlinks' : ['sysinit.target.wants/'],
         },

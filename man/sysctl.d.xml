@@ -72,12 +72,12 @@ key.pattern.overridden.with.glob = custom
     matching glob patterns by specifying the key name prefixed with a <literal>-</literal> character and not
     followed by <literal>=</literal>, see SYNOPSIS.</para>
 
-    <para>Any access permission errors and attempts to write variables not present on the local system are
-    logged at debug level and do not cause the service to fail. Other types of errors when setting variables
-    are logged with higher priority and cause the service to return failure at the end (after processing
-    other variables). As an exception, if a variable assignment is prefixed with a single
-    <literal>-</literal> character, failure to set the variable for any reason will be logged at debug level
-    and will not cause the service to fail.</para>
+    <para>Any access permission errors are logged at debug level, and attempts to write variables not present
+    on the local system are logged at warning level. Neither causes the service to fail. Other types of
+    errors when setting variables are logged with higher priority and cause the service to return failure at
+    the end (after processing other variables). As an exception, if a variable assignment is prefixed with a
+    single <literal>-</literal> character, failure to set the variable for any reason will be logged at debug
+    level and will not cause the service to fail.</para>
 
     <para>The settings configured with <filename>sysctl.d</filename> files will be applied early on boot. The
     network interface-specific options will also be applied individually for each network interface as it

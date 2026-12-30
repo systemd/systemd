@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 
+#include <unistd.h>
+
 #include "alloc-util.h"
 #include "ask-password-api.h"
+#include "constants.h"
 #include "crypto-util.h"
 #include "dlfcn-util.h"
 #include "fd-util.h"
@@ -13,6 +16,7 @@
 #include "random-util.h"
 #include "string-util.h"
 #include "strv.h"
+#include "time-util.h"
 
 #if HAVE_OPENSSL
 #  include <openssl/kdf.h>
@@ -909,7 +913,15 @@ int openssl_to_errno(unsigned long e) {
         }
 }
 
-int log_openssl_errors_internal(int level, const char *file, int line, const char *func, const char *format, ...) {
+int log_openssl_errors_internal(
+                int level,
+                const char *file,
+                int line,
+                const char *func,
+                const BuildIdRef *build_id,
+                const char *format,
+                ...) {
+
         _cleanup_free_ char *prefix = NULL;
         va_list ap;
         int r;
@@ -937,11 +949,11 @@ int log_openssl_errors_internal(int level, const char *file, int line, const cha
                 if (ret == 0 || (ret == -ENOTRECOVERABLE && translated != -ENOTRECOVERABLE))
                         ret = translated;
 
-                log_internal(level, SYNTHETIC_ERRNO(translated), file, line, func, "%s: %s", prefix, buf);
+                log_internal(level, SYNTHETIC_ERRNO(translated), file, line, func, build_id, "%s: %s", prefix, buf);
         }
 
         if (ret == 0) /* The queue was empty. */
-                return log_internal(level, SYNTHETIC_ERRNO(ENOTRECOVERABLE), file, line, func, "%s: No OpenSSL errors.", prefix);
+                return log_internal(level, SYNTHETIC_ERRNO(ENOTRECOVERABLE), file, line, func, build_id, "%s: No OpenSSL errors.", prefix);
 
         return ret;
 }
@@ -2739,8 +2751,17 @@ static int openssl_ask_password_ui_read(UI *ui, UI_STRING *uis) {
 
                 req->message = sym_UI_get0_output_string(uis);
 
+                /* The UI is created when the key is loaded, but OpenSSL may prompt for the PIN much
+                 * later, for example when it signs. Hence the deadline is computed for each prompt. */
+                req->until = usec_add(now(CLOCK_MONOTONIC), DEFAULT_TIMEOUT_USEC);
+
+                /* Only root can create requests in /run/systemd/ask-password/, so unprivileged callers
+                 * query the per-user agents instead, like systemd-ask-password does by default. */
+                AskPasswordFlags flags = ASK_PASSWORD_ACCEPT_CACHED|ASK_PASSWORD_PUSH_CACHE;
+                SET_FLAG(flags, ASK_PASSWORD_USER, geteuid() != 0);
+
                 _cleanup_strv_free_ char **l = NULL;
-                r = ask_password_auto(req, ASK_PASSWORD_ACCEPT_CACHED|ASK_PASSWORD_PUSH_CACHE, &l);
+                r = ask_password_auto(req, flags, &l);
                 if (r < 0) {
                         log_error_errno(r, "Failed to query for PIN: %m");
                         return 0;

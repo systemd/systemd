@@ -72,7 +72,7 @@ void microhttpd_logger(void *arg, const char *fmt, va_list ap) {
         f = strjoina("microhttpd: ", fmt);
 
         DISABLE_WARNING_FORMAT_NONLITERAL;
-        log_internalv(LOG_INFO, /* error= */ 0, /* file= */ NULL, /* line= */ 0, /* func= */ NULL, f, ap);
+        log_internalv(LOG_INFO, /* error= */ 0, /* file= */ NULL, /* line= */ 0, /* func= */ NULL, /* build_id= */ NULL, f, ap);
         REENABLE_WARNING;
 }
 
@@ -159,13 +159,14 @@ static void log_func_gnutls(int level, const char *message) {
                                      /* file= */ NULL,
                                      /* line= */ 0,
                                      /* func= */ NULL,
+                                     /* build_id= */ NULL,
                                      "gnutls %d/%s: %s",
                                      level,
                                      gnutls_log_map[level].names[1],
                                      message);
         } else {
                 log_debug("Received GNUTLS message with unknown level %d.", level);
-                log_internal(LOG_DEBUG, /* error= */ 0, /* file= */ NULL, /* line= */ 0, /* func= */ NULL, "gnutls: %s", message);
+                log_internal(LOG_DEBUG, /* error= */ 0, /* file= */ NULL, /* line= */ 0, /* func= */ NULL, /* build_id= */ NULL, "gnutls: %s", message);
         }
 }
 

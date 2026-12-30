@@ -17,6 +17,7 @@ You need to make the follow changes to adapt systemd to your distribution:
    * `-Dntp-servers=`
    * `-Ddns-servers=`
    * `-Dsupport-url=`
+   * `-Ddefault-debuginfod-url=`
 
 2. Try it out.
 

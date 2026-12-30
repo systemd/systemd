@@ -11750,7 +11750,6 @@ static int context_load_keys(Context *context) {
                                 .id = "repart-manifest-private-key-pin",
                                 .keyring = arg_manifest_private_key,
                                 .credential = "repart.manifest-private-key-pin",
-                                .until = USEC_INFINITY,
                                 .hup_fd = -EBADF,
                         },
                         &context->manifest_private_key,

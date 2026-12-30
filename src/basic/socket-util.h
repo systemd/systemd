@@ -274,6 +274,10 @@ int socket_dequeue_error(int fd, int *ret_error);
 int connect_unix_path(int fd, int dir_fd, const char *path);
 int bind_unix_path(int fd, int dir_fd, const char *path);
 
+/* The highest AF_VSOCK port that requires CAP_NET_BIND_SERVICE to bind to. Matches LAST_RESERVED_PORT in the
+ * kernel's include/net/af_vsock.h, which is not exported to userspace. */
+#define VSOCK_PORT_PRIVILEGED_MAX 1023U
+
 static inline bool VSOCK_CID_IS_REGULAR(unsigned cid) {
         /* Refuse special CID values */
         return !IN_SET(cid,

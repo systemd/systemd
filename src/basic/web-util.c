@@ -4,6 +4,7 @@
 
 #include "alloc-util.h"
 #include "fileio.h"
+#include "hexdecoct.h"
 #include "memory-util.h"
 #include "parse-util.h"
 #include "path-util.h"
@@ -406,4 +407,27 @@ int parse_content_range(const char *s, uint64_t *ret_start, uint64_t *ret_end, u
         if (ret_total)
                 *ret_total = total;
         return 0;
+}
+
+char* urlescape(const char *s) {
+        POINTER_MAY_BE_NULL(s);
+        size_t l = strlen_ptr(s);
+
+        _cleanup_free_ char *t = new(char, l * 3 + 1);
+        if (!t)
+                return NULL;
+
+        char *p = t;
+        for (; s && *s; s++) {
+                if (strchr(ALPHANUMERICAL ".-_", *s))
+                        *(p++) = *s;
+                else {
+                        *(p++) = '%';
+                        *(p++) = hexchar((uint8_t) *s >> 4);
+                        *(p++) = hexchar((uint8_t) *s & 15);
+                }
+        }
+
+        *p = 0;
+        return TAKE_PTR(t);
 }

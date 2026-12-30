@@ -141,7 +141,7 @@ _printf_(6,0) static void systemd_kmod_log(
                 const char *format,
                 va_list args) {
 
-        log_internalv(priority, /* error= */ 0, file, line, fn, format, args);
+        log_internalv(priority, /* error= */ 0, file, line, fn, /* build_id= */ NULL, format, args);
 }
 
 int module_setup_context(struct kmod_ctx **ret) {

@@ -753,9 +753,10 @@ evdev:atkbd:dmi:bvn*:bvr*:bd*:svnHewlett-Packard*:pn*[pP][aA][vV][iI][lL][iI][oO
  KEYBOARD_KEY_d9=unknown
  KEYBOARD_KEY_d2=sysrq                                  # Fn+Print = SYSRQ
 
-# Pavilion gaming 15-dk* / 15-ec2* (lid keys)
+# Pavilion gaming 15-dk* / 15-ec1* / 15-ec2* (lid keys)
 evdev:atkbd:dmi:bvn*:bvr*:bd*:br*:efr*:svnHP:pnHPPavilionGamingLaptop15-dk1*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:br*:efr*:svnHP:pnHPPavilionGamingLaptop15-dk0*:*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:br*:efr*:svnHP:pnHPPavilionGamingLaptop15-ec1*:*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:br*:efr*:svnHP:pnHPPavilionGamingLaptop15-ec2*:*
 # HP Laptop 15-dw1xxx (lid keys)
 evdev:atkbd:dmi:bvn*:bvr*:bd*:br*:efr*:svnHP:pnHPLaptop15-dw1*:*
@@ -1277,10 +1278,14 @@ evdev:name:Ideapad extra buttons:dmi:*:svnLENOVO:pn21MV:pvrThinkBook14G7ARP:*
 # Lenovo ThinkBook 14 G7 IML (Type 21MR)
 # Lenovo ThinkBook 14 2-in-1 G4 IML (Type 21MX)
 # Lenovo ThinkBook 16 G9 AHP (Type 21UT)
+# Lenovo ThinkBook 14 G9 AHP (Type 21V0)
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21MW*:pvr*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21MR*:pvr*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21MX*:pvr*
 evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21UT*:pvr*
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO*:pn21V0*:pvr*
+# Lenovo Yoga 9 15IMH5 (Type 82DE)
+evdev:atkbd:dmi:bvn*:bvr*:bd*:svnLENOVO:pn82DE:pvrYoga915IMH5:*
  KEYBOARD_KEY_ae=!volumedown
  KEYBOARD_KEY_b0=!volumeup
 

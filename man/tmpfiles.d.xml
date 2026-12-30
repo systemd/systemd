@@ -794,6 +794,11 @@ d /tmp/foo/bar - - - bmA:1h -</programlisting></para>
             </row>
             <xi:include href="standard-specifiers.xml" xpointer="D"/>
             <row>
+              <entry><literal>%E</literal></entry>
+              <entry>System or user configuration directory</entry>
+              <entry>In <option>--user</option> mode, this is the same as <varname>$XDG_CONFIG_HOME</varname>, and <filename>/etc</filename> otherwise.</entry>
+            </row>
+            <row>
               <entry><literal>%g</literal></entry>
               <entry>User group</entry>
               <entry>This is the name of the group running the command. In case of the system instance this resolves to <literal>root</literal>.</entry>

@@ -809,6 +809,19 @@ SYSTEMD_HOME_DEBUG_SUFFIX=foo \
 * `$SYSTEMD_CATALOG_SOURCES` – path to the catalog database input source
   directory to use for `journalctl --update-catalog`.
 
+* `$SYSTEMD_JOURNAL_SOURCE_LINKS` – Takes a boolean. If enabled, tools that show
+  log messages in the short output modes (e.g. `journalctl`, `systemctl status`)
+  prefix each message that carries the `CODE_BUILD_ID=`, `CODE_FILE=` and `CODE_LINE=`
+  fields with a clickable link to the source code line that generated it. This
+  requires that clickable links are supported on the terminal, see
+  `$SYSTEMD_URLIFY` in
+  [`journalctl(1)`](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html).
+  The links point to the first debuginfod server listed in
+  `$DEBUGINFOD_URLS`. If that variable is not set, the server picked at build time
+  via the `default-debuginfod-url` meson option is used, which defaults to
+  `https://debuginfod.elfutils.org/`. If no valid URL is configured no links are
+  shown. Disabled by default.
+
 `systemd-pcrextend`, `systemd-cryptsetup`:
 
 * `$SYSTEMD_FORCE_MEASURE=1` — If set, force measuring of resources (which are
@@ -1026,3 +1039,12 @@ Tools using the Varlink protocol (such as `varlinkctl`) or sd-bus (such as
 
 * `$SYSTEMD_REPORT_GEOIP_ENDPOINT` – takes an HTTP endpoint
   URL. Overrides the GeoIP endpoint to use.
+
+`systemd-ldconfig`:
+
+* `$SYSTEMD_LDCONFIG_USE_AUX_CACHE` – takes a boolean. Controls whether
+  `systemd-ldconfig`, which is invoked by `ldconfig.service`, lets `ldconfig`
+  use its auxiliary cache (`/var/cache/ldconfig/aux-cache`). If unset, the
+  auxiliary cache is ignored if `/usr/` is read-only or on overlayfs, as its
+  entries cannot be trusted when `/usr/` is replaced as a whole by an image, and
+  used otherwise.

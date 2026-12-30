@@ -147,7 +147,7 @@ _printf_(2, 3) static int log_callback(int type, const char *fmt, ...) {
 
         DISABLE_WARNING_FORMAT_NONLITERAL;
         log_internalv(LOG_AUTH | callback_type_to_priority(type),
-                      /* error= */ 0, PROJECT_FILE, __LINE__, __func__,
+                      /* error= */ 0, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF,
                       fmt2, ap);
         REENABLE_WARNING;
         va_end(ap);

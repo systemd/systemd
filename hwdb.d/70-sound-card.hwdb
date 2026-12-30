@@ -60,6 +60,10 @@ usb:v03F0p098D*
 ###########################################################
 # Logitech
 ###########################################################
+# G325 LIGHTSPEED
+usb:v046Dp0B21*
+ SOUND_FORM_FACTOR=headset
+
 # PRO X 2 LIGHTSPEED
 usb:v046Dp0AF7*
  SOUND_FORM_FACTOR=headset

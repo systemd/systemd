@@ -202,6 +202,7 @@ static void test_long_lines(void) {
                             X1000("abcd_") ".txt",
                             1000000,
                             X1000("fff") "unc",
+                            BUILD_ID_REF_SELF,
                             "OBJECT=",
                             X1000("obj_") "ect",
                             "EXTRA=",
@@ -487,7 +488,7 @@ static void test_log_clamp_output_one(int fd, int saved_stderr, bool expect_outp
         CHECK_OUTPUT(fd, saved_stderr, expect_output, log_dump(LOG_ERR, (char[]) { "error" }));
         CHECK_OUTPUT(fd, saved_stderr, expect_output, log_dispatch(LOG_ERR, 0, (char[]) { "error" }));
         CHECK_OUTPUT(fd, saved_stderr, expect_output,
-                     log_object_internal(LOG_ERR, /* error= */ 0, PROJECT_FILE, __LINE__, __func__,
+                     log_object_internal(LOG_ERR, /* error= */ 0, PROJECT_FILE, __LINE__, __func__, BUILD_ID_REF_SELF,
                                          "OBJECT=", "object", "EXTRA=", "extra", "error"));
 
         CHECK_OUTPUT(fd, saved_stderr, expect_output,
