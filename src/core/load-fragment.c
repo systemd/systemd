@@ -1291,13 +1291,10 @@ int config_parse_exec_input_text(
                 return 0;
         }
 
-        void *p = realloc(c->stdin_data, c->stdin_data_size + sz + 1);
-        if (!p)
+        if (!greedy_realloc(&c->stdin_data, c->stdin_data_size + sz + 1, /* size= */ 1))
                 return log_oom();
 
-        *((char*) mempcpy((char*) p + c->stdin_data_size, resolved, sz)) = '\n';
-
-        c->stdin_data = p;
+        *((char*) mempcpy((char*) c->stdin_data + c->stdin_data_size, resolved, sz)) = '\n';
         c->stdin_data_size += sz + 1;
 
         return 0;
@@ -1318,7 +1315,6 @@ int config_parse_exec_input_data(
         _cleanup_free_ void *p = NULL;
         ExecContext *c = ASSERT_PTR(data);
         size_t sz;
-        void *q;
         int r;
 
         assert(filename);
@@ -1349,14 +1345,8 @@ int config_parse_exec_input_data(
                 return 0;
         }
 
-        q = realloc(c->stdin_data, c->stdin_data_size + sz);
-        if (!q)
+        if (!greedy_realloc_append(&c->stdin_data, &c->stdin_data_size, p, sz, /* size= */ 1))
                 return log_oom();
-
-        memcpy((uint8_t*) q + c->stdin_data_size, p, sz);
-
-        c->stdin_data = q;
-        c->stdin_data_size += sz;
 
         return 0;
 }
