@@ -321,9 +321,13 @@
         queue is reused only if it has the access mode specified by <varname>SocketMode=</varname> (masked by
         the umask of the service manager) and is owned by the user and group the service manager runs as.
         Otherwise, for example if <varname>SocketUser=</varname> or <varname>SocketGroup=</varname> changed
-        the ownership of the message queue, starting the unit fails. Set <varname>RemoveOnStop=yes</varname>
-        to remove the message queue when the socket unit stops. If starting the unit already failed because
-        of an existing message queue, remove that message queue manually once before starting the unit
+        the ownership of the message queue, starting the unit fails. A reused message queue keeps its
+        existing limits on the number and size of messages. Changes to
+        <varname>MessageQueueMaxMessages=</varname> or <varname>MessageQueueMessageSize=</varname> take
+        effect only when a new message queue is created. Set <varname>RemoveOnStop=yes</varname> to remove
+        the message queue when the socket unit stops. This option only removes message queues that the socket
+        unit had open. If starting the unit failed because of an existing message queue, remove that message
+        queue manually once (usually from <filename>/dev/mqueue/</filename>) before starting the unit
         again.</para></listitem>
       </varlistentry>
 
