@@ -2039,6 +2039,21 @@ class NetworkdNetDevTests(unittest.TestCase, Utilities):
         print(output)
         self.assertRegex(output, '00:50:56:c0:00:28')
 
+    def test_socket_activation_stale_rtnl(self):
+        copy_network_unit('12-dummy.netdev', '12-dummy.network')
+        start_networkd()
+        self.wait_online('dummy98:routable')
+
+        # Stop only the service so systemd-networkd.socket stays subscribed to rtnetlink.
+        check_output('systemctl stop systemd-networkd.service')
+        check_output('systemctl is-active systemd-networkd.socket')
+
+        # Deleting dummy98 queues a stale RTM_DELLINK on the socket and activates networkd.
+        # networkd must drain stale notifications before enumeration so it recreates dummy98.
+        check_output('ip link del dummy98')
+        self.wait_online('dummy98:routable')
+        self.networkctl_check_unit('dummy98', '12-dummy', '12-dummy')
+
     @expectedFailureIfModuleIsNotAvailable('bareudp')
     def test_bareudp(self):
         copy_network_unit('25-bareudp.netdev', '26-netdev-link-local-addressing-yes.network')
