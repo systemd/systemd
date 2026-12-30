@@ -1034,7 +1034,7 @@ static int oci_pull_save_nspawn_settings(OciPull *i) {
                         if (isempty(*z))
                                 a = "\"\"";
                         else if (!in_charset(*z, ALPHANUMERICAL "=+-_/;.:,;")) {
-                                _cleanup_free_ char *e = shell_escape(*z, "\"");
+                                _cleanup_free_ char *e = shell_escape(*z, UNIT_NEED_ESCAPE);
                                 if (!e)
                                         return log_oom();
 
