@@ -761,8 +761,7 @@ int strv_extend_many_internal(char ***l, const char *value, ...) {
 
         if (r < 0) {
                 /* rollback on error */
-                for (size_t j = n; j < i; j++)
-                        c[j] = mfree(c[j]);
+                free_many_charp(c + n, i - n);
                 return r;
         }
 
@@ -1058,8 +1057,7 @@ int strv_extend_n(char ***l, const char *value, size_t n) {
         return 0;
 
 rollback:
-        for (size_t j = k; j < i; j++)
-                free(nl[j]);
+        free_many_charp(nl + k, i - k);
         nl[k] = NULL;
 
         return -ENOMEM;
