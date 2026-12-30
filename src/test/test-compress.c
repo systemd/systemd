@@ -515,11 +515,9 @@ struct decompressor_test_data {
 static int test_decompressor_callback(const void *p, size_t size, void *userdata) {
         struct decompressor_test_data *d = ASSERT_PTR(userdata);
 
-        if (!GREEDY_REALLOC(d->buf, d->size + size))
+        if (!GREEDY_REALLOC_APPEND(d->buf, d->size, p, size))
                 return -ENOMEM;
 
-        memcpy(d->buf + d->size, p, size);
-        d->size += size;
         return 0;
 }
 

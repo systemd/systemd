@@ -3472,7 +3472,6 @@ int bus_exec_context_set_transient_property(
 
                                 unit_write_settingf(u, flags, name, "StandardInputData=");
                         } else {
-                                void *q;
                                 ssize_t n;
 
                                 if (c->stdin_data_size + sz < c->stdin_data_size || /* check for overflow */
@@ -3483,14 +3482,8 @@ int bus_exec_context_set_transient_property(
                                 if (n < 0)
                                         return (int) n;
 
-                                q = realloc(c->stdin_data, c->stdin_data_size + sz);
-                                if (!q)
+                                if (!greedy_realloc_append(&c->stdin_data, &c->stdin_data_size, p, sz, /* size= */ 1))
                                         return -ENOMEM;
-
-                                memcpy((uint8_t*) q + c->stdin_data_size, p, sz);
-
-                                c->stdin_data = q;
-                                c->stdin_data_size += sz;
 
                                 unit_write_settingf(u, flags, name, "StandardInputData=%s", encoded);
                         }
