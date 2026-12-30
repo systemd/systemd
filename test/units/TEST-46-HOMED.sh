@@ -1000,6 +1000,34 @@ testcase_quota() {
     homectl remove tmpfsquota
 }
 
+testcase_environment() {
+    # 'run0 -u' requires systemd NSS module.
+    check_nss_module systemd || return 0
+
+    NEWPASSWORD=quux homectl create envtest \
+        --enforce-password-policy=no \
+        --storage=directory \
+        --setenv=ENVTEST=waldo \
+        --setenv=XDG_SESSION_ID=bogus \
+        --setenv=XDG_SESSION_CLASS=bogus \
+        --setenv=XDG_RUNTIME_DIR=/bogus \
+        --setenv=HOME=/bogus
+
+    # Regular variables from the user record should be propagated, but those pam_systemd manages itself take
+    # precedence
+    local out
+    out="$(run0 --property=SetCredential=pam.authtok.systemd-run0:quux -u envtest env)"
+    grep -Fx "ENVTEST=waldo" <<<"$out" >/dev/null
+    grep -Fx "HOME=/home/envtest" <<<"$out" >/dev/null
+    grep -Fx "XDG_RUNTIME_DIR=/run/user/$(id -u envtest)" <<<"$out" >/dev/null
+    grep "^XDG_SESSION_ID=" <<<"$out" >/dev/null
+    grep "^XDG_SESSION_CLASS=" <<<"$out" >/dev/null
+    (! grep "bogus" <<<"$out" >/dev/null)
+
+    wait_for_state envtest inactive
+    homectl remove envtest
+}
+
 testcase_quota_disk_status() {
     local MNT
     MNT="$(mktemp -d /tmp/quota-mnt.XXXXXX)"

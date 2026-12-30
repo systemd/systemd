@@ -870,6 +870,11 @@ _public_ PAM_EXTERN int pam_sm_open_session(
 
         pam_log_setup();
 
+        /* Save the environment block as it is now, so that we can use it again when the session is closed */
+        r = pam_save_environ(pamh);
+        if (r != PAM_SUCCESS)
+                return r;
+
         if (parse_env(pamh, &flags) < 0)
                 return PAM_SESSION_ERR;
 
@@ -924,6 +929,13 @@ _public_ PAM_EXTERN int pam_sm_close_session(
         r = dlopen_libpam(LOG_DEBUG);
         if (r < 0)
                 return PAM_SERVICE_ERR;
+
+        /* The application might have changed its environment block since the session was opened, for example
+         * to prepare it for the session's processes. Hence switch back to the original one while we run. */
+        _cleanup_(pam_restore_environp) char **previous_environ = POINTER_MAX;
+        r = pam_swap_environ(pamh, &previous_environ);
+        if (r != PAM_SUCCESS)
+                return r;
 
         pam_log_setup();
 

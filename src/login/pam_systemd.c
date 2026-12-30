@@ -504,6 +504,20 @@ static const char* getenv_harder(pam_handle_t *pamh, bool debug, const char *key
         return fallback;
 }
 
+static int getenv_harder_strdup(pam_handle_t *pamh, bool debug, const char *key, const char *fallback, char **ret) {
+        assert(pamh);
+        assert(key);
+        assert(ret);
+
+        /* Like getenv_harder(), but returns a copy, so that the result remains valid if the environment block
+         * is changed later. */
+
+        if (strdup_to(ret, getenv_harder(pamh, debug, key, fallback)) < 0)
+                return pam_log_oom(pamh);
+
+        return PAM_SUCCESS;
+}
+
 static bool getenv_harder_bool(pam_handle_t *pamh, bool debug, const char *key, bool fallback) {
         const char *v;
         int r;
@@ -663,22 +677,12 @@ static int pam_putenv_and_log(pam_handle_t *pamh, const char *e, bool debug) {
         return PAM_SUCCESS;
 }
 
-static int apply_user_record_settings(
-                pam_handle_t *pamh,
-                UserRecord *ur,
-                bool debug,
-                uint64_t default_capability_bounding_set,
-                uint64_t default_capability_ambient_set) {
+static int apply_user_record_environment(pam_handle_t *pamh, UserRecord *ur, bool debug) {
         _cleanup_strv_free_ char **langs = NULL;
         int r;
 
         assert(pamh);
         assert(ur);
-
-        if (ur->umask != MODE_INVALID) {
-                umask(ur->umask);
-                pam_debug_syslog(pamh, debug, "Set user umask to %04o based on user record.", ur->umask);
-        }
 
         STRV_FOREACH(i, ur->environment) {
                 r = pam_putenv_and_log(pamh, *i, debug);
@@ -752,6 +756,26 @@ static int apply_user_record_settings(
                 }
         }
 
+        return PAM_SUCCESS;
+}
+
+static int apply_user_record_settings(
+                pam_handle_t *pamh,
+                UserRecord *ur,
+                bool debug,
+                uint64_t default_capability_bounding_set,
+                uint64_t default_capability_ambient_set) {
+
+        int r;
+
+        assert(pamh);
+        assert(ur);
+
+        if (ur->umask != MODE_INVALID) {
+                umask(ur->umask);
+                pam_debug_syslog(pamh, debug, "Set user umask to %04o based on user record.", ur->umask);
+        }
+
         if (nice_is_valid(ur->nice_level)) {
                 if (nice(ur->nice_level) < 0)
                         pam_syslog_errno(pamh, LOG_WARNING, errno,
@@ -819,10 +843,10 @@ static uint64_t pick_default_capability_ambient_set(
 
 typedef struct SessionContext {
         const char *service;
-        const char *type;
-        const char *class;
-        const char *desktop;
-        const char *seat;
+        char *type;
+        char *class;
+        char *desktop;
+        char *seat;
         uint32_t vtnr;
         const char *tty;
         const char *display;
@@ -835,12 +859,19 @@ typedef struct SessionContext {
         const char *cpu_weight;
         const char *io_weight;
         const char *runtime_max_sec;
-        const char *area;
+        char *area;
         bool incomplete;
 } SessionContext;
 
 static void session_context_done(SessionContext *c) {
+        assert(c);
+
+        free(c->type);
+        free(c->class);
+        free(c->desktop);
+        free(c->seat);
         strv_free(c->extra_device_access);
+        free(c->area);
 }
 
 static int create_session_message(
@@ -928,7 +959,7 @@ static int create_session_message(
         return 0;
 }
 
-static void session_context_mangle(
+static int session_context_mangle(
                 pam_handle_t *pamh,
                 SessionContext *c,
                 UserRecord *ur,
@@ -942,10 +973,13 @@ static void session_context_mangle(
         if (streq_ptr(c->service, "systemd-user")) {
                 /* If we detect that we are running in the "systemd-user" PAM stack, then let's patch the class to
                  * 'manager' if not set, simply for robustness reasons. */
-                c->type = "unspecified";
-                if (isempty(c->class))
-                        c->class = IN_SET(user_record_disposition(ur), USER_INTRINSIC, USER_SYSTEM, USER_DYNAMIC) ?
-                                "manager-early" : "manager";
+                if (free_and_strdup(&c->type, "unspecified") < 0)
+                        return pam_log_oom(pamh);
+                if (isempty(c->class) &&
+                    free_and_strdup(&c->class,
+                                    IN_SET(user_record_disposition(ur), USER_INTRINSIC, USER_SYSTEM, USER_DYNAMIC) ?
+                                    "manager-early" : "manager") < 0)
+                        return pam_log_oom(pamh);
                 c->tty = NULL;
 
         } else if (c->tty && strchr(c->tty, ':')) {
@@ -960,17 +994,19 @@ static void session_context_mangle(
                  * probably because it wants to set it to something as pam_time/pam_access/… require PAM_TTY to be set
                  * (as they otherwise even try to update it!) — but cron doesn't actually allocate a TTY for its forked
                  * off processes.) */
-                c->type = "unspecified";
-                if (isempty(c->class))
-                        c->class = "background";
+                if (free_and_strdup(&c->type, "unspecified") < 0)
+                        return pam_log_oom(pamh);
+                if (isempty(c->class) && free_and_strdup(&c->class, "background") < 0)
+                        return pam_log_oom(pamh);
                 c->tty = NULL;
 
         } else if (streq_ptr(c->tty, "ssh")) {
                 /* ssh has been setting PAM_TTY to "ssh" (for the same reason as cron does this, see above. For further
                  * details look for "PAM_TTY_KLUDGE" in the openssh sources). */
-                c->type = "tty";
-                if (isempty(c->class))
-                        c->class = "user";
+                if (free_and_strdup(&c->type, "tty") < 0)
+                        return pam_log_oom(pamh);
+                if (isempty(c->class) && free_and_strdup(&c->class, "user") < 0)
+                        return pam_log_oom(pamh);
                 c->tty = NULL; /* This one is particularly sad, as this means that ssh sessions — even though
                                * usually associated with a pty — won't be tracked by their tty in
                                * logind. This is because ssh does the PAM session registration early for new
@@ -983,9 +1019,13 @@ static void session_context_mangle(
                 c->tty = skip_dev_prefix(c->tty);
 
         if (!isempty(c->display) && c->vtnr == 0) {
-                if (isempty(c->seat))
-                        (void) get_seat_from_display(c->display, &c->seat, &c->vtnr);
-                else if (streq(c->seat, "seat0"))
+                if (isempty(c->seat)) {
+                        const char *seat = NULL;
+
+                        (void) get_seat_from_display(c->display, &seat, &c->vtnr);
+                        if (seat && free_and_strdup(&c->seat, seat) < 0)
+                                return pam_log_oom(pamh);
+                } else if (streq(c->seat, "seat0"))
                         (void) get_seat_from_display(c->display, /* seat= */ NULL, &c->vtnr);
         }
 
@@ -995,21 +1035,24 @@ static void session_context_mangle(
         }
 
         if (isempty(c->type)) {
-                c->type = !isempty(c->display) ? "x11" :
-                              !isempty(c->tty) ? "tty" : "unspecified";
+                if (free_and_strdup(&c->type,
+                                    !isempty(c->display) ? "x11" :
+                                    !isempty(c->tty) ? "tty" : "unspecified") < 0)
+                        return pam_log_oom(pamh);
+
                 pam_debug_syslog(pamh, debug, "Automatically chose session type '%s'.", c->type);
         }
 
-        if (!c->area)
-                c->area = ur->default_area;
+        if (!c->area && strdup_to(&c->area, ur->default_area) < 0)
+                return pam_log_oom(pamh);
 
         if (!isempty(c->area) && !filename_is_valid(c->area)) {
                 sym_pam_syslog(pamh, LOG_WARNING, "Specified area '%s' is not a valid filename, ignoring area request.", c->area);
-                c->area = NULL;
+                c->area = mfree(c->area);
         }
 
         if (isempty(c->class)) {
-                c->class = streq(c->type, "unspecified") ? "background" : "user";
+                const char *class = streq(c->type, "unspecified") ? "background" : "user";
 
                 /* For non-regular users tweak the type a bit:
                  *
@@ -1032,19 +1075,19 @@ static void session_context_mangle(
                 case USER_INTRINSIC:
                 case USER_SYSTEM:
                 case USER_DYNAMIC:
-                        if (streq(c->class, "user"))
-                                c->class = user_record_is_root(ur) ? "user-early" :
+                        if (streq(class, "user"))
+                                class = user_record_is_root(ur) ? "user-early" :
                                         (STR_IN_SET(c->type, "x11", "wayland", "mir") ? "user" : "user-light");
-                        else if (streq(c->class, "background"))
-                                c->class = "background-light";
+                        else if (streq(class, "background"))
+                                class = "background-light";
                         break;
 
                 case USER_REGULAR:
                         if (!isempty(c->area)) {
-                                if (streq(c->class, "user"))
-                                        c->class = "user-light";
-                                else if (streq(c->class, "background"))
-                                        c->class = "background-light";
+                                if (streq(class, "user"))
+                                        class = "user-light";
+                                else if (streq(class, "background"))
+                                        class = "background-light";
                         }
 
                         break;
@@ -1053,17 +1096,23 @@ static void session_context_mangle(
                         ;
                 }
 
+                if (free_and_strdup(&c->class, class) < 0)
+                        return pam_log_oom(pamh);
+
                 pam_debug_syslog(pamh, debug, "Automatically chose session class '%s'.", c->class);
         }
 
         if (c->incomplete) {
-                if (streq(c->class, "user"))
-                        c->class = "user-incomplete";
-                else
+                if (streq(c->class, "user")) {
+                        if (free_and_strdup(&c->class, "user-incomplete") < 0)
+                                return pam_log_oom(pamh);
+                } else
                         sym_pam_syslog(pamh, LOG_WARNING, "PAM session of class '%s' is incomplete, which is not supported, ignoring.", c->class);
         }
 
         c->remote = !isempty(c->remote_host) && !is_localhost(c->remote_host);
+
+        return PAM_SUCCESS;
 }
 
 static bool can_use_varlink(const SessionContext *c) {
@@ -1081,8 +1130,6 @@ static int register_session(
                 SessionContext *c,
                 UserRecord *ur,
                 bool debug,
-                char **ret_seat,
-                char **ret_type,
                 char **ret_runtime_dir) {
 
         int r;
@@ -1090,21 +1137,19 @@ static int register_session(
         assert(pamh);
         assert(c);
         assert(ur);
-        assert(ret_seat);
-        assert(ret_type);
         assert(ret_runtime_dir);
 
         /* We don't register session class none with logind */
         if (streq(c->class, "none")) {
                 pam_debug_syslog(pamh, debug, "Skipping logind registration for session class none.");
-                *ret_seat = *ret_type = *ret_runtime_dir = NULL;
+                *ret_runtime_dir = NULL;
                 return PAM_SUCCESS;
         }
 
         /* Make most of this a NOP on non-logind systems */
         if (!logind_running()) {
                 pam_debug_syslog(pamh, debug, "Skipping logind registration as logind is not running.");
-                *ret_seat = *ret_type = *ret_runtime_dir = NULL;
+                *ret_runtime_dir = NULL;
                 return PAM_SUCCESS;
         }
 
@@ -1173,7 +1218,7 @@ static int register_session(
                         if (streq_ptr(error_id, "io.systemd.Login.AlreadySessionMember")) {
                                 /* We are already in a session, don't do anything */
                                 pam_debug_syslog(pamh, debug, "Not creating session: %s", error_id);
-                                *ret_seat = *ret_type= *ret_runtime_dir = NULL;
+                                *ret_runtime_dir = NULL;
                                 return PAM_SUCCESS;
                         }
                         if (error_id)
@@ -1261,7 +1306,7 @@ static int register_session(
                                 /* We are already in a session, don't do anything */
                                 pam_debug_syslog(pamh, debug,
                                                  "Not creating session: %s", bus_error_message(&error, r));
-                                *ret_seat = *ret_type = *ret_runtime_dir = NULL;
+                                *ret_runtime_dir = NULL;
                                 return PAM_SUCCESS;
                         }
 
@@ -1305,6 +1350,18 @@ static int register_session(
                          "id=%s object_path=%s runtime_path=%s seat=%s vtnr=%u original_uid=%u",
                          id, strna(object_path), runtime_path, real_seat, real_vtnr, original_uid);
 
+        /* Remember the ID of the session we just registered, so that we can release it when it is closed. We
+         * do not rely on $XDG_SESSION_ID for that, since the environment block might be changed by others. */
+        _cleanup_free_ char *id_copy = strdup(id);
+        if (!id_copy)
+                return pam_log_oom(pamh);
+
+        r = sym_pam_set_data(pamh, "systemd.session-id", id_copy, pam_cleanup_free);
+        if (r != PAM_SUCCESS)
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to set PAM session ID data: @PAMERR@");
+
+        TAKE_PTR(id_copy);
+
         /* Please update manager_default_environment() in core/manager.c accordingly if more session envvars
          * shall be added. */
 
@@ -1315,10 +1372,6 @@ static int register_session(
         /* Most likely we got the session/type/class from environment variables, but might have gotten the data
          * somewhere else (for example PAM module parameters). Let's now update the environment variables, so that this
          * data is inherited into the session processes, and programs can rely on them to be initialized. */
-
-        _cleanup_free_ char *real_type = strdup(c->type); /* make copy because this might point to env block, which we are going to update shortly */
-        if (!real_type)
-                return pam_log_oom(pamh);
 
         r = update_environment(pamh, "XDG_SESSION_TYPE", c->type);
         if (r != PAM_SUCCESS)
@@ -1361,15 +1414,11 @@ static int register_session(
                 if (strdup_to(&rt, runtime_path) < 0)
                         return pam_log_oom(pamh);
 
-        /* Everything worked, hence let's patch in the data we learned. Since 'real_set' points into the
-         * D-Bus message, let's copy it and return it as a buffer */
-        _cleanup_free_ char *rs = NULL;
-        if (strdup_to(&rs, real_seat) < 0)
+        /* Everything worked, hence let's patch in the data we learned. */
+        if (free_and_strdup(&c->seat, real_seat) < 0)
                 return pam_log_oom(pamh);
 
         c->vtnr = real_vtnr;
-        c->seat = *ret_seat = TAKE_PTR(rs);
-        c->type = *ret_type = TAKE_PTR(real_type);
         *ret_runtime_dir = TAKE_PTR(rt);
 
         return PAM_SUCCESS;
@@ -1578,7 +1627,7 @@ static int setup_environment(
         /* If an empty area string is specified, this means an explicit: do not use the area logic, normalize this here */
         area = empty_to_null(area);
 
-        _cleanup_free_ char *ha = NULL, *area_copy = NULL;
+        _cleanup_free_ char *ha = NULL;
         if (area) {
                 _cleanup_free_ char *j = path_join(h, "Areas", area);
                 if (!j)
@@ -1606,16 +1655,9 @@ static int setup_environment(
                                 sym_pam_info(pamh, "Path '%s' of requested user area '%s' is not owned by user, reverting to regular home directory.", ha, area);
                                 area = NULL;
                         } else {
-                                /* All good, now make a copy of the area string, since we quite likely are
-                                 * going to invalidate it (if it points into the environment block), via the
-                                 * update_environment() call below */
-                                area_copy = strdup(area);
-                                if (!area_copy)
-                                        return pam_log_oom(pamh);
-
+                                /* All good */
                                 pam_debug_syslog(pamh, debug, "Area '%s' selected, setting $HOME to '%s'.", area, ha);
                                 h = ha;
-                                area = area_copy;
                         }
                 }
         }
@@ -1664,11 +1706,17 @@ static int open_osc_context(pam_handle_t *pamh, const char *session_type, UserRe
         else
                 tty_opath_fd = fd_move_above_stdio(tty_opath_fd);
 
+        /* This is only set if we registered a session */
+        const char *session_id = NULL;
+        r = sym_pam_get_data(pamh, "systemd.session-id", (const void**) &session_id);
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM session ID data: @PAMERR@");
+
         _cleanup_free_ char *osc = NULL;
         sd_id128_t osc_id;
         r = osc_context_open_session(
                         ur->user_name,
-                        sym_pam_getenv(pamh, "XDG_SESSION_ID"),
+                        session_id,
                         &osc,
                         &osc_id);
         if (r < 0)
@@ -1819,8 +1867,13 @@ _public_ PAM_EXTERN int pam_sm_open_session(
 
         pam_log_setup();
 
+        /* Save the environment block as it is now, so that we can use it again when the session is closed */
+        r = pam_save_environ(pamh);
+        if (r != PAM_SUCCESS)
+                return r;
+
         uint64_t default_capability_bounding_set = CAP_MASK_UNSET, default_capability_ambient_set = CAP_MASK_UNSET;
-        const char *class_pam = NULL, *type_pam = NULL, *desktop_pam = NULL, *area_pam = NULL, *inhibit_what = NULL, *inhibit_why = NULL;
+        const char *class_pam = NULL, *type_pam = NULL, *desktop_pam = NULL, *area_pam = NULL, *inhibit_what_pam = NULL, *inhibit_why_pam = NULL;
         bool debug = false;
         if (parse_argv(pamh,
                        argc, argv,
@@ -1828,8 +1881,8 @@ _public_ PAM_EXTERN int pam_sm_open_session(
                        &type_pam,
                        &desktop_pam,
                        &area_pam,
-                       &inhibit_what,
-                       &inhibit_why,
+                       &inhibit_what_pam,
+                       &inhibit_why_pam,
                        &debug,
                        &default_capability_bounding_set,
                        &default_capability_ambient_set) < 0)
@@ -1841,7 +1894,7 @@ _public_ PAM_EXTERN int pam_sm_open_session(
                          strempty(type_pam),
                          strempty(desktop_pam),
                          strempty(area_pam),
-                         strempty(inhibit_what));
+                         strempty(inhibit_what_pam));
 
         _cleanup_(user_record_unrefp) UserRecord *ur = NULL;
         r = acquire_user_record(pamh, &ur);
@@ -1859,15 +1912,37 @@ _public_ PAM_EXTERN int pam_sm_open_session(
         if (r != PAM_SUCCESS)
                 return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM items: @PAMERR@");
 
-        c.seat = getenv_harder(pamh, debug, "XDG_SEAT", /* fallback= */ NULL);
+        r = getenv_harder_strdup(pamh, debug, "XDG_SEAT", /* fallback= */ NULL, &c.seat);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        r = getenv_harder_strdup(pamh, debug, "XDG_SESSION_TYPE", type_pam, &c.type);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        r = getenv_harder_strdup(pamh, debug, "XDG_SESSION_CLASS", class_pam, &c.class);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        r = getenv_harder_strdup(pamh, debug, "XDG_SESSION_DESKTOP", desktop_pam, &c.desktop);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        r = getenv_harder_strdup(pamh, debug, "XDG_AREA", area_pam, &c.area);
+        if (r != PAM_SUCCESS)
+                return r;
+
         c.vtnr = getenv_harder_uint32(pamh, debug, "XDG_VTNR", /* fallback= */ 0);
-        c.type = getenv_harder(pamh, debug, "XDG_SESSION_TYPE", type_pam);
-        c.class = getenv_harder(pamh, debug, "XDG_SESSION_CLASS", class_pam);
-        c.desktop = getenv_harder(pamh, debug, "XDG_SESSION_DESKTOP", desktop_pam);
-        c.area = getenv_harder(pamh, debug, "XDG_AREA", area_pam);
         c.incomplete = getenv_harder_bool(pamh, debug, "XDG_SESSION_INCOMPLETE", /* fallback= */ false);
-        inhibit_what = getenv_harder(pamh, debug, "XDG_SESSION_INHIBIT", inhibit_what);
-        inhibit_why = getenv_harder(pamh, debug, "XDG_SESSION_INHIBIT_WHY", inhibit_why);
+
+        _cleanup_free_ char *inhibit_what = NULL, *inhibit_why = NULL;
+        r = getenv_harder_strdup(pamh, debug, "XDG_SESSION_INHIBIT", inhibit_what_pam, &inhibit_what);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        r = getenv_harder_strdup(pamh, debug, "XDG_SESSION_INHIBIT_WHY", inhibit_why_pam, &inhibit_why);
+        if (r != PAM_SUCCESS)
+                return r;
 
         pam_debug_syslog(pamh, debug,
                          "Initial state: "
@@ -1901,10 +1976,18 @@ _public_ PAM_EXTERN int pam_sm_open_session(
         if (r != PAM_SUCCESS)
                 return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM data: @PAMERR@");
 
-        session_context_mangle(pamh, &c, ur, debug);
+        r = session_context_mangle(pamh, &c, ur, debug);
+        if (r != PAM_SUCCESS)
+                return r;
 
-        _cleanup_free_ char *seat_buffer = NULL, *type_buffer = NULL, *runtime_dir = NULL;
-        r = register_session(pamh, &c, ur, debug, &seat_buffer, &type_buffer, &runtime_dir);
+        /* Import the environment variables from the user record after we read the session parameters from
+         * the environment, but before we set any variables ourselves, so that the latter take precedence. */
+        r = apply_user_record_environment(pamh, ur, debug);
+        if (r != PAM_SUCCESS)
+                return r;
+
+        _cleanup_free_ char *runtime_dir = NULL;
+        r = register_session(pamh, &c, ur, debug, &runtime_dir);
         if (r != PAM_SUCCESS)
                 return r;
 
@@ -1937,7 +2020,6 @@ _public_ PAM_EXTERN int pam_sm_close_session(
                 int argc, const char **argv) {
 
         bool debug = false;
-        const char *id;
         int r;
 
         assert(pamh);
@@ -1945,6 +2027,13 @@ _public_ PAM_EXTERN int pam_sm_close_session(
         r = dlopen_libpam(LOG_DEBUG);
         if (r < 0)
                 return PAM_SERVICE_ERR;
+
+        /* The application might have changed its environment block since the session was opened, for example
+         * to prepare it for the session's processes. Hence switch back to the original one while we run. */
+        _cleanup_(pam_restore_environp) char **previous_environ = POINTER_MAX;
+        r = pam_swap_environ(pamh, &previous_environ);
+        if (r != PAM_SUCCESS)
+                return r;
 
         pam_log_setup();
 
@@ -1967,8 +2056,12 @@ _public_ PAM_EXTERN int pam_sm_close_session(
 
         (void) sym_pam_set_data(pamh, "systemd.inhibit-fd", /* data= */ NULL, /* cleanup= */ NULL);
 
-        id = sym_pam_getenv(pamh, "XDG_SESSION_ID");
-        if (id) {
+        /* Only release the session if we registered it ourselves */
+        const char *id = NULL;
+        r = sym_pam_get_data(pamh, "systemd.session-id", (const void**) &id);
+        if (!IN_SET(r, PAM_SUCCESS, PAM_NO_MODULE_DATA))
+                return pam_syslog_pam_error(pamh, LOG_ERR, r, "Failed to get PAM session ID data: @PAMERR@");
+        if (r == PAM_SUCCESS && id) {
                 _cleanup_(sd_varlink_unrefp) sd_varlink *vl = NULL;
                 bool done = false;
 
