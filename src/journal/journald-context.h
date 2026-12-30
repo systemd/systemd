@@ -55,6 +55,7 @@ typedef struct ClientContext {
 
         Set *log_filter_allowed_patterns;
         Set *log_filter_denied_patterns;
+        usec_t log_filter_suspended_until; /* CLOCK_MONOTONIC */
 } ClientContext;
 
 const PidRef* client_context_get_pidref(const ClientContext *c);
