@@ -1467,6 +1467,7 @@ static int session_open_vt(Session *s, bool reopen) {
 static int session_prepare_vt(Session *s) {
         int vt, r;
         struct vt_mode mode = {};
+        _cleanup_close_ int lock_fd = -EBADF;
 
         assert(s);
 
@@ -1484,6 +1485,10 @@ static int session_prepare_vt(Session *s) {
                                     s->vtnr);
                 goto error;
         }
+
+        lock_fd = lock_dev_console();
+        if (lock_fd < 0)
+                log_warning_errno(lock_fd, "Failed to lock /dev/console, proceeding without lock: %m");
 
         r = ioctl(vt, KDSKBMODE, K_OFF);
         if (r < 0) {
