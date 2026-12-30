@@ -4,13 +4,19 @@
 
 #include "sd-bus.h"
 
+#include "alloc-util.h"
+#include "fileio.h"
 #include "manager.h"
 #include "manager-dump.h"
+#include "mount.h"
+#include "path-util.h"
 #include "rm-rf.h"
 #include "service.h"
 #include "slice.h"
 #include "special.h"
+#include "string-util.h"
 #include "tests.h"
+#include "tmpfile-util.h"
 #include "unit-serialize.h"
 
 static void verify_dependency_atoms(void) {
@@ -288,6 +294,118 @@ TEST(engine) {
         ASSERT_NULL(unit_has_dependency(sauce, UNIT_ATOM_REFERENCED_BY, tomato));
         ASSERT_NULL(unit_has_dependency(fruit, UNIT_ATOM_REFERENCED_BY, tomato));
         ASSERT_NOT_NULL(unit_has_dependency(zupa, UNIT_ATOM_REFERENCED_BY, tomato));
+}
+
+static void assert_mount_network_deps(Manager *m, Unit *u, bool expect_network) {
+        Unit *remote_fs, *remote_fs_pre, *local_fs, *local_fs_pre, *network, *network_online;
+
+        ASSERT_OK(manager_load_unit(m, SPECIAL_REMOTE_FS_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &remote_fs));
+        ASSERT_OK(manager_load_unit(m, SPECIAL_REMOTE_FS_PRE_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &remote_fs_pre));
+        ASSERT_OK(manager_load_unit(m, SPECIAL_LOCAL_FS_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &local_fs));
+        ASSERT_OK(manager_load_unit(m, SPECIAL_LOCAL_FS_PRE_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &local_fs_pre));
+        ASSERT_OK(manager_load_unit(m, SPECIAL_NETWORK_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &network));
+        ASSERT_OK(manager_load_unit(m, SPECIAL_NETWORK_ONLINE_TARGET, /* path= */ NULL, /* reterr_error= */ NULL, &network_online));
+
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_BEFORE, remote_fs), expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_AFTER, remote_fs_pre), expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_AFTER, network), expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_AFTER, network_online), expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_PULL_IN_START_IGNORED, network_online), expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_BEFORE, local_fs), !expect_network);
+        ASSERT_EQ(!!unit_has_dependency(u, UNIT_ATOM_AFTER, local_fs_pre), !expect_network);
+}
+
+static Unit* reload_mount_with_mountinfo(
+                Manager *m,
+                Unit *old,
+                const char *name,
+                const char *where,
+                const char *what,
+                const char *options,
+                const char *fstype) {
+
+        Unit *u = NULL;
+
+        unit_free(old);
+
+        ASSERT_OK(unit_new_for_name(m, sizeof(Mount), name, &u));
+        ASSERT_OK(free_and_strdup(&u->source_path, "/proc/self/mountinfo"));
+        ASSERT_OK(free_and_strdup(&MOUNT(u)->where, where));
+        ASSERT_OK(free_and_strdup(&MOUNT(u)->parameters_proc_self_mountinfo.what, what));
+        ASSERT_OK(free_and_strdup(&MOUNT(u)->parameters_proc_self_mountinfo.options, options));
+        ASSERT_OK(free_and_strdup(&MOUNT(u)->parameters_proc_self_mountinfo.fstype, fstype));
+        MOUNT(u)->from_proc_self_mountinfo = true;
+        ASSERT_OK(unit_load(u));
+        ASSERT_EQ(u->load_state, UNIT_LOADED);
+
+        return u;
+}
+
+TEST(mount_fragment_netdev) {
+        _cleanup_(rm_rf_physical_and_freep) char *unit_dir = NULL;
+        _cleanup_(manager_freep) Manager *m = NULL;
+        _cleanup_free_ char *unit_file1 = NULL, *unit_file2 = NULL;
+        Unit *mnt, *nfs_mnt;
+        int r;
+
+        ASSERT_OK(mkdtemp_malloc("/tmp/test-engine-mount-XXXXXX", &unit_dir));
+
+        ASSERT_NOT_NULL(unit_file1 = path_join(unit_dir, "data-media.mount"));
+        ASSERT_OK(write_string_file(
+                        unit_file1,
+                        "[Mount]\n"
+                        "What=dummy-fuse-src\n"
+                        "Where=/data/media\n"
+                        "Type=fuse.dummy\n"
+                        "Options=rw,_netdev\n",
+                        WRITE_STRING_FILE_CREATE));
+
+        ASSERT_NOT_NULL(unit_file2 = path_join(unit_dir, "tmp-deptest.mount"));
+        ASSERT_OK(write_string_file(
+                        unit_file2,
+                        "[Mount]\n"
+                        "What=192.168.0.1:/tmp/mnt\n"
+                        "Where=/tmp/deptest\n"
+                        "Type=nfs\n",
+                        WRITE_STRING_FILE_CREATE));
+
+        ASSERT_OK(setenv_unit_path(unit_dir));
+
+        r = manager_new(RUNTIME_SCOPE_SYSTEM, MANAGER_TEST_RUN_MINIMAL|MANAGER_TEST_DONT_OPEN_EXECUTOR, &m);
+        if (manager_errno_skip_test(r))
+                return (void) log_tests_skipped_errno(r, "manager_new");
+        ASSERT_OK(r);
+
+        r = manager_startup(m, /* serialization= */ NULL, /* fds= */ NULL, /* named_listen_fds= */ NULL, /* root= */ NULL);
+        if (manager_errno_skip_test(r))
+                return (void) log_tests_skipped_errno(r, "manager_startup");
+        ASSERT_OK(r);
+
+        /* 1. Before mounting, _netdev in the unit fragment orders the FUSE mount as a network mount. */
+        ASSERT_OK(manager_load_startable_unit_or_warn(m, "data-media.mount", /* path= */ NULL, LOG_ERR, &mnt));
+        assert_mount_network_deps(m, mnt, /* expect_network= */ true);
+
+        /* Simulate /proc/self/mountinfo appearing without _netdev (and with an altered mount source string,
+         * as done by FUSE helpers like mergerfs or squashfuse) and load with mountinfo parameters active. */
+        mnt = reload_mount_with_mountinfo(
+                        m, mnt, "data-media.mount", "/data/media",
+                        "altered-fuse-src", "rw,relatime", "fuse.dummy");
+        assert_mount_network_deps(m, mnt, /* expect_network= */ true);
+
+        /* 2. Conversely, when a unit fragment has Type=nfs without Options=_netdev, /proc/self/mountinfo
+         * takes precedence (local when mounted as tmpfs, network when mounted with _netdev from utab). */
+        ASSERT_OK(manager_load_startable_unit_or_warn(m, "tmp-deptest.mount", /* path= */ NULL, LOG_ERR, &nfs_mnt));
+        assert_mount_network_deps(m, nfs_mnt, /* expect_network= */ true);
+
+        nfs_mnt = reload_mount_with_mountinfo(
+                        m, nfs_mnt, "tmp-deptest.mount", "/tmp/deptest",
+                        "tmpfs", "rw", "tmpfs");
+        assert_mount_network_deps(m, nfs_mnt, /* expect_network= */ false);
+
+        nfs_mnt = reload_mount_with_mountinfo(
+                        m, nfs_mnt, "tmp-deptest.mount", "/tmp/deptest",
+                        "/dev/loop0", "rw,_netdev", "ext4");
+        assert_mount_network_deps(m, nfs_mnt, /* expect_network= */ true);
 }
 
 static int intro(void) {
