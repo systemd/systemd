@@ -458,7 +458,8 @@
         specified regular expression. PERL-compatible regular expressions are used, see <citerefentry
         project='url'><refentrytitle
         url='http://pcre.org/current/doc/html/pcre2pattern.html'>pcre2pattern</refentrytitle><manvolnum>3</manvolnum></citerefentry>
-        for a detailed description of the syntax.</para>
+        for a detailed description of the syntax. Patterns and messages are processed as UTF-8, and the
+        <literal>\C</literal> escape sequence is not supported.</para>
 
         <para>If the pattern is all lowercase, matching is case insensitive.  Otherwise, matching is case
         sensitive. This can be overridden with the <option>--case-sensitive</option> option, see
