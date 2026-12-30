@@ -28,7 +28,7 @@ order to maintain access.
 - Please ensure the issue is reproducible on main.
 - Please ensure a fully working, end-to-end reproducer is provided.
 - Please ensure the reproducer is real-world and not simulated or abstracted.
-- Please ensure the reproducer demonstrably violates a security boundary.
+- Please ensure the reproducer demonstrably violates a security boundary. See our [Security Model](/SECURITY_MODEL) for what we consider one, and what we don't.
 - Please note that [negative group and ACL permissions](/UIDS-GIDS#negative-group-and-acl-permissions) are not a security boundary.
 - Please note that issues that require an unprivileged user to run a malicious FUSE server are not considered security vulnerabilities. We will still do everything we can to mitigate them, but allowing unprivileged users to access `/dev/fuse` and to mount arbitrary FUSE file systems is an administrator failure.
 - Please ensure the reproducer is minimal and self-contained, and paste eventual scripts in the issue description. Refrain from attaching huge archives and requiring running untrusted setups (eg: custom docker instances).
