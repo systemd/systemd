@@ -394,6 +394,12 @@ static int manager_connect_rtnl(Manager *m, int fd) {
                 r = sd_netlink_increase_rxbuf(m->rtnl, RCVBUF_SIZE);
                 if (r < 0)
                         log_warning_errno(r, "Failed to increase receive buffer size for rtnl socket, ignoring: %m");
+        } else {
+                /* The inherited socket may still contain stale notifications queued before we started.
+                 * Drain them before initial enumeration establishes the current state. */
+                r = netlink_drain_fd(fd);
+                if (r < 0)
+                        return r;
         }
 
         r = sd_netlink_attach_event(m->rtnl, m->event, /* priority= */ 0);
